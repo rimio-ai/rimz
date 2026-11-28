@@ -1,4 +1,4 @@
-//! `rimz workflow try`: the four example workflows walked over answers written by hand, and the
+//! `rimz workflow try`: the five example workflows walked over answers written by hand, and the
 //! refusals and caps of the script engine in the real binary.
 
 use super::*;
@@ -291,6 +291,68 @@ fn review_change_returns_a_clean_review() {
     let (calls, end) = walk("review-change", Some(r#"{"base":"origin/main"}"#), "clean");
     assert_eq!(calls.len(), 4, "{calls:?}");
     assert_eq!(end, r#"returns {"blocking":[],"found":"clean"}"#);
+}
+
+/// The condition `cases` watches for babysit-pr's `PR`: an outcome case while a pending CI, which
+/// waits, does not read true.
+const BABYSIT: &str = "(pr=merged) || (pr=closed) || ((pr=open) && !(ci=pending))";
+
+/// A red PR gets a sweeper, and after the merge a judge sends notes of an unknown shape to triage.
+#[test]
+fn babysit_pr_validates_then_sweeps_a_red_pr_and_triages_its_notes() {
+    let env = Env::new();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workflows/babysit-pr");
+    let validated = env
+        .rimz()
+        .args(["workflow", "validate"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        validated.status.success()
+            && text(&validated).contains(
+                "babysit-pr: Sweeps a pull request until it merges, then triages the notes the \
+                 team left"
+            ),
+        "{}",
+        text(&validated)
+    );
+
+    let (calls, end) = walk("babysit-pr", None, "swept");
+    let calls: Vec<_> = calls
+        .iter()
+        .map(|call| call.replace(BABYSIT, "PR"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "1 now",
+            "2 watch PR (timeout 172800s)",
+            "3 agent sweeper",
+            "4 now",
+            "5 watch PR (timeout 172800s)",
+            "6 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py",
+            "7 agent haiku",
+            "8 agent yagni",
+            "9 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py",
+        ]
+    );
+    assert_eq!(end, r#"returns {"notes":"ruled","pr":"merged"}"#);
+}
+
+/// The notes the third triage round closed are read once more before the walk gives up.
+#[test]
+fn babysit_pr_rules_the_notes_its_third_triage_closed() {
+    let (calls, end) = walk("babysit-pr", None, "triaged");
+    assert_eq!(calls.len(), 9, "{calls:?}");
+    assert_eq!(end, r#"returns {"notes":"ruled","pr":"merged"}"#);
+}
+
+#[test]
+fn babysit_pr_rules_a_merged_pr_with_no_open_notes() {
+    let (calls, end) = walk("babysit-pr", None, "merged");
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(end, r#"returns {"notes":"ruled","pr":"merged"}"#);
 }
 
 fn try_script(env: &Env, text: &str) -> std::process::Output {

@@ -2,8 +2,7 @@
 // they found, and a fixer works until the gate passes. What was found goes back to the agent
 // that started the run.
 //
-// DESIGN SKETCH, not runnable: no RimZ loads this format yet. It follows ../../design.md.
-// It restates no workflow of today: it is the short script an agent writes in its own checkout
+// It restates no factory workflow: it is the short script an agent writes in its own checkout
 // and starts itself, by its path or as text handed to the workflow tool:
 //   rimz workflow run ./review-change --args base=origin/main
 // The run lasts minutes, runs its one command on the host, and hands its result or its failure

@@ -1,13 +1,11 @@
 // land: carry a finished team's PR to merge, then rule on what the team left.
 //
-// DESIGN SKETCH, not runnable: no RimZ loads this format yet. It restates
-// ~/.agents/factory/workflows/land/workflow.toml in the form ../../design.md defines.
-// Same steps and same scripts. The scripts under checks/ are used as they are today, with two
-// changes this sketch assumes: each reads what it is told from input in its context file,
-// where today it reads the answer that routed to it, and each is safe to run twice: a send of
-// a PR that is already sent, or merged, answers sent.
+// It restates the factory's land graph (~/.agents/factory/workflows/land/) as a script, with
+// the same steps and the same scripts. Each script under checks/ reads what it is told from
+// input, where the graph hands it the answer that routed to it, and each is safe to run twice:
+// a send of a PR that is already sent, or merged, answers sent.
 //
-// Different from today's graph:
+// Different from the factory's graph:
 // - No step is promised to run once. A step the machine died under is started again, and
 //   after a failure the whole of land() may run again from its top. Every step of it asks
 //   where the world stands (the team, the forge, the notes), so what is done is not redone.
