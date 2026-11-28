@@ -63,8 +63,7 @@ pub fn call_timeout(request: CallTimeoutRequest, globals: &super::GlobalFlags) -
         // A staying peer at rest has no open turn, so its stop gets a record of its own, which
         // reports where its launch's runs report.
         _ if call.stay => {
-            let reader = leader
-                .launcher()
+            let reader = rimz::harness::fleet::report_recipient(leader)
                 .and_then(|(kind, id)| rimz::address::launch_row(audit.agents.iter(), kind, id))
                 .and_then(|launcher| launcher.name.as_deref());
             let report_to = newest
@@ -78,7 +77,7 @@ pub fn call_timeout(request: CallTimeoutRequest, globals: &super::GlobalFlags) -
         None => return stop(&ctx, globals, &snapshot, &seats),
     }
     let stop_result = stop(&ctx, globals, &snapshot, &seats);
-    if let Some((_, launcher)) = leader.launcher() {
+    if let Some((_, launcher)) = rimz::harness::fleet::report_recipient(leader) {
         rimz::harness::orphan_sweep::spawn_digest_helper(
             ctx.store.runtime_paths(),
             launcher.clone(),
