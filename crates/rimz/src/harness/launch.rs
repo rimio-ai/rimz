@@ -1362,7 +1362,7 @@ fn compile_agent_process(
 
 /// [`compile_agent_process`] ahead of a launch whose project skills live in `checkout`.
 fn compile_agent_process_at(
-    checkout: PreflightCheckout<'_>,
+    checkout: PreflightCheckout,
     project_root: &Path,
     request: &ExecRequest,
     cwd: &Path,
@@ -1493,7 +1493,7 @@ fn compile_agent_process_with_extra_env(
 /// launch, which refuses a scoped launch's listed name its view would lack before any pane
 /// exists; the exec wrapper's compile passes `None`, and its view plan refuses it there.
 fn compile_agent_process_in(
-    preflight: Option<PreflightCheckout<'_>>,
+    preflight: Option<PreflightCheckout>,
     host_runtime: Option<&RuntimePaths>,
     project_root: &Path,
     request: &ExecRequest,
@@ -1647,7 +1647,6 @@ fn compile_agent_process_in(
     // create it.
     let checkout = match preflight {
         None | Some(PreflightCheckout::Cwd) => Some(cwd),
-        Some(PreflightCheckout::Worktree(worktree)) => Some(worktree),
         Some(PreflightCheckout::Pending) => None,
     };
     let project = || {
@@ -2420,11 +2419,9 @@ fn trusted_agent_env(
 
 /// The checkout whose project skills a preflight resolves a launch's listed names in.
 #[derive(Clone, Copy, Debug)]
-pub enum PreflightCheckout<'a> {
+pub enum PreflightCheckout {
     /// The launch directory's own checkout.
     Cwd,
-    /// An existing worktree the agent runs in instead of the launch directory.
-    Worktree(&'a Path),
     /// A checkout the launch settles only after its preflight (one it creates, or the worktree
     /// a pull request resolves to), so a listed name no other root holds is left to the re-check
     /// a pull-request worktree gets once the launch settles it, else to the exec wrapper's compile.
@@ -2439,7 +2436,7 @@ pub fn preflight_agent_process(
     request: &ExecRequest,
     cwd: &Path,
     host_runtime: Option<&RuntimePaths>,
-    checkout: PreflightCheckout<'_>,
+    checkout: PreflightCheckout,
 ) -> AgentProcessResult<CompiledAgentProcess> {
     compile_agent_process_at(checkout, project_root, request, cwd, host_runtime)
 }

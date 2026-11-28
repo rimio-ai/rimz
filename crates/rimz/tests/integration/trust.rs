@@ -743,6 +743,109 @@ fn qoder_agent_started_from_pr_launch_refuses_the_untrusted_pr_worktree() {
     );
 }
 
+/// Qoder keys trust on the launch directory alone, so a grant on the primary checkout leaves the
+/// pull-request worktree `rimz worktree new --from-pr` cuts beside it undecided. An agent-started
+/// launch with `-w` into that existing tree is preflighted at the tree, and refuses before any pane.
+#[cfg(unix)]
+#[test]
+fn qoder_agent_started_launch_into_an_existing_pr_worktree_refuses_the_untrusted_tree() {
+    if crate::common::git::git_missing() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::git::publish_pr_ref(&env, "refs/pull/1/head");
+    crate::common::git::configure_github_origin_rewrite(&env);
+    let forge = crate::common::write_gh_pr_head_shim(&env, crate::common::gh_same_repo_head());
+    let qoder = env.home_root.join("qoder-bin");
+    std::fs::create_dir_all(&qoder).unwrap();
+    let stub = qoder.join("qodercli");
+    std::fs::write(&stub, "#!/bin/sh\necho 'qodercli 1.1.72'\n").unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        forge.display(),
+        path_with_front(&qoder).to_string_lossy()
+    );
+    let install = env
+        .rimz()
+        .args(["hooks", "install", "qoder"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{install:?}");
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    let settings = env.agent_config_path("qoder");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    let root = env.project_root.canonicalize().unwrap();
+    saved["permissions"] = serde_json::json!({"trustDirectories": [root]});
+    std::fs::write(&settings, saved.to_string()).unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    let checkout = env
+        .rimz()
+        .args(["worktree", "new", "--from-pr", "1"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(checkout.status.success(), "{checkout:?}");
+    crate::common::wait::register_calling_agent(&env);
+    let log = env.home_root.join("mux.log");
+    let output = env
+        .rimz()
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", "launch-session")
+        .args([
+            "--mux",
+            "zellij",
+            "agents",
+            "qoder",
+            "-w",
+            "pr-1",
+            "--bg",
+            "--new-pane",
+        ])
+        .env("PATH", &path)
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let worktree = env
+        .home_root
+        .join("project-worktrees/pr-1")
+        .canonicalize()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr.lines().find_map(|line| line.strip_prefix("error: ")),
+        Some(
+            format!(
+                "agent-started launch refused: qoder has no trust decision for `{0}`; the pane would stop at its folder-trust prompt with nobody watching; ask the user to run `rimz trust grant --agents qoder` in `{0}`, or answer qoder's folder-trust prompt once there; launch from a directory the account already trusts: on `rimz agents`, `--cwd <DIR>` chooses one and dropping `--cwd` uses your own checkout",
+                worktree.display()
+            )
+            .as_str()
+        ),
+        "{stderr}"
+    );
+    let trace = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        !trace.contains("new-pane") && !trace.contains("new-tab"),
+        "a refused launch opens no pane: {trace}"
+    );
+}
+
 #[test]
 fn folder_trust_without_record_uses_the_trusted_project_account() {
     let env = Env::new();

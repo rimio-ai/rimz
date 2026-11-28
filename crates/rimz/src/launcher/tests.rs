@@ -2801,9 +2801,9 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
     .unwrap();
     let mut cell = agent_cell("claude");
     cell.skills = Some(vec!["feat-skill".parse().unwrap()]);
-    let check = |checkout| {
+    let check = |workspace: &crate::ResolvedWorkspace, checkout| {
         check_cell(
-            &workspace,
+            workspace,
             &runtime,
             &cell,
             crate::config::Isolation::Host,
@@ -2818,20 +2818,34 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
         )
         .map(drop)
     };
-    let existing = existing_launch_worktree(&workspace, &config, Some("feat"), false).unwrap();
-    assert_eq!(existing.as_deref(), Some(feat.as_path()));
-    check(crate::harness::launch::PreflightCheckout::Worktree(&feat))
+    let existing = existing_launch_worktree(&workspace, &config, Some("feat"), false)
+        .unwrap()
+        .expect("the feat worktree exists");
+    assert_eq!(existing.worktree_root, feat);
+    assert_eq!(
+        existing
+            .cwd_project_root
+            .as_ref()
+            .map(|root| root.canonicalize().unwrap()),
+        Some(repo.canonicalize().unwrap()),
+        "the tree's folder-trust hint is its repository's primary checkout"
+    );
+    check(&existing, crate::harness::launch::PreflightCheckout::Cwd)
         .unwrap_or_else(|err| panic!("the feat worktree holds the listed skill: {err:#}"));
     for (name, from_pr) in [(Some("fresh"), false), (None, true)] {
-        assert_eq!(
-            existing_launch_worktree(&workspace, &config, name, from_pr).unwrap(),
-            None,
+        assert!(
+            existing_launch_worktree(&workspace, &config, name, from_pr)
+                .unwrap()
+                .is_none(),
             "{name:?} {from_pr}: the launch creates its checkout"
         );
     }
-    check(crate::harness::launch::PreflightCheckout::Pending)
-        .unwrap_or_else(|err| panic!("a checkout yet to exist never reads the caller's: {err:#}"));
-    let err = check(crate::harness::launch::PreflightCheckout::Cwd)
+    check(
+        &workspace,
+        crate::harness::launch::PreflightCheckout::Pending,
+    )
+    .unwrap_or_else(|err| panic!("a checkout yet to exist never reads the caller's: {err:#}"));
+    let err = check(&workspace, crate::harness::launch::PreflightCheckout::Cwd)
         .expect_err("the caller's checkout lacks the listed skill");
     assert!(
         err.to_string().contains("unknown skill 'feat-skill'"),
