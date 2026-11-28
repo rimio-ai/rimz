@@ -207,8 +207,7 @@ impl Fire<'_> {
             }
             None => self.launch_checkout().canonicalize()?,
         };
-        let installed =
-            crate::harness::workflow::Deployed::load(&crate::disk::paths::agents_home())?;
+        let installed = crate::packs::InstalledWorkflows::load(&crate::disk::paths::agents_home())?;
         let dir_of = |name: &str| {
             installed
                 .find(name)

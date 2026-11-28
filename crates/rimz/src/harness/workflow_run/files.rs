@@ -92,22 +92,10 @@ pub(super) fn root(at: &Path) -> Result<Root> {
 
 /// Refuse a script that does not load, by one pass that follows no `workflow` call.
 pub(super) fn check_loads(at: &Path) -> Result<()> {
-    use crate::harness::workflow_script::{Caps, Log, Pass, replay};
     let root = root(at)?;
-    let log = Log::Answers(Vec::new());
-    replay(&Pass {
-        name: "workflow.js",
-        text: &root.text,
-        args: None,
-        log: &log,
-        caps: Caps::PASS,
-        dir: root.dir.as_deref(),
-        reader: None,
-        covered: None,
-        steps: None,
-    })
-    .map(drop)
-    .map_err(|error| anyhow!("the workflow's script does not load: {error}"))
+    crate::harness::workflow_script::loads("workflow.js", &root.text, root.dir.as_deref())
+        .map(drop)
+        .map_err(|error| anyhow!("the workflow's script does not load: {error}"))
 }
 
 /// The reader a pass over the generation directory `at` hands its script engine, and the error
@@ -172,10 +160,85 @@ pub(super) fn reader(
     (Rc::new(reader), broken)
 }
 
+/// What a script is read from.
 enum Source {
+    /// A workflow directory, which holds a `workflow.js`.
     Dir(PathBuf),
     File(PathBuf),
     Text(String),
+}
+
+/// Where the `workflow` call `calling` leads, read as a run reads it: its own text, the
+/// directory an `installed` name leads to, or a path against `calling_dir`, the directory of the
+/// script that makes the call. Refused, in the sentence the call fails with, when it leads to no
+/// script.
+fn callee(
+    calling: &Calling<'_>,
+    calling_dir: Option<&Path>,
+    installed: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<Source, String> {
+    let value = calling.value;
+    let path = match calling.source {
+        WorkflowSource::Script => return Ok(Source::Text(value.to_owned())),
+        WorkflowSource::Name => {
+            installed(value).ok_or_else(|| format!("no installed workflow is named `{value}`"))?
+        }
+        WorkflowSource::Path | WorkflowSource::Run => match calling_dir {
+            _ if Path::new(value).is_absolute() => PathBuf::from(value),
+            Some(base) => base.join(value),
+            None => {
+                return Err(format!(
+                    "`{value}` is a relative path, and the script that calls it has no directory to read it against"
+                ));
+            }
+        },
+    };
+    if path.is_dir() {
+        if crate::disk::paths::workflow_spec_file(&path).is_file() {
+            crate::packs::require_script(&path)?;
+        }
+        Ok(Source::Dir(path))
+    } else if path.is_file() {
+        Ok(Source::File(path))
+    } else {
+        Err(format!(
+            "{} is no workflow file or directory",
+            path.display()
+        ))
+    }
+}
+
+/// The script the `workflow` call `calling` names, read in place where a run reads the copy it
+/// seals, and the directory the calls that script makes read their paths against: the reader of
+/// a replay that starts no run.
+pub(crate) fn read_called(
+    calling: &Calling<'_>,
+    calling_dir: Option<&Path>,
+    installed: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<(Called, Option<PathBuf>), String> {
+    let (script, dir, origin) = match callee(calling, calling_dir, installed)? {
+        Source::Text(text) => {
+            let called = Called {
+                name: "workflow.js".into(),
+                text,
+                dir: None,
+            };
+            return Ok((called, None));
+        }
+        Source::Dir(dir) => (dir.join("workflow.js"), Some(dir.clone()), Some(dir)),
+        Source::File(path) => {
+            let origin = path.parent().map(Path::to_path_buf);
+            (path, None, origin)
+        }
+    };
+    let text = std::fs::read_to_string(&script)
+        .map_err(|error| format!("reading {}: {error}", script.display()))?;
+    let called = Called {
+        name: "workflow.js".into(),
+        text,
+        dir,
+    };
+    Ok((called, origin))
 }
 
 /// Read the script `calling` names and publish its copy, or its refusal, at `dir`.
@@ -191,73 +254,37 @@ fn seal_call(at: &Path, dir: &Path, room: &dyn Room, calling: &Calling<'_>) -> R
         None => store::sealed(&at.join("root"))?,
     }
     .and_then(|sealed| sealed.origin_dir);
-    let value = calling.value;
-    let (outcome, from) = match calling.source {
-        WorkflowSource::Script => (
+    let (outcome, from) = match callee(calling, calling_dir.as_deref(), &|name| {
+        room.installed(name)
+    }) {
+        Ok(Source::Text(text)) => (
             Sealed {
                 name: "workflow.js".to_owned(),
                 origin_dir: None,
                 directory: false,
                 refusal: None,
             },
-            Some(Source::Text(value.to_owned())),
+            Some(Source::Text(text)),
         ),
-        WorkflowSource::Name => match room.installed(value) {
-            Some(found) => (
-                Sealed {
-                    name: "workflow.js".to_owned(),
-                    origin_dir: Some(found.clone()),
-                    directory: true,
-                    refusal: None,
-                },
-                Some(Source::Dir(found)),
-            ),
-            None => (
-                refused(format!("no installed workflow is named `{value}`")),
-                None,
-            ),
-        },
-        WorkflowSource::Path | WorkflowSource::Run => {
-            let path = Path::new(value);
-            let path = match (path.is_absolute(), &calling_dir) {
-                (true, _) => Some(path.to_path_buf()),
-                (false, Some(base)) => Some(base.join(path)),
-                (false, None) => None,
-            };
-            match path {
-                None => (
-                    refused(format!(
-                        "`{value}` is a relative path, and the script that calls it has no directory to read it against"
-                    )),
-                    None,
-                ),
-                Some(path) if path.is_dir() => (
-                    Sealed {
-                        name: "workflow.js".to_owned(),
-                        origin_dir: Some(path.clone()),
-                        directory: true,
-                        refusal: None,
-                    },
-                    Some(Source::Dir(path)),
-                ),
-                Some(path) if path.is_file() => (
-                    Sealed {
-                        name: "workflow.js".to_owned(),
-                        origin_dir: path.parent().map(Path::to_path_buf),
-                        directory: false,
-                        refusal: None,
-                    },
-                    Some(Source::File(path)),
-                ),
-                Some(path) => (
-                    refused(format!(
-                        "{} is no workflow file or directory",
-                        path.display()
-                    )),
-                    None,
-                ),
-            }
-        }
+        Ok(Source::Dir(path)) => (
+            Sealed {
+                name: "workflow.js".to_owned(),
+                origin_dir: Some(path.clone()),
+                directory: true,
+                refusal: None,
+            },
+            Some(Source::Dir(path)),
+        ),
+        Ok(Source::File(path)) => (
+            Sealed {
+                name: "workflow.js".to_owned(),
+                origin_dir: path.parent().map(Path::to_path_buf),
+                directory: false,
+                refusal: None,
+            },
+            Some(Source::File(path)),
+        ),
+        Err(refusal) => (refused(refusal), None),
     };
     // A link out of the workflow, or a source gone or closed to the run, is the call's refusal;
     // any other error is one a later pass may not meet.

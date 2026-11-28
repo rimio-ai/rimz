@@ -837,7 +837,7 @@ fn customize(
         }
         edit_paths.push(match item.kind {
             ItemType::Skills => path.join("SKILL.md"),
-            ItemType::Workflows => paths::workflow_spec_file(&path),
+            ItemType::Workflows => path.join("workflow.js"),
             _ => path,
         });
     }

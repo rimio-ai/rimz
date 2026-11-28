@@ -13,55 +13,12 @@ use super::Interaction;
 use super::workflow_host::WorkflowRoom;
 use crate::config::MachineConfig;
 use crate::disk::paths;
-use crate::harness::workflow::{self, Deployed};
 use crate::harness::workflow_run::{self as engine, Room};
 use crate::ids::WorkflowRunId;
 use crate::store::workflow_run::{Origin, Record, Starter};
 use crate::{ResolvedWorkspace, StatePaths, Store};
 
-/// The definitions a workflow's agent steps resolve against.
-pub fn definitions() -> crate::config::definitions::LoadedDefinitions {
-    let machine = MachineConfig::load_lenient();
-    crate::config::definitions::load(
-        &paths::agents_home(),
-        crate::config::definitions::SkillCheck::Skip,
-        &machine.agents.commands,
-        &MachineConfig::config_path(),
-        &machine.tiers,
-        machine.harness.auto_compact_default(),
-    )
-}
-
-/// The workflows deployed in the agents home and its installed packs.
-pub fn deployed() -> Result<Deployed> {
-    let home = paths::agents_home();
-    Deployed::load(&home).map_err(|error| {
-        anyhow!(
-            "reading {}: {error}",
-            paths::workflows_dir_under(&home).display()
-        )
-    })
-}
-
-/// Where a workflow target leads: a target of one bare path component is a deployed name,
-/// `None` when nothing claims it, and any other target is the directory it spells.
-pub fn definition_dir(target: &Path) -> Result<Option<PathBuf>> {
-    let mut components = target.components();
-    let name = match (components.next(), components.next()) {
-        (Some(std::path::Component::Normal(name)), None) => name,
-        _ => return Ok(Some(target.to_owned())),
-    };
-    let Some(name) = name.to_str() else {
-        return Ok(None);
-    };
-    let deployed = deployed()?;
-    let found = deployed
-        .find(name)
-        .map_err(|conflict| anyhow!("{conflict}"))?;
-    Ok(found.map(Path::to_owned))
-}
-
-/// The refusal for a name no deployed workflow holds.
+/// The refusal for a name no installed workflow holds.
 pub fn not_deployed(name: &Path) -> String {
     let home = paths::workflows_dir_under(&paths::agents_home());
     format!(
@@ -69,23 +26,6 @@ pub fn not_deployed(name: &Path) -> String {
         name.display(),
         home.display()
     )
-}
-
-/// Validate the definition at `dir`: refused with every error, else its warnings.
-pub fn validated(dir: &Path, project_root: Option<&Path>) -> Result<Vec<String>> {
-    let report = workflow::validate(dir, &definitions(), project_root);
-    if !report.errors.is_empty() {
-        bail!(
-            "{}",
-            report
-                .errors
-                .iter()
-                .map(|e| e.message.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
-    Ok(report.warnings.into_iter().map(|w| w.message).collect())
 }
 
 /// Refuses before `action` changes anything when the detached engine could not open the
@@ -107,7 +47,14 @@ fn unwritable_home(error: crate::disk::lock::LockErr, action: &str) -> anyhow::E
 /// The directory an installed workflow `name` resolves to, the RimZ home's before a pack's,
 /// whatever format it holds: none when nothing claims the name.
 pub fn installed_dir(name: &str) -> Result<Option<PathBuf>> {
-    let found = deployed()?
+    let home = paths::agents_home();
+    let installed = crate::packs::InstalledWorkflows::load(&home).map_err(|error| {
+        anyhow!(
+            "reading {}: {error}",
+            paths::workflows_dir_under(&home).display()
+        )
+    })?;
+    let found = installed
         .find(name)
         .map_err(|conflict| anyhow!("{conflict}"))?
         .map(Path::to_owned);
@@ -117,28 +64,23 @@ pub fn installed_dir(name: &str) -> Result<Option<PathBuf>> {
 /// The directory of the installed script workflow `name`: one an installed name resolves to
 /// that holds a `workflow.js`.
 pub(super) fn installed(name: &str) -> Result<Option<PathBuf>> {
-    Ok(installed_dir(name)?.filter(|dir| dir.join(SCRIPT).is_file()))
+    Ok(installed_dir(name)?.filter(|dir| crate::packs::require_script(dir).is_ok()))
 }
 
-const SCRIPT: &str = "workflow.js";
+/// The script the `workflow` call `calling` names, read in place where a run reads a sealed copy
+/// of it, as a run resolves it against `calling_dir`; and the directory the calls that script
+/// makes read their paths against. `rimz workflow try`'s reader.
+pub fn read_called(
+    calling: &crate::harness::workflow_script::Calling<'_>,
+    calling_dir: Option<&Path>,
+) -> Result<(crate::harness::workflow_script::Called, Option<PathBuf>), String> {
+    engine::read_called(calling, calling_dir, &|name| installed(name).ok().flatten())
+}
 
-/// The script of the workflow directory `dir`, refused when it holds none: one that still holds
-/// a `workflow.toml` is a table-format workflow, whose format RimZ no longer runs.
+/// The script of the workflow directory `dir`, refused with the sentence of a table-format one
+/// when it holds none.
 pub fn require_script(dir: &Path) -> Result<PathBuf> {
-    let script = dir.join(SCRIPT);
-    if script.is_file() {
-        return Ok(script);
-    }
-    let table = paths::workflow_spec_file(dir);
-    if table.is_file() {
-        bail!(
-            "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
-             script in {} (`rimz workflow types` prints the globals a script calls)",
-            table.display(),
-            script.display()
-        );
-    }
-    bail!("{}: no {SCRIPT} here", dir.display())
+    crate::packs::require_script(dir).map_err(|refusal| anyhow!("{refusal}"))
 }
 
 /// Where a start's target leads: a target of one bare path component is an installed name,

@@ -39,6 +39,7 @@ mod fake;
 mod tests;
 
 pub(crate) use command::host;
+pub(crate) use files::read_called;
 pub(crate) use room::{Admit, Ending as LaunchEnding, Launched, Look, Pin, Room, Seen};
 
 /// The version of this engine, which a run's record keeps.

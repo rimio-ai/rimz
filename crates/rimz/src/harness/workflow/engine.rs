@@ -596,7 +596,7 @@ fn refuse_existing(
                 && (r.workflow == name
                     || definition
                         .zip(r.spec_dir.as_deref())
-                        .is_some_and(|(new, live)| super::deployed::same_directory(new, live))))
+                        .is_some_and(|(new, live)| super::same_directory(new, live))))
                 || task.is_some_and(|task| r.ran_for(task)))
     }) {
         Some(existing) => Err(WorkflowErr::Exists {

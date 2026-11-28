@@ -1,14 +1,16 @@
 //! `rimz workflow try`: a workflow script replayed over answers written by hand, which starts
 //! nothing.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow};
-use rimz::harness::block::{self, Failure, WorkflowSource};
+use rimz::harness::block::{self, Failure};
 use rimz::harness::workflow_script::{
-    self, Called, Calling, Caps, End, Log, Mark, Outcome, Pass, Progress,
+    self, Calling, Caps, End, Log, Mark, Outcome, Pass, Progress,
 };
 use serde_json::{Value, json};
 
@@ -42,7 +44,11 @@ pub(super) fn run(path: &Path, args: Option<&str>, answers: Option<&Path>) -> Re
         None => Vec::new(),
     };
     let log = Log::Answers(answers.clone());
-    let base = script.parent().map(Path::to_path_buf);
+    let base = dir.map_or_else(
+        || script.parent().map(Path::to_path_buf),
+        |dir| Some(dir.to_path_buf()),
+    );
+    let origins = RefCell::new(BTreeMap::<u64, Option<PathBuf>>::new());
     let name = script
         .file_name()
         .map_or_else(|| "workflow.js".into(), |name| name.to_string_lossy());
@@ -54,7 +60,14 @@ pub(super) fn run(path: &Path, args: Option<&str>, answers: Option<&Path>) -> Re
         caps: Caps::PASS,
         dir,
         reader: Some(Rc::new(move |calling: &Calling<'_>| {
-            called(calling, base.as_deref())
+            let calling_dir = match calling.parent {
+                None => base.clone(),
+                Some(parent) => origins.borrow().get(&parent).cloned().flatten(),
+            };
+            let (called, origin) =
+                rimz::launcher::workflow_start::read_called(calling, calling_dir.as_deref())?;
+            origins.borrow_mut().insert(calling.number, origin);
+            Ok(called)
         })),
         covered: answers.len().checked_sub(1),
         steps: None,
@@ -141,38 +154,4 @@ fn failed(failure: &Failure) -> String {
         (None, None) => String::new(),
     };
     format!("{at}: {}: {}", failure.cause.as_str(), failure.reason)
-}
-
-/// The script a `workflow` call names, read as a run reads it: an installed name's, the call's
-/// own text, or a path against the tried script's directory `base`.
-fn called(calling: &Calling<'_>, base: Option<&Path>) -> Result<Called, String> {
-    let value = calling.value;
-    let path = match calling.source {
-        WorkflowSource::Script => {
-            return Ok(Called {
-                name: "workflow.js".into(),
-                text: value.to_owned(),
-                dir: None,
-            });
-        }
-        WorkflowSource::Name => rimz::launcher::workflow_start::installed_dir(value)
-            .map_err(|error| format!("{error:#}"))?
-            .ok_or_else(|| format!("no installed workflow is named `{value}`"))?,
-        WorkflowSource::Path | WorkflowSource::Run => match base {
-            Some(base) => base.join(value),
-            None => PathBuf::from(value),
-        },
-    };
-    let (script, dir) = if path.is_dir() {
-        (path.join("workflow.js"), Some(path))
-    } else {
-        (path.clone(), path.parent().map(Path::to_path_buf))
-    };
-    let text = std::fs::read_to_string(&script)
-        .map_err(|error| format!("reading {}: {error}", script.display()))?;
-    Ok(Called {
-        name: "workflow.js".into(),
-        text,
-        dir,
-    })
 }

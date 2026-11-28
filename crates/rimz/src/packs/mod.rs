@@ -15,6 +15,9 @@ mod git;
 mod layout;
 mod source;
 pub mod transaction;
+mod workflows;
+
+pub(crate) use workflows::{InstalledWorkflows, require_script};
 
 #[cfg(test)]
 mod tests;

@@ -438,7 +438,7 @@ fn refuse(
         .admit(machine.agents.max_workflow_depth)
         .map_err(|error| error.to_string())?;
     let definitions = agent_definitions();
-    let deployed = super::super::Deployed::load(&crate::disk::paths::agents_home())
+    let deployed = crate::packs::InstalledWorkflows::load(&crate::disk::paths::agents_home())
         .map_err(|error| format!("the deployed workflows could not be read: {error}"))?;
     let mut dirs = Vec::new();
     for entry in entries {

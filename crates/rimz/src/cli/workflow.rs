@@ -653,28 +653,11 @@ fn script_of(target: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
 
 /// `validate`: the script loads, its `meta` first, with no import and no other export.
 fn validate(target: &Path) -> Result<()> {
-    use rimz::harness::workflow_script::{Caps, Log, Pass};
     let (script, dir) = script_of(target)?;
     let text = std::fs::read_to_string(&script)
         .with_context(|| format!("reading {}", script.display()))?;
-    let log = Log::Answers(Vec::new());
-    let replay = rimz::harness::workflow_script::replay(&Pass {
-        name: "workflow.js",
-        text: &text,
-        args: None,
-        log: &log,
-        caps: Caps::PASS,
-        dir: dir.as_deref(),
-        reader: None,
-        covered: None,
-        steps: None,
-    })
-    .map_err(|reason| anyhow!("{}: {reason}", script.display()))?;
-    writeln!(
-        render::out(),
-        "{}: {}",
-        replay.meta.name,
-        replay.meta.description
-    )?;
+    let meta = rimz::harness::workflow_script::loads("workflow.js", &text, dir.as_deref())
+        .map_err(|reason| anyhow!("{}: {reason}", script.display()))?;
+    writeln!(render::out(), "{}: {}", meta.name, meta.description)?;
     Ok(())
 }
