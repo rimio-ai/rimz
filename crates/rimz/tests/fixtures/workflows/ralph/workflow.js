@@ -1,15 +1,14 @@
 // Ralph: one goal built by fresh agents, one plan item at a time, in one worktree, from a
 // goal directory outside the repo that the ralph agent wrote with the user.
 //
-// DESIGN SKETCH, not runnable: no RimZ loads this format yet. It re-implements
-// ~/.agents/factory/workflows/ralph/ in the form ../../design.md defines. Today the loop over
-// milestones and items, the tries per item, and the run's arguments live in checks/ralph.py
-// (pick, question, swept, ended, fault) and its ledger. Here they are the loops and variables
-// of this file. Start it with the goal directory as args.goal, and with a launch cap for the
-// goal.
+// It re-implements the factory's ralph (~/.agents/factory/workflows/ralph/) as a script. There the
+// loop over milestones and items, the tries per item, and the run's arguments live in
+// checks/ralph.py (pick, question, swept, ended, fault) and its ledger. Here they are the loops
+// and variables of this file. Start it with the goal directory as args.goal, and with a launch cap
+// for the goal.
 //
 // ralph.py keeps what only it can know, the facts about the work, behind the entry points this
-// sketch assumes. Each reads the goal from args and the rest from input, in its context file,
+// script assumes. Each reads the goal from args and the rest from input, in its context file,
 // and prints one JSON answer:
 //   todo     unplanned (no valid plan, or specs changed since the plan), ready with the
 //            milestones and items still unbuilt, or built when none is left.
@@ -45,7 +44,7 @@
 // - A run that hits its timeout or its launch cap ends failed, with no report: whoever
 //   resumes it gives it more, and todo says what is left.
 //
-// Rules of today's ralph this sketch leaves out: the spend budget, which spans every run of a
+// Rules of today's ralph this script leaves out: the spend budget, which spans every run of a
 // goal and so stays a ledger of ralph.py, and sign syncing into the goal directory.
 export const meta = {
   name: 'ralph',

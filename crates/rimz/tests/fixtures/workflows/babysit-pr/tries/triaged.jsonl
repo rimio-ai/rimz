@@ -1,0 +1,9 @@
+{"result":1764268800000}
+{"result":{"readings":{"ci":null,"pr":"merged"}}}
+{"result":{"code":0,"stdout":"{\"outcome\":\"needed\"}\n","output":"/runs/step.log"}}
+{"result":{"report":"entries ruled","handle":"yagni"}}
+{"result":{"code":0,"stdout":"{\"outcome\":\"needed\"}\n","output":"/runs/step.log"}}
+{"result":{"report":"entries ruled","handle":"yagni"}}
+{"result":{"code":0,"stdout":"{\"outcome\":\"needed\"}\n","output":"/runs/step.log"}}
+{"result":{"report":"entries ruled","handle":"yagni"}}
+{"result":{"code":0,"stdout":"{\"outcome\":\"none\"}\n","output":"/runs/step.log"}}

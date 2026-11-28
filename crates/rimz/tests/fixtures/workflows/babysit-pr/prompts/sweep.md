@@ -1,0 +1,3 @@
+The team's pull request belongs to this checkout. Inspect its branch's PR and CI, resolve the review findings and failing checks that are yours, and queue it to merge. Read the team's .rimz/team/blackboard.md and .rimz/team/reflect-notes.md when present before changing code. Do not discard a dirty tree left by a stopped sweep: inspect it and deliberately continue or explain it.
+
+The forge's reading is under this brief. The workflow reads the PR again after your turn, so a repeated sweep may find the previous fix or merge already done. If you cannot proceed without the user, ask in your native UI.

@@ -1,0 +1,9 @@
+{"result":1764268800000}
+{"result":{"readings":{"ci":"failed","pr":"open"}}}
+{"result":{"report":"fixed the red check","handle":"sweeper"}}
+{"result":1764279600000}
+{"result":{"readings":{"ci":null,"pr":"merged"}}}
+{"result":{"code":0,"stdout":"{\"outcome\":\"unsure\"}\n","output":"/runs/step.log"}}
+{"result":{"outcome":"triage","answer":"rule the parser entry a bug fix"}}
+{"result":{"report":"two entries ruled","handle":"yagni"}}
+{"result":{"code":0,"stdout":"{\"outcome\":\"none\"}\n","output":"/runs/step.log"}}

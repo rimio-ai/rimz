@@ -1,16 +1,14 @@
 // Steward: one task run over many units by fresh workers, one worker per unit, from a job
 // directory outside the repo that the steward agent wrote.
 //
-// DESIGN SKETCH, not runnable: no RimZ loads this format yet. It re-implements
-// ~/.agents/factory/workflows/steward/ in the form ../../design.md defines. Today a generator
-// script copies the workflow once per job and lane with one work step per worker profile and
-// the job's timeouts, and checks/steward.py (pick, ended, fault) hands out units and counts
-// tries per unit. Here this one file takes the job as an argument, reads its lanes once, and
-// works them side by side in one run, each lane's units in order. Start it with a launch cap
-// for the job: five launches a unit at most (three workers, the answer judge, the review
-// judge).
+// It re-implements the factory's steward (~/.agents/factory/workflows/steward/) as a script. There
+// a generator script copies the workflow once per job and lane with one work step per worker
+// profile and the job's timeouts, and checks/steward.py (pick, ended, fault) hands out units and
+// counts tries per unit. Here this one file takes the job as an argument, reads its lanes once,
+// and works them side by side in one run, each lane's units in order. Start it with a launch cap
+// for the job: five launches a unit at most (three workers, the answer judge, the review judge).
 //
-// steward.py keeps the facts about the work behind the entry points this sketch assumes.
+// steward.py keeps the facts about the work behind the entry points this script assumes.
 // Each reads the job and the batch from args and the rest from input, in its context file,
 // and prints one JSON answer:
 //   lanes   the job's two timeouts and its lanes still due, each with its units still due in
