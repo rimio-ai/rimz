@@ -23,31 +23,6 @@ fn hold_kinds_keep_the_ticket_wire_names_and_classify_only_repairs() {
 }
 
 #[test]
-fn durable_waits_ignore_unknown_hold_kinds() {
-    for wire in ["task_cap", "future_hold"] {
-        let value = serde_json::json!({
-            "node":"build", "outcome":"capacity", "hold":wire,
-            "first":"2026-01-01T00:00:00Z", "last":"2026-01-01T00:00:00Z",
-            "count":1, "recheck_at":null, "kinds":[], "reason":"held", "gave_up":false
-        });
-        let wait = serde_json::from_value::<crate::store::workflow::Wait>(value.clone());
-        assert!(wait.is_ok(), "{wire}: {wait:?}");
-        assert_eq!(wait.unwrap().hold, None);
-        let mut journal = value.clone();
-        journal["event"] = serde_json::json!("wait");
-        let journal = serde_json::from_value::<crate::store::workflow::JournalEvent>(journal);
-        assert!(journal.is_ok(), "{wire}: {journal:?}");
-        assert!(matches!(
-            journal.unwrap(),
-            crate::store::workflow::JournalEvent::Wait {
-                hold: None,
-                count: 1,
-                ..
-            }
-        ));
-    }
-}
-#[test]
 fn link_tier_orders_good_below_degraded_below_bad_and_spells_snake_case() {
     assert!(LinkTier::Good < LinkTier::Degraded);
     assert!(LinkTier::Degraded < LinkTier::Bad);

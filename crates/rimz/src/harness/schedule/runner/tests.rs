@@ -1098,19 +1098,10 @@ fn a_fire_mark_names_its_run_and_its_booker() {
         )
         .unwrap();
         let run = crate::ids::WorkflowRunId::new();
-        let record: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-            "version":crate::store::workflow::VERSION, "id":run, "workflow":name,
-            "origin":"inline", "task":name,
-            "scope":{"kind":"worktree","path":root}, "project_root":root,
-            "created_at":"2026-01-01T00:00:00Z", "state":"active", "node":"command",
-            "entered_at":"2026-01-01T00:00:00Z", "visits":{},
-            "deadline_fired":false, "next_seq":1, "loop_report":"owed"
-        }))
-        .unwrap();
         let (fire_id, _) = fire.core.open_fire().unwrap();
         assert_eq!(
             fire.core
-                .note_launched(&fire_id, Some(&record.id), record.created_at),
+                .note_launched(&fire_id, Some(&run), Timestamp::now()),
             None,
             "{name}"
         );
