@@ -980,7 +980,6 @@ fn recorded_base_replays_and_missing_base_degrades() {
         fast: None,
         agent: Some("reviewer".into()),
         auto_compact: None,
-        notes: Some("20261107/002336Z-loop-review".into()),
         loop_section: Some("Keep the loop brief across relaunches.".into()),
     };
     let resolve = |profiles: &ProfilesConfig| {
@@ -1004,7 +1003,6 @@ fn recorded_base_replays_and_missing_base_degrades() {
     profiles.0.remove("reviewer");
     let bare = resolve(&profiles);
     let expected = crate::agents::LaunchRecord {
-        notes: record.notes.clone(),
         loop_section: record.loop_section.clone(),
         ..Default::default()
     };

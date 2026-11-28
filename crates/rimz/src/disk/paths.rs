@@ -140,7 +140,6 @@ pub enum Class {
     Tmp,
     Shared,
     TeamNotes,
-    AutomationNotes,
     Out,
     Sock,
     Live,
@@ -150,7 +149,7 @@ pub enum Class {
 }
 
 impl Class {
-    pub(crate) const STATE: [Self; 11] = [
+    pub(crate) const STATE: [Self; 10] = [
         Self::Log,
         Self::Records,
         Self::Audit,
@@ -159,7 +158,6 @@ impl Class {
         Self::Tmp,
         Self::Shared,
         Self::TeamNotes,
-        Self::AutomationNotes,
         Self::Out,
         Self::Locks,
     ];
@@ -175,7 +173,6 @@ impl Class {
             Self::Tmp => "tmp",
             Self::Shared => "shared",
             Self::TeamNotes => "team-notes",
-            Self::AutomationNotes => "automation-notes",
             Self::Out => "out",
             Self::Sock => "sock",
             Self::Live => "live",
@@ -210,7 +207,6 @@ pub struct StatePaths {
     /// The room tier every agent reads and writes: `<state>/shared`.
     pub room_shared_dir: PathBuf,
     pub team_notes_dir: PathBuf,
-    pub automation_notes_dir: PathBuf,
     /// RimZ-written results, one `<reader>/` directory per agent they report to.
     pub out_dir: PathBuf,
     pub skills_dir: PathBuf,
@@ -256,69 +252,13 @@ pub struct StatePaths {
 pub struct WorkflowPaths {
     pub home: PathBuf,
     pub record: PathBuf,
-    pub journal: PathBuf,
-    /// An inline run's definition root: the text its loop fire generated and every file beside
-    /// it, written at the start. A deployed run has none and reads its deployed directory.
-    pub definition: PathBuf,
-    pub work: PathBuf,
-    pub context: PathBuf,
 }
 
 impl WorkflowPaths {
-    pub fn notes(&self) -> PathBuf {
-        self.work.join("notes")
-    }
-
-    pub fn check_log(&self, seq: u64) -> PathBuf {
-        self.work.join(format!("{seq}.check.log"))
-    }
-
-    pub fn step_log(&self, seq: u64) -> PathBuf {
-        self.work.join(format!("{seq}.step.log"))
-    }
-
-    pub fn signs(&self, step: Option<&str>) -> PathBuf {
-        let dir = self.work.join("signs");
-        match step {
-            Some(step) => dir.join(format!("{step}.md")),
-            None => dir,
-        }
-    }
-
-    pub fn claim(&self, seq: u64) -> PathBuf {
-        self.work.join(format!("{seq}.claim.json"))
-    }
-
-    /// The run's history as rendered when it left the live directory.
-    pub fn history(&self) -> PathBuf {
-        self.home.join("history.txt")
-    }
-
-    /// Where a path the run recorded under one of its homes is under this one: a home that moves
-    /// to the finished directory keeps every file at the same place within it. A path outside
-    /// the run's homes is returned as recorded.
-    pub fn relocate(&self, recorded: &Path) -> PathBuf {
-        let Some(id) = self.home.file_name() else {
-            return recorded.to_path_buf();
-        };
-        let mut components = recorded.components();
-        while let Some(component) = components.next() {
-            if component.as_os_str() == id {
-                return self.home.join(components.as_path());
-            }
-        }
-        recorded.to_path_buf()
-    }
-
     fn at(home: PathBuf) -> Self {
-        let work = home.join("work");
         Self {
             record: home.join("record.json"),
-            journal: home.join("journal.jsonl"),
-            definition: home.join("definition"),
-            context: work.join("context.json"),
             home,
-            work,
         }
     }
 }
@@ -361,14 +301,6 @@ pub fn workflow_spec_file(dir: &Path) -> PathBuf {
     dir.join("workflow.toml")
 }
 
-pub fn workflow_runs_under(home: &Path) -> Result<Vec<(StatePaths, WorkflowPaths)>> {
-    workflow_runs_under_impl(home, false)
-}
-
-pub(crate) fn workflow_runs_under_strict(home: &Path) -> Result<Vec<(StatePaths, WorkflowPaths)>> {
-    workflow_runs_under_impl(home, true)
-}
-
 /// Every room under `home` whose workspace record names its id.
 pub fn recorded_rooms_under(home: &Path) -> Result<Vec<StatePaths>> {
     let ws = workspaces_dir_under(home);
@@ -379,25 +311,6 @@ pub fn recorded_rooms_under(home: &Path) -> Result<Vec<StatePaths>> {
             Some(StatePaths::under_named(id, name, home))
         })
         .collect())
-}
-
-fn workflow_runs_under_impl(home: &Path, strict: bool) -> Result<Vec<(StatePaths, WorkflowPaths)>> {
-    let mut runs = Vec::new();
-    for state in recorded_rooms_under(home)? {
-        let homes = match state.workflow_runs() {
-            Ok(homes) => homes,
-            Err(error) if !strict => {
-                tracing::warn!(path = %state.root.display(), %error, "skipping room with unreadable workflow homes");
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        for paths in homes {
-            runs.push((state.clone(), paths));
-        }
-    }
-    runs.sort_by(|a, b| a.1.home.cmp(&b.1.home));
-    Ok(runs)
 }
 
 impl StatePaths {
@@ -595,7 +508,6 @@ impl StatePaths {
             agents_dir: owned_dir.join("agents"),
             room_shared_dir: Class::Shared.path_under(&root),
             team_notes_dir: Class::TeamNotes.path_under(&root),
-            automation_notes_dir: Class::AutomationNotes.path_under(&root),
             out_dir: Class::Out.path_under(&root),
             skills_dir: cache_dir.join("skills"),
             ssh_config_copies_dir: cache_dir.join("ssh-config"),

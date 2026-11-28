@@ -59,7 +59,6 @@ struct Launch {
     label: Option<String>,
     /// The agent kinds the target routes to; empty for a team or a workflow.
     kinds: Vec<String>,
-    warnings: Vec<String>,
 }
 
 /// Book `booking` in the caller's room, owned by the caller.
@@ -204,8 +203,7 @@ fn book_as(
     let catalog = TaskCatalog::load(Some(&root))?;
     refuse_held_name(&catalog, &args.name, &entry.booked_by)?;
     catalog.replace_machine(&args.name, &entry)?;
-    let mut warnings = launch.warnings;
-    warnings.extend(idle_warning(booking));
+    let mut warnings: Vec<String> = idle_warning(booking).into_iter().collect();
     warnings.extend(timer_warning());
     Ok(Start {
         warnings,
@@ -403,7 +401,6 @@ fn launch(
                 timeout: None,
                 label: None,
                 kinds,
-                warnings: Vec::new(),
             })
         }
         ScheduleTarget::Team(team) => {
@@ -441,7 +438,6 @@ fn launch(
                 timeout: None,
                 label: None,
                 kinds: Vec::new(),
-                warnings: Vec::new(),
             })
         }
         ScheduleTarget::Workflow(run) => workflow_launch(args.worktree.as_deref(), run),
@@ -467,7 +463,6 @@ fn launch(
                 })
                 .transpose()?,
             kinds: Vec::new(),
-            warnings: Vec::new(),
         }),
     }
 }
@@ -517,7 +512,6 @@ fn workflow_launch(worktree: Option<&str>, run: &WorkflowArgs) -> Result<Launch,
         timeout: None,
         label: None,
         kinds: Vec::new(),
-        warnings: Vec::new(),
     })
 }
 

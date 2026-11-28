@@ -724,7 +724,7 @@ const SIDEBAR_GRAPH_NEEDLES: [&str; 6] = [
 /// Harness files the sidebar graph reaches that carry a banned name in
 /// production code. Each is a finding of its own, left for its own change: the
 /// gate walks through these files and searches the rest of the graph.
-const SIDEBAR_GRAPH_EXEMPT: [(&str, &str); 8] = [
+const SIDEBAR_GRAPH_EXEMPT: [(&str, &str); 4] = [
     (
         "crates/rimz/src/harness/ancestry.rs",
         "adds a method to the store writer's launch login type",
@@ -734,28 +734,12 @@ const SIDEBAR_GRAPH_EXEMPT: [(&str, &str); 8] = [
         "takes the store writer's launch identity type",
     ),
     (
-        "crates/rimz/src/harness/plan.rs",
-        "builds and matches the store writer's launch login type",
-    ),
-    (
         "crates/rimz/src/harness/run.rs",
         "carries the store writer's launch login and calls both run-wake senders",
     ),
     (
         "crates/rimz/src/harness/run/peer.rs",
         "imports the store writer's delivery ack match and calls the run-wake sender",
-    ),
-    (
-        "crates/rimz/src/harness/task_login.rs",
-        "resolves the store writer's launch login type",
-    ),
-    (
-        "crates/rimz/src/harness/workflow/engine.rs",
-        "builds the store writer's launch login and defines the workflow run-wake sender",
-    ),
-    (
-        "crates/rimz/src/harness/workflow/mod.rs",
-        "re-exports the workflow run-wake sender",
     ),
 ];
 

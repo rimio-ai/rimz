@@ -35,171 +35,6 @@ fn runtime_for(paths: &StatePaths) -> RuntimePaths {
 }
 
 #[test]
-fn workflow_turn_stops_keep_the_run_open_until_a_clean_end() {
-    use crate::store::run::StoppedTurnDisposition;
-
-    for (signal, disposition) in [
-        (
-            LifecycleSignal::TurnEnded {
-                errored: true,
-                parked_on_background: false,
-                turn_id: None,
-            },
-            StoppedTurnDisposition::Failed,
-        ),
-        (
-            LifecycleSignal::TurnInterrupted { turn_id: None },
-            StoppedTurnDisposition::Canceled,
-        ),
-    ] {
-        for resume in [
-            turn_started(),
-            LifecycleSignal::ToolUsed {
-                effect: ToolEffect::Observed,
-                name: None,
-                native_key: None,
-                turn_id: None,
-            },
-            LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind: crate::agents::AskKind::Permission,
-                ask_id: None,
-                detail: None,
-                native_key: None,
-            },
-            turn_end("leader").signal,
-        ] {
-            let (_dir, _paths, mut record) = setup();
-            record.workflow = Some(crate::agents::WorkflowAttemptRef {
-                run: crate::ids::WorkflowRunId::new(),
-                seq: 1,
-                role: crate::agents::WorkflowAttemptRole::Step,
-            });
-            record.agent_id = Some("leader".into());
-            record.parked_at = Some(record.started_at);
-            let now = record.started_at + Duration::from_secs(1);
-            let mut observation =
-                AgentLifecycleObservation::new(Some("leader".into()), signal.clone());
-            assert_eq!(
-                fold_lifecycle(
-                    &mut record,
-                    "claude",
-                    &observation,
-                    None,
-                    None,
-                    now,
-                    now,
-                    None,
-                    false
-                ),
-                LifecycleFold::Updated,
-            );
-            assert_eq!(record.status, RunStatus::Running);
-            assert_eq!(record.completed_at, None);
-            assert_eq!(record.parked_at, None);
-            let stopped = record.stopped_turn.as_ref().unwrap();
-            assert_eq!((stopped.at, stopped.disposition), (now, disposition));
-            observation.signal = resume;
-            fold_lifecycle(
-                &mut record,
-                "claude",
-                &observation,
-                None,
-                None,
-                now,
-                now,
-                None,
-                false,
-            );
-            assert!(record.stopped_turn.is_none());
-            observation.signal = turn_end("leader").signal;
-            fold_lifecycle(
-                &mut record,
-                "claude",
-                &observation,
-                None,
-                None,
-                now,
-                now,
-                None,
-                false,
-            );
-            assert_eq!(record.status, RunStatus::Completed);
-        }
-    }
-}
-
-#[test]
-fn workflow_session_stops_are_evidence_until_work_resumes() {
-    for signal in [
-        LifecycleSignal::TurnEnded {
-            errored: true,
-            parked_on_background: false,
-            turn_id: None,
-        },
-        LifecycleSignal::TurnInterrupted { turn_id: None },
-    ] {
-        let (_dir, _paths, mut record) = setup();
-        record.lifecycle = RunLifecycle::Session;
-        record.workflow = Some(crate::agents::WorkflowAttemptRef {
-            run: crate::ids::WorkflowRunId::new(),
-            seq: 1,
-            role: crate::agents::WorkflowAttemptRole::Step,
-        });
-        let now = record.started_at;
-        let mut observation = AgentLifecycleObservation::new(Some("leader".into()), signal);
-        fold_lifecycle(
-            &mut record,
-            "claude",
-            &observation,
-            None,
-            None,
-            now,
-            now,
-            None,
-            false,
-        );
-        assert_eq!(record.status, RunStatus::Running);
-        assert!(record.stopped_turn.is_some());
-        observation.signal = turn_started();
-        assert_eq!(
-            fold_lifecycle(
-                &mut record,
-                "claude",
-                &observation,
-                None,
-                None,
-                now,
-                now,
-                None,
-                false
-            ),
-            LifecycleFold::Updated,
-        );
-        assert!(record.stopped_turn.is_none());
-    }
-}
-
-#[test]
-fn workflow_budget_parks_never_settle_runs() {
-    for lifecycle in [RunLifecycle::Turn, RunLifecycle::Session] {
-        let (_dir, paths, mut record) = setup();
-        record.lifecycle = lifecycle;
-        record.status = RunStatus::Running;
-        record.workflow = Some(crate::agents::WorkflowAttemptRef {
-            run: crate::ids::WorkflowRunId::new(),
-            seq: 1,
-            role: crate::agents::WorkflowAttemptRole::Step,
-        });
-        create(&paths, &record).unwrap();
-        let (parked, wrote) =
-            budget_exceeded(&paths, &runtime_for(&paths), &record.run_id, Some(1.25)).unwrap();
-        assert!(!wrote, "workflow budget parks keep {lifecycle:?} runs open");
-        assert_eq!(parked, record);
-    }
-}
-
-#[test]
 fn session_lifecycle_keeps_hooks_open_and_follows_conversation_rows() {
     use crate::store::run::RunLifecycle;
 
@@ -3199,11 +3034,11 @@ fn fail_step_refusal_fails_turn_and_session_runs_without_waking_workflow() {
         let runtime = RuntimePaths::under(record.workspace_id.clone(), runtime_dir.path()).unwrap();
         runtime.ensure_dirs().unwrap();
         let workflow = crate::ids::WorkflowRunId::new();
-        std::fs::create_dir_all(paths.workflow(&workflow).record).unwrap();
-        record.workflow = Some(crate::agents::WorkflowAttemptRef {
+        std::fs::create_dir_all(paths.workflow_run(&workflow).record).unwrap();
+        record.workflow_step = Some(crate::store::workflow_run::Pin {
             run: workflow,
-            seq: 1,
-            role: crate::agents::WorkflowAttemptRole::Step,
+            step: 1,
+            attempt: 1,
         });
         match case {
             "turn_pending" => {}
@@ -4768,7 +4603,7 @@ fn a_turn_end_settles_a_held_run_at_once() {
 #[test]
 fn runs_outside_the_window_fold_an_interrupt_as_before() {
     type Shape = fn(&mut RunRecord);
-    let shapes: [(&str, Shape); 5] = [
+    let shapes: [(&str, Shape); 4] = [
         ("print", |record| record.subagent = false),
         ("peer", |record| {
             record.peer = Some(crate::store::run::PeerRun {
@@ -4778,13 +4613,6 @@ fn runs_outside_the_window_fold_an_interrupt_as_before() {
         }),
         ("session", |record| {
             record.lifecycle = RunLifecycle::Session;
-        }),
-        ("workflow", |record| {
-            record.workflow = Some(crate::agents::WorkflowAttemptRef {
-                run: crate::ids::WorkflowRunId::new(),
-                seq: 1,
-                role: crate::agents::WorkflowAttemptRole::Step,
-            });
         }),
         ("team", |record| {
             record.team = Some(crate::store::run::TeamRun {
@@ -5008,12 +4836,11 @@ enum End {
     ExpiredHold,
     StrandedPark,
     LimitPark,
-    UnservedWorkflow,
     Budget,
 }
 
 impl End {
-    const ALL: [End; 9] = [
+    const ALL: [End; 8] = [
         End::Cancel,
         End::Fail,
         End::Kill,
@@ -5021,7 +4848,6 @@ impl End {
         End::ExpiredHold,
         End::StrandedPark,
         End::LimitPark,
-        End::UnservedWorkflow,
         End::Budget,
     ];
 
@@ -5069,16 +4895,6 @@ impl End {
             )
             .unwrap()
             .expect("an unclaimed park fails"),
-            End::UnservedWorkflow => {
-                record.workflow = Some(crate::agents::WorkflowAttemptRef {
-                    run: crate::ids::WorkflowRunId::new(),
-                    seq: 1,
-                    role: crate::agents::WorkflowAttemptRole::Step,
-                });
-                create(paths, &record).unwrap();
-                cancel_unserved_workflow_run(store, &id).unwrap();
-                load(paths, &id).unwrap()
-            }
             End::Budget => budget_exceeded(paths, runtime, &id, None).unwrap().0,
         };
         assert!(ended.status.is_terminal(), "{self:?} ends the run");
@@ -5336,21 +5152,6 @@ fn a_refused_transition_leaves_a_priced_run_untouched() {
         "a superseded pane"
     );
     assert_eq!(load(paths, &record.run_id).unwrap(), record);
-
-    let (_dir, store, mut record) = priced_store(Some(0.5));
-    record.workflow = Some(crate::agents::WorkflowAttemptRef {
-        run: crate::ids::WorkflowRunId::new(),
-        seq: 1,
-        role: crate::agents::WorkflowAttemptRole::Step,
-    });
-    record.provider_pid = Some(std::process::id());
-    create(store.paths(), &record).unwrap();
-    cancel_unserved_workflow_run(&store, &record.run_id).unwrap();
-    assert_eq!(
-        load(store.paths(), &record.run_id).unwrap(),
-        record,
-        "a live provider"
-    );
 
     let (_dir, store, mut record) = priced_store(Some(0.5));
     let (paths, runtime) = (store.paths(), store.runtime_paths());
@@ -5793,160 +5594,6 @@ fn a_withdrawn_message_park_completes_with_the_parked_answer() {
         assert_eq!(failed.failure_tail.as_deref(), Some(STRANDED_PARK_REASON));
         socket.recv(&mut frame).unwrap();
     }
-}
-
-#[test]
-fn releasing_a_workflow_frees_every_pin_of_that_run_and_nothing_else() {
-    use crate::agents::{WorkflowAttemptRef, WorkflowAttemptRole};
-    use crate::store::run::{StoppedTurn, StoppedTurnDisposition};
-
-    let (dir, paths, base) = setup();
-    let runtime = RuntimePaths::under(base.workspace_id.clone(), &dir.path().join("rt")).unwrap();
-    let store = Store::open(paths.clone(), runtime).unwrap();
-    let stranded = crate::ids::WorkflowRunId::new();
-    let other = crate::ids::WorkflowRunId::new();
-    let pin = |run: &crate::ids::WorkflowRunId, seq, role| WorkflowAttemptRef {
-        run: run.clone(),
-        seq,
-        role,
-    };
-    let rows = [
-        ("leader", Some(pin(&stranded, 1, WorkflowAttemptRole::Step))),
-        ("judge", Some(pin(&stranded, 2, WorkflowAttemptRole::Judge))),
-        (
-            "earlier",
-            Some(pin(&stranded, 3, WorkflowAttemptRole::Step)),
-        ),
-        (
-            "reassigned",
-            Some(pin(&other, 1, WorkflowAttemptRole::Step)),
-        ),
-        ("unrelated", None),
-    ];
-    for (agent, workflow) in &rows {
-        let mut observation =
-            AgentLifecycleObservation::new(Some((*agent).into()), LifecycleSignal::Registered);
-        observation.launch.workflow = workflow.clone();
-        store
-            .append_event(&crate::EventEnvelope::agent_lifecycle(
-                paths.workspace_id.clone(),
-                "rimz-test",
-                "claude",
-                "SessionStart",
-                &observation,
-            ))
-            .unwrap();
-    }
-    let run = |agent: &str, workflow: Option<WorkflowAttemptRef>, status, lifecycle| {
-        let mut record = RunRecord::new(
-            base.workspace_id.clone(),
-            AgentKind::new_unchecked("claude"),
-            PermissionMode::Auto,
-            "step".into(),
-            dir.path().into(),
-        );
-        record.agent_id = Some(agent.into());
-        record.workflow = workflow;
-        record.status = status;
-        record.lifecycle = lifecycle;
-        record.report_to = ReportTo::Nobody;
-        create(&paths, &record).unwrap();
-        record
-    };
-    let mut leader = run(
-        "leader",
-        rows[0].1.clone(),
-        RunStatus::Running,
-        RunLifecycle::Turn,
-    );
-    leader.parked_at = Some(leader.started_at);
-    leader.parked_on = Some(crate::store::run::ParkCause::Message);
-    leader.stopped_turn = Some(StoppedTurn {
-        at: leader.started_at,
-        disposition: StoppedTurnDisposition::Failed,
-    });
-    create(&paths, &leader).unwrap();
-    let judge = run(
-        "judge",
-        rows[1].1.clone(),
-        RunStatus::Pending,
-        RunLifecycle::Turn,
-    );
-    let earlier = run(
-        "earlier",
-        rows[2].1.clone(),
-        RunStatus::Running,
-        RunLifecycle::Session,
-    );
-    let settled = run(
-        "earlier",
-        Some(pin(&stranded, 0, WorkflowAttemptRole::Step)),
-        RunStatus::Completed,
-        RunLifecycle::Turn,
-    );
-    let foreign = run(
-        "reassigned",
-        rows[3].1.clone(),
-        RunStatus::Running,
-        RunLifecycle::Turn,
-    );
-
-    let released = release_workflow(&store, &stranded, "rimz-test").unwrap();
-    let mut names = released
-        .iter()
-        .map(|agent| agent.agent_id.as_str().to_owned())
-        .collect::<Vec<_>>();
-    names.sort();
-    assert_eq!(names, ["earlier", "judge", "leader"]);
-    for (open, status) in [
-        (&leader, RunStatus::Running),
-        (&judge, RunStatus::Pending),
-        (&earlier, RunStatus::Running),
-    ] {
-        let record = load(&paths, &open.run_id).unwrap();
-        assert_eq!(record.workflow, None, "{:?}", open.agent_id);
-        assert_eq!(
-            record.lifecycle,
-            RunLifecycle::Session,
-            "{:?}",
-            open.agent_id
-        );
-        assert!(record.keep, "{:?}", open.agent_id);
-        assert_eq!(record.status, status, "release ends nothing");
-        assert_eq!(
-            record.parked_at, None,
-            "no park is left for the strand check"
-        );
-        assert_eq!(record.parked_on, None);
-        assert_eq!(record.stopped_turn, None);
-    }
-    assert_eq!(
-        load(&paths, &settled.run_id).unwrap(),
-        settled,
-        "a terminal run is left alone"
-    );
-    assert_eq!(load(&paths, &foreign.run_id).unwrap(), foreign);
-    let audit = store.audit_rows().unwrap();
-    let pins = rows
-        .iter()
-        .map(|(agent, _)| {
-            audit
-                .find("claude", &AgentSessionId::from(*agent))
-                .unwrap()
-                .workflow
-                .clone()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(pins, [None, None, None, rows[3].1.clone(), None]);
-
-    let before = list(&paths).unwrap();
-    assert!(
-        release_workflow(&store, &stranded, "rimz-test")
-            .unwrap()
-            .is_empty(),
-        "a second release finds nothing to release"
-    );
-    assert_eq!(list(&paths).unwrap(), before, "and writes nothing");
 }
 
 #[test]

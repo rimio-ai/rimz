@@ -58,10 +58,8 @@ pub(super) fn run_dir(state: &crate::StatePaths, checkout: &Path) -> Option<Path
 }
 
 pub(super) fn run_team(run: &Path) -> Option<String> {
-    match crate::store::notes::Kind::read(run).ok()? {
-        crate::store::notes::Kind::Team { team, .. } => Some(team),
-        _ => None,
-    }
+    let crate::store::notes::Kind::Team { team, .. } = crate::store::notes::Kind::read(run).ok()?;
+    Some(team)
 }
 
 /// Reads an offset stamp by its own offset, and a legacy offset-less stamp in `zone`.

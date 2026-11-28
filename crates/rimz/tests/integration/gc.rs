@@ -75,7 +75,7 @@ fn gc_transcript_retention_expires_both_histories_independently_of_older_than() 
             class.get("bytes_retained").is_some(),
             matches!(
                 class["class"].as_str(),
-                Some("audit" | "transcript" | "team-notes" | "automation-notes")
+                Some("audit" | "transcript" | "team-notes")
             )
         );
     }
@@ -1442,7 +1442,7 @@ fn gc_fanout_does_not_pin_its_arming_directory() {
 }
 
 #[test]
-fn gc_skips_worktrees_when_another_rooms_workflow_record_cannot_be_read() {
+fn gc_skips_worktrees_when_another_rooms_workflow_runs_cannot_be_listed() {
     if git_missing() {
         return;
     }
@@ -1456,37 +1456,44 @@ fn gc_skips_worktrees_when_another_rooms_workflow_record_cannot_be_read() {
     let tree = env.home_root.join("project-worktrees/followup");
     let other = env.home_root.join("other");
     env.record(&other);
-    let paths = env
-        .state_path_for(&other)
-        .workflow(&rimz::ids::WorkflowRunId::new());
+    let state = env.state_path_for(&other);
+    let dry_run_skip = || {
+        let output = env
+            .rimz()
+            .args(["gc", "--dry-run", "--json"])
+            .assert()
+            .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.get_output().stdout).unwrap();
+        report["worktrees"]["skipped"].clone()
+    };
+    assert_ne!(dry_run_skip(), "workflow_runs_unavailable");
+    // A run record this RimZ cannot read might hold the tree, so it stops the sweep.
+    let paths = state.workflow_run(&rimz::ids::WorkflowRunId::new());
     std::fs::create_dir_all(&paths.home).unwrap();
-    // A record that holds no JSON object protects nothing and no longer stops the sweep.
     std::fs::write(&paths.record, "broken JSON").unwrap();
-    let output = env
-        .rimz()
-        .args(["gc", "--dry-run", "--json"])
-        .assert()
-        .success();
-    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
-    assert_ne!(report["worktrees"]["skipped"], "workflow_runs_unavailable");
+    assert_eq!(dry_run_skip(), "workflow_runs_unavailable");
     assert!(tree.exists());
-    // A record that cannot be read at all still does: a directory fails the read for any uid.
-    std::fs::remove_file(&paths.record).unwrap();
-    std::fs::create_dir(&paths.record).unwrap();
+    // So does a runs directory that cannot be listed: a file fails the listing for any uid.
+    let runs = state.workflow_runs_dir();
+    std::fs::remove_dir_all(&runs).unwrap();
+    std::fs::write(&runs, "").unwrap();
     let output = env.rimz().args(["gc", "--json"]).assert().success();
     let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     assert_eq!(report["worktrees"]["skipped"], "workflow_runs_unavailable");
     assert!(tree.exists());
-    env.rimz().arg("gc").assert().success().stdout(
-        contains("workflow runs unavailable").and(contains(paths.record.display().to_string())),
-    );
+    env.rimz()
+        .arg("gc")
+        .assert()
+        .success()
+        .stdout(contains("workflow runs unavailable").and(contains(runs.display().to_string())));
     env.rimz()
         .args(["worktree", "sweep", "--dry-run"])
         .assert()
         .failure()
         .stderr(
             contains("reading protection facts before sweeping worktrees")
-                .and(contains(paths.record.display().to_string())),
+                .and(contains(runs.display().to_string())),
         );
     env.rimz()
         .args(["worktree", "cleanup"])

@@ -56,7 +56,6 @@ pub(crate) mod session_death;
 pub(crate) mod sidecar;
 pub mod snapshot;
 pub mod subagent_context;
-pub mod workflow;
 pub mod workflow_run;
 pub mod writer;
 
@@ -138,8 +137,6 @@ pub enum StoreErr {
     RunStore(#[from] run::RunStoreErr),
     #[error(transparent)]
     CallStore(#[from] call::CallStoreErr),
-    #[error(transparent)]
-    WorkflowStore(#[from] workflow::WorkflowStoreErr),
     #[error(transparent)]
     WorkflowRunStore(#[from] workflow_run::WorkflowRunStoreErr),
     #[error(transparent)]

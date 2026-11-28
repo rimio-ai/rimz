@@ -596,10 +596,6 @@ fn replacement_posture(
     cell.launch.isolation = agent.isolation;
     let record = cell.launch.record.get_or_insert_with(Default::default);
     record.agent = Some(alias.into());
-    record.notes = agent
-        .record
-        .as_ref()
-        .and_then(|record| record.notes.clone());
     record.loop_section = agent
         .record
         .as_ref()
@@ -786,7 +782,6 @@ mod tests {
             fast: Some(true),
             agent: None,
             auto_compact: None,
-            notes: Some("20261107/002336Z-loop-review".into()),
             loop_section: None,
         }));
         let mut record = serde_json::to_value(&agent.record).unwrap();
@@ -804,11 +799,6 @@ mod tests {
         assert_eq!(kind.as_str(), "codex");
         assert_eq!(posture.launch.model.as_deref(), Some("gpt-6.1-sol"));
         assert_eq!(posture.launch.effort.as_deref(), Some("medium"));
-        assert_eq!(
-            posture.launch.record.as_ref().unwrap().notes,
-            agent.record.as_ref().unwrap().notes,
-            "changing the provider must keep this run's notes"
-        );
         assert_eq!(posture.launch.fast, None);
         assert_eq!(
             serde_json::to_value(&posture.launch.record).unwrap()["loop_section"],

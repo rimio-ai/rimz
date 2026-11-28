@@ -44,7 +44,6 @@ pub struct LeaderRun {
     /// cell.
     pub loop_booked_by: Vec<crate::agents::LaunchedBy>,
     pub loop_on: Option<crate::config::CheckOn>,
-    pub workflow: Option<crate::agents::WorkflowAttemptRef>,
     /// The step of a script's run this launch is made for, stamped on its run.
     pub workflow_step: Option<crate::store::workflow_run::Pin>,
     pub reminder_section: Option<crate::harness::launch::ReminderSection>,
@@ -333,7 +332,6 @@ fn open_fresh(
             record.retry_of.clone_from(&leader.retry_of);
             record.loop_task.clone_from(&leader.loop_task);
             record.loop_fire.clone_from(&leader.loop_fire);
-            record.workflow.clone_from(&leader.workflow);
             record.workflow_step.clone_from(&leader.workflow_step);
             record.reader.clone_from(&leader.reader);
             // A read-only child, and one whose launch text rides its prompt (composed before
@@ -378,8 +376,7 @@ fn open_fresh(
                 .as_ref()
                 .map_or(&fresh.loop_fire, |leader| &leader.loop_fire),
         );
-        if let Some(leader) = &leader {
-            request.launch.workflow.clone_from(&leader.workflow);
+        if leader.is_some() {
             if fresh.soft_name
                 && let AgentLaunchName::Explicit(name) = &request.name
             {

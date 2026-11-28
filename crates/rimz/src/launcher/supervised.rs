@@ -30,7 +30,6 @@ pub(super) fn prepare_run_layout(
     supervised
         .description
         .clone_from(&request.launch.cohort.description);
-    supervised.workflow.clone_from(&leader.workflow);
     supervised.workflow_step.clone_from(&leader.workflow_step);
     supervised.loop_task.clone_from(&leader.loop_task);
     supervised.loop_fire.clone_from(&leader.loop_fire);
@@ -227,8 +226,7 @@ fn prepare(
         .and_then(|(channel, snapshot)| {
             crate::address::channel_team(&snapshot.agents, channel).map(|team| (channel, team))
         });
-    let (layout, team_name, inferred_lane, leader_index) = if let Some((args, leader)) = &run_layout
-    {
+    let (layout, team_name, inferred_lane, leader_index) = if let Some((args, _)) = &run_layout {
         let finalized = resolve_finalized_layout(
             snapshot.as_ref(),
             &machine_config,
@@ -261,7 +259,6 @@ fn prepare(
             })
             .enumerate()
         {
-            cell.launch.workflow.clone_from(&leader.workflow);
             if index == leader_index && cell.launch.mode.is_none() {
                 let adapter = crate::agents::find_definition(&cell.kind)
                     .with_context(|| format!("unknown agent kind `{}`", cell.kind))?;
@@ -762,7 +759,6 @@ fn prepare(
             loop_fire: request.loop_fire.clone(),
             loop_booked_by: request.loop_booked_by.clone(),
             loop_on: request.loop_on,
-            workflow: request.workflow.clone(),
             workflow_step: request.workflow_step.clone(),
             reminder_section: request.reminder_section.clone(),
             throttle_turn: None,

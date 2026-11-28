@@ -2237,7 +2237,7 @@ pub(super) fn logs(args: LogsArgs, globals: &GlobalFlags) -> Result<()> {
     Ok(())
 }
 
-/// Whether a task's fires start workflow runs: a shell row's one-node run, or a workflow
+/// Whether a task's fires start workflow runs: a shell row's command run, or a workflow
 /// row's run of its workflow.
 fn runs_workflows(task: &LoadedTask) -> bool {
     task.action().is_ok_and(|action| {
@@ -2265,12 +2265,9 @@ fn name_workflow_runs(rows: &mut [list::WorkflowRunRow], root: &Path, globals: &
     context.root = None;
     let home = crate::cli::workflow_view::resolve::caller(&context);
     for row in rows {
-        let command = crate::cli::workflow_view::resolve::command(
-            "show",
-            &[row.id.as_str()],
+        let command = crate::cli::workflow_view::resolve::show_command(
+            row.id.as_str(),
             (home.as_ref().map(|home| home.project_root.as_path()) != Some(root)).then_some(root),
-            None,
-            &[],
         );
         row.named(row.id.to_string(), command);
     }

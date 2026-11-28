@@ -308,7 +308,6 @@ pub(super) fn agent_event_key(event: &FoldEvent<'_>) -> Option<(AgentKind, Agent
         EventKind::AgentLaunch(payload) => payload.agent_id.clone(),
         EventKind::AgentAttach(payload) => payload.agent_id.clone(),
         EventKind::AgentLaunchWarnings(payload) => payload.agent_id.clone(),
-        EventKind::AgentWorkflowCleared(payload) => payload.agent_id.clone(),
         EventKind::AgentTune(payload) => payload.agent_id.clone(),
         EventKind::AgentSoftCompactClaimed(claim) => claim.agent_id.clone(),
         _ => return None,
@@ -398,17 +397,6 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
             }
             EventKind::AgentLifecycle(payload) => {
                 state.reduce_lifecycle_event(envelope, payload);
-            }
-            EventKind::AgentWorkflowCleared(payload) => {
-                let key = (
-                    AgentKind::new_unchecked(envelope.source.clone()),
-                    payload.agent_id.clone(),
-                );
-                if let Some(agent) = state.map.get_mut(&key)
-                    && agent.workflow.as_ref() == Some(&payload.workflow)
-                {
-                    agent_mut(agent).workflow = None;
-                }
             }
             EventKind::Message { method, payload } => {
                 stamp_message(&mut state.map, *method, payload, envelope.timestamp);
@@ -1091,9 +1079,6 @@ fn fold_launch_params(state: &mut AgentState, launch: &LaunchParams, registratio
     if let Some(automation) = &launch.automation {
         state.automation = Some(automation.clone());
     }
-    if let Some(workflow) = &launch.workflow {
-        state.workflow = Some(workflow.clone());
-    }
     if let Some(predecessor) = &launch.molted_from {
         state.molted_from = Some(predecessor.clone());
     }
@@ -1251,7 +1236,6 @@ fn strip_root_launch_identity(state: &mut AgentState) {
     state.loop_booked_by.clear();
     state.loop_on = None;
     state.loop_fire = None;
-    state.workflow = None;
     state.tune = Default::default();
     state.automation = None;
     state.launch_group = None;
@@ -1550,7 +1534,6 @@ fn inherit_launch_identity(
         .clone_from(&predecessor.loop_booked_by);
     successor.loop_on = predecessor.loop_on;
     successor.loop_fire.clone_from(&predecessor.loop_fire);
-    successor.workflow.clone_from(&predecessor.workflow);
     successor.tune.clone_from(&latest.tune);
     successor.automation.clone_from(&predecessor.automation);
     successor.launch_group.clone_from(&predecessor.launch_group);
@@ -1623,11 +1606,6 @@ fn assemble_launch_state(
     }
     state.launch_bound |= payload.state == AgentLaunchState::Bound;
     fold_launch_params(&mut state, &payload.launch, false);
-    if payload.state == AgentLaunchState::Bound
-        && let Some(prior) = prior
-    {
-        state.workflow.clone_from(&prior.workflow);
-    }
     state.mode = payload.launch.mode;
     if let Some(pane_id) = &payload.pane_id {
         state.pane = Some(PaneRef::from_id(pane_id.clone()));

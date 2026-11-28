@@ -287,7 +287,6 @@ upward-dependencies = [
 # empty_dir::Decision and decide replace the public prepare entry point (+1 net).
 # The molt standing and role predicates left with the molt chain; LaunchHolders took their place.
 # pricing::cache_rewarm_cost_usd shares the spending cache-write price with the sidebar producer (+1).
-# WorkflowAttemptRef/Role share workflow identity; HeadlessError/Kind are gone, their slack kept.
 # AgentState::is_child_session shares child eligibility between resume guards and exit hints (+1).
 # account::cached_usage_read_at shares cache timestamps with doctor without a CLI codec (+1).
 # SignalSet::ASK_RESOLVED lets adapters declare the Hermes ask-close lifecycle signal (+1).
@@ -1040,7 +1039,7 @@ reason = "`RESTRICTED_FIX`: One saved-untrusted remediation shared by library re
 [[verdict]]
 kind = "item"
 key = "launcher::trust::preflight"
-reason = "One warning/refusal verdict for launch, relaunch, a session workflow step's takeover and room start; the CLI renders returned notices."
+reason = "One warning/refusal verdict for launch, relaunch and room start; the CLI renders returned notices."
 
 [[verdict]]
 kind = "item"
@@ -1838,7 +1837,7 @@ allowed-dependencies = [
 # join and the pull request lane's demand, as bookings_path does for bookings (+1).
 # A workflow run's home and the files under it (`WorkflowRunPaths`, its fields and accessors,
 # `StatePaths::workflow_run`, `StatePaths::workflow_runs_dir`) (+7).
-surface-budget = 358
+surface-budget = 356
 
 [[verdict]]
 kind = "item"
@@ -1883,7 +1882,7 @@ allowed-dependencies = ["disk", "proc", "utils"]
 # warnings; exclude_command is the one quoted exclude command the three item producers advertise (+2).
 # breaks_line shares one_line's character set with the project unread-key check, which writes
 # those characters as TOML escapes in a rendered key (+1).
-# InstalledWorkflows and require_script move here from harness::workflow: the one lookup of an
+# InstalledWorkflows and require_script: the one lookup of an
 # installed workflow and its table-format refusal, for the start, the loop runner, and the
 # inventory (+2).
 surface-budget = 57
@@ -2531,10 +2530,8 @@ path = "crates/rimz/src/harness"
 # The trunk's molt re-export is gone; its slack stays in the workflow budget.
 # Shared spend ladder, fresh-offer facts, and redemption selection (+13).
 # The headless launch module (HeadlessProfile, its stages, errors, admit and AdmittedLaunch) is gone; its slack stays.
-# Workflow AttemptHost, StepLaunch, Occupancy, Observed, LaunchFailure and wake_run cross the CLI seam (+6).
 # Agent identity/head/compose/prepare_end/launch/finish share private orchestration;
 # Transition stage_agent_end/settle_agent/step_wait replace the old step/stub helpers.
-# workflow::advance_args shares detached argv; WhenExpr::blocking_evidence formats typed window readings (+2).
 # Workflow transition and supervised-step accounting share a private emission seam (+2).
 # ScopeRoots and ScopeRoots::path resolve workflow scope across CLI and loop admission (+2).
 # hibernate::Check::{summary,fix} carry producer-owned remedies to doctor without changing JSON (+2).
@@ -2641,13 +2638,12 @@ path = "crates/rimz/src/harness"
 # The neutral homes (`check_run`, `signal`, `throttle`, `when` and the rest) kept their items' surface once the trunk's fleet-report items took the slack they fitted in before (+3).
 # workflow::observe projects an observed agent attempt in the library for the CLI host (+1).
 # workflow::{Cohort, stop_cohort, detach_cohort, leader} pick the agents an attempt's stop, detach, push and forward reach; one fits the slot workflow::leader_turn left.
-# AttemptHost::{orphan, leader_session, start_groups}, workflow::{orphan, launch_groups}, and throttle::StartGroup close the engine's reads around the attempt host (+6).
 # harness::lanes and its LaneErr, CallerLane, LaneRequest, decide, team_lane, directory_channel and admit_worktree_name replace spec::resolve_room_channel and the channel module as the one lane constructor.
 # deadline::interrupt_expired and run::{hold_interrupted_turn, expire_interrupt} let the timeout helper stamp, expire and settle an interrupted subagent turn's hold (+3).
 # run::release_rung gives back a stop rung the helper's interrupt could not deliver (+1).
 # harness::notes and its NotesErr, AddRequest, Added, ListRequest, Note, Listing, add and list own the home-wide note store behind `rimz notes` (+9).
 # harness::notes::RIMZ_KEYS gives `rimz notes list --filter help` the header keys the filter names.
-# throttle::probe_queue_lock lets workflow run, resume, extend, and restart refuse an unwritable home (+1).
+# throttle::probe_queue_lock lets workflow run and resume refuse an unwritable home (+1).
 # deadline::stop_claimed lets message delivery withdraw a deadline stop whose run no longer holds the stop rung (+1).
 # schedule::attention moves the loop task verdict out of the CLI for loop list, loop watch, and the sidebar: Attention, Hold with of_wait, Facts, TaskFacts, decide, parked_overrides, run_summary, parked_words, since_wait_armed, fired, capacity_waits, RoomReadings with new and observe, BlockingTerm, TaskReading, ReadContext, and read_room; its inputs run_log::ProcessExit with of and LoopRunRecord::exit_label, TaskActionKind::text, TaskCatalog::load_room_lenient, and the when items below come with it.
 # WhenExpr::closed_pr_term names the closed pull request that raises the loop verdict's pr_closed cause (+1).
@@ -2656,8 +2652,6 @@ path = "crates/rimz/src/harness"
 # cache_keepalive::RoomCapacities and RoomCapacities::{new, window_spent} share one capacity reading per pass across the cache ping and idle and smart compaction (+3).
 # RoomCapacities::compaction_blocked reads the pass's credits cache once for both compactions (+1).
 # team_prompt::SHIPPED_REFLECT and team_prompt::reflect_copy_path let team loads and explain resolve and label the shipped `reflect` consensus piece (+2).
-# workflow::{StartArgs, Advance, parse_when} and AttemptHost::machine_gated carry a start's capacity choice and give-up from the CLI to admission (+5).
-# run::release_workflow lets a stranded workflow run's agents go on as kept session runs, for the workflow pass and cancel (+1).
 # run_log::{QuietFires, with_quiet}, QuietFires::streak_beside and TaskHistory::acting carry a task's quiet-fire summary to the loop CLI and merge it into the streak (+4).
 # run_log::try_collect_run and workflow::reconcile_args let the table-format workflow pass report a run (+2).
 # schedule::attention::read_catalog, when::forge_branch and CiSource::branch_pr give the sidebar's bookings lane the loop's verdicts and a booking's pull request reading (+3).
@@ -2769,8 +2763,7 @@ path = "crates/rimz/src/harness"
 # by the loop views and started by the launcher the binary registers; `run_log::report_text`, the
 # words of a run's ending its agent starter and its fire's booker are sent (+3 net).
 # `run::held_step_run` is the one reading of the step a relaunch carries, for restart, molt, and resume (+1).
-# `workflow_run::read_called`, which `rimz workflow try` reads a called script with (+1).
-surface-budget = 1540
+surface-budget = 1420
 
 [[verdict]]
 kind = "item"
@@ -2884,71 +2877,6 @@ reason = "The machine load's set-wide check keeps only the namespace collisions 
 
 [[verdict]]
 kind = "item"
-key = "harness::workflow::Observation"
-reason = "The engine explicitly requests locked leader-turn eligibility only for a session's rest-check decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::observe"
-reason = "The attempt host reads the run record, room snapshot, asks and window resets; the library decides what the observed attempt means."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Cohort"
-reason = "A stop or detach returns the agents the host acts on beside the children the attempt reports."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::stop_cohort"
-reason = "The library decides which agents an attempt's stop reaches; the CLI host cancels the run and stops them."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::detach_cohort"
-reason = "The library decides which pins an attempt's detach clears and which agents it reports live; the CLI host clears them."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::leader"
-reason = "The CLI host finds a run's leader row for push-back and signal forwarding by the library's rule."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Starting"
-reason = "The CLI resolves who starts a run and at what depth before the engine creates anything, and the engine refuses a start past the depth limit."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::starting"
-reason = "One rule picks a start's starter and depth from the enclosing run and the calling agent, for the CLI and the engine's tests alike."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::launch_groups"
-reason = "The start-group resolver stays in the library; the CLI attempt host's start_groups delegates to it."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::budget_refusal"
-reason = "The budget gate's first read of a workflow launch stays in the library; the CLI attempt host's budget_refusal delegates to it."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::refuse_overlap"
-reason = "A start names the run holding its slot before its trust read, by the same overlap rule `create` applies."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::orphan"
-reason = "The lookup of a dead launcher's unpublished supervised run stays in the library; the CLI attempt host's orphan delegates to it."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::LeaderTurn"
-reason = "A rest-check observation carries the leader's fresh turn identity and rest decision, read by `observe`, to the workflow engine."
-
-[[verdict]]
-kind = "item"
 key = "harness::schedule::attention"
 reason = "The loop task verdict is decided once, in the sidebar graph, for loop list, loop watch, and the sidebar."
 
@@ -3010,7 +2938,7 @@ reason = "A task's active runs waiting on capacity, for the verdict and the CLI'
 [[verdict]]
 kind = "item"
 key = "harness::schedule::attention::run_in_progress"
-reason = "The one answer to whether a task has a run in progress: the run lock, or an Active workflow run created after the acting result (any, with none), for list, watch, show, logs, and the read-only reader."
+reason = "The one answer to whether a task has a run in progress: the run lock, or a live workflow run created after the acting result (any, with none), executing before held, for list, watch, show, logs, and the read-only reader."
 
 [[verdict]]
 kind = "item"
@@ -3140,7 +3068,7 @@ reason = "Both worktree launch doorways share landed memo, Git inspection, and a
 [[verdict]]
 kind = "item"
 key = "harness::takeover::read"
-reason = "Session-step takeover and workflow admission share owned-worktree discovery and occupancy over their caller-supplied runtime-scoped snapshot and card-status reader, treating spent provider pauses as settled."
+reason = "The worktree entry check reads owned-worktree occupancy over its caller-supplied runtime-scoped snapshot and card-status reader, treating spent provider pauses as settled."
 
 [[verdict]]
 kind = "item"
@@ -3222,17 +3150,16 @@ path = "crates/rimz/src/ids.rs"
 # `WorkspaceDirName` names workspace dirs beside the `WorkspaceId` they hold.
 # `MessageId::successor` keeps boundary claim commits in per-card FIFO order.
 # HoldKind and needs_fix share typed throttle causes across records and renderers (+2).
-# HoldKind::deserialize_optional keeps unknown durable hold kinds readable (+1).
 # Lane, LaneHome, LaneName, InvalidLane, and their readings, builders, and adoption type the stored lane (+18).
 # LaneName::dashed makes a directory name a lane name for every reader.
 # TeamInstanceId::new, team, lane and lane_text build and read team#lane as team plus lane name,
-# and serialize_lane, deserialize_lane and lenient_lane_name decode a record's stored lane
+# and lenient_lane_name decodes a record's stored lane
 # without failing it (+7).
 # TaskId and FireId (new, parse, task) name a loop task and its fires (+3).
 # MessageId::shown, AskId::shown, MessageToken, AskToken (parse, newest) and InvalidIdToken give
 # the CLI the short ids agents read and type back (+9).
 # MessageId::derived gives a message a writer may deliver again one id, which the queue takes once.
-surface-budget = 110
+surface-budget = 107
 
 [[module]]
 path = "crates/rimz/src/lane.rs"
@@ -3285,8 +3212,7 @@ path = "crates/rimz/src/launcher"
 # child_resume::reopen_child and ReopenChildOutcome reopen an ended launched child without a message (+2).
 # The workflow facade (`workflow_start`): start, advance, wake, cancel, resume, host, the installed
 # lookup, the script and target checks, and `waiting_on_user`, which the CLI and MCP tools call (+7).
-# `workflow_start::read_called`: `rimz workflow try` resolves a nested `workflow` call as a run does (+1).
-surface-budget = 218
+surface-budget = 217
 
 [[verdict]]
 kind = "item"
@@ -3491,12 +3417,12 @@ reason = "One launch interaction preserves typed notices and the existing unatte
 [[verdict]]
 kind = "item"
 key = "launcher::prepare_layout"
-reason = "Preparation precedes a session step's takeover; execution owns live-room layout effects."
+reason = "Preparation refuses before any effect; execution owns live-room layout effects."
 
 [[verdict]]
 kind = "item"
 key = "launcher::execute"
-reason = "Preparation precedes a session step's takeover; execution owns live-room layout effects."
+reason = "Preparation refuses before any effect; execution owns live-room layout effects."
 
 [[verdict]]
 kind = "item"
@@ -4177,7 +4103,7 @@ upward-dependencies = [
 # whole_ancestor_pids gives runtime owner records the whole-or-empty parent chain the pane binder compares (+1).
 # `kill_owned_group`, the group kill by process identity the table engine and a script run's
 # command host share (+1).
-surface-budget = 159
+surface-budget = 158
 
 [[verdict]]
 kind = "item"
@@ -4923,7 +4849,6 @@ path = "crates/rimz/src/store"
 # group_partition shares active/external/inactive ordering with frozen layouts (+1).
 # GroupPartition types that shared order (+1).
 # workflow::VERSION shares the current run-record fence with the engine (+1).
-# run::{StoppedTurn, StoppedTurnDisposition} preserve workflow stop evidence without ending a run (+2).
 # workflow::PushBack and Store::queue_message_once retain idempotent workflow delivery (+2).
 # workflow::Restart carries one manual launch's optional continued session (+1).
 # Store::retire_message cancels obsolete workflow prompts, including unconfirmed sends (+1).
@@ -4965,9 +4890,6 @@ path = "crates/rimz/src/store"
 # store::run::CancelReason and its label record and print why RimZ canceled a run (+1).
 # RunRecord::definition_dir resolves the directory every reader takes a run's definition from (+1).
 # RunRecord::ran_for on the finished-run header selects a task's runs by the fire's task id (+1).
-# store::workflow::KeyVisits records each item key's share of a step's visits (+1).
-# store::workflow::Errored, Hold and HoldStop record a step's errored turn and the stop holding it,
-# and Hold::needs_you and Hold::label decide NEEDS YOU and name the hold for every view (+5).
 # AttemptKind::owns_agent names the attempts that end through the stop protocol, an agent step's or a judge's (+1).
 # SidebarAwaitedAgent is one agent a card's subagent wait awaits beyond its own children (+1).
 # RunFire::evidence hands a run's command steps and agent prompts the fire's trigger evidence (+1).
@@ -4980,10 +4902,6 @@ path = "crates/rimz/src/store"
 # store::message::read_record finds a compaction continue's command anywhere in the queue or history (+1).
 # SidebarUpload carries the paste upload row the upload lane folds into the snapshot (+1).
 # store::message::paste_order is the one batch paste order the send path and the aligner share (+1).
-# workflow::RunStarter, ReportMark::owes_report and RunRecord::owes_report record who started a run
-# and whether it owes an agent its report (+3).
-# store::workflow::stamp_report_message keeps one report message id on a run across retries, and
-# RunStarter::is_agent matches an agent row against the starter's launch (+2).
 # RunRecord::needs_you, calls_you and live_attempts give the workflow list, wait and the
 # workflow.waiting signal one NEEDS YOU reading (+3).
 # A run's owed agent starter is read for the occupancy that leaves it out (+1).
@@ -4997,7 +4915,6 @@ path = "crates/rimz/src/store"
 # The open-runs listing serves harness::run's open team and peer run lookups (+1).
 # ingress::drain_lag and HookDrainLag carry the oldest unapplied hook frame to the sidebar fold (+2).
 # The hand-off compaction premise is judged by message::premise through the record.
-# store::workflow::state_word is the one state word of a workflow run, for the CLI and the MCP join.
 # ingress::peek_pending and Wait::answered_by_check let the limit census read rest lock-free (+2).
 # Store::set_terminal_path saves the terminal PATH a user's room entry ran on, for hosted workflow children (+1).
 # AgentCard carries background scripts as CardScript labels, admitted at the view clock by shown_scripts (+1).
@@ -5025,9 +4942,6 @@ path = "crates/rimz/src/store"
 # load, create, commit, and seal operations the run engine calls (+32).
 # `idle_stop::arm_unless_pending`, the locked book that keeps a close booked during a rest
 # stay's first turn (+1).
-# RunAddress::{selects, newest}, RunNames (new, of_project, select, shown) and workflow_command
-# give the CLI and the MCP tools one run address rule and one quoting of the commands they print
-# (+8).
 # `Pin`, `Starter`, `Record::owed`, `waits_on_user`, and `list`: the launch pin, who started a
 # run, its report debt, the user-wait predicate, and the listing the tick and views read (+5).
 # `Starter::{is_agent, fire}`, `Record::{give_up, runs_task_command}`, `Origin::label`,
@@ -5035,9 +4949,7 @@ path = "crates/rimz/src/store"
 # user-wait readings the loop views, owed reports, the sidebar, and worktree protection share,
 # less the old sidebar node types (+9 net).
 # `workflow_run::Record::holds` is the one reading of a held step, for the engine sweep and relaunches (+1).
-# `Record::{needs_tick, place}`: whether the tick wakes a run, and where a step reads and runs (+2).
-# `workflow_run::seat_launch`: a team seat's launch as a team step's launches name it (+1).
-surface-budget = 782
+surface-budget = 653
 
 [[verdict]]
 kind = "item"
@@ -5874,7 +5786,7 @@ reason = "Store checkpoints publish into existing, validated runtime directories
 [[module]]
 path = "crates/rimz/src/store/gc"
 # The lifetime-class sweeps read owner liveness (store::runtime, agents), ended rows
-# (store::snapshot), and run status (store::run, store::workflow, store::workflow_run) to apply the owned-class grace.
+# (store::snapshot), and run status (store::run, store::workflow_run) to apply the owned-class grace.
 allowed-dependencies = [
     "(crate)",
     "agents",
@@ -5887,7 +5799,6 @@ allowed-dependencies = [
     "store::run",
     "store::runtime",
     "store::snapshot",
-    "store::workflow",
     # An ended script run's home is collected past the owned grace, and a live one holds its notes.
     "store::workflow_run",
     "wakeup",
@@ -6151,9 +6062,8 @@ allowed-dependencies = [
 # `mcp_server` builds RimZ's MCP server once for the argv channel and an agent file (+1).
 # ExecRequest::mcp_capabilities is the one served set the launch plan and its reminders read,
 # without the subagent tool for a subagent child (+1).
-# ExecRequest::is_judge is the one judge rule for the launch plan and the served set (+1).
-# ExecRequest::cannot_delegate is the one rule that keeps rimz-subagents from a child and a
-# judge, read by the served set and the reminder's capability set (+1).
+# ExecRequest::cannot_delegate is the one rule that keeps rimz-subagents from a child, read by
+# the served set and the reminder's capability set (+1).
 # ExecRequest is the one reader of a `capabilities:` grant: skill_callable, served_marks,
 # mcp_list, and skill_grant serve the reminder, the plan, and both skill enforcers (+4).
 # ENV_SELF_COMPACT_TOOL tells the hook-context hook its launch serves the self-compaction tool (+1).
@@ -6220,8 +6130,6 @@ allowed-dependencies = [
     "sandbox",
     # Compile reads a launch's workflow step pin from its run record.
     "store::run",
-    # Compile reads the pinned run's definition folder for workflow environment pins.
-    "store::workflow",
     "workspace",
     "worktree",
 ]
@@ -6291,14 +6199,12 @@ allowed-dependencies = [
 # Host readers share the crate-private cached listing wrapper (+1).
 # A molting leader's open team run follows its launch id, its kind set where the fold rebinds it.
 # settle_session_exit settles provider-exit spend before waking a session run (+1).
-# cancel_unserved_workflow_run rechecks rebirth liveness at the locked mutation (+1).
 # describes_latest_turn decides when `agents wait` reads a live peer's ended run (+1).
 # fail_limit_park fails a limit-parked child's run under the lock, for the park-notice helper (+1).
 # hand_over stamps the run `rimz agents restart` hands to its replacement wrapper (+1).
 # fail_if_owned lets the exec wrapper fail its run only while its pane still owns it (+1).
 # hold_interrupted_turn and expire_interrupt stamp and settle an interrupted subagent turn's hold for the timeout helper; one fits the slack left before (+1).
 # release_rung restores a claimed stop rung the helper's interrupt could not deliver (+1).
-# release_workflow lets a stranded workflow run's agents go on as kept session runs, for the workflow reconcile pass and cancel (+1).
 # subagent is the one subagent request the CLI and the MCP subagent tool build (+1).
 # fail_step_refusal lets the in-pane launch step fail its own run with a start-capped reason without waking (+1).
 # wake_workflow lets the host exec wrapper send the deferred workflow wake once the child exits (+1).
@@ -6325,15 +6231,7 @@ kind = "item"
 key = "harness::run::wake_workflow"
 reason = "The host exec wrapper sends the deferred workflow wake once a child exits with an already-terminal run, reusing the single workflow-wake lookup in run.rs."
 
-[[verdict]]
-kind = "item"
-key = "harness::run::release_workflow"
-reason = "A stranded workflow run's open supervised runs become kept Session runs with no workflow link under their own locked updates, then each exact agent pin is cleared; nothing is signaled, closed or canceled."
 
-[[verdict]]
-kind = "item"
-key = "harness::run::cancel_unserved_workflow_run"
-reason = "Rebirth cancels rosterless workflow runs only after checking provider and wrapper liveness under the mutation lock."
 
 [[verdict]]
 kind = "item"
@@ -6538,85 +6436,10 @@ allowed-dependencies = [
 surface-budget = 15
 
 [[module]]
-path = "crates/rimz/src/harness/workflow"
-# The workflow engine decides what a run does and imports nothing from the loop scheduler:
-# `harness::schedule` stays off this list, and the scheduler collects a finished run from its
-# record's typed outcome. `packs` resolves the pack tier of workflow names (InstalledWorkflows).
-allowed-dependencies = [
-    "(crate)",
-    "address",
-    "agents",
-    "child_process",
-    "config",
-    "config::definitions",
-    "config::effective",
-    "diag",
-    "diag::record",
-    "disk::atomic",
-    "disk::lock",
-    "disk::paths",
-    "disk::summary",
-    "harness::assist_log",
-    "harness::budget",
-    "harness::check_run",
-    "harness::duration",
-    "harness::hook_drain",
-    "harness::idle_stop",
-    "harness::lanes",
-    "harness::launch",
-    "harness::loop_task",
-    "harness::name",
-    "harness::plan",
-    "harness::prompt_compose",
-    "harness::prose",
-    "harness::run",
-    "harness::scratch",
-    "harness::signal",
-    "harness::spec",
-    "harness::takeover",
-    "harness::task_login",
-    "harness::throttle",
-    "harness::when",
-    "harness::when::condition",
-    "ids",
-    "packs",
-    "proc",
-    "store",
-    "store::event",
-    "store::ingress",
-    "store::notes",
-    "store::run",
-    "store::workflow",
-    "store::writer",
-    "utils::time",
-    "workspace",
-    "workspace::record",
-    "worktree",
-]
-# observe projects an observed agent attempt for the CLI host (+1).
-# Cohort, stop_cohort, detach_cohort and leader pick the agents an attempt's stop, detach, push and forward reach; one fits the slot leader_turn left.
-# AttemptHost::{orphan, leader_session, start_groups}, orphan and launch_groups close the engine's reads around the attempt host (+5).
-# admit and Inadmissible: run start, each advance read, resume, extend, restart, the signal wake and the workflow CLI's waiting report share one admission (+2).
-# When carries a workflow time from its spelling to the instant a run resolves it (+1).
-# submit lets a judge's `rimz workflow submit` answer its check through the engine (+1).
-# AttemptHost::budget_refusal and budget_refusal let the engine hold a launch the budget gate would refuse (+2).
-# Limited moves here from store::workflow, an in-memory observation no record stores (+1).
-# Starting and starting resolve a start's starter and depth before anything is created (+2).
-# AttemptHost::committed hands the host each committed run edge once the lock is released (+1).
-# join_report lets the loop collection store a started run's ending on its runs step (+1).
-# refuse_overlap lets a start name the run holding its slot before its trust read (+1).
-# extend and Extension record a `rimz workflow extend` grant and name the step it raised (+2).
-# started_runs_running names the runs a cancel leaves going, for the CLI receipt and the MCP stop (+1).
-# join moves the workflow wait's look and poll from the CLI so the MCP join shares them (+9).
-# session_waits_for_user lets the limit census ask whether a session step waits for the user (+1).
-# `check_start_input` is the one reading of a run's start input, for the command and the tool (+1).
-surface-budget = 119
-
-[[module]]
 path = "crates/rimz/src/harness/block"
 # The block types a workflow script and the MCP tools share. It reaches neither the loop scheduler
 # nor either workflow engine, and `mcp` imports it rather than the reverse, so
-# `harness::schedule`, `harness::workflow`, and `mcp` stay off this list.
+# `harness::schedule` and `mcp` stay off this list.
 allowed-dependencies = [
     # `pub(in crate::harness)` names the crate root.
     "(crate)",
@@ -6662,8 +6485,7 @@ surface-budget = 86
 [[module]]
 path = "crates/rimz/src/harness/workflow_script"
 # The script engine replays a script over a log and starts nothing: it reads the block types and
-# grammars and nothing else of the crate, so `harness::schedule`, `harness::workflow`, and `mcp`
-# stay off this list.
+# grammars and nothing else of the crate, so `harness::schedule` and `mcp` stay off this list.
 allowed-dependencies = [
     # `pub(in crate::harness)` names the crate root.
     "(crate)",
@@ -6682,7 +6504,7 @@ surface-budget = 18
 path = "crates/rimz/src/harness/workflow_run"
 # The run engine advances a script's run through its record and the room it is handed: it reads
 # the script engine, the block types, the shared command runner, and its store record, so
-# `harness::schedule`, `harness::throttle`, `harness::workflow`, `launcher`, `mux`, and `mcp`
+# `harness::schedule`, `harness::throttle`, `launcher`, `mux`, and `mcp`
 # stay off this list (R21).
 allowed-dependencies = [
     # `pub(in crate::harness)` names the crate root.
@@ -6711,7 +6533,7 @@ surface-budget = 20
 [[module]]
 path = "crates/rimz/src/harness/check_run"
 # Neutral home of the hosted subprocess check runner the scheduler and the engine share;
-# it reaches neither `harness::schedule` nor `harness::workflow`.
+# it does not reach `harness::schedule`.
 allowed-dependencies = [
     "(crate)",
     "harness::loop_task",
@@ -6728,9 +6550,9 @@ surface-budget = 21
 
 [[module]]
 path = "crates/rimz/src/harness/duration.rs"
-# Neutral leaf holding the duration grammar of workflow definitions and their start limits.
-# `When`, `parse_when`, and `When::resolve`: the workflow time a deadline or a `give_up` takes,
-# here so `harness::block` checks it without reaching `harness::workflow` (+3).
+# Neutral leaf holding the duration grammar of workflow script blocks.
+# `When`, `parse_when`, and `When::resolve`: the workflow time a `give_up` takes,
+# here so `harness::block` checks it without reaching an engine (+3).
 allowed-dependencies = [
     "(crate)",
     "utils::time",
@@ -6757,14 +6579,8 @@ surface-budget = 7
 
 [[module]]
 path = "crates/rimz/src/harness/name.rs"
-# Neutral leaf holding the name grammar loop tasks, workflows, and workflow nodes share.
+# Neutral leaf holding the name grammar of loop tasks.
 allowed-dependencies = []
-surface-budget = 2
-
-[[module]]
-path = "crates/rimz/src/harness/prose.rs"
-# Neutral leaf holding the prose helpers that loop rows and workflow briefs share.
-allowed-dependencies = ["(crate)"]
 surface-budget = 2
 
 [[module]]
@@ -6785,7 +6601,7 @@ surface-budget = 25
 
 [[module]]
 path = "crates/rimz/src/harness/takeover"
-# Neutral checkout occupancy shared by loop takeover and workflow admission.
+# Neutral checkout occupancy for the worktree entry check.
 allowed-dependencies = [
     "address",
     "agents",
@@ -6817,33 +6633,27 @@ allowed-dependencies = [
     "(crate)",
     "address",
     "agents",
-    "agents::state",
     "config",
     "disk::atomic",
     "disk::lock",
     "disk::paths",
     "disk::usage",
     "harness::check_run",
-    "harness::duration",
     "harness::loop_task",
-    # The limit census asks the workflow rules whether a session step waits for the user.
-    "harness::workflow",
     "ids",
     "proc",
     "proc::memory",
     "proc::pressure",
     "store",
     "store::runtime",
-    "store::workflow",
     "utils::path",
     "utils::size",
     "utils::time",
     "workspace",
     "worktree",
 ]
-# probe_queue_lock lets workflow run, resume, extend, and restart refuse an unwritable home (+1).
-# release_stopped frees the machine turn of a launch its workflow stopped before it reported (+1).
-surface-budget = 43
+# probe_queue_lock lets workflow run and resume refuse an unwritable home (+1).
+surface-budget = 36
 
 [[module]]
 path = "crates/rimz/src/harness/when"
@@ -6856,7 +6666,6 @@ allowed-dependencies = [
     "config::effective",
     "forge::pr_state",
     "harness::scratch",
-    "harness::signal",
     "ids",
     "proc",
     "store::snapshot",
@@ -6870,7 +6679,7 @@ allowed-dependencies = [
 # condition::ROOM_CLOSED gives every surface one wording for readings paused by a closed room (+1).
 # Verdict::unread_reasons gives every surface one reason for each forge term that reads nothing (+1).
 # WindowReadings::resets names when each window a condition reads next resets (+1).
-surface-budget = 57
+surface-budget = 54
 
 [[module]]
 path = "crates/rimz/src/harness/schedule/runner.rs"
@@ -6892,7 +6701,6 @@ allowed-dependencies = [
     "harness::signal",
     "harness::task_login",
     "harness::when",
-    "harness::workflow",
     # `loop stop` cancels a fire's workflow run through the argv the run engine owns.
     "harness::workflow_run",
     "ids",
@@ -6926,7 +6734,7 @@ surface-budget = 70
 [[verdict]]
 kind = "item"
 key = "harness::throttle::StartGroup"
-reason = "An attempt host names the start groups it returns to workflow admission; their fields stay harness-private."
+reason = "A start candidate names the start groups the throttle checks; their fields stay harness-private."
 
 [[verdict]]
 kind = "item"
@@ -9785,11 +9593,6 @@ reason = "Workflow run, resume, extend, and restart refuse before changing anyth
 
 [[verdict]]
 kind = "item"
-key = "harness::throttle::release_stopped"
-reason = "The workflow engine frees the machine turn of a launch it stopped before the provider reported, so the next start does not wait for the turn ceiling."
-
-[[verdict]]
-kind = "item"
 key = "disk::lock::LOCK_TIMEOUT"
 reason = "Sidebar refresh usage tests compare their timeout budgets to this crate-visible constant; atlas private would break those test callers. (pass 19b)."
 
@@ -11122,21 +10925,6 @@ reason = "Listing and removal receipts share a run's stable id and readable addr
 kind = "item"
 key = "worktree::ProtectionSet::insert_workflow_run"
 reason = "Callers supply workflow pins just like task and board pins; containment and deduplication stay in the worktree domain."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunRead"
-reason = "Automatic reclamation requires every workflow fact while explicit decisions retain readable facts best-effort."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::unfinished_under"
-reason = "Removal callers read unfinished runs across every room through the strict record codec, without a second parser."
-
-[[verdict]]
-kind = "item"
-key = "disk::paths::workflow_runs_under_strict"
-reason = "Required worktree protection propagates unreadable workflow directories while existing discovery stays lenient."
 
 [[verdict]]
 kind = "item"
@@ -12655,16 +12443,6 @@ reason = "Workflow shell checks use the existing exit-code runner with their own
 
 [[verdict]]
 kind = "item"
-key = "disk::paths::WorkflowPaths::check_log"
-reason = "Workflow test and script output uses a classed per-sequence path."
-
-[[verdict]]
-kind = "item"
-key = "disk::paths::WorkflowPaths::step_log"
-reason = "Workflow command-step output has its own classed per-sequence path."
-
-[[verdict]]
-kind = "item"
 key = "harness::schedule::signal::team::team_lifecycle_signals"
 reason = "Pass 28e: four distinct, test-pinned edge rules (team.waiting, team.failed, team.idle, team.ended) share one payload; extracting them only moves the rule table."
 
@@ -12891,22 +12669,12 @@ reason = "Live-pane addressing preserves the checkout lane while retaining the a
 [[verdict]]
 kind = "item"
 key = "disk::paths::WorkflowPaths"
-reason = "Workflow definitions, run-owned files, and cross-room discovery share the classed path boundary."
-
-[[verdict]]
-kind = "item"
-key = "disk::paths::WorkflowPaths::signs"
-reason = "Workflow definitions, run-owned files, and cross-room discovery share the classed path boundary."
-
-[[verdict]]
-kind = "item"
-key = "disk::paths::WorkflowPaths::claim"
-reason = "Workflow definitions, run-owned files, and cross-room discovery share the classed path boundary."
+reason = "GC and reset find the run homes an older RimZ's table-format workflows left through the classed path boundary."
 
 [[verdict]]
 kind = "item"
 key = "disk::paths::StatePaths::workflow"
-reason = "Workflow definitions, run-owned files, and cross-room discovery share the classed path boundary."
+reason = "GC and reset find the run homes an older RimZ's table-format workflows left through the classed path boundary."
 
 [[verdict]]
 kind = "item"
@@ -12925,316 +12693,6 @@ reason = "Workflow definitions, run-owned files, and cross-room discovery share 
 
 [[verdict]]
 kind = "item"
-key = "disk::paths::workflow_runs_under"
-reason = "Workflow definitions, run-owned files, and cross-room discovery share the classed path boundary."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::WorkflowStoreErr"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Result"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::ScopeKind"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Scope"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunAddress"
-reason = "Workflow and loop inspection share a run name derived from its recorded scope."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunAddressErr"
-reason = "Address parsing refuses a `<workflow>#<checkout>` with an empty part or a `#` in the checkout before run resolution."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunState"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunState::is_terminal"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::StartCapacity"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::StartCapacity::is_wait"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunRecord::started_by"
-reason = "The loop selector, the runner, the verdict and the locked removal share one predicate for a task's live workflow runs."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::ParkReason"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Park"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Key"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::KeyVisits"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::AttemptKind"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::StepLifecycle"
-reason = "Step definitions and durable attempts share the turn/session vocabulary; a definition names its lifecycle, while a stored attempt without one decodes as turn."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::VERSION"
-reason = "The engine creates workflow records at the store's supported current version."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Host"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::LiveAttempt"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::TurnEnd"
-reason = "The workflow host and engine share the durable identity of a consumed leader turn end."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Verdict"
-reason = "A held session saves its check's route across locked advances and the off-lock stop."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::HeldSession"
-reason = "The engine and inspection share the live session while an ordinary check owns the attempt slot."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::TurnEndAction"
-reason = "Durable turn-end decisions have one typed vocabulary for transitions and inspection."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::AttemptOutcome"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::PreviousAttempt"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Wait"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunRecord"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunOrigin"
-reason = "A run record says whether a deployed workflow or a loop task's inline definition started it; overlap and views key on it."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::ReportMark"
-reason = "A run record carries whether it still owes its loop task or its agent starter the outcome report; a task's run is created owing it, the scheduler's collector marks it sent (or removes a quiet run's home instead), and the workflow tick and GC read it through one predicate."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunStarter"
-reason = "A run record names the agent or run that started it, for the depth of the runs it starts, the report it owes, and the views."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunOutcome"
-reason = "The engine writes how a run ended, and whether it was quiet, in its terminal record write, so the scheduler's collector reports or forgets it from the record alone, without the journal or the definition."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunFire"
-reason = "A run record keeps what the loop fire that started it tells its briefs, the task's name included, so a later edit, rename or removal of the task leaves every brief as it was."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::RunEnding"
-reason = "The decision that ended a run, in the engine's terms, which the collector maps to a loop result."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::seal_definition"
-reason = "Workflow codecs share lock-free reads and caller-locked durable writes; the engine seals an inline definition before publishing its record."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::JournalEntry"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::JournalEvent"
-reason = "Store-owned workflow vocabulary and its serialized fields cross the engine and inspection boundary without importing harness policy."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::load"
-reason = "Workflow codecs share lock-free reads and caller-locked durable writes; the engine owns transition ordering."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::initialize"
-reason = "Workflow codecs share lock-free reads and caller-locked durable writes; the engine owns transition ordering."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::write"
-reason = "Workflow codecs share lock-free reads and caller-locked durable writes; the engine owns transition ordering."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::append"
-reason = "Workflow codecs share lock-free reads and caller-locked durable writes; the engine owns transition ordering."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::journal"
-reason = "Workflow codecs share lock-free reads and caller-locked durable writes; the engine owns transition ordering."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::parse_journal"
-reason = "The journal file reader and stat-gated sidebar projection share one lenient byte parser."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow"
-reason = "The workflow CLI and engine share a strict spec loader, the editor schema derived from it, and structured validation report."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Definition"
-reason = "Load compiles the authored spec once into the typed definition the engine, CLI and sidebar read."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Node"
-reason = "The engine, definition views and the sidebar read one compiled check or step, its kind, edges and parsed values."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Kind"
-reason = "Definition views present the same runner kind, with its data, that the workflow engine runs."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Limit"
-reason = "Admission, throttle limits and definition views share a limit table with its stagger parsed at load."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Condition"
-reason = "Definition views print a condition's parsed expression, or its authored clauses when it does not parse."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Target"
-reason = "Routes carry one typed target, engine outcome or node name, that prints as its authored literal."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Hop"
-reason = "Inspection reads one timestamped journal projection for the trail and later rail."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::HopKind"
-reason = "Journal inspection distinguishes routing decisions, resumes, parks, and terminal states."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::hops"
-reason = "One read-only journal reader folds repeated checks without double-counting engine evidence."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::reached"
-reason = "The CLI rails and the sidebar strip share one reached rule over workflow history."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::routing_hop"
-reason = "Workflow park views and launch briefs share the newest parked resume, `resume --at` move, or route into the current node, ignoring `extend` grants."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::timeout_at"
-reason = "Inspection and transitions share check entry and paused turn-step timeout clocks."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::hold_until"
-reason = "Transitions and workflow inspection share each case's first-settlement hold instant."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::next_bound"
-reason = "Inspection and engine rechecks share the earliest unfired deadline, timeout or hold with engine tie order."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::repeats_evaluation"
-reason = "Trail and full history suppress the same duplicate engine route evidence."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::evaluation_target"
-reason = "Trail and full history share which evaluations actually contributed a routed target."
-
-[[verdict]]
-kind = "item"
 key = "harness::when::WhenExpr::truth"
 reason = "Every condition reader, loop and workflow alike, decides on this one three-valued (Kleene) truth."
 
@@ -13242,11 +12700,6 @@ reason = "Every condition reader, loop and workflow alike, decides on this one t
 kind = "item"
 key = "harness::when::WhenExpr::forge_branches"
 reason = "Loop and workflow demand share the parser's forge selector extraction."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Definition::forge_branches"
-reason = "The sidebar reads workflow definition demand without reaching transition or execution code."
 
 [[verdict]]
 kind = "item"
@@ -13260,151 +12713,6 @@ reason = "Loop inspection adds a read-time age to shared unread reasons; workflo
 
 [[verdict]]
 kind = "item"
-key = "harness::throttle::Limit"
-reason = "Workflow validation, admission, schema, and CLI share the workflow and step limit table."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Definition::edges"
-reason = "Routing and inspection share node edges and engine defaults from the graph resolver."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::spec::RESERVED_OUTCOMES"
-reason = "Workflow admission and answer normalization share one reserved-outcome vocabulary."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::SpecErr"
-reason = "The workflow CLI and engine share a strict spec loader, the editor schema derived from it, and structured validation report."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::load"
-reason = "The workflow CLI and engine share a strict spec loader, the editor schema derived from it, and structured validation report."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::schema"
-reason = "The workflow CLI and engine share a strict spec loader, the editor schema derived from it, and structured validation report."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Edge"
-reason = "The engine and CLI share resolved routes, provenance and fireability through one graph table."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::EdgeSource"
-reason = "Route provenance crosses the harness/CLI seam as a typed value with stable JSON and text spellings."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Fireability"
-reason = "Definition and run inspection distinguish unconditional, impossible and conditional routes."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::NeverReason"
-reason = "Never-firing edges carry a stable machine reason and shared human mark."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Walk"
-reason = "Validation and rail views share reachable node order and the alphabetical unreachable tail."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::WalkNode"
-reason = "Rail views share which returning steps hang beneath an earlier sending check."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::CaseMark"
-reason = "Condition presentation distinguishes false, winning, holding, unread and unreached cases."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::CaseMarks"
-reason = "The CLI paints one harness-owned case decision prefix and else mark."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::case_marks"
-reason = "Condition rail marks reuse parsed three-valued truth and stored winner or hold evidence."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::unread_reasons"
-reason = "Stored condition unread prose is parsed beside its writer, never in a CLI renderer."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::condition_now"
-reason = "Human workflow inspection reuses the check evaluator and its same-snapshot probe time without writes, check children, or probe refreshes."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::NodeRow"
-reason = "The workflow CLI and engine share a strict spec loader, the editor schema derived from it, and structured validation report."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Issue"
-reason = "The workflow CLI and engine share a strict spec loader, the editor schema derived from it, and structured validation report."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Validation"
-reason = "The workflow CLI and engine share a strict spec loader, the editor schema derived from it, and structured validation report."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::admit"
-reason = "Run start, each advance's read of a run's definition, resume, extend, restart, the signal wake, and the workflow CLI's report of a waiting run admit the definition through one parse-and-validate step."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Inadmissible"
-reason = "Admission says whether a definition is unreadable or refused, so the engine waits on either and the CLI reports which."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::validate"
-reason = "The workflow CLI and engine share a strict spec loader, the editor schema derived from it, and structured validation report."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::validate::validate_spec"
-reason = "Run admission at the start, at each advance read, and before resume, extend, restart and the signal wake validates the parsed definition it holds, reusing the CLI validator without re-reading the definition."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::spec::confined_file"
-reason = "Workflow-local input parsers serve validation and execution without widening the shared scheduler grammar."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::spec::resolve_argv"
-reason = "Workflow-local input parsers serve validation and execution without widening the shared scheduler grammar."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::When"
-reason = "One workflow time spelling is checked without a clock by validation, admission and clap, and resolved from a now in the timezone setting at publish, resume and submit; its calendar forms resolve through utils::time::CalendarAt, as loop and wait one-shot times do."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::spec::parse_window"
-reason = "Workflow-local input parsers serve validation and execution without widening the shared scheduler grammar."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::parse_when"
-reason = "One workflow time spelling is checked without a clock by validation, admission and clap, and resolved from a now in the timezone setting at publish, resume and submit; its calendar forms resolve through utils::time::CalendarAt, as loop and wait one-shot times do."
-
-[[verdict]]
-kind = "item"
 key = "cli::workflow::WorkflowArgs"
 reason = "The parent CLI dispatch owns workflow argument parsing and presentation only."
 
@@ -13415,283 +12723,18 @@ reason = "The parent CLI dispatch owns workflow argument parsing and presentatio
 
 [[verdict]]
 kind = "item"
-key = "harness::workflow::WorkflowErr"
-reason = "Workflow run control reports typed storage, spec, lock and process failures to the CLI."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::create"
-reason = "The workflow CLI invokes harness-owned admission and locked run transitions without owning engine policy."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::StartArgs"
-reason = "A run's start arguments, its give-up instant and capacity switch, are plain values the CLI and the loop scheduler pass to the engine."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Advance"
-reason = "The detached advance a start spawned lets each start command's receipt read the run's first pass without owning engine policy."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::reassign_task"
-reason = "The loop catalog's removal releases the removed task's live runs through the locked transition owner."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::advance"
-reason = "The workflow CLI invokes harness-owned admission and locked run transitions without owning engine policy."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::cancel"
-reason = "The workflow CLI invokes harness-owned admission and locked run transitions without owning engine policy."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::resume"
-reason = "The workflow CLI invokes harness-owned admission and locked run transitions without owning engine policy."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::wake"
-reason = "The workflow CLI invokes harness-owned admission and locked run transitions without owning engine policy."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition"
-reason = "The engine and script host share the record-only transition vocabulary; no journal reads inform decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::current"
-reason = "Workflow engine orchestration and script-host interrupts share the pure record transition and bound decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::push"
-reason = "Workflow engine orchestration and script-host interrupts share the pure record transition and bound decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::finish_check"
-reason = "Workflow engine orchestration and script-host interrupts share the pure record transition and bound decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::close_wait"
-reason = "Workflow engine orchestration and script-host interrupts share the pure record transition and bound decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::stage_agent_end"
-reason = "Agent stop admission durably saves observations before the off-lock cascade can erase them."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::abandon_check"
-reason = "Workflow engine orchestration and script-host interrupts share the pure record transition and bound decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::finish_script"
-reason = "Every non-agent settlement chooses step or check evidence at one node-aware entry."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::timeout_at"
-reason = "Workflow engine orchestration and script-host interrupts share the pure record transition and bound decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::bound"
-reason = "Workflow engine orchestration and script-host interrupts share the pure record transition and bound decisions."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::engine_route"
-reason = "Workflow admission bounds route through the same journaled transition as evaluation bounds."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::script::Evaluation"
-reason = "The off-lock script host returns captured evaluation evidence for sequence-checked settlement."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::script::digest"
-reason = "Workflow checks and step prompt composition share content digesting."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::script::evaluate"
-reason = "The workflow engine hosts tests and scripts through one interruptible child-publication boundary."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::script::ChildError"
-reason = "The command-step consumer distinguishes pre-spawn interruption from a failed command."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::script::execute_step"
-reason = "The engine runs command steps through the existing hosted-child publication boundary."
-
-[[verdict]]
-kind = "item"
 key = "cli::render::status::workflow"
 reason = "Workflow list and detail views resolve typed run state through the shared theme core."
 
-[[verdict]]
-kind = "item"
-key = "agents::WorkflowAttemptRef"
-reason = "Launch identity is owned below Store so observations and supervised records share it without an agents-to-store dependency."
 
-[[verdict]]
-kind = "item"
-key = "agents::WorkflowAttemptRole"
-reason = "Launch compilation distinguishes workflow step and judge posture."
 
-[[verdict]]
-kind = "item"
-key = "store::workflow::HostChild"
-reason = "Workflow attempts share durable process, run, stop, ask, limit, and lineage vocabulary with the engine and CLI."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::AttemptRun"
-reason = "Workflow attempts share durable process, run, stop, ask, limit, and lineage vocabulary with the engine and CLI."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::EndCause"
-reason = "Workflow attempts share durable process, run, stop, ask, limit, and lineage vocabulary with the engine and CLI."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Restart"
-reason = "A step restart preserves its fresh or continued manual launch across stop recovery and occupancy waits."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::restart"
-reason = "The workflow and agent CLI doorways share a locked manual step restart and stop settlement."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Ending"
-reason = "Workflow attempts share durable process, run, stop, ask, limit, and lineage vocabulary with the engine and CLI."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Limited"
-reason = "Workflow observations carry the provider reset a limited agent reports, in memory only, to the engine's judge timeout detail."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Asked"
-reason = "Workflow attempts share durable process, run, stop, ask, limit, and lineage vocabulary with the engine and CLI."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Asking"
-reason = "Workflow observations and live records share the blocking ask's open time without changing ended-attempt evidence."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::TeamRef"
-reason = "Workflow attempts share durable process, run, stop, ask, limit, and lineage vocabulary with the engine and CLI."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::ChildRef"
-reason = "Workflow attempts share durable process, run, stop, ask, limit, and lineage vocabulary with the engine and CLI."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Children"
-reason = "Workflow attempts share durable process, run, stop, ask, limit, and lineage vocabulary with the engine and CLI."
-
-[[verdict]]
-kind = "item"
-key = "proc::run_bounded_output_hosted"
-reason = "Hosted checks publish child identity synchronously after spawn and reap the group if publication fails."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::AttemptHost"
-reason = "The library decides workflow transitions while the CLI owns agent lifecycle operations."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Pushed"
-reason = "The host confirms that the durable push-back message id has been queued."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::PushBack"
-reason = "Rest-checked sessions publish a stable push-back message id before delivery and remember enqueue progress."
-
-[[verdict]]
-kind = "item"
-key = "store::event::AgentWorkflowClearedPayload"
-reason = "Workflow detach and ordinary resume persist compare-and-clear ownership without changing the card schema."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::StepLaunch"
-reason = "The host receives the complete admitted supervised-attempt request."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::LaunchOverrides"
-reason = "The host maps an agent step's launch settings, read from the run's definition, onto the launcher's overrides and cohort."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::DefinitionSource"
-reason = "Run creation takes a deployed directory or a loop task's inline definition; the CLI and the loop runner choose the source."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::InlineDefinition"
-reason = "A loop task's compiled definition text and named assets reach creation, which seals them into the run's own root."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Occupancy"
-reason = "Checkout admission consumes typed occupant and open-turn evidence."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Observed"
-reason = "Agent observations carry typed run status, asks, non-clean stops, limits, children and spend across the host seam."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::Stopped"
-reason = "The attempt host supplies the current non-clean stop's evidence time to workflow policy."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::StopKind"
-reason = "Workflow policy distinguishes timeout-holding limits, errors and budgets from interrupts."
 
 [[verdict]]
 kind = "item"
 key = "harness::budget::project_parks"
 reason = "The workflow host reads the shared runtime budget projection without unrelated sidebar enrichment."
 
-[[verdict]]
-kind = "item"
-key = "store::run::StoppedTurn"
-reason = "Workflow-owned runs retain a non-clean turn stop as evidence rather than a terminal result."
 
-[[verdict]]
-kind = "item"
-key = "store::run::StoppedTurnDisposition"
-reason = "Only failed and canceled turn dispositions can hold a workflow-owned run open."
 
 [[verdict]]
 kind = "item"
@@ -13705,53 +12748,8 @@ reason = "A park records what owed it, so a strand completes a run parked on a w
 
 [[verdict]]
 kind = "item"
-key = "harness::workflow::LaunchFailure"
-reason = "Failed launches settle as counted attempts with typed outcomes and journaled reasons; one whose eviction failed waits retry once per step entry first."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::wake_run"
-reason = "Attempt-specific lifecycle producers can request an advance without clearing room-wide backoff."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::settle_agent"
-reason = "The off-lock stop rejoins the sequence-checked transition to journal and route its saved evidence."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::state::Transition::step_wait"
-reason = "Window and occupancy admission merge waits without replacing routed input or key."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::engine::agent::identity"
-reason = "Launch and stop admission publish the same PID/start-token ownership identity."
-
-[[verdict]]
-kind = "item"
 key = "harness::when::head"
 reason = "Workflow attempt evidence and the shared condition commit fence share one bounded checkout HEAD read."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::engine::agent::compose"
-reason = "Step admission reads live prompts and signs and publishes their content digests."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::engine::agent::prepare_end"
-reason = "Locked agent observation admits exactly one recoverable off-lock stop."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::engine::agent::launch"
-reason = "The engine settles an off-lock host launch under its original sequence."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::engine::agent::finish"
-reason = "All agent end causes share the off-lock stop and locked settlement path."
 
 [[verdict]]
 kind = "item"
@@ -13760,88 +12758,8 @@ reason = "Workflow observations reuse the model-aware reset policy already used 
 
 [[verdict]]
 kind = "item"
-key = "harness::workflow::reconcile_args"
-reason = "The scheduler tick spawns the room's workflow pass with argv the workflow module owns, as it does advances."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::end_stranded"
-reason = "The workflow pass ends a run this RimZ cannot decode in place, under the caller's workspace lock, keeping every other member of its record."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::mark_header_report_sent"
-reason = "The collector marks the report of a run read only by its header sent without decoding the record."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::stamp_report_message"
-reason = "The starter report stamps one message id on a run before queueing it, read from its header alone, so a collection retried after a crash queues the same message and the queue takes it once."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::advance_args"
-reason = "Run and room-signal helpers share workflow advance argv with the scheduler ticker."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::cancel_args"
-reason = "Worktree removal cancels through the workflow command's real attempt host with a recorded reason."
-
-[[verdict]]
-kind = "item"
-key = "harness::when::WhenExpr::blocking_evidence"
-reason = "Workflow waits retain typed comparison readings without reparsing rendered conditions."
-
-[[verdict]]
-kind = "item"
 key = "harness::when::WhenExpr::scope_checkout_key"
 reason = "`loop add` admission of a `stay` task names scope-reading keys without copying the condition vocabulary into the CLI."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::engine::accounting::transition"
-reason = "Post-persist journal evidence emits workflow assists and internal repair diagnostics once."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::engine::accounting::step"
-reason = "The launch owner records a step only after its supervised run is published."
-
-[[verdict]]
-kind = "item"
-key = "disk::paths::WorkflowPaths::notes"
-reason = "Workflow creation supplies node-owned scratch through the classed path boundary."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::EvaluationOrigin"
-reason = "Persist check versus engine provenance for accounting and journal inspection."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Errored"
-reason = "An attempt that ended on the leader's own errored turn records its text, class and handle for prev_attempt, the journal and the on.errored input."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::Hold"
-reason = "A live attempt stores the stop it is held on beside held_since, so list, show and NEEDS YOU name the hold without re-observing the room."
-
-[[verdict]]
-kind = "item"
-key = "store::workflow::HoldStop"
-reason = "A hold is an error (with its class and text when known) or a budget park; only a classless or non-pausing error needs the user."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::ScopeRoots"
-reason = "CLI and loop admission supply both checkout and project roots for spec-selected scope."
-
-[[verdict]]
-kind = "item"
-key = "harness::workflow::ScopeRoots::path"
-reason = "Admission compares existing runs using their recorded scope kind before reading the definition."
 
 [[verdict]]
 kind = "item"
@@ -14126,12 +13044,12 @@ reason = "Registration, board writers and launch grants share the read-only curr
 [[verdict]]
 kind = "item"
 key = "agents::capabilities::LaunchCapability::allow_team_notes_args"
-reason = "The process compiler grants each notes folder (a launch's archived runs and the home-wide note store) through a provider-neutral, default-noop capability."
+reason = "The process compiler grants each notes folder (the checkout's team run and the home-wide note store) through a provider-neutral, default-noop capability."
 
 [[verdict]]
 kind = "item"
 key = "store::notes"
-reason = "Team and automation archives share store-owned manifest and layout mechanics below harness policy."
+reason = "The team archive keeps its manifest and dated layout mechanics in the store, below harness policy."
 
 [[verdict]]
 kind = "item"
@@ -14141,7 +13059,7 @@ reason = "Registration, restoration and GC read one versioned run-note manifest 
 [[verdict]]
 kind = "item"
 key = "store::notes::Kind"
-reason = "The recorded team, workflow or loop owner selects notes naming and open-run policy."
+reason = "The recorded team owner selects notes naming and open-run policy."
 
 [[verdict]]
 kind = "item"
@@ -14156,7 +13074,7 @@ reason = "Archive readers share run candidates; GC also receives the date direct
 [[verdict]]
 kind = "item"
 key = "store::notes::allocate"
-reason = "Team and automation writers share dated allocation, sanitized components, collision suffixes and durable manifests."
+reason = "Team registration allocates dated runs with sanitized components, collision suffixes and durable manifests."
 
 [[verdict]]
 kind = "item"

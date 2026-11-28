@@ -469,13 +469,10 @@ fn write_launched_run_command(
     let mut context = globals.clone();
     context.root = None;
     let home = crate::cli::workflow_view::resolve::caller(&context);
-    let command = crate::cli::workflow_view::resolve::command(
-        "show",
-        &[id.as_str()],
+    let command = crate::cli::workflow_view::resolve::show_command(
+        id.as_str(),
         (home.as_ref().map(|home| home.project_root.as_path()) != Some(root.as_path()))
             .then_some(root.as_path()),
-        None,
-        &[],
     );
     writeln!(ui::out(), "  → {command}")?;
     Ok(())

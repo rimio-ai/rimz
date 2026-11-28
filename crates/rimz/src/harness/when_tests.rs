@@ -388,10 +388,6 @@ fn inequality_display_and_evidence() {
     let expr = parsed.unwrap();
     assert_eq!(expr.to_string(), "ci!=passed,pending");
     assert_eq!(WhenExpr::parse(&[expr.to_string()]).unwrap(), expr);
-    let expr = WhenExpr::parse(&["ci!=failed".to_owned()]).unwrap();
-    let term = expr.terms().next().unwrap();
-    assert_eq!(term.comparison_evidence("failed"), "ci=failed=failed");
-    assert_eq!(term.comparison_evidence("passed"), "ci=passed!=failed");
 }
 
 #[test]
@@ -1578,22 +1574,6 @@ fn team_stage_branch_reads_the_board_of_the_checkout_on_that_branch() {
         (Some(true), Some("Plan".to_owned()))
     );
     assert_eq!(read("!team.stage[gone]=Review"), (None, None));
-    let expr = WhenExpr::parse(&["team.stage[feat/x]=Review".to_owned()]).unwrap();
-    let (selector, matches) = expr.terms().next().unwrap().wake_subscription().unwrap();
-    assert_eq!(
-        (selector.to_string(), matches),
-        (
-            "team.stage".to_owned(),
-            BTreeMap::from([("board".to_owned(), "*".to_owned())])
-        ),
-        "a branch stage wakes on team.stage signals from any checkout"
-    );
-    let bare = WhenExpr::parse(&["team.stage=Review".to_owned()]).unwrap();
-    assert_eq!(
-        bare.terms().next().unwrap().wake_subscription().unwrap().1,
-        BTreeMap::new(),
-        "the bare key keeps the scope's default board"
-    );
 }
 
 #[test]

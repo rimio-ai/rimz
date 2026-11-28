@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use super::collect::Sweep;
@@ -12,7 +12,7 @@ use crate::disk::retention;
 pub fn never_swept(class: Class, notes_retention: HistoryRetention) -> bool {
     match class {
         Class::Cache | Class::Shared => true,
-        Class::TeamNotes | Class::AutomationNotes => notes_retention == HistoryRetention::Forever,
+        Class::TeamNotes => notes_retention == HistoryRetention::Forever,
         Class::Log
         | Class::Records
         | Class::Audit
@@ -66,13 +66,6 @@ pub(super) fn collect_state<Owner: Fn(&crate::agents::AgentState) -> Option<Stri
                 &mut report,
                 &mut newest_entry_modified,
                 &policy.team_notes_open,
-            )
-            .map(|bytes| bytes_retained = Some(bytes)),
-            Class::AutomationNotes => collect_automation_notes(
-                paths,
-                policy.automation_notes_retention,
-                &mut sweep,
-                &mut report,
             )
             .map(|bytes| bytes_retained = Some(bytes)),
             Class::Locks => {
@@ -233,71 +226,12 @@ fn collect_team_notes(
             let Ok(manifest) = crate::store::notes::Manifest::read(run) else {
                 return Ok(None);
             };
-            if !matches!(manifest.kind, crate::store::notes::Kind::Team { .. }) {
-                return Ok(None);
-            }
             let runtime = crate::RuntimePaths::for_state(paths)?;
             let guard =
                 crate::disk::lock::WorkspaceLock::acquire(&runtime.board_lock(&manifest.checkout))?;
             Ok((!is_open(run)).then_some(guard))
         },
     )
-}
-
-fn collect_automation_notes(
-    paths: &crate::StatePaths,
-    retention: HistoryRetention,
-    sweep: &mut Sweep,
-    report: &mut GcReport,
-) -> Result<u64> {
-    collect_notes(
-        &paths.automation_notes_dir,
-        retention,
-        sweep,
-        report,
-        &mut newest_entry_modified,
-        &|run| {
-            let Ok(manifest) = crate::store::notes::Manifest::read(run) else {
-                return Ok(None);
-            };
-            let Ok(relative) = run.strip_prefix(&paths.automation_notes_dir) else {
-                return Ok(None);
-            };
-            let guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
-            let agents = match crate::store::snapshot::catch_up_rollup(paths) {
-                Ok((_, agents, _)) => agents,
-                Err(error) => {
-                    tracing::warn!(%error, "automation notes GC skipped with unreadable rollup");
-                    return Ok(None);
-                }
-            };
-            if agents.iter().any(|agent| {
-                agent.ended_at.is_none()
-                    && agent
-                        .record
-                        .as_ref()
-                        .and_then(|record| record.notes.as_deref())
-                        == Some(relative)
-            }) {
-                return Ok(None);
-            }
-            let open = match &manifest.kind {
-                crate::store::notes::Kind::Workflow { run, .. } => workflow_holds_notes(paths, run),
-                crate::store::notes::Kind::Loop { .. } => false,
-                crate::store::notes::Kind::Team { .. } => true,
-            };
-            Ok((!open).then_some(guard))
-        },
-    )
-}
-
-/// Whether a workflow run still holds its notes archive open: a script run that has not ended,
-/// or one whose record cannot be read. An ended or missing run holds nothing.
-fn workflow_holds_notes(paths: &crate::StatePaths, run: &crate::ids::WorkflowRunId) -> bool {
-    match crate::store::workflow_run::load(&paths.workflow_run(run)) {
-        Ok(record) => record.is_some_and(|record| record.ended.is_none()),
-        Err(_) => true,
-    }
 }
 
 fn collect_notes(
@@ -504,43 +438,55 @@ fn collect_owned(
             )?;
         }
     }
-    // A finished home goes once its record, or the home when it has none, is past the grace,
-    // whatever version wrote it; the move into the finished directory keeps the record's mtime.
-    for home in paths.finished_workflow_runs()? {
+    // A script run's home goes once the tick no longer needs it (ended, owing no report and no
+    // stop) and its record is past the grace; an entry with no record, a staged home a start or a
+    // resume left included, goes once it is past the grace itself. A record this RimZ cannot read
+    // stays, since another RimZ version may still run it.
+    let runs_dir = paths.workflow_runs_dir();
+    let entries = match std::fs::read_dir(&runs_dir) {
+        Ok(entries) => entries.collect::<std::io::Result<Vec<_>>>(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+    .map_err(|source| GcErr::Io {
+        path: runs_dir.clone(),
+        source,
+    })?;
+    for entry in entries {
+        let path = entry.path();
+        let id = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| crate::ids::WorkflowRunId::parse(name).ok());
+        let record = match id.map(|id| crate::store::workflow_run::load(&paths.workflow_run(&id))) {
+            Some(Err(_)) => continue,
+            Some(Ok(record)) => record,
+            None => None,
+        };
+        let aged = match &record {
+            Some(record) if record.needs_tick() => continue,
+            Some(_) => path.join("record.json"),
+            None => path.clone(),
+        };
+        if super::collect::is_older_than(&aged, retention::OWNED_GRACE)? {
+            let files = sweep.files_under(&path)?.len();
+            sweep.remove_tree(&path, files, report)?;
+        }
+    }
+    // A home in the older live or finished directory, where only a table-format run an older
+    // RimZ left lives, goes once its record, or the home when it has none, is past the grace;
+    // the move into the finished directory keeps the record's mtime.
+    for home in paths
+        .workflow_runs()?
+        .into_iter()
+        .chain(paths.finished_workflow_runs()?)
+    {
         let aged = if exists(&home.record)? {
             &home.record
         } else {
             &home.home
         };
-        if !super::collect::is_older_than(aged, retention::OWNED_GRACE)? {
-            continue;
-        }
-        if !sweep.is_dry_run() && !archive_history(paths, &home) {
-            continue;
-        }
-        let files = sweep.files_under(&home.home)?.len();
-        sweep.remove_tree(&home.home, files, report)?;
-    }
-    // A script run's home goes once the run has ended, owes no report, and its record is past
-    // the grace; a live run keeps its home.
-    for record in crate::store::workflow_run::list(paths)? {
-        let home = paths.workflow_run(&record.id);
-        if record.ended.is_some()
-            && !record.report
-            && super::collect::is_older_than(&home.record, retention::OWNED_GRACE)?
-        {
-            let files = sweep.files_under(&home.home)?.len();
-            sweep.remove_tree(&home.home, files, report)?;
-        }
-    }
-    // In the live directory only a home without its record goes: a crash during `initialize`,
-    // which runs under the workspace lock held here, or during an inline run's sealing, which
-    // precedes it by moments. Every other live home is a run that is still running, still owes
-    // its loop report, waits for the workflow pass to end or move it, or is a newer RimZ's.
-    for home in paths.workflow_runs()? {
-        if !exists(&home.record)?
-            && super::collect::is_older_than(&home.home, retention::OWNED_GRACE)?
-        {
+        if super::collect::is_older_than(aged, retention::OWNED_GRACE)? {
             let files = sweep.files_under(&home.home)?.len();
             sweep.remove_tree(&home.home, files, report)?;
         }
@@ -553,41 +499,6 @@ fn exists(path: &Path) -> Result<bool> {
         path: path.to_path_buf(),
         source,
     })
-}
-
-/// Copy a finished home's saved history into the notes archive its run names, when that archive
-/// exists and lacks one, so the archive keeps the history once the home is gone. False keeps the
-/// home: the copy failed.
-fn archive_history(paths: &crate::StatePaths, home: &crate::disk::paths::WorkflowPaths) -> bool {
-    let notes = std::fs::read(&home.record)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|record| record.get("notes")?.as_str().map(PathBuf::from));
-    let Some(relative) = notes else {
-        return true;
-    };
-    let folder = paths.notes_run(Class::AutomationNotes, &relative);
-    let copy = folder.join("history.txt");
-    if !folder.is_dir() || copy.is_file() {
-        return true;
-    }
-    let saved = match std::fs::read(home.history()) {
-        Ok(saved) => saved,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(error) => {
-            tracing::warn!(home = %home.home.display(), %error,
-                "keeping finished workflow home whose history cannot be read");
-            return false;
-        }
-    };
-    match crate::disk::atomic::write_bytes_atomically(&copy, &saved) {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!(home = %home.home.display(), %error,
-                "keeping finished workflow home without a history copy");
-            false
-        }
-    }
 }
 
 /// Temp units use their own grace; a shared unit keeps every owner's hold.

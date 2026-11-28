@@ -53,7 +53,7 @@ macro_rules! lifetime_fields {
 
 lifetime_fields!(
     transcript_path; account_key;
-    role, team, loop_task, loop_booked_by, loop_on, loop_fire, workflow, automation, channel, lane, profile, login,
+    role, team, loop_task, loop_booked_by, loop_on, loop_fire, automation, channel, lane, profile, login,
     tier, record, checkout, add_dirs, untrusted_checkout
 );
 
@@ -279,12 +279,6 @@ pub struct AgentLaunchWarningsPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<AgentSessionId>,
     pub warnings: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentWorkflowClearedPayload {
-    pub agent_id: AgentSessionId,
-    pub workflow: crate::agents::WorkflowAttemptRef,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,7 +562,6 @@ pub enum EventKind<'a> {
     Signal(SignalEventPayload),
     AgentAttach(AgentAttachPayload),
     AgentLaunchWarnings(AgentLaunchWarningsPayload),
-    AgentWorkflowCleared(AgentWorkflowClearedPayload),
     AgentTune(AgentTunePayload),
     AgentSoftCompactClaimed(SoftCompactClaim),
     AgentLaunch(AgentLaunchPayload),
@@ -594,7 +587,6 @@ impl PartialEq for EventKind<'_> {
             (Self::Signal(left), Self::Signal(right)) => left == right,
             (Self::AgentAttach(left), Self::AgentAttach(right)) => left == right,
             (Self::AgentLaunchWarnings(left), Self::AgentLaunchWarnings(right)) => left == right,
-            (Self::AgentWorkflowCleared(left), Self::AgentWorkflowCleared(right)) => left == right,
             (Self::AgentTune(left), Self::AgentTune(right)) => left == right,
             (Self::AgentSoftCompactClaimed(left), Self::AgentSoftCompactClaimed(right)) => {
                 left == right
@@ -834,12 +826,6 @@ impl EventEnvelope {
                 }),
             "agent.launch_warnings" => serde_json::from_str(self.params.get())
                 .map(EventKind::AgentLaunchWarnings)
-                .unwrap_or(EventKind::Other {
-                    method: self.method.as_str(),
-                    params: &self.params,
-                }),
-            "agent.workflow_cleared" => serde_json::from_str(self.params.get())
-                .map(EventKind::AgentWorkflowCleared)
                 .unwrap_or(EventKind::Other {
                     method: self.method.as_str(),
                     params: &self.params,

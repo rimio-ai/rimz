@@ -542,7 +542,6 @@ mod tests {
                 worktree: None,
                 checkout: Some(&fixture.checkout),
                 add_dirs: &[],
-                read_only: Vec::new(),
                 tmp_dir: &unit,
                 skills_dir: &fixture.skills_dir,
                 ssh_config_file: Path::new("/state/missing-ssh-config"),

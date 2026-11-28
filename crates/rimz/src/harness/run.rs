@@ -232,7 +232,6 @@ pub struct SupervisedRunRequest {
     /// The booking chain of the loop task whose check launched this run, stamped on its agent.
     pub loop_booked_by: Vec<crate::agents::LaunchedBy>,
     pub loop_on: Option<crate::config::CheckOn>,
-    pub workflow: Option<crate::agents::WorkflowAttemptRef>,
     /// The step of a script's run this launch is made for, stamped on its run.
     pub workflow_step: Option<crate::store::workflow_run::Pin>,
     /// The composed or replayed reminder section every attempt's pane request carries.
@@ -254,10 +253,10 @@ pub struct SupervisedRunRequest {
 }
 
 impl SupervisedRunRequest {
-    /// A launch a workflow run makes, for a table engine's attempt or a script's step: it has no
-    /// agent caller, and a trust problem refuses it rather than asking.
+    /// A launch a script's run makes for its step: it has no agent caller, and a trust problem
+    /// refuses it rather than asking.
     pub fn for_workflow(&self) -> bool {
-        self.workflow.is_some() || self.workflow_step.is_some()
+        self.workflow_step.is_some()
     }
 
     pub fn new(
@@ -307,7 +306,6 @@ impl SupervisedRunRequest {
             loop_fire: None,
             loop_booked_by: Vec::new(),
             loop_on: None,
-            workflow: None,
             workflow_step: None,
             reminder_section: None,
             passthrough: Vec::new(),
@@ -389,84 +387,6 @@ pub fn cancel_and_wake(store: &Store, run_id: &RunId) -> Result<RunRecord> {
         crate::store::run::wake_run(store.runtime_paths(), &record);
     }
     Ok(record)
-}
-
-pub(super) fn cancel_unserved_workflow_run(store: &Store, run_id: &RunId) -> Result<()> {
-    let (paths, runtime) = (store.paths(), store.runtime_paths());
-    let (record, wrote) = settle_terminal(paths, runtime, run_id, |record, now| {
-        if record.workflow.is_none() || record.status.is_terminal() {
-            return false;
-        }
-        let projection = match crate::store::runtime::audit_projection(paths) {
-            Ok(projection) => projection,
-            Err(error) => {
-                tracing::warn!(%error, "rebirth: could not inspect workflow run owners");
-                return false;
-            }
-        };
-        if record.provider_pid.is_some_and(|pid| {
-            crate::proc::process_is_live(pid, record.provider_process_start.as_deref())
-        }) || projection.agents.iter().any(|agent| {
-            agent.workflow == record.workflow
-                && record.matches_agent(agent)
-                && matches!(
-                    crate::store::runtime::agent_liveness(agent),
-                    crate::store::runtime::AgentLiveness::Live { .. }
-                )
-        }) {
-            return false;
-        }
-        record.mark_terminal(RunStatus::Canceled, now)
-    })?;
-    if wrote {
-        crate::store::run::wake_run(runtime, &record);
-    }
-    Ok(())
-}
-
-/// Let every agent the workflow run `workflow` holds go on as an ordinary session, without
-/// reading that run's record. Each open supervised run pinned to it, at any sequence or role,
-/// becomes a kept Session run with no workflow link under its own locked update, so no turn end
-/// settles it and its wrapper never sees the terminal record it cleans up on; the park and stop
-/// evidence only the workflow read goes with the link. Then each agent row still pinned to the
-/// run has that exact pin cleared. Nothing is signaled, closed or canceled, a terminal run is
-/// left alone, and a second release finds nothing. Returns the agents whose pin this call cleared.
-pub fn release_workflow(
-    store: &Store,
-    workflow: &crate::ids::WorkflowRunId,
-    session_name: &str,
-) -> std::result::Result<Vec<AgentState>, crate::store::StoreErr> {
-    let pinned = |record: &RunRecord| {
-        !record.status.is_terminal()
-            && record
-                .workflow
-                .as_ref()
-                .is_some_and(|pin| pin.run == *workflow)
-    };
-    for run in list(store.paths())?.iter().filter(|run| pinned(run)) {
-        update_record(store.paths(), &run.run_id, |record, _| {
-            if !pinned(record) {
-                return Ok(RecordMutation::Keep(()));
-            }
-            record.workflow = None;
-            record.lifecycle = RunLifecycle::Session;
-            record.keep = true;
-            record.parked_at = None;
-            record.parked_on = None;
-            record.stopped_turn = None;
-            Ok(RecordMutation::Write(()))
-        })?;
-    }
-    let mut released = Vec::new();
-    for agent in store.audit_rows()?.iter() {
-        let Some(pin) = agent.workflow.as_ref().filter(|pin| pin.run == *workflow) else {
-            continue;
-        };
-        if store.clear_workflow_pin(&agent.kind, &agent.agent_id, pin, session_name)? {
-            released.push(agent.clone());
-        }
-    }
-    Ok(released)
 }
 
 /// Cancel, recording `reason` when there is one, written with the Canceled status,
@@ -1233,8 +1153,7 @@ pub fn budget_exceeded(
         }
     };
     settle_terminal_with(paths, run_id, read, |record, now| {
-        record.workflow.is_none()
-            && record.lifecycle != RunLifecycle::Session
+        record.lifecycle != RunLifecycle::Session
             && record.mark_terminal(RunStatus::BudgetExceeded, now)
     })
 }
@@ -1966,7 +1885,7 @@ fn fold_lifecycle(
         return LifecycleFold::Ignored;
     }
     if follows_launch {
-        return fold_team_lifecycle(record, kind, observation, last_message, now);
+        return fold_team_lifecycle(record, kind, observation, last_message);
     }
     // A peer turn reached this fold by its launch id too: it moves onto the holder's session
     // and keeps turn semantics.
@@ -2038,16 +1957,13 @@ fn fold_lifecycle(
     {
         return hold_interrupted_turn_open(record, observation, last_message, observed_at);
     }
-    let stop_changed = fold_stopped_turn(record, &observation.signal, now);
     if let Some(disposition) = observation.signal.terminal_disposition() {
         // A limit or an overload pauses the turn rather than ending it, so the run of any kind
         // that closes on a turn end waits for a retry, its deadline, process exit, or the user.
-        let paused = record.stopped_turn.is_none()
-            && matches!(
-                observation.signal,
-                LifecycleSignal::TurnEnded { errored: true, .. }
-            )
-            && turn_error.is_some_and(|error| error.class.pauses_turn());
+        let paused = matches!(
+            observation.signal,
+            LifecycleSignal::TurnEnded { errored: true, .. }
+        ) && turn_error.is_some_and(|error| error.class.pauses_turn());
         // A Stop replayed after the child went back to work belongs to the
         // earlier turn and must not overwrite the live turn's metadata or hold.
         if paused
@@ -2065,10 +1981,6 @@ fn fold_lifecycle(
         let error_text = |message: &str| turn_error.is_some_and(|error| error.is_own_text(message));
         if let Some(message) = last_message.filter(|message| !(paused && error_text(message))) {
             set_turn_message(record, message);
-        }
-        if record.stopped_turn.is_some() && !matches!(observation.signal, LifecycleSignal::Ended) {
-            record.status = RunStatus::Running;
-            return LifecycleFold::Updated;
         }
         if paused {
             record.status = RunStatus::Running;
@@ -2164,7 +2076,6 @@ fn fold_lifecycle(
         && !unheld
         && !spent
         && !turn_opened
-        && !stop_changed
         && record.status != RunStatus::Pending
         && !first_transcript_path
     {
@@ -2299,13 +2210,11 @@ fn fold_team_lifecycle(
     kind: &str,
     observation: &AgentLifecycleObservation,
     last_message: Option<String>,
-    now: Timestamp,
 ) -> LifecycleFold {
     let Some(observed) = observation.agent_id.as_ref() else {
         return LifecycleFold::Ignored;
     };
     let mut changed = rebind_session(record, kind, observed);
-    changed |= fold_stopped_turn(record, &observation.signal, now);
     if let Some(name) = observation.agent_name.clone() {
         record.agent_name = Some(name);
     }
@@ -2330,34 +2239,6 @@ fn fold_team_lifecycle(
     } else {
         LifecycleFold::Ignored
     }
-}
-
-fn fold_stopped_turn(record: &mut RunRecord, signal: &LifecycleSignal, now: Timestamp) -> bool {
-    use crate::store::run::{StoppedTurn, StoppedTurnDisposition};
-
-    if record.workflow.is_none() {
-        return false;
-    }
-    let disposition = match signal {
-        LifecycleSignal::TurnEnded { errored: true, .. } => Some(StoppedTurnDisposition::Failed),
-        LifecycleSignal::TurnInterrupted { .. } => Some(StoppedTurnDisposition::Canceled),
-        LifecycleSignal::TurnStarted { .. }
-        | LifecycleSignal::ToolUsed { .. }
-        | LifecycleSignal::AwaitingInput { .. }
-        | LifecycleSignal::TurnEnded { errored: false, .. } => None,
-        _ => return false,
-    };
-    let stopped = disposition.map(|disposition| StoppedTurn {
-        at: now,
-        disposition,
-    });
-    if stopped.is_some() {
-        record.parked_at = None;
-        record.parked_on = None;
-    }
-    let changed = record.stopped_turn != stopped;
-    record.stopped_turn = stopped;
-    changed
 }
 
 /// Move a team, session, or peer run onto its agent's observed row, whose kind a

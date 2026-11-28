@@ -45,13 +45,12 @@ pub(super) struct LaunchReminders {
     pub mcp_cwd: Option<PathBuf>,
     /// Room-root write grants; absent in preflight compiles.
     pub permission_roots: Option<[PathBuf; 3]>,
-    /// The canonical automation and team notes runs; empty in preflight compiles.
-    pub notes_runs: Vec<PathBuf>,
+    /// The canonical team notes run; absent in preflight compiles.
+    pub team_notes_run: Option<PathBuf>,
     /// The canonical home-wide note store, when it exists.
     pub notes_store: Option<PathBuf>,
     /// The launch's temp unit and the room's shared dir; every compiled launch has them.
     pub files: Option<TempFiles>,
-    pub workflow_definition: Option<PathBuf>,
     /// The launched profile's `model-reminder`; on when unset or when the launch has no profile.
     pub model: bool,
     /// The launch runs inside the RimZ scoped view.
@@ -97,10 +96,9 @@ impl Default for LaunchReminders {
             mcp_switched_off: None,
             mcp_cwd: None,
             permission_roots: None,
-            notes_runs: Vec::new(),
+            team_notes_run: None,
             notes_store: None,
             files: None,
-            workflow_definition: None,
             model: true,
             sandbox: false,
             lsp_configured: false,
@@ -129,11 +127,10 @@ impl LaunchReminders {
     /// recorded launch carries a role, and its effective config still holds the team by the name
     /// that launch carries. Such a seat is served the board tools and loads them up front
     /// whatever its lists say, and no other launch is served them: a roleless cell of the team's
-    /// layout, whom both tools refuse; a judge, though it sit in a role seat; and a seat whose
-    /// team no longer resolves, or whose effective config fails to load.
+    /// layout, whom both tools refuse, and a seat whose team no longer resolves, or whose
+    /// effective config fails to load.
     pub(super) fn board_seat(&self, request: &ExecRequest) -> bool {
-        !request.is_judge()
-            && request.identity.params.role.is_some()
+        request.identity.params.role.is_some()
             && self
                 .team
                 .as_ref()
@@ -150,8 +147,8 @@ impl LaunchReminders {
     }
 
     /// The launch gets no subagent surface (no `subagent` tool, no `rimz-subagents` skill, no
-    /// Subagents paragraph): a child, whose every launch would be refused; a judge, whose child
-    /// would get a writable checkout; and a caller whose profile allows no subagents.
+    /// Subagents paragraph): a child, whose every launch would be refused, and a caller whose
+    /// profile allows no subagents.
     fn no_subagents(&self, request: &ExecRequest) -> bool {
         request.cannot_delegate()
             || matches!(self.subagent_catalog, Some(SubagentCatalog::NoneAllowed))
@@ -522,7 +519,6 @@ pub fn section_reminder(section: &ReminderSection) -> String {
 fn section_paragraph(section: &ReminderSection) -> String {
     let (heading, body) = match section {
         ReminderSection::Loop(body) => ("Loop", body),
-        ReminderSection::Workflow(body) => ("Workflow", body),
         ReminderSection::Answer(body) => ("Answer", body),
     };
     format!("### {heading}\n\n{body}")
@@ -577,7 +573,6 @@ pub(super) fn render(
         || !lsp_servers.is_empty()
         || team_context.is_some()
         || reminders.files.is_some()
-        || reminders.workflow_definition.is_some()
         || !params.add_dirs.is_empty()
     {
         paragraphs.push(env_paragraph(
@@ -722,12 +717,6 @@ fn env_paragraph(
         lines.push(format!(
             "- shared: {} (`$RIMZ_SHARED`): files a peer or teammate must read, in a `<task>/` subdirectory you name.",
             escape_reminder_text(&files.shared.to_string_lossy())
-        ));
-    }
-    if let Some(definition) = &reminders.workflow_definition {
-        lines.push(format!(
-            "- workflow: {} (`$RIMZ_WORKFLOW_DEFINITION`): this workflow's definition folder.",
-            escape_reminder_text(&definition.to_string_lossy())
         ));
     }
     if !reminders.runtime_env

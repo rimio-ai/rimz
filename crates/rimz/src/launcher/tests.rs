@@ -1118,7 +1118,6 @@ fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
         loop_fire: None,
         loop_booked_by: Vec::new(),
         loop_on: None,
-        workflow: None,
         workflow_step: None,
         reminder_section: None,
         passthrough: Vec::new(),

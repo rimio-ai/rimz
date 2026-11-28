@@ -138,7 +138,6 @@ pub struct SandboxInputs<'a> {
     /// The enclosing Git checkout, resolved by the compiler; absent for empty-dir launches.
     pub checkout: Option<&'a Path>,
     pub add_dirs: &'a [String],
-    pub read_only: Vec<PathBuf>,
     pub tmp_dir: &'a Path,
     pub skills_dir: &'a Path,
     pub ssh_config_file: &'a Path,
@@ -530,13 +529,6 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
         });
         bound.push(path);
     }
-    for path in &inputs.read_only {
-        validate_path(path)?;
-        mounts.push(Mount::RoBind {
-            source: path.clone(),
-            target: path.clone(),
-        });
-    }
     let mut read_only_overlays = BTreeSet::new();
     let provider_homes: Vec<_> = inputs
         .provider_home
@@ -853,7 +845,6 @@ mod tests {
             worktree: None,
             checkout: None,
             add_dirs: &[],
-            read_only: Vec::new(),
             tmp_dir: unit,
             skills_dir: &state().skills_dir,
             ssh_config_file: Path::new("/state/missing-ssh-config"),
@@ -870,58 +861,6 @@ mod tests {
                 grant: None,
             },
         })
-    }
-
-    #[test]
-    fn read_only_checkout_follows_temp_reach_rebinds() {
-        let checkout = tempfile::tempdir().unwrap();
-        let plan = plan(&SandboxInputs {
-            env: &BTreeMap::new(),
-            cwd: checkout.path(),
-            project_root: checkout.path(),
-            worktree: None,
-            checkout: None,
-            add_dirs: &[],
-            read_only: vec![checkout.path().to_path_buf()],
-            tmp_dir: Path::new("/state/tmp/unit"),
-            skills_dir: Path::new("/state/skills"),
-            ssh_config_file: Path::new("/state/missing-ssh-config"),
-            ssh_config_copies_dir: Path::new("/state/ssh-config-copies"),
-            provider_home: None,
-            provider_home_env_keys: &[],
-            default_home: None,
-            skills: SkillInputs {
-                kind: "claude",
-                home: None,
-                manual: ManualSkill::Frontmatter,
-                withheld: &[],
-                callable: None,
-                grant: None,
-            },
-        })
-        .unwrap();
-        let mounts = &plan.plan.mounts;
-        let reach = mounts
-            .iter()
-            .position(
-                |mount| matches!(mount, Mount::Bind {target, ..} if target == checkout.path()),
-            )
-            .unwrap();
-        let readonly = mounts.iter().position(
-            |mount| matches!(mount, Mount::RoBind {target, ..} if target == checkout.path()),
-        );
-        assert!(
-            readonly.is_some(),
-            "the checkout must have a read-only overlay"
-        );
-        assert!(reach < readonly.unwrap());
-        let argv = bwrap_argv(
-            Path::new("/bin/bwrap"),
-            &plan.plan,
-            checkout.path(),
-            &["true".into()],
-        );
-        assert!(argv.windows(3).any(|args| args == ["--bind", "/", "/"]));
     }
 
     #[test]
@@ -942,7 +881,6 @@ mod tests {
             worktree: None,
             checkout: None,
             add_dirs: &[],
-            read_only: Vec::new(),
             tmp_dir: Path::new("/state/tmp/unit"),
             skills_dir: Path::new("/state/skills"),
             ssh_config_file: Path::new("/state/missing-ssh-config"),

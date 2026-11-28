@@ -816,42 +816,10 @@ fn idle_compact_covered(
 
 pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr> {
     let mut request = inputs.request.clone();
-    if matches!(request.action, launch::ExecAction::Fork { .. }) {
-        if let Some(record) = &mut request.identity.params.record {
-            record.notes = None;
-            record.loop_section = None;
-        }
-    } else {
-        let params = &request.identity.params;
-        let parent = params
-            .parent_agent_id
-            .as_ref()
-            .map(|id| {
-                (
-                    params.parent_agent_kind.as_ref().unwrap_or(&request.kind),
-                    id,
-                )
-            })
-            .or_else(|| {
-                params
-                    .launched_by
-                    .as_ref()
-                    .map(|parent| (&parent.kind, &parent.agent_id))
-            });
-        if let Some((kind, id)) = parent
-            && let Ok(agents) = inputs.agents
-            && let Some(notes) = crate::address::launch_row(agents, kind, id)
-                .and_then(|parent| parent.record.as_ref())
-                .and_then(|record| record.notes.clone())
-        {
-            request
-                .identity
-                .params
-                .record
-                .get_or_insert_with(Default::default)
-                .notes
-                .get_or_insert(notes);
-        }
+    if matches!(request.action, launch::ExecAction::Fork { .. })
+        && let Some(record) = &mut request.identity.params.record
+    {
+        record.loop_section = None;
     }
     let adapter = crate::agents::find_definition(request.kind.as_str())
         .ok_or_else(|| LaunchPlanErr::UnknownAgent(request.kind.clone()))?;
@@ -874,49 +842,6 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         _ => None,
     };
     let (mut reminders, mut warnings) = reminders(&request, inputs.effective, inputs.commands);
-    if let Some(workflow) = &request.identity.params.workflow {
-        let record = crate::store::workflow::find(inputs.state, &workflow.run)
-            .map_err(|error| error.to_string())
-            .and_then(|found| {
-                let found = found.ok_or_else(|| "run record not found".to_owned())?;
-                if found.finished {
-                    return Err("run is finished".to_owned());
-                }
-                match found.class {
-                    crate::store::workflow::RunClass::Current(record) => Ok(record),
-                    crate::store::workflow::RunClass::Stranded { cause, .. } => {
-                        Err(cause.to_string())
-                    }
-                    crate::store::workflow::RunClass::Ended(_) => Err("run has ended".to_owned()),
-                    crate::store::workflow::RunClass::Newer { version } => {
-                        Err(format!("a newer RimZ wrote it (record version {version})"))
-                    }
-                    crate::store::workflow::RunClass::NotObject => {
-                        Err("run record is not a JSON object".to_owned())
-                    }
-                    crate::store::workflow::RunClass::Recordless => {
-                        Err("run record not found".to_owned())
-                    }
-                }
-            });
-        match record {
-            Ok(record) => {
-                if workflow.role == crate::agents::WorkflowAttemptRole::Step {
-                    request
-                        .identity
-                        .params
-                        .record
-                        .get_or_insert_with(Default::default)
-                        .notes = record.notes.clone();
-                }
-                reminders.workflow_definition =
-                    Some(record.definition_dir(&inputs.state.workflow(&record.id)));
-            }
-            Err(error) => warnings.push(LaunchPlanWarning::LaunchEnv(format!(
-                "workflow definition folder unavailable: {error}"
-            ))),
-        }
-    }
     reminders.long_cache = long_cache_requested(&request, inputs.machine, inputs.effective);
     reminders.disable_native_idle_compaction =
         idle_compact_covered(&request, inputs.machine, inputs.effective);
@@ -1049,57 +974,27 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         inputs.runtime.root.clone(),
         inputs.runtime.shared_root.clone(),
     ]);
-    reminders.notes_runs = request
-        .identity
-        .params
-        .record
-        .as_ref()
-        .and_then(|record| record.notes.as_deref())
-        .filter(|relative| {
-            relative.components().count() == 2
-                && relative
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)))
-        })
-        .and_then(|relative| {
-            inputs
-                .state
-                .notes_run(crate::disk::paths::Class::AutomationNotes, relative)
-                .canonicalize()
-                .ok()
-        })
-        .filter(|run| {
-            inputs
-                .state
-                .automation_notes_dir
-                .canonicalize()
-                .is_ok_and(|root| run.starts_with(root))
-        })
-        .into_iter()
-        .chain({
-            match crate::worktree::discover_checkout(inputs.cwd) {
-                Ok(Some(checkout)) => inputs
-                    .cwd
-                    .ancestors()
-                    .take_while(|path| path.starts_with(&checkout))
-                    .find_map(|checkout| super::scratch::run_dir(inputs.state, checkout)),
-                Ok(None) => inputs
-                    .cwd
-                    .ancestors()
-                    .find_map(|checkout| super::scratch::run_dir(inputs.state, checkout)),
-                Err(_) => None,
-            }
-            .filter(|run| {
-                inputs
-                    .request
-                    .identity
-                    .params
-                    .team
-                    .as_deref()
-                    .is_none_or(|team| super::scratch::run_team(run).as_deref() == Some(team))
-            })
-        })
-        .collect();
+    reminders.team_notes_run = match crate::worktree::discover_checkout(inputs.cwd) {
+        Ok(Some(checkout)) => inputs
+            .cwd
+            .ancestors()
+            .take_while(|path| path.starts_with(&checkout))
+            .find_map(|checkout| super::scratch::run_dir(inputs.state, checkout)),
+        Ok(None) => inputs
+            .cwd
+            .ancestors()
+            .find_map(|checkout| super::scratch::run_dir(inputs.state, checkout)),
+        Err(_) => None,
+    }
+    .filter(|run| {
+        inputs
+            .request
+            .identity
+            .params
+            .team
+            .as_deref()
+            .is_none_or(|team| super::scratch::run_team(run).as_deref() == Some(team))
+    });
     reminders.notes_store = inputs.state.notes_store().canonicalize().ok();
     if inputs
         .effective
@@ -1297,8 +1192,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
     for key in [
         "RIMZ_WORKFLOW_RUN",
         "RIMZ_WORKFLOW_DIR",
-        "RIMZ_WORKFLOW_DEFINITION",
-        "RIMZ_WORKFLOW_NODE",
+        "RIMZ_WORKFLOW_FILES",
         "RIMZ_WORKFLOW_STEP",
     ] {
         unset.insert(key.to_owned(), sandbox::EnvPin::Unset);
@@ -1318,29 +1212,6 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
             "RIMZ_WORKFLOW_STEP".to_owned(),
             sandbox::EnvPin::Set(format!("{}.{}", pin.step, pin.attempt)),
         );
-    }
-    if let Some(workflow) = &request.identity.params.workflow {
-        unset.insert(
-            "RIMZ_WORKFLOW_RUN".to_owned(),
-            sandbox::EnvPin::Set(workflow.run.to_string()),
-        );
-        unset.insert(
-            "RIMZ_WORKFLOW_DIR".to_owned(),
-            sandbox::EnvPin::Set(
-                inputs
-                    .state
-                    .workflow(&workflow.run)
-                    .work
-                    .display()
-                    .to_string(),
-            ),
-        );
-        if let Some(definition) = &reminders.workflow_definition {
-            unset.insert(
-                "RIMZ_WORKFLOW_DEFINITION".to_owned(),
-                sandbox::EnvPin::Set(definition.display().to_string()),
-            );
-        }
     }
     if !unset.is_empty() {
         process.pin_env(unset);
@@ -1459,7 +1330,6 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
                 worktree: request.worktree_path.as_deref(),
                 checkout: checkout.as_deref(),
                 add_dirs: &request.identity.params.add_dirs,
-                read_only: judge_read_only(&request, inputs.cwd, checkout.as_deref())?,
                 tmp_dir: &unit,
                 skills_dir: &inputs.state.skills_dir,
                 ssh_config_file: Path::new("/etc/ssh/ssh_config"),
@@ -1557,41 +1427,6 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         runtime: inputs.runtime.clone(),
         state: inputs.state.clone(),
     })
-}
-
-fn judge_read_only(
-    request: &ExecRequest,
-    cwd: &Path,
-    checkout: Option<&Path>,
-) -> Result<Vec<PathBuf>, LaunchPlanErr> {
-    if !request.is_judge() {
-        return Ok(Vec::new());
-    }
-    let mut paths = vec![cwd.to_path_buf()];
-    let Some(checkout) = checkout else {
-        return Ok(paths);
-    };
-    let metadata_error = |source| sandbox::SandboxErr::Io {
-        path: checkout.join(".git"),
-        source,
-    };
-    let Some(git_dir) = crate::worktree::git_admin_dir_from_checkout_metadata(checkout)
-        .map_err(|error| metadata_error(std::io::Error::other(error)))?
-    else {
-        return Ok(paths);
-    };
-    match std::fs::read_to_string(git_dir.join("commondir")) {
-        Ok(common) => paths.push(
-            git_dir
-                .join(common.trim())
-                .canonicalize()
-                .map_err(metadata_error)?,
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(metadata_error(error).into()),
-    }
-    paths.push(git_dir);
-    Ok(paths)
 }
 
 pub fn apply(plan: &LaunchPlan) -> Result<Option<SkillLinkOutcome>, LaunchPlanErr> {
@@ -1701,19 +1536,15 @@ fn reminders(
             Vec::new(),
         );
     }
-    // A judge's checkout is read-only; a `rimz subagents` child would get a
-    // writable one.
-    let subagent_catalog = (!request.is_judge()).then(|| {
-        super::subagent_policy::catalog(
-            params.profile.as_deref(),
-            recorded_agent,
-            Some(request.kind.as_str()),
-            scope,
-            &effective.profiles,
-            &effective.subagent_profiles,
-            commands,
-        )
-    });
+    let subagent_catalog = Some(super::subagent_policy::catalog(
+        params.profile.as_deref(),
+        recorded_agent,
+        Some(request.kind.as_str()),
+        scope,
+        &effective.profiles,
+        &effective.subagent_profiles,
+        commands,
+    ));
     let mut warnings = Vec::new();
     let team = request.identity.params.team.as_deref().and_then(|name| {
         let team = effective.teams.0.get(name).cloned();

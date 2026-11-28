@@ -261,13 +261,6 @@ fn a_served_subagent_tool_keeps_the_subagents_policy_and_a_child_is_not_served_i
         };
         request.subagent = true;
         cannot_delegate(&request);
-        request.subagent = false;
-        request.identity.params.workflow = Some(crate::agents::WorkflowAttemptRef {
-            run: crate::ids::WorkflowRunId::new(),
-            seq: 1,
-            role: crate::agents::WorkflowAttemptRole::Judge,
-        });
-        cannot_delegate(&request);
     }
     let via = Some(
         "Launch them through mcp(subagent). `subagent(x)` in any text means the profile `x` in \
@@ -603,10 +596,6 @@ fn loop_section_follows_identity_and_precedes_environment() {
     assert!(render(&request).starts_with(
             "<system_reminder>\nYou are @fixer, running on Opus.\n\n### Loop\n\nThe user fired the rule `x` by hand.\n\n### Environment\n\n"
         ));
-    request.reminder_section = Some(ReminderSection::Workflow("A workflow step.".into()));
-    assert!(render(&request).starts_with(
-        "<system_reminder>\nYou are @fixer, running on Opus.\n\n### Workflow\n\nA workflow step.\n\n### Environment\n\n"
-    ));
 }
 
 #[test]
@@ -1176,60 +1165,6 @@ fn a_child_has_no_launching_capability_as_tool_or_skill() {
         assert!(lines.contains(&message), "{lines:?}");
         for denied in ["rimz-subagents", "rimz-agents", "rimz-teams", "rimz-ask"] {
             assert!(lines.iter().all(|(name, _)| name != denied), "{lines:?}");
-        }
-        assert_eq!(
-            lines.iter().any(|(name, _)| name == "rimz-watch"),
-            served,
-            "{lines:?}"
-        );
-    }
-}
-
-#[test]
-fn a_judge_has_no_launching_capability_as_tool_or_skill() {
-    for (kind, served) in [("claude", true), ("opencode", false)] {
-        let mut request =
-            ExecRequest::bare_launch(crate::ids::AgentKind::new_unchecked(kind), Vec::new());
-        request.identity.params.workflow = Some(crate::agents::WorkflowAttemptRef {
-            run: crate::ids::WorkflowRunId::new(),
-            seq: 1,
-            role: crate::agents::WorkflowAttemptRole::Judge,
-        });
-        let reminders = LaunchReminders {
-            mcp_server: served.then(|| ("/bin/rimz".into(), Vec::new())),
-            rimz_skills: rimz_skills(&[
-                "rimz-agents",
-                "rimz-loop",
-                "rimz-message",
-                "rimz-subagents",
-                "rimz-teams",
-            ]),
-            ..LaunchReminders::default()
-        };
-        let capabilities = reminders.rimz_capabilities(&request);
-        assert!(
-            capabilities.contains(&("rimz-loop".to_owned(), Reach::Skill)),
-            "a judge not served `schedule` keeps the rimz-loop skill: {capabilities:?}"
-        );
-        for launching in [Capability::Subagents, Capability::Agents, Capability::Teams] {
-            assert!(
-                capabilities
-                    .iter()
-                    .all(|(name, _)| name != launching.name()),
-                "{capabilities:?}"
-            );
-        }
-        let text = render(&request, &reminders, Path::new("/checkout"), None);
-        assert!(!text.contains("### RimZ capabilities"), "{text}");
-        let lines = reminders.capability_lines(&request);
-        let message = if served {
-            ("rimz-message".to_owned(), "mcp(message)".to_owned())
-        } else {
-            ("rimz-message".to_owned(), "skill(rimz-message)".to_owned())
-        };
-        assert!(lines.contains(&message), "{lines:?}");
-        for launching in ["rimz-subagents", "rimz-agents", "rimz-teams"] {
-            assert!(lines.iter().all(|(name, _)| name != launching), "{lines:?}");
         }
         assert_eq!(
             lines.iter().any(|(name, _)| name == "rimz-watch"),

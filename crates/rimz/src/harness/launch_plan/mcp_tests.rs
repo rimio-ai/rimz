@@ -518,11 +518,11 @@ fn opencode_config(plan: &LaunchPlan) -> Option<serde_json::Value> {
 
 /// An OpenCode launch takes RimZ's server as Claude, Codex, and Antigravity do: a `rimz` record
 /// in its composed inline config whose command is the room's rimz link and whose `--only`
-/// names exactly the served capabilities, within the child and judge limits; a list applies
+/// names exactly the served capabilities, within the child limits; a list applies
 /// without the unsupported warning, the grant follows the switch, a rewritten prompt says
 /// `mcp(x)`, and the scoped view keeps a served capability's skill beside its tools.
 #[test]
-fn opencode_serves_through_its_inline_config_within_the_child_and_judge_limits() {
+fn opencode_serves_through_its_inline_config_within_the_child_limits() {
     let room = Room::new();
     let command = |plan: &LaunchPlan| {
         opencode_config(plan).map(|config| config["mcp"]["servers"]["rimz"]["command"].clone())
@@ -584,12 +584,6 @@ fn opencode_serves_through_its_inline_config_within_the_child_and_judge_limits()
 
     let mut child = launch("opencode", None, &[]);
     child.subagent = true;
-    let mut judge = launch("opencode", None, &[]);
-    judge.identity.params.workflow = Some(crate::agents::WorkflowAttemptRef {
-        run: crate::ids::WorkflowRunId::new(),
-        seq: 1,
-        role: crate::agents::WorkflowAttemptRole::Judge,
-    });
     let child_limited = serde_json::json!([
         "/bin/rimz",
         "mcp",
@@ -609,34 +603,9 @@ fn opencode_serves_through_its_inline_config_within_the_child_and_judge_limits()
         "--only",
         "rimz-notes"
     ]);
-    let judge_limited = serde_json::json!([
-        "/bin/rimz",
-        "mcp",
-        "serve",
-        "--only",
-        "rimz-lsp",
-        "--only",
-        "rimz-shell",
-        "--only",
-        "rimz-watch",
-        "--only",
-        "rimz-workflow",
-        "--only",
-        "rimz-message",
-        "--only",
-        "rimz-ask",
-        "--only",
-        "rimz-control",
-        "--only",
-        "rimz-notes"
-    ]);
     assert_eq!(
         command(&room.compile(&switches(true, true), &child)),
         Some(child_limited)
-    );
-    assert_eq!(
-        command(&room.compile(&switches(true, true), &judge)),
-        Some(judge_limited)
     );
 
     let listed = room.compile(
@@ -1336,9 +1305,8 @@ fn seat(kind: &str, mcps: Option<&[&str]>) -> ExecRequest {
 /// lists say: a list that leaves them out, a blanket `rimz:deferred`, an empty list, an old
 /// recorded `rimz-blackboard:deferred` entry, and a seat with no team prompt layer, as a recorded
 /// single resume carries it. Every other launch is served neither tool, a team prompt layer
-/// notwithstanding: a solo launch, a roleless cell of the staged team's layout, a judge in a
-/// role seat, a seat of an unstaged team or of a team that no longer resolves, a child, and an
-/// old recorded `mcps` entry or grant naming `rimz-blackboard`. No kind warns.
+/// notwithstanding: a solo launch, a roleless cell of the staged team's layout, a seat of an
+/// unstaged team or of a team that no longer resolves, a child, and an old recorded `mcps` entry or grant naming `rimz-blackboard`. No kind warns.
 #[test]
 fn a_staged_seat_loads_the_board_tools_up_front_and_no_other_launch_is_served_them() {
     use crate::mcp::catalog::Capability;
@@ -1415,12 +1383,6 @@ fn a_staged_seat_loads_the_board_tools_up_front_and_no_other_launch_is_served_th
         cell.identity.params.role = None;
         cell
     };
-    let mut judge = seat("claude", None);
-    judge.identity.params.workflow = Some(crate::agents::WorkflowAttemptRef {
-        run: crate::ids::WorkflowRunId::new(),
-        seq: 1,
-        role: crate::agents::WorkflowAttemptRole::Judge,
-    });
     let mut granted = launch("claude", None, &[]);
     granted.rimz_capabilities = Some(vec![
         "rimz-lsp".parse().unwrap(),
@@ -1440,22 +1402,6 @@ fn a_staged_seat_loads_the_board_tools_up_front_and_no_other_launch_is_served_th
             Some((None, serde_json::json!(only(&listed)))),
         ),
         (roleless(Some(&[])), None),
-        (
-            judge,
-            Some((
-                None,
-                serde_json::json!(only(&[
-                    "rimz-lsp",
-                    "rimz-shell",
-                    "rimz-watch",
-                    "rimz-workflow",
-                    "rimz-message",
-                    "rimz-ask",
-                    "rimz-control",
-                    "rimz-notes"
-                ])),
-            )),
-        ),
         (
             layered("claude", None, Some("unstaged")),
             Some((None, serde_json::json!(only(&listed)))),
@@ -1995,7 +1941,7 @@ fn antigravity_and_pi_hide_the_skills_of_the_capabilities_they_serve_only_when_s
 }
 
 #[test]
-fn a_child_and_a_judge_are_served_no_capability_that_launches() {
+fn a_child_is_served_no_capability_that_launches() {
     use crate::mcp::catalog::Capability;
 
     let room = Room::new();
@@ -2010,12 +1956,6 @@ fn a_child_and_a_judge_are_served_no_capability_that_launches() {
         }
         let mut child = launch(kind, None, &[]);
         child.subagent = true;
-        let mut judge = launch(kind, None, &[]);
-        judge.identity.params.workflow = Some(crate::agents::WorkflowAttemptRef {
-            run: crate::ids::WorkflowRunId::new(),
-            seq: 1,
-            role: crate::agents::WorkflowAttemptRole::Judge,
-        });
         assert_eq!(
             served(&child),
             [
@@ -2024,20 +1964,6 @@ fn a_child_and_a_judge_are_served_no_capability_that_launches() {
                 Capability::Watch,
                 Capability::Workflow,
                 Capability::Message,
-                Capability::Control,
-                Capability::Notes
-            ],
-            "{kind}"
-        );
-        assert_eq!(
-            served(&judge),
-            [
-                Capability::Lsp,
-                Capability::Shell,
-                Capability::Watch,
-                Capability::Workflow,
-                Capability::Message,
-                Capability::Ask,
                 Capability::Control,
                 Capability::Notes
             ],
@@ -2137,7 +2063,7 @@ fn a_registered_capability_hides_its_skill_from_the_host_view() {
     assert_eq!(actual, expected);
 }
 
-/// A launch that gets no subagent surface (a profile with `subagents = []`, a child, a judge)
+/// A launch that gets no subagent surface (a profile with `subagents = []`, a child)
 /// is handed a server without `rimz-subagents`, and its plan, launch env, and withheld skills
 /// agree with what the server serves.
 #[test]
@@ -2161,20 +2087,14 @@ fn a_launch_allowed_no_subagents_is_served_no_subagent_tool_and_withheld_its_ski
     )
     .unwrap();
     // `subagents = []` limits a launch's children only, so it keeps the agent and team tools;
-    // a child and a judge lose every capability that launches agents, and `rimz-loop` too.
-    // A child also loses `rimz-ask`, since its question goes in its result for its launcher.
+    // a child loses every capability that launches agents, `rimz-loop` too, and `rimz-ask`,
+    // since its question goes in its result for its launcher.
     let served = |withheld: &[Capability]| -> Vec<Capability> {
         Capability::LISTED
             .into_iter()
             .filter(|capability| !withheld.contains(capability))
             .collect()
     };
-    let launchers = [
-        Capability::Subagents,
-        Capability::Agents,
-        Capability::Teams,
-        Capability::Loop,
-    ];
     let child_denied = [
         Capability::Subagents,
         Capability::Agents,
@@ -2189,12 +2109,6 @@ fn a_launch_allowed_no_subagents_is_served_no_subagent_tool_and_withheld_its_ski
     };
     let mut child = launch("claude", None, &[]);
     child.subagent = true;
-    let mut judge = launch("claude", None, &[]);
-    judge.identity.params.workflow = Some(crate::agents::WorkflowAttemptRef {
-        run: crate::ids::WorkflowRunId::new(),
-        seq: 1,
-        role: crate::agents::WorkflowAttemptRole::Judge,
-    });
     for (case, mut request, served) in [
         (
             "profile",
@@ -2202,7 +2116,6 @@ fn a_launch_allowed_no_subagents_is_served_no_subagent_tool_and_withheld_its_ski
             served(&[Capability::Subagents]),
         ),
         ("child", child, served(&child_denied)),
-        ("judge", judge, served(&launchers)),
     ] {
         let only: Vec<_> = served
             .iter()

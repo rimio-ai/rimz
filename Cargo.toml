@@ -68,7 +68,6 @@ dotenvy = "0.15"
 serde_ignored = "0.1"
 # Workflow definitions refuse an unknown field or an invalid value at its dotted path,
 # taken from structured serde paths; parsing TOML error prose would lose that field boundary.
-serde_path_to_error = "0.1"
 # Pack compatibility uses Cargo's version-requirement grammar, including
 # pre-release matching; semver is already in the build graph and vetted.
 semver = "1.0.28"

@@ -7,9 +7,6 @@ use jiff::Timestamp;
 use super::*;
 use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
 
-#[path = "tests/limits.rs"]
-mod limits;
-
 type SleepHook = Box<dyn FnMut(&FakeHost) + Send>;
 
 /// A machine the test scripts: a queue in a tempdir, a clock that only
@@ -24,10 +21,7 @@ pub(in crate::harness) struct FakeHost {
     disk: Mutex<u64>,
     disk_reads: Mutex<Vec<PathBuf>>,
     rooms: Mutex<BTreeMap<String, Result<Vec<AgentState>, String>>>,
-    workflows: Mutex<Vec<crate::store::workflow::RunRecord>>,
-    run_errors: Mutex<BTreeMap<String, String>>,
     agent_reads: AtomicUsize,
-    waiting_runs: Mutex<BTreeMap<crate::ids::WorkflowRunId, Result<bool, String>>>,
     on_sleep: Mutex<Option<SleepHook>>,
     on_check: Mutex<Option<SleepHook>>,
     check_answer: Mutex<Result<(Option<i32>, bool), String>>,
@@ -54,10 +48,7 @@ impl FakeHost {
             disk: Mutex::new(u64::MAX),
             disk_reads: Mutex::new(Vec::new()),
             rooms: Mutex::new(BTreeMap::new()),
-            workflows: Mutex::new(Vec::new()),
-            run_errors: Mutex::new(BTreeMap::new()),
             agent_reads: AtomicUsize::new(0),
-            waiting_runs: Mutex::new(BTreeMap::new()),
             on_sleep: Mutex::new(None),
             on_check: Mutex::new(None),
             check_answer: Mutex::new(Ok((Some(0), false))),
@@ -205,16 +196,8 @@ impl Host for FakeHost {
             .unwrap()
             .keys()
             .map(|id| WorkspaceId::parse(id).expect("workspace id"))
-            .chain(
-                self.workflows
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|run| WorkspaceId::from_project_root(&run.project_root)),
-            )
             .collect();
         workspaces.sort_by_key(ToString::to_string);
-        workspaces.dedup();
         Ok(workspaces)
     }
 
@@ -227,44 +210,15 @@ impl Host for FakeHost {
             .cloned()
             .unwrap_or_else(|| Ok(Vec::new()))
     }
-
-    fn workflows(
-        &self,
-        workspace: &WorkspaceId,
-    ) -> Result<Vec<crate::store::workflow::RunRecord>, String> {
-        if let Some(error) = self.run_errors.lock().unwrap().get(&workspace.to_string()) {
-            return Err(error.clone());
-        }
-        Ok(self
-            .workflows
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|run| &WorkspaceId::from_project_root(&run.project_root) == workspace)
-            .cloned()
-            .collect())
-    }
-
-    fn waits_for_user(
-        &self,
-        _workspace: &WorkspaceId,
-        record: &crate::store::workflow::RunRecord,
-    ) -> Result<bool, String> {
-        self.waiting_runs
-            .lock()
-            .unwrap()
-            .get(&record.id)
-            .cloned()
-            .unwrap_or(Ok(false))
-    }
 }
 
 fn config(text: &str) -> ThrottleConfig {
     toml::from_str(text).expect("throttle config")
 }
 
+/// A ticket queued with a workflow or step limit still reads, as a turn outside the machine gate.
 #[test]
-fn ticket_scopes_preserve_legacy_machine_turns_and_round_trip_limited_turns() {
+fn ticket_scopes_preserve_legacy_machine_turns_and_read_limited_turns() {
     let legacy = serde_json::json!({
         "owner":{"pid":1,"start":null}, "task":"nightly", "root":"/repo",
         "checkout":"/repo", "enqueued_ms":1, "state":"admitted"
@@ -284,10 +238,7 @@ fn ticket_scopes_preserve_legacy_machine_turns_and_round_trip_limited_turns() {
         results,
         [
             (serde_json::json!(true), serde_json::Value::Null),
-            (
-                serde_json::json!(false),
-                serde_json::json!({"workflow":"review", "step":"build"})
-            )
+            (serde_json::json!(false), serde_json::Value::Null)
         ]
     );
 }
@@ -298,8 +249,6 @@ fn workspace() -> WorkspaceId {
 
 fn run(task: &str) -> Run {
     Run {
-        machine_gated: true,
-        limits: None,
         task: task.to_owned(),
         fire: None,
         root: PathBuf::from("/repo"),
@@ -342,8 +291,7 @@ fn admitted(attempt: Attempt) -> (Turn, Option<Duration>) {
 pub(crate) fn assert_committed_launch_counts_once(launch: impl FnOnce(Turn) -> Vec<AgentState>) {
     let fake = FakeHost::new();
     let configured = config("max-parallel-agents=2");
-    let mut candidate = run("first");
-    candidate.machine_gated = false;
+    let candidate = run("first");
     let (turn, _) = admitted(admit_quiet(&fake, &configured, &candidate));
     let rows = launch(turn.clone());
     assert_eq!(rows.len(), 1, "the launch batch committed");
@@ -378,16 +326,6 @@ fn enqueue_as(fake: &FakeHost, pid: u32, run: &Run) -> PathBuf {
     let path = paths::loop_throttle_ticket_in(&fake.queue_dir(), fake.now_ms());
     write_ticket(&path, &Ticket::new(fake, run, fake.now_ms())).expect("enqueue");
     path
-}
-
-#[test]
-fn nothing_configured_writes_no_ticket() {
-    let fake = FakeHost::new();
-    let mut candidate = run("nightly");
-    candidate.machine_gated = false;
-    let open = admit_quiet(&fake, &config(""), &candidate);
-    assert!(matches!(open, Attempt::Open), "{open:?}");
-    assert_eq!(fake.tickets(), 0);
 }
 
 #[test]
@@ -429,79 +367,21 @@ fn automation_counts_inherited_children_but_not_user_agents() {
 }
 
 #[test]
-fn off_starts_reserve_the_last_automation_slot_under_the_queue_lock() {
-    for (agents, cap) in [(1, 1), (2, 2), (2, 3)] {
-        let fake = FakeHost::new();
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let results = std::thread::scope(|scope| {
-            let threads: Vec<_> = ["first", "second"]
-                .into_iter()
-                .map(|name| {
-                    let fake = Arc::clone(&fake);
-                    let barrier = Arc::clone(&barrier);
-                    scope.spawn(move || {
-                        let mut candidate = run(name);
-                        candidate.machine_gated = false;
-                        candidate.groups[0].agents = agents;
-                        barrier.wait();
-                        try_admit_in(
-                            &fake.host(),
-                            &config(&format!("max-parallel-automation={cap}")),
-                            &candidate,
-                        )
-                        .unwrap()
-                    })
-                })
-                .collect();
-            threads
-                .into_iter()
-                .map(|thread| thread.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(
-            results
-                .iter()
-                .filter(|result| matches!(result, Attempt::Turn(_)))
-                .count(),
-            1,
-            "{results:?}"
-        );
-        let group = if agents > 1 {
-            format!("; this start opens {agents}")
-        } else {
-            String::new()
-        };
-        let expected = format!("0 of {cap} automated agents open, {agents} more starting{group}");
-        let held = results
-            .iter()
-            .filter(|result| match result {
-                Attempt::Held(hold) => hold.text == expected,
-                _ => false,
-            })
-            .count();
-        assert_eq!(held, 1, "{results:?}");
-    }
-}
-
-#[test]
 fn oversized_groups_refuse_machine_admission() {
     for key in ["max-parallel-agents", "max-parallel-automation"] {
-        for machine_gated in [true, false] {
-            let fake = FakeHost::new();
-            let configured = config(&format!("{key}=2"));
-            let mut candidate = run("oversized");
-            candidate.machine_gated = machine_gated;
-            candidate.groups[0].agents = 3;
-            candidate.gives_up_ms = Some(fake.now_ms() + 1_000);
-            let expected = format!(
-                "this start opens 3 agents, more than {key} = 2 allows; raise it in ~/.rimz/config.toml"
-            );
-            let one_shot = try_admit_in(&fake.host(), &configured, &candidate);
-            assert!(one_shot.is_err(), "{key}: {one_shot:?}");
-            assert_eq!(one_shot.unwrap_err().to_string(), expected);
-            assert_eq!(fake.elapsed_ms(), 0, "an impossible start never waits");
-            assert_eq!(fake.tickets(), 0);
-        }
+        let fake = FakeHost::new();
+        let configured = config(&format!("{key}=2"));
+        let mut candidate = run("oversized");
+        candidate.groups[0].agents = 3;
+        candidate.gives_up_ms = Some(fake.now_ms() + 1_000);
+        let expected = format!(
+            "this start opens 3 agents, more than {key} = 2 allows; raise it in ~/.rimz/config.toml"
+        );
+        let one_shot = try_admit_in(&fake.host(), &configured, &candidate);
+        assert!(one_shot.is_err(), "{key}: {one_shot:?}");
+        assert_eq!(one_shot.unwrap_err().to_string(), expected);
+        assert_eq!(fake.elapsed_ms(), 0, "an impossible start never waits");
+        assert_eq!(fake.tickets(), 0);
     }
 }
 
@@ -530,7 +410,7 @@ fn cap_holds_name_the_incoming_group_separately_from_open_agents() {
 }
 
 #[test]
-fn machine_stagger_is_stamped_only_by_gated_reports_and_releases_at_the_exact_gap() {
+fn machine_stagger_is_stamped_by_a_report_and_releases_at_the_exact_gap() {
     let fake = FakeHost::new();
     let configured = config("stagger='30s'\nmax-parallel-agents=10");
     let Attempt::Turn(turn) = try_admit_in(&fake.host(), &configured, &run("first")).unwrap()
@@ -546,12 +426,6 @@ fn machine_stagger_is_stamped_only_by_gated_reports_and_releases_at_the_exact_ga
     let held = try_admit_in(&fake.host(), &configured, &run("next")).unwrap();
     assert!(matches!(held, Attempt::Held(hold) if hold.text == "next start in 30s"));
     fake.clock.fetch_add(29_999, Ordering::SeqCst);
-    let mut off = run("off");
-    off.machine_gated = false;
-    let Attempt::Turn(off_turn) = try_admit_in(&fake.host(), &configured, &off).unwrap() else {
-        panic!("an off start reserves cap slots without taking the machine turn");
-    };
-    off_turn.report_launch(&workspace(), &"off".into());
     let held = try_admit_in(&fake.host(), &configured, &run("next")).unwrap();
     assert!(matches!(held, Attempt::Held(hold) if hold.text == "next start in 1s"));
     fake.clock.fetch_add(1, Ordering::SeqCst);
@@ -685,8 +559,7 @@ fn a_skipped_start_admitted_behind_a_checking_turn_holds_that_turns_recheck() {
         let host = weak.upgrade().unwrap().host();
         let attempt = try_admit_in(&host, &config(""), &second).unwrap();
         assert!(
-            matches!(&attempt, Attempt::Turn(turn)
-                if turn.started_past_limit() == Some("queued: 1 start ahead")),
+            matches!(&attempt, Attempt::Turn(_)),
             "the skipped start passed the checking turn ahead of it: {attempt:?}"
         );
         *kept.lock().unwrap() = Some(attempt);
@@ -755,7 +628,6 @@ fn capacity_answers_and_cache_distinguish_full_errors_and_success() {
                         assert_eq!(Some(hold.text.as_str()), reason);
                         Some(hold.kind)
                     }
-                    Attempt::Open => Some(HoldKind::Queue),
                 });
             }
             let checks = fake.checks.lock().unwrap().len();
@@ -932,37 +804,6 @@ fn capacity_check_extends_the_ceiling_but_provider_reports_still_release_it() {
 }
 
 #[test]
-fn a_launch_its_workflow_stops_releases_its_turn_before_the_provider_reports() {
-    let fake = FakeHost::new();
-    let configured = config("");
-    let (first, _) = admitted(admit_quiet(&fake, &configured, &run("first")));
-    fake.set_agents(&workspace(), vec![launched("launch_a")]);
-    first.report_launch(&workspace(), &AgentSessionId::from("launch_a"));
-    let stopped = |name: &str| {
-        let mut record = crate::store::run::RunRecord::new(
-            workspace(),
-            AgentKind::new_unchecked("claude"),
-            crate::agents::PermissionMode::Auto,
-            String::new(),
-            PathBuf::from("/repo"),
-        );
-        record.agent_name = Some(name.to_owned());
-        record
-    };
-    let mut answers = Vec::new();
-    for name in ["another", "launch_a"] {
-        release_stopped_in(fake.host().as_ref(), &stopped(name));
-        let next = try_admit_in(&fake.host(), &configured, &run("next")).unwrap();
-        answers.push(matches!(next, Attempt::Turn(_)));
-    }
-    assert_eq!(
-        answers,
-        [false, true],
-        "only the stopped launch's turn is released"
-    );
-}
-
-#[test]
 fn capacity_only_denied_kinds_hold_and_slow_checks_do_not_extend_cache_freshness() {
     let fake = FakeHost::new();
     let mut run = run("first");
@@ -1044,7 +885,6 @@ fn the_next_start_waits_for_the_report_then_the_provider_or_the_ceiling() {
             match try_admit_in(&fake.host(), &configured, &run("second")).unwrap() {
                 Attempt::Turn(turn) => break turn,
                 Attempt::Held(_) => fake.sleep(Duration::from_secs(1)),
-                Attempt::Open => panic!("the queue gates every machine start"),
             }
         };
         assert_eq!(
@@ -1075,34 +915,6 @@ fn a_launch_that_ended_or_vanished_passes_the_turn_on() {
         &[launched("launch_a"), launched("launch_other")],
         &reference
     ));
-}
-
-#[test]
-fn cap_only_off_starts_count_the_committed_row_at_the_report() {
-    let fake = FakeHost::new();
-    let off_run = |task| Run {
-        machine_gated: false,
-        ..run(task)
-    };
-    let capped = config("max-parallel-agents = 1\n");
-    fake.set_agents(&workspace(), Vec::new());
-    let (first, _) = admitted(admit_quiet(&fake, &capped, &off_run("first")));
-    fake.become_owner(2);
-    // Before the report the admitted start reserves a slot; afterward its row does.
-    for (report, expected) in [
-        (false, "0 of 1 agents open, 1 more starting"),
-        (true, "1 of 1 agents open (@claude (@launch_a))"),
-    ] {
-        if report {
-            fake.set_agents(&workspace(), vec![launched("launch_a")]);
-            first.report_launch(&workspace(), &AgentSessionId::from("launch_a"));
-        }
-        let held = try_admit_in(&fake.host(), &capped, &off_run("second")).unwrap();
-        assert!(
-            matches!(&held, Attempt::Held(hold) if hold.text == expected),
-            "reported {report}: {held:?}"
-        );
-    }
 }
 
 #[test]

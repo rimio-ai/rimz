@@ -23,33 +23,13 @@ pub(in crate::cli) fn caller(globals: &GlobalFlags) -> Option<rimz::ResolvedWork
     Some(workspace)
 }
 
-pub(in crate::cli) fn command(
-    verb: &str,
-    targets: &[&str],
-    root: Option<&Path>,
-    at: Option<&str>,
-    flags: &[&str],
-) -> String {
-    let at_args = match at {
-        Some(node) if node.starts_with('-') => vec![format!("--at={node}")],
-        Some(node) => vec!["--at".into(), node.into()],
-        None => Vec::new(),
-    };
-    let flags = flags
-        .iter()
-        .copied()
-        .chain(at_args.iter().map(String::as_str));
-    let args = ["workflow", verb].into_iter();
-    let command = if targets.iter().any(|target| target.starts_with('-')) {
-        shell_command(
-            args.chain(flags)
-                .chain(["--"])
-                .chain(targets.iter().copied()),
-        )
-    } else {
-        shell_command(args.chain(targets.iter().copied()).chain(flags))
-    };
-    format!("{} {command}", rimz_prefix(root))
+/// The copyable `rimz workflow show <run>` command, with `--root` when `root` is another room.
+pub(in crate::cli) fn show_command(run: &str, root: Option<&Path>) -> String {
+    format!(
+        "{} {}",
+        rimz_prefix(root),
+        shell_command(["workflow", "show", run])
+    )
 }
 
 /// `rimz`, with `--root` when the command must reach another room.

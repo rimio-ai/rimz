@@ -724,27 +724,14 @@ mod agent_ref {
     }
 
     #[test]
-    fn workflow_resume_refuses_held_steps_and_clears_former_pins_only_after_admission() {
+    fn workflow_resume_refuses_only_a_step_its_run_still_holds() {
         use crate::common::workflow_run as seeded;
-        use rimz::agents::{WorkflowAttemptRef, WorkflowAttemptRole};
         use rimz::store::workflow_run::{Ending, Pin, Starter, Work};
 
         let mut actual = Vec::new();
         let mut diagnostics = Vec::new();
-        for case in ["held", "moved", "ended", "former", "refused"] {
-            let table_pin = matches!(case, "former" | "refused").then(|| WorkflowAttemptRef {
-                run: rimz::ids::WorkflowRunId::new(),
-                seq: 7,
-                role: WorkflowAttemptRole::Step,
-            });
-            let fixture = Fixture::new(
-                LaunchParams {
-                    workflow: table_pin.clone(),
-                    ..Default::default()
-                },
-                false,
-                None,
-            );
+        for case in ["held", "moved", "ended"] {
+            let fixture = Fixture::new(LaunchParams::default(), false, None);
             let store = fixture.env.store();
             let mut record = seeded::record("review", &fixture.cwd, Starter::Hand);
             let mut launch = rimz::store::run::RunRecord::new(
@@ -775,32 +762,20 @@ mod agent_ref {
             if case == "ended" {
                 record = seeded::ended(record, Ending::Canceled);
             }
-            if table_pin.is_none() {
-                rimz::harness::run::create(store.paths(), &launch).unwrap();
-                seeded::seed(store.paths(), &record);
-            }
-            if case == "refused" {
-                std::fs::remove_dir_all(&fixture.cwd).unwrap();
-            }
+            rimz::harness::run::create(store.paths(), &launch).unwrap();
+            seeded::seed(store.paths(), &record);
             let output = fixture.output("@bright-otter");
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let rows = store.audit_rows().unwrap();
-            let card = rows.find("claude", &SESSION.into()).unwrap();
             let run = &record.id;
             let refusal = format!(
                 "agent is the launch of step 1 of workflow run `{run}`, which still holds it; \
                  cancel the run with `rimz workflow cancel {run}`, then \
                  `rimz workflow resume {run}` runs it again"
             );
-            let cleared = table_pin
-                .as_ref()
-                .is_some_and(|pin| stdout.contains(&format!("outside run `{}`", pin.run)));
             actual.push((
                 case,
                 output.status.success(),
-                card.workflow.is_some(),
-                cleared,
                 stderr.contains(&refusal),
                 !fixture.trace().contains("layout-json\t"),
             ));
@@ -809,11 +784,9 @@ mod agent_ref {
         assert_eq!(
             actual,
             [
-                ("held", false, false, false, true, true),
-                ("moved", true, false, false, false, false),
-                ("ended", true, false, false, false, false),
-                ("former", true, false, true, false, false),
-                ("refused", false, true, false, false, true),
+                ("held", false, true, true),
+                ("moved", true, false, false),
+                ("ended", true, false, false),
             ],
             "{diagnostics:#?}"
         );
