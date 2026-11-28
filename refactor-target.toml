@@ -6239,6 +6239,8 @@ surface-budget = 18
 [[module]]
 path = "crates/rimz/src/harness/run.rs"
 allowed-dependencies = [
+    # A provider exit reads its agent's row by launch, and that row's rest, to settle the run.
+    "address",
     "agents",
     # A settled pinned launch spawns its run's advance pass as a detached, reaped helper.
     "child_process",
@@ -6253,6 +6255,7 @@ allowed-dependencies = [
     "harness::call",
     # Locked rung claims and timeout settlement share the pure deadline policy.
     "harness::deadline",
+    "harness::idle_stop",
     # Supervised requests carry the birth's shell-lookup persistence policy.
     "harness::launch",
     "harness::owed",
@@ -6260,8 +6263,6 @@ allowed-dependencies = [
     "harness::park_notice",
     # A loop spawn request carries its start-throttle turn to the launch commit.
     "harness::throttle",
-    # Terminal supervised attempts wake their workflow after releasing the lock.
-    "harness::workflow",
     # The wake spawns the pass on the argv the run engine owns.
     "harness::workflow_run",
     "ids",

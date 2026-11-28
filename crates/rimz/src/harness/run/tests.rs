@@ -642,9 +642,13 @@ fn session_exit_at_a_clean_rest_ends_cleanly_while_it_owes_a_message() {
             .unwrap();
     }
     let snapshot = store.snapshot_cached().unwrap();
-    let leader = crate::harness::workflow::leader(&snapshot, &record)
-        .unwrap()
-        .clone();
+    let leader = crate::address::launch_row(
+        snapshot.agents.iter(),
+        &record.kind,
+        record.agent_id.as_ref().unwrap(),
+    )
+    .unwrap()
+    .clone();
     let message = MessageRecord::new(
         paths.workspace_id.clone(),
         &leader,
@@ -725,9 +729,13 @@ fn session_exit_at_a_clean_rest_ends_cleanly_while_it_owes_a_child_result() {
     create(&paths, &child_run).unwrap();
     // The rest check's debt gate would hold this leader; the exit reading leaves it out.
     let snapshot = store.snapshot_cached().unwrap();
-    let leader = crate::harness::workflow::leader(&snapshot, &record)
-        .unwrap()
-        .clone();
+    let leader = crate::address::launch_row(
+        snapshot.agents.iter(),
+        &record.kind,
+        record.agent_id.as_ref().unwrap(),
+    )
+    .unwrap()
+    .clone();
     assert_eq!(
         crate::harness::owed::owed_wake(&store, &leader.kind, &leader.agent_id).unwrap(),
         Some(OwedWake::Subagents)
