@@ -5372,6 +5372,107 @@ fn a_workflow_an_agent_starts_watches_the_usage_window_of_its_provider() {
     server.close();
 }
 
+/// A step's agent, and a peer or child it launched, which carries its automation stamp but not
+/// the run's pin, start a run one deeper, and a start that would sit one past
+/// `[agents] max-workflow-depth` (3 by default) is refused with nothing started.
+#[test]
+fn an_agent_of_a_run_starts_one_deeper_and_one_past_the_depth_limit_is_refused() {
+    use crate::common::workflow_run as seeded;
+    use rimz::store::workflow_run::{Pin, Starter, Work};
+
+    let mut actual = Vec::new();
+    for (parent_depth, step_agent) in [(2, true), (2, false), (3, false)] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        crate::common::wait::register_calling_agent_with_launch(
+            &env,
+            rimz::agents::LaunchParams {
+                automation: Some(rimz::agents::Automation::Workflow {
+                    workflow: "outer".to_owned(),
+                    step: "claude".to_owned(),
+                    depth: Some(parent_depth),
+                }),
+                ..Default::default()
+            },
+        );
+        deploy_workflow(&env, "held", HELD_WORKFLOW);
+        let state = env.state_path_for(&env.project_root);
+        let mut parent = seeded::record("outer", &env.project_root, Starter::Hand);
+        parent.depth = parent_depth;
+        let mut launch = rimz::store::run::RunRecord::new(
+            state.workspace_id.clone(),
+            rimz::ids::AgentKind::new_unchecked("claude"),
+            rimz::agents::PermissionMode::Auto,
+            "build".to_owned(),
+            env.project_root.clone(),
+        );
+        launch.launch_id = Some(
+            if step_agent {
+                "launch-session"
+            } else {
+                "step-launch"
+            }
+            .into(),
+        );
+        launch.workflow_step = Some(Pin {
+            run: parent.id.clone(),
+            step: 1,
+            attempt: 0,
+        });
+        seeded::open_agent_step(
+            &mut parent,
+            jiff::Timestamp::now(),
+            Work::Launch {
+                launches: vec![launch.run_id.to_string()],
+                handle: None,
+            },
+        );
+        rimz::harness::run::create(&state, &launch).unwrap();
+        seeded::seed(&state, &parent);
+        let mut server = serve_as_agent(&env);
+        server.initialize();
+        let (start, is_error) =
+            server.answer(1, "workflow", json!({"source": "name", "value": "held"}));
+        let started: Vec<String> = live_run_ids(&env)
+            .into_iter()
+            .filter(|id| *id != parent.id.to_string())
+            .collect();
+        let depth = started
+            .first()
+            .map(|run| run_record(&env, run).0["depth"].clone());
+        if let Some(id) = start["id"].as_str() {
+            server.answer(2, "stop", json!({"id": id}));
+        }
+        server.close();
+        actual.push((
+            parent_depth,
+            step_agent,
+            is_error,
+            start["error"].clone(),
+            started.len(),
+            depth,
+        ));
+    }
+    assert_eq!(
+        actual,
+        [
+            (2, true, false, Value::Null, 1, Some(json!(3))),
+            (2, false, false, Value::Null, 1, Some(json!(3))),
+            (
+                3,
+                false,
+                true,
+                json!(
+                    "this run would sit 4 deep, past [agents] max-workflow-depth = 3; nothing \
+                       was started"
+                ),
+                0,
+                None
+            ),
+        ]
+    );
+}
+
 /// `detach` reaches the run's starter, the run owes no report, and the answer promises none.
 #[test]
 fn a_detached_workflow_answers_that_no_report_comes() {
