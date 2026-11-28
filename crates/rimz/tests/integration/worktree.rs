@@ -348,6 +348,7 @@ fn worktree_new_list_and_remove_round_trip() {
             "branch": "demo",
             "base_ref": marker.base_ref,
             "base_branch": "main",
+            "from_pr": null,
             "dirty": false,
             "landed": true,
             "reasons": [],
@@ -2552,6 +2553,34 @@ fn worktree_new_from_pr_fetches_github_style_ref() {
         .expect("marker");
     assert_eq!(marker.base_branch.as_deref(), Some("main"));
     assert_eq!(marker.base_ref, trunk);
+
+    let list = env
+        .rimz()
+        .args(["worktree", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(list.status.success(), "{list:?}");
+    let rows: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(rows[0]["name"], "pr-1", "{rows}");
+    assert_eq!(rows[0]["from_pr"], 1, "{rows}");
+    let list = env.rimz().args(["worktree", "list"]).output().unwrap();
+    let table = String::from_utf8_lossy(&list.stdout);
+    assert!(list.status.success(), "{table}");
+    let header = table
+        .lines()
+        .find(|line| line.starts_with("WORKTREE"))
+        .unwrap();
+    let row = table.lines().find(|line| line.starts_with("pr-1")).unwrap();
+    assert_eq!(
+        header.split_whitespace().take(3).collect::<Vec<_>>(),
+        ["WORKTREE", "BRANCH", "PR"],
+        "{table}"
+    );
+    assert_eq!(
+        row.split_whitespace().take(3).collect::<Vec<_>>(),
+        ["pr-1", "feature", "1"],
+        "{table}"
+    );
 }
 
 #[test]

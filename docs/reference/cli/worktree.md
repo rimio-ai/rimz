@@ -138,9 +138,9 @@ With no tree holding the branch, a same-repository checkout fetches the head bra
 $ rimz worktree list
 2 worktrees in ~/code/query-engine-worktrees · 1 removable (rimz worktree sweep) · 1 in use
 
-WORKTREE  BRANCH  STATE             HOLDERS
-auth      auth    unlanded · dirty  @coder#auth
-feat-a    feat-a  landed            -
+WORKTREE  BRANCH  PR  STATE             HOLDERS
+auth      auth    -   unlanded · dirty  @coder#auth
+feat-a    feat-a  -   landed            -
 ```
 
 `list` prints one row per RimZ-owned worktree of the repository, sorted by name. Bare `rimz worktree` does the same. After `N worktrees in DIR`, the summary counts `removable (rimz worktree sweep)` trees, `in use` trees (any holder), and trees `with unlanded work` (unlanded or unknown, and not in use); zero counts are omitted. With none, it prints `no worktrees in DIR`. A tree whose Git status cannot be read lists as `unknown`.
@@ -149,6 +149,7 @@ feat-a    feat-a  landed            -
 | --- | --- |
 | `WORKTREE` | The name, which is also the channel. |
 | `BRANCH` | The branch checked out now, or `-` on a detached `HEAD`. |
+| `PR` | The pull request number the tree's marker records ([`--from-pr`](#check-out-a-pull-request)), or `-`. |
 | `STATE` | `landed`, `unlanded`, or `unknown`, with ` · dirty` when `git status` shows any change, untracked files included, then ` · external` on a tree checked out from an [external pull request](#check-out-a-pull-request). |
 | `HOLDERS` | Holders using the sweep's occupancy rules, so an agent RimZ cannot prove dead still counts: at most three handles then `+N`, `pane` when open panes hold the tree and no agent does, `loop task NAME` for each holding task, `team NAME` for each holding board, then `workflow run ADDRESS` for each unfinished run, or `-`. Ended agents are omitted. |
 
@@ -161,6 +162,7 @@ feat-a    feat-a  landed            -
 | `branch` | The branch checked out now; `null` on a detached `HEAD`. |
 | `base_ref` | The full commit the tree was cut from. |
 | `base_branch` | The recorded base branch, or `null` when none was recorded (a detached `HEAD` base, or an older marker). |
+| `from_pr` | The pull request number the tree's marker records, or `null` when it records none. |
 | `dirty` | `true` when `git status --porcelain` prints any line. |
 | `landed` | `true`, `false`, or `null` when unknown. |
 | `reasons` | All keep reason ids in precedence order: `in_use`, `uncommitted_changes`, `unlanded`, `unknown`. Empty means removable. |
