@@ -5339,6 +5339,91 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     server.close();
 }
 
+/// A script's `schedule` call books as its run's starter, as the `schedule` tool books: a run an
+/// agent started books with the chain that agent's own booking carries, and a run started by hand
+/// books with no booker. The call answers the booking's id, and the booking outlives the run.
+#[test]
+fn a_scripts_schedule_books_as_its_runs_starter() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+    deploy_workflow(&env, "held", HELD_WORKFLOW);
+    deploy_workflow(
+        &env,
+        "booker",
+        "export const meta = { name: 'booker', description: 'books a run of held' }\n\
+         return await schedule({ name: args, trigger: 'at', value: '1h', tool: 'workflow', \
+         arguments: { source: 'name', value: 'held' } })\n",
+    );
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+    let (direct, is_error) = server.answer(
+        1,
+        "schedule",
+        json!({"name": "direct", "trigger": "at", "value": "1h", "tool": "workflow",
+               "arguments": {"source": "name", "value": "held"}}),
+    );
+    assert!(!is_error, "{direct}");
+    let (start, is_error) = server.answer(
+        2,
+        "workflow",
+        json!({"source": "name", "value": "booker", "args": "scripted", "detach": true}),
+    );
+    assert!(!is_error, "{start}");
+    let (joined, is_error) = server.answer(3, "join", json!({"id": start["id"], "timeout": "30s"}));
+    assert!(!is_error, "{joined}");
+    server.close();
+    let by_agent = start["id"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("workflow:");
+    let hand = env
+        .rimz()
+        .args(["workflow", "run", "booker", "--args", "\"by-hand\""])
+        .output()
+        .unwrap();
+    assert!(hand.status.success(), "{hand:?}");
+    let by_hand = String::from_utf8_lossy(&hand.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .expect("the receipt names the run")
+        .to_owned();
+    let ending = |run: &str| run_record(&env, run).0["ended"]["ending"].clone();
+    let list: Value = serde_json::from_slice(
+        &env.rimz()
+            .args(["loop", "list", "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let booker = |name: &str| {
+        list["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|room| room["tasks"].as_array().unwrap())
+            .find(|row| row["name"] == name)
+            .map(|row| row["booked_by"].clone())
+    };
+    assert_eq!(
+        (
+            ending(by_agent),
+            ending(&by_hand),
+            booker("scripted"),
+            booker("by-hand")
+        ),
+        (
+            json!({"state": "done", "result": {"id": "schedule:scripted"}}),
+            json!({"state": "done", "result": {"id": "schedule:by-hand"}}),
+            booker("direct"),
+            Some(Value::Null),
+        ),
+        "{list:#}"
+    );
+    assert!(booker("direct").unwrap().is_array(), "{list:#}");
+}
+
 /// A run an agent starts reads usage windows as that agent's `watch` does: on the room's
 /// account of the agent's provider.
 #[test]

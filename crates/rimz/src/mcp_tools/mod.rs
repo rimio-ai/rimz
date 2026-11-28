@@ -37,6 +37,7 @@ use crate::mcp::catalog::Call;
 use crate::mcp::{Answer, Failure, Runner};
 use crate::reload::RoomBuildFollower;
 
+pub(crate) use schedule::book_for_run;
 pub use start::{Start, TaskKind};
 
 /// The tools of one server: its start directory, which a call's relative
