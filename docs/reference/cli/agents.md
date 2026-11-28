@@ -898,7 +898,7 @@ The Identity section always has `session`, `channel`, `worktree`, `pr`, and `pan
 
 Context labels window occupancy separately from lifetime tokens spent, cache reads, cost, and active time. The `of` size is the published capacity, not necessarily the usable window that fill measures: the example uses a 258,400-token usable window and Codex's inferred 272,000-token raw capacity. Lifetime figures cover the agent's seat for its whole life: every resumed session plus the pane-backed children it launched. Addressing a child directly reports that child alone. Context fill, window, and tool activity describe the current session. An open run of identical tool calls appears once it reaches the configured warning threshold, as `Bash ×23, 4m`.
 
-The Messages section lists your messages and agents' attributed messages. When it hides system messages, a faint line gives their count and the command that lists them, `rimz message list --all --system @<agent>`.
+The Messages section lists your messages and agents' attributed messages. When it hides system messages, a faint line gives their count and the command that lists them, `rimz message list --all --system <address>`. `--all` resolves the address without your lane, so the line names the agent as a reader with no lane does: `'@coder#docs'` when another lane holds a `@coder` too.
 
 When the agent's temp directory exists, `show` prints its host path (`tmp:`) and notes that scoped panes see it at `/tmp`. A subagent's line names its parent's directory, which the two share. The directory survives a restart or molt, resumed or fresh, since both keep the handle; its lifecycle is in [sandbox.md → Temp units](../../internals/sandbox.md#temp-units).
 

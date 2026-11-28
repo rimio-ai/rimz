@@ -836,6 +836,7 @@ fn show_json_wraps_the_projected_agent() {
         ask_next_step: None,
         messages: Vec::new(),
         system_messages_hidden: 0,
+        system_messages_target: String::new(),
         capture: None,
         started: None,
         started_unread: None,
@@ -1151,8 +1152,7 @@ fn show_parked_launched_child_prints_phase_in_text_and_json() {
 }
 
 #[test]
-fn hidden_system_messages_count_in_number_and_name_the_agent_by_its_handle() {
-    let agent = entry();
+fn hidden_system_messages_count_in_number_and_name_the_agent_by_its_target() {
     for (hidden, line) in [
         (
             1,
@@ -1163,7 +1163,7 @@ fn hidden_system_messages_count_in_number_and_name_the_agent_by_its_handle() {
             "2 system messages hidden — rimz message list --all --system @coder",
         ),
     ] {
-        let text = strip(|w| render_messages_section(w, &[], hidden, &agent));
+        let text = strip(|w| render_messages_section(w, &[], hidden, "@coder"));
         assert!(text.contains(line), "{text}");
     }
 }
