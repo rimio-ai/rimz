@@ -1255,10 +1255,10 @@ upward-dependencies = [
     "harness::signal",
     "harness::spec",
     "harness::team_prompt",
-    "harness::workflow",
+    "harness::workflow_script",
     "store::message",
 ]
-# The pack inventory lists pack workflows through the workflow lookup that runs them.
+# The pack inventory checks a pack workflow by loading its script as `rimz workflow validate` does.
 # Team definitions check pipeline handles against the built-in consensus text.
 # Isolation and parsed skill policy cross config, harness and sandbox seams.
 # The compaction seat selects the harness brief.
@@ -1883,7 +1883,10 @@ allowed-dependencies = ["disk", "proc", "utils"]
 # warnings; exclude_command is the one quoted exclude command the three item producers advertise (+2).
 # breaks_line shares one_line's character set with the project unread-key check, which writes
 # those characters as TOML escapes in a rendered key (+1).
-surface-budget = 55
+# InstalledWorkflows and require_script move here from harness::workflow: the one lookup of an
+# installed workflow and its table-format refusal, for the start, the loop runner, and the
+# inventory (+2).
+surface-budget = 57
 
 [[verdict]]
 kind = "item"
@@ -2688,7 +2691,6 @@ path = "crates/rimz/src/harness"
 # SupervisedRunRequest::subagent is the one subagent request the CLI and the MCP subagent tool
 # build (+1).
 # plan::check_subagent_profile_spec is the one --subagent-profile refusal for launch, explain, and loop add (+1).
-# +1: workflow::directory_name, the one run-name rule the CLI's show and validate share.
 # ExecRequest::cannot_delegate tells explain that a child or judge launch has no subagents (+1).
 # hook_drain::login_env gives lifecycle code the login of the frame being applied (+1).
 # `check_start_input` is the one reading of a run's start input, for the command and the tool (+1).
@@ -2766,6 +2768,7 @@ path = "crates/rimz/src/harness"
 # on_task_command}`, and `task_record::ScopeKind`: a loop task's run on the script engine, read
 # by the loop views and started by the launcher the binary registers; `run_log::report_text`, the
 # words of a run's ending its agent starter and its fire's booker are sent (+3 net).
+# `workflow_run::read_called`, which `rimz workflow try` reads a called script with (+1).
 surface-budget = 1539
 
 [[verdict]]
@@ -3273,8 +3276,7 @@ path = "crates/rimz/src/launcher"
 # Molted::name hands the CLI receipt the replaced agent's name to print beside its handle (+1).
 # workflow_start is the one way into the script engine, for the CLI, the MCP workflow tool, and
 # the wakes: the module, start with StartRequest and StartBy, advance, wake, cancel, resume, host,
-# waiting_on_user, installed_dir, require_script, resolve_target, definitions, deployed,
-# definition_dir, not_deployed, validated, and refuse_unwritable_home.
+# waiting_on_user, installed_dir, resolve_target, not_deployed, and refuse_unwritable_home.
 # The ended-child resume and the relaunch plan it shares with restart and explain move here
 # from the CLI, so `rimz message` and the MCP `message` tool resume alike (+6).
 # LayoutRoom::enter, launch_layout and require_named_worktree are the one layout launch the CLI
@@ -3282,7 +3284,8 @@ path = "crates/rimz/src/launcher"
 # child_resume::reopen_child and ReopenChildOutcome reopen an ended launched child without a message (+2).
 # The workflow facade (`workflow_start`): start, advance, wake, cancel, resume, host, the installed
 # lookup, the script and target checks, and `waiting_on_user`, which the CLI and MCP tools call (+7).
-surface-budget = 222
+# `workflow_start::read_called`: `rimz workflow try` resolves a nested `workflow` call as a run does (+1).
+surface-budget = 218
 
 [[verdict]]
 kind = "item"
@@ -6532,7 +6535,7 @@ surface-budget = 15
 path = "crates/rimz/src/harness/workflow"
 # The workflow engine decides what a run does and imports nothing from the loop scheduler:
 # `harness::schedule` stays off this list, and the scheduler collects a finished run from its
-# record's typed outcome. `packs` resolves the pack tier of workflow names (Deployed).
+# record's typed outcome. `packs` resolves the pack tier of workflow names (InstalledWorkflows).
 allowed-dependencies = [
     "(crate)",
     "address",
@@ -6595,15 +6598,13 @@ allowed-dependencies = [
 # Starting and starting resolve a start's starter and depth before anything is created (+2).
 # AttemptHost::committed hands the host each committed run edge once the lock is released (+1).
 # join_report lets the loop collection store a started run's ending on its runs step (+1).
-# Deployed resolves a workflow name across the home and installed packs for every reader (+1).
 # refuse_overlap lets a start name the run holding its slot before its trust read (+1).
 # extend and Extension record a `rimz workflow extend` grant and name the step it raised (+2).
 # started_runs_running names the runs a cancel leaves going, for the CLI receipt and the MCP stop (+1).
 # join moves the workflow wait's look and poll from the CLI so the MCP join shares them (+9).
 # session_waits_for_user lets the limit census ask whether a session step waits for the user (+1).
-# +1: workflow::directory_name, the one run-name rule the CLI's show and validate share.
 # `check_start_input` is the one reading of a run's start input, for the command and the tool (+1).
-surface-budget = 122
+surface-budget = 119
 
 [[module]]
 path = "crates/rimz/src/harness/block"
@@ -6667,7 +6668,9 @@ allowed-dependencies = [
 # `Mark` and `Progress`: the `phase` changes and `log` lines `rimz workflow try` prints (+2).
 # `Calling`, `Called`, and `Reader`: what reads the script a `workflow` call names, which a run
 # hands a pass (+3).
-surface-budget = 17
+# `loads` is the one load check of a script, for `validate`, a run's start, and the pack
+# inventory (+1).
+surface-budget = 18
 
 [[module]]
 path = "crates/rimz/src/harness/workflow_run"
@@ -6684,6 +6687,8 @@ allowed-dependencies = [
     "harness::duration",
     "harness::workflow_script",
     "ids",
+    # A called workflow directory's table-format refusal has its one sentence there.
+    "packs",
     "proc",
     "store",
 ]
@@ -6694,7 +6699,8 @@ allowed-dependencies = [
 # call (+11).
 # `cancel_args` and `release`: the cancel argv a fire's stop spawns and the detach of a removed
 # task's live runs (+2).
-surface-budget = 19
+# `read_called`: what `rimz workflow try` reads a `workflow` call's script with, as a run does (+1).
+surface-budget = 20
 
 [[module]]
 path = "crates/rimz/src/harness/check_run"

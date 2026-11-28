@@ -243,17 +243,17 @@ fn an_update_that_breaks_a_workflow_lists_it_failed_and_applies_without_a_termin
     let fixture = Fixture::new();
     install(&fixture, "crew");
     write(
-        fixture.crew.join("workflows/ship/workflow.toml"),
-        "this is not toml\n",
+        fixture.crew.join("workflows/ship/workflow.js"),
+        "export const meta = {\nthis is not js\n",
     );
     let commit = publish(&fixture.crew);
     let output = fixture.run(&["packs", "update", "crew"]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for text in ["workflows/ship: failed: workflow: ", "Updated crew"] {
+    for text in ["workflows/ship: failed: line 2: ", "Updated crew"] {
         assert!(stdout.contains(text), "missing {text:?}: {stdout}");
     }
-    assert!(!stdout.contains("this is not toml"), "{stdout}");
+    assert!(!stdout.contains("this is not js"), "{stdout}");
     assert_eq!(fixture.record()["sources"][0]["commit"], commit);
 }
 
@@ -540,15 +540,25 @@ fn a_pack_workflow_run_reads_its_definition_through_the_entry_link_across_an_upd
     let fixture = Fixture::new();
     install(&fixture, "crew");
     fixture.env.record(&fixture.env.project_root);
-    let started = fixture.run(&["workflow", "run", "ship"]);
-    assert!(started.status.success(), "{started:?}");
-    let id = String::from_utf8(started.stdout).unwrap();
-    let id = id.lines().next().unwrap().to_owned();
-    let spec_dir = || {
-        let output = fixture.run(&["workflow", "show", &id, "--json"]);
-        assert!(output.status.success(), "{output:?}");
-        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        PathBuf::from(value["record"]["spec_dir"].as_str().unwrap())
+    let state = rimz::StatePaths::for_project_root_under(
+        &fixture.env.project_root,
+        &fixture.env.rimz_home(),
+    )
+    .unwrap();
+    // A run seals the script it reads at its start, beside the directory it read it from.
+    let sealed = || {
+        let started = fixture.run(&["workflow", "run", "ship"]);
+        assert!(started.status.success(), "{started:?}");
+        let stdout = String::from_utf8(started.stdout).unwrap();
+        let id = stdout
+            .split_whitespace()
+            .find(|word| word.starts_with("wf_"))
+            .unwrap_or_else(|| panic!("the receipt names the run: {stdout}"));
+        let root = state.workflow_runs_dir().join(id).join("files/1/root");
+        let read: Value =
+            serde_json::from_slice(&fs::read(root.join("read.json")).unwrap()).unwrap();
+        let script = fs::read_to_string(root.join("workflow/workflow.js")).unwrap();
+        (PathBuf::from(read["origin_dir"].as_str().unwrap()), script)
     };
     let record = fixture.record();
     let entry = record["sources"][0]["entry"].as_str().unwrap();
@@ -558,11 +568,12 @@ fn a_pack_workflow_run_reads_its_definition_through_the_entry_link_across_an_upd
         .join(format!("{entry}-{}", fixture.commit));
     assert!(installed.is_dir());
     // The run records the stable entry link, never the commit's checkout.
-    assert_eq!(spec_dir(), packs.join(entry).join("workflows/ship"));
+    let (dir, _) = sealed();
+    assert_eq!(dir, packs.join(entry).join("workflows/ship"));
 
-    let path = fixture.crew.join("workflows/ship/workflow.toml");
+    let path = fixture.crew.join("workflows/ship/workflow.js");
     let text = fs::read_to_string(&path).unwrap();
-    write(&path, &format!("# updated\n{text}"));
+    write(&path, &format!("// updated\n{text}"));
     let commit = publish(&fixture.crew);
     let output = fixture.run(&["packs", "update", "crew"]);
     assert!(output.status.success(), "{output:?}");
@@ -571,14 +582,9 @@ fn a_pack_workflow_run_reads_its_definition_through_the_entry_link_across_an_upd
     let output = fixture.run(&["packs", "exclude", "crew:craft", "--type", "traits"]);
     assert!(output.status.success(), "{output:?}");
     assert!(!installed.exists(), "the old checkout is collected");
-    let dir = spec_dir();
-    assert!(
-        fs::read_to_string(dir.join("workflow.toml"))
-            .unwrap()
-            .starts_with("# updated\n"),
-        "{}",
-        dir.display()
-    );
+    let (dir, script) = sealed();
+    assert_eq!(dir, packs.join(entry).join("workflows/ship"));
+    assert!(script.starts_with("// updated\n"), "{script}");
 }
 
 #[test]

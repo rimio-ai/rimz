@@ -19,8 +19,8 @@ fn write(path: impl AsRef<Path>, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-/// A workflow that runs one passing script.
-const SHIP: &str = "[workflow]\nscope = 'worktree'\nstart = 'ship'\n[script.ship]\ntimeout = '365d'\nrun = 'true'\non.ok = '@done'\n";
+/// A workflow whose script runs no step.
+const SHIP: &str = "export const meta = { name: 'ship', description: 'Ships' }\n";
 
 fn source(env: &Env) -> PathBuf {
     let source = env.home_root.join("source");
@@ -47,9 +47,9 @@ fn source(env: &Env) -> PathBuf {
         "---\nleader: lead\nstages: [Work]\nroles:\n  - agent: coder\n    role: lead\n    owns: [Work]\n---\nPair.",
     );
     write(source.join("crew/skills/coder/SKILL.md"), "# Coder");
-    write(source.join("crew/workflows/ship/workflow.toml"), SHIP);
-    // Neither a dot directory nor one without workflow.toml is a pack workflow.
-    write(source.join("crew/workflows/.draft/workflow.toml"), SHIP);
+    write(source.join("crew/workflows/ship/workflow.js"), SHIP);
+    // Neither a dot directory nor one without workflow.js is a pack workflow.
+    write(source.join("crew/workflows/.draft/workflow.js"), SHIP);
     write(source.join("crew/workflows/notes/readme.md"), "Notes.");
     write(source.join("tools/skills/extra/SKILL.md"), "# Extra");
     source
@@ -1246,7 +1246,7 @@ fn show_reports_definition_and_skill_fates_and_broken_recorded_packs() {
         source.join("tools/skills/coder/SKILL.md"),
         "Conflicting coder.",
     );
-    write(env.agents_home().join("workflows/ship/workflow.toml"), SHIP);
+    write(env.agents_home().join("workflows/ship/workflow.js"), SHIP);
     packs::exclude(
         &env.agents_home(),
         &"crew".parse().unwrap(),
@@ -1689,45 +1689,24 @@ fn packs_follow_explicit_agents_home_and_report_newer_records_without_failing_li
         .stdout(contains("newer RimZ"));
 }
 
-/// Validates workflow `target` and returns its report.
-fn validate_workflow(env: &Env, target: &[&str]) -> std::process::Output {
+/// Validates workflow `target`.
+fn validate_workflow(env: &Env, target: &str) -> std::process::Output {
     env.rimz()
-        .args(["workflow", "validate", "--json"])
-        .args(target)
+        .args(["workflow", "validate", target])
         .output()
         .unwrap()
-}
-
-fn workflow_rows(output: &std::process::Output) -> Vec<(String, String)> {
-    let report: Value =
-        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
-    report["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| {
-            (
-                row["workflow"].as_str().unwrap().to_owned(),
-                row["node"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect()
 }
 
 #[test]
 fn pack_workflows_resolve_by_name_behind_home_copies_exclusions_and_conflicts() {
     let env = Env::new();
     let source = installed(&env);
-    let shipped = validate_workflow(&env, &["ship"]);
+    let shipped = validate_workflow(&env, "ship");
     assert!(shipped.status.success(), "{shipped:?}");
-    assert_eq!(workflow_rows(&shipped), [("ship".into(), "ship".into())]);
-    // Validating every workflow reads the packs' too, skipping what is no pack workflow.
-    let every = validate_workflow(&env, &[]);
-    assert!(every.status.success(), "{every:?}");
-    assert_eq!(workflow_rows(&every), [("ship".into(), "ship".into())]);
+    assert_eq!(String::from_utf8_lossy(&shipped.stdout), "ship: Ships\n");
 
-    write(source.join("tools/workflows/ship/workflow.toml"), SHIP);
-    let conflict = validate_workflow(&env, &["ship"]);
+    write(source.join("tools/workflows/ship/workflow.js"), SHIP);
+    let conflict = validate_workflow(&env, "ship");
     assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
     let stderr = String::from_utf8_lossy(&conflict.stderr);
     assert!(
@@ -1740,12 +1719,16 @@ fn pack_workflows_resolve_by_name_behind_home_copies_exclusions_and_conflicts() 
 
     // A home copy wins by name over both packs.
     write(
-        env.agents_home().join("workflows/ship/workflow.toml"),
+        env.agents_home().join("workflows/ship/workflow.js"),
         &SHIP.replace("ship", "home"),
     );
-    let home = validate_workflow(&env, &["ship"]);
+    let home = validate_workflow(&env, "ship");
     assert!(home.status.success(), "{home:?}");
-    assert_eq!(workflow_rows(&home), [("ship".into(), "home".into())]);
+    assert_eq!(
+        String::from_utf8_lossy(&home.stdout),
+        "home: Ships
+"
+    );
 
     // An excluded pack workflow resolves nowhere; the other pack's is the one left.
     fs::remove_dir_all(env.agents_home().join("workflows/ship")).unwrap();
@@ -1766,6 +1749,7 @@ fn pack_workflows_resolve_by_name_behind_home_copies_exclusions_and_conflicts() 
         .args(["packs", "exclude", "crew:ship", "--type", "workflows"])
         .assert()
         .success();
+    env.record(&env.project_root);
     let none = env
         .rimz()
         .args(["workflow", "run", "ship"])

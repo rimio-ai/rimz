@@ -181,6 +181,24 @@ pub fn replay(pass: &Pass<'_>) -> Result<Replay, String> {
     engine::run(pass, loaded)
 }
 
+/// Load `text`, the script `name` reading files in `dir`, by one pass that answers no call and
+/// follows no `workflow` call: its `meta`, or why it does not load, with its line.
+pub fn loads(name: &str, text: &str, dir: Option<&Path>) -> Result<Meta, String> {
+    let log = Log::Answers(Vec::new());
+    let pass = Pass {
+        name,
+        text,
+        args: None,
+        log: &log,
+        caps: Caps::PASS,
+        dir,
+        reader: None,
+        covered: None,
+        steps: None,
+    };
+    replay(&pass).map(|replay| replay.meta)
+}
+
 /// The lowest-numbered call a resume of a run must run again (design 7.2), from a replay of the
 /// run's inputs over `log` and the calls that were still open when it ended: the first call that
 /// differs from the log, a call with no answer, or the call whose failure ended the run. A call

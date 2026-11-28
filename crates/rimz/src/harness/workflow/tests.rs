@@ -1583,3 +1583,24 @@ fn schema_is_derived_from_the_loader_types() {
     }
     insta::assert_json_snapshot!("schema", value);
 }
+
+#[test]
+fn a_directory_is_named_as_spelled() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("elsewhere/nightly");
+    fs::create_dir_all(target.join("prompts")).unwrap();
+    let second = root.path().join("second");
+    std::os::unix::fs::symlink(&target, &second).unwrap();
+    assert_eq!(directory_name(&second).as_deref(), Some("second"));
+    // A spelling that ends without a name takes the real directory's.
+    assert_eq!(
+        directory_name(&second.join("prompts/..")).as_deref(),
+        Some("nightly")
+    );
+    let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+    assert_eq!(
+        directory_name(std::path::Path::new(".")).as_deref(),
+        here.file_name().and_then(std::ffi::OsStr::to_str)
+    );
+    assert_eq!(directory_name(std::path::Path::new("/")), None);
+}

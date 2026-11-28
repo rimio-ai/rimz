@@ -516,16 +516,29 @@ fn a_called_directory_with_no_script_fails_its_call_invalid() {
     let h = Harness::new();
     let dir = h.workflow(
         "flow",
-        "try { await workflow({ source: 'path', value: 'checks' }) } catch (e) { return [e.cause, e.step, e.reason] }",
+        "const out = []
+         for (const value of ['checks', 'old']) {
+           try { await workflow({ source: 'path', value }) } catch (e) { out.push([e.cause, e.step, e.reason]) }
+         }
+         return out",
     );
     std::fs::create_dir_all(dir.join("checks")).unwrap();
+    std::fs::create_dir_all(dir.join("old")).unwrap();
+    std::fs::write(dir.join("old/workflow.toml"), "").unwrap();
     h.start(Origin::Path(dir.clone()));
     assert_eq!(
         h.done(),
         json!([
-            "invalid",
-            1,
-            format!("{} holds no `workflow.js`", dir.join("checks").display())
+            [
+                "invalid",
+                1,
+                format!("{} holds no `workflow.js`", dir.join("checks").display())
+            ],
+            [
+                "invalid",
+                2,
+                crate::packs::require_script(&dir.join("old")).unwrap_err()
+            ]
         ])
     );
 }

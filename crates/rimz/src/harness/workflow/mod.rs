@@ -15,7 +15,6 @@ use crate::store::workflow::{Asking, AttemptOutcome, AttemptRun, Children, TurnE
 
 mod brief;
 mod definition;
-mod deployed;
 mod engine;
 mod graph;
 mod inspect;
@@ -27,7 +26,6 @@ mod state;
 mod validate;
 
 pub use definition::{Condition, Definition, Invocation, Kind, Limit, Node, Target};
-pub use deployed::{Deployed, directory_name};
 #[cfg(test)]
 pub(crate) use engine::hears_lifecycle;
 pub(crate) use engine::join_report;
@@ -488,6 +486,26 @@ impl From<LaunchFailure> for NotLaunched {
     fn from(failure: LaunchFailure) -> Self {
         Self::Failed(failure)
     }
+}
+
+/// The name a run of the workflow at `dir` carries: the path's last component, so a link is known
+/// by its own name, or the real directory's for a spelling that ends without one (`.`, `..`).
+/// None for the filesystem root or a name that is not UTF-8.
+fn directory_name(dir: &Path) -> Option<String> {
+    let real;
+    let name = match dir.file_name() {
+        Some(name) => name,
+        None => {
+            real = dir.canonicalize().ok()?;
+            real.file_name()?
+        }
+    };
+    name.to_str().map(str::to_owned)
+}
+
+/// Whether two spellings lead to one real directory; a path that does not resolve matches none.
+fn same_directory(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 #[cfg(test)]

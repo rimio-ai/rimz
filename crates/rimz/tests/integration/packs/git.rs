@@ -39,7 +39,7 @@ impl Fixture {
             "---\ndescription: Worker\nagent: claude\nmode: auto\ntools: [Read, Write]\nallowed-tools: [Bash(git *)]\n---\nWork.",
         );
         write(crew.join("traits/craft.md"), "Craft.");
-        write(crew.join("workflows/ship/workflow.toml"), SHIP);
+        write(crew.join("workflows/ship/workflow.js"), SHIP);
         write(
             skills.join("rimz-packs.toml"),
             "[[pack]]\nname = 'essential'\ndescription = 'Essential'\npath = '.'\n",
@@ -540,19 +540,19 @@ fn the_review_names_exclusions_overrides_conflicts_and_failed_items() {
 
 #[test]
 fn every_pack_surface_reports_a_workflow_that_cannot_load_as_failed() {
-    let broken_line = "this is not toml";
+    let broken_line = "this is not js";
     let fixture = Fixture::new();
     write(
-        fixture.crew.join("workflows/broken/workflow.toml"),
-        &format!("[workflow]\n{broken_line}\n"),
+        fixture.crew.join("workflows/broken/workflow.js"),
+        &format!("export const meta = {{\n{broken_line}\n"),
     );
     git(&fixture.crew, &["add", "."]);
     git(&fixture.crew, &["commit", "-m", "break a workflow"]);
     let assert_reported = |stdout: &str| {
         for text in [
-            "broken: failed: workflow: ",
+            "broken: failed: line 2: ",
             "ship: loads",
-            "workflows/broken/workflow.toml",
+            "workflows/broken/workflow.js",
         ] {
             assert!(stdout.contains(text), "missing {text:?}: {stdout}");
         }
@@ -593,7 +593,7 @@ fn every_pack_surface_reports_a_workflow_that_cannot_load_as_failed() {
             .iter()
             .any(|problem| problem["path"]
                 .as_str()
-                .is_some_and(|path| path.ends_with("workflows/broken/workflow.toml"))),
+                .is_some_and(|path| path.ends_with("workflows/broken/workflow.js"))),
         "{listed}"
     );
 }
@@ -607,7 +607,7 @@ fn hostile_item_names_stay_on_one_line_on_every_pack_surface() {
     let crew = &fixture.crew;
     for workflow in [forged_workflow, erasing_workflow] {
         write(
-            crew.join("workflows").join(workflow).join("workflow.toml"),
+            crew.join("workflows").join(workflow).join("workflow.js"),
             SHIP,
         );
     }
@@ -686,11 +686,6 @@ fn hostile_item_names_stay_on_one_line_on_every_pack_surface() {
             "{source}: {validate:?}"
         );
     }
-    one_line(
-        "workflow validate",
-        &fixture.run(&["workflow", "validate"]),
-        false,
-    );
 
     let shown = json(&fixture.env, &["packs", "show", "crew", "--json"]);
     assert_eq!(
@@ -762,8 +757,8 @@ fn a_linked_install_warns_of_a_workflow_that_cannot_load() {
     let env = Env::new();
     let linked = source(&env);
     write(
-        linked.join("crew/workflows/broken/workflow.toml"),
-        "this is not toml\n",
+        linked.join("crew/workflows/broken/workflow.js"),
+        "export const meta = {\nthis is not js\n",
     );
     let output = env
         .rimz()
@@ -778,10 +773,10 @@ fn a_linked_install_warns_of_a_workflow_that_cannot_load() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        printed.contains("workflows/broken/workflow.toml"),
+        printed.contains("workflows/broken/workflow.js"),
         "{printed}"
     );
-    assert!(!printed.contains("this is not toml"), "{printed}");
+    assert!(!printed.contains("this is not js"), "{printed}");
 }
 
 #[test]

@@ -450,6 +450,59 @@ fn try_prints_phase_changes_and_log_lines_among_the_calls() {
     );
 }
 
+/// A nested call reads its path against the directory of the script that makes it, as a run does,
+/// and a table-format directory is refused with the sentence a run gives.
+#[test]
+fn try_reads_a_nested_call_against_its_callers_directory() {
+    let env = Env::new();
+    let flow = env.project_root.join("flow");
+    let meta = "export const meta = { name: 'nest', description: 'Nests' }\n";
+    fs::create_dir_all(flow.join("sub")).unwrap();
+    fs::create_dir_all(flow.join("old")).unwrap();
+    fs::write(flow.join("old/workflow.toml"), "").unwrap();
+    fs::write(
+        flow.join("workflow.js"),
+        format!(
+            "{meta}const old = await workflow({{ source: 'path', value: 'old' }}).catch(e => e.reason)\n\
+             return [await workflow({{ source: 'path', value: 'sub/one.js' }}), old]\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        flow.join("sub/one.js"),
+        format!("{meta}return await workflow({{ source: 'path', value: 'two.js' }})\n"),
+    )
+    .unwrap();
+    fs::write(flow.join("sub/two.js"), format!("{meta}return 'two'\n")).unwrap();
+    let output = env
+        .rimz()
+        .args(["workflow", "try"])
+        .arg(&flow)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let table = flow.join("old/workflow.toml");
+    let returned = serde_json::json!([
+        "two",
+        format!(
+            "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
+             script in {} (`rimz workflow types` prints the globals a script calls)",
+            table.display(),
+            flow.join("old/workflow.js").display()
+        )
+    ]);
+    assert!(
+        stdout.ends_with(&format!("returns {returned}\n")),
+        "{stdout}"
+    );
+}
+
 fn try_with(env: &Env, args: &[&str]) -> std::process::Output {
     let script = env.project_root.join("script.js");
     fs::write(

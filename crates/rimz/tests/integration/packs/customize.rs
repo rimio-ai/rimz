@@ -213,7 +213,7 @@ fn customize_copy_preserves_definition_bytes_and_skill_ancillary_files() {
     for (target, kind, relative) in [
         ("crew:coder", "agents", "agents/coder.md"),
         ("crew:coder", "skills", "skills/coder/SKILL.md"),
-        ("crew:ship", "workflows", "workflows/ship/workflow.toml"),
+        ("crew:ship", "workflows", "workflows/ship/workflow.js"),
     ] {
         env.rimz()
             .args(["packs", "customize", target, "--type", kind, "--copy"])
@@ -525,12 +525,12 @@ fn diff_of_a_copy_prints_only_differing_files_or_one_matching_line() {
     assert!(stdout.contains("    -Notes\n    +Edited\n"), "{stdout}");
     assert!(!stdout.contains("SKILL.md"), "{stdout}");
     assert!(!stdout.contains("matches the shipped item"), "{stdout}");
-    write(ship.join("workflow.toml"), "# Edited\n");
+    write(ship.join("workflow.js"), "// Edited\n");
     env.rimz()
         .args(["packs", "diff", "crew:ship", "--type", "workflows"])
         .assert()
         .success()
-        .stdout(contains("+# Edited"));
+        .stdout(contains("+// Edited"));
     env.rimz()
         .args(["packs", "reset", "crew:ship", "--type", "workflows"])
         .assert()

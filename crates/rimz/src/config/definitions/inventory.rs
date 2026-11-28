@@ -110,9 +110,9 @@ impl PackInventory {
                 problems.push(problem);
             }
         }
-        match crate::harness::workflow::Deployed::from_packs(home, resolved) {
-            Ok(deployed) => {
-                let (workflows, unread) = deployed.into_pack_items();
+        match packs::InstalledWorkflows::from_packs(home, resolved) {
+            Ok(installed) => {
+                let (workflows, unread) = installed.into_pack_items(script_loads);
                 for workflow in workflows {
                     items
                         .entry(workflow.pack.clone())
@@ -186,7 +186,7 @@ impl PackInventory {
                         path: match (item.kind, &item.fate) {
                             (ItemType::Skills, _) => item.path.join("SKILL.md"),
                             (ItemType::Workflows, ItemFate::Failed { .. }) => {
-                                crate::disk::paths::workflow_spec_file(&item.path)
+                                item.path.join("workflow.js")
                             }
                             _ => item.path.clone(),
                         },
@@ -268,6 +268,14 @@ impl PackInventory {
             })
             .collect()
     }
+}
+
+/// Whether the pack workflow at `dir` would run: it holds a script, and the script loads.
+fn script_loads(dir: &Path) -> Result<(), String> {
+    let script = packs::require_script(dir)?;
+    let text = std::fs::read_to_string(&script)
+        .map_err(|error| format!("reading {}: {error}", script.display()))?;
+    crate::harness::workflow_script::loads("workflow.js", &text, Some(dir)).map(drop)
 }
 
 impl PackView {

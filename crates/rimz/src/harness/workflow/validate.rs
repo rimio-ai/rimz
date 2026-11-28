@@ -66,7 +66,7 @@ pub fn validate(
     };
     let name = name.as_str();
     let mut report = validate_spec(dir, name, &spec, definitions, project_root);
-    match super::Deployed::load(&crate::disk::paths::agents_home()) {
+    match crate::packs::InstalledWorkflows::load(&crate::disk::paths::agents_home()) {
         Ok(deployed) => started_workflows(&mut report, dir, name, &spec, &deployed),
         Err(error) => report.warnings.push(issue(
             "workflow",
@@ -87,7 +87,7 @@ fn started_workflows(
     dir: &Path,
     name: &str,
     spec: &Definition,
-    deployed: &super::Deployed,
+    deployed: &crate::packs::InstalledWorkflows,
 ) {
     let load = |workflow: &str| {
         let dir = deployed.find(workflow).ok().flatten()?;
@@ -122,7 +122,7 @@ fn started_workflows(
                 .find(&workflow)
                 .ok()
                 .flatten()
-                .is_some_and(|found| super::deployed::same_directory(found, dir))
+                .is_some_and(|found| super::same_directory(found, dir))
         };
         if workflow == name || leads_here() {
             report.warnings.push(issue(
