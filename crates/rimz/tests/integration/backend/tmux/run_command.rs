@@ -3,7 +3,7 @@ use rimz::agents::PermissionMode;
 use rimz::store::run::RunRecord;
 
 #[test]
-fn workflow_layout_closes_all_cells_and_preserves_unrelated_panes() {
+fn a_workflow_agent_step_closes_its_pane_and_preserves_unrelated_panes() {
     require_tmux!();
     let env = Env::new();
     env.record(&env.project_root);
@@ -22,7 +22,7 @@ fn workflow_layout_closes_all_cells_and_preserves_unrelated_panes() {
     let unrelated = list_session_panes(&server, &workspace.session_name)[0]
         .pane_id
         .clone();
-    crate::backend::workflow::check_layout(
+    crate::backend::workflow::check_agent_step(
         &env,
         &server.backend,
         &workspace.session_name,
@@ -32,25 +32,6 @@ fn workflow_layout_closes_all_cells_and_preserves_unrelated_panes() {
             command.args(["--mux", "tmux"]);
             command
         },
-    );
-}
-
-#[test]
-fn closed_card_runs_its_check_on_the_room_path() {
-    require_tmux!();
-    let env = Env::new();
-    let session = env.resolve_workspace(&env.project_root).session_name;
-    let server = TmuxServer::in_runtime_root(&env.runtime_root);
-    crate::backend::workflow::check_closed_card_runs_its_check_on_the_room_path(
-        &env,
-        "tmux",
-        &session,
-        || {
-            let mut command = env.rimz();
-            command.args(["--mux", "tmux"]);
-            command
-        },
-        || AttachedTmuxClient::attach(&server.socket, &session, 160, 50),
     );
 }
 

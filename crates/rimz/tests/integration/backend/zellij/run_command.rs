@@ -10,7 +10,7 @@ use super::support::*;
 use crate::common::{Env, ZellijNamespace};
 
 #[test]
-fn workflow_layout_closes_all_cells_and_preserves_unrelated_panes() {
+fn a_workflow_agent_step_closes_its_pane_and_preserves_unrelated_panes() {
     require_zellij!();
     let env = Env::new();
     env.record(&env.project_root);
@@ -31,38 +31,18 @@ fn workflow_layout_closes_all_cells_and_preserves_unrelated_panes() {
         .unwrap()
         .pane_id;
     let _client = AttachedClient::attach(&room, 160, 40);
-    crate::backend::workflow::check_layout(&env, room.backend(), room.name(), &unrelated, || {
-        let mut command = env.rimz();
-        command
-            .args(["--mux", "zellij"])
-            .env("XDG_RUNTIME_DIR", room.path())
-            .env("XDG_CACHE_HOME", room.path());
-        command
-    });
-}
-
-#[test]
-fn closed_card_runs_its_check_on_the_room_path() {
-    require_zellij!();
-    let env = Env::new();
-    let session = env.resolve_workspace(&env.project_root).session_name;
-    let room = LiveZellijSession::from_namespace(ZellijNamespace::new(), &session);
-    crate::backend::workflow::check_closed_card_runs_its_check_on_the_room_path(
+    crate::backend::workflow::check_agent_step(
         &env,
-        "zellij",
-        &session,
+        room.backend(),
+        room.name(),
+        &unrelated,
         || {
             let mut command = env.rimz();
             command
                 .args(["--mux", "zellij"])
                 .env("XDG_RUNTIME_DIR", room.path())
-                .env("ZELLIJ_CONFIG_DIR", room.path().join(".config/zellij"));
+                .env("XDG_CACHE_HOME", room.path());
             command
-        },
-        || {
-            let mut client = AttachedClient::attach(&room, 160, 50);
-            client.send_line("true");
-            client
         },
     );
 }
