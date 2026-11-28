@@ -190,15 +190,15 @@ What happens when the last agent in a tree exits depends on how it exits, and th
 - **An unattended run finishes.** Same check, same outcomes. This is the path a [scripted `-p` run](./scripting.md) or a [scheduled loop turn](./loops.md) takes, and it is why a fleet that works while you sleep does not leave trees behind.
 - **You quit the agent normally.** Nothing is reclaimed. The pane prints how to resume or relaunch the agent, then drops to a shell inside the tree so you can commit, push, or look around. `rimz worktree sweep` reclaims the tree once its work lands.
 
-`rimz worktree list` is the status read, and bare `rimz worktree` does the same. `STATE` says `landed`, `unlanded`, or `unknown`, appending ` · dirty` for uncommitted changes. The summary counts what is removable and what is occupied. Agent handles are the live holders that sweeping uses, not ended sessions; a pane with no agent reads `pane`, a booked loop task reads `loop task NAME`, a holding team board reads `team NAME`, and an unfinished workflow reads `workflow run ADDRESS`.
+`rimz worktree list` is the status read, and bare `rimz worktree` does the same. `PR` gives the pull request a `--from-pr` tree was checked out from. `STATE` says `landed`, `unlanded`, or `unknown`, appending ` · dirty` for uncommitted changes. The summary counts what is removable and what is occupied. Agent handles are the live holders that sweeping uses, not ended sessions; a pane with no agent reads `pane`, a booked loop task reads `loop task NAME`, a holding team board reads `team NAME`, and an unfinished workflow reads `workflow run ADDRESS`.
 
 ```console
 $ rimz worktree list
 2 worktrees in ~/code/query-engine-worktrees · 1 removable (rimz worktree sweep) · 1 in use
 
-WORKTREE  BRANCH  STATE             HOLDERS
-auth      auth    unlanded · dirty  @coder#auth
-feat-a    feat-a  landed            -
+WORKTREE  BRANCH  PR  STATE             HOLDERS
+auth      auth    -   unlanded · dirty  @coder#auth
+feat-a    feat-a  -   landed            -
 ```
 
 When you are ready to land local work, `rimz worktree merge auth` names its destination and asks before moving anything. For a local base, the destination is the branch that `list` measures against, including `master` or a stacked feature branch, falling back to the trunk once the base is superseded. With no agent or pane left in the worktree and both checkouts clean, RimZ rebases the work onto that branch and advances it by fast-forward in whichever checkout holds it. A conflict aborts the rebase and leaves the destination unchanged rather than creating a merge commit. The destination must be checked out; a snapshot commit is not a branch you can land on. Scripts use `--yes`; without a terminal and without that flag, RimZ refuses.

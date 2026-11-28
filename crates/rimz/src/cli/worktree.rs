@@ -25,6 +25,7 @@ struct WorktreeListJson<'a> {
     branch: Option<&'a str>,
     base_ref: &'a str,
     base_branch: Option<&'a str>,
+    from_pr: Option<u64>,
     dirty: bool,
     landed: Option<bool>,
     reasons: Vec<KeepReason>,
@@ -467,6 +468,7 @@ fn worktree_json_row(entry: &InspectedWorktree) -> WorktreeListJson<'_> {
         branch: entry.managed.branch.as_deref(),
         base_ref: &entry.managed.marker.base_ref,
         base_branch: entry.managed.marker.base_branch.as_deref(),
+        from_pr: entry.managed.marker.from_pr,
         dirty: entry.state.status.dirty(),
         landed: match entry.state.status.landed {
             rimz::worktree::LandedVerdict::Landed => Some(true),
@@ -512,7 +514,7 @@ fn render_worktree_table(dir: &Path, entries: &[InspectedWorktree]) -> Result<()
         parts.push(format!("{unlanded} with unlanded work"));
     }
     writeln!(out, "{}\n", parts.join(" · "))?;
-    let mut table = render::Table::new(["WORKTREE", "BRANCH", "STATE", "HOLDERS"]);
+    let mut table = render::Table::new(["WORKTREE", "BRANCH", "PR", "STATE", "HOLDERS"]);
     for entry in entries {
         append_worktree_row(&mut table, entry);
     }
@@ -536,6 +538,14 @@ fn append_worktree_row(table: &mut render::Table, entry: &InspectedWorktree) {
     table.row([
         render::cell(&entry.managed.marker.name).fg(render::palette::accent()),
         render::cell(entry.managed.branch.as_deref().unwrap_or("-")).dash(),
+        render::cell(
+            entry
+                .managed
+                .marker
+                .from_pr
+                .map_or("-".to_owned(), |pr| pr.to_string()),
+        )
+        .dash(),
         state,
         render::cell(holder_chips(&entry.state.holders, 3))
             .fg(render::palette::accent())
@@ -1349,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    fn list_json_maps_typed_landing_without_marker_fields() {
+    fn list_json_maps_typed_landing_and_the_recorded_pr() {
         for (verdict, landed, reasons) in [
             (rimz::worktree::LandedVerdict::Landed, Some(true), vec![]),
             (
@@ -1374,6 +1384,7 @@ mod tests {
                     "branch": "feature/demo",
                     "base_ref": "abc123",
                     "base_branch": "main",
+                    "from_pr": 42,
                     "dirty": false,
                     "landed": landed,
                     "reasons": reasons,
