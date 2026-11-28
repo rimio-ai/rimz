@@ -40,7 +40,7 @@ A server is registered at launch and started at launch or on demand. A warm laun
 
 There is one server per key, and agents only read. The key is the canonical checkout root plus the server name. Attached editors own buffers ([Editors](#editors)). Disk is the truth for every file no editor holds, and the broker keeps the server's view of saved files current ([Freshness](#freshness)).
 
-Leases, not rooms, bound the broker's life. Agent wrappers and attached editors hold process leases, and the broker exits after the last one goes ([Leases and shutdown](#leases-and-shutdown)). Leases also outlive their broker: a broker that dies while a holder lives leaves its row behind, and the next query revives it ([Lost rows and revival](#lost-rows-and-revival)).
+Leases, not rooms, bound the broker's life. Agent wrappers and attached editors hold process leases, and the broker exits after the last one goes ([Leases and shutdown](#leases-and-shutdown)). Leases also outlive their broker: a broker that dies while a holder lives leaves its row behind, and the next query or launch there revives it ([Lost rows and revival](#lost-rows-and-revival)).
 
 Memory is the only admission budget. There is no concurrency cap. A server starts only when its estimate fits under free memory with the reserve intact ([Admission](#admission)).
 
@@ -76,9 +76,13 @@ A reason that ends the server leaves the broker dormant, and the next agent quer
 | `crates/rimz/src/cli/agents_cmd/resume.rs::resume_selected` | Each resumed tab's cwd |
 | `crates/rimz/src/cli/agents_cmd/resume.rs::resume_lane` | Each distinct target cwd |
 | `crates/rimz/src/launcher/supervised.rs::prepare`, under `prepare_supervised` (`-p` runs) and `prepare_run_layout` (run-bearing layouts) | The launch's cwd, after provider preflights, skipped for a subagent |
+| `crates/rimz/src/cli/agents_cmd/restart.rs::restart_resolved` (`rimz agents restart`, and `rimz teams restart` per member) | The agent's recorded worktree, else the room's worktree root, before the swap is reserved |
+| `crates/rimz/src/launcher/molt.rs::launch_replacement` (`rimz agents molt`, MCP `self_molt`) | The caller's recorded worktree, else the room's worktree root, before the swap is reserved |
+| `crates/rimz/src/cli/agents_cmd/fork.rs::run_fork` | The source's recorded directory, before the launch is reserved |
+| `crates/rimz/src/launcher/child_resume.rs::prepare_child_resume`, under `reopen_resolved` (`rimz agents resume @child`) and `resume_resolved` (a parent's message to an ended child) | The child's recorded worktree, else the room's worktree root |
 | `crates/rimz/src/cli/room/mod.rs::preflight_recovery` (rebirth) | `RebirthPlan::checkout_roots`, warning and continuing on any admission error |
 
-A subagent launch never admits. It joins whatever broker its checkout already has, dormant or running, which by default is its parent's ([subagents.md § The child works where its parent works](./harness/subagents.md#the-child-works-where-its-parent-works)). A child sent with `--cwd` into a checkout with no broker gets exit 3 from its queries.
+A new subagent never admits. It joins whatever broker its checkout already has, dormant or running, which by default is its parent's ([subagents.md § The child works where its parent works](./harness/subagents.md#the-child-works-where-its-parent-works)). A child sent with `--cwd` into a checkout with no broker gets exit 3 from its queries until a reopen or message-resume of that child admits its checkout.
 
 An undecided-cwd fallback child starts in an empty directory, so it has no shared language server for the target added directory. Adding file access does not acquire that checkout's broker.
 
@@ -141,9 +145,9 @@ A terminal stop ends the broker. It publishes `Stopped`, closes editor connectio
 
 A row whose broker is dead while any lease holder lives is a lost row. `registry::sweep` leaves its files on disk but does not return it, so `rimz lsp list` and `status` do not show it. A row with neither a live broker nor a live holder is removed. Holder liveness uses pid plus start token, so pid reuse cannot keep a row.
 
-The next query in that checkout revives it: `crates/rimz/src/cli/lsp.rs::query_context` calls `admission::revive`, which spawns a dormant broker for each lost row whose server is still configured and whose root markers still match. The new broker adopts the row's leases, and the query then starts it through memory admission like any dormant query. A query never spawns a broker for a checkout without a lost row.
+The next query in that checkout revives it: `crates/rimz/src/lsp/invoke.rs::QueryContext::open`, shared by the CLI verbs and the MCP `lsp` tool, calls `admission::revive`, which spawns a dormant broker for each lost row whose server is still configured and whose root markers still match. The new broker adopts the row's leases, and the query then starts it through memory admission like any dormant query. A query never spawns a broker for a checkout without a lost row.
 
-A replacement broker takes over in the same way however it was spawned. Before binding, it reads its own key's entry. If the previous broker's pid and start token are dead, it removes the stale socket, adopts the whole lease list, and records `revived`. Housekeeping then reaps adopted owners that have died, with the normal release grace after. Launch and attach admission share this takeover, so neither needs lost-row logic of its own.
+A replacement broker takes over in the same way however it was spawned. Before binding, it reads its own key's entry. If the previous broker's pid and start token are dead, it removes the stale socket, adopts the whole lease list, and records `revived`. Housekeeping then reaps adopted owners that have died, with the normal release grace after. Launch and attach admission share this takeover, so neither needs lost-row logic of its own: a restart, molt, fork, or child resume in a lost row's checkout admits it through [the launch callers](#which-launches-register-a-broker), before the replacement's wrapper starts.
 
 ### Recycling
 

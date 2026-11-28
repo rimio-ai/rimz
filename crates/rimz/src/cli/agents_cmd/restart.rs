@@ -350,6 +350,9 @@ pub(in crate::cli) fn restart_resolved(
         }
     }
     let handover = child_handover.or(held);
+    // Before the reservation, so a refusal leaves the agent where it is, and before the
+    // replacement's launch plan compiles, which names only live servers.
+    crate::cli::launch_interaction::admit_lsp(&cwd, &machine_config)?;
     // An accepted window: the briefing and the reservation run after this read, so a move
     // during them can place the split beside a pane the agent left, while the close stays
     // guarded by `hosting_after_bind`.

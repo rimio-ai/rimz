@@ -4886,14 +4886,53 @@ fn lsp_attach_adopts_lost_broker_leases() {
     );
 }
 
+/// Sets the machine config's `[lsp]` to `request`'s server and policy, keeping its other tables.
 fn write_unreserved_config(env: &Env, request: &rimz::lsp::admission::ServeRequest) {
     let mut lsp = request.policy.clone();
     lsp.servers.insert("rust".into(), request.config.clone());
-    std::fs::write(
-        env.rimz_home().join("config.toml"),
-        toml::to_string(&std::collections::BTreeMap::from([("lsp", &lsp)])).unwrap(),
-    )
-    .unwrap();
+    let path = env.rimz_home().join("config.toml");
+    let mut config: toml::Table = std::fs::read_to_string(&path)
+        .map(|text| toml::from_str(&text).unwrap())
+        .unwrap_or_default();
+    config.insert("lsp".into(), toml::Value::try_from(&lsp).unwrap());
+    std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+}
+
+/// A lost row at `env.project_root`, as [`lost_stub_broker`] leaves it, in a room whose machine
+/// config keeps what it held and gains the row's server: the state a relaunch there meets.
+/// Returns the row's directory and its status before the kill.
+pub(crate) fn lost_row_for_relaunch(env: &Env) -> (std::path::PathBuf, Value) {
+    let config = env.rimz_home().join("config.toml");
+    let room = std::fs::read(&config).ok();
+    let (directory, request, previous) = lost_stub_broker(env);
+    if let Some(room) = room {
+        std::fs::write(&config, room).unwrap();
+    }
+    write_unreserved_config(env, &request);
+    (directory, previous)
+}
+
+/// The relaunch started a broker that took the lost row of [`lost_row_for_relaunch`] over with
+/// its holder's lease; stops that broker.
+#[track_caller]
+pub(crate) fn assert_relaunch_revived(env: &Env, directory: &Path, previous: &Value) {
+    let kept: Value =
+        serde_json::from_slice(&std::fs::read(directory.join("entry.json")).unwrap()).unwrap();
+    assert_ne!(
+        kept["broker_pid"], previous["broker_pid"],
+        "the relaunch must start a broker for its checkout's lost row: {kept}"
+    );
+    let entry = editor_rpc(directory, json!({"op":"status"}));
+    assert!(
+        entry["leases"]
+            .as_array()
+            .unwrap()
+            .contains(&previous["leases"][0]),
+        "the new broker must keep the holder's lease: {entry}"
+    );
+    let records = lsp_records(env, "revived");
+    assert_eq!(records.len(), 1, "{records:?}");
+    editor_rpc(directory, json!({"op":"stop", "reason":"checkout removed"}));
 }
 
 #[test]

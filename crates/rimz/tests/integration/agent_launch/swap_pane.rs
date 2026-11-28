@@ -178,6 +178,19 @@ fn molt_of_a_caller_whose_launch_another_session_holds_refuses() {
     assert!(!replacement_recorded(&env));
 }
 
+/// A molt beside its checkout's dead language-server broker, whose lease holder lives, starts a
+/// broker that takes the row over.
+#[test]
+fn molt_revives_its_checkouts_lost_language_server() {
+    let mut lost = None;
+    let (env, output) = molt_over(&[1], false, LaunchParams::default(), &[], |env| {
+        lost = Some(crate::lsp::lost_row_for_relaunch(env));
+    });
+    assert!(output.status.success(), "{output:?}");
+    let (directory, previous) = lost.unwrap();
+    crate::lsp::assert_relaunch_revived(&env, &directory, &previous);
+}
+
 /// `@planner`'s own `agents molt` over a room listing the zellij panes `ids`, with a revived
 /// second session of its launch in `terminal_2` when `revived`, `@planner` launched with
 /// `launch`, `extra` after its note, and `prepare` run on the room before it.

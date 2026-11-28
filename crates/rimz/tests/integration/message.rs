@@ -8658,6 +8658,8 @@ enum ResumeFollowUpCase {
     /// A `--steer` follow-up whose resumed provider reports its session only after more than
     /// one delivery window.
     StartsLate,
+    /// The child's checkout holds a lost language-server row whose lease holder lives.
+    LostLanguageServer,
 }
 
 impl ResumeFollowUpCase {
@@ -8702,6 +8704,12 @@ fn parent_message_to_a_resume_that_exits_before_it_starts_fails_at_the_exit() {
 #[test]
 fn parent_steer_to_a_late_starting_resume_waits_for_its_session_start() {
     assert_parent_follow_up_case(None, None, ResumeFollowUpCase::StartsLate);
+}
+
+#[cfg(unix)]
+#[test]
+fn parent_message_resume_revives_the_childs_lost_language_server() {
+    assert_parent_follow_up_case(None, None, ResumeFollowUpCase::LostLanguageServer);
 }
 
 #[test]
@@ -9041,6 +9049,8 @@ fn assert_parent_follow_up_case(
         // With the refill behind it, the same message resumes the child as any other.
         publish_claude_refill(&env, jiff::Timestamp::now() - Duration::from_secs(60));
     }
+    let lost_lsp = (case == ResumeFollowUpCase::LostLanguageServer)
+        .then(|| crate::lsp::lost_row_for_relaunch(&env));
     let sender = send_command.spawn().unwrap();
     if case == ResumeFollowUpCase::AfterSelf {
         let output = sender.wait_with_output().unwrap();
@@ -9263,6 +9273,13 @@ fn assert_parent_follow_up_case(
             "resume did not open a pane: {log}"
         );
         std::thread::sleep(Duration::from_millis(10));
+    }
+    if let Some((directory, previous)) = &lost_lsp {
+        crate::lsp::assert_relaunch_revived(&env, directory, previous);
+        let mut sender = sender.take().unwrap();
+        sender.kill().unwrap();
+        sender.wait().unwrap();
+        return;
     }
     // The trace mux records opens rather than executing them; start the same exec wrapper in the requested child pane.
     assert!(
