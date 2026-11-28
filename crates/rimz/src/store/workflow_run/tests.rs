@@ -354,3 +354,63 @@ fn a_starter_round_trips_and_a_record_without_one_was_started_by_hand() {
         [true, false, false]
     );
 }
+
+#[test]
+fn a_run_holds_only_the_open_attempt_of_a_starting_or_launched_step() {
+    let mut record = record(WorkflowRunId::new());
+    let pin = Pin {
+        run: record.id.clone(),
+        step: 1,
+        attempt: 2,
+    };
+    assert!(!record.holds(&pin), "no step is open");
+    record.open.insert(
+        1,
+        OpenStep {
+            number: 1,
+            parent: None,
+            block: "agent".to_owned(),
+            object: Value::Null,
+            digest: String::new(),
+            phase: None,
+            summary: String::new(),
+            opened: Timestamp::UNIX_EPOCH,
+            attempt: 2,
+            expires: None,
+            work: Work::Launch {
+                launches: vec!["run".to_owned()],
+                handle: None,
+            },
+        },
+    );
+    assert!(record.holds(&pin));
+    assert!(
+        !record.holds(&Pin {
+            attempt: 1,
+            ..pin.clone()
+        }),
+        "an earlier attempt"
+    );
+    assert!(
+        !record.holds(&Pin {
+            run: WorkflowRunId::new(),
+            ..pin.clone()
+        }),
+        "another run's step"
+    );
+    record.open.get_mut(&1).unwrap().work = Work::Due;
+    assert!(!record.holds(&pin), "a step waiting to start again");
+    record.open.get_mut(&1).unwrap().work = Work::Starting {
+        starter: Process {
+            pid: 1,
+            start: None,
+        },
+    };
+    assert!(record.holds(&pin));
+    record.ended = Some(Ended {
+        ending: Ending::Canceled,
+        at: Timestamp::UNIX_EPOCH,
+        open: Vec::new(),
+    });
+    assert!(!record.holds(&pin), "an ended run");
+}

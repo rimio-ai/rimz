@@ -461,12 +461,9 @@ fn launch_replacement(
         prompt: request.prompt.clone(),
         extra_args: Vec::new(),
     };
-    let runs = if source.workflow.is_some() {
-        crate::harness::run::list(store.paths()).map_err(MoltErr::other)?
-    } else {
-        Vec::new()
-    };
-    let handover = swap::open_session_run(&runs, source);
+    let runs = crate::harness::run::list(store.paths()).map_err(MoltErr::other)?;
+    let handover =
+        crate::harness::run::held_step_run(store.paths(), &runs, source).map_err(MoltErr::other)?;
     let batch = swap::reserve_swap(
         store,
         source,

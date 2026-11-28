@@ -637,6 +637,26 @@ fn update_record<T>(
     Ok((record, outcome))
 }
 
+/// The open supervised run `agent` serves as the launch of a workflow run's step, while that
+/// run still holds the step: the run a relaunch of `agent` carries, so the workflow run takes
+/// the relaunch up as its launch. A step the run no longer holds has no launch to carry: the
+/// run's sweep stops what is left of it.
+pub fn held_step_run<'a>(
+    paths: &StatePaths,
+    runs: &'a [RunRecord],
+    agent: &AgentState,
+) -> std::result::Result<Option<&'a RunRecord>, crate::store::workflow_run::WorkflowRunStoreErr> {
+    let Some(run) = super::fleet::newest_run(agent, runs).filter(|run| !run.status.is_terminal())
+    else {
+        return Ok(None);
+    };
+    let Some(pin) = &run.workflow_step else {
+        return Ok(None);
+    };
+    let record = crate::store::workflow_run::load(&paths.workflow_run(&pin.run))?;
+    Ok(record.filter(|record| record.holds(pin)).map(|_| run))
+}
+
 /// Wake the script's run whose step `record` was launched for, if any.
 ///
 /// Called after releasing the workspace lock on a newly terminal transition,

@@ -2768,8 +2768,9 @@ path = "crates/rimz/src/harness"
 # on_task_command}`, and `task_record::ScopeKind`: a loop task's run on the script engine, read
 # by the loop views and started by the launcher the binary registers; `run_log::report_text`, the
 # words of a run's ending its agent starter and its fire's booker are sent (+3 net).
+# `run::held_step_run` is the one reading of the step a relaunch carries, for restart, molt, and resume (+1).
 # `workflow_run::read_called`, which `rimz workflow try` reads a called script with (+1).
-surface-budget = 1539
+surface-budget = 1540
 
 [[verdict]]
 kind = "item"
@@ -5033,8 +5034,9 @@ path = "crates/rimz/src/store"
 # `StepAgents` with `new`, `agent`, and `asking`, and `unended_under`: the starter, hold, and
 # user-wait readings the loop views, owed reports, the sidebar, and worktree protection share,
 # less the old sidebar node types (+9 net).
+# `workflow_run::Record::holds` is the one reading of a held step, for the engine sweep and relaunches (+1).
 # `Record::{needs_tick, place}`: whether the tick wakes a run, and where a step reads and runs (+2).
-surface-budget = 780
+surface-budget = 781
 
 [[verdict]]
 kind = "item"
@@ -6255,6 +6257,8 @@ allowed-dependencies = [
     "harness::call",
     # Locked rung claims and timeout settlement share the pure deadline policy.
     "harness::deadline",
+    # A relaunch carries the newest run of its agent only while a workflow run holds that step.
+    "harness::fleet",
     "harness::idle_stop",
     # Supervised requests carry the birth's shell-lookup persistence policy.
     "harness::launch",
@@ -6303,7 +6307,7 @@ allowed-dependencies = [
 # report_team_timeout: a call's record rides the launch, and its timeout helper settles the run (+3).
 # `RunRecord::for_workflow` and `wake_workflow_run`: a launch pinned to a script's step, and the
 # wake its settlement spawns (+2).
-surface-budget = 78
+surface-budget = 79
 
 [[verdict]]
 kind = "item"
@@ -6422,8 +6426,8 @@ reason = "Fresh restart and molt carry the same outstanding work into the replac
 
 [[verdict]]
 kind = "item"
-key = "launcher::swap::open_session_run"
-reason = "Restart and molt hand over only the open workflow session run the replaced session leads."
+key = "harness::run::held_step_run"
+reason = "Restart, molt, and resume carry or refuse only the open run of a step its workflow run still holds."
 
 [[verdict]]
 kind = "item"

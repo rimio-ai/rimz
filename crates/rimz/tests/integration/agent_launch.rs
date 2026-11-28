@@ -4321,6 +4321,8 @@ impl RestartChild {
         run.agent_id = Some(child_id);
         run.agent_name = Some("still-silver".to_owned());
         run.subagent = true;
+        // As `rimz subagents` writes it.
+        run.self_cleanup = true;
         run.status = rimz::store::run::RunStatus::Running;
         rimz::harness::run::create(store.paths(), &run).unwrap();
         Some(Self {

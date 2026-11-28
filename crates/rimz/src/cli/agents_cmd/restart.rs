@@ -6,9 +6,8 @@ use rimz::harness::ancestry::{LaunchFocus, resolve_caller};
 use rimz::harness::launch::ExecAction;
 use rimz::launcher::relaunch::relaunch_plan;
 use rimz::launcher::swap::{
-    finish_replacement, fresh_launch_request, held_by, held_elsewhere, open_session_run,
-    relaunch_request, replace, reserve_swap, restart_cell, restart_posture, swap_briefing,
-    with_run,
+    finish_replacement, fresh_launch_request, held_by, held_elsewhere, relaunch_request, replace,
+    reserve_swap, restart_cell, restart_posture, swap_briefing, with_run,
 };
 
 /// What `rimz agents restart` adds over a bare relaunch. `rimz teams restart` passes none, so
@@ -116,23 +115,9 @@ fn restart_one(
     account: Option<rimz::ids::LoginName>,
     no_continue: bool,
 ) -> Result<()> {
-    let ownership = workflow_pin(&ctx.store, &agent)?;
-    if let WorkflowPin::Current {
-        run,
-        step,
-        role: rimz::agents::WorkflowAttemptRole::Step,
-        ..
-    } = &ownership
-    {
-        bail!(
-            "restart refused: this agent runs step {step} of table-format workflow run {run}, \
-             a format RimZ no longer runs"
-        );
-    }
-    let former_workflow = ownership.former()?;
-    if former_workflow.is_some() {
-        agent.workflow = None;
-    }
+    // A table-format pin is cleared once the replacement is admitted; a step a workflow run
+    // still holds goes to the replacement with its run (`restart_resolved`).
+    let former_workflow = agent.workflow.take();
     let peers = rimz::address::addressable_agents(snapshot);
     let caller = resolve_caller(&snapshot.agents);
     let focus = LaunchFocus::resolve(false, caller.as_ref());
@@ -347,17 +332,30 @@ pub(in crate::cli) fn restart_resolved(
         )?;
     }
     let child = restart.is_some() && agent.is_launched_child();
-    let runs = if child || agent.workflow.is_some() {
-        rimz::harness::run::list(store.paths())?
-    } else {
-        Vec::new()
-    };
+    let runs = rimz::harness::run::list(store.paths())?;
     let (child_handover, failed_run) = open_run_fate(
         child.then(|| newest_run_for_child(&runs, agent)).flatten(),
         fresh_reason.is_none(),
         skipped_continue.is_some(),
     );
-    let handover = child_handover.or_else(|| open_session_run(&runs, agent));
+    let held = rimz::harness::run::held_step_run(store.paths(), &runs, agent)?;
+    if let Some(pin) = held.and_then(|run| run.workflow_step.as_ref()) {
+        let leaves = match (fresh_reason, skipped_continue) {
+            (Some(reason), _) => Some(format!("its session cannot resume ({reason})")),
+            (None, Some(skipped)) => Some(format!("{skipped} abandons its interrupted turn")),
+            (None, None) => None,
+        };
+        if let Some(leaves) = leaves {
+            let run = &pin.run;
+            bail!(
+                "restart refused: {leaves}, and the agent is the launch of step {} of workflow \
+                 run `{run}`; cancel the run with `rimz workflow cancel {run}`, then \
+                 `rimz workflow resume {run}` runs it again",
+                pin.step
+            );
+        }
+    }
+    let handover = child_handover.or(held);
     // An accepted window: the briefing and the reservation run after this read, so a move
     // during them can place the split beside a pane the agent left, while the close stays
     // guarded by `hosting_after_bind`.

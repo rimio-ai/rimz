@@ -580,12 +580,13 @@ fn a_handed_over_child_carries_its_run_and_a_settled_one_carries_none() {
             request.follow_up_message.clone(),
         )
     };
-    // Explain builds this request and never hands a run over; a molt adds only a leader's
-    // workflow session run (`open_session_run`).
+    // Explain builds this request and never hands a run over; a molt adds only the run of a
+    // workflow step its workflow run still holds (`harness::run::held_step_run`).
     assert_eq!(summary(&request), (true, None, true, false, None));
 
     let mut run = child_run(&child);
     run.result_file = Some(PathBuf::from("/state/tmp/parent/child.output"));
+    run.self_cleanup = true;
     let handed = with_run(request.clone(), &run);
     assert_eq!(
         handed.result_file, run.result_file,
@@ -595,7 +596,8 @@ fn a_handed_over_child_carries_its_run_and_a_settled_one_carries_none() {
         summary(&handed),
         (true, Some(run.run_id.clone()), true, true, None)
     );
-    run.keep = true;
+    // A run whose pane outlives it, a staying workflow step's, keeps its pane on a restart.
+    run.self_cleanup = false;
     let kept = with_run(request, &run);
     assert_eq!(
         (
@@ -604,54 +606,6 @@ fn a_handed_over_child_carries_its_run_and_a_settled_one_carries_none() {
             kept.exit_on_run_completion
         ),
         (Some(run.run_id.clone()), false, false)
-    );
-}
-
-#[test]
-fn a_swap_hands_over_only_the_open_session_run_its_agent_leads() {
-    use crate::store::run::{RunLifecycle, RunStatus};
-
-    let mut leader = AgentState::stub("codex", "new", crate::agents::AgentStatus::Running);
-    leader.name = Some("lead".to_owned());
-    let attempt = crate::agents::WorkflowAttemptRef {
-        run: crate::ids::WorkflowRunId::new(),
-        seq: 2,
-        role: crate::agents::WorkflowAttemptRole::Step,
-    };
-    leader.workflow = Some(attempt.clone());
-    // The run still names the session a molt to another kind replaced.
-    let mut run = child_run(&AgentState::stub(
-        "claude",
-        "old",
-        crate::agents::AgentStatus::Idle,
-    ));
-    run.lifecycle = RunLifecycle::Session;
-    run.status = RunStatus::Running;
-    run.workflow = Some(attempt.clone());
-    run.agent_name = leader.name.clone();
-    let found = |run: &crate::store::run::RunRecord, agent: &AgentState| {
-        open_session_run(std::slice::from_ref(run), agent).is_some()
-    };
-    assert!(found(&run, &leader));
-    let mut companion = leader.clone();
-    companion.name = Some("helper".to_owned());
-    assert!(
-        !found(&run, &companion),
-        "a companion shares the pin, not the run"
-    );
-    let mut other = leader.clone();
-    other.workflow = Some(crate::agents::WorkflowAttemptRef { seq: 3, ..attempt });
-    assert!(!found(&run, &other), "another attempt's run");
-    let mut turn = run.clone();
-    turn.lifecycle = RunLifecycle::Turn;
-    assert!(
-        !found(&turn, &leader),
-        "a turn step ends in its own session"
-    );
-    run.status = RunStatus::Completed;
-    assert!(
-        !found(&run, &leader),
-        "a settled run stays where it settled"
     );
 }
 

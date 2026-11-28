@@ -77,6 +77,8 @@ fn resumed_child_reuses_newest_run_and_preserves_keep_and_lineage() {
     newer.result_file = Some(PathBuf::from("/state/tmp/parent/otter.output"));
     for keep in [false, true] {
         newer.keep = keep;
+        // As `rimz subagents` writes it: its pane cleans up unless the child is kept.
+        newer.self_cleanup = !keep;
         let runs = [newer.clone(), older.clone()];
         let run = newest_run_for_child(&runs, &child).unwrap();
         let request = resume_request(
