@@ -6,6 +6,9 @@
 //! The parser knows its caller: a script awaits its calls, so the fields that tell RimZ when to
 //! wake a calling agent are refused there. A field grammar this module cannot reach without
 //! the loop scheduler (a `schedule` block's `cron` value) is checked by the booking.
+//!
+//! A field doc on a block's type is also the text `rimz workflow types` prints, which
+//! `tests::the_types_are_stable` pins: a change to one accepts that snapshot in the same commit.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

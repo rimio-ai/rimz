@@ -296,6 +296,10 @@ pub struct RefusedRow {
     pub detail: String,
 }
 
+/// Decodes a stored row, or keeps it as stored in `refused`: a row with a removed trigger
+/// (`every`), or with `signal` or `match` outside a team binding's shape. `rimz gc` never reaps
+/// a refused row (`TaskCatalog::reap_catalog_deliveries` skips it), so a refusal must not cover
+/// a shape gc reaps as a row without an action, such as a team binding row without `wait`.
 impl<'de> Deserialize<'de> for TaskEntry {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = serde_json::Value::deserialize(deserializer)?;
