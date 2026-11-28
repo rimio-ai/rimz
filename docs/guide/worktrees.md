@@ -56,7 +56,7 @@ Already made the tree with `git worktree add`? If it is in the configured worktr
 
 `rimz worktree new --from-pr <number|url>` fetches a pull request's head over your `origin` credentials and checks it out in its own worktree, named `pr-<N>` by default, or names the tree that already serves it; launch into the tree it names with `-w`. Reach for it to address review comments or chase a failing check: the agent works the PR's own branch, and on a forge RimZ can ask, its fixes push straight back to the PR.
 
-If you started the same-repository PR's branch in a `-w` tree, `--from-pr` returns to that marked tree and records the PR number; when the tips differ, the [PR checkout rules](../reference/cli/worktree.md#check-out-a-pull-request) determine whether RimZ asks you to choose or fast-forwards.
+When a tree already records the PR, or you started a same-repository PR's branch in a `-w` tree, `--from-pr` names that tree and stops without fetching or moving anything; launch into it with `-w NAME`. A local branch of the PR's name that no tree holds moves forward to the PR head, and one carrying commits the PR lacks refuses ([PR checkout rules](../reference/cli/worktree.md#check-out-a-pull-request)).
 
 ```sh
 rimz worktree new --from-pr 42                # check out PR 42; prints the tree it names

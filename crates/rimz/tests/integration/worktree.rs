@@ -2771,11 +2771,14 @@ fn worktree_new_from_pr_fast_forwards_ancestor_local_branch() {
         .args(["worktree", "new", "--from-pr", "1"])
         .env("PATH", path_with_front(&shim_dir))
         .assert()
-        .success()
-        .stderr(contains("fast-forwarding"));
+        .success();
 
     let path = env.home_root.join("project-worktrees/pr-1");
     assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), pr_head);
+    assert_eq!(
+        git_stdout(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/feature"
+    );
 }
 
 #[cfg(unix)]
@@ -2799,13 +2802,15 @@ fn worktree_new_from_pr_refuses_diverged_local_branch() {
         .env("PATH", path_with_front(&shim_dir))
         .assert()
         .failure()
-        .stderr(contains("local commits are not in the PR head"))
-        .stderr(contains("merge cleanly"));
+        .stderr(contains(PR_BRANCH_AHEAD_REFUSAL));
     assert_eq!(
         git_stdout(&env.project_root, &["rev-parse", "feature"]),
         local
     );
+    assert!(!env.home_root.join("project-worktrees/pr-1").exists());
 }
+
+const PR_BRANCH_AHEAD_REFUSAL: &str = "local PR branch `feature` conflicts with the remote head (it has commits the PR head lacks; rename or delete it, or check it out yourself); resolve the local branch or pass --branch <name> for a review-only checkout";
 
 #[cfg(unix)]
 #[test]
@@ -2839,6 +2844,71 @@ fn worktree_new_from_pr_refuses_branch_checked_out_elsewhere() {
         .stderr(contains("does not manage"));
 }
 
+/// A tree that takes the PR's branch while the fetch runs stops the checkout as one that held it
+/// before: the branch stays where it was and no tree is created.
+#[cfg(unix)]
+#[test]
+fn worktree_new_from_pr_refuses_a_branch_checked_out_during_the_fetch() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    let (_, trunk) = publish_pr_ref(&env, "refs/pull/1/head");
+    git(&env.project_root, &["branch", "feature", trunk.as_str()]);
+    let other = env.home_root.join("other-feature");
+    let upload_pack = env.home_root.join("upload-pack");
+    std::fs::write(
+        &upload_pack,
+        format!(
+            "#!/bin/sh\ngit -C '{}' worktree add '{}' feature >/dev/null 2>&1\nexec git upload-pack \"$@\"\n",
+            env.project_root.display(),
+            other.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &upload_pack,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    git(
+        &env.project_root,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            upload_pack.to_str().expect("utf8 path"),
+        ],
+    );
+    configure_github_origin_rewrite(&env);
+    let shim_dir = write_gh_pr_head_shim(&env, gh_same_repo_head());
+
+    let output = env
+        .rimz()
+        .args(["worktree", "new", "--from-pr", "1"])
+        .env("PATH", path_with_front(&shim_dir))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr.lines().find_map(|line| line.strip_prefix("error: ")),
+        Some(
+            format!(
+                "local PR branch `feature` conflicts with the remote head (it is checked out at {}, which RimZ does not manage; free the branch there or remove that checkout); resolve the local branch or pass --branch <name> for a review-only checkout",
+                other.canonicalize().unwrap().display()
+            )
+            .as_str()
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        git_stdout(&env.project_root, &["rev-parse", "feature"]),
+        trunk
+    );
+    assert!(!env.home_root.join("project-worktrees/pr-1").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn worktree_new_from_pr_reuses_marked_head_and_preserves_channel() {
@@ -2853,7 +2923,7 @@ fn worktree_new_from_pr_reuses_marked_head_and_preserves_channel() {
         .assert()
         .success();
     let path = env.home_root.join("project-worktrees/feature");
-    let mut marker = rimz::worktree::read_marker_for_worktree(&path)
+    let marker = rimz::worktree::read_marker_for_worktree(&path)
         .unwrap()
         .unwrap();
     queue_channel_message(&env, "feature", "keep this");
@@ -2865,7 +2935,6 @@ fn worktree_new_from_pr_reuses_marked_head_and_preserves_channel() {
         .assert()
         .success()
         .stdout(contains("reused feature"));
-    marker.from_pr = Some(1);
     assert_eq!(
         rimz::worktree::read_marker_for_worktree(&path).unwrap(),
         Some(marker)
@@ -2924,7 +2993,104 @@ fn worktree_new_main_from_pr_reuses_an_existing_managed_main() {
 
 #[cfg(unix)]
 #[test]
-fn worktree_new_from_pr_named_holder_backfills_and_wrong_name_refuses() {
+fn worktree_new_from_pr_names_the_tree_recording_the_pr_and_stops() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    let (pr_head, _) = publish_pr_ref(&env, "refs/pull/1/head");
+    configure_github_origin_rewrite(&env);
+    let shim = write_gh_pr_head_shim(&env, gh_same_repo_head());
+    env.rimz()
+        .args(["worktree", "new", "--from-pr", "1"])
+        .env("PATH", path_with_front(&shim))
+        .assert()
+        .success()
+        .stdout(contains("created pr-1"));
+    let path = env.home_root.join("project-worktrees/pr-1");
+    let git_dir =
+        std::path::PathBuf::from(git_stdout(&path, &["rev-parse", "--absolute-git-dir"]).trim());
+    let marker = std::fs::read(git_dir.join("rimz-worktree.json")).unwrap();
+    // The PR head moves on origin; only a fetch would move this clone's tracking ref.
+    let tree = format!("{pr_head}^{{tree}}");
+    let advanced = git_stdout(
+        &env.project_root,
+        &[
+            "commit-tree",
+            tree.as_str(),
+            "-p",
+            pr_head.as_str(),
+            "-m",
+            "advance",
+        ],
+    );
+    let publish = format!("{advanced}:refs/heads/advanced");
+    git(&env.project_root, &["push", "origin", publish.as_str()]);
+    git(
+        &env.home_root.join("origin.git"),
+        &["update-ref", "refs/heads/feature", advanced.as_str()],
+    );
+
+    // A forge CLI that always fails: the stop consults neither it nor the network.
+    let failing = env.home_root.join("failing-forge-bin");
+    std::fs::create_dir_all(&failing).unwrap();
+    std::fs::write(failing.join("gh"), "#!/bin/sh\nexit 97\n").unwrap();
+    std::fs::set_permissions(
+        failing.join("gh"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    env.rimz()
+        .args(["worktree", "new", "--from-pr", "1"])
+        .env("PATH", path_with_front(&failing))
+        .assert()
+        .success()
+        .stdout(contains("reused pr-1"))
+        .stdout(contains(
+            "next   : rimz agents <spec> -w pr-1    or    rimz worktree cd pr-1",
+        ));
+    let output = env
+        .rimz()
+        .args([
+            "worktree",
+            "new",
+            "other",
+            "--from-pr",
+            "https://github.com/org/repo/pull/1",
+            "--branch",
+            "review-x",
+            "--json",
+        ])
+        .env("PATH", path_with_front(&failing))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["name"], "pr-1", "{json}");
+    assert_eq!(json["reused"], true, "{json}");
+
+    assert!(!env.home_root.join("project-worktrees/other").exists());
+    assert_eq!(
+        git_stdout(
+            &env.project_root,
+            &["rev-parse", "refs/remotes/origin/feature"]
+        ),
+        pr_head
+    );
+    assert_eq!(
+        git_stdout(&env.project_root, &["rev-parse", "refs/heads/feature"]),
+        pr_head
+    );
+    assert_eq!(
+        std::fs::read(git_dir.join("rimz-worktree.json")).unwrap(),
+        marker
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_new_from_pr_names_the_holder_over_a_name_and_refuses_another_prs() {
     if git_missing() {
         return;
     }
@@ -2941,27 +3107,38 @@ fn worktree_new_from_pr_named_holder_backfills_and_wrong_name_refuses() {
         .args(["worktree", "new", "other", "--from-pr", "1"])
         .env("PATH", path_with_front(&shim))
         .assert()
-        .failure()
-        .stderr(contains("omit -w, or pass -w feature"));
-    env.rimz()
-        .args(["worktree", "new", "feature", "--from-pr", "1"])
-        .env("PATH", path_with_front(&shim))
-        .assert()
         .success()
         .stdout(contains("reused feature"));
+    assert!(!env.home_root.join("project-worktrees/other").exists());
     let path = env.home_root.join("project-worktrees/feature");
-    assert_eq!(
-        rimz::worktree::read_marker_for_worktree(&path)
-            .unwrap()
-            .unwrap()
-            .from_pr,
-        Some(1)
-    );
+    let mut marker = rimz::worktree::read_marker_for_worktree(&path)
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.from_pr, None, "the stop records no PR");
+
+    marker.from_pr = Some(2);
+    let git_dir =
+        std::path::PathBuf::from(git_stdout(&path, &["rev-parse", "--absolute-git-dir"]).trim());
+    std::fs::write(
+        git_dir.join("rimz-worktree.json"),
+        serde_json::to_vec(&marker).unwrap(),
+    )
+    .unwrap();
+    env.rimz()
+        .args(["worktree", "new", "other", "--from-pr", "1"])
+        .env("PATH", path_with_front(&shim))
+        .assert()
+        .failure()
+        .stderr(contains(
+            "worktree `feature` was created from PR 2, not requested PR 1; it holds the PR's branch, so launch into it with `rimz agents <spec> -w feature`, or remove it with `rimz worktree remove feature` and rerun `rimz worktree new --from-pr 1`",
+        ))
+        .stderr(contains("--worktree").not());
+    assert!(!env.home_root.join("project-worktrees/other").exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn worktree_new_from_pr_holder_fast_forward_protects_dirty_files() {
+fn worktree_new_from_pr_stops_at_a_behind_holder_without_moving_it() {
     if git_missing() {
         return;
     }
@@ -2978,34 +3155,38 @@ fn worktree_new_from_pr_holder_fast_forward_protects_dirty_files() {
             std::fs::write(path.join("feature.txt"), "uncommitted").unwrap();
         }
         configure_github_origin_rewrite(&env);
+        git(
+            &env.project_root,
+            &["update-ref", "-d", "refs/remotes/origin/feature"],
+        );
         let shim = write_gh_pr_head_shim(&env, gh_same_repo_head());
-        let output = env
-            .rimz()
+        env.rimz()
             .args(["worktree", "new", "--from-pr", "1"])
             .env("PATH", path_with_front(&shim))
-            .output()
-            .unwrap();
+            .assert()
+            .success()
+            .stdout(contains("reused feature"));
+        assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), trunk);
+        assert!(!git_succeeds(
+            &env.project_root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/origin/feature"
+            ]
+        ));
+        assert_ne!(trunk, head);
         if dirty {
-            output
-                .assert()
-                .failure()
-                .stderr(contains("could not move local PR branch `feature`"))
-                .stderr(contains("commit or stash"))
-                .stderr(contains(path.to_str().unwrap()))
-                .stderr(contains("--branch").not());
-            assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), trunk);
             assert_eq!(
                 std::fs::read_to_string(path.join("feature.txt")).unwrap(),
                 "uncommitted"
             );
-        } else {
-            output
-                .assert()
-                .success()
-                .stderr(contains("fast-forwarding"))
-                .stdout(contains("reused feature"));
-            assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), head);
         }
+        let marker = rimz::worktree::read_marker_for_worktree(&path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(marker.from_pr, None);
     }
 }
 
@@ -3081,17 +3262,21 @@ fn worktree_new_from_pr_rebased_and_conflicting_tips_do_not_move() {
             }
             configure_github_origin_rewrite(&env);
             let shim = write_gh_pr_head_shim(&env, gh_same_repo_head());
-            env.rimz()
+            let output = env
+                .rimz()
                 .args(["worktree", "new", "--from-pr", "1"])
                 .env("PATH", path_with_front(&shim))
-                .assert()
-                .failure()
-                .stderr(contains(if rebased {
-                    "are all contained in it"
-                } else {
-                    "they conflict"
-                }))
-                .stderr(contains(if holder { "reset --keep" } else { "branch -f" }));
+                .output()
+                .unwrap();
+            if holder {
+                output.assert().success().stdout(contains("reused feature"));
+            } else {
+                output
+                    .assert()
+                    .failure()
+                    .stderr(contains(PR_BRANCH_AHEAD_REFUSAL));
+                assert!(!env.home_root.join("project-worktrees/pr-1").exists());
+            }
             assert_eq!(
                 git_stdout(&env.project_root, &["rev-parse", "feature"]),
                 *expected
@@ -3136,7 +3321,29 @@ fn worktree_new_from_pr_without_forge_cli_is_review_only() {
         ])
         .assert()
         .success()
-        .stdout(contains("branch : review-1"));
+        .stdout(contains("reused pr-1"));
+    assert!(
+        !env.home_root
+            .join("project-worktrees/explicit-review")
+            .exists()
+    );
+
+    let pr_two = format!("{pr_head}:refs/pull/2/head");
+    git(&env.project_root, &["push", "origin", pr_two.as_str()]);
+    env.rimz()
+        .args([
+            "worktree",
+            "new",
+            "explicit-review",
+            "--from-pr",
+            "2",
+            "--branch",
+            "review-2",
+            "--allow-external",
+        ])
+        .assert()
+        .success()
+        .stdout(contains("branch : review-2"));
     let path = env.home_root.join("project-worktrees/explicit-review");
     assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), pr_head);
     assert!(
@@ -3146,7 +3353,8 @@ fn worktree_new_from_pr_without_forge_cli_is_review_only() {
 }
 
 /// An outside head stops an unattended checkout with the warning and the flag, before any tree
-/// exists; the flag checks it out, and the record names the flag and the calling agent.
+/// exists; the flag checks it out, and the record names the flag and the calling agent. A second
+/// checkout names that tree and asks nothing.
 #[test]
 fn worktree_new_from_outside_pr_needs_allow_external_and_records_it() {
     if git_missing() {
@@ -3204,6 +3412,17 @@ fn worktree_new_from_outside_pr_needs_allow_external_and_records_it() {
             .external,
         Some(record)
     );
+
+    // The tree exists, so a second checkout names it without a terminal, a warning, or the flag.
+    env.rimz()
+        .args(["worktree", "new", "--from-pr", "1"])
+        .assert()
+        .success()
+        .stdout(contains("reused pr-1"))
+        .stdout(contains("  source : external, allowed by --allow-external"))
+        .stderr(contains("warning").not())
+        .stderr(contains("external").not());
+    assert_eq!(git_stdout(&path, &["rev-parse", "HEAD"]), pr_head);
 
     env.rimz()
         .args(["worktree", "list"])

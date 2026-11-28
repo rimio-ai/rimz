@@ -75,7 +75,7 @@ mod worktree;
 mod worktree_entry;
 mod worktree_protection;
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -999,61 +999,6 @@ fn choose(prompt: &str, choices: &[&str], default: usize) -> Result<Option<usize
         return Ok(None);
     }
     Ok(parse_choice(&answer, choices, default))
-}
-
-pub(crate) fn resolve_pr_branch_choice(
-    facts: &rimz::worktree::WorktreeErr,
-) -> Result<Option<rimz::worktree::PrBranchChoice>> {
-    resolve_pr_branch_choice_with(facts, std::io::stdin().is_terminal(), choose, |line| {
-        writeln!(render::err(), "{line}")
-    })
-}
-
-fn resolve_pr_branch_choice_with(
-    facts: &rimz::worktree::WorktreeErr,
-    is_terminal: bool,
-    choose: impl FnOnce(&str, &[&str], usize) -> Result<Option<usize>>,
-    mut write_stderr: impl FnMut(&str) -> std::io::Result<()>,
-) -> Result<Option<rimz::worktree::PrBranchChoice>> {
-    use rimz::worktree::{PrBranchChoice, PrBranchDivergence, WorktreeErr};
-    let WorktreeErr::PrBranchDiverged {
-        branch,
-        holder,
-        divergence,
-    } = facts
-    else {
-        anyhow::bail!("{facts}");
-    };
-    write_stderr(&format!(
-        "rimz: {} branch `{branch}`: {divergence}",
-        render::paint(render::palette::warn().bold(), "warning:")
-    ))?;
-    if let Some(holder) = holder {
-        write_stderr(&format!("  worktree: {}", holder.display()))?;
-    }
-    write_stderr("  the previous tip stays in the reflog")?;
-    if !is_terminal {
-        use rimz::launcher::Interaction;
-        let choice = rimz::launcher::Unattended.pr_branch(facts)?;
-        if choice == Some(PrBranchChoice::Remote) {
-            write_stderr(&format!("  fast-forwarding `{branch}` to the PR head"))?;
-            return Ok(choice);
-        }
-        return Ok(choice);
-    }
-    let default = usize::from(matches!(divergence, PrBranchDivergence::Diverged { .. }));
-    Ok(choose(
-        "Continue from the PR head (remote) or the local tip (local)?",
-        &["remote", "local"],
-        default,
-    )?
-    .map(|choice| {
-        if choice == 0 {
-            PrBranchChoice::Remote
-        } else {
-            PrBranchChoice::Local
-        }
-    }))
 }
 
 /// The standing at the caller's position, and whether the caller runs inside

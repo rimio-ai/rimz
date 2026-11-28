@@ -32,12 +32,6 @@ impl Interaction for CollectedNotices {
             )
         })
     }
-    fn pr_branch(
-        &mut self,
-        facts: &crate::worktree::WorktreeErr,
-    ) -> anyhow::Result<Option<crate::worktree::PrBranchChoice>> {
-        Unattended.pr_branch(facts)
-    }
     fn unmanaged_checkout(&mut self, name: &str, _cwd: &std::path::Path) -> anyhow::Result<bool> {
         anyhow::bail!(
             "worktree `{name}` is not RimZ-managed, and a tool call cannot confirm entering it"

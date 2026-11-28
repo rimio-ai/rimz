@@ -1221,7 +1221,6 @@ surface-budget = 31
 
 [[module]]
 path = "crates/rimz/src/cli"
-# Both worktree entrypoints share the PR branch choice prompt.
 # Launch cwd and prompt-file resolution share the caller tmp reversal (+1).
 # `main` maps the scenes' shared usage error to exit 2 (+1).
 # The `accounts use` line is built once for both commands' switch hints (+1).
@@ -5483,7 +5482,6 @@ path = "crates/rimz/src/worktree"
 # The read-only lifetime resolver supplies attribution consumers across modules.
 # Unmanaged-launch validation and lifecycle ownership also serve the binary CLI.
 # Attribution probes the selected checkout's branch through the shared resolver.
-# PR branch choices and divergence facts cross the domain/CLI boundary.
 # Stale-base observations let the CLI warn without domain output.
 # LinkedWorktree and linked_worktree carry creation records into launch reminders (+2).
 # LaunchBase and TrunkFetchFailure carry team checkout policy and fetch warnings (+2).
@@ -11140,16 +11138,6 @@ reason = "Creation and launch results carry trunk fetch failure and fallback fac
 kind = "item"
 key = "worktree::PushDestination"
 reason = "Pub field CreatedWorktree.push_destination (worktree.rs:182), and the binary renders CreatedWorktree (cli/worktree.rs:189); atlas caveat 13 (pass 23b)."
-
-[[verdict]]
-kind = "item"
-key = "worktree::pr::PrBranchChoice"
-reason = "The binary chooses a PR branch tip before retrying domain checkout resolution."
-
-[[verdict]]
-kind = "item"
-key = "worktree::pr::PrBranchDivergence"
-reason = "The binary renders and selects defaults from the domain's PR divergence classification."
 
 [[verdict]]
 kind = "item"
