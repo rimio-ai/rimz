@@ -36,13 +36,7 @@ impl Fire<'_> {
         let trigger = self.effect_prompt(String::new());
         let (fire, displaced) = self.open_fire()?;
         let checkout = self.fire_dir();
-        let start = workflow.then(|| crate::harness::workflow::TaskStart {
-            task: self.name.clone(),
-            loop_fire: fire.clone(),
-            fire: self.run_fire(&trigger),
-            fire_facts: self.fire_facts(),
-            manual: self.mode == LoopRunMode::Manual,
-        });
+        let start = workflow.then(|| self.starter(&fire, &trigger));
         let booked_by = self.entry.booked_by.clone();
         let spawned = std::fs::metadata(&checkout)
             .with_context(|| format!("task checkout {}", checkout.display()))
@@ -83,10 +77,7 @@ impl Fire<'_> {
     /// collection; otherwise the fire is `launched` once an agent fire's `-p` run is published
     /// (the run's own end is not the fire's outcome), and else the child's exit decides at the
     /// fire (0 `launched`, 125 the neutral budget skip, else `error` with the child's words). A
-    /// workflow launch that exited 0 published its run, which may already have left the live
-    /// directory: its id is the one the child printed. One refused by a live run in its checkout
-    /// (exit 122) is the neutral `overlapped` naming that run, as a hand-started run's skip is; no
-    /// run of this fire will report, so the backlog drains at release.
+    /// workflow launch that exited 0 published its run, whose id is the one the child printed.
     pub(super) fn launch_outcome(
         &mut self,
         kind: LaunchKind,
@@ -94,50 +85,21 @@ impl Fire<'_> {
         fire: FireId,
         ended: crate::harness::schedule::launch::Ended,
     ) -> Result<TaskFirePlan> {
+        let carried = || -> Result<_> {
+            Ok(crate::store::workflow_run::list(state)?
+                .into_iter()
+                .find(|run| run.starter.fire() == Some(&fire))
+                .map(|run| (Some(run.id), run.created_at)))
+        };
         let published = match &ended {
             _ if kind != LaunchKind::Workflow => None,
             crate::harness::schedule::launch::Ended::Exited {
                 code: Some(0), run, ..
-            } => Some(
-                crate::store::workflow::live_runs(state)?
-                    .into_iter()
-                    .find(|live| live.loop_fire.as_ref() == Some(&fire))
-                    .map(|live| (Some(live.id), live.created_at))
-                    .unwrap_or((run.clone(), self.now)),
-            ),
-            _ => crate::store::workflow::live_runs(state)?
-                .into_iter()
-                .find(|live| live.loop_fire.as_ref() == Some(&fire))
-                .map(|live| (Some(live.id), live.created_at)),
+            } => Some(carried()?.unwrap_or((run.clone(), self.now))),
+            _ => carried()?,
         };
         if let Some((run, at)) = published {
             return self.launched(fire, run, at);
-        }
-        if kind == LaunchKind::Workflow
-            && let crate::harness::schedule::launch::Ended::Exited {
-                code: Some(crate::harness::workflow::TaskStart::OVERLAP_EXIT_CODE),
-                tail,
-                run: blocker,
-            } = &ended
-        {
-            let detail = match blocker {
-                Some(run) => format!("workflow run {run} holds the checkout — skipped"),
-                None => tail.clone(),
-            };
-            let blocker = blocker.clone();
-            return Ok(TaskFirePlan::Done(self.record_terminal_with(
-                LoopRunResult::Overlapped,
-                LoopRunPresentation::default(),
-                TaskFireNotice::Overlap {
-                    detail: Some(detail.clone()),
-                },
-                None,
-                |record| {
-                    record.fire = Some(fire);
-                    record.blocking_run = blocker;
-                    record.error = Some(detail);
-                },
-            )));
         }
         let (run, exit) = match ended {
             crate::harness::schedule::launch::Ended::Published(run) => (Some(run), None),
@@ -220,16 +182,14 @@ impl Fire<'_> {
         }))
     }
 
-    /// A live run of workflow `name` in the firing checkout that a person started, which the
-    /// fire would only collide with; a try (`run --once`) collides with nothing. A deployed run
-    /// through another link to the same real directory is the same workflow, as the overlap
-    /// check in `create` holds. An unreadable deployed set only loses that wording: `create`
-    /// still refuses the launch.
+    /// A run of workflow `name` in the firing checkout that a person started and that has not
+    /// ended, which the fire would only collide with. A run started by another name for the same
+    /// installed directory (a link) is the same workflow.
     pub(super) fn hand_started_run(
         &self,
         state: &StatePaths,
         name: &str,
-    ) -> Result<Option<crate::store::workflow::RunRecord>> {
+    ) -> Result<Option<crate::store::workflow_run::Record>> {
         // A row placed with `-w` runs its workflow in that tree, where no run can be live
         // before the tree exists.
         let checkout = match self.entry.worktree.as_deref() {
@@ -247,48 +207,39 @@ impl Fire<'_> {
             }
             None => self.launch_checkout().canonicalize()?,
         };
-        let (named, others): (Vec<_>, Vec<_>) = crate::store::workflow::live_runs(state)?
+        let installed =
+            crate::harness::workflow::Deployed::load(&crate::disk::paths::agents_home())?;
+        let dir_of = |name: &str| {
+            installed
+                .find(name)
+                .ok()
+                .flatten()
+                .and_then(|dir| dir.canonicalize().ok())
+        };
+        let dir = dir_of(name);
+        Ok(crate::store::workflow_run::list(state)?
             .into_iter()
-            .filter(|run| {
-                !run.state.is_terminal()
-                    && run.task.is_none()
-                    && !run.once
-                    && run.scope.path == checkout
-            })
-            .partition(|run| run.workflow == name);
-        if let Some(run) = named.into_iter().next() {
-            return Ok(Some(run));
-        }
-        if others.is_empty() {
-            return Ok(None);
-        }
-        let home = crate::disk::paths::agents_home();
-        let Ok(deployed) = crate::harness::workflow::Deployed::load(&home) else {
-            return Ok(None);
-        };
-        let Some(dir) = deployed
-            .find(name)
-            .ok()
-            .flatten()
-            .and_then(|dir| dir.canonicalize().ok())
-        else {
-            return Ok(None);
-        };
-        Ok(others.into_iter().find(|run| {
-            run.origin == crate::store::workflow::RunOrigin::Deployed
-                && run
-                    .spec_dir
-                    .as_deref()
-                    .and_then(|live| live.canonicalize().ok())
-                    .is_some_and(|live| live == dir)
-        }))
+            .find(|run| {
+                run.ended.is_none()
+                    && run.starter == crate::store::workflow_run::Starter::Hand
+                    && matches!(&run.origin, crate::store::workflow_run::Origin::Name(run_name)
+                        if run_name == name || (dir.is_some() && dir_of(run_name) == dir))
+                    && run
+                        .checkout
+                        .canonicalize()
+                        .is_ok_and(|live| live == checkout)
+            }))
     }
 
     /// The neutral `overlapped` row naming the hand-started run; the trigger is not held.
-    fn record_hand_started(&mut self, run: &crate::store::workflow::RunRecord) -> TaskFireFinished {
+    fn record_hand_started(
+        &mut self,
+        run: &crate::store::workflow_run::Record,
+    ) -> TaskFireFinished {
         let detail = format!(
             "run {} of `{}` was started by hand — skipped",
-            run.id, run.workflow
+            run.id,
+            run.origin.label()
         );
         self.record_terminal_with(
             LoopRunResult::Overlapped,

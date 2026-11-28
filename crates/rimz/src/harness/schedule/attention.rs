@@ -14,7 +14,7 @@ use crate::config::TaskEntry;
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::harness::when::{self, CiSource, Verdict, WhenExpr, WindowReadings};
 use crate::ids::{HoldKind, TaskId};
-use crate::store::workflow::{RunRecord, RunState, Wait};
+use crate::store::workflow_run::{OpenStep, Record, StepAgents, Work, waits_on_user};
 use crate::theme::fmt::{age_label, checkout_name, one_line};
 
 use super::arming::{ArmState, DisabledReason};
@@ -46,7 +46,7 @@ pub enum Attention {
     Lost,
 }
 
-/// One start of the task held for capacity: a run's capacity wait.
+/// One start of the task the room holds: an open step's room hold.
 pub struct Hold<'a> {
     pub since: Timestamp,
     pub kind: Option<HoldKind>,
@@ -54,13 +54,26 @@ pub struct Hold<'a> {
 }
 
 impl<'a> Hold<'a> {
-    pub fn of_wait(wait: &'a Wait) -> Self {
-        Self {
-            since: wait.first,
-            kind: wait.hold,
-            reason: wait.detail.as_deref().unwrap_or_default(),
-        }
+    /// The room hold `step` waits in, if it waits in one.
+    pub fn of_step(step: &'a OpenStep) -> Option<Self> {
+        let Work::Held {
+            since,
+            hold: crate::store::workflow_run::Hold::Room { reason, kind },
+        } = &step.work
+        else {
+            return None;
+        };
+        Some(Self {
+            since: *since,
+            kind: *kind,
+            reason,
+        })
     }
+}
+
+/// Whether a fire of task `task` started `run`.
+pub fn started_by(run: &Record, task: &TaskId) -> bool {
+    run.starter.fire().is_some_and(|fire| fire.task() == *task)
 }
 
 /// Every fact the verdict reads for one row.
@@ -201,15 +214,15 @@ fn no_forge(row: &TaskFacts<'_>) -> Option<String> {
     timing.no_forge_key().map(ToOwned::to_owned)
 }
 
-/// Whether a parked run takes the row over: parked replaces only a lost watcher.
+/// Whether a run waiting on the user takes the row over: it replaces only a lost watcher.
 pub fn parked_overrides(current: Option<Attention>) -> bool {
     current.is_none_or(|attention| attention == Attention::Lost)
 }
 
-/// `<name> <node> <word>[: <text>]` and its age, kept apart so only the text clips.
+/// `<name> <step> <word>[: <text>]` and its age, kept apart so only the text clips.
 pub fn run_summary(
     name: &str,
-    node: &str,
+    step: &str,
     word: &str,
     text: Option<&str>,
     since: Timestamp,
@@ -219,13 +232,13 @@ pub fn run_summary(
         .map(|text| format!(": {}", one_line(text)))
         .unwrap_or_default();
     (
-        format!("{name} {node} {word}{text}"),
+        format!("{name} {step} {word}{text}"),
         age_label(now.duration_since(since).as_secs().max(0) as u64),
     )
 }
 
-/// The parked reason from the first parked run's summary and how many more are parked,
-/// as its text and its age tail; the row's reason is the two joined by a space.
+/// The first waiting run's summary and how many more runs wait on the user, as its text and its
+/// age tail; the row's reason is the two joined by a space.
 pub fn parked_words(first: (String, String), more: usize) -> (String, String) {
     let (text, age) = first;
     let tail = if more > 0 {
@@ -233,7 +246,7 @@ pub fn parked_words(first: (String, String), more: usize) -> (String, String) {
     } else {
         age
     };
-    (format!("{} run(s) parked: {text}", more + 1), tail)
+    (format!("{} run(s) waiting on you: {text}", more + 1), tail)
 }
 
 /// Whether a run record falls at or after the row's wait was armed.
@@ -248,25 +261,19 @@ pub fn fired(task: &LoadedTask, launch: Option<&FireMark>) -> bool {
     task.kind() == TaskKind::OneOff && launch.is_some()
 }
 
-/// The active runs of task `task` in `root` waiting on capacity, by the checkout each is scoped
-/// to; none for a task with no record.
+/// The open steps of task `task`'s live runs that the room holds, by the checkout of each run;
+/// none for a task with no record.
 pub fn capacity_waits<'a>(
-    runs: &'a [RunRecord],
+    runs: &'a [Record],
     task: Option<&'a TaskId>,
-    root: &'a Path,
-) -> impl Iterator<Item = (&'a Path, &'a Wait)> + 'a {
+) -> impl Iterator<Item = (&'a Path, &'a Record, &'a OpenStep)> + 'a {
     runs.iter()
-        .filter(move |run| {
-            task.is_some_and(|task| run.started_by(task))
-                && run.project_root == root
-                && run.state == RunState::Active
-        })
-        .filter_map(|run| {
-            let wait = run
-                .wait
-                .as_ref()
-                .filter(|wait| wait.outcome == "capacity")?;
-            Some((run.scope.path.as_path(), wait))
+        .filter(move |run| run.ended.is_none() && task.is_some_and(|task| started_by(run, task)))
+        .flat_map(|run| {
+            run.open
+                .values()
+                .filter(|step| Hold::of_step(step).is_some())
+                .map(move |step| (run.checkout.as_path(), run, step))
         })
 }
 
@@ -275,12 +282,11 @@ pub fn capacity_waits<'a>(
 pub enum InProgress<H> {
     /// The run lock is held; `H` is what the caller read of its holder.
     Locked(H),
-    /// No run lock is held, and an active workflow run of the task is in progress.
+    /// No run lock is held, and a live workflow run of the task is in progress.
     Run {
         /// When the run was created: the start a display that reads it running counts from.
         since: Timestamp,
-        /// The run carries no wait on its record (a capacity wait, a guard's decline held
-        /// inside the run): it is executing, not holding.
+        /// No open step of the run is held: it is executing, not holding.
         executing: bool,
     },
 }
@@ -295,19 +301,17 @@ impl<H> InProgress<H> {
     }
 }
 
-/// Whether task `task` has a run in progress in `root`: its held run lock, as the caller read
-/// it, or else an active workflow run of the task (none for a task with no record), since a
-/// fire's run outlives its runner and the lock. With an acting result since the row was armed (recorded at `acting_at`), only a
-/// run created after it counts: a run's report stamps its record at the run's end, so a run
-/// created at or before that instant (an `each_worktree` sibling) is not in progress. With
-/// none (a first fire, a history of skips or refusals), every active run counts. A parked
-/// run is never in progress. Of several, the earliest-created executing run, else the
-/// earliest waiting one.
+/// Whether task `task` has a run in progress: its held run lock, as the caller read it, or else a
+/// live workflow run of the task (none for a task with no record), since a fire's run outlives
+/// its runner and the lock. With an acting result since the row was armed (recorded at
+/// `acting_at`), only a run created after it counts: a run's report stamps its record at the
+/// run's end, so a run created at or before that instant (an `each_worktree` sibling) is not in
+/// progress. With none (a first fire, a history of skips or refusals), every live run counts. Of
+/// several, the earliest-created executing run, else the earliest held one.
 pub fn run_in_progress<H>(
     lock: Option<H>,
-    runs: &[RunRecord],
+    runs: &[Record],
     task: Option<&TaskId>,
-    root: &Path,
     acting_at: Option<Timestamp>,
 ) -> Option<InProgress<H>> {
     if let Some(holder) = lock {
@@ -315,12 +319,17 @@ pub fn run_in_progress<H>(
     }
     runs.iter()
         .filter(|run| {
-            task.is_some_and(|task| run.ran_for(task))
-                && run.project_root == root
-                && run.state == RunState::Active
+            task.is_some_and(|task| started_by(run, task))
+                && run.ended.is_none()
                 && acting_at.is_none_or(|at| run.created_at > at)
         })
-        .map(|run| (run.wait.is_none(), run.created_at))
+        .map(|run| {
+            let held = run
+                .open
+                .values()
+                .any(|step| matches!(step.work, Work::Held { .. }));
+            (!held, run.created_at)
+        })
         .min_by_key(|(executing, since)| (!executing, *since))
         .map(|(executing, since)| InProgress::Run { since, executing })
 }
@@ -598,6 +607,19 @@ pub fn read_catalog(
     let records = task_record::load().unwrap_or_default();
     let readings = RoomReadings::new(Some(runtime), open, now.timestamp());
     let workflows = list_runs(state);
+    // The snapshot lives in the runtime domain the caller names, which `state` may not be bound to.
+    let snapshot = {
+        let mut state = state.clone();
+        state.bind_runtime_checkpoint(runtime);
+        crate::store::snapshot::read_fresh_latest(&state)
+    };
+    let supervised = crate::store::run::list(&state.runs_dir).unwrap_or_default();
+    let step_agents = StepAgents::new(
+        &supervised,
+        snapshot
+            .as_ref()
+            .map_or(&[], |snapshot| &snapshot.agents[..]),
+    );
     let running = run_lock::held_tasks(runtime, &records, &names).unwrap_or_default();
     tasks
         .into_iter()
@@ -632,8 +654,8 @@ pub fn read_catalog(
             let launch = records.launched(entry, &key, &run_dir);
             let fired = fired(task, launch);
             let facts = Facts {
-                holds: capacity_waits(&workflows, id, root)
-                    .map(|(_, wait)| Hold::of_wait(wait))
+                holds: capacity_waits(&workflows, id)
+                    .filter_map(|(_, _, step)| Hold::of_step(step))
                     .collect(),
                 task: Some(TaskFacts {
                     task,
@@ -644,7 +666,6 @@ pub fn read_catalog(
                         running.contains(name.as_str()).then_some(()),
                         &workflows,
                         id,
-                        root,
                         acting.map(|acting| acting.record.at),
                     )
                     .is_some(),
@@ -658,14 +679,15 @@ pub fn read_catalog(
             };
             let mut attention = decide(&facts, now.timestamp());
             if parked_overrides(attention.as_ref().map(|(cause, _)| *cause)) {
-                let mut parked = workflows.iter().filter(|run| {
-                    id.is_some_and(|id| run.started_by(id))
-                        && run.project_root == root
-                        && run.park.is_some()
-                });
-                if let Some(first) = parked.next() {
+                let mut waiting = workflows
+                    .iter()
+                    .filter(|run| id.is_some_and(|id| started_by(run, id)))
+                    .filter_map(|run| {
+                        Some((run, run.open.get(&waits_on_user(run, &step_agents)?)?))
+                    });
+                if let Some((run, step)) = waiting.next() {
                     let (text, tail) =
-                        parked_words(parked_summary(first, now.timestamp()), parked.count());
+                        parked_words(waiting_summary(run, step, now.timestamp()), waiting.count());
                     attention = Some((Attention::Parked, format!("{text} {tail}")));
                 }
             }
@@ -682,23 +704,20 @@ pub fn read_catalog(
 }
 
 /// The room's workflow runs, listed once per [`read_room`] call.
-fn list_runs(state: &StatePaths) -> Vec<RunRecord> {
+fn list_runs(state: &StatePaths) -> Vec<Record> {
     #[cfg(test)]
     tests::RUN_LISTINGS.set(tests::RUN_LISTINGS.get() + 1);
-    crate::store::workflow::live_runs(state).unwrap_or_default()
+    crate::store::workflow_run::list(state).unwrap_or_default()
 }
 
-fn parked_summary(run: &RunRecord, now: Timestamp) -> (String, String) {
-    let park = run.park.as_ref();
-    let since = park
-        .filter(|_| run.state == RunState::Parked)
-        .map_or(run.entered_at, |park| park.at);
+/// `<run id> step <n> asking: <summary>` for a run's step that waits on the user, and its age.
+fn waiting_summary(run: &Record, step: &OpenStep, now: Timestamp) -> (String, String) {
     run_summary(
-        &run.address().to_string(),
-        &run.node,
-        park.map_or(run.state.as_str(), |park| park.reason.as_str()),
-        park.and_then(|park| park.text.as_deref()),
-        since,
+        run.id.as_str(),
+        &format!("step {}", step.number),
+        "asking",
+        Some(&step.summary),
+        step.opened,
         now,
     )
 }

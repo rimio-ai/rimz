@@ -1,98 +1,79 @@
-//! Run lifecycle edges read from a workflow run's committed record before and after one write.
+//! Run lifecycle edges read from a workflow run's record before and after one publish.
 
 use serde_json::{Map, Value, json};
 
 use crate::harness::signal::Signal;
-use crate::ids::WorkflowRunId;
 use crate::store::event::SignalSource;
-use crate::store::workflow::{RunHeader, RunOrigin, RunRecord, RunState};
+use crate::store::workflow_run::{Ending, Hold, Record, Work};
 
-/// The `workflow.*` signals one committed write of a run fires: `workflow.ended` when it
-/// becomes terminal, with `workflow.failed` beside it when it failed; `workflow.moved` when its
-/// node changes and it goes on; `workflow.waiting` when it starts to need a person. A loop
-/// task's own command run fires none, or a task on `workflow.ended` would fire itself again at
-/// the end of each of its own runs.
-pub fn run_signals(before: &RunRecord, after: &RunRecord) -> Vec<Signal> {
-    if after.origin == RunOrigin::Inline {
+/// The `workflow.*` signals one publish of a run fires: `workflow.ended` when it ends, with
+/// `workflow.failed` beside it when it failed; `workflow.moved` when its newest open step changes
+/// and it goes on; `workflow.waiting` when the room starts holding a step for a cause that needs
+/// a fix. A loop task's own command run fires none, or a task on `workflow.ended` would fire
+/// itself again at the end of each of its own runs.
+pub fn run_signals(before: &Record, after: &Record) -> Vec<Signal> {
+    if after.runs_task_command() {
         return Vec::new();
     }
     let mut names = Vec::new();
-    let ended = !before.state.is_terminal() && after.state.is_terminal();
-    if !after.state.is_terminal() && before.node != after.node {
+    let ended = after.ended.as_ref().filter(|_| before.ended.is_none());
+    if after.ended.is_none() && newest_step(before) != newest_step(after) {
         names.push("workflow.moved");
     }
-    if ended {
+    if let Some(ended) = ended {
         names.push("workflow.ended");
-        if after.state == RunState::Failed {
+        if matches!(ended.ending, Ending::Failed { .. }) {
             names.push("workflow.failed");
         }
     }
-    if !before.needs_you() && after.needs_you() {
+    if !needs_fix(before) && needs_fix(after) {
         names.push("workflow.waiting");
     }
-    let edge = Edge {
-        run: &after.id,
-        workflow: Some(&after.workflow),
-        node: Some(&after.node),
-        checkout: Some(&after.scope.path),
-    };
+    let mut base = Map::from_iter([
+        ("run".to_owned(), json!(after.id)),
+        ("workflow".to_owned(), json!(after.origin.label())),
+        ("checkout".to_owned(), json!(after.checkout)),
+    ]);
+    if let Some(node) = newest_step(after) {
+        base.insert("node".into(), json!(node));
+    }
     names
         .into_iter()
         .map(|name| {
-            let mut payload = edge.payload();
-            if name == "workflow.moved" {
-                payload.insert("from".into(), json!(before.node));
+            let mut payload = base.clone();
+            if name == "workflow.moved"
+                && let Some(from) = newest_step(before)
+            {
+                payload.insert("from".into(), json!(from));
             }
-            if matches!(name, "workflow.ended" | "workflow.failed") {
-                payload.insert("outcome".into(), json!(after.state));
+            if ended.is_some() && name != "workflow.moved" {
+                payload.insert("outcome".into(), json!(after.state()));
             }
             signal(name, payload)
         })
         .collect()
 }
 
-/// The `workflow.*` signals the room's workflow pass fires when it ends a stranded run as
-/// failed, read from the header the pass read before the ending; none for a run that had ended.
-pub fn stranded_signals(id: &WorkflowRunId, header: &RunHeader) -> Vec<Signal> {
-    if header.state.is_some_and(RunState::is_terminal) || header.origin == RunOrigin::Inline {
-        return Vec::new();
-    }
-    let mut payload = Edge {
-        run: id,
-        workflow: header.workflow.as_deref(),
-        node: header.node.as_deref(),
-        checkout: header.scope_path.as_deref(),
-    }
-    .payload();
-    payload.insert("outcome".into(), json!(RunState::Failed));
-    ["workflow.ended", "workflow.failed"]
-        .into_iter()
-        .map(|name| signal(name, payload.clone()))
-        .collect()
+/// `step <n>` of the run's newest open step.
+fn newest_step(record: &Record) -> Option<String> {
+    record
+        .open
+        .keys()
+        .next_back()
+        .map(|number| format!("step {number}"))
 }
 
-/// What every `workflow.*` payload names.
-struct Edge<'a> {
-    run: &'a WorkflowRunId,
-    workflow: Option<&'a str>,
-    node: Option<&'a str>,
-    checkout: Option<&'a std::path::Path>,
-}
-
-impl Edge<'_> {
-    fn payload(&self) -> Map<String, Value> {
-        let mut payload = Map::from_iter([("run".to_owned(), json!(self.run))]);
-        for (key, value) in [
-            ("workflow", self.workflow.map(Value::from)),
-            ("node", self.node.map(Value::from)),
-            ("checkout", self.checkout.map(|path| json!(path))),
-        ] {
-            if let Some(value) = value {
-                payload.insert(key.to_owned(), value);
-            }
-        }
-        payload
-    }
+/// Whether the room holds a step of the run for a cause that needs a fix.
+fn needs_fix(record: &Record) -> bool {
+    record.open.values().any(|step| {
+        matches!(
+            &step.work,
+            Work::Held {
+                hold: Hold::Room { kind: Some(kind), .. },
+                ..
+            } if kind.needs_fix()
+        )
+    })
 }
 
 fn signal(name: &str, payload: Map<String, Value>) -> Signal {

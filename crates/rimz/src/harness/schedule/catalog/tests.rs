@@ -66,24 +66,15 @@ fn removing_a_task_keeping_runs_leaves_its_unacted_run_live_and_names_it() {
         .live(&binding.key())
         .map(|(id, _)| id.clone())
         .unwrap();
-    let record: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-        "version": crate::store::workflow::VERSION, "id": crate::ids::WorkflowRunId::new(),
-        "workflow": "review", "spec_dir": root, "prompt": null,
-        "scope": {"kind": "worktree", "path": root}, "project_root": root,
-        "created_at": "2000-01-01T00:00:00Z", "state": "active", "park": null, "node": "pr",
-        "entered_at": "2000-01-01T00:00:00Z", "input": null, "key": null,
-        "recheck_at": null, "wait": null, "visits": {}, "deadline": null,
-        "deadline_fired": false, "next_seq": 1, "attempt": null, "prev_attempt": null,
-        "terminal_at": null, "task": "review", "loop_fire": crate::ids::FireId::new(&id),
-    }))
-    .unwrap();
-    {
-        let guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-        crate::store::workflow::initialize(&paths, &record, &guard).unwrap();
-    }
+    let record =
+        crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), &root)
+            .task_started("review", crate::ids::FireId::new(&id));
+    let run_paths = paths.workflow_run(&record.id);
+    std::fs::create_dir_all(&run_paths.home).unwrap();
+    std::fs::write(&run_paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
     assert_eq!(
-        crate::harness::workflow::unacted_task_runs(&paths, &id).unwrap(),
-        vec![record.id.clone()],
+        task_runs(&paths, &id).unwrap(),
+        vec![(record.id.clone(), false)],
         "the fixture run is unacted"
     );
 
@@ -112,9 +103,15 @@ fn removing_a_task_keeping_runs_leaves_its_unacted_run_live_and_names_it() {
         })
         .collect::<Vec<_>>();
     assert_eq!(alive, vec![record.id.clone()]);
-    let after = crate::store::workflow::load(&paths.workflow(&record.id)).unwrap();
-    assert_eq!(after.state, crate::store::workflow::RunState::Active);
-    assert_eq!(after.task, None, "the run is released from the task");
+    let after = crate::store::workflow_run::load(&run_paths)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.ended, None);
+    assert_eq!(
+        after.starter,
+        crate::store::workflow_run::Starter::Hand,
+        "the run is released from the task"
+    );
     assert!(instances::load_from(&paths.root).0.is_empty());
 }
 

@@ -1,5 +1,5 @@
-//! Which checkouts and branches the room's condition tasks, forge signal bindings and active
-//! workflow runs ask the forge about, read by the sidebar's heavy-lane refresh.
+//! Which checkouts and branches the room's condition tasks, forge signal bindings and live
+//! workflow runs' watch steps ask the forge about, read by the sidebar's heavy-lane refresh.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -36,8 +36,9 @@ fn signal_branch(
         .cloned()
 }
 
-/// Checkout scopes and branch selectors needed by live loops and Active workflows. A live
-/// forge signal binding holds the branch its `branch` match names under the project root.
+/// Checkout scopes and branch selectors needed by live loops and the open watch steps of live
+/// workflow runs, each at the place its step reads. A live forge signal binding holds the branch its `branch`
+/// match names under the project root.
 pub(crate) fn probe_demand(
     runtime: &crate::RuntimePaths,
     project_root: Option<&Path>,
@@ -131,36 +132,41 @@ pub(crate) fn probe_demand(
             return demand;
         }
     };
-    let records = match crate::store::workflow::live_runs(&state) {
+    let records = match crate::store::workflow_run::list(&state) {
         Ok(records) => records,
         Err(error) => {
             tracing::warn!(%error, "workflow probes could not read runs");
             return demand;
         }
     };
-    for record in records
-        .into_iter()
-        .filter(|record| record.state == crate::store::workflow::RunState::Active)
-    {
-        let paths = state.workflow(&record.id);
-        let dir = record.definition_dir(&paths);
-        let branches =
-            match crate::harness::workflow::load(&dir).and_then(|spec| spec.forge_branches()) {
-                Ok(Some(branches)) => branches,
-                Ok(None) => continue,
-                Err(error) => {
-                    tracing::warn!(
-                        path = %dir.display(), %error, "workflow probe spec unavailable"
-                    );
-                    continue;
-                }
-            };
-        demand
-            .entry(record.scope.path.to_string_lossy().into_owned())
-            .or_default()
-            .extend(branches);
-    }
+    watch_demand(&records, &mut demand);
     demand
+}
+
+/// Add to `demand` the forge reads of the open watch steps of each unended run in `records`.
+fn watch_demand(
+    records: &[crate::store::workflow_run::Record],
+    demand: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    for record in records.iter().filter(|record| record.ended.is_none()) {
+        for step in record.open.values() {
+            if !matches!(step.work, crate::store::workflow_run::Work::Watch) {
+                continue;
+            }
+            let Some(when) = step.object.get("when").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Ok(expr) = crate::harness::when::WhenExpr::parse(&[when.to_owned()]) else {
+                continue;
+            };
+            if expr.reads_forge() {
+                demand
+                    .entry(record.place(step).to_string_lossy().into_owned())
+                    .or_default()
+                    .extend(expr.forge_branches().map(str::to_owned));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -184,7 +190,7 @@ mod tests {
             binding("fixer"),
             [(
                 std::path::PathBuf::from("/alias/one"),
-                crate::store::workflow::ScopeKind::Worktree,
+                crate::harness::schedule::task_record::ScopeKind::Worktree,
             )],
         );
         let entry = crate::config::TaskEntry {
@@ -200,9 +206,24 @@ mod tests {
     }
 
     #[test]
+    fn a_watch_step_asks_the_forge_about_the_place_it_reads() {
+        use crate::store::workflow_run::{Record, Work};
+        let mut record = Record::sample(crate::ids::WorkflowRunId::new(), Path::new("/checkout"))
+            .with_step(1, "watch", Work::Watch);
+        let step = record.open.get_mut(&1).unwrap();
+        step.object = serde_json::json!({ "when": "pr=open", "cwd": "sub" });
+        let mut demand = BTreeMap::new();
+        watch_demand(&[record], &mut demand);
+        assert_eq!(
+            demand.keys().collect::<Vec<_>>(),
+            [&"/checkout/sub".to_owned()]
+        );
+    }
+
+    #[test]
     fn workflow_probe_paths_exclude_workflow_launches() {
         use super::super::task_record::TaskRecords;
-        use crate::store::workflow::ScopeKind;
+        use crate::harness::schedule::task_record::ScopeKind;
         let owned = vec!["/alias/spare/../one".into(), "/alias/spare/../two".into()];
         let entry = crate::config::TaskEntry {
             once_per_checkout: Some(true),

@@ -45,6 +45,38 @@ fn workflow_record(
     (record, relative)
 }
 
+/// A run of the script engine owning a fresh notes archive, ended with `ending` when given.
+fn run_record(
+    paths: &crate::StatePaths,
+    home: &Path,
+    ending: Option<crate::store::workflow_run::Ending>,
+) -> (crate::store::workflow_run::Record, PathBuf) {
+    let id = crate::ids::WorkflowRunId::new();
+    let at = jiff::Timestamp::now();
+    let relative = notes::allocate(
+        paths,
+        notes::Kind::Workflow {
+            workflow: "test".into(),
+            run: id.clone(),
+        },
+        home,
+        at,
+    )
+    .unwrap();
+    let record = crate::store::workflow_run::Record {
+        ended: ending.map(|ending| crate::store::workflow_run::Ended {
+            ending,
+            at,
+            open: Vec::new(),
+        }),
+        ..crate::store::workflow_run::Record::sample(id.clone(), home)
+    };
+    let live = paths.workflow_run(&id);
+    fs::create_dir_all(&live.home).unwrap();
+    fs::write(&live.record, serde_json::to_vec(&record).unwrap()).unwrap();
+    (record, relative)
+}
+
 fn age(path: &Path) {
     fs::File::open(path)
         .unwrap()
@@ -134,29 +166,21 @@ fn live_homes_stay_unless_they_never_got_a_record() {
 }
 
 #[test]
-fn notes_stay_held_by_stranded_and_newer_live_runs_but_not_by_finished_ones() {
+fn notes_stay_held_by_live_and_unreadable_runs_but_not_by_ended_or_gone_ones() {
+    use crate::store::workflow_run::Ending;
+
     let home = tempfile::tempdir().unwrap();
     let paths = crate::StatePaths::for_project_root_under(home.path(), home.path()).unwrap();
     paths.ensure_dirs().unwrap();
     let mut actual = Vec::new();
-    for case in ["stranded", "newer", "finished", "gone"] {
-        let state = if case == "finished" { "done" } else { "active" };
-        let (record, relative) = workflow_record(&paths, home.path(), state);
-        let live = paths.workflow(&record.id);
-        let mut value = serde_json::to_value(&record).unwrap();
+    for case in ["live", "unreadable", "ended", "gone"] {
+        let ending = (case == "ended").then_some(Ending::Canceled);
+        let (record, relative) = run_record(&paths, home.path(), ending);
+        let live = paths.workflow_run(&record.id);
         match case {
-            "stranded" => value["version"] = json!(workflow::VERSION - 1),
-            "newer" => value["version"] = json!(workflow::VERSION + 1),
+            "unreadable" => fs::write(&live.record, b"{").unwrap(),
+            "gone" => fs::remove_dir_all(&live.home).unwrap(),
             _ => {}
-        }
-        fs::write(&live.record, serde_json::to_vec(&value).unwrap()).unwrap();
-        if case == "finished" {
-            let guard = WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-            let moved = workflow::finish(&paths, &record.id, None, &guard).unwrap();
-            assert_eq!(moved, workflow::Finished::Moved);
-        }
-        if case == "gone" {
-            fs::remove_dir_all(&live.home).unwrap();
         }
         let run = paths.notes_run(Class::AutomationNotes, &relative);
         expire(&run);
@@ -174,32 +198,25 @@ fn notes_stay_held_by_stranded_and_newer_live_runs_but_not_by_finished_ones() {
 
 #[test]
 fn automation_notes_sweep_reads_workflow_ownership_and_live_launch_records() {
+    use crate::store::workflow_run::Ending;
+
     let home = tempfile::tempdir().unwrap();
     let paths = crate::StatePaths::for_project_root_under(home.path(), home.path()).unwrap();
     paths.ensure_dirs().unwrap();
     let mut actual = Vec::new();
-    for state in ["active", "parked", "done", "failed", "canceled"] {
-        let id = crate::ids::WorkflowRunId::new();
-        let at = jiff::Timestamp::now();
-        let relative = notes::allocate(
-            &paths,
-            notes::Kind::Workflow {
-                workflow: "test".into(),
-                run: id.clone(),
-            },
-            home.path(),
-            at,
-        )
-        .unwrap();
-        let record = serde_json::from_value(json!({
-            "version":crate::store::workflow::VERSION,"id":id,"workflow":"test","spec_dir":home.path(),
-            "project_root":home.path(),"notes":relative,
-            "scope":{"kind":"worktree","path":home.path()},"state":state,"node":"build",
-            "created_at":at,"entered_at":at,"deadline_fired":false,"next_seq":1,"visits":{},
-        })).unwrap();
-        let guard = WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-        workflow::initialize(&paths, &record, &guard).unwrap();
-        drop(guard);
+    for ending in [
+        None,
+        Some(Ending::Done {
+            result: serde_json::Value::Null,
+        }),
+        Some(Ending::Failed {
+            reason: "failed".to_owned(),
+            step: None,
+            failure: None,
+        }),
+        Some(Ending::Canceled),
+    ] {
+        let (_, relative) = run_record(&paths, home.path(), ending);
         let run = paths.notes_run(Class::AutomationNotes, &relative);
         expire(&run);
         collect_automation_notes(
@@ -266,7 +283,7 @@ fn automation_notes_sweep_reads_workflow_ownership_and_live_launch_records() {
     )
     .unwrap();
     actual.push(run.exists());
-    assert_eq!(actual, [true, true, false, false, false, true, false]);
+    assert_eq!(actual, [true, false, false, false, true, false]);
 }
 
 #[test]

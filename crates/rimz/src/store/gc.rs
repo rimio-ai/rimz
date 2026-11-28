@@ -50,7 +50,7 @@ pub enum GcErr {
     #[error(transparent)]
     Call(#[from] crate::store::call::CallStoreErr),
     #[error(transparent)]
-    Workflow(#[from] crate::store::workflow::WorkflowStoreErr),
+    WorkflowRun(#[from] crate::store::workflow_run::WorkflowRunStoreErr),
     #[error("reading dir {path}: {source}")]
     ReadDir {
         path: PathBuf,

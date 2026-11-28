@@ -39,27 +39,43 @@ fn record(name: &str, root: &Path, result: LoopRunResult, minutes: i64) -> LoopR
     record
 }
 
-/// Seed an active run of loop task `task` at `checkout`, waiting as `wait` says when given.
+/// Seed a live run of loop task `task` at `checkout`, its agent step waiting on `work` when
+/// given; returns its record's path.
 fn seed_task_run(
     env: &Env,
     task: &str,
     checkout: &Path,
-    wait: Option<serde_json::Value>,
+    work: Option<rimz::store::workflow_run::Work>,
 ) -> PathBuf {
-    let fire = rimz::ids::FireId::new(&seed_task(env, &task_key(env, &env.project_root, task)));
-    let paths = env.state_path_for(&env.project_root);
-    let guard = rimz::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-    let now = Timestamp::now();
-    let record: rimz::store::workflow::RunRecord = serde_json::from_value(json!({
-        "version":rimz::store::workflow::VERSION, "id":rimz::ids::WorkflowRunId::new(), "workflow":"review",
-        "task":task, "loop_fire":fire, "spec_dir":"/definitions/review",
-        "scope":{"kind":"worktree","path":checkout}, "project_root":env.project_root,
-        "created_at":now, "entered_at":now, "state":"active", "node":"agent", "wait":wait,
-        "visits":{}, "deadline_fired":false, "next_seq":1,
-    }))
-    .unwrap();
-    rimz::store::workflow::initialize(&paths, &record, &guard).unwrap();
-    paths.workflow(&record.id).record
+    seed_fired_run(
+        env,
+        &env.project_root,
+        checkout,
+        task,
+        Timestamp::now(),
+        work,
+    )
+}
+
+/// Seed a live run of loop task `task` of the room at `root` in `checkout`, created at
+/// `created_at`, its agent step waiting on `work` when given; returns its record's path.
+fn seed_fired_run(
+    env: &Env,
+    root: &Path,
+    checkout: &Path,
+    task: &str,
+    created_at: Timestamp,
+    work: Option<rimz::store::workflow_run::Work>,
+) -> PathBuf {
+    let fire = rimz::ids::FireId::new(&seed_task(env, &task_key(env, root, task)));
+    let mut record = seeded_runs::record("review", checkout, seeded_runs::task_starter(task, fire));
+    record.created_at = created_at;
+    if let Some(work) = work {
+        seeded_runs::open_agent_step(&mut record, created_at, work);
+    }
+    let state = env.state_path_for(root);
+    seeded_runs::seed(&state, &record);
+    state.workflow_run(&record.id).record
 }
 
 #[test]
@@ -84,11 +100,11 @@ fn capacity_waits_reach_list_and_show_as_text_and_json() {
         &env,
         "owed",
         &env.project_root,
-        Some(json!({
-            "node":"agent", "outcome":"capacity", "detail":"claude: no capacity (your check)",
-            "hold":"capacity", "kinds":["claude"], "first":since, "last":since, "count":2,
-            "recheck_at":null,
-        })),
+        Some(seeded_runs::room_hold(
+            since,
+            "claude: no capacity (your check)",
+            Some(rimz::ids::HoldKind::Capacity),
+        )),
     );
     let phrase = rimz::theme::fmt::held_start(since, None, jiff::Timestamp::now());
     let listed: serde_json::Value =
@@ -96,7 +112,7 @@ fn capacity_waits_reach_list_and_show_as_text_and_json() {
     let task = &listed["rooms"][0]["tasks"][0];
     assert_eq!(
         task["capacity_wait"],
-        json!({"kinds": ["claude"], "since": since, "gives_up_at": null, "reason": "claude: no capacity (your check)", "hold": "capacity"})
+        json!({"since": since, "gives_up_at": null, "reason": "claude: no capacity (your check)", "hold": "capacity"})
     );
     let shown: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "show", "owed", "--json"])).unwrap();
@@ -112,8 +128,8 @@ fn capacity_waits_reach_list_and_show_as_text_and_json() {
     );
     let mut run: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    run["wait"]["hold"] = json!("disk");
-    run["wait"]["detail"] = json!("free disk low at checkout");
+    run["open"]["1"]["work"]["hold"]["kind"] = json!("disk");
+    run["open"]["1"]["work"]["hold"]["reason"] = json!("free disk low at checkout");
     rimz::disk::atomic::write_temp_then_rename(&path, &run).unwrap();
     let needs_fix = loop_ok(&env, &["loop", "list"]);
     assert!(
@@ -160,10 +176,7 @@ fn capacity_other_checkouts_stay_visible_while_one_checkout_runs() {
         &env,
         "owed",
         &waiting,
-        Some(json!({
-            "node":"agent", "outcome":"capacity", "detail":"no capacity", "kinds":["claude"],
-            "first":since, "last":since, "count":1, "recheck_at":null,
-        })),
+        Some(seeded_runs::room_hold(since, "no capacity", None)),
     );
     let shown: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "show", "owed", "--json"])).unwrap();
@@ -462,7 +475,7 @@ fn show_reads_a_consumed_one_shots_live_workflow_run_after_its_runner_exits() {
     // The launcher seals its fire's facts into the run; the consumed row's kind lives there.
     let mut run: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&home).unwrap()).unwrap();
-    run["fire_facts"] = serde_json::to_value(&fire).unwrap();
+    run["starter"]["facts"] = serde_json::to_value(&fire).unwrap();
     std::fs::write(&home, run.to_string()).unwrap();
     // An older binary's own launch row names the run, and is not a second fire.
     fire.run_id = Some(id.clone().into_owned());
@@ -1950,7 +1963,6 @@ fn reused_wait_names_ignore_history_before_arming() {
 #[cfg(unix)]
 #[test]
 fn stop_cancels_every_live_run_before_failing_on_one_that_would_not_cancel() {
-    use std::os::unix::fs::PermissionsExt;
     let env = Env::new();
     env.record(&env.project_root);
     let runs = [
@@ -1965,31 +1977,10 @@ fn stop_cancels_every_live_run_before_failing_on_one_that_would_not_cancel() {
             .to_string_lossy()
             .into_owned()
     };
-    for home in &runs {
-        std::fs::write(
-            home.with_file_name("workflow.toml"),
-            "[workflow]\nscope='worktree'\nstart='agent'\n[test.agent]\ntimeout='365d'\nshell='true'\non={pass='@done',fail='@failed'}\n",
-        )
-        .unwrap();
-    }
-    let wrapper = env.home_root.join("rimz-refusing");
-    let refused = env.home_root.join("refused");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nif [ ! -e {refused} ]; then : > {refused}; echo 'pane stayed open' >&2; exit 1; fi\nexec {} \"$@\"\n",
-            env.rimz_bin().display(),
-            refused = refused.display(),
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let output = env
-        .rimz()
-        .env("RIMZ_BIN", &wrapper)
-        .args(["loop", "stop", "dup"])
-        .output()
-        .unwrap();
+    // A directory in place of its journal fails the first run's cancel for any uid.
+    let journal = run_paths(&env, &env.project_root, &id(&runs[0]).parse().unwrap()).journal;
+    std::fs::create_dir(&journal).unwrap();
+    let output = env.rimz().args(["loop", "stop", "dup"]).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stdout}{stderr}");
@@ -1997,15 +1988,13 @@ fn stop_cancels_every_live_run_before_failing_on_one_that_would_not_cancel() {
         let run = run_paths(&env, &env.project_root, &id(home).parse().unwrap());
         let record: serde_json::Value =
             serde_json::from_slice(&std::fs::read(run.record).unwrap()).unwrap();
-        record["state"].as_str().unwrap().to_owned()
+        record["ended"]["ending"].clone()
     };
-    let (stuck, other) = match state(&runs[0]).as_str() {
-        "active" => (id(&runs[0]), &runs[1]),
-        _ => (id(&runs[1]), &runs[0]),
-    };
+    let (stuck, other) = (id(&runs[0]), &runs[1]);
+    assert_eq!(state(&runs[0]), serde_json::Value::Null, "{stdout}{stderr}");
     assert_eq!(
         state(other),
-        "canceled",
+        serde_json::to_value(Ending::Canceled).unwrap(),
         "the run after the refusal is still canceled: {stdout}{stderr}"
     );
     assert!(
@@ -2013,9 +2002,8 @@ fn stop_cancels_every_live_run_before_failing_on_one_that_would_not_cancel() {
         "{stdout}"
     );
     assert!(
-        stderr.contains(&format!(
-            "loop `dup`: workflow run {stuck} not canceled: pane stayed open"
-        )),
+        stderr.contains(&format!("loop `dup`: workflow run {stuck} not canceled: "))
+            && stderr.contains("Is a directory"),
         "{stderr}"
     );
 }
@@ -2117,46 +2105,56 @@ fn json_tasks(stdout: &str) -> (serde_json::Value, BTreeMap<String, serde_json::
 #[cfg(target_os = "linux")]
 const CAUSE_READS: &str = "RIMZ_TEST_ATTENTION_CAUSE_READS";
 
-/// Seed a workflow run of loop task `task` in the room at `root`, parked at `park` or
-/// active and waiting as `wait` says.
+/// Seed a live workflow run of loop task `task` in the room at `root`, its agent step waiting
+/// on `work` when given.
 #[cfg(target_os = "linux")]
 fn seed_room_run(
     env: &Env,
     root: &Path,
     task: &str,
-    park: Option<Timestamp>,
-    wait: Option<serde_json::Value>,
+    work: Option<rimz::store::workflow_run::Work>,
 ) {
-    let state = if park.is_some() { "parked" } else { "active" };
-    seed_room_run_at(env, root, task, (state, Timestamp::now()), park, wait);
+    seed_fired_run(env, root, root, task, Timestamp::now(), work);
 }
 
-/// Seed a workflow run of loop task `task` in the room at `root`, in `state` since its
-/// creation at `created_at`.
+/// Seed a workflow run of loop task `task` in the room at `root`, created at `created_at`,
+/// live or, for `failed`, ended failed with its report owed; returns its record's path.
 #[cfg(target_os = "linux")]
 fn seed_room_run_at(
     env: &Env,
     root: &Path,
     task: &str,
-    (state, created_at): (&str, Timestamp),
-    park: Option<Timestamp>,
-    wait: Option<serde_json::Value>,
+    (failed, created_at): (bool, Timestamp),
+    work: Option<rimz::store::workflow_run::Work>,
 ) -> PathBuf {
-    let fire = rimz::ids::FireId::new(&seed_task(env, &task_key(env, root, task)));
-    let paths = env.state_path_for(root);
-    let guard = rimz::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-    let record: rimz::store::workflow::RunRecord = serde_json::from_value(json!({
-        "version":rimz::store::workflow::VERSION, "id":rimz::ids::WorkflowRunId::new(), "workflow":"review",
-        "task":task, "loop_fire":fire, "spec_dir":"/definitions/review",
-        "scope":{"kind":"worktree","path":root}, "project_root":root,
-        "created_at":created_at, "entered_at":created_at, "node":"agent", "wait":wait,
-        "state":state,
-        "park":park.map(|at| json!({"reason":"user","text":"needs a look","at":at})),
-        "visits":{}, "deadline_fired":false, "next_seq":1,
-    }))
-    .unwrap();
-    rimz::store::workflow::initialize(&paths, &record, &guard).unwrap();
-    paths.workflow(&record.id).record
+    let path = seed_fired_run(env, root, root, task, created_at, work);
+    if failed {
+        let state = env.state_path_for(root);
+        let record: rimz::store::workflow_run::Record =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let ending = Ending::Failed {
+            reason: "the agent step failed".to_owned(),
+            step: None,
+            failure: None,
+        };
+        // Its report is still owed: the run's collection has not read it yet.
+        let ended = rimz::store::workflow_run::Record {
+            report: true,
+            ..seeded_runs::ended(record, ending)
+        };
+        seeded_runs::seed(&state, &ended);
+    }
+    path
+}
+
+/// A step's start held by its run's own parallel cap, since `since`: a run that waits, not one
+/// the room holds.
+#[cfg(target_os = "linux")]
+fn parallel_hold(since: Timestamp) -> rimz::store::workflow_run::Work {
+    rimz::store::workflow_run::Work::Held {
+        since,
+        hold: rimz::store::workflow_run::Hold::Parallel,
+    }
 }
 
 /// Every cause the D9 test leaves out, each in a room of its own, read by `loop list` and
@@ -2269,7 +2267,11 @@ fn every_cause_reads_alike_in_list_and_reader() {
             runs.push(failed);
         }
         if name.starts_with("parked") {
-            seed_room_run(&env, root, name, Some(old), None);
+            let asking = seeded_runs::asking_agent(&env, root);
+            if name == "parked-two" {
+                seed_room_run_at(&env, root, name, (false, old), Some(asking.clone()));
+            }
+            seed_room_run_at(&env, root, name, (false, old), Some(asking));
         }
         if name.starts_with("first") {
             // A first fire's only row is its launch, which is no result.
@@ -2278,28 +2280,21 @@ fn every_cause_reads_alike_in_list_and_reader() {
             runs.push(launched);
         }
     }
-    seed_room_run(&env, &rooms["parked-two"], "parked-two", Some(old), None);
     let minutes_ago = |minutes| Timestamp::now() - SignedDuration::from_mins(minutes);
     let mut created_at = BTreeMap::new();
-    for (name, state, created) in [
-        ("retrying", "active", 2),
-        ("retry-waiting", "active", 2),
-        ("retried", "failed", 3),
-        ("retry-sibling", "active", 7),
-        ("retry-struck", "active", 2),
-        ("first-fire", "active", 2),
-        ("first-wait", "active", 2),
+    for (name, failed, created) in [
+        ("retrying", false, 2),
+        ("retry-waiting", false, 2),
+        ("retried", true, 3),
+        ("retry-sibling", false, 7),
+        ("retry-struck", false, 2),
+        ("first-fire", false, 2),
+        ("first-wait", false, 2),
     ] {
-        let created = (state, minutes_ago(created));
+        let created = (failed, minutes_ago(created));
         created_at.insert(name, created.1);
-        // A deduping task's shell decline waits out its resident retry inside the run.
-        let wait = matches!(name, "retry-waiting" | "first-wait").then(|| {
-            json!({
-                "node":"recheck-check", "outcome":"sleeping", "first":created.1,
-                "last":created.1, "count":1, "recheck_at":null,
-            })
-        });
-        seed_room_run_at(&env, &rooms[name], name, created, None, wait);
+        let wait = matches!(name, "retry-waiting" | "first-wait").then(|| parallel_hold(created.1));
+        seed_room_run_at(&env, &rooms[name], name, created, wait);
     }
     // The retry that ended failed reported its own failure after the first.
     runs.push(record(
@@ -2333,12 +2328,11 @@ fn every_cause_reads_alike_in_list_and_reader() {
         &env,
         &rooms["held-wait"],
         "held-wait",
-        None,
-        Some(json!({
-            "node":"agent", "outcome":"capacity", "detail":"free disk low at the wait",
-            "hold":"disk", "kinds":["claude"], "first":old, "last":old, "count":2,
-            "recheck_at":null,
-        })),
+        Some(seeded_runs::room_hold(
+            old,
+            "free disk low at the wait",
+            Some(rimz::ids::HoldKind::Disk),
+        )),
     );
     let holder = RunLockInfo {
         pid: 42_424,
@@ -2508,10 +2502,10 @@ fn every_cause_reads_alike_in_list_and_reader() {
             .unwrap();
         assert!(
             reason.starts_with(if more.is_empty() {
-                "1 run(s) parked: "
+                "1 run(s) waiting on you: "
             } else {
-                "2 run(s) parked: "
-            }) && reason.contains("agent user: needs a look")
+                "2 run(s) waiting on you: "
+            }) && reason.contains(" step 1 asking: needs a look")
                 && reason.ends_with(more),
             "{name}: {reason}"
         );
@@ -2526,8 +2520,7 @@ fn every_cause_reads_alike_in_list_and_reader() {
 /// `loop show` (text and `--json`), the rowless show, `loop logs` and `loop watch` answer
 /// whether a task has a run in progress as `loop list` does, with no run lock held: a retry
 /// or a first fire whose run executes reads running from the run's creation, one whose run
-/// waits keeps its timing state, and a run created before the result, or parked, is no run
-/// in progress. A consumed one-shot whose run executes reads running in DONE, in watch, and
+/// waits keeps its timing state, and a run created before the result is no run in progress. A consumed one-shot whose run executes reads running in DONE, in watch, and
 /// in its rowless show.
 #[cfg(target_os = "linux")]
 #[test]
@@ -2536,7 +2529,7 @@ fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
     let root = env.project_root.clone();
     env.record(&root);
     seed_loop_watch_room(&env);
-    let names = ["retry", "first", "first-wait", "sibling", "first-parked"];
+    let names = ["retry", "first", "first-wait", "sibling"];
     config(
         &env,
         names
@@ -2566,33 +2559,27 @@ fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
             record("sibling", &root, LoopRunResult::Failed, 5),
             launched("first", 2),
             launched("first-wait", 2),
-            launched("first-parked", 2),
             consumed,
             ended,
         ],
     );
-    let waiting = json!({
-        "node":"recheck-check", "outcome":"sleeping", "first":minutes_ago(2),
-        "last":minutes_ago(2), "count":1, "recheck_at":null,
-    });
     let mut created_at = BTreeMap::new();
-    for (name, state, minutes, wait) in [
-        ("retry", "active", 2, None),
-        ("first", "active", 2, None),
-        ("first-wait", "active", 2, Some(waiting)),
-        ("sibling", "active", 7, None),
-        ("first-parked", "parked", 2, None),
-        ("consumed", "active", 4, None),
-        ("consumed-ended", "failed", 6, None),
+    for (name, failed, minutes, waits) in [
+        ("retry", false, 2, false),
+        ("first", false, 2, false),
+        ("first-wait", false, 2, true),
+        ("sibling", false, 7, false),
+        ("consumed", false, 4, false),
+        ("consumed-ended", true, 6, false),
     ] {
         let created = minutes_ago(minutes);
         created_at.insert(name, created);
-        let park = (state == "parked").then_some(created);
-        let home = seed_room_run_at(&env, &root, name, (state, created), park, wait);
+        let wait = waits.then(|| parallel_hold(created));
+        let home = seed_room_run_at(&env, &root, name, (failed, created), wait);
         if let Some(fire) = sealed.get(name) {
             let mut run: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&home).unwrap()).unwrap();
-            run["fire_facts"] = serde_json::to_value(fire).unwrap();
+            run["starter"]["facts"] = serde_json::to_value(fire).unwrap();
             std::fs::write(&home, run.to_string()).unwrap();
         }
     }
@@ -2607,14 +2594,7 @@ fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
         .map(|row| (row["name"].as_str().unwrap().to_owned(), row.clone()))
         .collect::<BTreeMap<_, _>>();
     let text = loop_ok(&env, &["loop", "list", "--all"]);
-    for name in [
-        "retry",
-        "first",
-        "first-wait",
-        "sibling",
-        "first-parked",
-        "consumed",
-    ] {
+    for name in ["retry", "first", "first-wait", "sibling", "consumed"] {
         let running = matches!(name, "retry" | "first" | "consumed");
         let row = listed
             .get(name)
@@ -2755,7 +2735,7 @@ fn a_row_edited_mid_run_reads_its_run_alike_in_list_show_and_logs() {
         &["invalid", "wait"].map(|name| record(name, &root, LoopRunResult::Failed, 5)),
     );
     for name in ["invalid", "wait"] {
-        seed_room_run_at(&env, &root, name, ("active", created), None, None);
+        seed_room_run_at(&env, &root, name, (false, created), None);
     }
     let list: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "list", "--all", "--json"])).unwrap();

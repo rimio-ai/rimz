@@ -837,20 +837,20 @@ The stage duration sits immediately after the stage name, such as `Implement 4h1
 
 ### Workflow strips
 
-A strip belongs to a run of a deployed workflow. An Active or Parked run keeps its worktree group, header, PR, CI and queue facts even between steps with no pane. Its strip heads the workflow section: header, workflow strip, current step's card, team strip, team cards, other cohort blocks, then solo cards and process rows. A team without live panes leaves no cards behind. When the run ends, its strip disappears; a group with no rows disappears with it unless its PR is open. If several workflows share a checkout, the newest run supplies the strip. A loop task's own fire, the one-check run of its command, draws no strip and keeps no group: an agent its command launches shows as an ordinary card in its lane, and the run itself shows in `rimz loop list` and `rimz loop show`.
+A strip belongs to a workflow run that has not ended. The run keeps its worktree group, header, PR, CI and queue facts even between steps with no pane. Each live run draws its own strip, so two runs in one checkout draw two. The strips head the workflow section: header, workflow strips, the named step's card, team strip, team cards, other cohort blocks, then solo cards and process rows. A team without live panes leaves no cards behind. When the run ends, its strip disappears; a group with no rows disappears with it unless its PR is open. A loop task's own fire, the run of its command, draws no strip and keeps no group: an agent its command launches shows as an ordinary card in its lane, and the run itself shows in `rimz loop list` and `rimz loop show`.
 
 ```text
  ⑂ merge-lane ✓ #91                            ⇉ main
-   land ● ◉ watch queued 23m ○ ◇ ○ ◇              25m
+   land ◉ merge queue watching 23m                25m
 ```
 
-The workflow badge leads the main rail in walk order: reached steps and checks are `●` and `◆`, future ones `○` and `◇`. Only the current node is named, in bold after `◉`. A current detour keeps its parent named (`◆ watch ╰─ ◉ fix ×2`); past detours do not draw. `×N` appears from the second visit, yellow when a visit cap is used up. Reached follows the run's history, as on the rail in `rimz workflow show`, so nodes skipped by `resume --at` stay `○`/`◇`. An unreadable definition draws the current node without a track.
+The strip names the workflow, then `◉` and, in bold, the summary of the step it names: the agent or team step whose agent is asking you, else the oldest open step. A word follows for what that step waits on: `asking`, `due`, `held`, `starting`, `running` (a command or an agent), `watching`, or `calling` (a called workflow). Then come how long that step has been open, `+N` for the run's other open steps, and the run's age pinned right. A run with no open step reads `running`.
 
-With a current step card, the mark and name use its status tone and animation phase and omit the state word. Otherwise Active uses a static running tone, Parked a waiting tone, followed by the check outcome, `held`, `takeover`, `running` for a step, `checking`, or `parked`. The parked word is yellow. A hold reads `holding <outcome> <age>/<limit>`, using `?` for an unreadable limit. A step launch waiting for its one retry reads `retry: <reason>`, with the reason on one line. A step or judge whose launch a budget would refuse reads `budget <reason>` the same way. The duration is the outcome's age at a check, node-entry age at a step, or time since parking; the whole run's age pins right. A held session names its step, not the check holding it.
+With the named step's card in the group, the mark and summary use that card's status tone and animation phase and leave the word to the card. Otherwise the mark and summary use a static running tone, or a waiting tone while the step asks, and `asking` takes the waiting word's yellow.
 
-The strip adds neither a selectable row nor attention. Clicking it focuses the current step card when one is shown; otherwise it does nothing. A group with no rows has no lane selection, row ordinal, header jump, or unread reminder, and keyboard row navigation skips it. Its header drops churn before shortening its name. Its open PR still contributes to `⑃ N`, and that lens shows the group, counting it once; status and unread lenses exclude it. Search matches its label, qualifier, team, PR number (`#91`), or workflow name, and counts a rowless match once.
+The strip adds neither a selectable row nor attention. Clicking it focuses the named step's card when one is shown; otherwise it does nothing. A group with no rows has no lane selection, row ordinal, header jump, or unread reminder, and keyboard row navigation skips it. Its header drops churn before shortening its name. Its open PR still contributes to `⑃ N`, and that lens shows the group, counting it once; status and unread lenses exclude it. Search matches its label, qualifier, team, PR number (`#91`), or workflow name, and counts a rowless match once.
 
-On narrow panes, the first fitting shape drops the run total, then the track while keeping a detour's parent, then the parent, badge, and duration, then ellipsizes the state word. The current mark and node name never shorten. The detour connector follows `chrome.box_bottom_left` and `chrome.hairline`, including ASCII overrides, in either glyph set.
+On narrow panes, the first fitting shape drops the run's age, then the `+N` count, then the workflow name, then the step's time, and then ellipsizes the summary. The mark and the word never shorten.
 
 A live deployed workflow run keeps its group out of the inactive section, landed or unlanded, with members or rowless. When the run ends, a group with members returns to the ordinary quiet window on its members' clocks, and a rowless group disappears; an open PR holds either, as below. The six-row cap and the header fold still apply to a group with a live run.
 
@@ -1330,7 +1330,7 @@ Every printable key pressed without `Ctrl` or `Alt` enters the draft, including 
 |-------|--------|
 | click a card or process row, including either line of a not-tracked row | select the row immediately and focus its pane; an agent's pane only while that agent is still in it, else a `focus failed` notice saying where it is |
 | click a pipeline line | focus the visible stage owner, else the first actionable team member, else the group's first visible row |
-| click a workflow strip | focus its current step's visible card, otherwise do nothing |
+| click a workflow strip | focus its named step's visible card, otherwise do nothing |
 | click a make-up bucket or `⑃ N` | filter the cards |
 | click `↑ N need you` / `↓ N need you` | reveal the lead card where it sits, or scroll to the top if the filter hides it |
 | click `↑ <name>` / `↓ <name>` | reveal the focused card without changing selection |

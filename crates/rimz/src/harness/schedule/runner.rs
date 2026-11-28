@@ -34,7 +34,6 @@ use super::{
     },
     run_lock::file_name as run_lock_file_name,
     run_log::check_record,
-    shell_task::command_definition,
     task_record::{self, FireMark},
     task_record_store,
 };
@@ -53,7 +52,6 @@ use crate::harness::signal::{Signal as TriggerSignal, WatchOutcome};
 use crate::harness::task_login::task_login;
 use crate::ids::{FireId, TaskId};
 use crate::ids::{MessageId, RunId, WorkspaceId};
-use crate::store::workflow::RunFire;
 use crate::store::writer::LaunchLogin;
 use crate::workspace::WorkspaceResolver;
 
@@ -695,10 +693,7 @@ impl<'a> Fire<'a> {
                         continue;
                     }
                     super::launches::Launch::Workflow(run) => {
-                        args.extend(crate::harness::workflow::cancel_args(
-                            &run.id,
-                            "replaced by a newer trigger",
-                        ))
+                        args.extend(crate::harness::workflow_run::cancel_args(&run.id));
                     }
                     // The `-p` child the SIGTERM reached cancels its own run.
                     super::launches::Launch::Supervised(_) if child_runs => continue,
@@ -734,29 +729,18 @@ impl<'a> Fire<'a> {
         run_log::fire_facts(&record)
     }
 
-    /// What this fire tells its run's briefs, frozen into the run at its creation: the task, the
-    /// served trigger's `evidence` when it has any, and for a scheduled fire the trigger; a
-    /// manual fire's brief names the command instead. The task's booking chain and `on` ride
-    /// along for the agents the run launches.
-    fn run_fire(&self, evidence: &str) -> RunFire {
-        let task = self.name.clone();
-        let evidence = (!evidence.is_empty()).then(|| evidence.to_owned());
-        let booked_by = self.task.entry().booked_by.clone();
-        let on = self.task.entry().on;
-        if self.mode == LoopRunMode::Manual {
-            return RunFire::Manual {
-                task,
-                evidence,
-                booked_by,
-                on,
-            };
-        }
-        RunFire::Scheduled {
-            task,
-            trigger: super::trigger_clause(&self.task),
-            evidence,
-            booked_by,
-            on,
+    /// Who this fire's run is started by, frozen into the run at its creation: the task, the
+    /// fire, the served trigger's `evidence` when it has any, the facts its report row takes,
+    /// whether the fire is manual, and the task's booking chain for the agents the run launches.
+    fn starter(&self, fire: &FireId, evidence: &str) -> crate::store::workflow_run::Starter {
+        crate::store::workflow_run::Starter::Task {
+            task: self.name.clone(),
+            fire: fire.clone(),
+            evidence: (!evidence.is_empty()).then(|| evidence.to_owned()),
+            facts: self.fire_facts(),
+            manual: self.mode == LoopRunMode::Manual,
+            booked_by: self.task.entry().booked_by.clone(),
+            on: self.task.entry().on,
         }
     }
 
@@ -854,10 +838,7 @@ impl<'a> Fire<'a> {
     fn cancel_blocker(&self, paths: &StatePaths, run: &crate::ids::WorkflowRunId) {
         let mut args: Vec<std::ffi::OsString> =
             vec!["--root".into(), self.entry.resolved_root().into_os_string()];
-        args.extend(crate::harness::workflow::cancel_args(
-            run,
-            "replaced by a newer trigger",
-        ));
+        args.extend(crate::harness::workflow_run::cancel_args(run));
         let spawned = RuntimePaths::for_state(paths)
             .map_err(anyhow::Error::from)
             .and_then(|runtime| {
@@ -900,7 +881,7 @@ impl<'a> Fire<'a> {
                 booked_by: self.entry.booked_by.clone(),
                 on: self.entry.on,
                 once: self.entry.dedupes_checkout(),
-                scope: crate::store::workflow::ScopeKind::Worktree,
+                scope: task_record::ScopeKind::Worktree,
                 at: self.now,
                 kind: self.entry.launch_kind().unwrap_or_default(),
                 target: self.entry.target.clone(),

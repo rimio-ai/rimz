@@ -437,9 +437,8 @@ pub(super) struct TaskRow {
 
 struct RowContext<'a> {
     run_dir: &'a Path,
-    /// The room's project root and its workflow runs.
-    root: &'a Path,
-    runs: &'a [rimz::store::workflow::RunRecord],
+    /// The room's workflow runs.
+    runs: &'a [rimz::store::workflow_run::Record],
     /// The task's id, while a record is bound to its row.
     id: Option<&'a TaskId>,
     /// The room is open, or the loop timer fires its clocks while it is closed.
@@ -457,7 +456,6 @@ struct RowContext<'a> {
 
 #[derive(Clone, Serialize)]
 pub(super) struct CapacityWaitView {
-    kinds: Vec<rimz::ids::AgentKind>,
     pub(super) since: Timestamp,
     gives_up_at: Option<Timestamp>,
     reason: String,
@@ -465,16 +463,19 @@ pub(super) struct CapacityWaitView {
     hold: Option<rimz::ids::HoldKind>,
 }
 
-impl From<&rimz::store::workflow::Wait> for CapacityWaitView {
-    fn from(wait: &rimz::store::workflow::Wait) -> Self {
-        let hold = attention::Hold::of_wait(wait);
-        Self {
-            kinds: wait.kinds.clone(),
+impl CapacityWaitView {
+    /// The room hold of `run`'s open step `step`; `None` for a step not held by the room.
+    fn of_step(
+        run: &rimz::store::workflow_run::Record,
+        step: &rimz::store::workflow_run::OpenStep,
+    ) -> Option<Self> {
+        let hold = attention::Hold::of_step(step)?;
+        Some(Self {
             since: hold.since,
-            gives_up_at: wait.gives_up_at,
+            gives_up_at: run.give_up(step),
             reason: hold.reason.to_owned(),
             hold: hold.kind,
-        }
+        })
     }
 }
 
@@ -505,14 +506,13 @@ fn capacity_wait_json<S: serde::Serializer>(
         .serialize(serializer)
 }
 
-/// The capacity waits of a task's active runs, by the checkout each run is scoped to.
+/// The room holds of a task's live runs, by the checkout of each run.
 pub(super) fn capacity_waits<'a>(
-    runs: &'a [rimz::store::workflow::RunRecord],
+    runs: &'a [rimz::store::workflow_run::Record],
     task: Option<&'a TaskId>,
-    root: &'a Path,
 ) -> impl Iterator<Item = (&'a Path, CapacityWaitView)> + 'a {
-    attention::capacity_waits(runs, task, root)
-        .map(|(checkout, wait)| (checkout, CapacityWaitView::from(wait)))
+    attention::capacity_waits(runs, task)
+        .filter_map(|(checkout, run, step)| Some((checkout, CapacityWaitView::of_step(run, step)?)))
 }
 
 enum LoadScope {
@@ -592,13 +592,13 @@ fn load(
             .map(schedule::last_stamps)
             .unwrap_or_default();
         let stats = held_stats.stats(&root, &now_zoned);
-        let workflows = StatePaths::for_project_root(&root)
-            .ok()
-            .and_then(|paths| rimz::store::workflow::live_runs(&paths).ok())
+        let state = StatePaths::for_project_root(&root).ok();
+        let workflows = state
+            .as_ref()
+            .and_then(|paths| rimz::store::workflow_run::list(paths).ok())
             .unwrap_or_default();
-        let workflow_specs = StatePaths::for_project_root(&root)
-            .map(|state| crate::cli::workflow_view::live_specs(&state, &workflows))
-            .unwrap_or_default();
+        let room_agents = state.as_ref().map(RoomAgents::read).unwrap_or_default();
+        let step_agents = room_agents.step_agents();
         let mut tasks = Vec::new();
         for (name, task) in catalog.visible() {
             let entry = task.entry();
@@ -653,7 +653,6 @@ fn load(
                 running,
                 RowContext {
                     run_dir: &run_dir,
-                    root: &root,
                     runs: &workflows,
                     id,
                     clocks_kept,
@@ -669,18 +668,19 @@ fn load(
                     now,
                 },
             );
-            row.capacity.extend(
-                capacity_waits(&workflows, id, &root).map(|(checkout, wait)| CapacityStart {
-                    checkout: checkout.to_path_buf(),
-                    wait,
-                }),
-            );
+            row.capacity
+                .extend(
+                    capacity_waits(&workflows, id).map(|(checkout, wait)| CapacityStart {
+                        checkout: checkout.to_path_buf(),
+                        wait,
+                    }),
+                );
             row.refresh_attention(count, now);
             row.worktree_here =
                 here && workspace.is_some_and(|workspace| run_dir == workspace.worktree_root);
             row.launched_count = launched_count(entry, record.map(|(_, record)| record));
             row.attach_workflow_runs(
-                WorkflowRunRow::of_task(&workflows, id, &root, &workflow_specs, now),
+                WorkflowRunRow::of_task(&workflows, id, &step_agents, now),
                 now,
             );
             tasks.push(row);
@@ -716,7 +716,7 @@ fn load(
             // A consumed one-shot whose run still executes is a run in progress, as under its
             // lock.
             let id = records.named_in(&root, name).map(|(id, _)| id);
-            if let Some(run) = attention::run_in_progress(None, &workflows, id, &root, acting_at)
+            if let Some(run) = attention::run_in_progress(None, &workflows, id, acting_at)
                 .filter(InProgress::executing)
             {
                 tasks.push(TaskRow::rowless(name.clone(), run, Some(stats)));
@@ -772,7 +772,6 @@ impl TaskRow {
     ) -> Self {
         let RowContext {
             run_dir,
-            root,
             runs,
             id,
             clocks_kept,
@@ -789,7 +788,7 @@ impl TaskRow {
             .and_then(|stats| stats.acting.as_ref())
             .map(|acting| acting.record.at)
             .filter(|at| since_wait_armed(Some(task), *at));
-        let in_progress = attention::run_in_progress(running, runs, id, root, acting_at);
+        let in_progress = attention::run_in_progress(running, runs, id, acting_at);
         let state = TaskState::observe(
             &timing,
             in_progress.as_ref().is_some_and(InProgress::executing),
@@ -917,7 +916,8 @@ impl TaskRow {
         .unwrap_or_else(|| "never fired".into())
     }
 
-    /// A task owning a parked run needs you, unless a stronger reason already does.
+    /// A task owning a run whose step waits on the user needs you, unless a stronger reason
+    /// already does.
     fn attach_workflow_runs(&mut self, runs: Vec<WorkflowRunRow>, now: Timestamp) {
         self.workflow_runs = runs;
         if !attention::parked_overrides(self.attention) {
@@ -932,9 +932,9 @@ impl TaskRow {
     }
 
     fn parked_reason(&self, now: Timestamp) -> Option<(String, String)> {
-        let mut parked = self.workflow_runs.iter().filter(|run| run.reason.is_some());
-        let first = parked.next()?;
-        let more = parked.count();
+        let mut waiting = self.workflow_runs.iter().filter(|run| run.reason.is_some());
+        let first = waiting.next()?;
+        let more = waiting.count();
         Some(attention::parked_words(first.summary(now), more))
     }
 
@@ -1193,12 +1193,34 @@ fn launched_count(entry: &TaskEntry, record: Option<&task_record::TaskRecord>) -
 /// A finished fire's result as a run state: the state's own word where one says the same thing,
 /// else the result's label.
 fn result_state(result: LoopRunResult) -> &'static str {
-    use rimz::store::workflow::RunState;
     match result {
-        LoopRunResult::Completed => RunState::Done.as_str(),
-        LoopRunResult::Failed => RunState::Failed.as_str(),
-        LoopRunResult::Canceled => RunState::Canceled.as_str(),
+        LoopRunResult::Completed => "done",
+        LoopRunResult::Failed => "failed",
+        LoopRunResult::Canceled => "canceled",
         result => result.label(),
+    }
+}
+
+/// The room's supervised runs and its agents, as the last published snapshot has them: what
+/// tells a run's step that waits on the user.
+#[derive(Default)]
+pub(super) struct RoomAgents {
+    runs: Vec<rimz::store::run::RunRecord>,
+    agents: Vec<rimz::agents::AgentState>,
+}
+
+impl RoomAgents {
+    pub(super) fn read(state: &StatePaths) -> Self {
+        Self {
+            runs: rimz::harness::run::list(state).unwrap_or_default(),
+            agents: rimz::store::snapshot::read_fresh_latest(state)
+                .map(|snapshot| snapshot.agents.to_vec())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn step_agents(&self) -> rimz::store::workflow_run::StepAgents<'_> {
+        rimz::store::workflow_run::StepAgents::new(&self.runs, &self.agents)
     }
 }
 
@@ -1206,19 +1228,17 @@ fn result_state(result: LoopRunResult) -> &'static str {
 #[derive(Serialize)]
 pub(super) struct WorkflowRunRow {
     pub(super) id: rimz::ids::WorkflowRunId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    address: Option<String>,
     pub(super) checkout: PathBuf,
     pub(super) state: &'static str,
+    /// The step the row names: the one waiting on the user, else the oldest open step.
     #[serde(skip_serializing_if = "String::is_empty")]
-    pub(super) node: String,
+    pub(super) step: String,
     pub(super) since: Timestamp,
+    /// `asking` while the named step waits on the user.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) text: Option<String>,
-    #[serde(skip)]
-    parked_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(super) detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1229,24 +1249,14 @@ pub(super) struct WorkflowRunRow {
     target: Option<String>,
     #[serde(skip)]
     pub(super) command: Option<String>,
-    #[serde(skip)]
-    pub(super) evidence: Option<Box<RunEvidence>>,
-}
-
-/// A run's graph and journal, read for the loop views' per-fire forensics.
-pub(super) struct RunEvidence {
-    /// The run's definition, when it still reads: a finished run's evidence outlives it.
-    pub(super) spec: Option<rimz::harness::workflow::Definition>,
-    pub(super) journal: Vec<rimz::store::workflow::JournalEntry>,
 }
 
 impl WorkflowRunRow {
+    /// The task's runs its record marks, then its other runs of the room, newest ended first.
     pub(super) fn for_show(
-        records: &[rimz::store::workflow::RunRecord],
-        ended: &[(rimz::ids::WorkflowRunId, rimz::store::workflow::RunHeader)],
+        records: &[rimz::store::workflow_run::Record],
         task: Option<(&TaskId, &task_record::TaskRecord)>,
-        root: &Path,
-        specs: &BTreeMap<rimz::ids::WorkflowRunId, rimz::harness::workflow::Definition>,
+        agents: &rimz::store::workflow_run::StepAgents<'_>,
         now: Timestamp,
     ) -> Vec<Self> {
         let mut runs = Vec::new();
@@ -1261,49 +1271,28 @@ impl WorkflowRunRow {
                 records
                     .iter()
                     .find(|record| record.id == *run)
-                    .map(|record| Self::of_record(record, specs.get(&record.id), now))
-                    .or_else(|| {
-                        ended
-                            .iter()
-                            .find(|(id, _)| id == run)
-                            .map(|(id, header)| Self::of_header(id, header, checkout, now))
-                    })
+                    .map(|record| Self::of_record(record, agents, now))
                     .unwrap_or_else(|| Self {
                         id: run.clone(),
-                        address: None,
                         checkout: checkout.clone(),
                         state: launch.result.map_or("gone", result_state),
-                        node: String::new(),
+                        step: String::new(),
                         since: launch.at,
                         reason: None,
                         text: None,
-                        parked_at: None,
                         detail: String::new(),
                         terminal_at: None,
                         live: false,
                         target: None,
                         command: None,
-                        evidence: None,
                     }),
             );
         }
         let mut others = records
             .iter()
-            .filter(|record| {
-                task.is_some_and(|(id, _)| record.ran_for(id)) && record.project_root == root
-            })
+            .filter(|record| task.is_some_and(|(id, _)| attention::started_by(record, id)))
             .filter(|record| !runs.iter().any(|listed| listed.id == record.id))
-            .map(|record| Self::of_record(record, specs.get(&record.id), now))
-            .chain(
-                ended
-                    .iter()
-                    .filter(|(_, header)| {
-                        task.is_some_and(|(id, _)| header.ran_for(id))
-                            && header.project_root.as_deref() == Some(root)
-                    })
-                    .filter(|(id, _)| !runs.iter().any(|listed| &listed.id == id))
-                    .map(|(id, header)| Self::of_header(id, header, root, now)),
-            )
+            .map(|record| Self::of_record(record, agents, now))
             .collect::<Vec<_>>();
         others.sort_by_key(|run| run.finished_at().map(std::cmp::Reverse));
         runs.extend(others);
@@ -1315,105 +1304,58 @@ impl WorkflowRunRow {
         (!self.live).then(|| self.terminal_at.unwrap_or(self.since))
     }
 
+    /// The live runs a fire of `task` started.
     pub(super) fn of_task(
-        records: &[rimz::store::workflow::RunRecord],
+        records: &[rimz::store::workflow_run::Record],
         task: Option<&TaskId>,
-        root: &Path,
-        specs: &BTreeMap<rimz::ids::WorkflowRunId, rimz::harness::workflow::Definition>,
+        agents: &rimz::store::workflow_run::StepAgents<'_>,
         now: Timestamp,
     ) -> Vec<Self> {
         records
             .iter()
             .filter(|record| {
-                task.is_some_and(|task| record.started_by(task)) && record.project_root == root
+                record.ended.is_none()
+                    && task.is_some_and(|task| attention::started_by(record, task))
             })
-            .map(|record| Self::of_record(record, specs.get(&record.id), now))
+            .map(|record| Self::of_record(record, agents, now))
             .collect()
     }
 
     pub(super) fn of_record(
-        record: &rimz::store::workflow::RunRecord,
-        spec: Option<&rimz::harness::workflow::Definition>,
+        record: &rimz::store::workflow_run::Record,
+        agents: &rimz::store::workflow_run::StepAgents<'_>,
         now: Timestamp,
     ) -> Self {
-        let park = record.park.as_ref();
+        let waiting = rimz::store::workflow_run::waits_on_user(record, agents);
+        let step = waiting
+            .and_then(|step| record.open.get(&step))
+            .or_else(|| record.open.values().min_by_key(|step| step.opened));
+        let ended = record.ended.as_ref();
+        let detail = match ended.map(|ended| &ended.ending) {
+            Some(rimz::store::workflow_run::Ending::Failed { reason, .. }) => ui::one_line(reason),
+            Some(_) => String::new(),
+            None => format!(
+                "{} open step(s) · started {} ago",
+                record.open.len(),
+                elapsed(record.created_at, now)
+            ),
+        };
         Self {
             id: record.id.clone(),
-            address: Some(record.address().to_string()),
-            checkout: record.scope.path.clone(),
-            state: record.state.as_str(),
-            node: record.node.clone(),
-            since: record.entered_at,
-            reason: park.map(|park| park.reason.as_str()),
-            text: park.and_then(|park| park.text.clone()),
-            parked_at: park
-                .filter(|_| record.state == rimz::store::workflow::RunState::Parked)
-                .map(|park| park.at),
-            detail: crate::cli::workflow_view::detail(record, spec, now, None),
-            terminal_at: record.terminal_at.filter(|_| record.state.is_terminal()),
-            live: !record.state.is_terminal(),
+            checkout: record.checkout.clone(),
+            state: record.state(),
+            step: step.map_or_else(String::new, |step| format!("step {}", step.number)),
+            since: ended.map_or_else(
+                || step.map_or(record.created_at, |step| step.opened),
+                |ended| ended.at,
+            ),
+            reason: waiting.map(|_| "asking"),
+            text: step.map(|step| step.summary.clone()),
+            detail,
+            terminal_at: ended.map(|ended| ended.at),
+            live: ended.is_none(),
             target: None,
             command: None,
-            evidence: None,
-        }
-    }
-
-    pub(super) fn of_header(
-        id: &rimz::ids::WorkflowRunId,
-        header: &rimz::store::workflow::RunHeader,
-        root: &Path,
-        now: Timestamp,
-    ) -> Self {
-        Self {
-            id: id.clone(),
-            address: None,
-            checkout: header
-                .scope_path
-                .clone()
-                .unwrap_or_else(|| root.to_path_buf()),
-            state: header
-                .state
-                .map_or("unknown", rimz::store::workflow::RunState::as_str),
-            node: header.node.clone().unwrap_or_default(),
-            since: header.terminal_at.or(header.created_at).unwrap_or(now),
-            reason: None,
-            text: None,
-            parked_at: None,
-            detail: String::new(),
-            terminal_at: header.terminal_at,
-            live: false,
-            target: None,
-            command: None,
-            evidence: None,
-        }
-    }
-
-    /// Reads the run's definition and journal from its live or finished home; a run whose home
-    /// is gone or unreadable keeps none. A live home that moves while it is read is read again in
-    /// its finished home, so the graph and the journal come from one home.
-    pub(super) fn read_evidence(
-        &mut self,
-        state: &StatePaths,
-        record: &rimz::store::workflow::RunRecord,
-    ) {
-        let paths = match rimz::store::workflow::find(state, &record.id) {
-            Ok(Some(found)) => found.paths,
-            _ => state.workflow(&record.id),
-        };
-        let evidence = |paths: rimz::disk::paths::WorkflowPaths| {
-            let spec = rimz::harness::workflow::load(&record.definition_dir(&paths)).ok();
-            let journal = rimz::store::workflow::journal(&paths)?;
-            anyhow::Ok(RunEvidence { spec, journal })
-        };
-        let mut read = evidence(paths.clone());
-        if !paths.home.exists() {
-            read = evidence(state.finished_workflow(&record.id));
-        }
-        match read {
-            Ok(evidence) => self.evidence = Some(Box::new(evidence)),
-            Err(error) => {
-                tracing::warn!(run = %record.id, %error, "workflow run evidence unreadable")
-            }
         }
     }
 
@@ -1424,20 +1366,23 @@ impl WorkflowRunRow {
     }
 
     pub(super) fn name(&self) -> &str {
-        self.target
-            .as_deref()
-            .or(self.address.as_deref())
-            .unwrap_or(self.id.as_str())
+        self.target.as_deref().unwrap_or(self.id.as_str())
     }
 
-    /// `<address> <node> <reason>[: <text>]` and its age, kept apart so only the text clips.
+    /// The id's tail: for a table cell, where the whole id would crowd out the columns after
+    /// it. `loop show --json` carries the whole id.
+    pub(super) fn short_name(&self) -> &str {
+        self.id.short()
+    }
+
+    /// `<name> <step> <reason>[: <text>]` and its age, kept apart so only the text clips.
     pub(super) fn summary(&self, now: Timestamp) -> (String, String) {
         attention::run_summary(
             self.name(),
-            &self.node,
+            &self.step,
             self.reason.unwrap_or(self.state),
             self.text.as_deref(),
-            self.parked_at.unwrap_or(self.since),
+            self.since,
             now,
         )
     }

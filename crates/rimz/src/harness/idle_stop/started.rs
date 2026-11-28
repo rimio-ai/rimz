@@ -12,7 +12,7 @@ use std::path::Path;
 use jiff::Timestamp;
 use serde::Serialize;
 
-use super::super::owed::{owes_report_to, owing_members, owing_teams};
+use super::super::owed::{owing_members, owing_teams};
 use super::super::schedule::catalog::TaskCatalog;
 use super::super::schedule::pending::SessionWaits;
 use super::super::schedule::{
@@ -30,7 +30,7 @@ use crate::store::StoreErr;
 use crate::store::run::RunRecord;
 use crate::store::runtime::AuditRows;
 use crate::store::snapshot::SidebarSnapshot;
-use crate::store::workflow::RunHeader;
+use crate::store::workflow_run::Starter;
 
 /// What joins the agents of a row's path.
 const PATH_SEPARATOR: &str = " › ";
@@ -178,7 +178,6 @@ pub fn started(
         now,
         seen: HashSet::new(),
         started: Started::default(),
-        runs: crate::store::workflow::RunNames::new(store.paths()),
     };
     // An ended agent holds and closes nothing: only what outlives it is left.
     if agent.ended_at.is_none() {
@@ -198,7 +197,6 @@ struct List<'a> {
     now: Timestamp,
     seen: HashSet<String>,
     started: Started,
-    runs: crate::store::workflow::RunNames,
 }
 
 fn agent_key(row: &AgentState) -> String {
@@ -211,18 +209,6 @@ fn team_key(instance: &TeamInstanceId) -> String {
 
 fn workflow_key(id: &str) -> String {
     format!("workflow {id}")
-}
-
-/// The room's live workflow runs whose record this RimZ reads, each with its id.
-fn live_runs(store: &Store) -> Result<Vec<(String, RunHeader)>, StoreErr> {
-    Ok(crate::store::workflow::live(store.paths())?
-        .into_iter()
-        .filter_map(|run| {
-            let header = run.class.header()?.into_owned();
-            let id = run.paths.home.file_name()?.to_string_lossy().into_owned();
-            Some((id, header))
-        })
-        .collect())
 }
 
 /// The room's script runs; none when their directory cannot be read.
@@ -263,24 +249,6 @@ impl<'a> List<'a> {
         } else {
             id.shown()
         }
-    }
-
-    /// How the rows name run `id`, as the seat reads it; an id this RimZ cannot parse as it
-    /// is written.
-    fn run_name(&self, id: &str) -> String {
-        match crate::ids::WorkflowRunId::parse(id) {
-            Ok(run) if !self.seat.stored_ids => self.runs.shown(&run),
-            _ => id.to_owned(),
-        }
-    }
-
-    /// The command that cancels the run the rows name as `target`.
-    fn cancel_command(&self, target: &str) -> String {
-        format!(
-            "{} {}",
-            self.seat.rimz,
-            crate::store::workflow::workflow_command("cancel", target, &[])
-        )
     }
 
     fn rows(&self) -> &'a [AgentState] {
@@ -448,8 +416,7 @@ impl<'a> List<'a> {
                 command: None,
             });
         }
-        let workflows = live_runs(store)?;
-        self.waits(store, &workflows);
+        self.waits(store);
         for shell in &agent.background_shells {
             self.started.holding.push(StartedRow {
                 kind: RowKind::Shell,
@@ -475,7 +442,7 @@ impl<'a> List<'a> {
             self.natives();
         }
         let runs = crate::harness::run::listing(store.paths())?;
-        self.owed(store, &runs, &workflows);
+        self.owed(store, &runs);
         let messages = store.list_messages()?;
         let (conversation, system): (Vec<_>, Vec<_>) = messages
             .iter()
@@ -572,7 +539,7 @@ impl<'a> List<'a> {
     /// Each pending wait, as the agent, team, or workflow run it waits on where it names one.
     /// The snapshot's waits and those armed in the catalog, which `decide` reads whether or
     /// not the snapshot carries them.
-    fn waits(&mut self, store: &Store, workflows: &[(String, RunHeader)]) {
+    fn waits(&mut self, store: &Store) {
         let agent = self.agent;
         let rows: Vec<&AgentState> = self.rows().iter().collect();
         let armed = SessionWaits::load(store.paths()).of(&rows, agent);
@@ -603,20 +570,19 @@ impl<'a> List<'a> {
                     }
                 }
                 PendingWaitTrigger::Workflow { .. } => {
-                    if let Some((id, header)) = workflows.iter().find(|(id, _)| *id == wait.name) {
-                        self.push_workflow(Group::Holding, id, header);
+                    if let Some(record) = script_runs(store)
+                        .into_iter()
+                        .find(|record| record.id.as_str() == wait.name)
+                    {
+                        self.push_script_run(Group::Holding, &record);
                         continue;
                     }
                 }
                 _ => {}
             }
-            let name = match wait.trigger {
-                PendingWaitTrigger::Workflow { .. } => self.run_name(&wait.name),
-                _ => wait.name.clone(),
-            };
             self.started.holding.push(StartedRow {
                 kind: RowKind::Wait,
-                name,
+                name: wait.name.clone(),
                 status: AgentStatus::Sleeping.as_str().to_owned(),
                 tone: AgentStatus::Sleeping,
                 phase: TurnPhase::Idle,
@@ -697,7 +663,7 @@ impl<'a> List<'a> {
     }
 
     /// The launched members and teams the owed wake's fleet and team terms hold on.
-    fn owed(&mut self, store: &Store, runs: &[RunRecord], workflows: &[(String, RunHeader)]) {
+    fn owed(&mut self, store: &Store, runs: &[RunRecord]) {
         let audit = self.audit;
         let Some(launcher) = audit.find(self.agent.kind.as_str(), &self.agent.agent_id) else {
             return;
@@ -714,11 +680,6 @@ impl<'a> List<'a> {
             let status =
                 board_status(&run.worktree_path).unwrap_or_else(|| run.status.as_str().to_owned());
             self.push_team(Group::Holding, &team.instance, status);
-        }
-        for (id, header) in workflows {
-            if owes_report_to(header, launcher) {
-                self.push_workflow(Group::Holding, id, header);
-            }
         }
         for record in script_runs(store) {
             if script_starter(&record, self.agent) == Some(false)
@@ -762,55 +723,12 @@ impl<'a> List<'a> {
         self.group(group).push(row);
     }
 
-    /// A workflow run the agent started, cancelable while it has not ended.
-    fn push_workflow(&mut self, group: Group, id: &str, header: &RunHeader) {
-        if !self.seen.insert(workflow_key(id)) {
-            return;
-        }
-        let ended = header.state.is_some_and(|state| state.is_terminal());
-        let status = header.state.map_or("unknown", |state| state.as_str());
-        let shown = self.run_name(id);
-        let row = StartedRow {
-            kind: RowKind::Workflow,
-            status: status.to_owned(),
-            tone: AgentStatus::Running,
-            phase: TurnPhase::Idle,
-            provider: None,
-            since: header.created_at,
-            due: None,
-            // An address names the workflow; a stored id does not.
-            detail: header
-                .workflow
-                .iter()
-                .filter(|_| shown == id)
-                .cloned()
-                .chain(ended.then(|| "report owed".to_owned()))
-                .collect(),
-            key: Some(RowKey::Workflow(id.to_owned())),
-            command: (!ended).then(|| self.cancel_command(&shown)),
-            name: shown,
-        };
-        self.group(group).push(row);
-    }
-
     /// Live runs the agent started that are not listed above: those started with `--detach`,
     /// and for an ended agent, which nothing can hold, every live run it started.
     fn detached_runs(&mut self, store: &Store) {
         for record in script_runs(store) {
             if record.ended.is_none() && script_starter(&record, self.agent).is_some() {
                 self.push_script_run(Group::Outliving, &record);
-            }
-        }
-        let Ok(runs) = live_runs(store) else {
-            return;
-        };
-        for (id, header) in runs {
-            let started = header
-                .starter
-                .as_ref()
-                .is_some_and(|starter| starter.is_agent(self.agent));
-            if started && header.state.is_some_and(|state| !state.is_terminal()) {
-                self.push_workflow(Group::Outliving, &id, &header);
             }
         }
     }
@@ -913,19 +831,25 @@ impl<'a> List<'a> {
         let catalog = TaskCatalog::load_room_lenient(self.seat.root, store.paths());
         let stamps = fire::last_stamps(store.runtime_paths());
         let records = task_record::load().unwrap_or_default();
-        let mut runs: Vec<_> = crate::store::workflow::live_runs(store.paths())
-            .unwrap_or_default()
+        let mut runs: Vec<_> = script_runs(store)
             .into_iter()
             .filter(|run| {
-                !run.state.is_terminal() && !self.seen.contains(&workflow_key(run.id.as_str()))
+                run.ended.is_none() && !self.seen.contains(&workflow_key(&run.id.to_string()))
             })
             .filter_map(|run| {
-                let path = self.booking_path(run.fire.as_ref()?.booked_by())?;
-                Some((run, path))
+                let Starter::Task {
+                    task, booked_by, ..
+                } = &run.starter
+                else {
+                    return None;
+                };
+                let path = self.booking_path(booked_by)?;
+                let task = task.clone();
+                Some((run, task, path))
             })
             .collect();
-        for (run, _) in &runs {
-            self.seen.insert(workflow_key(run.id.as_str()));
+        for (run, _, _) in &runs {
+            self.seen.insert(workflow_key(&run.id.to_string()));
         }
         let zone = MachineConfig::load_lenient().time_zone();
         let now = self.now.to_zoned_datetime(zone);
@@ -955,9 +879,8 @@ impl<'a> List<'a> {
                 _ => ("armed", None),
             };
             let trigger = task.trigger().as_ref().ok();
-            let (own, rest): (Vec<_>, Vec<_>) = runs
-                .into_iter()
-                .partition(|(run, _)| run.task.as_deref() == Some(name.as_str()));
+            let (own, rest): (Vec<_>, Vec<_>) =
+                runs.into_iter().partition(|(_, task, _)| task == name);
             runs = rest;
             let action = match task.action() {
                 Ok(TaskAction::Shell(argv)) => Some(argv.join(" ")),
@@ -977,30 +900,26 @@ impl<'a> List<'a> {
                     .map(|trigger| trigger.describe())
                     .into_iter()
                     .chain(action)
-                    .chain(
-                        own.iter()
-                            .map(|(run, _)| format!("run {}", self.run_name(run.id.as_str()))),
-                    )
+                    .chain(own.iter().map(|(run, _, _)| format!("run {}", run.id)))
                     .collect(),
                 key: Some(RowKey::Task(name.clone())),
                 command: Some(format!("{} loop remove {name}", self.seat.rimz)),
             });
         }
-        for (run, mut path) in runs {
-            let shown = self.run_name(run.id.as_str());
-            path.push(shown.clone());
+        for (run, task, mut path) in runs {
+            path.push(run.id.to_string());
             self.started.outliving.push(StartedRow {
                 kind: RowKind::Workflow,
                 name: path.join(PATH_SEPARATOR),
-                status: run.state.as_str().to_owned(),
+                status: "running".to_owned(),
                 tone: AgentStatus::Running,
                 phase: TurnPhase::Idle,
                 provider: None,
                 since: Some(run.created_at),
                 due: None,
                 key: Some(RowKey::Workflow(run.id.to_string())),
-                detail: run.task.into_iter().collect(),
-                command: Some(self.cancel_command(&shown)),
+                detail: vec![task],
+                command: Some(format!("{} workflow cancel {}", self.seat.rimz, run.id)),
             });
         }
     }

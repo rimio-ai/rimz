@@ -757,10 +757,6 @@ pub(super) fn folded_span(earliest: Timestamp, latest: Timestamp) -> Option<Stri
     (seconds > 0).then(|| format!("over {}", age_label(seconds)))
 }
 
-pub(super) fn workflow_clock(at: Timestamp, now: Timestamp) -> String {
-    rimz::theme::fmt::local_clock(at, now)
-}
-
 pub(crate) struct NeedsYouRow {
     pub handle: String,
     pub kind: Option<String>,

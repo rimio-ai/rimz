@@ -9,7 +9,7 @@ expression: screen
  ──────────────────────────────────
 
  ⑂ merge-lane ✓ #91          ⇉ main
-   land ◉ fix ×2 held 23m
+   land ◉ merge queue watching 23m
 
 
 

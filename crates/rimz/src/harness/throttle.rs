@@ -383,7 +383,7 @@ pub(in crate::harness) enum Attempt {
 pub(crate) enum StepGate {
     /// Start now, reporting the launch to the turn when one was granted.
     Go(Option<Turn>),
-    Hold(String),
+    Hold(String, Option<HoldKind>),
     /// A start that can never fit, in this sentence.
     Never(String),
 }
@@ -420,9 +420,9 @@ pub(crate) fn admit_step(
     match check_group_size(&config, &run).and_then(|()| try_admit(&config, &run)) {
         Ok(Attempt::Open) => StepGate::Go(None),
         Ok(Attempt::Turn(turn)) => StepGate::Go(Some(turn)),
-        Ok(Attempt::Held(hold)) => StepGate::Hold(hold.text),
+        Ok(Attempt::Held(hold)) => StepGate::Hold(hold.text, Some(hold.kind)),
         Err(error @ ThrottleError::Oversized { .. }) => StepGate::Never(error.to_string()),
-        Err(error) => StepGate::Hold(error.to_string()),
+        Err(error) => StepGate::Hold(error.to_string(), None),
     }
 }
 

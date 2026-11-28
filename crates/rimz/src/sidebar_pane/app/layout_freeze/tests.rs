@@ -102,7 +102,7 @@ fn group(key: &str, rows: Vec<SidebarRow>) -> SidebarWorktreeGroup {
         team: None,
         cohort_effort: None,
         pipeline: None,
-        workflow: None,
+        workflows: Vec::new(),
         status_counts: Vec::<SidebarStatusCount>::new(),
         rows: rows.into(),
         diff_added: None,

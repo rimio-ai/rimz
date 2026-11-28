@@ -227,7 +227,7 @@ fn fleet(groups: usize, per_group: usize, providers: usize) -> SidebarSnapshot {
                 team: None,
                 cohort_effort: None,
                 pipeline: None,
-                workflow: None,
+                workflows: Vec::new(),
                 status_counts: vec![SidebarStatusCount {
                     status: crate::agents::AgentStatus::Running,
                     count: per_group,

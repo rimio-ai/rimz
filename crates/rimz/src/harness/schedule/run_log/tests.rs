@@ -1,7 +1,7 @@
 use super::super::task_record::{Binding, FireMark, TaskRecord};
 use super::*;
 use crate::ids::{FireId, TaskId};
-use crate::store::workflow::RunEnding;
+use crate::store::workflow_run::{Ended, Ending, Origin, Record, Starter};
 use std::io::Write as _;
 
 /// Runs test `name` again in a private home where each of `tasks` is a machine task bound
@@ -1143,6 +1143,69 @@ fn history_drops_named_launch_rows_and_keeps_each_runs_first_report() {
     );
 }
 
+/// An ended run a fire of task `task` started in `checkout`, a minute long, with its report
+/// owed: an installed workflow's run, which made `launches` launches.
+fn ended_run(task: &str, fire: FireId, checkout: &Path, ending: Ending, launches: u32) -> Record {
+    let mut run =
+        Record::sample(crate::ids::WorkflowRunId::new(), checkout).task_started(task, fire);
+    run.created_at = "2026-01-01T00:00:00Z".parse().unwrap();
+    run.launches = launches;
+    run.report = true;
+    run.ended = Some(Ended {
+        ending,
+        at: "2026-01-01T00:01:00Z".parse().unwrap(),
+        open: Vec::new(),
+    });
+    run
+}
+
+/// `run` as a shell task's command run.
+fn command_run(mut run: Record) -> Record {
+    run.origin = Origin::Script("return 0".to_owned());
+    run
+}
+
+fn done() -> Ending {
+    Ending::Done {
+        result: serde_json::Value::Null,
+    }
+}
+
+fn failed(reason: &str) -> Ending {
+    Ending::Failed {
+        reason: reason.to_owned(),
+        step: Some(1),
+        failure: None,
+    }
+}
+
+#[test]
+fn a_command_a_signal_killed_reports_its_check_with_its_output() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::StatePaths::for_project_root(root.path()).unwrap();
+    let log = root.path().join("output.log");
+    std::fs::write(&log, "last words\n").unwrap();
+    let reason = "the command was killed by signal 9";
+    let ending = Ending::Failed {
+        reason: reason.to_owned(),
+        step: Some(1),
+        failure: Some(serde_json::json!({"cause": "exit", "reason": reason, "output": log})),
+    };
+    let run = command_run(ended_run(
+        "sh",
+        FireId::new(&id("sh")),
+        root.path(),
+        ending,
+        0,
+    ));
+    let check = command_exit(&state, &run).expect("a signal kill reports its check");
+    assert_eq!(
+        (check.code, check.timed_out, check.output_path),
+        (None, false, Some(log))
+    );
+    assert!(check.output.contains("last words"), "{:?}", check.output);
+}
+
 #[test]
 fn a_report_row_carries_the_facts_its_fire_sealed() {
     let mut launch = record("wf", 1, LoopRunResult::Launched);
@@ -1161,17 +1224,20 @@ fn a_report_row_carries_the_facts_its_fire_sealed() {
     let fire = FireId::new(&id("wf"));
     let facts = ReportFacts {
         task: "wf",
-        fire: Some(&fire),
+        fire: &fire,
         run: &run,
         manual: false,
         created_at: Timestamp::from_second(1).unwrap(),
-        terminal_at: Some(Timestamp::from_second(3).unwrap()),
+        terminal_at: Timestamp::from_second(3).unwrap(),
         checkout: Path::new("/tree"),
         fire_facts: Some(&sealed),
     };
-    let outcome: crate::store::workflow::RunOutcome =
-        serde_json::from_value(serde_json::json!({"ending": {"kind": "failed"}, "acted": true}))
-            .unwrap();
+    let outcome = RunOutcome {
+        result: LoopRunResult::Failed,
+        acted: true,
+        reason: None,
+        quiet: false,
+    };
     let row = report_row(&facts, &outcome);
     assert_eq!(row.result, LoopRunResult::Failed);
     assert_eq!(row.at.as_second(), 3);
@@ -1185,49 +1251,33 @@ fn a_report_row_carries_the_facts_its_fire_sealed() {
 }
 
 /// A shell fire that placed its run in the row's tree keys its running row and its report row
-/// at the checkout it sealed; a launched workflow run's report keys at its own scope.
+/// at the checkout it sealed; a launched workflow run's report keys at its own checkout.
 #[test]
 fn one_fire_keys_its_running_and_report_rows_at_one_checkout() {
     let task = id("sh");
     let fire = FireId::new(&task);
     let mut launch = record("sh", 1, LoopRunResult::Launched);
     launch.checkout = Some("/project".into());
-    let run = |origin: &str| -> crate::store::workflow::RunRecord {
-        serde_json::from_value(serde_json::json!({
-            "version":crate::store::workflow::VERSION, "id":crate::ids::WorkflowRunId::new(), "workflow":"sh",
-            "origin":origin, "task":"sh", "loop_fire":fire, "spec_dir":"/spec",
-            "scope":{"kind":"worktree","path":"/tree"}, "project_root":"/project",
-            "created_at":"2026-01-01T00:00:00Z", "state":"done", "node":"command",
-            "entered_at":"2026-01-01T00:00:00Z", "visits":{},
-            "deadline_fired":false, "next_seq":2, "terminal_at":"2026-01-01T00:01:00Z",
-            "loop_report":"owed", "fire_facts":fire_facts(&launch)
-        }))
-        .unwrap()
+    let run = || {
+        let mut run = ended_run("sh", fire.clone(), Path::new("/tree"), done(), 0);
+        if let Starter::Task { facts, .. } = &mut run.starter {
+            *facts = fire_facts(&launch);
+        }
+        run
     };
-    let outcome = ended(RunEnding::Done, None, false);
-    let inline = run("inline");
-    let running = launch_row(&inline, &fire, "sh".to_owned(), Path::new("/project"));
-    let report = report_row(&ReportFacts::of(&inline, "sh"), &outcome);
+    let report = |run: &Record| {
+        report_row(
+            &ReportFacts::of(run, "sh").unwrap(),
+            &RunOutcome::of(run).unwrap(),
+        )
+    };
+    let command = command_run(run());
+    let running = launch_row(&command, &fire, "sh".to_owned(), Path::new("/project"));
     assert_eq!(
-        (running.checkout, report.checkout),
+        (running.checkout, report(&command).checkout),
         (Some("/project".into()), Some("/project".into()))
     );
-    let report = report_row(&ReportFacts::of(&run("deployed"), "sh"), &outcome);
-    assert_eq!(report.checkout, Some("/tree".into()));
-}
-
-fn ended(
-    ending: RunEnding,
-    cost_usd: Option<f64>,
-    acted: bool,
-) -> crate::store::workflow::RunOutcome {
-    crate::store::workflow::RunOutcome {
-        ending,
-        cost_usd,
-        acted,
-        reason: None,
-        quiet: false,
-    }
+    assert_eq!(report(&run()).checkout, Some("/tree".into()));
 }
 
 /// Mint a live record for the catalog task `name` under `root`, as `loop add` does: its
@@ -1267,21 +1317,19 @@ fn a_workflow_report_strikes_or_resets_once_per_run() {
     };
     super::super::instances::insert(&state, "nightly", &entry).unwrap();
     let (key, nightly) = bind(root.path(), "nightly");
-    let run = |state: &str, visits: serde_json::Value| -> crate::store::workflow::RunRecord {
-        serde_json::from_value(serde_json::json!({
-            "version":crate::store::workflow::VERSION, "id":crate::ids::WorkflowRunId::new(), "workflow":"nightly",
-            "origin":"inline", "task":"nightly", "loop_fire":FireId::new(&nightly), "spec_dir":"/spec",
-            "scope":{"kind":"worktree","path":root.path()}, "project_root":root.path(),
-            "created_at":"2026-01-01T00:00:00Z", "state":state, "node":"agent",
-            "entered_at":"2026-01-01T00:00:00Z", "visits":visits,
-            "deadline_fired":false, "next_seq":2, "terminal_at":"2026-01-01T00:01:00Z",
-            "loop_report":"owed"
-        }))
-        .unwrap()
+    let run = |ending: Ending, launches: u32| {
+        ended_run(
+            "nightly",
+            FireId::new(&nightly),
+            root.path(),
+            ending,
+            launches,
+        )
     };
-    let failed = run("failed", serde_json::json!({"agent": 1}));
+    let report = |run: &Record| report_run(&state, run, root.path());
+    let failed = run(failed("tests failed"), 1);
     for _ in 0..2 {
-        report_run(&failed, &ended(RunEnding::Failed, Some(0.75), true), None).unwrap();
+        report(&failed).unwrap();
         assert_eq!(
             super::super::strikes::load().unwrap().get(&key),
             Some(&1),
@@ -1295,24 +1343,19 @@ fn a_workflow_report_strikes_or_resets_once_per_run() {
         (
             row.result,
             row.run_id.as_deref(),
-            row.cost_usd,
+            row.error.as_deref(),
             row.acted,
             row.duration_ms
         ),
         (
             LoopRunResult::Failed,
             Some(failed.id.to_string().as_str()),
-            Some(0.75),
+            Some("tests failed"),
             Some(true),
             Some(60_000)
         )
     );
-    report_run(
-        &run("done", serde_json::json!({})),
-        &ended(RunEnding::Done, None, false),
-        None,
-    )
-    .unwrap();
+    report(&run(done(), 0)).unwrap();
     assert_eq!(
         super::super::strikes::load().unwrap().get(&key),
         None,
@@ -1320,67 +1363,34 @@ fn a_workflow_report_strikes_or_resets_once_per_run() {
     );
     let rows = task_records(&crate::disk::paths::logs_dir(), &nightly, Some(root.path()));
     assert_eq!(rows.last().map(|row| row.acted), Some(Some(false)));
-    report_run(
-        &run("canceled", serde_json::json!({})),
-        &ended(RunEnding::Canceled, None, false),
-        None,
-    )
-    .unwrap();
-    report_run(&failed, &ended(RunEnding::Failed, None, true), None).unwrap();
+    report(&run(Ending::Canceled, 0)).unwrap();
+    report(&failed).unwrap();
     assert_eq!(
         super::super::strikes::load().unwrap().get(&key),
         None,
         "cancel is neutral"
     );
 
-    // A quiet run collected again after a crash before its delete counts once, with another
-    // task's quiet collection between the two.
+    // A shell task's command run that ended done is quiet: collected again after a crash before
+    // its delete, it counts once, with another task's quiet collection between the two.
     super::super::instances::insert(&state, "other", &entry).unwrap();
     let (other_key, other_id) = bind(root.path(), "other");
-    let quiet = run("done", serde_json::json!({}));
-    let mut other = run("done", serde_json::json!({}));
-    other.task = Some("other".into());
-    other.loop_fire = Some(FireId::new(&other_id));
+    let quiet = command_run(run(done(), 0));
+    let other = command_run(ended_run(
+        "other",
+        FireId::new(&other_id),
+        root.path(),
+        done(),
+        0,
+    ));
     let logged = || task_records(&crate::disk::paths::logs_dir(), &nightly, Some(root.path()));
     let before = logged().len();
-    let outcome = crate::store::workflow::RunOutcome {
-        quiet: true,
-        ..ended(RunEnding::Done, None, false)
-    };
     for run in [&quiet, &other, &quiet] {
-        assert!(matches!(
-            report_run(run, &outcome, None),
-            Ok((Collected::Forgotten, _))
-        ));
+        assert!(matches!(report(run), Ok((Collected::Forgotten, _))));
     }
     let count = |key: &str| quiet_of(key).map(|q| q.count);
     assert_eq!((count(&key), count(&other_key)), (Some(1), Some(1)));
     assert_eq!(logged().len(), before, "a quiet run appends no row");
-
-    // A run this RimZ ended as stranded, which decodes once ended, reports one row and moves
-    // neither a strike nor the quiet streak, even with an outcome that says quiet.
-    let quiet_before = quiet_of(&key);
-    assert!(quiet_before.as_ref().is_some_and(|q| q.streak > 0));
-    for outcome in [ended(RunEnding::Failed, None, false), outcome] {
-        let mut stranded = run("failed", serde_json::json!({}));
-        stranded.stranded = true;
-        assert!(matches!(
-            report_run(&stranded, &outcome, None),
-            Ok((Collected::Reported(RunTransition::Recorded), _))
-        ));
-        let rows = logged();
-        assert_eq!(
-            rows.last().and_then(|row| row.run_id.as_deref()),
-            Some(stranded.id.as_str())
-        );
-    }
-    assert_eq!(logged().len(), before + 2);
-    assert_eq!(
-        super::super::strikes::load().unwrap().get(&key),
-        None,
-        "a stranded run strikes no task"
-    );
-    assert_eq!(quiet_of(&key), quiet_before);
 }
 
 #[test]
@@ -1402,30 +1412,25 @@ fn a_run_that_gave_up_on_capacity_reports_a_neutral_throttle_skip() {
     };
     super::super::instances::insert(&state, "nightly", &entry).unwrap();
     let (key, nightly) = bind(root.path(), "nightly");
-    let failed: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-        "version":crate::store::workflow::VERSION, "id":crate::ids::WorkflowRunId::new(), "workflow":"nightly",
-        "origin":"inline", "task":"nightly", "loop_fire":FireId::new(&nightly), "spec_dir":"/spec",
-        "scope":{"kind":"worktree","path":root.path()}, "project_root":root.path(),
-        "created_at":"2026-01-01T00:00:00Z", "state":"failed", "node":"@failed",
-        "entered_at":"2026-01-01T00:59:59Z", "visits":{},
-        "deadline_fired":false, "next_seq":2, "terminal_at":"2026-01-01T00:59:59Z",
-        "loop_report":"owed"
-    }))
-    .unwrap();
-    let gave_up = RunEnding::CapacityGaveUp {
-        waited_ms: 3_600_000,
-        reason: Some("2 agents open".into()),
-    };
-    report_run(&failed, &ended(gave_up, None, false), None).unwrap();
+    let reason = "the room held the launch past its give_up: 2 agents open";
+    let gave_up = ended_run(
+        "nightly",
+        FireId::new(&nightly),
+        root.path(),
+        Ending::Failed {
+            reason: reason.to_owned(),
+            step: Some(1),
+            failure: Some(serde_json::json!({"cause": "capacity", "reason": reason})),
+        },
+        0,
+    );
+    report_run(&state, &gave_up, root.path()).unwrap();
     let rows = task_records(&crate::disk::paths::logs_dir(), &nightly, Some(root.path()));
     assert_eq!(
         rows.iter()
             .map(|row| (row.result, row.error.as_deref()))
             .collect::<Vec<_>>(),
-        [(
-            LoopRunResult::ThrottleSkipped,
-            Some("gave up waiting for capacity after 1h; 2 agents open")
-        )]
+        [(LoopRunResult::ThrottleSkipped, Some(reason))]
     );
     assert_eq!(
         super::super::strikes::load().unwrap().get(&key),
@@ -1437,6 +1442,7 @@ fn a_run_that_gave_up_on_capacity_reports_a_neutral_throttle_skip() {
 #[test]
 fn only_a_done_run_keeps_its_checkout_held() {
     let root = tempfile::tempdir().unwrap();
+    let state = crate::StatePaths::for_project_root(root.path()).unwrap();
     let binding = Binding::for_task(
         "resident",
         super::super::catalog::TaskSource::Instance,
@@ -1447,41 +1453,37 @@ fn only_a_done_run_keeps_its_checkout_held() {
             .unwrap();
     let checkout = root.path().join("checkout");
     std::fs::create_dir_all(&checkout).unwrap();
-    for (run_state, acted, kept) in [
-        ("done", false, true),
-        ("failed", true, false),
-        ("failed", false, false),
-        ("canceled", false, false),
-        ("done", true, true),
-        ("canceled", true, false),
+    for (ending, acted, kept) in [
+        (done(), false, true),
+        (failed("exit 1"), true, false),
+        (failed("exit 1"), false, false),
+        (Ending::Canceled, false, false),
+        (done(), true, true),
+        (Ending::Canceled, true, false),
     ] {
-        let mark = FireMark::open(&task, crate::store::workflow::ScopeKind::Worktree);
-        let run: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-            "version":crate::store::workflow::VERSION, "id":crate::ids::WorkflowRunId::new(), "workflow":"resident",
-            "origin":"inline", "task":"resident", "loop_fire":mark.fire, "spec_dir":"/spec",
-            "scope":{"kind":"worktree","path":checkout}, "project_root":root.path(),
-            "created_at":"2026-01-01T00:00:00Z", "state":run_state, "node":"agent",
-            "entered_at":"2026-01-01T00:00:00Z", "visits":{},
-            "deadline_fired":false, "next_seq":2, "terminal_at":"2026-01-01T00:01:00Z",
-            "loop_report":"owed"
-        }))
-        .unwrap();
+        let mark = FireMark::open(
+            &task,
+            crate::harness::schedule::task_record::ScopeKind::Worktree,
+        );
+        let label = format!("{ending:?} acted={acted}");
+        let run = ended_run(
+            "resident",
+            mark.fire.clone(),
+            &checkout,
+            ending,
+            u32::from(acted),
+        );
         super::super::task_record_store::mutate(|records| {
             let record = records.get_mut(&task).unwrap();
             record.marks.insert(checkout.clone(), mark.clone());
         })
         .unwrap();
-        let ending = match run_state {
-            "done" => RunEnding::Done,
-            "failed" => RunEnding::Failed,
-            _ => RunEnding::Canceled,
-        };
-        report_run(&run, &ended(ending, None, acted), None).unwrap();
+        report_run(&state, &run, root.path()).unwrap();
         let records = super::super::task_record::load().unwrap();
         assert_eq!(
             records.get(&task).unwrap().marks[&checkout].holds_checkout(),
             kept,
-            "{run_state} acted={acted}"
+            "{label}"
         );
     }
 }
@@ -1494,7 +1496,10 @@ fn a_dead_print_fire_settles_launched_without_waiting_on_its_run() {
     let home = tempfile::tempdir().unwrap();
     let state = crate::StatePaths::for_project_root_under(home.path(), home.path()).unwrap();
     let task = TaskId::new();
-    let mut mark = FireMark::open(&task, crate::store::workflow::ScopeKind::Worktree);
+    let mut mark = FireMark::open(
+        &task,
+        crate::harness::schedule::task_record::ScopeKind::Worktree,
+    );
     mark.kind = Some(crate::config::LaunchKind::Agent);
     for status in [RunStatus::Running, RunStatus::Failed] {
         let mut run = RunRecord::new(
@@ -1516,111 +1521,4 @@ fn a_dead_print_fire_settles_launched_without_waiting_on_its_run() {
             "{status:?}"
         );
     }
-}
-
-/// A run a `runs` step started reports by writing its ending onto the starting run's attempt
-/// and marking its own report sent: a second collection changes nothing, and a parent that has
-/// left the attempt is not changed while the child's debt still settles.
-#[test]
-fn a_started_run_reports_its_ending_onto_the_runs_step_that_started_it_once() {
-    use crate::store::workflow::{self, JoinedEnding};
-    let home = tempfile::tempdir().unwrap();
-    let state = crate::StatePaths::for_project_root_under(home.path(), home.path()).unwrap();
-    let run = |id: &crate::ids::WorkflowRunId, fields: serde_json::Value| {
-        let mut value = serde_json::json!({
-            "version":workflow::VERSION, "id":id, "workflow":"build", "spec_dir":"/spec",
-            "scope":{"kind":"worktree","path":home.path()}, "project_root":home.path(),
-            "created_at":"2026-01-01T00:00:00Z", "state":"active", "node":"fan",
-            "entered_at":"2026-01-01T00:00:00Z", "visits":{"fan":1},
-            "deadline_fired":false, "next_seq":2
-        });
-        value
-            .as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
-        let record: workflow::RunRecord = serde_json::from_value(value).unwrap();
-        let guard = crate::disk::lock::WorkspaceLock::acquire(&state.workspace_lock).unwrap();
-        workflow::initialize(&state, &record, &guard).unwrap();
-        record
-    };
-    let child = |parent: &crate::ids::WorkflowRunId| {
-        run(
-            &crate::ids::WorkflowRunId::new(),
-            serde_json::json!({
-                "state":"failed", "terminal_at":"2026-01-01T00:01:00Z", "loop_report":"owed",
-                "starter":{"by":"run", "run":parent, "node":"fan"},
-                "outcome":{"ending":{"kind":"failed"}, "reason":"tests failed", "acted":true}
-            }),
-        )
-    };
-    let attempt = |runs: &[&crate::ids::WorkflowRunId]| {
-        serde_json::json!({
-            "kind":"workflow", "seq":1, "node":"fan", "visit":1,
-            "started_at":"2026-01-01T00:00:00Z", "host":{"pid":123, "start":"token"},
-            "runs":{"base":"abc123", "runs":runs.iter().map(|id| serde_json::json!({
-                "id":id, "workflow":"build"
-            })).collect::<Vec<_>>()}
-        })
-    };
-    let owes = |id: &crate::ids::WorkflowRunId| {
-        workflow::classify(&state.workflow(id))
-            .unwrap()
-            .header()
-            .is_some_and(|header| header.owes_report())
-    };
-    let parent_id = crate::ids::WorkflowRunId::new();
-    let failed = child(&parent_id);
-    let live = crate::ids::WorkflowRunId::new();
-    run(
-        &parent_id,
-        serde_json::json!({"attempt":attempt(&[&failed.id, &live])}),
-    );
-    let parent = state.workflow(&parent_id);
-    assert!(
-        owes(&failed.id),
-        "a started run owes its report until it is delivered"
-    );
-    try_collect_run(&state, &failed.id).unwrap();
-    let joined = workflow::load(&parent).unwrap();
-    let runs = &joined.attempt.as_ref().unwrap().runs.as_ref().unwrap().runs;
-    assert_eq!(
-        (
-            runs[0].ended.clone(),
-            runs[1].ended.clone(),
-            owes(&failed.id)
-        ),
-        (
-            Some(JoinedEnding {
-                ending: RunEnding::Failed,
-                reason: Some("tests failed".into()),
-                checkout: Some(home.path().into()),
-                branch: None,
-                notes: None,
-            }),
-            None,
-            false
-        )
-    );
-    try_collect_run(&state, &failed.id).unwrap();
-    assert_eq!(
-        workflow::load(&parent).unwrap(),
-        joined,
-        "a second collection changes nothing"
-    );
-
-    let left_id = crate::ids::WorkflowRunId::new();
-    let late = child(&left_id);
-    let left = run(
-        &left_id,
-        serde_json::json!({"node":"after", "attempt":null}),
-    );
-    try_collect_run(&state, &late.id).unwrap();
-    assert_eq!(
-        (
-            workflow::load(&state.workflow(&left_id)).unwrap(),
-            owes(&late.id)
-        ),
-        (left, false),
-        "a parent that left the attempt is not changed, and the late report is still sent"
-    );
 }

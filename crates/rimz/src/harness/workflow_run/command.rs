@@ -38,6 +38,14 @@ fn mine(record: &store::Record, number: u64, attempt: u32, me: &Process) -> bool
         })
 }
 
+/// The log a command step's host writes its command's stdout and stderr to.
+pub(super) fn output_log(
+    paths: &crate::disk::paths::WorkflowRunPaths,
+    number: u64,
+) -> std::path::PathBuf {
+    paths.step(number).join("output.log")
+}
+
 fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
     let me = run.room.me();
     let guard = WorkspaceLock::acquire(&run.state.workspace_lock)?;
@@ -61,9 +69,13 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
             dir: dir.clone(),
             files: files::copy_of(&run.paths.home, on_disk.files, open.parent),
         };
-        Some((open.clone(), on_disk.checkout.clone()))
+        Some((
+            open.clone(),
+            on_disk.checkout.clone(),
+            run.room.env(on_disk),
+        ))
     })?;
-    let Some((step, checkout)) = claim else {
+    let Some((step, checkout, room_env)) = claim else {
         return Ok(());
     };
     let Work::Command { files, .. } = &step.work else {
@@ -78,7 +90,8 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
         Some(cwd) => checkout.join(cwd),
         None => checkout,
     };
-    let env = BTreeMap::from([
+    let mut env = BTreeMap::from_iter(room_env);
+    env.extend([
         ("RIMZ_WORKFLOW_DIR".to_owned(), dir.display().to_string()),
         (
             "RIMZ_WORKFLOW_FILES".to_owned(),
@@ -86,7 +99,7 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
         ),
         ("RIMZ_WORKFLOW_RUN".to_owned(), run.id.as_str().to_owned()),
     ]);
-    let log = dir.join("output.log");
+    let log = output_log(&run.paths, number);
     let file = std::fs::File::create(&log)?;
     let expired = || step.expires.is_some_and(|at| run.room.now() >= at);
     // A record that does not read now is no sign the step moved: the next poll reads it again.
@@ -163,7 +176,9 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
                 .and_then(Value::as_str)
                 .unwrap_or("?");
             let reason = format!("the call ran past its timeout of {timeout}");
-            failed(&failure(&step, Cause::Timeout, reason))
+            let mut failure = failure(&step, Cause::Timeout, reason);
+            failure.output = Some(output);
+            failed(&failure)
         }
         Ok(outcome) => {
             let stdout = outcome.stdout().unwrap_or_default().to_owned();

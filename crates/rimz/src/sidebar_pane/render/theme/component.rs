@@ -54,17 +54,13 @@ pub(crate) enum Component {
     PipelinePassed,
     /// A hollow future dot for a stage this run already entered: shape says not done, tone says been there.
     PipelineRevisited,
-    /// The workflow name leading a workflow strip (`meta`).
+    /// The workflow name leading a workflow run's line (`meta`).
     WorkflowBadge,
-    /// The `╰─` connector from a detour's parent to the current detour node (`faint`).
-    WorkflowDetour,
-    /// A workflow node's `×N` visit count while its cap still has room (`muted`).
-    WorkflowVisits,
-    /// A `×N` visit count whose cap is used up (`warn`).
-    WorkflowVisitsCapped,
-    /// The no-card state word on an active workflow strip (`body`).
+    /// The `+N` count of a run line's other open steps (`muted`).
+    WorkflowOpenSteps,
+    /// The no-card word on a workflow run's line: what its step waits on (`body`).
     WorkflowState,
-    /// The `parked` word on a parked workflow strip, kept after notice dismissal (`warn`).
+    /// The `asking` word on a run's line whose step waits on the user (`warn`).
     WorkflowParked,
     /// The `#N` linked-PR badge after a worktree name — steady cool link tone;
     /// state stays on the right marker.
@@ -253,9 +249,7 @@ impl Component {
         Component::PipelinePassed,
         Component::PipelineRevisited,
         Component::WorkflowBadge,
-        Component::WorkflowDetour,
-        Component::WorkflowVisits,
-        Component::WorkflowVisitsCapped,
+        Component::WorkflowOpenSteps,
         Component::WorkflowState,
         Component::WorkflowParked,
         Component::WorktreePrBadge,
@@ -348,15 +342,16 @@ impl Component {
             LaneSpine | EntrySpine => palette.selection,
             WorktreeHeader | BranchDelta | WorkflowState | StallWord | NotTrackedFix
             | EntryAgentName => palette.body,
-            WorktreePristine | WindowSmall | WorkflowDetour | StallSeparator | BudgetSpent
-            | UploadTrack | EntryParkedBg | SubagentInert => palette.faint,
+            WorktreePristine | WindowSmall | StallSeparator | BudgetSpent | UploadTrack
+            | EntryParkedBg | SubagentInert => palette.faint,
             WorktreePrConflict | StallLeadActive | StallFigure | RoomModeMark => palette.caution,
             ProcMem | CacheRead | RemoteControl | WorktreeCiPassing | PipelinePassed => {
                 palette.good
             }
             WorktreeReconciling | Compaction | WorktreeCiPending | PipelineRevisited
-            | ThrottleNotice | WorkflowVisitsCapped | WorkflowParked | PaneNotice | BookingFix
-            | UploadFailed => palette.warn,
+            | ThrottleNotice | WorkflowParked | PaneNotice | BookingFix | UploadFailed => {
+                palette.warn
+            }
             WorktreePrBadge | WorktreePrOpen | StoreLabel | TokenTotal | ProcCpu | WindowLarge
             | MessageQueued => palette.cool,
             TeamLabel | SubagentHeader | WaitHeader | BookedHeader | LaunchedHeader | ProcIo
@@ -369,7 +364,7 @@ impl Component {
             BudgetExhausted => palette.budget_exhausted,
             FastMode => palette.fast_mode(),
             WorktreeQualifier | WorktreeBranchName | WorktreeMerged | InactiveChip
-            | WindowMedium | RemoteControlOff | ContextCompacted | WorkflowVisits
+            | WindowMedium | RemoteControlOff | ContextCompacted | WorkflowOpenSteps
             | StallLeadFading | StallFading | StallOverflow | NotTrackedSuffix | NotTrackedTip
             | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded | LaunchedStarting
             | EntryLane | EntryTeamTag | EntryStage | CardClosing | DelegationPager

@@ -171,28 +171,27 @@ pub(in crate::sidebar_pane::render) fn worktree_group_lines_windowed(
         block.push_with_regions(Line::default(), header_target, []);
     }
     let rows = visible_group.rows(roster);
-    let workflow_owner = group
-        .workflow_owner()
-        .and_then(|owner| rows.iter().position(|row| row.id == owner.id));
-    if let Some(run) = group.workflow.as_ref().filter(|_| !folded) {
-        if walk.contains(block.lines.len()) {
-            let line = with_gutter(
-                ctx.theme,
-                workflow_line(
-                    ctx,
-                    run,
-                    workflow_owner.and_then(|index| rows[index].status()),
-                ),
-                lane,
-                None,
-                ctx.width,
-            );
-            let target =
-                workflow_owner.map(|index| (0..u16::MAX, HitTarget::Row(first_row + index)));
-            block.push_with_regions(line, None, target);
-        } else {
+    let owner_of = |run| {
+        group
+            .workflow_owner(run)
+            .and_then(|owner| rows.iter().position(|row| row.id == owner.id))
+    };
+    let workflow_owner = group.workflows.iter().find_map(owner_of);
+    for run in group.workflows.iter().filter(|_| !folded) {
+        if !walk.contains(block.lines.len()) {
             block.push_inert(Line::default());
+            continue;
         }
+        let owner = owner_of(run);
+        let line = with_gutter(
+            ctx.theme,
+            workflow_line(ctx, run, owner.and_then(|index| rows[index].status())),
+            lane,
+            None,
+            ctx.width,
+        );
+        let target = owner.map(|index| (0..u16::MAX, HitTarget::Row(first_row + index)));
+        block.push_with_regions(line, None, target);
     }
     debug_assert!(
         workflow_owner.is_none_or(|index| index == 0),

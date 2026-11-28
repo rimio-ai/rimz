@@ -91,7 +91,7 @@ fn mark(at: Timestamp, kind: Option<LaunchKind>, target: &str) -> FireMark {
         report: None,
         once: false,
         run: None,
-        scope: crate::store::workflow::ScopeKind::Project,
+        scope: crate::harness::schedule::task_record::ScopeKind::Project,
         result: Some(LoopRunResult::Launched),
         kind,
         target: Some(target.to_owned()),

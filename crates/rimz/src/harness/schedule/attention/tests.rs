@@ -436,7 +436,10 @@ fn a_fired_booking_with_a_gone_checkout_is_finished() {
     );
     super::super::task_record_store::mutate(|records| {
         let task = id_of(name);
-        let mark = FireMark::open(&task, crate::store::workflow::ScopeKind::Worktree);
+        let mark = FireMark::open(
+            &task,
+            crate::harness::schedule::task_record::ScopeKind::Worktree,
+        );
         records.get_mut(&task).unwrap().marks.insert(checkout, mark);
     })
     .unwrap();
@@ -446,35 +449,42 @@ fn a_fired_booking_with_a_gone_checkout_is_finished() {
 
 type Room = (PathBuf, StatePaths, RuntimePaths);
 
-/// A workflow run of `task` scoped to `project_root`, in `state` since `created_at`.
-fn run_record(task: &str, project_root: &Path, state: &str, created_at: Timestamp) -> RunRecord {
-    serde_json::from_value(serde_json::json!({
-        "version": crate::store::workflow::VERSION, "id": crate::ids::WorkflowRunId::new(),
-        "workflow": "review", "task": task, "loop_fire": FireId::new(&id_of(task)),
-        "spec_dir": "/definitions/review",
-        "scope": {"kind": "worktree", "path": project_root},
-        "project_root": project_root, "created_at": created_at, "entered_at": created_at,
-        "state": state, "node": "check", "visits": {},
-        "deadline_fired": false, "next_seq": 1,
-    }))
-    .unwrap()
-}
-
-/// A shell decline's resident retry, waiting inside its run.
-fn sleeping(mut run: RunRecord) -> RunRecord {
-    run.wait = Some(
-        serde_json::from_value(serde_json::json!({
-            "node": "recheck-check", "outcome": "sleeping", "first": run.created_at,
-            "last": run.created_at, "count": 1, "recheck_at": null,
-        }))
-        .unwrap(),
-    );
+/// A workflow run a fire of `task` started in `checkout` at `created_at`: live, or ended
+/// when `state` is `failed`.
+fn run_record(task: &str, checkout: &Path, state: &str, created_at: Timestamp) -> Record {
+    let mut run = Record::sample(crate::ids::WorkflowRunId::new(), checkout)
+        .task_started(task, FireId::new(&id_of(task)));
+    run.created_at = created_at;
+    if state == "failed" {
+        run.ended = Some(crate::store::workflow_run::Ended {
+            ending: crate::store::workflow_run::Ending::Canceled,
+            at: created_at,
+            open: Vec::new(),
+        });
+    }
     run
 }
 
-fn seed_run(room: &Room, run: RunRecord) {
-    let guard = crate::disk::lock::WorkspaceLock::acquire(&room.1.workspace_lock).unwrap();
-    crate::store::workflow::initialize(&room.1, &run, &guard).unwrap();
+/// A run whose one step the room holds.
+fn sleeping(run: Record) -> Record {
+    let since = run.created_at;
+    run.with_step(
+        1,
+        "recheck",
+        Work::Held {
+            since,
+            hold: crate::store::workflow_run::Hold::Room {
+                reason: "capacity".to_owned(),
+                kind: Some(HoldKind::Capacity),
+            },
+        },
+    )
+}
+
+fn seed_run(room: &Room, run: Record) {
+    let paths = room.1.workflow_run(&run.id);
+    std::fs::create_dir_all(&paths.home).unwrap();
+    std::fs::write(&paths.record, serde_json::to_vec(&run).unwrap()).unwrap();
 }
 
 #[test]
@@ -559,22 +569,9 @@ fn a_run_in_progress_holds_back_only_the_failure_it_follows() {
             Box::new(|room: &Room| seed_run(room, run_record(name, &room.0, "active", failed_at))),
         ),
         (
-            "a parked run",
-            Box::new(|room: &Room| seed_run(room, run_record(name, &room.0, "parked", later))),
-        ),
-        (
             "another task's run",
             Box::new(|room: &Room| {
                 seed_run(room, run_record("other-task", &room.0, "active", later))
-            }),
-        ),
-        (
-            "a run under another root",
-            Box::new(|room: &Room| {
-                seed_run(
-                    room,
-                    run_record(name, &room.0.join("elsewhere"), "active", later),
-                )
             }),
         ),
     ] {
@@ -592,8 +589,8 @@ fn a_run_in_progress_is_the_lock_or_an_active_run_after_the_acting_result() {
         run_record("task", root, "active", after(3)),
         run_record("task", root, "active", after(2)),
     ];
-    let read = |lock: Option<u32>, runs: &[RunRecord], acting_at| {
-        run_in_progress(lock, runs, Some(&id_of("task")), root, acting_at)
+    let read = |lock: Option<u32>, runs: &[Record], acting_at| {
+        run_in_progress(lock, runs, Some(&id_of("task")), acting_at)
     };
     assert_eq!(
         read(None, std::slice::from_ref(&waiting), Some(acting_at)),
@@ -619,12 +616,11 @@ fn a_run_in_progress_is_the_lock_or_an_active_run_after_the_acting_result() {
         "the held run lock is a run in progress, with or without a run record"
     );
     assert_eq!(read(Some(7), &runs, None), Some(InProgress::Locked(7)));
-    // With no acting result (a first fire), every active run of the task counts, and the
+    // With no acting result (a first fire), every live run of the task counts, and the
     // exclusions that need no cutoff still hold.
     let first = [
-        run_record("task", root, "parked", after(-9)),
+        run_record("task", root, "failed", after(-9)),
         run_record("other-task", root, "active", after(-9)),
-        run_record("task", Path::new("/elsewhere"), "active", after(-9)),
         run_record("task", root, "active", after(-8)),
     ];
     assert_eq!(
@@ -635,11 +631,7 @@ fn a_run_in_progress_is_the_lock_or_an_active_run_after_the_acting_result() {
         }),
         "a first fire's run reads in progress"
     );
-    assert_eq!(
-        read(None, &first[..3], None),
-        None,
-        "parked, foreign, elsewhere"
-    );
+    assert_eq!(read(None, &first[..2], None), None, "ended, foreign");
     assert!(InProgress::<u32>::Locked(7).executing());
     assert!(
         !InProgress::<u32>::Run {

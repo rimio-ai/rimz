@@ -17,8 +17,9 @@ use crate::store::workflow_run::{Process, Record};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Admit {
     Go,
-    /// Not now, for this reason: the profile's headroom, the machine's caps.
-    Hold(String),
+    /// Not now, for this reason: the profile's headroom, the machine's caps; with the kind of
+    /// the machine gate's hold when that gate held it.
+    Hold(String, Option<crate::ids::HoldKind>),
     /// Never, in this sentence.
     Refuse(String),
 }
@@ -98,6 +99,13 @@ pub(crate) trait Room {
     fn book(&self, run: &WorkflowRunId, object: &Value) -> Result<String, String>;
     /// The directory of the installed workflow `name`.
     fn installed(&self, name: &str) -> Option<PathBuf>;
+    /// What the environment of each command of the run `record` adds, beside the step's own:
+    /// a task-started run's fire and room pin. Read under the lock, so it reads only the record
+    /// and the room's workspace record.
+    fn env(&self, record: &Record) -> Vec<(String, String)> {
+        let _ = record;
+        Vec::new()
+    }
     /// The run's record moved from `before` to `after` in one publish: what the room records
     /// or reports of a settled step or an ending is its own.
     fn published(&self, before: &Record, after: &Record) {

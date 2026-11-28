@@ -41,8 +41,8 @@ pub(super) struct Request<'a> {
     pub(super) trigger: &'a str,
     pub(super) booked_by: &'a [LaunchedBy],
     pub(super) on: Option<crate::config::CheckOn>,
-    /// A workflow fire's start, handed over as `--loop-fire-json`.
-    pub(super) start: Option<&'a crate::harness::workflow::TaskStart>,
+    /// A workflow fire's starter, handed over as `--loop-fire-json`.
+    pub(super) start: Option<&'a crate::store::workflow_run::Starter>,
 }
 
 /// A spawned launch child the fire waits on.
@@ -54,8 +54,7 @@ pub(super) struct Spawned {
 /// How the fire's wait on its launch child ended.
 pub(super) enum Ended {
     /// The child exited with `code` (none when a signal ended it), leaving `tail` in its log
-    /// and, for a `workflow run` child, the id it printed: the run it published, or on exit 122
-    /// the live run that refused it.
+    /// and, for a `workflow run` child, the id of the run it published, which it printed.
     Exited {
         code: Option<i32>,
         tail: String,

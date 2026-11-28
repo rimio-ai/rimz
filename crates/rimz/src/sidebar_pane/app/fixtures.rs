@@ -207,7 +207,7 @@ pub(crate) fn snapshot_with_panes(ws: &WorkspaceId, panes: Vec<PaneRef>) -> Side
         team: None,
         cohort_effort: None,
         pipeline: None,
-        workflow: None,
+        workflows: Vec::new(),
         status_counts: Vec::new(),
         rows: panes
             .into_iter()
@@ -297,7 +297,7 @@ pub(crate) fn agent_snapshot(ws: &WorkspaceId) -> SidebarSnapshot {
         team: None,
         cohort_effort: None,
         pipeline: None,
-        workflow: None,
+        workflows: Vec::new(),
         status_counts: vec![crate::store::snapshot::SidebarStatusCount {
             status: crate::agents::AgentStatus::Idle,
             count: 1,

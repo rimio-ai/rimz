@@ -1077,11 +1077,6 @@ kind = "item"
 key = "launcher::trust::TrustRefusal"
 reason = "The workflow host turns a launch refused only on trust the user clears in place (hooks, folder) into the run's trust wait, with each fix as its detail."
 
-[[verdict]]
-kind = "item"
-key = "launcher::trust::workflow_start_problems"
-reason = "workflow run refuses before creating anything from the same typed hook and folder read each step and judge launch takes."
-
 [[module]]
 path = "crates/rimz/src/agents/park.rs"
 # Spent-child CLI parity shares durable park projection without reaching store or harness.
@@ -2767,7 +2762,11 @@ path = "crates/rimz/src/harness"
 # The run engine's entries, its `Room` seam, the pin, the pass argv, the shared `duration`
 # grammar, the start throttle's `StepGate` and `admit_step`, and the run's `wake_workflow_run`:
 # what the launcher's production room and facade call (+26).
-surface-budget = 1536
+# `attention::started_by`, `run_log::collect_script_run`, `shell_task::{TaskCommand,
+# on_task_command}`, and `task_record::ScopeKind`: a loop task's run on the script engine, read
+# by the loop views and started by the launcher the binary registers; `run_log::report_text`, the
+# words of a run's ending its agent starter and its fire's booker are sent (+3 net).
+surface-budget = 1539
 
 [[verdict]]
 kind = "item"
@@ -2977,17 +2976,17 @@ reason = "The one body of the NEEDS YOU priority and reason texts."
 [[verdict]]
 kind = "item"
 key = "harness::schedule::attention::parked_overrides"
-reason = "The parked override: a parked run replaces only a lost watcher."
+reason = "The asking override: a run asking the user replaces only a lost watcher."
 
 [[verdict]]
 kind = "item"
 key = "harness::schedule::attention::run_summary"
-reason = "The one wording of a workflow run's summary line, parked runs included."
+reason = "The one wording of a workflow run's summary line, asking runs included."
 
 [[verdict]]
 kind = "item"
 key = "harness::schedule::attention::parked_words"
-reason = "The parked reason's wording, shared by the verdict and the list's clipped cell."
+reason = "The asking reason's wording, shared by the verdict and the list's clipped cell."
 
 [[verdict]]
 kind = "item"
@@ -3228,7 +3227,8 @@ path = "crates/rimz/src/ids.rs"
 # TaskId and FireId (new, parse, task) name a loop task and its fires (+3).
 # MessageId::shown, AskId::shown, MessageToken, AskToken (parse, newest) and InvalidIdToken give
 # the CLI the short ids agents read and type back (+9).
-surface-budget = 109
+# MessageId::derived gives a message a writer may deliver again one id, which the queue takes once.
+surface-budget = 110
 
 [[module]]
 path = "crates/rimz/src/lane.rs"
@@ -5026,7 +5026,12 @@ path = "crates/rimz/src/store"
 # (+8).
 # `Pin`, `Starter`, `Record::owed`, `waits_on_user`, and `list`: the launch pin, who started a
 # run, its report debt, the user-wait predicate, and the listing the tick and views read (+5).
-surface-budget = 770
+# `Starter::{is_agent, fire}`, `Record::{give_up, runs_task_command}`, `Origin::label`,
+# `StepAgents` with `new`, `agent`, and `asking`, and `unended_under`: the starter, hold, and
+# user-wait readings the loop views, owed reports, the sidebar, and worktree protection share,
+# less the old sidebar node types (+9 net).
+# `Record::{needs_tick, place}`: whether the tick wakes a run, and where a step reads and runs (+2).
+surface-budget = 780
 
 [[verdict]]
 kind = "item"
@@ -5863,7 +5868,7 @@ reason = "Store checkpoints publish into existing, validated runtime directories
 [[module]]
 path = "crates/rimz/src/store/gc"
 # The lifetime-class sweeps read owner liveness (store::runtime, agents), ended rows
-# (store::snapshot), and run status (store::run, store::workflow) to apply the owned-class grace.
+# (store::snapshot), and run status (store::run, store::workflow, store::workflow_run) to apply the owned-class grace.
 allowed-dependencies = [
     "(crate)",
     "agents",
@@ -5877,6 +5882,8 @@ allowed-dependencies = [
     "store::runtime",
     "store::snapshot",
     "store::workflow",
+    # An ended script run's home is collected past the owned grace, and a live one holds its notes.
+    "store::workflow_run",
     "wakeup",
     "workspace",
 ]
@@ -6685,7 +6692,9 @@ allowed-dependencies = [
 # `create`, `host`, `strike_report`, `advance_args`, `host_args`, and the `Room` seam (`Room`,
 # `Admit`, `Launched`, `Look`, `Seen`, `LaunchEnding`, `Pin`): what the launcher's room and facade
 # call (+11).
-surface-budget = 17
+# `cancel_args` and `release`: the cancel argv a fire's stop spawns and the detach of a removed
+# task's live runs (+2).
+surface-budget = 19
 
 [[module]]
 path = "crates/rimz/src/harness/check_run"
@@ -6872,6 +6881,8 @@ allowed-dependencies = [
     "harness::task_login",
     "harness::when",
     "harness::workflow",
+    # `loop stop` cancels a fire's workflow run through the argv the run engine owns.
+    "harness::workflow_run",
     "ids",
     "store",
     "store::writer",

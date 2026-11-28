@@ -236,12 +236,12 @@ fn sort_waits(waits: &mut [PendingWait]) {
 /// it a report.
 pub(crate) fn project_workflow_waits(
     snapshot: &mut SidebarSnapshot,
-    records: &[crate::store::workflow::RunRecord],
+    records: &[crate::store::workflow_run::Record],
 ) {
     let owed: Vec<_> = records
         .iter()
-        .filter(|record| record.report == crate::store::workflow::ReportMark::Owed)
-        .filter_map(|record| Some((record, record.starter.as_ref()?)))
+        .filter(|record| record.report)
+        .map(|record| (record, &record.starter))
         .collect();
     let waits: Vec<Vec<PendingWait>> = snapshot
         .agents
@@ -254,7 +254,7 @@ pub(crate) fn project_workflow_waits(
                     name: record.id.to_string(),
                     armed_at: Some(record.created_at),
                     trigger: PendingWaitTrigger::Workflow {
-                        workflow: record.workflow.clone(),
+                        workflow: record.origin.label(),
                     },
                 })
                 .collect()

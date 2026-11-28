@@ -23,10 +23,6 @@ pub(super) struct AssistRollup {
     #[serde(skip_serializing_if = "is_zero")]
     pub(super) workflow_steps: usize,
     #[serde(skip_serializing_if = "is_zero")]
-    pub(super) workflow_routes: usize,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub(super) workflow_parks: usize,
-    #[serde(skip_serializing_if = "is_zero")]
     pub(super) workflow_ends: usize,
     pub(super) port_forwards: usize,
     pub(super) link_opens: usize,
@@ -128,29 +124,11 @@ pub(super) enum AssistEvent {
         handle: Option<String>,
         run_id: Option<rimz::ids::RunId>,
     },
-    WorkflowRoute {
-        at: Timestamp,
-        run: rimz::ids::WorkflowRunId,
-        workflow: String,
-        node: String,
-        outcome: String,
-        to: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        count: Option<u64>,
-    },
-    WorkflowPark {
-        at: Timestamp,
-        run: rimz::ids::WorkflowRunId,
-        workflow: String,
-        node: String,
-        reason: rimz::store::workflow::ParkReason,
-        text: Option<String>,
-    },
     WorkflowEnd {
         at: Timestamp,
         run: rimz::ids::WorkflowRunId,
         workflow: String,
-        state: rimz::store::workflow::RunState,
+        state: String,
     },
     Molt {
         at: Timestamp,
@@ -496,8 +474,6 @@ impl AssistStats {
                 AssistEvent::LinkOpen { .. } => rollup.link_opens += 1,
                 AssistEvent::WorkflowStart { .. } => rollup.workflow_starts += 1,
                 AssistEvent::WorkflowStep { .. } => rollup.workflow_steps += 1,
-                AssistEvent::WorkflowRoute { .. } => rollup.workflow_routes += 1,
-                AssistEvent::WorkflowPark { .. } => rollup.workflow_parks += 1,
                 AssistEvent::WorkflowEnd { .. } => rollup.workflow_ends += 1,
                 AssistEvent::Molt { .. } => rollup.molts += 1,
                 AssistEvent::ResidentLaunch { .. } => rollup.resident_launches += 1,
@@ -622,8 +598,6 @@ impl AssistEvent {
             | Self::IdleStopWithdrawn { .. }
             | Self::WorkflowStart { .. }
             | Self::WorkflowStep { .. }
-            | Self::WorkflowRoute { .. }
-            | Self::WorkflowPark { .. }
             | Self::WorkflowEnd { .. }
             | Self::JudgeDecline { .. }
             | Self::ResidentLaunch { .. }
@@ -651,8 +625,6 @@ impl AssistEvent {
             Self::UntrustedCwdFallback { .. } => "untrusted_cwd_fallbacks",
             Self::WorkflowStart { .. } => "workflow_starts",
             Self::WorkflowStep { .. } => "workflow_steps",
-            Self::WorkflowRoute { .. } => "workflow_routes",
-            Self::WorkflowPark { .. } => "workflow_parks",
             Self::WorkflowEnd { .. } => "workflow_ends",
             Self::Molt { .. } => "molts",
             Self::JudgeDecline { .. } => "judge_declines",
@@ -780,36 +752,6 @@ impl AssistEvent {
                 seq,
                 handle,
                 run_id,
-            },
-            Assist::WorkflowRoute {
-                run,
-                workflow,
-                node,
-                outcome,
-                to,
-                count,
-            } => Self::WorkflowRoute {
-                at: record.at,
-                run,
-                workflow,
-                node,
-                outcome,
-                to,
-                count,
-            },
-            Assist::WorkflowPark {
-                run,
-                workflow,
-                node,
-                reason,
-                text,
-            } => Self::WorkflowPark {
-                at: record.at,
-                run,
-                workflow,
-                node,
-                reason,
-                text,
             },
             Assist::WorkflowEnd {
                 run,
@@ -1268,8 +1210,6 @@ impl AssistEvent {
             | Self::Molt { at, .. }
             | Self::WorkflowStart { at, .. }
             | Self::WorkflowStep { at, .. }
-            | Self::WorkflowRoute { at, .. }
-            | Self::WorkflowPark { at, .. }
             | Self::WorkflowEnd { at, .. }
             | Self::StallNotice { at, .. }
             | Self::StallNudge { at, .. }
@@ -1458,9 +1398,7 @@ enum RepeatKey<'a> {
     Judge(&'a str),
     Resident(&'a [String]),
     Step(&'a str),
-    Route(&'a str, &'a str, &'a str),
-    Park(&'a str, rimz::store::workflow::ParkReason),
-    End(rimz::store::workflow::RunState),
+    End(&'a str),
     Forward(Option<u16>),
     Link(&'a str, &'a str),
     Redeem(RedeemReason, Option<&'a str>),
@@ -1496,8 +1434,6 @@ impl AssistEvent {
             | Self::ResidentLaunch { task, checkout, .. } => RepeatSubject::Loop(task, checkout),
             Self::WorkflowStart { run, .. }
             | Self::WorkflowStep { run, .. }
-            | Self::WorkflowRoute { run, .. }
-            | Self::WorkflowPark { run, .. }
             | Self::WorkflowEnd { run, .. } => RepeatSubject::Workflow(run),
             Self::PortForward { host, remote, .. } => RepeatSubject::Forward(host, *remote),
             Self::LinkOpen { host, .. } => RepeatSubject::Link(host),
@@ -1574,14 +1510,9 @@ impl AssistEvent {
             Self::JudgeDecline { profile, .. } => RepeatKey::Judge(profile),
             Self::ResidentLaunch { stopped, .. } => RepeatKey::Resident(stopped),
             Self::WorkflowStep { step, .. } => RepeatKey::Step(step),
-            Self::WorkflowRoute { count: Some(_), .. } => return None,
             // Each rebuild names its own days and dollars, so none repeats another.
             Self::SpendRebuild { .. } => return None,
-            Self::WorkflowRoute {
-                node, outcome, to, ..
-            } => RepeatKey::Route(node, outcome, to),
-            Self::WorkflowPark { node, reason, .. } => RepeatKey::Park(node, *reason),
-            Self::WorkflowEnd { state, .. } => RepeatKey::End(*state),
+            Self::WorkflowEnd { state, .. } => RepeatKey::End(state),
             Self::PortForward { local, .. } => RepeatKey::Forward(*local),
             Self::LinkOpen {
                 scheme, url_host, ..
@@ -1791,11 +1722,7 @@ pub(super) fn category_entries(
     row(
         "Workflow:",
         "workflow",
-        rollup.workflow_starts
-            + rollup.workflow_steps
-            + rollup.workflow_routes
-            + rollup.workflow_parks
-            + rollup.workflow_ends,
+        rollup.workflow_starts + rollup.workflow_steps + rollup.workflow_ends,
         None,
     );
     row("Resident launches:", "resident_launches", launches, None);
@@ -1962,33 +1889,10 @@ fn row_benefit_line(
             step,
             visit,
             ..
-        } => format!("{time} workflow {workflow} {step} launched (visit {visit})"),
-        AssistEvent::WorkflowRoute {
-            workflow,
-            node,
-            outcome,
-            to,
-            count,
-            ..
-        } => match count {
-            Some(count) => format!("{time} workflow {workflow} {node} waited {outcome} ×{count}"),
-            None => format!("{time} workflow {workflow} {node} said {outcome} → {to}"),
-        },
-        AssistEvent::WorkflowPark {
-            workflow,
-            node,
-            reason,
-            text,
-            ..
-        } => format!(
-            "{time} workflow {workflow} {node} parked: {}{}",
-            reason.as_str(),
-            text.as_ref()
-                .map_or_else(String::new, |text| format!(": {}", first_line(text)))
-        ),
+        } => format!("{time} workflow {workflow} {step} ran (visit {visit})"),
         AssistEvent::WorkflowEnd {
             workflow, state, ..
-        } => format!("{time} workflow {workflow} {}", state.as_str()),
+        } => format!("{time} workflow {workflow} {state}"),
         AssistEvent::Molt {
             label,
             successor_label,
@@ -2496,8 +2400,6 @@ fn forensic_row_line(event: &AssistEvent, zone: &jiff::tz::TimeZone, benefit: &s
         }
         AssistEvent::WorkflowStart { run, .. }
         | AssistEvent::WorkflowStep { run, .. }
-        | AssistEvent::WorkflowRoute { run, .. }
-        | AssistEvent::WorkflowPark { run, .. }
         | AssistEvent::WorkflowEnd { run, .. } => format!("{at} {benefit} · run {run}"),
         AssistEvent::Molt {
             kind,

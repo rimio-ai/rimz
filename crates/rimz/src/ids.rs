@@ -925,6 +925,17 @@ impl MessageId {
         Self(new_short_id(MESSAGE_ID_PREFIX))
     }
 
+    /// The one id of the message `key` names, ordered at `at`: a writer that delivers that
+    /// message again derives the same id, which the queue takes once.
+    pub(crate) fn derived(at: jiff::Timestamp, key: &str) -> Self {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(key.as_bytes());
+        let suffix = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+        let millis = u64::try_from(at.as_millisecond()).unwrap_or(0) & ((1 << 48) - 1);
+        let sortable = (u128::from(millis) << 32) | u128::from(suffix);
+        Self(encode_short_id(MESSAGE_ID_PREFIX, sortable))
+    }
+
     pub(crate) fn successor(&self) -> Self {
         // Constructors validate the 80-bit token; 48-bit milliseconds cannot wrap in the supported wall-clock range.
         let value = u128::from_str_radix(&self.0[MESSAGE_ID_PREFIX.len()..], 32)

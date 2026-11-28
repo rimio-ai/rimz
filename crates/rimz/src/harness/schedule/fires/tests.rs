@@ -37,7 +37,7 @@ fn opened(task: &TaskId) -> (TaskRecord, FireId) {
             report: None,
             once: true,
             run: None,
-            scope: crate::store::workflow::ScopeKind::Worktree,
+            scope: crate::harness::schedule::task_record::ScopeKind::Worktree,
             result: None,
             kind: None,
             target: None,

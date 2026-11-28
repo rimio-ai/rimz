@@ -540,7 +540,7 @@ fn live_group_key(group: &SidebarWorktreeGroup) -> GroupRankKey {
     // Active project work leads external, then inactive groups. Only
     // actionable groups use urgency. Unlanded groups lead landed ones after
     // urgency; members lead rowless groups within each slice. Rowless runs
-    // rank by node entry rather than agent clocks, and a rowless group with no
+    // rank by their oldest run's start rather than agent clocks, and a rowless group with no
     // run (one an open pull request holds) follows them by label.
     group_sort_key(
         group.rows.iter().map(row_rank_facts),
@@ -549,7 +549,7 @@ fn live_group_key(group: &SidebarWorktreeGroup) -> GroupRankKey {
         group_landed(group),
         group.root_lane,
         &group.label,
-        group.workflow.as_ref().map(|run| run.entered_at),
+        group.workflows.iter().map(|run| run.created_at).min(),
     )
 }
 
@@ -590,7 +590,7 @@ fn group_sort_key<'a>(
     landed: bool,
     root_lane: bool,
     label: &str,
-    run_entered_at: Option<jiff::Timestamp>,
+    run_started_at: Option<jiff::Timestamp>,
 ) -> GroupRankKey {
     let mut urgency = 0;
     let mut newest_registration = None;
@@ -625,7 +625,7 @@ fn group_sort_key<'a>(
         rowless,
         newest: StartKey::from(
             if rowless {
-                run_entered_at
+                run_started_at
             } else if inactive {
                 agent_activity.or(process_activity)
             } else {

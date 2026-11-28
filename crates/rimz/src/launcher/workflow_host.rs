@@ -16,7 +16,7 @@ use crate::harness::throttle::{StepGate, Turn};
 use crate::harness::workflow_run::{Admit, LaunchEnding, Launched, Look, Pin, Room, Seen};
 use crate::ids::{RunId, WorkflowRunId};
 use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
-use crate::store::workflow_run::{Ending, Origin, Process, Record, Starter};
+use crate::store::workflow_run::{Process, Record, Starter};
 use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
 
 /// One admission group: the provider kind, the account, and how many agents a call starts on it.
@@ -155,6 +155,19 @@ impl WorkflowRoom {
             }
             other => return Err(format!("the room launches no `{}` step", other.as_str())),
         };
+        let mut launch = launch;
+        let fire = self.task_fire();
+        if let Some(fire) = &fire {
+            if let (Some(evidence), Some(prompt)) = (&fire.evidence, launch.prompt.as_mut())
+                && !prompt.trim().is_empty()
+            {
+                prompt.push_str("\n\n");
+                prompt.push_str(evidence);
+            }
+            launch.loop_task = Some(fire.task.clone());
+            launch.loop_fire = Some(fire.fire.clone());
+            launch.loop_booked_by.clone_from(&fire.booked_by);
+        }
         let team = block == BlockName::Team;
         let stay = launch
             .call
@@ -201,10 +214,10 @@ impl WorkflowRoom {
                 subagent: false,
                 warn: Vec::new(),
                 grace: None,
-                loop_task: None,
-                loop_fire: None,
-                loop_booked_by: Vec::new(),
-                loop_on: None,
+                loop_task: fire.as_ref().map(|fire| fire.task.clone()),
+                loop_fire: fire.as_ref().map(|fire| fire.fire.clone()),
+                loop_on: fire.as_ref().and_then(|fire| fire.on),
+                loop_booked_by: fire.map(|fire| fire.booked_by).unwrap_or_default(),
                 workflow: None,
                 workflow_step: Some(pin.clone()),
                 throttle_turn: self.turn.borrow_mut().take(),
@@ -318,64 +331,87 @@ impl WorkflowRoom {
         Ok((headroom, groups))
     }
 
-    /// Queue the report the run owes the agent that started it, while that agent lives.
-    fn report(&self, record: &Record) -> Result<()> {
-        let Starter::Agent { kind, launch, .. } = &record.starter else {
-            return Ok(());
-        };
-        let runtime = RuntimePaths::for_state(&self.state)?;
-        let Some(store) = Store::open_existing(self.state.clone(), runtime) else {
-            return Ok(());
-        };
-        let projection = store.runtime_projection(crate::store::runtime::RuntimeScope::Audit)?;
-        let Some(agent) = crate::address::launch_row(&projection.agents, kind, launch)
-            .filter(|agent| agent.ended_at.is_none())
-        else {
-            return Ok(());
-        };
-        let room = crate::workspace::record::read(&self.state.workspace_record)?;
-        let message = crate::store::message::MessageRecord::new(
-            room.workspace_id,
-            agent,
-            report_text(record),
-            crate::store::message::DeliveryGate::Done,
-        )
-        .with_channel(agent.lane_name())
-        .with_sender(crate::store::message::MessageSender::Harness {
-            notice: crate::store::message::HarnessNotice::WorkflowReport,
-        })
-        .with_automated(true);
-        store.queue_message_once(&message, &room.session_name)?;
-        Ok(())
+    /// The run's record, and the loop fire that started it when one did.
+    fn task_fire(&self) -> Option<TaskFire> {
+        let record = crate::store::workflow_run::load(&self.state.workflow_run(&self.run))
+            .ok()
+            .flatten()?;
+        match record.starter {
+            Starter::Task {
+                task,
+                fire,
+                evidence,
+                booked_by,
+                on,
+                ..
+            } => Some(TaskFire {
+                task,
+                fire,
+                evidence,
+                booked_by,
+                on,
+            }),
+            Starter::Hand | Starter::Agent { .. } => None,
+        }
     }
 }
 
-/// How a run ended, where it worked, and the command that shows it.
-fn report_text(record: &Record) -> String {
-    let name = match &record.origin {
-        Origin::Name(name) => name.clone(),
-        Origin::Path(path) => path.display().to_string(),
-        Origin::Script(_) => "a script".to_owned(),
+/// What a launch of a task-started run carries of the fire: the task's name at the fire, the
+/// fire, the trigger's evidence line, the booking chain, and the row's `on`.
+struct TaskFire {
+    task: String,
+    fire: crate::ids::FireId,
+    evidence: Option<String>,
+    booked_by: Vec<crate::agents::LaunchedBy>,
+    on: Option<crate::config::CheckOn>,
+}
+
+/// Queue the report the run `record` owes the agent that started it, while that agent lives.
+pub(super) fn report(state: &StatePaths, record: &Record) -> Result<()> {
+    let Starter::Agent { kind, launch, .. } = &record.starter else {
+        return Ok(());
     };
-    let ended = record.ended.as_ref().map(|ended| &ended.ending);
-    let mut lines = vec![format!(
-        "workflow run {} ({name}) ended {}",
-        record.id,
-        record.state()
-    )];
-    match ended {
-        Some(Ending::Done { result }) if !result.is_null() => {
-            lines.push(format!("result {result}"));
-        }
-        Some(Ending::Failed { reason, .. }) => lines.push(format!("reason {reason}")),
-        _ => {}
-    }
-    let branch = crate::worktree::current_branch(&record.checkout)
-        .map(|branch| format!(" on branch {branch}"))
-        .unwrap_or_default();
-    lines.push(format!("checkout {}{branch}", record.checkout.display()));
-    lines.push(format!("history: rimz workflow show {}", record.id));
-    lines.join("\n")
+    let runtime = RuntimePaths::for_state(state)?;
+    let Some(store) = Store::open_existing(state.clone(), runtime) else {
+        return Ok(());
+    };
+    let projection = store.runtime_projection(crate::store::runtime::RuntimeScope::Audit)?;
+    let Some(agent) = crate::address::launch_row(&projection.agents, kind, launch)
+        .filter(|agent| agent.ended_at.is_none())
+    else {
+        return Ok(());
+    };
+    let room = crate::workspace::record::read(&state.workspace_record)?;
+    let message = report_message(room.workspace_id, agent, record);
+    store.queue_message_once(&message, &room.session_name)?;
+    Ok(())
+}
+
+/// The `WORKFLOW_REPORT` of the ended run `record` to its starter `agent`, under an id derived
+/// from the run and its ending, so every delivery of one ending queues one message.
+fn report_message(
+    workspace_id: crate::WorkspaceId,
+    agent: &crate::agents::AgentState,
+    record: &Record,
+) -> crate::store::message::MessageRecord {
+    let ended_at = record
+        .ended
+        .as_ref()
+        .map_or(record.created_at, |ended| ended.at);
+    let key = format!("workflow-report:{}:{ended_at}", record.id);
+    let mut message = crate::store::message::MessageRecord::new(
+        workspace_id,
+        agent,
+        crate::harness::schedule::run_log::report_text(record),
+        crate::store::message::DeliveryGate::Done,
+    )
+    .with_channel(agent.lane_name())
+    .with_sender(crate::store::message::MessageSender::Harness {
+        notice: crate::store::message::HarnessNotice::WorkflowReport,
+    })
+    .with_automated(true);
+    message.message_id = crate::ids::MessageId::derived(ended_at, &key);
+    message
 }
 
 /// How a pinned launch's supervised run ended, once it has.
@@ -462,19 +498,22 @@ impl Room for WorkflowRoom {
                     == Some(false)
             });
             if short {
-                return Admit::Hold(format!("profile `{profile}` waits for headroom {clause}"));
+                return Admit::Hold(
+                    format!("profile `{profile}` waits for headroom {clause}"),
+                    None,
+                );
             }
         }
         let root = match self.project_root() {
             Ok(root) => root,
-            Err(error) => return Admit::Hold(format!("{error:#}")),
+            Err(error) => return Admit::Hold(format!("{error:#}"), None),
         };
         match crate::harness::throttle::admit_step(&root, checkout, groups, false) {
             StepGate::Go(turn) => {
                 *self.turn.borrow_mut() = turn;
                 Admit::Go
             }
-            StepGate::Hold(reason) => Admit::Hold(reason),
+            StepGate::Hold(reason, kind) => Admit::Hold(reason, kind),
             StepGate::Never(reason) => Admit::Refuse(reason),
         }
     }
@@ -606,23 +645,133 @@ impl Room for WorkflowRoom {
         super::workflow_start::installed(name).ok().flatten()
     }
 
-    fn published(&self, before: &Record, after: &Record) {
-        let _ = before;
-        if !(after.report && after.ended.is_some()) {
-            return;
+    fn env(&self, record: &Record) -> Vec<(String, String)> {
+        use crate::harness::loop_task::{
+            LOOP_BOOKED_BY_ENV, LOOP_FIRE_ENV, LOOP_ON_ENV, LOOP_TASK_ENV, LOOP_TRIGGER_ENV,
+        };
+        let Starter::Task {
+            task,
+            fire,
+            evidence,
+            booked_by,
+            on,
+            ..
+        } = &record.starter
+        else {
+            return Vec::new();
+        };
+        let mut env = vec![
+            (LOOP_FIRE_ENV.to_owned(), fire.to_string()),
+            (LOOP_TASK_ENV.to_owned(), task.clone()),
+            (
+                crate::workspace::ENV_WORKTREE_PATH.to_owned(),
+                record.checkout.display().to_string(),
+            ),
+        ];
+        // A fire's runner drops the room pin, which its commands get back from the room.
+        if let Ok(root) = self.project_root() {
+            env.extend(crate::workspace::pin_env(&self.state.workspace_id, &root));
         }
-        if !matches!(after.starter, Starter::Agent { .. }) {
-            return;
-        }
-        if let Err(error) = self.report(after) {
-            tracing::warn!(run = %after.id, %error, "could not report the workflow run");
-            return;
-        }
-        let room: std::rc::Rc<dyn Room> = std::rc::Rc::new(Self::new(&self.state, &self.run));
-        if let Err(error) =
-            crate::harness::workflow_run::strike_report(&self.state, &room, &after.id)
+        env.extend(
+            evidence
+                .clone()
+                .map(|evidence| (LOOP_TRIGGER_ENV.to_owned(), evidence)),
+        );
+        if !booked_by.is_empty()
+            && let Ok(chain) = serde_json::to_string(booked_by)
         {
-            tracing::warn!(run = %after.id, %error, "could not strike the workflow run's report");
+            env.push((LOOP_BOOKED_BY_ENV.to_owned(), chain));
         }
+        if let Some(on) = on
+            && let Ok(on) = serde_json::to_string(on)
+        {
+            env.push((LOOP_ON_ENV.to_owned(), on));
+        }
+        env
+    }
+
+    fn published(&self, before: &Record, after: &Record) {
+        record_assists(before, after);
+        let signals = crate::harness::schedule::signal::workflow::run_signals(before, after);
+        if signals.is_empty() {
+            return;
+        }
+        let ctx = match self.ctx() {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                tracing::warn!(%error, run = %after.id, "could not open the room to fire workflow signals");
+                return;
+            }
+        };
+        for signal in &signals {
+            crate::harness::schedule::signal::emit_in_process(
+                &ctx.store,
+                &ctx.workspace.session_name,
+                &ctx.workspace.project_root,
+                signal,
+            );
+        }
+    }
+}
+
+/// The assists one publish of a run records: a task-started run's start at its first script
+/// pass, each step it settles, and its ending. A loop task's own command run records none: the
+/// task's history row is its account.
+fn record_assists(before: &Record, after: &Record) {
+    use crate::harness::assist_log::{self, Assist, AssistRecord};
+    if after.runs_task_command() {
+        return;
+    }
+    let at = Timestamp::now();
+    let workflow = after.origin.label();
+    if let Starter::Task { task, .. } = &after.starter
+        && before.covered.is_none()
+        && after.covered.is_some()
+    {
+        assist_log::append(&AssistRecord {
+            at,
+            assist: Assist::WorkflowStart {
+                run: after.id.clone(),
+                workflow: workflow.clone(),
+                task: Some(task.clone()),
+                checkout: after.checkout.clone(),
+                prompt: false,
+            },
+        });
+    }
+    for step in before
+        .open
+        .values()
+        .filter(|step| !after.open.contains_key(&step.number))
+    {
+        let (handle, run_id) = match &step.work {
+            crate::store::workflow_run::Work::Launch { launches, handle } => (
+                handle.clone(),
+                launches.first().and_then(|launch| launch.parse().ok()),
+            ),
+            _ => (None, None),
+        };
+        assist_log::append(&AssistRecord {
+            at,
+            assist: Assist::WorkflowStep {
+                run: after.id.clone(),
+                workflow: workflow.clone(),
+                step: step.summary.clone(),
+                visit: u64::from(step.attempt),
+                seq: step.number,
+                handle,
+                run_id,
+            },
+        });
+    }
+    if after.ended.is_some() && before.ended.is_none() {
+        assist_log::append(&AssistRecord {
+            at,
+            assist: Assist::WorkflowEnd {
+                run: after.id.clone(),
+                workflow,
+                state: after.state().to_owned(),
+            },
+        });
     }
 }

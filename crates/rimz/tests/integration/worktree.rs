@@ -582,54 +582,56 @@ fn worktree_sweep_previews_then_removes_only_safe_checkouts() {
     assert_eq!(removed[0]["payload"]["name"], "landed");
 }
 
+/// A run of installed workflow `workflow` started in worktree `tree`, waiting on a watch.
 fn waiting_workflow(
     env: &Env,
     tree: &str,
     workflow: &str,
-) -> (rimz::ids::WorkflowRunId, rimz::disk::paths::WorkflowPaths) {
+) -> (
+    rimz::ids::WorkflowRunId,
+    rimz::disk::paths::WorkflowRunPaths,
+) {
     let dir = env.rimz_home().join("workflows").join(workflow);
     std::fs::create_dir_all(&dir).unwrap();
-    let spec = "[workflow]\nscope='worktree'\nstart='check'\n\
-        [test.check]\nshell='true'\ntimeout='1h'\non={pass='@wait',fail='@failed'}\n";
-    std::fs::write(dir.join("workflow.toml"), spec).unwrap();
-    let checkout = rimz::worktree::discover_owned(&env.project_root)
-        .unwrap()
-        .into_iter()
-        .find(|checkout| checkout.marker.name == tree)
-        .unwrap()
-        .marker
-        .worktree_path
-        .canonicalize()
+    std::fs::write(
+        dir.join("workflow.js"),
+        format!(
+            "export const meta = {{ name: '{workflow}', description: 'a fixture' }}\n\
+             return await watch({{ when: 'pr=merged' }})\n"
+        ),
+    )
+    .unwrap();
+    let output = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "run", workflow, "-w", tree])
+        .output()
         .unwrap();
-    let id = rimz::ids::WorkflowRunId::new();
-    let now = jiff::Timestamp::now();
-    let value = serde_json::json!({
-        "version":rimz::store::workflow::VERSION, "id":id, "workflow":workflow, "spec_dir":dir,
-
-        "project_root":env.project_root, "scope":{"kind":"worktree", "path":checkout},
-        "created_at":now, "entered_at":now, "state":"active", "node":"check",
-        "visits":{}, "deadline_fired":false, "next_seq":1,
-    });
-    let state = env.state_path_for(&env.project_root);
-    let paths = state.workflow(&id);
+    assert!(output.status.success(), "{output:?}");
+    let id: rimz::ids::WorkflowRunId = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .expect("the receipt names the run")
+        .parse()
+        .unwrap();
+    let paths = env.state_path_for(&env.project_root).workflow_run(&id);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !run_record(&paths)
+        .open
+        .values()
+        .any(|step| matches!(step.work, rimz::store::workflow_run::Work::Watch))
     {
-        let guard = rimz::disk::lock::WorkspaceLock::acquire(&state.workspace_lock).unwrap();
-        rimz::store::workflow::initialize(
-            &state,
-            &serde_json::from_value(value.clone()).unwrap(),
-            &guard,
-        )
-        .unwrap();
-        rimz::disk::atomic::write_temp_then_rename(&paths.record, &value).unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "run {id} never watched"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    env.rimz()
-        .args(["workflow", "advance", id.as_str()])
-        .assert()
-        .success();
-    let record = rimz::store::workflow::load(&paths).unwrap();
-    assert_eq!(record.state, rimz::store::workflow::RunState::Active);
-    assert!(record.wait.is_some(), "{record:#?}");
     (id, paths)
+}
+
+fn run_record(paths: &rimz::disk::paths::WorkflowRunPaths) -> rimz::store::workflow_run::Record {
+    rimz::store::workflow_run::load(paths).unwrap().unwrap()
 }
 
 #[test]
@@ -661,7 +663,7 @@ fn workflow_runs_hold_listing_sweeps_cleanup_and_removal_but_not_merge() {
         assert_eq!(sweep["kept"][0]["reasons"], serde_json::json!(["in_use"]));
         assert_eq!(
             sweep["kept"][0]["holders"]["workflow_runs"],
-            serde_json::json!([{"id":id,"address":"hold#followup"}])
+            serde_json::json!([{"id":id}])
         );
     }
     let output = env
@@ -676,7 +678,7 @@ fn workflow_runs_hold_listing_sweeps_cleanup_and_removal_but_not_merge() {
             .args(["worktree", verb])
             .assert()
             .success()
-            .stdout(contains("workflow run hold#followup"));
+            .stdout(contains(format!("workflow run {id}")));
     }
     env.rimz()
         .args(["worktree", "cleanup"])
@@ -690,8 +692,8 @@ fn workflow_runs_hold_listing_sweeps_cleanup_and_removal_but_not_merge() {
         .assert()
         .failure()
         .stderr(
-            contains("is in use by workflow run hold#followup")
-                .and(contains("rimz workflow cancel 'hold#followup'"))
+            contains(format!("is in use by workflow run {id}"))
+                .and(contains(format!("rimz workflow cancel {id}")))
                 .and(contains("--force")),
         );
     env.rimz()
@@ -709,37 +711,14 @@ fn workflow_runs_hold_listing_sweeps_cleanup_and_removal_but_not_merge() {
     assert!(!path.exists());
 }
 
-fn assert_worktree_canceled_run(env: &Env, live: &rimz::disk::paths::WorkflowPaths) {
-    use rimz::store::workflow::{JournalEvent, RunState};
-
-    // The canceled run leaves the live directory; read it wherever it is now.
-    let id = live
-        .home
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let paths = &rimz::store::workflow::find(&env.state_path_for(&env.project_root), &id)
-        .unwrap()
-        .unwrap()
-        .paths;
-
-    assert_eq!(
-        rimz::store::workflow::load(paths).unwrap().state,
-        RunState::Canceled
-    );
-    let journal = rimz::store::workflow::journal(paths).unwrap();
-    assert!(journal.iter().any(|entry| matches!(
-        &entry.event,
-        JournalEvent::Cancel { reason: Some(reason) } if reason == "worktree removed"
-    )));
+fn assert_worktree_canceled_run(paths: &rimz::disk::paths::WorkflowRunPaths) {
+    let ended = run_record(paths).ended.expect("the run ended");
+    assert_eq!(ended.ending, rimz::store::workflow_run::Ending::Canceled);
 }
 
 #[cfg(unix)]
 #[test]
-fn forced_removal_cancels_runs_through_a_symlink_but_not_when_removal_fails() {
+fn forced_removal_cancels_runs_of_every_room_through_a_symlink_but_not_when_removal_fails() {
     if git_missing() {
         return;
     }
@@ -758,10 +737,13 @@ fn forced_removal_cancels_runs_through_a_symlink_but_not_when_removal_fails() {
     let path = env.home_root.join("project-worktrees/demo");
     let (id, paths) = waiting_workflow(&env, "demo", "hold");
     let (_, other) = waiting_workflow(&env, "other", "hold");
-    assert_eq!(
-        rimz::store::workflow::load(&paths).unwrap().scope.path,
-        physical.join("demo")
-    );
+    // A run another room holds in the removed checkout is canceled too, in its own room.
+    let (far_id, here) = waiting_workflow(&env, "demo", "far");
+    let elsewhere = env.home_root.join("elsewhere");
+    env.record(&elsewhere);
+    let far = env.state_path_for(&elsewhere).workflow_run(&far_id);
+    std::fs::create_dir_all(far.home.parent().unwrap()).unwrap();
+    std::fs::rename(&here.home, &far.home).unwrap();
     git(
         &env.project_root,
         &["worktree", "lock", path.to_str().unwrap()],
@@ -771,10 +753,8 @@ fn forced_removal_cancels_runs_through_a_symlink_but_not_when_removal_fails() {
         .assert()
         .failure();
     assert!(path.exists());
-    assert_eq!(
-        rimz::store::workflow::load(&paths).unwrap().state,
-        rimz::store::workflow::RunState::Active
-    );
+    assert!(run_record(&paths).ended.is_none());
+    assert!(run_record(&far).ended.is_none());
     git(
         &env.project_root,
         &["worktree", "unlock", path.to_str().unwrap()],
@@ -784,31 +764,28 @@ fn forced_removal_cancels_runs_through_a_symlink_but_not_when_removal_fails() {
         .args(["worktree", "remove", "demo", "--force"])
         .assert()
         .success()
-        .stderr(contains("is in use by workflow run hold#demo"));
+        .stderr(contains("is in use by workflow run"))
+        .stderr(contains(format!("workflow run {id}")))
+        .stderr(contains(format!("workflow run {far_id}")));
     assert!(!path.exists());
-    assert_worktree_canceled_run(&env, &paths);
-    assert_eq!(
-        rimz::store::workflow::load(&other).unwrap().state,
-        rimz::store::workflow::RunState::Active
-    );
+    assert_worktree_canceled_run(&paths);
+    assert_worktree_canceled_run(&far);
+    assert!(!here.home.exists());
+    assert!(run_record(&other).ended.is_none());
     let text = std::str::from_utf8(&output.get_output().stdout).unwrap();
     assert!(
         text.find("removed demo").unwrap()
             < text
-                .find("canceled workflow run hold#demo · worktree removed")
+                .find(&format!("canceled workflow run {id} · worktree removed"))
                 .unwrap()
     );
-    env.rimz()
-        .args(["workflow", "show", id.as_str(), "--history"])
-        .assert()
-        .success()
-        .stdout(contains("cancel canceled · worktree removed"));
+    assert!(text.contains(&format!(
+        "canceled workflow run {far_id} · worktree removed"
+    )));
 }
 
 #[test]
 fn forced_removal_rereads_runs_after_the_removed_hook() {
-    use rimz::store::workflow::{JournalEvent, RunState};
-
     if git_missing() {
         return;
     }
@@ -820,7 +797,7 @@ fn forced_removal_rereads_runs_after_the_removed_hook() {
         .assert()
         .success();
     let (finished_id, _) = waiting_workflow(&env, "demo", "finished");
-    let (_, late) = waiting_workflow(&env, "demo", "late");
+    let (late_id, late) = waiting_workflow(&env, "demo", "late");
     let staged = env.home_root.join("late-record.json");
     std::fs::rename(&late.record, &staged).unwrap();
     let hook = r#"[agents.worktree.hooks]
@@ -836,30 +813,15 @@ mv "$RIMZ_TEST_LATE_RECORD" "$RIMZ_TEST_LATE_DEST"'''
         .env("RIMZ_TEST_LATE_DEST", &late.record)
         .assert()
         .success()
-        .stdout(contains(
-            "canceled workflow run late#demo · worktree removed",
-        ))
-        .stdout(contains("canceled workflow run finished#demo").not());
-    assert_worktree_canceled_run(&env, &late);
-    let finished =
-        rimz::store::workflow::find(&env.state_path_for(&env.project_root), &finished_id)
-            .unwrap()
-            .unwrap()
-            .paths;
-    assert_eq!(
-        rimz::store::workflow::load(&finished).unwrap().state,
-        RunState::Canceled
+        .stdout(contains(format!(
+            "canceled workflow run {late_id} · worktree removed"
+        )))
+        .stdout(contains(format!("canceled workflow run {finished_id}")).not());
+    assert_worktree_canceled_run(&late);
+    assert_worktree_canceled_run(
+        &env.state_path_for(&env.project_root)
+            .workflow_run(&finished_id),
     );
-    let cancels: Vec<_> = rimz::store::workflow::journal(&finished)
-        .unwrap()
-        .into_iter()
-        .filter(|entry| matches!(entry.event, JournalEvent::Cancel { .. }))
-        .collect();
-    assert_eq!(cancels.len(), 1);
-    assert!(matches!(
-        cancels[0].event,
-        JournalEvent::Cancel { reason: None }
-    ));
 }
 
 #[test]
@@ -874,8 +836,8 @@ fn forced_removal_reports_a_cancel_error_and_still_cancels_other_runs() {
         .args(["worktree", "new", "demo"])
         .assert()
         .success();
-    let (_, broken) = waiting_workflow(&env, "demo", "broken");
-    let (_, healthy) = waiting_workflow(&env, "demo", "healthy");
+    let (broken_id, broken) = waiting_workflow(&env, "demo", "broken");
+    let (healthy_id, healthy) = waiting_workflow(&env, "demo", "healthy");
     // Cancel reads no definition, so a journal it cannot append to is what fails it.
     let _ = std::fs::remove_file(&broken.journal);
     std::fs::create_dir(&broken.journal).unwrap();
@@ -884,47 +846,17 @@ fn forced_removal_reports_a_cancel_error_and_still_cancels_other_runs() {
         .assert()
         .code(1)
         .stdout(contains("removed demo"))
-        .stdout(contains(
-            "canceled workflow run healthy#demo · worktree removed",
-        ))
-        .stderr(contains("failed to cancel workflow run broken#demo"))
-        .stderr(contains("rimz workflow cancel 'broken#demo'"))
+        .stdout(contains(format!(
+            "canceled workflow run {healthy_id} · worktree removed"
+        )))
+        .stderr(contains(format!(
+            "failed to cancel workflow run {broken_id}"
+        )))
+        .stderr(contains(format!("rimz workflow cancel {broken_id}")))
         .stderr(contains("Is a directory"));
     assert!(!env.home_root.join("project-worktrees/demo").exists());
-    assert_worktree_canceled_run(&env, &healthy);
-    assert_eq!(
-        rimz::store::workflow::load(&broken).unwrap().state,
-        rimz::store::workflow::RunState::Active
-    );
-}
-
-#[test]
-fn forced_removal_reports_an_unspawnable_cancel_with_a_manual_fix() {
-    if git_missing() {
-        return;
-    }
-    let env = Env::new();
-    init_repo(&env.project_root);
-    env.record(&env.project_root);
-    env.rimz()
-        .args(["worktree", "new", "demo"])
-        .assert()
-        .success();
-    let (_, paths) = waiting_workflow(&env, "demo", "hold");
-    env.rimz()
-        .args(["worktree", "remove", "demo", "--force"])
-        .env("RIMZ_BIN", env.home_root.join("missing-rimz"))
-        .assert()
-        .code(1)
-        .stdout(contains("removed demo"))
-        .stderr(contains("failed to cancel workflow run hold#demo"))
-        .stderr(contains("rimz workflow cancel 'hold#demo'"))
-        .stderr(contains("No such file or directory"));
-    assert!(!env.home_root.join("project-worktrees/demo").exists());
-    assert_eq!(
-        rimz::store::workflow::load(&paths).unwrap().state,
-        rimz::store::workflow::RunState::Active
-    );
+    assert_worktree_canceled_run(&healthy);
+    assert!(run_record(&broken).ended.is_none());
 }
 
 #[test]
@@ -2357,7 +2289,7 @@ fn worktree_remove_reports_live_queue_write_failure_after_removal() {
         "removal completes before the queue write fails"
     );
     assert!(!branch_exists(&env.project_root, "demo"));
-    assert_worktree_canceled_run(&env, &workflow);
+    assert_worktree_canceled_run(&workflow);
     assert!(
         env.store()
             .list_messages()

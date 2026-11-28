@@ -91,6 +91,18 @@ fn a_steps_timeout_fails_it_timeout_and_stops_its_work() {
 }
 
 #[test]
+fn a_command_steps_timeout_names_its_output_log() {
+    let h = Harness::new();
+    h.start(script(
+        "try { await shell({ command: 'sleep 30', timeout: '10m' }) } catch (e) { return [e.cause, e.output] }",
+    ));
+    h.fake.later(jiff::SignedDuration::from_mins(11));
+    h.advance();
+    let log = h.state.workflow_run(&h.id).step(1).join("output.log");
+    assert_eq!(h.done(), json!(["timeout", log.display().to_string()]));
+}
+
+#[test]
 fn a_step_already_past_its_timeout_fails_timeout_before_any_cap_is_read() {
     for call in [
         "agent({ profile: 'a', prompt: 'p', timeout: '0s' })",

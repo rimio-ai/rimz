@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::collect::Sweep;
@@ -282,9 +282,7 @@ fn collect_automation_notes(
                 return Ok(None);
             }
             let open = match &manifest.kind {
-                crate::store::notes::Kind::Workflow { run, .. } => {
-                    workflow_holds_notes(paths, run, relative)
-                }
+                crate::store::notes::Kind::Workflow { run, .. } => workflow_holds_notes(paths, run),
                 crate::store::notes::Kind::Loop { .. } => false,
                 crate::store::notes::Kind::Team { .. } => true,
             };
@@ -293,26 +291,11 @@ fn collect_automation_notes(
     )
 }
 
-/// Whether a workflow run still holds its notes archive open: a live run this RimZ runs that is
-/// unfinished and names the archive, or a live run this RimZ cannot judge (one it cannot
-/// continue, a newer RimZ's, one whose record cannot be read). A finished or missing run, or one
-/// whose record ends it, holds nothing.
-fn workflow_holds_notes(
-    paths: &crate::StatePaths,
-    run: &crate::ids::WorkflowRunId,
-    relative: &Path,
-) -> bool {
-    use crate::store::workflow::RunClass;
-    match crate::store::workflow::find(paths, run) {
-        Ok(None) => false,
-        Ok(Some(found)) if found.finished => false,
-        Ok(Some(found)) => match found.class {
-            RunClass::Current(record) => {
-                !record.state.is_terminal() && record.notes.as_deref() == Some(relative)
-            }
-            RunClass::Ended(_) | RunClass::Recordless => false,
-            RunClass::Stranded { .. } | RunClass::Newer { .. } | RunClass::NotObject => true,
-        },
+/// Whether a workflow run still holds its notes archive open: a script run that has not ended,
+/// or one whose record cannot be read. An ended or missing run holds nothing.
+fn workflow_holds_notes(paths: &crate::StatePaths, run: &crate::ids::WorkflowRunId) -> bool {
+    match crate::store::workflow_run::load(&paths.workflow_run(run)) {
+        Ok(record) => record.is_some_and(|record| record.ended.is_none()),
         Err(_) => true,
     }
 }
@@ -538,6 +521,18 @@ fn collect_owned(
         let files = sweep.files_under(&home.home)?.len();
         sweep.remove_tree(&home.home, files, report)?;
     }
+    // A script run's home goes once the run has ended, owes no report, and its record is past
+    // the grace; a live run keeps its home.
+    for record in crate::store::workflow_run::list(paths)? {
+        let home = paths.workflow_run(&record.id);
+        if record.ended.is_some()
+            && !record.report
+            && super::collect::is_older_than(&home.record, retention::OWNED_GRACE)?
+        {
+            let files = sweep.files_under(&home.home)?.len();
+            sweep.remove_tree(&home.home, files, report)?;
+        }
+    }
     // In the live directory only a home without its record goes: a crash during `initialize`,
     // which runs under the workspace lock held here, or during an inline run's sealing, which
     // precedes it by moments. Every other live home is a run that is still running, still owes
@@ -564,10 +559,10 @@ fn exists(path: &Path) -> Result<bool> {
 /// exists and lacks one, so the archive keeps the history once the home is gone. False keeps the
 /// home: the copy failed.
 fn archive_history(paths: &crate::StatePaths, home: &crate::disk::paths::WorkflowPaths) -> bool {
-    let notes = match crate::store::workflow::classify(home) {
-        Ok(class) => class.header().and_then(|header| header.notes.clone()),
-        Err(_) => None,
-    };
+    let notes = std::fs::read(&home.record)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|record| record.get("notes")?.as_str().map(PathBuf::from));
     let Some(relative) = notes else {
         return true;
     };

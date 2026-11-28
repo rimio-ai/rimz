@@ -15,18 +15,6 @@ fn read(
     agent: &AgentState,
     you: bool,
 ) -> Started {
-    read_as(store, root, agents, agent, you, false)
-}
-
-/// The read from a seat that names messages and runs by their stored ids when `stored_ids`.
-fn read_as(
-    store: &Store,
-    root: &std::path::Path,
-    agents: &[AgentState],
-    agent: &AgentState,
-    you: bool,
-    stored_ids: bool,
-) -> Started {
     let snapshot = SidebarSnapshot::build_with_agents(
         store.paths().workspace_id.clone(),
         agents.to_vec(),
@@ -42,7 +30,7 @@ fn read_as(
         reader: &reader,
         you,
         rimz: "rimz",
-        stored_ids,
+        stored_ids: false,
     };
     started(store, &snapshot, shown, &seat, ts(DUE)).expect("started")
 }
@@ -870,22 +858,26 @@ fn fired_run(
     root: &std::path::Path,
     task: &str,
     agent: &AgentState,
-) -> crate::store::workflow::RunRecord {
-    let run: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-        "version": crate::store::workflow::VERSION, "id": crate::ids::WorkflowRunId::new(),
-        "workflow": "command", "task": task,
-        "fire": {"kind": "scheduled", "task": task, "booked_by": [{
-            "kind": agent.kind.as_str(), "agent_id": agent.agent_id.as_str(),
-        }]},
-        "scope": {"kind": "worktree", "path": root},
-        "project_root": root, "created_at": ts(1_000), "entered_at": ts(1_000),
-        "state": "active", "node": "command", "visits": {},
-        "deadline_fired": false, "next_seq": 1,
-    }))
-    .expect("run");
-    let guard = crate::disk::lock::WorkspaceLock::acquire(&store.paths().workspace_lock).unwrap();
-    crate::store::workflow::initialize(store.paths(), &run, &guard).expect("initialize");
+) -> crate::store::workflow_run::Record {
+    let mut run =
+        crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), root)
+            .task_started(task, crate::ids::FireId::new(&crate::ids::TaskId::new()));
+    run.created_at = ts(1_000);
+    if let crate::store::workflow_run::Starter::Task { booked_by, .. } = &mut run.starter {
+        booked_by.push(crate::agents::LaunchedBy {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+        });
+    }
+    write_run(store, &run);
     run
+}
+
+/// Writes `run`'s record into the room's run home.
+fn write_run(store: &Store, run: &crate::store::workflow_run::Record) {
+    let paths = store.paths().workflow_run(&run.id);
+    std::fs::create_dir_all(&paths.home).unwrap();
+    std::fs::write(&paths.record, serde_json::to_vec(run).unwrap()).unwrap();
 }
 
 #[test]
@@ -905,7 +897,6 @@ fn a_booked_task_fires_from_its_last_fire_and_carries_its_run() {
     let recurring = fired_run(&store, dir.path(), "nightly", &agent);
     // A one-shot task's row is consumed at its fire; only its run is left.
     let one_shot = fired_run(&store, dir.path(), "gate", &agent);
-    let runs = crate::store::workflow::RunNames::new(store.paths());
     let read = read(
         &store,
         dir.path(),
@@ -917,7 +908,7 @@ fn a_booked_task_fires_from_its_last_fire_and_carries_its_run() {
         rows(&read.outliving),
         [
             (RowKind::Booked, "nightly"),
-            (RowKind::Workflow, runs.shown(&one_shot.id).as_str())
+            (RowKind::Workflow, one_shot.id.as_str())
         ]
     );
     let task = &read.outliving[0];
@@ -925,57 +916,57 @@ fn a_booked_task_fires_from_its_last_fire_and_carries_its_run() {
     assert!(
         task.detail
             .iter()
-            .any(|fact| fact == &format!("run {}", runs.shown(&recurring.id))),
+            .any(|fact| fact == &format!("run {}", recurring.id)),
         "{:?}",
         task.detail
     );
     assert_eq!(
         read.outliving[1].command,
-        Some(format!(
-            "rimz {}",
-            crate::store::workflow::workflow_command("cancel", &runs.shown(&one_shot.id), &[])
-        ))
+        Some(format!("rimz workflow cancel {}", one_shot.id))
     );
 }
 
-/// A run started by `launch`, in `state` with its report `report`, and fired by a task the
-/// agent booked when `booked`.
+/// A run started by `launch`, live or `ended`, with its report `report`: `owed`, `sent`, or
+/// `none` for a run started with `detach`.
 fn started_run(
     store: &Store,
     agent: &AgentState,
     launch: &str,
-    (state, report, booked): (&str, &str, bool),
+    (ended, report): (bool, &str),
 ) -> crate::ids::WorkflowRunId {
-    let id = crate::ids::WorkflowRunId::new();
-    let paths = store.paths().workflow(&id);
-    std::fs::create_dir_all(&paths.home).unwrap();
-    let mut record = serde_json::json!({
-        "version": crate::store::workflow::VERSION, "id": id, "workflow": "review",
-        "spec_dir": "/definitions/review", "prompt": "Review",
-        "scope": {"kind": "worktree", "path": "/project"}, "project_root": "/project",
-        "created_at": ts(900), "state": state, "node": "pr", "entered_at": ts(900),
-        "visits": {}, "deadline_fired": false, "next_seq": 1,
-        "starter": {"by": "agent", "kind": agent.kind.as_str(), "launch": launch},
-        "depth": 1, "loop_report": report,
+    let mut run = crate::store::workflow_run::Record::sample(
+        crate::ids::WorkflowRunId::new(),
+        std::path::Path::new("/project"),
+    );
+    run.origin = crate::store::workflow_run::Origin::Name("review".to_owned());
+    run.created_at = ts(900);
+    run.starter = crate::store::workflow_run::Starter::Agent {
+        kind: agent.kind.clone(),
+        launch: launch.to_owned().into(),
+        detach: report == "none",
+    };
+    run.depth = 1;
+    run.report = report == "owed";
+    run.ended = ended.then(|| crate::store::workflow_run::Ended {
+        ending: crate::store::workflow_run::Ending::Done {
+            result: serde_json::Value::Null,
+        },
+        at: ts(950),
+        open: Vec::new(),
     });
-    if booked {
-        record["fire"] = serde_json::json!({"kind": "scheduled", "task": "gate", "booked_by": [{
-            "kind": agent.kind.as_str(), "agent_id": agent.agent_id.as_str(),
-        }]});
-    }
-    std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
-    id
+    write_run(store, &run);
+    run.id
 }
 
 #[test]
 fn a_run_the_agent_started_holds_until_its_report_is_sent_and_a_detached_one_outlives() {
-    // The case, the run's starter, state, report and booking, whether `decide` holds on it,
-    // the group that lists it, and whether that row offers `rimz workflow cancel`.
+    // The case, the run's starter, whether it ended and its report, whether `decide` holds on
+    // it, the group that lists it, and whether that row offers `rimz workflow cancel`.
     for (case, launch, run, holds, group, cancel) in [
         (
             "going",
             "session-1",
-            ("active", "owed", false),
+            (false, "owed"),
             true,
             Some("holding"),
             true,
@@ -983,47 +974,24 @@ fn a_run_the_agent_started_holds_until_its_report_is_sent_and_a_detached_one_out
         (
             "reporting",
             "session-1",
-            ("done", "owed", false),
+            (true, "owed"),
             true,
             Some("holding"),
             false,
-        ),
-        (
-            "booked too",
-            "session-1",
-            ("active", "owed", true),
-            true,
-            Some("holding"),
-            true,
         ),
         (
             "detached",
             "session-1",
-            ("active", "none", false),
+            (false, "none"),
             false,
             Some("outliving"),
             true,
         ),
-        (
-            "detached, booked",
-            "session-1",
-            ("active", "none", true),
-            false,
-            Some("outliving"),
-            true,
-        ),
-        (
-            "reported",
-            "session-1",
-            ("done", "sent", false),
-            false,
-            None,
-            false,
-        ),
+        ("reported", "session-1", (true, "sent"), false, None, false),
         (
             "another's",
             "session-2",
-            ("active", "owed", false),
+            (false, "owed"),
             false,
             None,
             false,
@@ -1062,7 +1030,7 @@ fn a_run_the_agent_started_holds_until_its_report_is_sent_and_a_detached_one_out
         } else {
             assert_eq!(verdict, Verdict::Stop { idle_secs: 180 }, "{case}");
         }
-        let listed = [(RowKind::Workflow, "review#main")];
+        let listed = [(RowKind::Workflow, id.as_str())];
         let (holding, outliving): (&[_], &[_]) = match group {
             Some("holding") => (&listed, &[]),
             Some(_) => (&[], &listed),
@@ -1073,39 +1041,7 @@ fn a_run_the_agent_started_holds_until_its_report_is_sent_and_a_detached_one_out
         let row = read.holding.iter().chain(&read.outliving).next();
         assert_eq!(
             row.and_then(|row| row.command.clone()),
-            cancel.then(|| "rimz workflow cancel 'review#main'".to_owned()),
-            "{case}"
-        );
-        // The address names the workflow, so the facts carry only what the name does not.
-        let owed = (run.0 == "done").then_some("report owed");
-        assert_eq!(
-            row.map(|row| row.detail.clone()),
-            group.map(|_| owed.into_iter().map(str::to_owned).collect::<Vec<_>>()),
-            "{case}"
-        );
-        let json = read_as(
-            &store,
-            dir.path(),
-            std::slice::from_ref(&agent),
-            &agent,
-            true,
-            true,
-        );
-        let stored = [(RowKind::Workflow, id.as_str())];
-        let listed: &[_] = if group.is_some() { &stored } else { &[] };
-        let json_rows = [rows(&json.holding), rows(&json.outliving)].concat();
-        assert_eq!(json_rows, listed, "{case}");
-        // A stored id names no workflow, so the facts name it. A loop-fired run the agent
-        // does not hold lists under its booking chain, whose facts are the task's.
-        let workflow = (group == Some("holding") || !run.2).then_some("review");
-        let row = json.holding.iter().chain(&json.outliving).next();
-        assert_eq!(
-            row.map(|row| row.detail.clone()),
-            group.map(|_| workflow
-                .into_iter()
-                .chain(owed)
-                .map(str::to_owned)
-                .collect()),
+            cancel.then(|| format!("rimz workflow cancel {id}")),
             "{case}"
         );
     }

@@ -403,9 +403,13 @@ fn resolve_caller_workspace() -> Result<rimz::ResolvedWorkspace> {
         .with_context(|| format!("resolving the caller's checkout `{checkout}`"))
 }
 
-/// Let a run report from any process send the strike-out notice.
+/// Let a run report from any process send the strike-out notice, and a shell fire start its
+/// command's run.
 pub(super) fn register_loop_notices() {
     rimz::harness::schedule::run_log::on_loop_disabled(run_tasks::notify_loop_disabled);
+    rimz::harness::schedule::shell_task::on_task_command(
+        rimz::launcher::workflow_start::start_task_command,
+    );
 }
 
 pub fn run(args: LoopArgs, globals: &GlobalFlags) -> Result<()> {

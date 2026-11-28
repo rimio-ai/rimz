@@ -74,12 +74,10 @@ fn stop_alive_launches(
     for launch in &alive {
         let address = launch.launch.address(&rows);
         let result = match &launch.launch {
-            Launch::Workflow(run) => forward_stop(
-                root,
-                globals,
-                rimz::harness::workflow::cancel_args(&run.id, "loop stop"),
-            )
-            .map(|()| None),
+            Launch::Workflow(run) => StatePaths::for_project_root(root)
+                .map_err(anyhow::Error::from)
+                .and_then(|state| rimz::launcher::workflow_start::cancel(&state, &run.id))
+                .map(|()| None),
             Launch::Supervised(run) => stop_supervised(name, root, run, globals),
             Launch::Agent(_) => {
                 forward_stop(root, globals, ["agents", "stop", address.as_str()]).map(|()| None)

@@ -68,8 +68,6 @@ enum ReportFailure {
     Read(#[from] super::task_record::TaskRecordErr),
     #[error("loop task record update failed: {0}")]
     Record(#[from] super::task_record_store::TaskStoreErr),
-    #[error("the run's room not read: {0:#}")]
-    Room(anyhow::Error),
 }
 
 /// Attempt the history append before updating the task's strike count and arming, except that a
@@ -440,79 +438,28 @@ impl LoopRunRecord {
     }
 }
 
-/// Collect a finished workflow run: report its outcome once, to its loop task under the workspace
-/// lock, or to the agent that started it (`starter::report`). A run that owes nothing is left
-/// alone. A quiet run whose task row exists
-/// is forgotten: its home is deleted, record first, so a crash leaves either a run still owed or
-/// a home without a record, which GC removes. Any other run gets its report row and is marked
-/// collected. A report that did not land leaves the run owed, and the scheduler's backstop
-/// advance of the run, whose command collects after it, retries it.
-pub fn collect_run(state: &crate::StatePaths, run: &crate::ids::WorkflowRunId) {
-    if let Err(error) = try_collect_run(state, run) {
-        tracing::warn!(%run, error = %format!("{error:#}"), "workflow run not collected");
-    }
-}
-
-/// [`collect_run`], returning why a report did not land instead of warning. A finished run this
-/// RimZ does not decode is reported from its header, without moving a strike.
-pub fn try_collect_run(
+/// Report the ended run `run`, which a task's fire started, to its loop task once, under the
+/// workspace lock, then strike its report. A quiet run whose task row exists is forgotten: its
+/// home is deleted, record first, so a crash leaves either a run still owed or a home without a
+/// record, which GC removes. A report that did not land leaves the run owed, and the tick's wake
+/// of the run retries it.
+pub fn collect_script_run(
     state: &crate::StatePaths,
     run: &crate::ids::WorkflowRunId,
 ) -> anyhow::Result<()> {
-    collect_under_lock(state, run)
-}
-
-/// Report the run under the workspace lock; an agent starter's report releases it while queued.
-fn collect_under_lock(
-    state: &crate::StatePaths,
-    run: &crate::ids::WorkflowRunId,
-) -> anyhow::Result<()> {
-    use crate::store::workflow;
-    let paths = state.workflow(run);
+    let paths = state.workflow_run(run);
     let guard = crate::disk::lock::WorkspaceLock::acquire(&state.workspace_lock)?;
-    // A run that left the live directory owes nothing.
-    let mut record = match workflow::classify(&paths)? {
-        workflow::RunClass::Current(record) => record,
-        workflow::RunClass::Ended(header) => {
-            if header.owes_loop_report() {
-                let owed = report_header(state, run, &header)?;
-                workflow::mark_header_report_sent(&paths, &guard)?;
-                drop(guard);
-                booker::send(owed);
-            } else if header.owes_report() {
-                starter::report(state, run, &header, guard)?;
-            }
-            return Ok(());
-        }
-        workflow::RunClass::Recordless => return Ok(()),
-        _ => return Ok(()),
+    let Some(record) = crate::store::workflow_run::load(&paths)? else {
+        return Ok(());
     };
-    if record.owes_report() && record.task.is_none() {
-        return starter::report(state, run, &record.header(), guard);
-    }
-    if !record.owes_loop_report() {
+    if !owes_loop_report(&record) {
         return Ok(());
     }
-    let outcome = record
-        .outcome
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("the run's record carries no outcome"))?;
-    // The exit is detail on the report; an unreadable journal leaves it out.
-    let command = workflow::journal(&paths)
-        .ok()
-        .as_deref()
-        .and_then(command_exit)
-        .map(|mut check| {
-            // The report releases the home to the finished directory, where the row's log then lies.
-            let finished = state.finished_workflow(run);
-            check.output_path = check.output_path.map(|log| finished.relocate(&log));
-            check
-        });
-    let (collected, owed) = report_run(&record, &outcome, command)?;
+    let project_root = crate::workspace::record::read(&state.workspace_record)?.project_root;
+    let (collected, owed) = report_run(state, &record, &project_root)?;
     match collected {
         Collected::Reported(_) => {
-            record.report = workflow::ReportMark::Sent;
-            workflow::write(&paths, &record, &guard)?;
+            crate::harness::workflow_run::strike_report(state, run, &guard)?;
         }
         Collected::Forgotten => {
             std::fs::remove_file(&paths.record)?;
@@ -525,89 +472,16 @@ fn collect_under_lock(
     Ok(())
 }
 
-/// Report a finished run this RimZ does not decode from its record's header: the report row,
-/// without moving a strike, settling its fire's tree or consuming an `--until` row, since the
-/// body that would say what the run did is unread. Returns the outcome its booker is owed.
-fn report_header(
-    state: &crate::StatePaths,
-    run: &crate::ids::WorkflowRunId,
-    header: &crate::store::workflow::RunHeader,
-) -> Result<Option<booker::Owed>, ReportError> {
-    use crate::store::workflow::{RunEnding, RunOutcome, RunState};
-    let (Some(task), Some(ended)) = (header.task.as_deref(), header.state) else {
-        return Ok(None);
-    };
-    let root = match &header.project_root {
-        Some(root) => root.clone(),
-        None => {
-            crate::workspace::record::read(&state.workspace_record)
-                .map_err(|error| ReportFailure::Room(error.into()))?
-                .project_root
-        }
-    };
-    let ending = header.ending.clone().unwrap_or(match ended {
-        RunState::Done => RunEnding::Done,
-        RunState::Canceled => RunEnding::Canceled,
-        _ => RunEnding::Failed,
-    });
-    let outcome = RunOutcome {
-        ending,
-        cost_usd: None,
-        acted: header.acted.unwrap_or(true),
-        reason: header.reason.clone(),
-        quiet: false,
-    };
-    let facts = ReportFacts {
-        task,
-        fire: header.loop_fire.as_ref(),
-        run,
-        manual: header.manual,
-        created_at: header
-            .created_at
-            .or(header.terminal_at)
-            .unwrap_or_else(Timestamp::now),
-        terminal_at: header.terminal_at,
-        checkout: header.scope_path.as_ref().unwrap_or(&root),
-        fire_facts: header.fire_facts.as_ref(),
-    };
-    report_neutral(&facts, &outcome, &root, booker::Ran::of(run, header))
+/// [`collect_script_run`], warning when the report did not land.
+fn collect_run(state: &crate::StatePaths, run: &crate::ids::WorkflowRunId) {
+    if let Err(error) = collect_script_run(state, run) {
+        tracing::warn!(%run, error = %format!("{error:#}"), "workflow run not collected");
+    }
 }
 
-/// Report a run without moving a strike or the quiet streak: close its fire's mark, so the
-/// checkout it held is free, then append its row, and drain the task's waiting triggers. A run
-/// with no fire names no task id and closes no mark, and owes no booker its outcome.
-fn report_neutral(
-    facts: &ReportFacts<'_>,
-    outcome: &crate::store::workflow::RunOutcome,
-    project_root: &Path,
-    ran: booker::Ran,
-) -> Result<Option<booker::Owed>, ReportError> {
-    let mut record = report_row(facts, outcome);
-    let catalog = super::catalog::TaskCatalog::load_lenient(Some(project_root));
-    let root = match catalog.for_run(facts.task) {
-        Some(loaded) => {
-            record.kind = Some(loaded.kind());
-            loaded.entry().resolved_root()
-        }
-        None => project_root.to_path_buf(),
-    };
-    let mut booker = None;
-    if let Some(fire) = facts.fire {
-        booker = super::fires::settle(super::fires::Outcome {
-            fire,
-            result: record.result,
-            signal: strikes::Signal::Neutral,
-            quiet: None,
-            ends_streak: false,
-            strike_out: None,
-            now: Timestamp::now(),
-        })
-        .map_err(ReportFailure::from)?
-        .and_then(|settled| settled.booker);
-    }
-    try_append_for_root(&root, &record).map_err(ReportFailure::from)?;
-    drain_waiting(facts.task, facts.fire, &root);
-    Ok(booker::Owed::new(&root, booker, &record, ran))
+/// Whether `record` ended with its report still owed to a loop task.
+fn owes_loop_report(record: &crate::store::workflow_run::Record) -> bool {
+    record.report && record.ended.is_some() && record.starter.fire().is_some()
 }
 
 /// Collect every finished run of the task named `task` in `root` that still owes its report, and
@@ -619,9 +493,15 @@ pub fn collect_task_runs(root: &Path, task: &str) -> bool {
             return Ok(None);
         }
         let ids = super::task_record::load()?.ids_named(task);
-        let runs: Vec<_> = crate::store::workflow::live_runs(&state)?
+        let runs: Vec<_> = crate::store::workflow_run::list(&state)?
             .into_iter()
-            .filter(|record| ids.iter().any(|id| record.ran_for(id)) && record.owes_loop_report())
+            .filter(|record| {
+                owes_loop_report(record)
+                    && record
+                        .starter
+                        .fire()
+                        .is_some_and(|fire| ids.iter().any(|id| *id == fire.task()))
+            })
             .map(|record| record.id)
             .collect();
         Ok(Some((state, runs)))
@@ -772,9 +652,9 @@ fn dead_fire_row(
         record
     };
     if !matches!(mark.kind, Some(LaunchKind::Agent | LaunchKind::Team)) {
-        let runs: Vec<_> = crate::store::workflow::live_runs(state)?
+        let runs: Vec<_> = crate::store::workflow_run::list(state)?
             .into_iter()
-            .filter(|run| run.loop_fire.as_ref() == Some(fire))
+            .filter(|run| run.starter.fire() == Some(fire))
             .collect();
         if runs.is_empty() {
             return Ok(Some(row(
@@ -782,7 +662,7 @@ fn dead_fire_row(
                 Some("the fire ended before it published a run"),
             )));
         }
-        for run in runs.iter().filter(|run| run.owes_loop_report()) {
+        for run in runs.iter().filter(|run| owes_loop_report(run)) {
             collect_run(state, &run.id);
         }
         return Ok(None);
@@ -881,112 +761,140 @@ pub fn on_loop_disabled(notify: fn(&str, &Path, u32)) {
 /// What a collection did with a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::harness) enum Collected {
-    /// One report row landed; the caller marks the run collected.
+    /// One report row landed; the caller strikes the run's report.
     Reported(RunTransition),
     /// The run was quiet: its task's quiet summary took it, and the caller deletes its home.
     Forgotten,
 }
 
-/// What one report row says about a finished run, apart from its outcome: enough for a run
-/// this RimZ cannot decode, read from its header.
+/// What one report row says about an ended run, apart from its outcome.
 pub(in crate::harness) struct ReportFacts<'a> {
     pub(in crate::harness) task: &'a str,
-    /// The fire the run reports, which names its task; a run an older RimZ started has none.
-    pub(in crate::harness) fire: Option<&'a FireId>,
+    /// The fire the run reports, which names its task.
+    pub(in crate::harness) fire: &'a FireId,
     pub(in crate::harness) run: &'a crate::ids::WorkflowRunId,
     pub(in crate::harness) manual: bool,
     pub(in crate::harness) created_at: Timestamp,
-    pub(in crate::harness) terminal_at: Option<Timestamp>,
+    pub(in crate::harness) terminal_at: Timestamp,
     pub(in crate::harness) checkout: &'a Path,
     /// The launch facts the fire sealed into the run, merged into the row.
     pub(in crate::harness) fire_facts: Option<&'a Value>,
 }
 
 impl<'a> ReportFacts<'a> {
-    fn of(run: &'a crate::store::workflow::RunRecord, task: &'a str) -> Self {
-        Self {
-            task,
-            fire: run.loop_fire.as_ref(),
-            run: &run.id,
-            manual: run.manual,
-            created_at: run.created_at,
-            terminal_at: run.terminal_at,
-            checkout: Self::checkout_of(run),
-            fire_facts: run.fire_facts.as_ref(),
-        }
-    }
-
-    /// The checkout a run's rows key on. A shell task's run, which a row's `worktree` places in
-    /// that tree, keys where its fire did, at the checkout the fire sealed, so one fire's rows
-    /// name one place; a launched run keys at its own scope.
-    fn checkout_of(run: &'a crate::store::workflow::RunRecord) -> &'a Path {
-        let sealed = run
-            .fire_facts
-            .as_ref()
+    /// The facts of the ended run `run` a task's fire started, under the task's name `task`;
+    /// none for a run no fire started or that has not ended.
+    fn of(run: &'a crate::store::workflow_run::Record, task: &'a str) -> Option<Self> {
+        let crate::store::workflow_run::Starter::Task {
+            fire,
+            facts,
+            manual,
+            ..
+        } = &run.starter
+        else {
+            return None;
+        };
+        let facts = (!facts.is_null()).then_some(facts);
+        // A shell task's run, which a row's `worktree` places in that tree, keys where its fire
+        // did, at the checkout the fire sealed, so one fire's rows name one place; a launched
+        // run keys at its own checkout.
+        let sealed = facts
             .and_then(|facts| facts.get("checkout"))
             .and_then(Value::as_str)
-            .map(Path::new);
-        match (run.origin, sealed) {
-            (crate::store::workflow::RunOrigin::Inline, Some(sealed)) => sealed,
-            _ => &run.scope.path,
-        }
+            .map(Path::new)
+            .filter(|_| run.runs_task_command());
+        Some(Self {
+            task,
+            fire,
+            run: &run.id,
+            manual: *manual,
+            created_at: run.created_at,
+            terminal_at: run.ended.as_ref()?.at,
+            checkout: sealed.unwrap_or(&run.checkout),
+            fire_facts: facts,
+        })
     }
 }
 
-/// The report row of a finished run: its outcome as a loop result, the run id, its summed attempt
-/// cost, why a failed run ended, and the facts its fire sealed. The row names no kind when the
-/// facts do not; the caller sets the task row's.
+/// How an ended run reads on its report row: its loop result, whether it launched an agent or a
+/// team, why it did not end done, and whether it was quiet.
+pub(in crate::harness) struct RunOutcome {
+    pub(in crate::harness) result: LoopRunResult,
+    pub(in crate::harness) acted: bool,
+    pub(in crate::harness) reason: Option<String>,
+    /// A shell task's run that ended done: its collection forgets it.
+    pub(in crate::harness) quiet: bool,
+}
+
+impl RunOutcome {
+    fn of(run: &crate::store::workflow_run::Record) -> Option<Self> {
+        use crate::store::workflow_run::Ending;
+        let (result, reason) = match &run.ended.as_ref()?.ending {
+            Ending::Done { .. } => (LoopRunResult::Completed, None),
+            Ending::Canceled => (LoopRunResult::Canceled, None),
+            Ending::Failed {
+                reason, failure, ..
+            } => {
+                let capacity = failure
+                    .as_ref()
+                    .and_then(|failure| failure.get("cause"))
+                    .and_then(Value::as_str)
+                    == Some("capacity");
+                let result = if capacity {
+                    LoopRunResult::ThrottleSkipped
+                } else {
+                    LoopRunResult::Failed
+                };
+                (result, Some(reason.clone()))
+            }
+        };
+        Some(Self {
+            quiet: result == LoopRunResult::Completed && run.runs_task_command(),
+            result,
+            acted: run.launches > 0,
+            reason,
+        })
+    }
+}
+
+/// The report row of an ended run: its outcome as a loop result, the run id, why a run that did
+/// not end done ended, and the facts its fire sealed. The row names no kind when the facts do
+/// not; the caller sets the task row's.
 pub(in crate::harness) fn report_row(
     facts: &ReportFacts<'_>,
-    outcome: &crate::store::workflow::RunOutcome,
+    outcome: &RunOutcome,
 ) -> LoopRunRecord {
-    use crate::store::workflow::RunEnding;
-    let result = match outcome.ending {
-        // A try has no task and never reports; it maps as the done it ended in.
-        RunEnding::Done | RunEnding::Tried => LoopRunResult::Completed,
-        RunEnding::Failed => LoopRunResult::Failed,
-        RunEnding::Canceled => LoopRunResult::Canceled,
-        RunEnding::CapacityGaveUp { .. } => LoopRunResult::ThrottleSkipped,
-    };
-    let ended = facts.terminal_at.unwrap_or_else(Timestamp::now);
     let mode = if facts.manual {
         LoopRunMode::Manual
     } else {
         LoopRunMode::Scheduled
     };
-    let duration_ms =
-        u64::try_from(ended.duration_since(facts.created_at).as_millis()).unwrap_or(0);
-    let mut record = LoopRunRecord::new(facts.task, result, mode, duration_ms);
-    record.task_id = facts.fire.map(FireId::task);
-    record.fire = facts.fire.cloned();
+    let duration_ms = u64::try_from(
+        facts
+            .terminal_at
+            .duration_since(facts.created_at)
+            .as_millis(),
+    )
+    .unwrap_or(0);
+    let mut record = LoopRunRecord::new(facts.task, outcome.result, mode, duration_ms);
+    record.task_id = Some(facts.fire.task());
+    record.fire = Some(facts.fire.clone());
     if let Some(fire) = facts
         .fire_facts
         .and_then(|facts| LoopRunRecord::deserialize(facts).ok())
     {
         record.with_fire_facts(fire);
     }
-    record.at = ended;
+    record.at = facts.terminal_at;
     record.checkout = Some(facts.checkout.to_path_buf());
     record.run_id = Some(facts.run.to_string());
-    record.cost_usd = outcome.cost_usd;
     record.acted = Some(outcome.acted);
-    // A failed run names why its last attempt ended, as a fire's own refusal would.
-    record.error = match &outcome.ending {
-        RunEnding::Failed => outcome.reason.clone(),
-        RunEnding::CapacityGaveUp { waited_ms, reason } => Some(format!(
-            "gave up waiting for capacity after {}; {}",
-            crate::utils::time::format_duration_compact(std::time::Duration::from_millis(
-                *waited_ms
-            )),
-            reason.as_deref().unwrap_or("no capacity")
-        )),
-        RunEnding::Done | RunEnding::Tried | RunEnding::Canceled => None,
-    };
+    record.error = outcome.reason.clone();
     record
 }
 
-/// Report a finished task-started workflow run to its loop task. A run in its fire's own tree
-/// settles that tree first, so whichever collection lands first settles it.
+/// Report an ended task-started run to its loop task, from the room at `project_root`. A run in
+/// its fire's own tree settles that tree first, so whichever collection lands first settles it.
 ///
 /// The fire the run carries names the task: its record gives the task's current name, so a
 /// renamed task still gets its run's report. One write of that record settles the fire: it
@@ -996,39 +904,41 @@ pub(in crate::harness) fn report_row(
 /// that struck out. A quiet run whose task row exists writes no row; any other appends one after
 /// the settle, so a reader that sees the row sees the mark closed; a failed append returns an
 /// error, and the retry's settle moves nothing a second time (once per fire id) before it
-/// appends, while history readers fold a repeated row by its run id. When a scheduled fire's command exited 0, an `--until` row
-/// is consumed, quiet or not. Either way a waiting trigger is drained once the report landed.
-/// `command` is how the run's command ended, which a row carries as its check. Also returns
-/// the outcome the fire's booker is owed, which the caller sends once its lock is down.
+/// appends, while history readers fold a repeated row by its run id. When a scheduled fire's
+/// run ended done, an `--until` row is consumed, quiet or not. Either way a waiting trigger is
+/// drained once the report landed. A shell task's row carries how its command ended as its
+/// check. Also returns the outcome the fire's booker is owed, which the caller sends once its
+/// lock is down.
 pub(in crate::harness) fn report_run(
-    run: &crate::store::workflow::RunRecord,
-    outcome: &crate::store::workflow::RunOutcome,
-    command: Option<CheckRecord>,
+    state: &crate::StatePaths,
+    run: &crate::store::workflow_run::Record,
+    project_root: &Path,
 ) -> Result<(Collected, Option<booker::Owed>), ReportError> {
     let recorded = Collected::Reported(RunTransition::Recorded);
-    let Some(task) = run.task.as_deref() else {
+    let crate::store::workflow_run::Starter::Task { task, fire, .. } = &run.starter else {
         return Ok((recorded, None));
     };
-    if !run.state.is_terminal() {
+    let Some(outcome) = RunOutcome::of(run) else {
         return Ok((recorded, None));
-    }
-    let ran = booker::Ran::of(&run.id, &run.header());
-    let Some(fire) = run.loop_fire.as_ref().filter(|_| !run.stranded) else {
-        let owed = report_neutral(&ReportFacts::of(run, task), outcome, &run.project_root, ran)?;
-        return Ok((recorded, owed));
     };
     let records = super::task_record::load().map_err(ReportFailure::from)?;
     let bound = records.get(&fire.task());
     // The task's current name: a rename since the fire moved the binding, not the run.
-    let name = bound.map_or(task, |record| record.binding.name.as_str());
-    let mut record = report_row(&ReportFacts::of(run, name), outcome);
-    record.check = command;
-    let catalog = super::catalog::TaskCatalog::load_lenient(Some(&run.project_root));
+    let name = bound.map_or(task.as_str(), |record| record.binding.name.as_str());
+    let Some(facts) = ReportFacts::of(run, name) else {
+        return Ok((recorded, None));
+    };
+    let mut record = report_row(&facts, &outcome);
+    record.check = run
+        .runs_task_command()
+        .then(|| command_exit(state, run))
+        .flatten();
+    let catalog = super::catalog::TaskCatalog::load_lenient(Some(project_root));
     let loaded = catalog.for_run(name).filter(|loaded| {
         bound.is_some_and(|bound| bound.is_live() && loaded.binding(name) == bound.binding)
     });
     let root = loaded.map_or_else(
-        || run.project_root.clone(),
+        || project_root.to_path_buf(),
         |loaded| loaded.entry().resolved_root(),
     );
     if let Some(loaded) = loaded {
@@ -1037,7 +947,6 @@ pub(in crate::harness) fn report_run(
     // A consumed one-shot's row is gone, so its quiet run still writes its row.
     let quiet = outcome.quiet && loaded.is_some();
     let signal = if quiet {
-        record.check = quiet_check(run);
         strikes::Signal::Reset
     } else {
         strikes::classify(&record)
@@ -1073,69 +982,79 @@ pub(in crate::harness) fn report_run(
     {
         notify(name, &root, strikes);
     }
-    consume_until(&catalog, run, &record);
+    consume_until(&catalog, facts.manual, &record);
     drain_waiting(name, Some(fire), &root);
     let collected = if quiet {
         Collected::Forgotten
     } else {
         Collected::Reported(transition)
     };
-    Ok((collected, booker::Owed::new(&root, booker, &record, ran)))
+    Ok((
+        collected,
+        booker::Owed::new(&root, booker, &record, booker::Ran::of(run)),
+    ))
 }
 
-/// Consume a scheduled fire's `--until` row once its command exited 0.
-fn consume_until(
-    catalog: &super::catalog::TaskCatalog,
-    run: &crate::store::workflow::RunRecord,
-    record: &LoopRunRecord,
-) {
+/// Consume a scheduled fire's `--until` row once its run ended done.
+fn consume_until(catalog: &super::catalog::TaskCatalog, manual: bool, record: &LoopRunRecord) {
     let Some(loaded) = catalog.for_run(&record.task) else {
         return;
     };
     if record.result == LoopRunResult::Completed
-        && !run.manual
+        && !manual
         && loaded.is_ephemeral()
         && loaded.entry().deadline.is_some()
         && let Err(error) = catalog.consume_scheduled(&record.task)
     {
-        tracing::warn!(task = record.task, %error, "--until row not consumed after its command exited 0");
+        tracing::warn!(task = record.task, %error, "--until row not consumed after its run ended done");
     }
 }
 
-/// How the run's command ended, from the newest evaluation of its command check in the
-/// run's journal: the exit code its test recorded, or the engine's timeout. The run's
-/// outcome alone says only done or failed.
-fn command_exit(journal: &[crate::store::workflow::JournalEntry]) -> Option<CheckRecord> {
-    use crate::store::workflow::JournalEvent;
-    journal.iter().rev().find_map(|entry| {
-        let JournalEvent::Evaluation {
-            outcome,
-            object,
-            started_at,
-            ended_at,
+/// How a shell task's command ended, from the run's ending: its exit code when it exited, whether
+/// the call ran past its timeout, the tail of its log, and how long it ran from its start to the
+/// run's end. The run's outcome alone says only done or failed.
+fn command_exit(
+    state: &crate::StatePaths,
+    run: &crate::store::workflow_run::Record,
+) -> Option<CheckRecord> {
+    use crate::store::workflow_run::Ending;
+    let ended = run.ended.as_ref()?;
+    let object = match &ended.ending {
+        Ending::Done { result } => result,
+        Ending::Failed {
+            failure: Some(failure),
             ..
-        } = &entry.event
-        else {
-            return None;
-        };
-        let timed_out = outcome == "timeout";
-        if entry.node != super::shell_task::COMMAND_NODE
-            || !(timed_out || object.get("code").is_some())
-        {
-            return None;
-        }
-        let output_path = object.get("log").and_then(Value::as_str).map(PathBuf::from);
-        Some(CheckRecord {
-            code: object
-                .get("code")
-                .and_then(Value::as_i64)
-                .and_then(|code| i32::try_from(code).ok()),
-            timed_out,
-            output: output_path.as_deref().map(log_tail).unwrap_or_default(),
-            output_path,
-            duration_ms: u64::try_from(ended_at.duration_since(*started_at).as_millis()).ok(),
-            agent: None,
+        } => failure,
+        Ending::Failed { failure: None, .. } | Ending::Canceled => return None,
+    };
+    let timed_out = object.get("cause").and_then(Value::as_str) == Some("timeout");
+    let code = object
+        .get("code")
+        .and_then(Value::as_i64)
+        .and_then(|code| i32::try_from(code).ok());
+    let output_path = object
+        .get("output")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    if !(timed_out || code.is_some() || output_path.is_some()) {
+        return None;
+    }
+    let started = crate::store::workflow_run::journal(&state.workflow_run(&run.id), run)
+        .ok()
+        .and_then(|journal| {
+            journal.into_iter().find_map(|entry| {
+                matches!(entry.event, crate::store::workflow_run::Event::Start { .. })
+                    .then_some(entry.at)
+            })
         })
+        .unwrap_or(run.created_at);
+    Some(CheckRecord {
+        code,
+        timed_out,
+        output: output_path.as_deref().map(log_tail).unwrap_or_default(),
+        output_path,
+        duration_ms: u64::try_from(ended.at.duration_since(started).as_millis()).ok(),
+        agent: None,
     })
 }
 
@@ -1153,90 +1072,6 @@ fn log_tail(path: &Path) -> String {
         return String::new();
     }
     tail_string(&String::from_utf8_lossy(&bytes), CHECK_OUTPUT_CAP)
-}
-
-/// What a quiet run's newest command step or check that printed anything printed, for its
-/// task's quiet summary: the exit code, whether it timed out, how long it took, and the tail of
-/// its log. A structured script check that answered exited 0, and printed its stderr log, or,
-/// when that is empty, its answer. A run whose every log is empty reports its newest.
-fn quiet_check(run: &crate::store::workflow::RunRecord) -> Option<CheckRecord> {
-    use crate::store::workflow::{AttemptOutcome, EvaluationOrigin, JournalEvent};
-    let state = crate::StatePaths::for_project_root(&run.project_root).ok()?;
-    let paths = state.workflow(&run.id);
-    let journal = crate::store::workflow::journal(&paths).ok()?;
-    let read = |log: &std::path::Path| std::fs::read_to_string(log).unwrap_or_default();
-    let mut printed = journal
-        .iter()
-        .rev()
-        .filter_map(|entry| match &entry.event {
-            JournalEvent::Attempt {
-                outcome,
-                code,
-                log,
-                started_at,
-                ended_at,
-                ..
-            } if log.is_some() || code.is_some() => Some((
-                *code,
-                *outcome == AttemptOutcome::Timeout,
-                log.as_deref().map(read).unwrap_or_default(),
-                *started_at,
-                *ended_at,
-            )),
-            JournalEvent::Evaluation {
-                outcome,
-                object,
-                started_at,
-                ended_at,
-                ..
-            } if object.get("log").is_some() || object.get("code").is_some() => Some((
-                object
-                    .get("code")
-                    .and_then(Value::as_i64)
-                    .and_then(|code| i32::try_from(code).ok()),
-                outcome == "timeout",
-                object
-                    .get("log")
-                    .and_then(Value::as_str)
-                    .map(|log| read(log.as_ref()))
-                    .unwrap_or_default(),
-                *started_at,
-                *ended_at,
-            )),
-            JournalEvent::Evaluation {
-                origin: EvaluationOrigin::Check,
-                object,
-                started_at,
-                ended_at,
-                ..
-            } => {
-                let log = paths.check_log(entry.seq?);
-                if !log.exists() {
-                    return None;
-                }
-                let stderr = read(&log);
-                let output = if stderr.trim().is_empty() {
-                    object.to_string()
-                } else {
-                    stderr
-                };
-                Some((Some(0), false, output, *started_at, *ended_at))
-            }
-            _ => None,
-        })
-        .peekable();
-    let newest = printed.peek().cloned()?;
-    let (code, timed_out, output, started, ended) = printed
-        .find(|(_, _, output, _, _)| !output.trim().is_empty())
-        .unwrap_or(newest);
-    Some(CheckRecord {
-        code,
-        timed_out,
-        output: tail_string(&output, CHECK_OUTPUT_CAP),
-        output_path: None,
-        duration_ms: u64::try_from(ended.duration_since(started).as_millis()).ok(),
-        agent: None,
-    })
 }
 
 /// A failure row ends the task's quiet streak; a failed reset leaves the streak to the next one.
@@ -1844,8 +1679,8 @@ fn shown_tasks(
         .collect()
 }
 
-/// One neutral `launched` row for each run of a shown task in `root`'s live directory that has
-/// not been reported yet, under the task's current name: from the facts its fire sealed, else
+/// One neutral `launched` row for each run of a shown task in `root`'s room whose report is still
+/// owed, under the task's current name: from the facts its fire sealed, else
 /// from its record. A run its report row already names has none, nor has a quiet run its task's
 /// summary already took, nor a run this RimZ does not run.
 fn in_flight(
@@ -1857,13 +1692,13 @@ fn in_flight(
     let runs = crate::StatePaths::for_project_root(root)
         .ok()
         .filter(|state| state.root.exists())
-        .and_then(|state| crate::store::workflow::live_runs(&state).ok())
+        .and_then(|state| crate::store::workflow_run::list(&state).ok())
         .unwrap_or_default();
     let mut rows: Vec<_> = runs
         .into_iter()
-        .filter(|run| run.report != crate::store::workflow::ReportMark::Sent)
+        .filter(|run| run.report)
         .filter_map(|run| {
-            let fire = run.loop_fire.clone().filter(|_| run.task.is_some())?;
+            let fire = run.starter.fire()?.clone();
             let task = fire.task();
             let name = shown.get(&task)?.clone();
             let id = run.id.to_string();
@@ -1880,23 +1715,26 @@ fn in_flight(
 }
 
 fn launch_row(
-    run: &crate::store::workflow::RunRecord,
+    run: &crate::store::workflow_run::Record,
     fire: &FireId,
     task: String,
     root: &Path,
 ) -> LoopRunRecord {
-    let mode = if run.manual {
+    let (manual, facts) = match &run.starter {
+        crate::store::workflow_run::Starter::Task { manual, facts, .. } => (*manual, Some(facts)),
+        _ => (false, None),
+    };
+    let mode = if manual {
         LoopRunMode::Manual
     } else {
         LoopRunMode::Scheduled
     };
-    let mut row = run
-        .fire_facts
-        .as_ref()
+    let mut row = facts
+        .filter(|facts| !facts.is_null())
         .and_then(|facts| LoopRunRecord::deserialize(facts).ok())
         .unwrap_or_else(|| {
             let mut row = LoopRunRecord::new(&task, LoopRunResult::Launched, mode, 0);
-            row.checkout = Some(run.scope.path.clone());
+            row.checkout = Some(run.checkout.clone());
             row
         });
     row.task = task;
@@ -2274,7 +2112,7 @@ fn tail_string(value: &str, cap: usize) -> String {
 
 mod booker;
 pub(super) use booker::Booker;
-mod starter;
+pub(crate) use booker::report_text;
 
 #[cfg(test)]
 mod tests;

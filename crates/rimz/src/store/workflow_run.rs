@@ -32,6 +32,8 @@ pub const LINE_RESULT_CAP: usize = 64 * 1024;
 pub enum WorkflowRunStoreErr {
     #[error(transparent)]
     Atomic(#[from] crate::disk::atomic::AtomicErr),
+    #[error(transparent)]
+    Path(#[from] crate::disk::paths::PathErr),
     #[error("workflow run I/O at {path}: {source}")]
     Io {
         path: PathBuf,
@@ -119,17 +121,23 @@ pub enum Starter {
         #[serde(default)]
         detach: bool,
     },
-    /// A loop task's fire: the task's name at the fire, the fire, what the fire sealed into the
-    /// run for its report row, whether it was fired by hand, and the fire's booking chain.
+    /// A loop task's fire: the task's name at the fire, the fire, the evidence line of the
+    /// trigger it served, what the fire sealed into the run for its report row, whether it was
+    /// fired by hand, the fire's booking chain, and the row's `on`, which the run's launches
+    /// carry beside the chain.
     Task {
         task: String,
         fire: crate::ids::FireId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<String>,
         #[serde(default, skip_serializing_if = "Value::is_null")]
         facts: Value,
         #[serde(default)]
         manual: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         booked_by: Vec<crate::agents::LaunchedBy>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<crate::config::CheckOn>,
     },
 }
 
@@ -140,6 +148,22 @@ impl Starter {
             Self::Hand => false,
             Self::Agent { detach, .. } => !detach,
             Self::Task { .. } => true,
+        }
+    }
+
+    /// Whether `agent` is the agent that started the run, by its launch, as a team's launcher
+    /// is matched.
+    pub fn is_agent(&self, agent: &crate::agents::AgentState) -> bool {
+        matches!(self, Self::Agent { kind, launch, .. }
+            if agent.launch_id.as_ref() == Some(launch)
+                || (agent.kind == *kind && agent.answers_to(launch)))
+    }
+
+    /// The loop fire that started the run.
+    pub fn fire(&self) -> Option<&crate::ids::FireId> {
+        match self {
+            Self::Task { fire, .. } => Some(fire),
+            Self::Hand | Self::Agent { .. } => None,
         }
     }
 }
@@ -154,17 +178,88 @@ impl Record {
             Some(Ending::Canceled) => "canceled",
         }
     }
+
+    /// The `give_up` of the nearest called workflow enclosing `step`, if one set it.
+    pub fn give_up(&self, step: &OpenStep) -> Option<Timestamp> {
+        let mut parent = step.parent;
+        while let Some(number) = parent {
+            let enclosing = self.open.get(&number)?;
+            if let Work::Workflow {
+                give_up: Some(at), ..
+            } = enclosing.work
+            {
+                return Some(at);
+            }
+            parent = enclosing.parent;
+        }
+        None
+    }
+
+    /// Whether the tick wakes this run: while it has not ended, since any wake it waits on may
+    /// be lost, and after while it owes a report or a stop.
+    pub fn needs_tick(&self) -> bool {
+        self.ended.is_none() || self.report || !self.owed.is_empty()
+    }
+
+    /// Where step `step` reads and runs: its `cwd`, absolute or relative to the checkout, else
+    /// the checkout.
+    pub fn place(&self, step: &OpenStep) -> PathBuf {
+        match step.object.get("cwd").and_then(Value::as_str) {
+            Some(cwd) => self.checkout.join(cwd),
+            None => self.checkout.clone(),
+        }
+    }
+
+    /// Whether the run is a shell loop task's command: a task's fire starts a script's text only
+    /// for its command, and an installed workflow by its name.
+    pub fn runs_task_command(&self) -> bool {
+        matches!(self.starter, Starter::Task { .. }) && matches!(self.origin, Origin::Script(_))
+    }
+}
+
+/// The agents of a room's supervised runs, by run id: whom an open step's launches name.
+pub struct StepAgents<'a> {
+    runs: &'a [crate::store::run::RunRecord],
+    agents: &'a [crate::agents::AgentState],
+}
+
+impl<'a> StepAgents<'a> {
+    pub fn new(
+        runs: &'a [crate::store::run::RunRecord],
+        agents: &'a [crate::agents::AgentState],
+    ) -> Self {
+        Self { runs, agents }
+    }
+
+    /// The agent of the supervised run `launch`.
+    pub fn agent(&self, launch: &str) -> Option<&'a crate::agents::AgentState> {
+        let id = self
+            .runs
+            .iter()
+            .find(|run| run.run_id.as_str() == launch)?
+            .launch_id
+            .as_ref()?;
+        self.agents
+            .iter()
+            .find(|agent| agent.launch_id.as_ref() == Some(id))
+    }
+
+    /// Whether the agent of `launch` asks or awaits the user.
+    pub fn asking(&self, launch: &str) -> bool {
+        self.agent(launch)
+            .is_some_and(|agent| agent.status == crate::agents::AgentStatus::Waiting)
+    }
 }
 
 /// The first open agent or team step of `record` that waits on the user: one whose launch
-/// `asking` reads as asking or awaiting the user. The one reading of "a step waits on the user"
+/// `agents` reads as asking or awaiting the user. The one reading of "a step waits on the user"
 /// for the sidebar, attention, `rimz workflow list`, and `rimz workflow wait`.
-pub fn waits_on_user(record: &Record, asking: impl Fn(&str) -> bool) -> Option<u64> {
+pub fn waits_on_user(record: &Record, agents: &StepAgents<'_>) -> Option<u64> {
     if record.ended.is_some() {
         return None;
     }
     record.open.values().find_map(|step| match &step.work {
-        Work::Launch { launches, .. } if launches.iter().any(|launch| asking(launch)) => {
+        Work::Launch { launches, .. } if launches.iter().any(|launch| agents.asking(launch)) => {
             Some(step.number)
         }
         _ => None,
@@ -321,8 +416,13 @@ pub enum Work {
 pub enum Hold {
     /// The run's own parallel cap.
     Parallel,
-    /// The room, for this reason.
-    Room { reason: String },
+    /// The room, for this reason; with the kind of the machine gate's hold when that gate held
+    /// it.
+    Room {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::ids::HoldKind>,
+    },
 }
 
 /// Work a run owes a stop.
@@ -480,9 +580,36 @@ pub fn load(paths: &WorkflowRunPaths) -> Result<Option<Record>> {
         .map_err(json_err(&paths.record))
 }
 
+/// The runs not yet ended in every recorded room under `home`, each with its room. Strict fails on
+/// a room whose runs cannot be listed or that holds a run record this RimZ cannot read; best
+/// effort skips either.
+pub fn unended_under(home: &Path, strict: bool) -> Result<Vec<(crate::StatePaths, Record)>> {
+    let rooms = crate::disk::paths::recorded_rooms_under(home)?;
+    let mut records = Vec::new();
+    for state in rooms {
+        match list_with(&state, strict) {
+            Ok(runs) => records.extend(
+                runs.into_iter()
+                    .filter(|run| run.ended.is_none())
+                    .map(|run| (state.clone(), run)),
+            ),
+            Err(error) if strict => return Err(error),
+            Err(error) => tracing::debug!(room = %state.root.display(), %error,
+                "skipping room whose workflow runs cannot be listed"),
+        }
+    }
+    Ok(records)
+}
+
 /// Every run record of the room `state`, the newest first. A record this RimZ cannot read is
 /// skipped with a warning, so one broken home hides no other run.
 pub fn list(state: &crate::StatePaths) -> Result<Vec<Record>> {
+    list_with(state, false)
+}
+
+/// Every run record of the room `state`, the newest first; strict fails on a record this RimZ
+/// cannot read, and best effort skips it with a warning.
+fn list_with(state: &crate::StatePaths, strict: bool) -> Result<Vec<Record>> {
     let dir = state.workflow_runs_dir();
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -502,6 +629,7 @@ pub fn list(state: &crate::StatePaths) -> Result<Vec<Record>> {
         match load(&state.workflow_run(&id)) {
             Ok(Some(record)) => records.push(record),
             Ok(None) => {}
+            Err(error) if strict => return Err(error),
             Err(error) => tracing::warn!(run = %id, %error, "skipping an unreadable workflow run"),
         }
     }
@@ -833,6 +961,80 @@ fn copy_tree(root: &Path, from: &Path, to: &Path, seen: &mut Vec<PathBuf>) -> Re
     }
     seen.pop();
     Ok(())
+}
+
+#[cfg(test)]
+impl Record {
+    /// A live hand-started run at `checkout` with no open step: a fixture for readers' tests.
+    pub(crate) fn sample(id: WorkflowRunId, checkout: &Path) -> Self {
+        Self {
+            version: VERSION,
+            id,
+            origin: Origin::Name("sample".to_owned()),
+            checkout: checkout.to_path_buf(),
+            args: None,
+            engine: 1,
+            bounds: Bounds {
+                launches: 50,
+                steps: 10_000,
+                parallel: 8,
+                expires: None,
+            },
+            give_up: None,
+            skip_capacity: false,
+            launches: 0,
+            files: 1,
+            log: LogCursor {
+                generation: 1,
+                length: 0,
+                lines: 0,
+            },
+            journal: 0,
+            covered: None,
+            open: BTreeMap::new(),
+            owed: Vec::new(),
+            ended: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            starter: Starter::Hand,
+            depth: 0,
+            report: false,
+        }
+    }
+
+    /// The run as fire `fire` of task `task` started it: a fixture for readers' tests.
+    pub(crate) fn task_started(mut self, task: &str, fire: crate::ids::FireId) -> Self {
+        self.starter = Starter::Task {
+            task: task.to_owned(),
+            fire,
+            evidence: None,
+            facts: Value::Null,
+            manual: false,
+            booked_by: Vec::new(),
+            on: None,
+        };
+        self
+    }
+
+    /// Opens step `number` waiting on `work`: a fixture for readers' tests.
+    pub(crate) fn with_step(mut self, number: u64, summary: &str, work: Work) -> Self {
+        self.open.insert(
+            number,
+            OpenStep {
+                number,
+                parent: None,
+                block: "agent".to_owned(),
+                object: Value::Null,
+                digest: String::new(),
+                phase: None,
+                summary: summary.to_owned(),
+                opened: self.created_at,
+                attempt: 1,
+                expires: None,
+                work,
+            },
+        );
+        self
+    }
 }
 
 #[cfg(test)]

@@ -9,8 +9,8 @@ expression: screen
  ──────────────────────────────────────────────────────────────
 
  ⑂ merge-lane ✓ #91                                      ⇉ main
-   land ◉ watch unknown 23m                                 25m
-
+   land ◉ merge queue watching 23m                          25m
+   review ◉ read the diff watching 23m                      25m
 
 
 
