@@ -1096,7 +1096,6 @@ fn ssh_config_plan(env: &Env, source: &Path) -> SandboxPlan {
         worktree: None,
         checkout: None,
         add_dirs: &[],
-        read_only: vec![env.home_root.clone()],
         tmp_dir: &state.paths().temp_unit_dir(None),
         skills_dir: &state.paths().skills_dir,
         ssh_config_file: source,
@@ -1510,7 +1509,6 @@ fn antigravity_shared_login_file_binds_overlay_default_home_under_tmp() {
         worktree: None,
         checkout: None,
         add_dirs: &[],
-        read_only: Vec::new(),
         tmp_dir: &state.paths().temp_unit_dir(None),
         skills_dir: &state.paths().skills_dir,
         ssh_config_file: &env.home_root.join("missing-ssh-config"),
@@ -1608,7 +1606,6 @@ fn sandbox_shared_antigravity_account_directory_under_tmp_stays_reachable() {
             worktree: None,
             checkout: None,
             add_dirs: &[],
-            read_only: Vec::new(),
             tmp_dir: &state.paths().temp_unit_dir(None),
             skills_dir: &state.paths().skills_dir,
             ssh_config_file: &env.home_root.join("missing-ssh-config"),
@@ -1665,7 +1662,6 @@ fn sandbox_shared_antigravity_file_bind_entry_kinds() {
             worktree: None,
             checkout: None,
             add_dirs: &[],
-            read_only: Vec::new(),
             tmp_dir: &state.paths().temp_unit_dir(None),
             skills_dir: &state.paths().skills_dir,
             ssh_config_file: &env.home_root.join("missing-ssh-config"),
@@ -1770,7 +1766,6 @@ fn sandbox_shared_antigravity_missing_default_token_leaves_owner_writable_file()
         worktree: None,
         checkout: None,
         add_dirs: &[],
-        read_only: Vec::new(),
         tmp_dir: &state.paths().temp_unit_dir(None),
         skills_dir: &state.paths().skills_dir,
         ssh_config_file: &env.home_root.join("missing-ssh-config"),
@@ -1917,7 +1912,6 @@ fn skill_prepare(
 ) -> Result<SandboxPlan, SandboxErr> {
     let state = env.store();
     let plan = rimz::sandbox::plan(&SandboxInputs {
-        read_only: Vec::new(),
         env: vars,
         cwd: &env.project_root,
         project_root: &env.project_root,
@@ -2067,12 +2061,9 @@ fn sandbox_guarded_entries_follow_protected_identity_binds() {
     let library = env.rimz_home().join("skills/library");
     std::fs::create_dir_all(&library).unwrap();
     std::fs::write(library.join("SKILL.md"), "library body").unwrap();
-    let requested = env.home_root.join("requested-ro");
-    std::fs::create_dir(&requested).unwrap();
     let vars = environment(&env);
     let state = env.store();
     let inputs = SandboxInputs {
-        read_only: vec![requested],
         env: &vars,
         cwd: &checkout,
         project_root: &env.project_root,
@@ -2139,7 +2130,6 @@ fn sandbox_guarded_entries_follow_protected_identity_binds() {
         expected.iter().cloned().collect(),
         "exactly the guarded protected entries bind skip-if-absent"
     );
-    assert_eq!(mount_kind(&inputs.read_only[0]), ["ro-bind"]);
     assert_eq!(mount_kind(&overlay), ["bind"]);
     let library_entry = overlay.join("skills/library");
     assert_eq!(mount_kind(&library_entry), ["ro-bind"]);
@@ -2170,7 +2160,6 @@ fn vanishing_entries_plan(env: &Env) -> SandboxPlan {
     let vars = environment(env);
     let state = env.store();
     let plan = rimz::sandbox::plan(&SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &env.project_root,
         project_root: &env.project_root,
@@ -2371,7 +2360,6 @@ fn sandbox_guard_restores_replaced_entries_in_a_running_view() {
     let state = env.store();
     let unit = state.paths().temp_unit_dir(None);
     let plan = rimz::sandbox::plan(&SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &checkout,
         project_root: &env.project_root,
@@ -2635,7 +2623,6 @@ fn sandbox_guard_restores_a_replaced_entry_while_the_view_is_stopped() {
     let state_paths = env.store();
     let unit = state_paths.paths().temp_unit_dir(None);
     let plan = rimz::sandbox::plan(&SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &checkout,
         project_root: &env.project_root,
@@ -3006,7 +2993,6 @@ fn scoped_protects_startup_git_and_project_configuration_in_linked_checkouts() {
     let vars = environment(&env);
     let state = env.store();
     let inputs = SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &cwd,
         project_root: &env.project_root,
@@ -3097,7 +3083,6 @@ fn scoped_protection_keeps_provider_homes_writable() {
         worktree: None,
         checkout: Some(home),
         add_dirs: &[],
-        read_only: Vec::new(),
         tmp_dir: &state.paths().temp_unit_dir(None),
         skills_dir: &state.paths().skills_dir,
         ssh_config_file: &env.home_root.join("missing-ssh-config"),
@@ -3224,7 +3209,6 @@ fn scoped_protects_separate_git_directory() {
     let vars = environment(&env);
     let state = env.store();
     let plan = rimz::sandbox::plan(&SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &env.project_root,
         project_root: &env.project_root,
@@ -3422,7 +3406,6 @@ fn sandbox_unusable_unlisted_skill_is_omitted_with_warning() {
     let vars = environment(&env);
     let state = env.store();
     let prepared = rimz::sandbox::plan(&SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &env.project_root,
         project_root: &env.project_root,
@@ -4379,7 +4362,6 @@ fn sandbox_prepare_preserves_symlinked_skill_sources() {
     let callable = ["visible".parse().unwrap()];
     let state = env.store();
     let mut inputs = SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &env.project_root,
         project_root: &env.project_root,
@@ -4661,7 +4643,6 @@ fn sandbox_prepare_rebinds_tmp_rooted_runtime() {
     let vars = environment(&env);
     let state = env.store();
     let mut inputs = SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &env.project_root,
         project_root: &env.project_root,
@@ -5968,7 +5949,6 @@ fn sandbox_skill_root_symlink_keeps_its_manual_view() {
     let vars = environment(&env);
     let state = env.store();
     let plan = rimz::sandbox::plan(&SandboxInputs {
-        read_only: Vec::new(),
         env: &vars,
         cwd: &env.project_root,
         project_root: &env.project_root,

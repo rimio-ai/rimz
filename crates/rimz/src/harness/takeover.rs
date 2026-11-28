@@ -1,4 +1,4 @@
-//! Who occupies a checkout for loop takeover and workflow admission, and
+//! Who occupies a checkout, for the worktree entry check (`worktree_entry::occupied`), and
 //! whether a takeover may stop them.
 //!
 //! The caller supplies a runtime-scoped snapshot and card-status reader before

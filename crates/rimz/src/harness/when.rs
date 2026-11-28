@@ -790,62 +790,6 @@ impl WhenTerm {
         TeamStageKey::parse(&self.key)
     }
 
-    /// The emitted selector for this term's reading and its explicit matches, excluding forge
-    /// branch and window terms. A branch stage matches any `board`, so the scope's default board
-    /// does not narrow it to the scope's own flips.
-    pub(in crate::harness) fn wake_subscription(
-        &self,
-    ) -> Option<(
-        crate::harness::signal::SignalSelector,
-        BTreeMap<String, String>,
-    )> {
-        use crate::harness::signal::SignalSelector;
-        if let Some(key) = TeamStageKey::parse(&self.key) {
-            let matches = key
-                .branch()
-                .map(|_| ("board".to_owned(), "*".to_owned()))
-                .into_iter()
-                .collect();
-            return Some((
-                SignalSelector::Exact(
-                    TeamStageKey::NAME
-                        .parse()
-                        .expect("team.stage is a valid signal name"),
-                ),
-                matches,
-            ));
-        }
-        let key = ForgeKey::parse(&self.key)?;
-        if key.branch().is_some() {
-            return None;
-        }
-        let family = match key {
-            ForgeKey::Ci(_) => "ci",
-            ForgeKey::Pr(_)
-            | ForgeKey::PrQueue(_)
-            | ForgeKey::PrMergeable(_)
-            | ForgeKey::PrReview(_) => "pr",
-        };
-        Some((SignalSelector::Family(family.into()), BTreeMap::new()))
-    }
-
-    /// The term against a known reading, with the operator turned to show which way it fails.
-    pub(in crate::harness) fn comparison_evidence(&self, reading: &str) -> String {
-        let op = if self.matches(reading) {
-            self.op.token()
-        } else {
-            match self.op {
-                Op::In => "!=",
-                Op::NotIn => "=",
-                Op::Ge => "<",
-                Op::Le => ">",
-                Op::Gt => "<=",
-                Op::Lt => ">=",
-            }
-        };
-        format!("{}={reading}{op}{}", self.key, self.values.join(","))
-    }
-
     /// Whether the term, `negated` or not, asks a window for at least some room, so that the
     /// window's refill can make it true.
     fn waits_for_room(&self, negated: bool) -> bool {
@@ -968,20 +912,6 @@ impl WhenExpr {
             })
             .map(|(term, _)| term)
             .find(|closed| !self.0.holds_with_others_met(&closed.key, false))
-    }
-
-    /// The leaf that keeps the expression from true: its comparison against the reading, or
-    /// the key named unread.
-    pub(crate) fn blocking_evidence(&self, verdict: &Verdict) -> String {
-        let (term, negated) = self.blocking_term(verdict);
-        match verdict.readings[&term.key].as_deref() {
-            Some(reading) => format!(
-                "{}{}",
-                if negated { "!" } else { "" },
-                term.comparison_evidence(reading)
-            ),
-            None => format!("{} unread", term.key),
-        }
     }
 
     pub fn parse(clauses: &[String]) -> Result<Self, WhenError> {

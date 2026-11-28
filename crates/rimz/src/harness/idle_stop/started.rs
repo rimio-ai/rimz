@@ -49,8 +49,8 @@ pub struct Seat<'a> {
     /// What each printed command starts with: `rimz`, with `--root` when the agent's room is
     /// not the one the reader's commands resolve.
     pub rimz: &'a str,
-    /// The reader parses the rows (`--json`), so a row names a message or a run by its stored
-    /// id; else by the form an agent reads and types back.
+    /// The reader parses the rows (`--json`), so a row names a message by its stored id; else by
+    /// the short id an agent reads and types back.
     pub stored_ids: bool,
 }
 

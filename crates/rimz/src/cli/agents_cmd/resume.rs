@@ -102,16 +102,9 @@ pub(super) fn resume_provider(
         .iter()
         .find(|agent| agent.agent_id.as_str() == session_id)
     {
-        let former_workflow = super::workflow_pin(&ctx.store, agent)?.former()?;
+        super::refuse_held_step(&ctx.store, agent)?;
         validate_recorded_resume(agent, &cell.kind, profile)?;
-        return resume_selected(
-            ResumeSource::Recorded(agent),
-            former_workflow,
-            args,
-            globals,
-            ctx,
-        )
-        .map(|()| true);
+        return resume_selected(ResumeSource::Recorded(agent), args, globals, ctx).map(|()| true);
     }
     let machine = crate::cli::machine_config();
     let logins = rimz::agents::room_accounts(
@@ -124,7 +117,6 @@ pub(super) fn resume_provider(
     match login.locate_session(adapter, &session_id.into(), &ambient) {
         rimz::agents::session::LocalSessionLookup::Found(observation) => resume_selected(
             ResumeSource::Provider(&observation, profile),
-            None,
             args,
             globals,
             ctx,
@@ -197,7 +189,7 @@ pub(super) fn resume_agent(
     if agent.is_launched_child() {
         return resume_launched_child(&ctx, &snapshot, &agent, is_live_in_snapshot, bg, overrides);
     }
-    let former_workflow = super::workflow_pin(store, &agent)?.former()?;
+    super::refuse_held_step(store, &agent)?;
     validate_recorded_resume(&agent, &agent.kind, None)?;
     let args = super::AgentLaunchArgs {
         overrides: overrides.into_launch_overrides(),
@@ -207,13 +199,7 @@ pub(super) fn resume_agent(
         },
         ..Default::default()
     };
-    resume_selected(
-        ResumeSource::Recorded(&agent),
-        former_workflow,
-        &args,
-        globals,
-        &ctx,
-    )
+    resume_selected(ResumeSource::Recorded(&agent), &args, globals, &ctx)
 }
 
 fn resume_launched_child(
@@ -277,7 +263,6 @@ fn resume_launched_child(
 
 fn resume_selected(
     source: ResumeSource<'_>,
-    former_workflow: Option<rimz::agents::WorkflowAttemptRef>,
     args: &super::AgentLaunchArgs,
     globals: &GlobalFlags,
     ctx: &crate::cli::ctx::Ctx,
@@ -481,12 +466,6 @@ fn resume_selected(
         }
     };
     let receipt = format!("resumed {kind}:{name} ({session_id})");
-    if let ResumeSource::Recorded(agent) = source
-        && former_workflow.is_some()
-        && let Some(pin) = super::workflow_pin(store, agent)?.former()?
-    {
-        super::clear_former_workflow_pin(ctx, agent, &pin)?;
-    }
     if placement == Placement::NewTab {
         room.open_resume_tab(tab, focus.takes_focus())?;
         record_tier_fallback();

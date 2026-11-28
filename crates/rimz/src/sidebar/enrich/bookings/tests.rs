@@ -3,10 +3,7 @@ use std::path::Path;
 use jiff::{SignedDuration, Timestamp};
 
 use super::*;
-use crate::agents::{
-    LaunchedBy, PendingWait, PendingWaitClass, PendingWaitTrigger, WorkflowAttemptRef,
-    WorkflowAttemptRole,
-};
+use crate::agents::{LaunchedBy, PendingWait, PendingWaitClass, PendingWaitTrigger};
 use crate::ids::{AgentKind, FireId, MuxName, PaneId, TaskId, WorkspaceId};
 use crate::sidebar::body_filter::BodyFilter;
 use crate::sidebar::refresh::bookings::{BlockingFacts, FireFacts};
@@ -285,14 +282,13 @@ fn bookings_move_no_status_attention_count_sort_or_wait() {
     );
 }
 
-/// A fire's launch is joined by its fire id alone: a row carrying it is the launch whether or
-/// not a workflow pin is set or cleared, and a row of another fire of the same task, or with
-/// no fire id, is not, whenever it registered.
+/// A fire's launch is joined by its fire id alone: a row carrying it is the launch, and a row of
+/// another fire of the same task, or with no fire id, is not, whenever it registered.
 #[test]
-fn the_launch_join_is_the_fire_id_whatever_the_workflow_pin() {
-    let unpinned = leader_of("wf_1", ago(100), "child");
+fn the_launch_join_is_the_fire_id() {
+    let launched = leader_of("wf_1", ago(100), "child");
     let earlier = leader_of("wf_0", ago(900), "stale");
-    let mut fold = snapshot(vec![agent("booker"), earlier, unpinned]);
+    let mut fold = snapshot(vec![agent("booker"), earlier, launched]);
     attach(
         &mut fold,
         &cache(vec![fired("lang", &["booker"], "wf_1", ago(200))]),
@@ -304,27 +300,6 @@ fn the_launch_join_is_the_fire_id_whatever_the_workflow_pin() {
         fire.live.as_ref().and_then(|live| live.pane.clone()),
         Some(PaneId::from_parts(MuxName::Zellij, "terminal_2")),
         "the row carrying the fire's id is the launch; the earlier fire's row is not"
-    );
-
-    let pinned = AgentState {
-        workflow: Some(WorkflowAttemptRef {
-            run: crate::ids::WorkflowRunId::new(),
-            seq: 1,
-            role: WorkflowAttemptRole::Step,
-        }),
-        ..leader_of("wf_1", ago(100), "child")
-    };
-    let mut pinned_fold = snapshot(vec![agent("booker"), pinned]);
-    attach(
-        &mut pinned_fold,
-        &cache(vec![fired("lang", &["booker"], "wf_1", ago(200))]),
-    );
-    let BookingState::Fired(fire) = &on_cards(&pinned_fold)["booker"][0].state else {
-        panic!("fired");
-    };
-    assert!(
-        fire.live.is_some(),
-        "a workflow pin does not decide the join"
     );
 
     let unstamped = AgentState {

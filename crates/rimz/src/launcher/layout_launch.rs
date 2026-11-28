@@ -108,7 +108,6 @@ pub fn launch_layout(
         allow_in_place,
         entry: RoomEntry::Live,
         starter: Starter::Human,
-        workflow: None,
         automation: None,
         leader_run: None,
     };

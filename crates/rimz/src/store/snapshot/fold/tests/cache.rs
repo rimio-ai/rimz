@@ -110,69 +110,46 @@ fn rollup_rows_keep_the_plain_row_wire_bytes() {
     );
 }
 
+/// A log an older RimZ wrote, with the table engine's `workflow` pin on a launch and its
+/// `agent.workflow_cleared` event, still folds: the pin is ignored and the clear folds into
+/// nothing.
 #[test]
-fn pre_workflow_cache_refolds_attempt_identity() {
+fn an_older_logs_workflow_pin_and_its_clear_still_fold() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
     let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
     paths.ensure_dirs().unwrap();
-    let workflow = crate::agents::WorkflowAttemptRef {
-        run: crate::ids::WorkflowRunId::new(),
-        seq: 7,
-        role: crate::agents::WorkflowAttemptRole::Step,
-    };
-    event_log::append(
-        &paths.events_log,
-        &EventEnvelope::new(
-            workspace.clone(),
-            "session",
-            "claude",
-            "agent",
+    let workflow =
+        serde_json::json!({"run": crate::ids::WorkflowRunId::new(), "seq": 7, "role": "step"});
+    for (method, params) in [
+        (
             "agent.launched",
             serde_json::json!({"agent_id":"attempt", "agent_name":"sweeper", "workflow":workflow}),
         ),
-    )
-    .unwrap();
-    event_log::append(
-        &paths.events_log,
-        &EventEnvelope::agent_lifecycle(
-            workspace,
-            "session",
-            "claude",
-            "UserPromptSubmit",
-            &crate::agents::AgentLifecycleObservation::new(
-                Some("attempt".into()),
-                crate::agents::LifecycleSignal::TurnStarted { turn_id: None },
-            ),
+        (
+            "agent.workflow_cleared",
+            serde_json::json!({"agent_id":"attempt", "workflow":workflow}),
         ),
-    )
-    .unwrap();
-    write_rollup_cache(
-        &paths,
-        &RollupCache {
-            version: 33,
-            file_id: None,
-            extent: event_log::LogExtent {
-                generation: 0,
-                offset: std::fs::metadata(&paths.events_log).unwrap().len(),
-            },
-            raw_agents: vec![agent("claude", "attempt", AgentStatus::Running, 0).into()],
-            resume_outcomes: Vec::new(),
-            agent_identity: AgentIdentityState::default(),
-            saw_session_rebirth: false,
-        },
-    )
-    .unwrap();
+    ] {
+        event_log::append(
+            &paths.events_log,
+            &EventEnvelope::new(
+                workspace.clone(),
+                "session",
+                "claude",
+                "agent",
+                method,
+                params,
+            ),
+        )
+        .unwrap();
+    }
     let (_, agents, _) = catch_up_rollup(&paths).unwrap();
-    assert_eq!(
-        agents
-            .iter()
-            .find(|agent| agent.agent_id == "attempt")
-            .unwrap()
-            .workflow
-            .as_ref(),
-        Some(&workflow)
-    );
+    let rows: Vec<_> = agents
+        .iter()
+        .map(|agent| (agent.agent_id.to_string(), agent.name.clone()))
+        .collect();
+    assert_eq!(rows, [("attempt".to_owned(), Some("sweeper".to_owned()))]);
 }
 
 #[test]

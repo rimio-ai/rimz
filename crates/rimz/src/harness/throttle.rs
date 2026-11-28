@@ -1,10 +1,8 @@
-//! Home-wide machine admission and workflow/step start limits.
+//! Home-wide machine admission.
 //!
 //! Only an admitted or launched start keeps a ticket; a held start leaves none.
-//! Machine turns release on a provider report, a workflow stop, or ceiling. A workflow-scoped turn
-//! releases at its launch report, when the run record already counts the attempt,
-//! independently of machine scope. Skipped starts claim without waiting, carrying each hold
-//! they met, and stamp stagger at launch.
+//! Machine turns release on a provider report or ceiling. Skipped starts claim without waiting
+//! and stamp stagger at launch.
 //! A later scanner releases each scope, so the launching process never lingers.
 //! Admission samples limits under the queue lock; capacity scripts run off-lock.
 //! Inspection reads the same limits without taking a turn.
@@ -16,7 +14,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentState, AgentStatus};
@@ -29,22 +26,12 @@ use crate::proc::pressure::{Pressure, Resource};
 use crate::utils::size::decimal_bytes;
 use crate::utils::time::format_duration_compact;
 
-mod limits;
-pub(in crate::harness) use limits::{StartLimit, WorkflowStart};
+mod stamps;
 
 /// Opens the home-wide queue lock for write without taking it, so a command can refuse
 /// before it starts a detached launch that would fail on the same open.
 pub fn probe_queue_lock() -> Result<(), LockErr> {
     crate::disk::lock::probe(&paths::loop_throttle_queue_lock())
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-#[schemars(deny_unknown_fields)]
-pub struct Limit {
-    #[schemars(range(min = 1))]
-    pub max_parallel: Option<u32>,
-    pub stagger: Option<String>,
 }
 
 const SAMPLE_EVERY_MS: u64 = 5_000;
@@ -152,17 +139,6 @@ pub(super) trait Host: Send + Sync {
     fn workspaces(&self) -> Result<Vec<WorkspaceId>, String>;
     /// Every agent row of one workspace; `Err` names why it cannot be read.
     fn agents(&self, workspace: &WorkspaceId) -> Result<Vec<AgentState>, String>;
-    fn workflows(
-        &self,
-        workspace: &WorkspaceId,
-    ) -> Result<Vec<crate::store::workflow::RunRecord>, String>;
-    /// Whether the session step `record` holds, in `workspace`, waits for the user. Takes no
-    /// lock and writes nothing; `Err` is a room that cannot be read.
-    fn waits_for_user(
-        &self,
-        workspace: &WorkspaceId,
-        record: &crate::store::workflow::RunRecord,
-    ) -> Result<bool, String>;
 }
 
 /// The real machine: the home's queue, `/proc`, and the known workspaces.
@@ -286,39 +262,6 @@ impl Host for SystemHost {
                 .agents,
         ))
     }
-
-    fn workflows(
-        &self,
-        workspace: &WorkspaceId,
-    ) -> Result<Vec<crate::store::workflow::RunRecord>, String> {
-        let unreadable =
-            |err: &dyn fmt::Display| format!("workspace {workspace} unreadable: {err}");
-        let state = StatePaths::for_workspace(workspace.clone()).map_err(|err| unreadable(&err))?;
-        let mut runs = Vec::new();
-        for paths in state.workflow_runs().map_err(|err| unreadable(&err))? {
-            match crate::store::workflow::classify(&paths).map_err(|err| unreadable(&err))? {
-                crate::store::workflow::RunClass::Current(record)
-                    if !record.state.is_terminal() =>
-                {
-                    runs.push(*record);
-                }
-                _ => {}
-            }
-        }
-        Ok(runs)
-    }
-
-    fn waits_for_user(
-        &self,
-        workspace: &WorkspaceId,
-        record: &crate::store::workflow::RunRecord,
-    ) -> Result<bool, String> {
-        let Some(store) = open_room(workspace)? else {
-            return Ok(false);
-        };
-        crate::harness::workflow::session_waits_for_user(&store, record)
-            .map_err(|err| format!("workspace {workspace} unreadable: {err}"))
-    }
 }
 
 /// The room's store for reading, `None` for a room with no state directory.
@@ -349,8 +292,6 @@ pub(in crate::harness) struct Run {
     pub(in crate::harness) groups: Vec<StartGroup>,
     /// Absolute UNIX milliseconds, or no bound for blocking admission.
     pub(in crate::harness) gives_up_ms: Option<u64>,
-    pub(in crate::harness) machine_gated: bool,
-    pub(in crate::harness) limits: Option<WorkflowStart>,
     /// The start was given `capacity = "skip"`: it launches past every hold it meets and
     /// carries each one to its attempt.
     pub(in crate::harness) skip: bool,
@@ -374,15 +315,14 @@ pub struct StartGroup {
 
 #[derive(Debug)]
 pub(in crate::harness) enum Attempt {
-    Open,
     Turn(Turn),
     Held(Hold),
 }
 
 /// What the machine's gate answers a script run's step start.
 pub(crate) enum StepGate {
-    /// Start now, reporting the launch to the turn when one was granted.
-    Go(Option<Turn>),
+    /// Start now, reporting the launch to the turn it was granted.
+    Go(Turn),
     Hold(String, Option<HoldKind>),
     /// A start that can never fit, in this sentence.
     Never(String),
@@ -412,14 +352,11 @@ pub(crate) fn admit_step(
             })
             .collect(),
         gives_up_ms: None,
-        machine_gated: true,
-        limits: None,
         skip,
     };
     let config = MachineConfig::load_lenient().throttle.clone();
     match check_group_size(&config, &run).and_then(|()| try_admit(&config, &run)) {
-        Ok(Attempt::Open) => StepGate::Go(None),
-        Ok(Attempt::Turn(turn)) => StepGate::Go(Some(turn)),
+        Ok(Attempt::Turn(turn)) => StepGate::Go(turn),
         Ok(Attempt::Held(hold)) => StepGate::Hold(hold.text, Some(hold.kind)),
         Err(error @ ThrottleError::Oversized { .. }) => StepGate::Never(error.to_string()),
         Err(error) => StepGate::Hold(error.to_string(), None),
@@ -437,40 +374,26 @@ pub(super) fn try_admit_in(
     config: &ThrottleConfig,
     run: &Run,
 ) -> Result<Attempt> {
-    if !run.machine_gated && !caps(config) && run.limits.is_none() {
-        return Ok(Attempt::Open);
-    }
     // A skipped start meets an unreadable reading in its pass, which records it.
-    if run.machine_gated
-        && !run.skip
+    if !run.skip
         && let Some(problem) = unreadable(host.as_ref(), config)
     {
         return Err(ThrottleError::Unreadable(problem));
     }
-    let (turn, mut passed) = {
+    let turn = {
         let _lock = WorkspaceLock::acquire_with_timeout(&host.queue_lock(), admission_lock_wait())?;
         let now = host.now_ms();
-        let passed = match pass(host.as_ref(), config, run, None, now, &mut None)? {
-            Pass::Admitted(note) => note,
-            Pass::Held(hold) => return Ok(Attempt::Held(hold)),
-        };
+        if let Pass::Held(hold) = pass(host.as_ref(), config, run, None, now, &mut None)? {
+            return Ok(Attempt::Held(hold));
+        }
         let path = paths::loop_throttle_ticket_in(&host.queue_dir(), now);
         write_ticket(&path, &Ticket::new(host.as_ref(), run, now))?;
-        (Turn::new(host, path), passed)
+        Turn::new(host, path)
     };
-    let checked = check_groups(host.as_ref(), config, run);
     if run.skip {
-        let check = match checked {
-            Ok(hold) => hold.map(|hold| hold.text),
-            Err(error) => Some(error.to_string()),
-        };
-        passed = match (passed, check) {
-            (Some(passed), Some(check)) => Some(format!("{passed}; {check}")),
-            (passed, check) => passed.or(check),
-        };
-        return Ok(Attempt::Turn(turn.past(passed)));
+        return Ok(Attempt::Turn(turn));
     }
-    match checked? {
+    match check_groups(host.as_ref(), config, run)? {
         Some(hold) => Ok(Attempt::Held(hold)),
         // A check cut at the give-up instant answered nothing, so it grants no turn.
         None if run.gives_up_ms.is_some_and(|until| host.now_ms() >= until) => {
@@ -481,7 +404,7 @@ pub(super) fn try_admit_in(
             }))
         }
         None => {
-            if run.machine_gated && config.check.is_some() {
+            if config.check.is_some() {
                 let _lock =
                     WorkspaceLock::acquire_with_timeout(&host.queue_lock(), admission_lock_wait())?;
                 if let Some(hold) = pass(
@@ -497,7 +420,7 @@ pub(super) fn try_admit_in(
                     return Ok(Attempt::Held(hold));
                 }
             }
-            Ok(Attempt::Turn(turn.past(passed)))
+            Ok(Attempt::Turn(turn))
         }
     }
 }
@@ -556,7 +479,7 @@ fn read_verdicts(host: &dyn Host) -> Vec<Verdict> {
 }
 
 fn check_groups(host: &dyn Host, config: &ThrottleConfig, run: &Run) -> Result<Option<Hold>> {
-    if !run.machine_gated || config.check.is_none() {
+    if config.check.is_none() {
         return Ok(None);
     }
     let mut held = Hold {
@@ -710,8 +633,6 @@ struct Ticket {
     machine_gated: bool,
     #[serde(default = "one_agent")]
     agents: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    limit: Option<LimitScope>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kinds: Vec<AgentKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -728,12 +649,6 @@ fn machine_gated_default() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-struct LimitScope {
-    workflow: String,
-    step: String,
-}
-
 impl Ticket {
     fn new(host: &dyn Host, run: &Run, enqueued_ms: u64) -> Self {
         Self {
@@ -742,12 +657,8 @@ impl Ticket {
             root: run.root.clone(),
             checkout: run.checkout.clone(),
             enqueued_ms,
-            machine_gated: run.machine_gated,
+            machine_gated: true,
             agents: run.groups.iter().map(|group| group.agents).sum(),
-            limit: run.limits.as_ref().map(|start| LimitScope {
-                workflow: start.workflow.clone(),
-                step: start.step.clone(),
-            }),
             kinds: run.kinds(),
             gives_up_ms: run.gives_up_ms,
             state: TicketState::Admitted,
@@ -755,14 +666,7 @@ impl Ticket {
     }
 
     fn shares_scope(&self, other: &Self) -> bool {
-        (self.machine_gated && other.machine_gated) || self.shares_limit(other)
-    }
-
-    fn shares_limit(&self, other: &Self) -> bool {
-        self.limit
-            .as_ref()
-            .zip(other.limit.as_ref())
-            .is_some_and(|(mine, theirs)| mine.workflow == theirs.workflow)
+        self.machine_gated && other.machine_gated
     }
 }
 
@@ -774,7 +678,6 @@ pub struct Turn(Arc<TurnInner>);
 struct TurnInner {
     host: Arc<dyn Host>,
     ticket: PathBuf,
-    started_past_limit: Option<String>,
     reported: AtomicBool,
 }
 
@@ -787,30 +690,16 @@ impl fmt::Debug for Turn {
 }
 
 impl Turn {
-    pub(in crate::harness) fn started_past_limit(&self) -> Option<&str> {
-        self.0.started_past_limit.as_deref()
-    }
-
     fn new(host: &Arc<dyn Host>, ticket: PathBuf) -> Self {
         Self(Arc::new(TurnInner {
             host: Arc::clone(host),
             ticket,
-            started_past_limit: None,
             reported: AtomicBool::new(false),
         }))
     }
 
-    /// The turn carrying the holds its skipped start launched past.
-    fn past(mut self, started_past_limit: Option<String>) -> Self {
-        // Admission built this turn and has not handed out a clone yet.
-        let inner = Arc::get_mut(&mut self.0).expect("an unshared new turn");
-        inner.started_past_limit = started_past_limit;
-        self
-    }
-
-    /// Stamp the committed launch and machine/workflow/step stagger under the queue lock.
-    /// The run record counts the attempt from here, so the next sweep ends the workflow
-    /// scope; the machine scope releases on its report or ceiling.
+    /// Stamp the committed launch and the machine stagger under the queue lock. The machine
+    /// scope releases on its report or ceiling.
     /// A second report, which a verify retry produces, changes nothing.
     pub fn report_launch(&self, workspace: &WorkspaceId, agent: &AgentSessionId) {
         if self.0.reported.swap(true, Ordering::SeqCst) {
@@ -823,13 +712,8 @@ impl Turn {
                 return Ok(());
             };
             let at_ms = host.now_ms();
-            if ticket.machine_gated || ticket.limit.is_some() {
-                limits::stamp(
-                    host.as_ref(),
-                    ticket.machine_gated,
-                    ticket.limit.as_ref(),
-                    at_ms,
-                )?;
+            if ticket.machine_gated {
+                stamps::stamp(host.as_ref(), at_ms)?;
             }
             ticket.state = TicketState::Launched {
                 at_ms,
@@ -893,8 +777,7 @@ fn duration_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Refuse a start wider than a machine cap. A workflow or step limit counts the
-/// start as one whatever its width, so it has nothing to refuse.
+/// Refuse a start wider than a machine cap.
 pub(in crate::harness) fn check_group_size(config: &ThrottleConfig, run: &Run) -> Result<()> {
     let agents = run.groups.iter().map(|group| group.agents).sum::<usize>();
     for (key, cap) in [
@@ -916,21 +799,21 @@ pub(in crate::harness) fn check_group_size(config: &ThrottleConfig, run: &Run) -
 }
 
 enum Pass {
-    Admitted(Option<String>),
+    Admitted,
     Held(Hold),
 }
 
 impl Pass {
     fn hold(self) -> Option<Hold> {
         match self {
-            Self::Admitted(_) => None,
+            Self::Admitted => None,
             Self::Held(hold) => Some(hold),
         }
     }
 }
 
-/// One pass over the queue, under its lock. A skipped start is admitted carrying every hold
-/// it would have waited at. Without `mine`, inspect the tail without changing it.
+/// One pass over the queue, under its lock. A skipped start is admitted past every hold.
+/// Without `mine`, inspect the tail without changing it.
 fn pass(
     host: &dyn Host,
     config: &ThrottleConfig,
@@ -947,9 +830,12 @@ fn pass(
     };
     let queue = match sweep(host, Some(ceiling), now) {
         Ok(queue) => queue,
-        Err(error) if run.skip => return Ok(Pass::Admitted(Some(error.to_string()))),
+        Err(_) if run.skip => return Ok(Pass::Admitted),
         Err(error) => return Err(error),
     };
+    if run.skip {
+        return Ok(Pass::Admitted);
+    }
     let position = match mine {
         Some(mine) => queue
             .iter()
@@ -970,36 +856,7 @@ fn pass(
             .map(|(_, ticket)| ticket.agents)
             .sum()
     };
-    // A limit hold is reported before the machine's, an in-flight turn of the
-    // limited workflow included, so the waiter keeps its FIFO standing.
-    let mut hold = run
-        .limits
-        .as_ref()
-        .and_then(|start| match launching(&queue, &ticket, mine) {
-            0 => limits::evaluate(host, start).unwrap_or_else(|error| Some(store_hold(error))),
-            count => Some(limits::launching(start, count)),
-        });
-    if run.skip {
-        let queued = queue_hold(&queue, position, &ticket).filter(|_| run.machine_gated);
-        let machine = limit_hold(host, config, run, in_flight()).unwrap_or_else(|error| {
-            Some(Hold {
-                kind: HoldKind::Store,
-                kinds: Vec::new(),
-                text: error.to_string(),
-            })
-        });
-        let passed: Vec<_> = [hold, queued, machine]
-            .into_iter()
-            .flatten()
-            .map(|hold| hold.text)
-            .collect();
-        return Ok(Pass::Admitted(
-            (!passed.is_empty()).then(|| passed.join("; ")),
-        ));
-    }
-    if hold.is_none() && run.machine_gated {
-        hold = queue_hold(&queue, position, &ticket);
-    }
+    let mut hold = queue_hold(&queue, position, &ticket);
     if hold.is_none() {
         hold = match blocked {
             Some((at, hold))
@@ -1020,15 +877,8 @@ fn pass(
     }
     Ok(match hold {
         Some(hold) => Pass::Held(hold),
-        None => Pass::Admitted(None),
+        None => Pass::Admitted,
     })
-}
-
-fn launching(queue: &[(PathBuf, Ticket)], mine: &Ticket, path: Option<&Path>) -> usize {
-    queue
-        .iter()
-        .filter(|(other, ticket)| path != Some(other.as_path()) && ticket.shares_limit(mine))
-        .count()
 }
 
 /// What in the queue keeps the ticket at `position` from its turn: any other admitted or
@@ -1069,7 +919,7 @@ fn sweep(host: &dyn Host, ceiling: Option<Duration>, now: u64) -> Result<Vec<(Pa
             }
             Err(err) => return Err(err),
         };
-        let scopes = (ticket.machine_gated, ticket.limit.clone());
+        let gated = ticket.machine_gated;
         let over = match &ticket.state {
             TicketState::Admitted => !host.owner_is_live(&ticket.owner),
             TicketState::Launched {
@@ -1077,9 +927,6 @@ fn sweep(host: &dyn Host, ceiling: Option<Duration>, now: u64) -> Result<Vec<(Pa
                 workspace,
                 agent,
             } => {
-                // The run record published the attempt before the launch reported, so
-                // the census counts it from here.
-                ticket.limit = None;
                 if let Some(ceiling) = ceiling
                     && ticket.machine_gated
                 {
@@ -1095,7 +942,7 @@ fn sweep(host: &dyn Host, ceiling: Option<Duration>, now: u64) -> Result<Vec<(Pa
         if over {
             remove_ticket(&path);
         } else {
-            if scopes != (ticket.machine_gated, ticket.limit.clone()) {
+            if gated != ticket.machine_gated {
                 write_ticket(&path, &ticket)?;
             }
             queue.push((path, ticket));
@@ -1112,46 +959,6 @@ pub(super) fn reap() {
         .and_then(|_lock| sweep(&host, None, host.now_ms()));
     if let Err(err) = reaped {
         tracing::warn!(error = %err, "failed to reap the loop throttle queue");
-    }
-}
-
-/// Release the turn of a launch its workflow stopped before the provider reported. A stopped
-/// launch starts nothing more, as an ended row already tells `sweep`, but its row stays open
-/// until its process exits, and the next start would wait for the ceiling and a later pass.
-pub(in crate::harness) fn release_stopped(run: &crate::store::run::RunRecord) {
-    release_stopped_in(&SystemHost, run);
-}
-
-fn release_stopped_in(host: &dyn Host, run: &crate::store::run::RunRecord) {
-    let released = (|| -> Result<()> {
-        let _lock = WorkspaceLock::acquire(&host.queue_lock())?;
-        let agents = host
-            .agents(&run.workspace_id)
-            .map_err(ThrottleError::Unreadable)?;
-        for path in ticket_paths(&host.queue_dir())? {
-            // A corrupt ticket is the next sweep's to remove.
-            let Ok(Some(ticket)) = read_ticket(&path) else {
-                continue;
-            };
-            let TicketState::Launched {
-                workspace, agent, ..
-            } = &ticket.state
-            else {
-                continue;
-            };
-            if workspace == &run.workspace_id
-                && agents
-                    .iter()
-                    .any(|row| &row.agent_id == agent && run.matches_agent(row))
-            {
-                remove_ticket(&path);
-            }
-        }
-        Ok(())
-    })();
-    if let Err(err) = released {
-        // The ticket stays to its report or ceiling, as before the stop.
-        tracing::warn!(error = %err, "failed to release a stopped launch's throttle turn");
     }
 }
 
@@ -1238,7 +1045,6 @@ fn disk_hold(host: &dyn Host, floor: u64, path: &Path) -> Result<Option<Hold>> {
 
 fn cap_hold(
     kind: HoldKind,
-    prefix: &str,
     cap: u32,
     count: usize,
     incoming: usize,
@@ -1261,12 +1067,7 @@ fn cap_hold(
     } else {
         format!(" ({})", names.join(", "))
     };
-    let state = if matches!(kind, HoldKind::WorkflowLimit | HoldKind::StepLimit) {
-        "working"
-    } else {
-        "open"
-    };
-    let mut text = format!("{prefix}{count} of {cap} {automated}agents {state}{suffix}");
+    let mut text = format!("{count} of {cap} {automated}agents open{suffix}");
     if in_flight > 0 {
         text.push_str(&format!(", {in_flight} more starting"));
     }
@@ -1307,7 +1108,6 @@ fn limit_hold(
         let Some(cap) = cap else { continue };
         if let Some(hold) = cap_hold(
             kind,
-            "",
             cap,
             count,
             run.groups.iter().map(|group| group.agents).sum(),
@@ -1317,11 +1117,8 @@ fn limit_hold(
             return Ok(Some(hold));
         }
     }
-    if !run.machine_gated {
-        return Ok(None);
-    }
     if let Some(gap) = config.stagger() {
-        match limits::machine_hold(host, gap) {
+        match stamps::machine_hold(host, gap) {
             Ok(Some(hold)) => return Ok(Some(hold)),
             Err(error) => return Ok(Some(store_hold(error))),
             Ok(None) => {}
@@ -1385,8 +1182,6 @@ pub fn readings(
     };
     let checkout = entry.run_dir();
     let run = Run {
-        machine_gated: true,
-        limits: None,
         task: name.to_owned(),
         fire: None,
         root,

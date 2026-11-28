@@ -110,14 +110,11 @@ pub(super) fn restart_agent(
 fn restart_one(
     ctx: &Ctx,
     snapshot: &rimz::store::snapshot::SidebarSnapshot,
-    mut agent: AgentState,
+    agent: AgentState,
     selected: Option<&str>,
     account: Option<rimz::ids::LoginName>,
     no_continue: bool,
 ) -> Result<()> {
-    // A table-format pin is cleared once the replacement is admitted; a step a workflow run
-    // still holds goes to the replacement with its run (`restart_resolved`).
-    let former_workflow = agent.workflow.take();
     let peers = rimz::address::addressable_agents(snapshot);
     let caller = resolve_caller(&snapshot.agents);
     let focus = LaunchFocus::resolve(false, caller.as_ref());
@@ -141,9 +138,6 @@ fn restart_one(
         },
         Some(restart),
     )?;
-    if let Some(pin) = former_workflow {
-        clear_former_workflow_pin(ctx, &agent, &pin)?;
-    }
     writeln!(
         crate::cli::render::out(),
         "{}{message}",

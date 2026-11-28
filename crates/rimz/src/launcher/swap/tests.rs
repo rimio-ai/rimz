@@ -379,11 +379,6 @@ fn relaunch_request_replays_loop_sections_without_replaying_supervision() {
     );
     // A restart replays the session's context, not the fire's supervision.
     agent.loop_task = Some("fixer".to_owned());
-    agent.workflow = Some(crate::agents::WorkflowAttemptRef {
-        run: crate::ids::WorkflowRunId::new(),
-        seq: 1,
-        role: crate::agents::WorkflowAttemptRole::Step,
-    });
     let posture = ResumePosture {
         launch: crate::harness::plan::ResumeLaunchPosture {
             args: vec!["--model".to_owned(), "opus".to_owned()],

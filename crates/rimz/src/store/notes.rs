@@ -27,13 +27,6 @@ pub(crate) enum Kind {
         #[serde(flatten)]
         worktree: Option<Worktree>,
     },
-    Workflow {
-        workflow: String,
-        run: crate::ids::WorkflowRunId,
-    },
-    Loop {
-        task: String,
-    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -93,20 +86,14 @@ pub(crate) fn allocate(
     created_at: Timestamp,
 ) -> io::Result<PathBuf> {
     let lane = run_component(&checkout.file_name().unwrap_or_default().to_string_lossy());
-    let (class, label) = match &kind {
-        Kind::Team { team, .. } => (Class::TeamNotes, format!("{}-{lane}", run_component(team))),
-        Kind::Workflow { workflow, .. } => (
-            Class::AutomationNotes,
-            format!("workflow-{}-{lane}", run_component(workflow)),
-        ),
-        Kind::Loop { task } => (
-            Class::AutomationNotes,
-            format!("loop-{}", run_component(task)),
-        ),
-    };
+    let Kind::Team { team, .. } = &kind;
     let date = PathBuf::from(created_at.strftime("%Y%m%d").to_string());
-    let base = format!("{}-{label}", created_at.strftime("%H%M%SZ"));
-    let (relative, run) = claim_run(paths, class, &date, &base, |run| fs::create_dir(run))?;
+    let base = format!(
+        "{}-{}-{lane}",
+        created_at.strftime("%H%M%SZ"),
+        run_component(team)
+    );
+    let (relative, run) = claim_run(paths, &date, &base, |run| fs::create_dir(run))?;
     atomic::write_temp_then_rename(
         &run.join("run.json"),
         &Manifest {
@@ -117,7 +104,7 @@ pub(crate) fn allocate(
         },
     )
     .map_err(io::Error::other)?;
-    atomic::sync_dir(&paths.notes_run(class, &date)).map_err(io::Error::other)?;
+    atomic::sync_dir(&paths.notes_run(Class::TeamNotes, &date)).map_err(io::Error::other)?;
     Ok(relative)
 }
 
@@ -136,7 +123,7 @@ pub(crate) fn migrate_legacy(paths: &crate::StatePaths, run: &Path) -> io::Resul
     let date = PathBuf::from(created_at.strftime("%Y%m%d").to_string());
     let base = format!("{}-{rest}", created_at.strftime("%H%M%SZ"));
     atomic::sync_tree(run).map_err(io::Error::other)?;
-    let (_, moved) = claim_run(paths, Class::TeamNotes, &date, &base, |destination| {
+    let (_, moved) = claim_run(paths, &date, &base, |destination| {
         atomic::publish_staged_no_replace(run, destination).map_err(|error| match error {
             atomic::AtomicErr::Exists { .. } => io::Error::from(io::ErrorKind::AlreadyExists),
             error => io::Error::other(error),
@@ -148,12 +135,12 @@ pub(crate) fn migrate_legacy(paths: &crate::StatePaths, run: &Path) -> io::Resul
 
 fn claim_run(
     paths: &crate::StatePaths,
-    class: Class,
     date: &Path,
     base: &str,
     mut claim: impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<(PathBuf, PathBuf)> {
-    atomic::create_dir_all_mode(&paths.notes_run(class, date), 0o700).map_err(io::Error::other)?;
+    atomic::create_dir_all_mode(&paths.notes_run(Class::TeamNotes, date), 0o700)
+        .map_err(io::Error::other)?;
     let mut suffix = 1;
     let mut recreated_date = false;
     loop {
@@ -162,12 +149,12 @@ fn claim_run(
         } else {
             format!("{base}-{suffix}")
         });
-        let run = paths.notes_run(class, &relative);
+        let run = paths.notes_run(Class::TeamNotes, &relative);
         match claim(&run) {
             Ok(()) => return Ok((relative, run)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => suffix += 1,
             Err(error) if error.kind() == io::ErrorKind::NotFound && !recreated_date => {
-                atomic::create_dir_all_mode(&paths.notes_run(class, date), 0o700)
+                atomic::create_dir_all_mode(&paths.notes_run(Class::TeamNotes, date), 0o700)
                     .map_err(io::Error::other)?;
                 recreated_date = true;
             }

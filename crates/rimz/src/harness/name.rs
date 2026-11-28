@@ -1,4 +1,4 @@
-//! The name grammar loop tasks, workflows, and workflow nodes share.
+//! The name grammar of loop tasks.
 
 /// A name outside the shared grammar.
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]

@@ -123,7 +123,6 @@ impl Fixture {
             loop_fire: None,
             loop_booked_by: Vec::new(),
             loop_on: None,
-            workflow: None,
             workflow_step: None,
             reminder_section: None,
             throttle_turn: None,
@@ -153,17 +152,12 @@ fn resumed_workflow_leader_keeps_supervision_and_companions_start_fresh() {
         .fresh
         .managed_launches
         .push(crate::agents::ManagedLaunchState::Unsupported);
-    fixture.fresh.reminder_section = Some(crate::harness::launch::ReminderSection::Workflow(
+    fixture.fresh.reminder_section = Some(crate::harness::launch::ReminderSection::Loop(
         "The check pulls this step forward".into(),
     ));
     let mut leader = fixture.leader();
     leader.resume = Some("saved-conversation".into());
     leader.cleanup = true;
-    leader.workflow = Some(crate::agents::WorkflowAttemptRef {
-        run: crate::ids::WorkflowRunId::new(),
-        seq: 7,
-        role: crate::agents::WorkflowAttemptRole::Step,
-    });
     leader.loop_on = Some(crate::config::CheckOn::Fail);
     leader.loop_booked_by = vec![crate::agents::LaunchedBy {
         kind: crate::ids::AgentKind::new_unchecked("claude"),
@@ -206,7 +200,6 @@ fn resumed_workflow_leader_keeps_supervision_and_companions_start_fresh() {
         requests[0].action
     );
     assert_eq!(requests[0].run_id, Some(run.record.run_id));
-    assert_eq!(requests[0].identity.params.workflow, leader.workflow);
     assert_eq!(requests[0].reminder_section, fixture.fresh.reminder_section);
     assert!(requests[0].close_pane_on_exit && requests[0].exit_on_run_completion);
     assert!(matches!(
@@ -327,10 +320,10 @@ fn a_fires_blocking_launch_carries_its_task_and_fire_and_a_taskless_step_none() 
     assert_eq!(record.loop_fire, Some(fire));
 
     let mut step = Fixture::new().leader();
-    step.workflow = Some(crate::agents::WorkflowAttemptRef {
+    step.workflow_step = Some(crate::store::workflow_run::Pin {
         run: crate::ids::WorkflowRunId::new(),
-        seq: 1,
-        role: crate::agents::WorkflowAttemptRole::Step,
+        step: 1,
+        attempt: 1,
     });
     step.completion = RunCompletion::Detached;
     let (request, record) = request_of(step);
@@ -418,8 +411,9 @@ fn committed_launch_counts_once_even_when_run_publication_fails() {
     });
 }
 
-/// A session workflow leader is resident when its spec resolves, under no flags, to a team: a
-/// team whose seat is a `tier:` definition resolves, and that definition alone is no team.
+/// A session workflow leader is resident when its spec resolves, under no flags, to a team,
+/// whether or not a loop task started it: a team whose seat is a `tier:` definition resolves,
+/// and that definition alone is no team.
 #[test]
 fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
     let fixture = Fixture::new();
@@ -453,31 +447,35 @@ fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
     let machine = Arc::new(machine);
     let mut leader = fixture.leader();
     leader.lifecycle = crate::store::run::RunLifecycle::Session;
-    let resident = ["forge", "tiered"].map(|spec| {
-        let request = crate::launcher::LayoutRequest {
-            context: LaunchContext {
-                machine: machine.clone(),
-                ..fixture.fresh.context.clone()
-            },
-            launch: crate::launcher::LayoutLaunch {
-                spec: Some(spec.to_owned()),
-                ..Default::default()
-            },
-            cwd: None,
-            allow_in_place: false,
-            entry: RoomEntry::Birth,
-            starter: crate::launcher::Starter::Workflow,
-            workflow: Some(crate::agents::WorkflowAttemptRef {
-                run: crate::ids::WorkflowRunId::new(),
-                seq: 1,
-                role: crate::agents::WorkflowAttemptRole::Step,
-            }),
-            automation: None,
-            leader_run: None,
-        };
-        crate::launcher::resident_leader(&request, &leader)
+    leader.workflow_step = Some(crate::store::workflow_run::Pin {
+        run: crate::ids::WorkflowRunId::new(),
+        step: 1,
+        attempt: 1,
     });
-    assert_eq!(resident, [true, false]);
+    let mut resident = Vec::new();
+    for task in [None, Some("nightly")] {
+        leader.loop_task = task.map(Into::into);
+        resident.push(["forge", "tiered"].map(|spec| {
+            let request = crate::launcher::LayoutRequest {
+                context: LaunchContext {
+                    machine: machine.clone(),
+                    ..fixture.fresh.context.clone()
+                },
+                launch: crate::launcher::LayoutLaunch {
+                    spec: Some(spec.to_owned()),
+                    ..Default::default()
+                },
+                cwd: None,
+                allow_in_place: false,
+                entry: RoomEntry::Birth,
+                starter: crate::launcher::Starter::Workflow,
+                automation: None,
+                leader_run: None,
+            };
+            crate::launcher::resident_leader(&request, &leader)
+        }));
+    }
+    assert_eq!(resident, [[true, false]; 2]);
 }
 
 #[test]

@@ -204,10 +204,7 @@ fn resolve_routed(
                 resolved.team_name.as_deref(),
             )),
             agent_base: overrides.agent.as_deref(),
-            permission_mode: overrides
-                .mode
-                .map(PermissionModeChoice::Explicit)
-                .or(overrides.default_mode.map(PermissionModeChoice::Default)),
+            permission_mode: overrides.mode.map(PermissionModeChoice::Explicit),
             isolation: overrides.isolation,
             preset: &preset,
             passthrough: &overrides.passthrough,

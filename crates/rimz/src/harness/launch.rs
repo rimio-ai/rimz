@@ -735,7 +735,6 @@ impl ProviderAccountState {
 #[serde(rename_all = "snake_case")]
 pub enum ReminderSection {
     Loop(String),
-    Workflow(String),
     /// An `agent` call's `schema`, and how to hand in the answer.
     Answer(String),
 }
@@ -866,19 +865,9 @@ impl ExecRequest {
         self.rimz_capabilities.as_deref()
     }
 
-    /// Whether this launch is a workflow judge, whose checkout is read-only.
-    pub(super) fn is_judge(&self) -> bool {
-        self.identity
-            .params
-            .workflow
-            .as_ref()
-            .is_some_and(|workflow| workflow.role == crate::agents::WorkflowAttemptRole::Judge)
-    }
-
-    /// Whether the launch may not delegate: a child, whose every launch would be refused,
-    /// and a judge, whose child would get a writable checkout.
+    /// Whether the launch may not delegate: a child, whose every launch would be refused.
     pub fn cannot_delegate(&self) -> bool {
-        self.subagent || self.is_judge()
+        self.subagent
     }
 
     /// The RimZ capabilities the launch's grant, or else its `mcps` selection, serves, less
@@ -1770,7 +1759,11 @@ fn compile_agent_process_in(
         action.extra_args_mut(),
         &mut settings_artifact,
     )?;
-    for run in reminders.notes_runs.iter().chain(&reminders.notes_store) {
+    for run in reminders
+        .team_notes_run
+        .iter()
+        .chain(&reminders.notes_store)
+    {
         adapter.allow_team_notes_args(
             run,
             (cwd, artifact_dir),
@@ -2038,8 +2031,7 @@ fn spawn_env_names(
         .chain([
             "RIMZ_WORKFLOW_RUN",
             "RIMZ_WORKFLOW_DIR",
-            "RIMZ_WORKFLOW_DEFINITION",
-            "RIMZ_WORKFLOW_NODE",
+            "RIMZ_WORKFLOW_FILES",
             "RIMZ_WORKFLOW_STEP",
             "TMPDIR",
             "SCCACHE_CLIENT_SIDE",

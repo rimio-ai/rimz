@@ -826,8 +826,6 @@ fn sidebar_graph_on_the_real_tree_reaches_split_and_child_files_only() {
     for name in ["runner.rs", "window.rs"] {
         assert!(!walked.contains(&schedule.join(name)), "{name}: {walked:?}");
     }
-    let fit = Path::new("crates/rimz/src/harness/workflow/engine/fit.rs");
-    assert!(walked.contains(fit), "{walked:?}");
 }
 
 #[test]

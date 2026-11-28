@@ -134,7 +134,7 @@ pub fn stop_due_by_pane(record: &RunRecord, now: Timestamp) -> bool {
 pub(super) const INTERRUPT_WINDOW: Duration = Duration::from_secs(60);
 
 /// Whether interrupt evidence at `at` opens a hold on `record`: a running
-/// `rimz subagents` turn run (not a peer or workflow run) with no hold open,
+/// `rimz subagents` turn run (not a peer run) with no hold open,
 /// whose newest folded `TurnStarted` came before `at`.
 pub(super) fn opens_interrupt_hold(record: &RunRecord, at: Timestamp) -> bool {
     record.status == RunStatus::Running
@@ -146,10 +146,7 @@ pub(super) fn opens_interrupt_hold(record: &RunRecord, at: Timestamp) -> bool {
 /// The runs an interrupt holds open: `rimz subagents` turn runs. Print, peer,
 /// team, session and workflow runs fold an interrupt as they always did.
 pub(super) fn holds_interrupts(record: &RunRecord) -> bool {
-    record.subagent
-        && record.lifecycle == RunLifecycle::Turn
-        && record.workflow.is_none()
-        && record.peer.is_none()
+    record.subagent && record.lifecycle == RunLifecycle::Turn && record.peer.is_none()
 }
 
 /// Whether the run holds a claimed Stop rung for its current deadline. A

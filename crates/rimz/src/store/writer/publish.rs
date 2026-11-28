@@ -143,7 +143,6 @@ impl Store {
             EventKind::AgentLifecycle(payload) => Some(payload.observation.signal.tag().to_owned()),
             EventKind::AgentAttach(_)
             | EventKind::AgentLaunchWarnings(_)
-            | EventKind::AgentWorkflowCleared(_)
             | EventKind::AgentTune(_)
             | EventKind::AgentSoftCompactClaimed(_)
             | EventKind::Signal(_)

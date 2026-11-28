@@ -11,19 +11,13 @@ fn a_claim_recreates_a_pruned_date_once_without_hiding_persistent_failures() {
     .unwrap();
     for keeps_disappearing in [false, true] {
         let mut calls = 0;
-        let result = claim_run(
-            &paths,
-            Class::AutomationNotes,
-            Path::new("20261107"),
-            "002336Z-loop-review",
-            |run| {
-                calls += 1;
-                if calls == 1 || keeps_disappearing {
-                    fs::remove_dir(run.parent().unwrap())?;
-                }
-                fs::create_dir(run)
-            },
-        );
+        let result = claim_run(&paths, Path::new("20261107"), "002336Z-forge-lane", |run| {
+            calls += 1;
+            if calls == 1 || keeps_disappearing {
+                fs::remove_dir(run.parent().unwrap())?;
+            }
+            fs::create_dir(run)
+        });
         assert_eq!(result.is_ok(), !keeps_disappearing, "{result:?}");
         assert_eq!(calls, 2, "a vanished date gets exactly one retry");
         if let Ok((_, run)) = result {
@@ -36,7 +30,7 @@ fn a_claim_recreates_a_pruned_date_once_without_hiding_persistent_failures() {
 }
 
 #[test]
-fn allocation_dates_each_kind_and_preserves_the_creation_sample() {
+fn allocation_dates_each_run_and_preserves_the_creation_sample() {
     let temp = tempfile::tempdir().unwrap();
     let paths = crate::StatePaths::under(
         crate::WorkspaceId::from_project_root(temp.path()),
@@ -45,51 +39,33 @@ fn allocation_dates_each_kind_and_preserves_the_creation_sample() {
     .unwrap();
     let at: Timestamp = "2026-11-07T00:23:36Z".parse().unwrap();
     let checkout = temp.path().join("lane @");
-    let id = crate::ids::WorkflowRunId::new();
-    let actual: Vec<_> = [
-        Kind::Team {
-            team: "forge".into(),
-            worktree: None,
-        },
-        Kind::Workflow {
-            workflow: "land / test".into(),
-            run: id.clone(),
-        },
-        Kind::Loop {
-            task: "review".into(),
-        },
-        Kind::Loop {
-            task: "review".into(),
-        },
-    ]
-    .into_iter()
-    .map(|kind| allocate(&paths, kind, &checkout, at).unwrap())
-    .collect();
+    let actual: Vec<_> = ["forge", "land / test", "land / test"]
+        .into_iter()
+        .map(|team| {
+            let kind = Kind::Team {
+                team: team.into(),
+                worktree: None,
+            };
+            allocate(&paths, kind, &checkout, at).unwrap()
+        })
+        .collect();
     assert_eq!(
         actual,
         [
             PathBuf::from("20261107/002336Z-forge-lane"),
-            PathBuf::from("20261107/002336Z-workflow-land---test-lane"),
-            PathBuf::from("20261107/002336Z-loop-review"),
-            PathBuf::from("20261107/002336Z-loop-review-2"),
+            PathBuf::from("20261107/002336Z-land---test-lane"),
+            PathBuf::from("20261107/002336Z-land---test-lane-2"),
         ]
     );
-    for (relative, root, kind) in [
-        (&actual[0], "team-notes", "team"),
-        (&actual[1], "automation-notes", "workflow"),
-        (&actual[2], "automation-notes", "loop"),
-    ] {
-        let run = paths.root.join(root).join(relative);
+    for relative in &actual {
+        let run = paths.team_notes_dir.join(relative);
         let manifest = Manifest::read(&run).unwrap();
         assert_eq!(manifest.created_at, at);
         assert_eq!(manifest.checkout, checkout);
         let json: serde_json::Value =
             serde_json::from_slice(&fs::read(run.join("run.json")).unwrap()).unwrap();
         assert_eq!(json["version"], 2);
-        assert_eq!(json["kind"], kind);
-        if kind == "workflow" {
-            assert_eq!(json["run"], id.to_string());
-        }
+        assert_eq!(json["kind"], "team");
     }
 }
 

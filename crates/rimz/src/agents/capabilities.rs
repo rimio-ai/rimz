@@ -1001,8 +1001,8 @@ pub trait LaunchCapability: CoreCapability {
         Ok((Vec::new(), Vec::new()))
     }
 
-    /// Grant native file access to a notes folder (the checkout's team or
-    /// automation notes run, or the home-wide note store), where supported.
+    /// Grant native file access to a notes folder (the checkout's team notes run, or the
+    /// home-wide note store), where supported.
     fn allow_team_notes_args(
         &self,
         _run: &Path,

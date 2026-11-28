@@ -363,7 +363,7 @@ fn file_imports_map_production_paths_to_the_files_that_define_their_modules() {
             "use crate::harness::schedule::{run_log, TaskKind};
             use crate::harness::schedule;
             use crate::harness::lane as lanes;
-            use crate::harness::workflow::*;
+            use crate::harness::pipeline::*;
             fn f() { crate::harness::run::load(); }
             fn g() { schedule::shell_task::run(); lanes::view::draw(); engine::wake(); }
             #[cfg(test)]
@@ -388,9 +388,9 @@ fn file_imports_map_production_paths_to_the_files_that_define_their_modules() {
         Source::new("src/harness/fixture.rs", ""),
         Source::new("src/harness/lane.rs", "pub mod view;"),
         Source::new("src/harness/lane/view.rs", ""),
-        Source::new("src/harness/workflow/mod.rs", "mod engine; mod spec;"),
-        Source::new("src/harness/workflow/engine.rs", ""),
-        Source::new("src/harness/workflow/spec.rs", ""),
+        Source::new("src/harness/pipeline/mod.rs", "mod engine; mod spec;"),
+        Source::new("src/harness/pipeline/engine.rs", ""),
+        Source::new("src/harness/pipeline/spec.rs", ""),
     ]);
     let imports = file_imports(&report);
     let targets = |path: &str| {
@@ -404,12 +404,12 @@ fn file_imports_map_production_paths_to_the_files_that_define_their_modules() {
         [
             "src/harness/lane/view.rs",
             "src/harness/lane.rs",
+            "src/harness/pipeline/engine.rs",
+            "src/harness/pipeline/mod.rs",
             "src/harness/run.rs",
             "src/harness/schedule/run_log.rs",
             "src/harness/schedule/shell_task.rs",
             "src/harness/schedule.rs",
-            "src/harness/workflow/engine.rs",
-            "src/harness/workflow/mod.rs",
         ]
     );
     assert_eq!(

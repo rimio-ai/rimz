@@ -63,7 +63,6 @@ pub struct LayoutRequest {
     pub allow_in_place: bool,
     pub entry: RoomEntry,
     pub starter: Starter,
-    pub workflow: Option<crate::agents::WorkflowAttemptRef>,
     pub automation: Option<crate::agents::Automation>,
     pub leader_run: Option<LeaderRun>,
 }
@@ -129,9 +128,6 @@ pub struct CohortRequest {
 pub struct LaunchOverrides {
     pub login: Option<crate::ids::LoginName>,
     pub mode: Option<PermissionMode>,
-    /// The mode the launch takes where its profile sets none, as a workflow judge's automatic
-    /// mode; `mode` wins over both.
-    pub default_mode: Option<PermissionMode>,
     pub tier: Option<crate::config::tiers::ModelTier>,
     pub agent: Option<String>,
     pub preset: crate::agents::LaunchPreset,
@@ -462,11 +458,6 @@ pub fn prepare_layout(
     mut request: LayoutRequest,
     interaction: &mut dyn Interaction,
 ) -> Result<Preparation> {
-    if let Some(leader) = request.leader_run.as_mut()
-        && request.workflow.is_some()
-    {
-        leader.workflow.clone_from(&request.workflow);
-    }
     // A team keeps its leader's run but launches as a staying loop task's team does.
     if !request
         .leader_run
@@ -674,7 +665,6 @@ pub fn prepare_layout(
         .flat_map(|column| &mut column.rows)
     {
         if let Cell::Agent(cell) = row {
-            cell.launch.workflow.clone_from(&args.workflow);
             cell.launch.automation.clone_from(&automation);
             if args.launch.subagent_profile {
                 cell.launch.profile_scope = Some(args.launch.profile_scope());
@@ -852,16 +842,13 @@ pub fn prepare_layout(
     })))
 }
 
-/// A workflow session step a loop task started, or one naming a team (validation admits no
-/// other run-bearing team), launches through the layout path, keeping its leader's run.
+/// A workflow step whose leader's run lasts the session launches through the layout path,
+/// keeping its leader's run, when it names a team.
 fn resident_leader(request: &LayoutRequest, leader: &LeaderRun) -> bool {
     if leader.lifecycle != crate::store::run::RunLifecycle::Session
-        || (request.workflow.is_none() && leader.workflow_step.is_none())
+        || leader.workflow_step.is_none()
     {
         return false;
-    }
-    if leader.loop_task.is_some() {
-        return true;
     }
     let root = request
         .cwd

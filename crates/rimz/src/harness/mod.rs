@@ -35,7 +35,6 @@ pub mod parent_watch;
 pub mod park_notice;
 pub mod plan;
 pub mod prompt_compose;
-mod prose;
 pub mod rebirth;
 pub mod resume;
 pub mod run;
@@ -61,9 +60,6 @@ pub mod throttle;
 pub mod tmp_floor;
 pub mod tune;
 pub mod when;
-// The old engine, losing its callers to `workflow_run` until its tree is deleted.
-#[allow(dead_code, unused_imports)]
-pub mod workflow;
 pub(crate) mod workflow_run;
 pub mod workflow_script;
 pub mod worktree_entry;

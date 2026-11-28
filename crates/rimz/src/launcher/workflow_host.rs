@@ -243,7 +243,6 @@ impl WorkflowRoom {
             allow_in_place: false,
             entry: super::RoomEntry::Birth,
             starter: super::Starter::Workflow,
-            workflow: None,
             automation: Some(automation),
             leader_run: Some(super::LeaderRun {
                 resume: None,
@@ -268,7 +267,6 @@ impl WorkflowRoom {
                 loop_fire: fire.as_ref().map(|fire| fire.fire.clone()),
                 loop_on: fire.as_ref().and_then(|fire| fire.on),
                 loop_booked_by: fire.map(|fire| fire.booked_by).unwrap_or_default(),
-                workflow: None,
                 workflow_step: Some(pin.clone()),
                 throttle_turn: self.turn.borrow_mut().take(),
                 reader: None,
@@ -542,7 +540,7 @@ impl Room for WorkflowRoom {
         };
         match crate::harness::throttle::admit_step(&root, checkout, groups, skip) {
             StepGate::Go(turn) => {
-                *self.turn.borrow_mut() = turn;
+                *self.turn.borrow_mut() = Some(turn);
                 Admit::Go
             }
             // A step that skips capacity launches whatever the gate answers.

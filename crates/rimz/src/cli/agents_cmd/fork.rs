@@ -410,7 +410,6 @@ fn validate_fork_source(
     let scope = ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child());
     let mut record = agent.record.clone();
     if let Some(record) = &mut record {
-        record.notes = None;
         record.loop_section = None;
     }
     Ok(ForkSeed {

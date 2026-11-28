@@ -174,65 +174,17 @@ fn resolve_live_or_audit(
     }
 }
 
-/// Whether an agent is a workflow run's launch: `Held` while the run still holds the step it was
-/// launched for, `Former` for a table-format pin left on its row, which a relaunch clears.
-enum WorkflowPin {
-    None,
-    Held {
-        run: rimz::ids::WorkflowRunId,
-        step: u64,
-    },
-    Former(rimz::agents::WorkflowAttemptRef),
-}
-
-impl WorkflowPin {
-    /// The pin a relaunch clears once admitted; refuses to relaunch a step's launch outside the
-    /// workflow run that still holds the step.
-    fn former(self) -> Result<Option<rimz::agents::WorkflowAttemptRef>> {
-        match self {
-            Self::Held { run, step } => bail!(
-                "agent is the launch of step {step} of workflow run `{run}`, which still holds \
-                 it; cancel the run with `rimz workflow cancel {run}`, then \
-                 `rimz workflow resume {run}` runs it again"
-            ),
-            Self::Former(pin) => Ok(Some(pin)),
-            Self::None => Ok(None),
-        }
-    }
-}
-
-fn workflow_pin(store: &rimz::Store, agent: &AgentState) -> Result<WorkflowPin> {
-    if let Some(pin) = &agent.workflow {
-        return Ok(WorkflowPin::Former(pin.clone()));
-    }
+/// Refuses to relaunch an agent that is the launch of a step a workflow run still holds.
+fn refuse_held_step(store: &rimz::Store, agent: &AgentState) -> Result<()> {
     let runs = rimz::harness::run::list(store.paths())?;
     let held = rimz::harness::run::held_step_run(store.paths(), &runs, agent)?;
-    Ok(match held.and_then(|run| run.workflow_step.as_ref()) {
-        Some(pin) => WorkflowPin::Held {
-            run: pin.run.clone(),
-            step: pin.step,
-        },
-        None => WorkflowPin::None,
-    })
-}
-
-fn clear_former_workflow_pin(
-    ctx: &Ctx,
-    agent: &AgentState,
-    pin: &rimz::agents::WorkflowAttemptRef,
-) -> Result<()> {
-    if ctx.store.clear_workflow_pin(
-        &agent.kind,
-        &agent.agent_id,
-        pin,
-        &ctx.workspace.session_name,
-    )? {
-        let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
-        writeln!(
-            crate::cli::render::out(),
-            "@{name} is now outside run `{}`",
-            pin.run
-        )?;
+    if let Some(pin) = held.and_then(|run| run.workflow_step.as_ref()) {
+        let (run, step) = (&pin.run, pin.step);
+        bail!(
+            "agent is the launch of step {step} of workflow run `{run}`, which still holds it; \
+             cancel the run with `rimz workflow cancel {run}`, then `rimz workflow resume {run}` \
+             runs it again"
+        );
     }
     Ok(())
 }

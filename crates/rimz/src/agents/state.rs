@@ -1608,12 +1608,6 @@ pub struct AgentState {
     /// show` lists the agent while it has not ended, and `rimz loop stop` stops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_fire: Option<crate::ids::FireId>,
-    /// Workflow attempt this agent launched for. The launcher copies the pin onto
-    /// every cell of a step's layout, so it alone does not name the leader: the
-    /// leader is the pinned cell whose `name` matches the attempt's recorded
-    /// `AttemptRun.handle`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow: Option<super::observation::WorkflowAttemptRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<super::observation::Automation>,
     /// Inline multi-agent launch cohort, stamped by `RIMZ_LAUNCH_GROUP` and
@@ -2405,7 +2399,6 @@ impl AgentState {
             loop_booked_by: Vec::new(),
             loop_on: None,
             loop_fire: None,
-            workflow: None,
             automation: None,
             launch_group: None,
             launch_ordinal: None,

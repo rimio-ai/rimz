@@ -14,7 +14,7 @@ use rimz::remote::aliases::RemoteAliases;
 use rimz::workspace::WorkspaceResolver;
 use rimz::{RuntimePaths, StatePaths};
 
-const SCHEMA: &str = "rimz.paths.v2";
+const SCHEMA: &str = "rimz.paths.v3";
 
 #[derive(Debug, Args)]
 pub struct PathsArgs {
@@ -41,7 +41,6 @@ struct PathsReport {
     shared: PathBuf,
     out: PathBuf,
     team_notes: PathBuf,
-    automation_notes: PathBuf,
     handoffs: PathBuf,
     notes: PathBuf,
     runtime_root: PathBuf,
@@ -75,7 +74,6 @@ pub fn run(args: PathsArgs, globals: &GlobalFlags) -> Result<()> {
         shared: state.room_shared_dir,
         out: state.out_dir,
         team_notes: state.team_notes_dir,
-        automation_notes: state.automation_notes_dir,
         state_dir: state.root,
         runtime_dir: runtime.root,
         handoffs: paths::handoffs_dir(),
@@ -115,7 +113,6 @@ fn render_table(report: &PathsReport, w: &mut impl std::io::Write) -> std::io::R
         ("shared", path(&report.shared)),
         ("out", path(&report.out)),
         ("team notes", path(&report.team_notes)),
-        ("automation notes", path(&report.automation_notes)),
         ("handoffs", path(&report.handoffs)),
         ("notes", path(&report.notes)),
         ("runtime root", path(&report.runtime_root)),

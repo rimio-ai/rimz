@@ -107,16 +107,6 @@ pub enum HoldKind {
 }
 
 impl HoldKind {
-    pub(crate) fn deserialize_optional<'de, D>(deserializer: D) -> Result<Option<Self>, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = Option::<String>::deserialize(deserializer)?;
-        Ok(value.and_then(|value| {
-            Self::deserialize(serde::de::value::StrDeserializer::<D::Error>::new(&value)).ok()
-        }))
-    }
-
     pub const fn needs_fix(self) -> bool {
         matches!(self, Self::CheckFailed | Self::Disk | Self::Store)
     }
@@ -368,25 +358,6 @@ impl TeamInstanceId {
             lane => Some(lane.parse().map_err(|_| invalid())?),
         };
         Self::new(team, lane).map_err(|_| invalid())
-    }
-
-    /// Serialize a cohort's lane stored apart from its team, spelled as the
-    /// part after `#`. Pair it with [`TeamInstanceId::deserialize_lane`].
-    pub(crate) fn serialize_lane<S: Serializer>(
-        lane: &Option<LaneName>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(lane.as_ref().map_or(Self::EXTERNAL, LaneName::as_str))
-    }
-
-    /// Decode a cohort lane stored apart from its team without failing the
-    /// record: `external` and an empty string are no lane, and any other text
-    /// is read through [`LaneName::dashed`].
-    pub(crate) fn deserialize_lane<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<LaneName>, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Ok((!raw.is_empty() && raw != Self::EXTERNAL).then(|| LaneName::dashed(&raw)))
     }
 }
 

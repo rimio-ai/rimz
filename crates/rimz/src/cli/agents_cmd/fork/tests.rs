@@ -464,7 +464,7 @@ fn fork_validation_inherits_lane_identity_and_drops_cohort_identity() {
     agent.record = Some(Box::new(
         serde_json::from_value(serde_json::json!({
             "model": null, "effort": null, "agent": null,
-            "notes": "20261107/002336Z-loop-review", "loop_section": "The original loop fire"
+            "loop_section": "The original loop fire"
         }))
         .unwrap(),
     ));

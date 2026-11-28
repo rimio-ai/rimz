@@ -40,7 +40,7 @@ fn paths_names_one_workspace_dir_in_both_trees() {
     let state = env.state_path_for(&env.project_root);
 
     let report = paths_json(&mut env.rimz());
-    assert_eq!(report["schema"], "rimz.paths.v2");
+    assert_eq!(report["schema"], "rimz.paths.v3");
     assert_eq!(path_of(&report, "home"), env.rimz_home());
     assert_eq!(report["workspace_id"], env.workspace_id.as_str());
     let name = report["workspace_dir"].as_str().expect("workspace dir");
@@ -61,11 +61,7 @@ fn paths_names_one_workspace_dir_in_both_trees() {
         state.team_notes_dir.to_str(),
         "paths must name the team archive"
     );
-    assert_eq!(
-        report.get("automation_notes").and_then(Value::as_str),
-        state.automation_notes_dir.to_str(),
-        "paths must name the workflow and loop archive"
-    );
+    assert!(report.get("automation_notes").is_none());
     assert_eq!(path_of(&report, "out"), state.root.join("out"));
     assert_eq!(path_of(&report, "notes"), env.rimz_home().join("notes"));
     assert!(report.get("scratch").is_none());
@@ -76,7 +72,6 @@ fn paths_names_one_workspace_dir_in_both_trees() {
         .success()
         .stdout(predicates::str::contains("workspace dir"))
         .stdout(predicates::str::contains("team notes"))
-        .stdout(predicates::str::contains("automation notes"))
         .stdout(predicates::str::is_match("(?m)^notes +").unwrap());
 }
 

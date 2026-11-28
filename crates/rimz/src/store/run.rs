@@ -236,13 +236,6 @@ pub struct RunSession {
     pub transcript_path: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StoppedTurnDisposition {
-    Failed,
-    Canceled,
-}
-
 /// What a park was taken on: the owed-wake term the run fold read at the
 /// clean turn end that parked the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,12 +257,6 @@ pub enum ParkCause {
 pub struct ResultReminder {
     pub message_id: crate::ids::MessageId,
     pub spent: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StoppedTurn {
-    pub at: Timestamp,
-    pub disposition: StoppedTurnDisposition,
 }
 
 /// A provider-limit park held open past the run's deadline until the reset.
@@ -373,10 +360,7 @@ pub struct RunRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub loop_fire: Option<crate::ids::FireId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow: Option<crate::agents::WorkflowAttemptRef>,
-    /// The step of a script's run this launch was made for. A record that holds only the table
-    /// engine's `workflow` pin reads as pinned to no step.
+    /// The step of a script's run this launch was made for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_step: Option<crate::store::workflow_run::Pin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -477,8 +461,6 @@ pub struct RunRecord {
     /// A park an older binary took has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_on: Option<ParkCause>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopped_turn: Option<StoppedTurn>,
     /// The answer text through the most recent park, sealed when an in-turn
     /// signal proves work resumed; each later turn's final message joins after
     /// it in `last_message`. Kept by the terminal write, cleared by a reopen.
@@ -710,7 +692,6 @@ impl RunRecord {
             retry_of: None,
             loop_task: None,
             loop_fire: None,
-            workflow: None,
             workflow_step: None,
             verify: None,
             status: RunStatus::Pending,
@@ -746,7 +727,6 @@ impl RunRecord {
             completed_at: None,
             parked_at: None,
             parked_on: None,
-            stopped_turn: None,
             parked_answer: None,
             park_noticed_activity: None,
             limit_hold: None,

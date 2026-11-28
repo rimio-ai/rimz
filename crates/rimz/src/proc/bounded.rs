@@ -249,18 +249,9 @@ pub(crate) fn run_bounded_output(
 fn run_bounded_output_interruptible(
     command: &mut Command,
     timeout: Duration,
-    interrupted: impl FnMut() -> bool,
-) -> io::Result<BoundedOutput> {
-    run_bounded_output_hosted(command, timeout, interrupted, |_| Ok(()))
-}
-
-pub(crate) fn run_bounded_output_hosted(
-    command: &mut Command,
-    timeout: Duration,
     mut interrupted: impl FnMut() -> bool,
-    spawned: impl FnOnce(u32) -> io::Result<()>,
 ) -> io::Result<BoundedOutput> {
-    run_bounded(command, timeout, Some(&mut interrupted), spawned)
+    run_bounded(command, timeout, Some(&mut interrupted), |_| Ok(()))
 }
 
 fn run_bounded(

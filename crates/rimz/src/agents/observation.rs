@@ -62,9 +62,6 @@ pub struct LaunchRecord {
     /// Configured native compaction count in tokens, before the provider's runtime cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<u64>,
-    /// Run memory, relative to the room's automation-notes root.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notes: Option<std::path::PathBuf>,
     /// The original loop launch section, replayed without rereading its task definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_section: Option<String>,
@@ -83,7 +80,6 @@ impl LaunchRecord {
             agent: None,
             fast,
             auto_compact: None,
-            notes: None,
             loop_section: None,
         }))
     }
@@ -236,8 +232,6 @@ impl Automation {
 pub struct LaunchParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<Automation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow: Option<WorkflowAttemptRef>,
     /// Absolute host checkout displaced by empty-dir placement; absent when the key did not apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<String>,
@@ -369,20 +363,6 @@ pub struct LaunchParams {
     /// The reducer derives it when the event omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind_ordinal: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkflowAttemptRef {
-    pub run: crate::ids::WorkflowRunId,
-    pub seq: u64,
-    pub role: WorkflowAttemptRole,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkflowAttemptRole {
-    Step,
-    Judge,
 }
 
 /// One provider-neutral parent candidate for a hook whose own session id may

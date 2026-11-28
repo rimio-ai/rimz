@@ -2,9 +2,6 @@ use super::*;
 use std::fs;
 use std::time::{Duration, SystemTime};
 
-#[path = "classes_notes_tests.rs"]
-mod notes;
-
 #[test]
 fn never_swept_tracks_state_classes_and_team_notes_retention() {
     let classes = Class::STATE.into_iter().chain(Class::RUNTIME);
@@ -31,7 +28,6 @@ fn never_swept_tracks_state_classes_and_team_notes_retention() {
             (Class::Tmp, false, false),
             (Class::Shared, true, true),
             (Class::TeamNotes, true, false),
-            (Class::AutomationNotes, true, false),
             (Class::Out, false, false),
             (Class::Locks, false, false),
             (Class::Sock, false, false),
@@ -55,15 +51,7 @@ fn never_swept_classes_keep_stale_entries_under_default_sweep() {
         .into_iter()
         .filter(|class| never_swept(*class, HistoryRetention::Forever))
         .collect();
-    assert_eq!(
-        classes,
-        [
-            Class::Cache,
-            Class::Shared,
-            Class::TeamNotes,
-            Class::AutomationNotes
-        ]
-    );
+    assert_eq!(classes, [Class::Cache, Class::Shared, Class::TeamNotes]);
     let old = SystemTime::now() - Duration::from_secs(365 * 86_400);
     let files: Vec<_> = classes
         .into_iter()
@@ -85,7 +73,6 @@ fn never_swept_classes_keep_stale_entries_under_default_sweep() {
             tmp_grace: retention::DEFAULT_TMP_GRACE,
             transcript_retention: HistoryRetention::Forever,
             team_notes_retention: HistoryRetention::Forever,
-            automation_notes_retention: HistoryRetention::Forever,
             team_notes_open: |_| false,
         },
         false,
@@ -94,7 +81,7 @@ fn never_swept_classes_keep_stale_entries_under_default_sweep() {
     )
     .unwrap();
     let survivors: Vec<_> = files.iter().map(|file| file.exists()).collect();
-    assert_eq!(survivors, [true, true, true, true], "{files:?}");
+    assert_eq!(survivors, [true, true, true], "{files:?}");
 }
 
 #[test]
@@ -153,22 +140,22 @@ fn team_notes_walk_ignores_disappeared_entries() {
 }
 
 #[test]
-fn forever_automation_notes_reports_bytes_without_opening_the_workspace_lock() {
+fn forever_team_notes_reports_bytes_without_reading_a_run() {
     let home = tempfile::tempdir().unwrap();
     let paths = crate::StatePaths::for_project_root_under(home.path(), home.path()).unwrap();
-    paths.ensure_dirs().unwrap();
-    fs::create_dir_all(&paths.workspace_lock).unwrap();
-    fs::create_dir_all(&paths.automation_notes_dir).unwrap();
-    fs::write(paths.automation_notes_dir.join("kept.md"), "working memory").unwrap();
-    let bytes = collect_automation_notes(
+    fs::create_dir_all(paths.team_notes_dir.join("20261107/run")).unwrap();
+    fs::write(paths.team_notes_dir.join("kept.md"), "working memory").unwrap();
+    let bytes = collect_team_notes(
         &paths,
         HistoryRetention::Forever,
         &mut Sweep::new(false),
         &mut GcReport::default(),
+        &mut |run| panic!("forever retention read {run:?}"),
+        &|run| panic!("forever retention locked {run:?}"),
     );
     assert!(
         bytes.is_ok_and(|bytes| bytes == "working memory".len() as u64),
-        "forever retention must measure notes without the workspace lock"
+        "forever retention must measure notes without reading a run or taking its lock"
     );
 }
 
@@ -401,7 +388,6 @@ fn output_sweep_does_not_hold_the_store_lock() {
             tmp_grace: retention::DEFAULT_TMP_GRACE,
             transcript_retention: HistoryRetention::Forever,
             team_notes_retention: HistoryRetention::Forever,
-            automation_notes_retention: HistoryRetention::Forever,
             team_notes_open: |_| false,
         },
         false,
@@ -811,7 +797,92 @@ fn owned_grace_uses_ended_at_but_a_live_owner_always_wins() {
 }
 
 #[test]
-fn finished_workflow_homes_expire_by_age_whatever_wrote_them_and_live_homes_stay() {
+fn script_run_homes_go_once_aged_and_ended_owing_nothing_or_recordless() {
+    use crate::store::workflow_run::{Ended, Ending, Process, Record, Stop};
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        crate::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    paths.ensure_dirs().unwrap();
+    let old = SystemTime::now() - Duration::from_secs(8 * 86_400);
+    let set_old = |path: &Path| fs::File::open(path).unwrap().set_modified(old).unwrap();
+    let ended = || {
+        Some(Ended {
+            ending: Ending::Canceled,
+            at: jiff::Timestamp::UNIX_EPOCH,
+            open: Vec::new(),
+        })
+    };
+    let stop = Stop::Process {
+        process: Process {
+            pid: 7,
+            start: None,
+        },
+    };
+    let record = |ended, report, owed| {
+        let mut record = Record::sample(crate::ids::WorkflowRunId::new(), Path::new("/checkout"));
+        (record.ended, record.report, record.owed) = (ended, report, owed);
+        serde_json::to_vec(&record).unwrap()
+    };
+    let wrong_version = br#"{"version": 999}"#.to_vec();
+    // Each entry: its name (a run id when none), its record (none for a recordless home), whether
+    // it is aged, and whether GC removes it.
+    let cases = vec![
+        (None, Some(record(ended(), false, vec![])), true, true),
+        (None, Some(record(ended(), false, vec![])), false, false),
+        (None, Some(record(ended(), true, vec![])), true, false),
+        (None, Some(record(ended(), false, vec![stop])), true, false),
+        (None, Some(record(None, false, vec![])), true, false),
+        (None, Some(wrong_version.clone()), true, false),
+        (None, Some(wrong_version), false, false),
+        (None, None, true, true),
+        (Some(".wf_x.0190.staging"), None, true, true),
+        (Some(".wf_y.0190.staging"), None, false, false),
+    ];
+    let homes: Vec<_> = cases
+        .iter()
+        .map(|(name, record, aged, _)| {
+            let id = crate::ids::WorkflowRunId::new();
+            let home = paths
+                .workflow_runs_dir()
+                .join(name.map_or_else(|| id.as_str().to_owned(), str::to_owned));
+            fs::create_dir_all(home.join("files")).unwrap();
+            if let Some(record) = record {
+                let mut record: serde_json::Value = serde_json::from_slice(record).unwrap();
+                if record.get("id").is_some() {
+                    record["id"] = serde_json::json!(id);
+                }
+                fs::write(
+                    home.join("record.json"),
+                    serde_json::to_vec(&record).unwrap(),
+                )
+                .unwrap();
+            }
+            if *aged {
+                set_old(&home);
+                if record.is_some() {
+                    set_old(&home.join("record.json"));
+                }
+            }
+            home
+        })
+        .collect();
+    collect_owned(
+        &paths,
+        &Vec::new().into(),
+        &mut Sweep::new(false),
+        &mut GcReport::default(),
+    )
+    .unwrap();
+    let gone: Vec<bool> = homes.iter().map(|home| !home.exists()).collect();
+    let expected: Vec<bool> = cases.iter().map(|case| case.3).collect();
+    assert_eq!(gone, expected);
+}
+
+#[test]
+fn older_workflow_homes_expire_by_age_whatever_wrote_them() {
     // The last record version the table engine wrote, whose homes GC still collects.
     const TABLE_VERSION: u32 = 19;
     let temp = tempfile::tempdir().unwrap();
@@ -870,7 +941,7 @@ fn finished_workflow_homes_expire_by_age_whatever_wrote_them_and_live_homes_stay
             } else {
                 paths.workflow(&id)
             };
-            fs::create_dir_all(&home.work).unwrap();
+            fs::create_dir_all(home.home.join("work")).unwrap();
             fs::write(home.home.join("workflow.toml"), "spec").unwrap();
             if let Some(record) = record {
                 fs::write(&home.record, record).unwrap();
@@ -917,13 +988,9 @@ fn finished_workflow_homes_expire_by_age_whatever_wrote_them_and_live_homes_stay
         gone,
         cases
             .iter()
-            .map(|(record, aged, finished)| {
-                let expected = *aged && (*finished || record.is_none());
-                (record.is_some(), *aged, *finished, expected)
-            })
+            .map(|(record, aged, finished)| { (record.is_some(), *aged, *finished, *aged) })
             .collect::<Vec<_>>(),
-        "aged finished homes go whatever their record holds; in the live directory only an \
-         aged recordless home goes"
+        "aged homes in the older live and finished directories go whatever their record holds"
     );
 }
 
@@ -1027,7 +1094,6 @@ fn default_sweep_preserves_transcript_and_messages_outside_the_audit_cap() {
                 tmp_grace: retention::DEFAULT_TMP_GRACE,
                 transcript_retention: HistoryRetention::Forever,
                 team_notes_retention: HistoryRetention::Forever,
-                automation_notes_retention: HistoryRetention::Forever,
                 team_notes_open: |_| false,
             },
             dry_run,
