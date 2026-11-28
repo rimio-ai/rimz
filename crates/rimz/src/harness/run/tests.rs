@@ -2712,7 +2712,7 @@ fn assert_spend_before_workflow_wake(end: SpendWake) {
             event.record(
                 &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
                     if field.name() == "message"
-                        && format!("{value:?}").contains("could not wake workflow attempt")
+                        && format!("{value:?}").contains("could not wake the workflow run")
                     {
                         self.costs
                             .lock()
@@ -2742,11 +2742,11 @@ fn assert_spend_before_workflow_wake(end: SpendWake) {
     // A workflow record that cannot be read makes the wake observable synchronously without
     // spawning a child: a run that is simply gone is skipped without a warning.
     let workflow = crate::ids::WorkflowRunId::new();
-    std::fs::create_dir_all(paths.workflow(&workflow).record).unwrap();
-    record.workflow = Some(crate::agents::WorkflowAttemptRef {
+    std::fs::create_dir_all(paths.workflow_run(&workflow).record).unwrap();
+    record.workflow_step = Some(crate::store::workflow_run::Pin {
         run: workflow,
-        seq: 1,
-        role: crate::agents::WorkflowAttemptRole::Step,
+        step: 1,
+        attempt: 1,
     });
     create(&paths, &record).unwrap();
     let mut context = crate::agents::AgentContext::new("claude", Timestamp::now());
@@ -3163,7 +3163,7 @@ fn fail_step_refusal_fails_turn_and_session_runs_without_waking_workflow() {
             event.record(
                 &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
                     if field.name() == "message"
-                        && format!("{value:?}").contains("could not wake workflow attempt")
+                        && format!("{value:?}").contains("could not wake the workflow run")
                     {
                         self.0.fetch_add(1, Ordering::SeqCst);
                     }

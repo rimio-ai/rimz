@@ -1852,7 +1852,7 @@ mod runs {
                 event.record(
                     &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
                         if field.name() == "message"
-                            && format!("{value:?}").contains("could not wake workflow attempt")
+                            && format!("{value:?}").contains("could not wake the workflow run")
                         {
                             self.0.fetch_add(1, Ordering::SeqCst);
                         }
@@ -1945,11 +1945,12 @@ mod runs {
                 record.handed_over_from = Some(own_pane.clone());
             }
             let workflow = rimz::ids::WorkflowRunId::new();
-            std::fs::create_dir_all(paths.workflow(&workflow).record).expect("unreadable workflow");
-            record.workflow = Some(rimz::agents::WorkflowAttemptRef {
+            std::fs::create_dir_all(paths.workflow_run(&workflow).record)
+                .expect("unreadable workflow");
+            record.workflow_step = Some(rimz::store::workflow_run::Pin {
                 run: workflow,
-                seq: 1,
-                role: rimz::agents::WorkflowAttemptRole::Step,
+                step: 1,
+                attempt: 1,
             });
             let run_id = record.run_id.clone();
             rimz::harness::run::create(&paths, &record).expect("create run");
@@ -2087,7 +2088,7 @@ mod runs {
                 event.record(
                     &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
                         if field.name() == "message"
-                            && format!("{value:?}").contains("could not wake workflow attempt")
+                            && format!("{value:?}").contains("could not wake the workflow run")
                         {
                             self.0.fetch_add(1, Ordering::SeqCst);
                         }
@@ -2116,11 +2117,11 @@ mod runs {
         );
         record.lifecycle = rimz::store::run::RunLifecycle::Session;
         let workflow = rimz::ids::WorkflowRunId::new();
-        std::fs::create_dir_all(paths.workflow(&workflow).record).expect("unreadable workflow");
-        record.workflow = Some(rimz::agents::WorkflowAttemptRef {
+        std::fs::create_dir_all(paths.workflow_run(&workflow).record).expect("unreadable workflow");
+        record.workflow_step = Some(rimz::store::workflow_run::Pin {
             run: workflow,
-            seq: 1,
-            role: rimz::agents::WorkflowAttemptRole::Step,
+            step: 1,
+            attempt: 1,
         });
         let run_id = record.run_id.clone();
         rimz::harness::run::create(&paths, &record).expect("create run");

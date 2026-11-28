@@ -916,23 +916,35 @@ fn blank_field(fields: &[(&str, &String)]) -> Option<String> {
         .map(|(field, _)| format!("`{field}` is blank"))
 }
 
+/// What a `workflow` call's `value` is: an agent starts only an installed workflow, by its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowSource {
+    Name,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowArgs {
-    /// Deployed workflow name (not a path).
-    pub name: String,
-    /// RimZ-owned worktree to run in, created when missing; refused by a `project`-scoped
-    /// workflow.
+    /// What `value` is: an installed workflow's `name`.
+    pub source: WorkflowSource,
+    /// The name of a workflow in `~/.rimz/workflows/` or an installed pack (not a path).
+    pub value: String,
+    /// Any JSON value, which the script reads as the global `args`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub args: Option<Value>,
+    /// RimZ-owned worktree to run in, created when missing.
     pub worktree: Option<String>,
-    /// Text added to every agent and message step's prompt in this run.
-    pub prompt: Option<String>,
-    /// Start node input: an object with a string `outcome`, and optional string or integer `key`
-    /// (becomes the run's key).
-    pub input: Option<serde_json::Map<String, serde_json::Value>>,
-    /// Replace the definition's deadline: a duration (`8h`), `HH:MM`, `<weekday> HH:MM`
-    /// (`fri 18:00`), or date (`2026-11-21`, midnight at its start).
-    pub deadline: Option<String>,
-    /// When to give up capacity waits; accepts the same formats as `deadline`.
+    /// How long the run may take (`8h`, `5d`); none by default.
+    pub timeout: Option<String>,
+    /// The run's launch cap.
+    pub max_launches: Option<u32>,
+    /// When to give up capacity waits: a workflow time (`8h`, `18:00`, `mon 09:00`, a date, a
+    /// date-time, or a timestamp).
     pub give_up: Option<String>,
     /// Launch agent steps past every capacity hold.
     #[serde(default)]
@@ -942,14 +954,19 @@ pub struct WorkflowArgs {
     pub detach: bool,
 }
 
+/// A field that is present, `null` included, so a script's `args` keeps a `null` apart from none.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
 impl ToolArgs for WorkflowArgs {
     fn refusal(&self) -> Option<String> {
-        let mut components = std::path::Path::new(&self.name).components();
+        let mut components = std::path::Path::new(&self.value).components();
         if !matches!(
             (components.next(), components.next()),
             (Some(std::path::Component::Normal(_)), None)
         ) {
-            return Some("`name` is a deployed workflow's name, not a path".to_owned());
+            return Some("`value` is an installed workflow's name, not a path".to_owned());
         }
         self.worktree
             .as_deref()
@@ -993,19 +1010,13 @@ impl Booked for WorkflowArgs {
     }
 
     fn booking_refusal(&self) -> Option<String> {
-        if self.name.trim().is_empty() {
-            return Some("`arguments.name` is blank".to_owned());
+        if self.value.trim().is_empty() {
+            return Some("`arguments.value` is blank".to_owned());
         }
-        nul_refusal("arguments.name", Some(&self.name))
-            .or_else(|| flag_refusal("arguments.name", &self.name))
-            .or_else(|| nul_refusal("arguments.prompt", self.prompt.as_deref()))
-            .or_else(|| nul_refusal("arguments.deadline", self.deadline.as_deref()))
+        nul_refusal("arguments.value", Some(&self.value))
+            .or_else(|| flag_refusal("arguments.value", &self.value))
+            .or_else(|| nul_refusal("arguments.timeout", self.timeout.as_deref()))
             .or_else(|| nul_refusal("arguments.give_up", self.give_up.as_deref()))
-            .or_else(|| {
-                self.input
-                    .is_some()
-                    .then(|| "`arguments.input`: a fire starts a run with no input".to_owned())
-            })
             .or_else(|| {
                 self.detach
                     .then(|| "`arguments.detach`: a fire's run owes its task a report".to_owned())

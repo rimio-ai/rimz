@@ -11,7 +11,6 @@ use jiff::Timestamp;
 use super::Tools;
 use super::room::Room;
 use super::start::{Start, TaskKind};
-use super::workflow::parse_when;
 use crate::agents::LaunchedBy;
 use crate::config::effective::{self, ProfileScope};
 use crate::config::{CheckOn, LaunchKind, MachineConfig, OverlapPolicy, TaskEntry};
@@ -25,7 +24,6 @@ use crate::harness::schedule::catalog::TaskCatalog;
 use crate::harness::schedule::wait::{WhenPlace, WindowAccount, at_refusal, read_when};
 use crate::harness::schedule::{self, TaskShape, shell_task, timer_units};
 use crate::harness::spec::Cell;
-use crate::harness::workflow;
 use crate::launcher::LaunchOverrides;
 use crate::launcher::workflow_start;
 use crate::mcp::catalog::{Booking, ScheduleTarget, WorkflowArgs};
@@ -373,7 +371,7 @@ fn launch(
                 warnings: Vec::new(),
             })
         }
-        ScheduleTarget::Workflow(run) => workflow_launch(root, args.worktree.as_deref(), run),
+        ScheduleTarget::Workflow(run) => workflow_launch(args.worktree.as_deref(), run),
         ScheduleTarget::Shell(shell) => Ok(Launch {
             kind: LaunchKind::Shell,
             target: String::new(),
@@ -410,54 +408,43 @@ fn host_dir(tools: &Tools, room: &Room, cwd: &Path) -> Result<PathBuf, Failure> 
             .unwrap_or(resolved),
     )
 }
-fn workflow_launch(
-    root: &Path,
-    worktree: Option<&str>,
-    run: &WorkflowArgs,
-) -> Result<Launch, Failure> {
-    let wf_name = run.name.as_str();
-    let name = Path::new(wf_name);
-    let worktree = worktree.map(str::to_owned);
-    let dir = workflow_start::definition_dir(name)?
-        .ok_or_else(|| Failure::new(workflow_start::not_deployed(name)))?;
-    let warnings = workflow_start::validated(&dir, Some(root))?
-        .into_iter()
-        .map(|warning| format!("warning: {warning}"))
-        .collect();
-    if worktree.is_some()
-        && workflow::load(&dir).map_err(anyhow::Error::from)?.scope()
-            == workflow::ScopeKind::Project
-    {
-        return Err(Failure::new(format!(
-            "workflow `{wf_name}` has scope = project, so it runs at the project root; remove \
-             `worktree`"
-        )));
+fn workflow_launch(worktree: Option<&str>, run: &WorkflowArgs) -> Result<Launch, Failure> {
+    let name = run.value.as_str();
+    workflow_start::resolve_target(Path::new(name))?;
+    if let Some(timeout) = &run.timeout {
+        crate::harness::duration::duration(timeout)
+            .map_err(|err| Failure::new(format!("invalid arguments.timeout `{timeout}`: {err}")))?;
     }
-    parse_when("arguments.deadline", run.deadline.as_deref())?;
-    parse_when("arguments.give_up", run.give_up.as_deref())?;
+    if let Some(give_up) = &run.give_up {
+        crate::harness::duration::parse_when(give_up)
+            .map_err(|err| Failure::new(format!("invalid arguments.give_up `{give_up}`: {err}")))?;
+    }
     let mut tail = Vec::new();
-    for (flag, value) in [
-        ("--prompt", &run.prompt),
-        ("--deadline", &run.deadline),
-        ("--give-up", &run.give_up),
-    ] {
+    if let Some(args) = &run.args {
+        tail.push(format!("--args={args}"));
+    }
+    for (flag, value) in [("--timeout", &run.timeout), ("--give-up", &run.give_up)] {
         if let Some(value) = value {
             tail.push(format!("{flag}={value}"));
         }
     }
+    if let Some(cap) = run.max_launches {
+        tail.push(format!("--max-launches={cap}"));
+    }
     if run.skip_capacity {
         tail.push("--skip-capacity".to_owned());
     }
+    let worktree = worktree.map(str::to_owned);
     Ok(Launch {
         kind: LaunchKind::Workflow,
-        target: wf_name.to_owned(),
+        target: name.to_owned(),
         args: tail,
         worktree,
         dir: None,
         timeout: None,
         label: None,
         kinds: Vec::new(),
-        warnings,
+        warnings: Vec::new(),
     })
 }
 

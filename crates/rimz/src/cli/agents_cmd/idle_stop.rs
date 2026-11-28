@@ -38,12 +38,19 @@ pub fn run_idle_stop(request: IdleStopHelperRequest, globals: &GlobalFlags) -> R
         return Ok(());
     }
     // `decide` matches runs by session; the stop picks one by name, which
-    // another kind's or session's live run can share.
+    // another kind's or session's live run can share. A session run the stop
+    // closes settles at rest, never canceled.
+    let mut sessions = Vec::new();
     for target in std::iter::once(agent).chain(closing_with(&snapshot.agents, agent)) {
-        if stop_run(&ctx.store, target)?.is_some_and(|run| !run.status.is_terminal()) {
+        let Some(run) = stop_run(&ctx.store, target)?.filter(|run| !run.status.is_terminal())
+        else {
+            continue;
+        };
+        if run.lifecycle != rimz::store::run::RunLifecycle::Session {
             tracing::debug!(agent = %request.label, "idle stop held: it would cancel a run");
             return Ok(());
         }
+        sessions.push(run.run_id);
     }
     let Verdict::Stop { idle_secs } =
         decide(&ctx.store, &snapshot.agents, agent, &stop, Timestamp::now())?
@@ -59,6 +66,9 @@ pub fn run_idle_stop(request: IdleStopHelperRequest, globals: &GlobalFlags) -> R
     // producer's next ask. The stop's own hosting read is a mux call, so the
     // request is read again after it, before anything closes.
     let still_due = || pending().as_ref() == Some(&stop);
+    for run_id in &sessions {
+        rimz::harness::run::settle_session_exit(&ctx.store, run_id, None, || None)?;
+    }
     let terms = StopTerms {
         run: None,
         still_due: Some(&still_due),

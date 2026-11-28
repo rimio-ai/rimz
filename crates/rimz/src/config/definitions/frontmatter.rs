@@ -32,6 +32,7 @@ pub(super) struct AgentFrontmatter {
     #[serde(default, deserialize_with = "number_text")]
     pub timeout: Option<String>,
     pub keep_warm: Option<crate::config::KeepWarmPolicy>,
+    pub headroom: Option<String>,
     #[serde(default, deserialize_with = "idle_compact")]
     pub idle_compact: Option<IdleCompact>,
     #[serde(default, deserialize_with = "smart_compact")]
@@ -159,6 +160,7 @@ impl AgentFrontmatter {
             timeout,
             model_reminder,
             keep_warm,
+            headroom,
             idle_compact,
             smart_compact
         );
@@ -185,6 +187,7 @@ impl AgentFrontmatter {
             timeout,
             model_reminder,
             keep_warm,
+            headroom,
             idle_compact,
             smart_compact
         );

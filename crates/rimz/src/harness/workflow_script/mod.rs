@@ -187,10 +187,6 @@ pub fn replay(pass: &Pass<'_>) -> Result<Replay, String> {
 /// the replay left open whose answer is anywhere in a recorded log keeps it: the replay stopped
 /// handing back lines before that one arrived. A `workflow` call is never one to run for being
 /// open: its body's calls are. None when every call keeps its answer.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a resume of a run reads it once runs are built")
-)]
 pub(in crate::harness) fn first_to_run(
     replay: &Replay,
     log: &Log,

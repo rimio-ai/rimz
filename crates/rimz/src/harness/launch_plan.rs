@@ -1299,8 +1299,25 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         "RIMZ_WORKFLOW_DIR",
         "RIMZ_WORKFLOW_DEFINITION",
         "RIMZ_WORKFLOW_NODE",
+        "RIMZ_WORKFLOW_STEP",
     ] {
         unset.insert(key.to_owned(), sandbox::EnvPin::Unset);
+    }
+    // A launch made for a script's step carries its pin, read from its supervised run's record.
+    if let Some(pin) = request
+        .run_id
+        .as_ref()
+        .and_then(|run| crate::store::run::load(&inputs.state.runs_dir, run).ok())
+        .and_then(|record| record.workflow_step)
+    {
+        unset.insert(
+            "RIMZ_WORKFLOW_RUN".to_owned(),
+            sandbox::EnvPin::Set(pin.run.to_string()),
+        );
+        unset.insert(
+            "RIMZ_WORKFLOW_STEP".to_owned(),
+            sandbox::EnvPin::Set(format!("{}.{}", pin.step, pin.attempt)),
+        );
     }
     if let Some(workflow) = &request.identity.params.workflow {
         unset.insert(

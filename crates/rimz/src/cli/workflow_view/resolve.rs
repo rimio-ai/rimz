@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use rimz::disk::paths;
 use rimz::ids::WorkflowRunId;
 use rimz::store::workflow::{self as records, RunAddress, RunOrigin, RunRecord, ScopeKind};
@@ -15,101 +15,30 @@ use crate::cli::render;
 use crate::cli::usage::{UsageError, shell_command};
 
 enum Target {
-    Id(WorkflowRunId),
+    Id(
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "only the tests read which runs it names")
+        )]
+        WorkflowRunId,
+    ),
     Address(RunAddress),
     Workflow(String),
 }
 
 pub(in crate::cli) struct Located {
-    pub(in crate::cli) state: rimz::StatePaths,
-    pub(in crate::cli) paths: paths::WorkflowPaths,
     pub(in crate::cli) record: RunRecord,
-}
-
-pub(in crate::cli) enum Selection {
-    Run(Box<Located>),
-    Workflow(Vec<Located>),
-    /// A run named by id that this RimZ does not run: finished, one it cannot continue, or a
-    /// newer RimZ's.
-    Other(Box<Other>),
-}
-
-/// A run found by id whose home is not a live run this RimZ reads.
-pub(in crate::cli) struct Other {
-    pub(in crate::cli) state: rimz::StatePaths,
-    pub(in crate::cli) id: WorkflowRunId,
-    pub(in crate::cli) found: records::FoundRun,
-}
-
-impl Other {
-    /// The run's state as its record names it, or `finished` for a finished home whose record
-    /// names none this RimZ knows.
-    pub(in crate::cli) fn state_word(&self) -> &'static str {
-        self.found
-            .class
-            .header()
-            .map_or("finished", |header| match header.state {
-                Some(state) => super::state_word(state, header.ending.as_ref()),
-                None => "finished",
-            })
-    }
-
-    /// `rimz workflow show <id>`, with `--root` when the run is in another room.
-    pub(in crate::cli) fn show_command(&self, globals: &GlobalFlags) -> String {
-        let mut home = globals.clone();
-        home.root = None;
-        let here = caller(&home).map(|workspace| workspace.project_root);
-        let root = self
-            .found
-            .class
-            .header()
-            .and_then(|header| header.project_root.clone())
-            .filter(|root| here.as_ref() != Some(root));
-        command("show", &[self.id.as_str()], root.as_deref(), None, &[])
-    }
-
-    /// A live home this RimZ cannot continue: a stranded run, one an earlier call ended as
-    /// stranded that has not moved yet, or a record holding no JSON object. `workflow advance`
-    /// and `workflow cancel` settle it; other changes refuse it.
-    pub(in crate::cli) fn is_stranded(&self) -> bool {
-        !self.found.finished
-            && match &self.found.class {
-                records::RunClass::Stranded { .. } | records::RunClass::NotObject => true,
-                records::RunClass::Ended(header) => header.stranded.is_some(),
-                _ => false,
-            }
-    }
-
-    /// Why a command that changes a run refuses this one, or none for a run that is over: a
-    /// finished home, or a live record that ends its run.
-    pub(in crate::cli) fn refusal(&self) -> Option<String> {
-        let id = &self.id;
-        match &self.found.class {
-            _ if self.found.finished => None,
-            records::RunClass::Ended(_) => None,
-            records::RunClass::Newer { version } => Some(format!(
-                "workflow run {id} has record version {version}, written by a newer RimZ; this \
-                 RimZ reads only version {}. It is left for the RimZ that wrote it; nothing \
-                 changed",
-                records::VERSION
-            )),
-            records::RunClass::Stranded { cause, .. } => Some(format!(
-                "this RimZ cannot continue workflow run {id}: {cause}; it reads only record \
-                 version {}. The workflow pass will end it as failed; nothing changed",
-                records::VERSION
-            )),
-            records::RunClass::NotObject => Some(format!(
-                "this RimZ cannot continue workflow run {id}: its record holds no JSON object. \
-                 The workflow pass will set it aside; nothing changed"
-            )),
-            records::RunClass::Current(_) | records::RunClass::Recordless => None,
-        }
-    }
 }
 
 enum Picked {
     Run(usize),
-    Workflow(Vec<usize>),
+    Workflow(
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "only the tests read which runs it names")
+        )]
+        Vec<usize>,
+    ),
 }
 
 pub(in crate::cli) fn caller(globals: &GlobalFlags) -> Option<rimz::ResolvedWorkspace> {
@@ -127,12 +56,6 @@ pub(in crate::cli) fn caller(globals: &GlobalFlags) -> Option<rimz::ResolvedWork
     Some(workspace)
 }
 
-/// The room and home of a run by id, live or finished, in whichever recorded room holds it.
-pub(in crate::cli) fn locate(id: &WorkflowRunId) -> Result<(rimz::StatePaths, records::FoundRun)> {
-    records::find_under(&paths::rimz_home(), id)?
-        .with_context(|| format!("unknown workflow run {id}"))
-}
-
 /// Every live run this RimZ runs, across all rooms. A room whose live directory cannot be read
 /// is skipped.
 pub(in crate::cli) fn all() -> Result<Vec<Located>> {
@@ -147,11 +70,7 @@ pub(in crate::cli) fn all() -> Result<Vec<Located>> {
             }
         };
         for record in records {
-            runs.push(Located {
-                paths: state.workflow(&record.id),
-                state: state.clone(),
-                record,
-            });
+            runs.push(Located { record });
         }
     }
     Ok(runs)
@@ -167,11 +86,7 @@ fn shown() -> Result<Vec<Located>> {
         };
         for paths in homes {
             if let Ok(records::RunClass::Current(record)) = records::classify(&paths) {
-                runs.push(Located {
-                    paths,
-                    state: state.clone(),
-                    record: *record,
-                });
+                runs.push(Located { record: *record });
             }
         }
     }
@@ -356,10 +271,6 @@ impl Target {
     }
 }
 
-pub(in crate::cli) fn names_workflow(raw: &str) -> bool {
-    matches!(Target::parse(raw), Ok(Target::Workflow(_)))
-}
-
 fn candidate_target(record: &RunRecord, runs: &[&Located]) -> String {
     let address = record.address();
     let shared = runs.iter().any(|other| {
@@ -372,76 +283,6 @@ fn candidate_target(record: &RunRecord, runs: &[&Located]) -> String {
     } else {
         address.to_string()
     }
-}
-
-pub(in crate::cli) fn select(
-    raw: &str,
-    verb: &str,
-    globals: &GlobalFlags,
-    at: Option<&str>,
-    step: Option<&str>,
-    flags: &[&str],
-) -> Result<Selection> {
-    let target = Target::parse(raw)?;
-    if let Target::Id(id) = target {
-        let (state, found) = locate(&id)?;
-        return Ok(match found.class {
-            records::RunClass::Current(record) if !found.finished => {
-                Selection::Run(Box::new(Located {
-                    state,
-                    paths: found.paths,
-                    record: *record,
-                }))
-            }
-            _ => Selection::Other(Box::new(Other { state, id, found })),
-        });
-    }
-    let workspace = caller(globals);
-    let home = || {
-        let mut context = globals.clone();
-        context.root = None;
-        caller(&context).map(|workspace| workspace.project_root)
-    };
-    // Only `show` selects an ended run, so only it reads the finished directories.
-    let mut runs = if verb == "show" { shown()? } else { all()? };
-    let picked = pick(
-        &target,
-        raw,
-        verb,
-        workspace.as_ref(),
-        home,
-        &runs,
-        at,
-        step,
-        flags,
-    )?;
-    Ok(match picked {
-        Picked::Run(index) => {
-            let run = runs.swap_remove(index);
-            if run.paths.home == run.state.workflow(&run.record.id).home {
-                Selection::Run(Box::new(run))
-            } else {
-                Selection::Other(Box::new(Other {
-                    id: run.record.id.clone(),
-                    found: records::FoundRun {
-                        paths: run.paths,
-                        finished: true,
-                        class: records::RunClass::Current(Box::new(run.record)),
-                    },
-                    state: run.state,
-                }))
-            }
-        }
-        Picked::Workflow(indices) => {
-            let keep = indices.into_iter().collect::<BTreeSet<_>>();
-            let mut index = 0;
-            runs.retain(|_| {
-                index += 1;
-                keep.contains(&(index - 1))
-            });
-            Selection::Workflow(runs)
-        }
-    })
 }
 
 #[expect(
@@ -633,14 +474,7 @@ mod tests {
             "visits": {}, "deadline_fired": false, "next_seq": 1,
         }))
         .unwrap();
-        let state =
-            rimz::StatePaths::for_project_root_under(Path::new(root), Path::new("/rimz-home"))
-                .unwrap();
-        Located {
-            paths: state.workflow(&record.id),
-            state,
-            record,
-        }
+        Located { record }
     }
 
     #[test]

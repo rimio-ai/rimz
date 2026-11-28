@@ -47,6 +47,9 @@ fn record(id: WorkflowRunId) -> Record {
         owed: Vec::new(),
         ended: None,
         created_at: Timestamp::UNIX_EPOCH,
+        starter: Starter::Hand,
+        depth: 0,
+        report: false,
     }
 }
 
@@ -291,4 +294,45 @@ fn args_null_round_trips_apart_from_no_args() {
     let none = load(&paths).unwrap().unwrap();
     commit(&paths, &none, first.clone(), &[], &[], &guard).unwrap();
     assert_eq!(load(&paths).unwrap().unwrap().args, None);
+}
+
+#[test]
+fn a_starter_round_trips_and_a_record_without_one_was_started_by_hand() {
+    let mut started = record(WorkflowRunId::new());
+    started.starter = Starter::Task {
+        task: "land".to_owned(),
+        fire: crate::ids::FireId::new(&crate::ids::TaskId::new()),
+        facts: json!({"trigger": "manual"}),
+        manual: true,
+        booked_by: Vec::new(),
+    };
+    started.depth = 2;
+    started.report = true;
+    let value = serde_json::to_value(&started).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Record>(value.clone()).unwrap(),
+        started
+    );
+    let mut bare = value;
+    for key in ["starter", "depth", "report"] {
+        bare.as_object_mut().unwrap().remove(key);
+    }
+    let read: Record = serde_json::from_value(bare).unwrap();
+    assert_eq!(
+        (read.starter, read.depth, read.report),
+        (Starter::Hand, 0, false)
+    );
+    let agent = |detach| Starter::Agent {
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        launch: "launch_1".into(),
+        detach,
+    };
+    assert_eq!(
+        [
+            agent(false).owed(),
+            agent(true).owed(),
+            Starter::Hand.owed()
+        ],
+        [true, false, false]
+    );
 }

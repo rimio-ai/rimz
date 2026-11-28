@@ -2040,6 +2040,7 @@ fn spawn_env_names(
             "RIMZ_WORKFLOW_DIR",
             "RIMZ_WORKFLOW_DEFINITION",
             "RIMZ_WORKFLOW_NODE",
+            "RIMZ_WORKFLOW_STEP",
             "TMPDIR",
             "SCCACHE_CLIENT_SIDE",
             crate::config::Isolation::SCOPED_HOST_PATHS_ENV,

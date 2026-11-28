@@ -297,7 +297,7 @@ fn fire_signal_with_wait(
     wait: bool,
 ) -> Result<SignalFire, serde_json::Error> {
     let fired_at = jiff::Timestamp::now();
-    wake_workflows(project_root, signal);
+    wake_workflows(project_root, signal.source);
     // A row pinned to a session that is durably ended must never be selected,
     // whoever ended it: the sibling-skip branch below returns before the fire
     // path's only liveness gate, so this is the decision point.
@@ -375,48 +375,47 @@ fn fire_signal_with_wait(
     Ok(fired)
 }
 
-fn workflow_wake_args(project_root: &Path, signal: &Signal) -> Vec<std::ffi::OsString> {
-    crate::harness::workflow::advance_args(project_root, None, Some(signal), None)
+/// Wake the pass of each script run that watches: a signal may have made its condition true.
+fn wake_workflows(project_root: &Path, source: SignalSource) {
+    let paths = match StatePaths::for_project_root(project_root) {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::warn!(%error, "could not wake workflows");
+            return;
+        }
+    };
+    match woken_runs(&paths, source) {
+        Ok(runs) => {
+            for id in runs {
+                crate::harness::run::wake_workflow_run(&paths, &id);
+            }
+        }
+        Err(error) => tracing::warn!(%error, "could not wake workflows"),
+    }
 }
 
-fn wake_workflows(project_root: &Path, signal: &Signal) {
-    let args = workflow_wake_args(project_root, signal);
-    let launch = || -> Result<(), Box<dyn std::error::Error>> {
-        let paths = StatePaths::for_project_root(project_root)?;
-        let heard = if signal.source == SignalSource::Lifecycle {
-            crate::harness::workflow::hears_lifecycle(&paths, signal, &|run| {
-                crate::harness::run::load(&paths, &run.run_id)
-                    .ok()
-                    .and_then(|run| run.agent_id)
-            })?
-        } else {
-            crate::store::workflow::live_runs(&paths)?
-                .iter()
-                .any(|r| r.state == crate::store::workflow::RunState::Active)
-        };
-        if !heard {
-            return Ok(());
-        }
-        crate::child_process::spawn_detached_reaped(
-            crate::proc::rimz_exe(),
-            |command| {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-
-                    // The advance must survive closing the pane that emitted the signal.
-                    command.process_group(0);
-                }
-                command.args(&args);
-                Ok(())
-            },
-            "workflow signal wake",
-        )?;
-        Ok(())
-    };
-    if let Err(error) = launch() {
-        tracing::warn!(%error, "could not wake workflows");
+/// The runs a signal from `source` wakes: each not ended with an open `watch` step. A lifecycle
+/// signal wakes none, since an agent's lifecycle changes nothing a watch's condition reads; the
+/// tick's recheck stays the backstop.
+fn woken_runs(
+    paths: &StatePaths,
+    source: SignalSource,
+) -> crate::store::workflow_run::Result<Vec<crate::ids::WorkflowRunId>> {
+    use crate::store::workflow_run::Work;
+    if source == SignalSource::Lifecycle {
+        return Ok(Vec::new());
     }
+    Ok(crate::store::workflow_run::list(paths)?
+        .into_iter()
+        .filter(|run| {
+            run.ended.is_none()
+                && run
+                    .open
+                    .values()
+                    .any(|step| matches!(step.work, Work::Watch))
+        })
+        .map(|run| run.id)
+        .collect())
 }
 
 fn watch_lock_path(runtime: &RuntimePaths, name: &str) -> std::path::PathBuf {
@@ -504,36 +503,35 @@ mod tests {
     }
 
     #[test]
-    fn workflow_wakes_carry_the_whole_signal_from_every_source() {
-        for source in [
-            SignalSource::Cli,
-            SignalSource::Watch,
-            SignalSource::Forge,
-            SignalSource::Git,
-            SignalSource::Worktree,
-            SignalSource::Team,
-            SignalSource::Lifecycle,
-        ] {
-            let signal = Signal {
-                name: "review.ready".parse().unwrap(),
-                source,
-                payload: serde_json::from_value(serde_json::json!({
-                    "path": "/a checkout/with spaces", "note": "quote \" and\nnewline"
-                }))
-                .unwrap(),
-                watch: None,
-            };
-            let args = workflow_wake_args(Path::new("/project"), &signal);
-            assert_eq!(
-                args[..5],
-                ["--root", "/project", "workflow", "advance", "--wake-signal"]
-                    .map(std::ffi::OsString::from)
-            );
-            assert_eq!(
-                serde_json::from_str::<Signal>(args[5].to_str().unwrap()).ok(),
-                Some(signal)
-            );
+    fn a_signal_but_a_lifecycle_one_wakes_the_runs_not_ended_that_watch() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = StatePaths::for_project_root(root.path()).unwrap();
+        let at = jiff::Timestamp::from_second(0).unwrap();
+        let mut ids = Vec::new();
+        for (work, ended) in [("watch", false), ("due", false), ("watch", true)] {
+            let id = crate::ids::WorkflowRunId::new();
+            let mut record = serde_json::json!({
+                "version": crate::store::workflow_run::VERSION, "id": id,
+                "origin": {"name": "review"}, "checkout": root.path(), "engine": 1,
+                "bounds": {"launches": 50, "steps": 10000, "parallel": 8}, "launches": 0,
+                "files": 1, "log": {"generation": 1, "length": 0, "lines": 0}, "journal": 0,
+                "open": {"1": {"number": 1, "block": work, "object": {}, "digest": "d",
+                    "summary": "s", "opened": at, "attempt": 1, "work": {"kind": work}}},
+                "created_at": at
+            });
+            if ended {
+                record["ended"] = serde_json::json!({"ending": {"state": "canceled"}, "at": at});
+            }
+            let run = paths.workflow_run(&id);
+            std::fs::create_dir_all(&run.home).unwrap();
+            std::fs::write(&run.record, serde_json::to_vec(&record).unwrap()).unwrap();
+            ids.push(id);
         }
+        let woken = |source| woken_runs(&paths, source).unwrap();
+        assert_eq!(
+            [woken(SignalSource::Lifecycle), woken(SignalSource::Cli)],
+            [Vec::new(), vec![ids[0].clone()]]
+        );
     }
 
     #[test]

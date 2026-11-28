@@ -68,7 +68,10 @@ impl Deployed {
                 let Some(name) = workflow_name(&path) else {
                     continue;
                 };
-                if !crate::disk::paths::workflow_spec_file(&path).is_file() {
+                // A pack ships a script workflow, or a table-format one the lookup names to refuse.
+                if !crate::disk::paths::workflow_spec_file(&path).is_file()
+                    && !path.join("workflow.js").is_file()
+                {
                     continue;
                 }
                 shipped.push((pack, name, path));

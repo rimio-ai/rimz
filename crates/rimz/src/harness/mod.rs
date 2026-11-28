@@ -14,7 +14,7 @@ pub mod call_timeout;
 pub mod check_run;
 pub mod deadline;
 pub mod drainer_outage;
-mod duration;
+pub(crate) mod duration;
 pub mod fleet;
 pub mod hibernate;
 pub mod home_write;
@@ -62,14 +62,7 @@ pub mod tmp_floor;
 pub mod tune;
 pub mod when;
 pub mod workflow;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`rimz workflow` starts and advances runs once link 4 puts the room on them"
-    )
-)]
-mod workflow_run;
+pub(crate) mod workflow_run;
 pub mod workflow_script;
 pub mod worktree_entry;
 

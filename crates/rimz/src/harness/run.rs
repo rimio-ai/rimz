@@ -233,6 +233,8 @@ pub struct SupervisedRunRequest {
     pub loop_booked_by: Vec<crate::agents::LaunchedBy>,
     pub loop_on: Option<crate::config::CheckOn>,
     pub workflow: Option<crate::agents::WorkflowAttemptRef>,
+    /// The step of a script's run this launch is made for, stamped on its run.
+    pub workflow_step: Option<crate::store::workflow_run::Pin>,
     /// The composed or replayed reminder section every attempt's pane request carries.
     pub reminder_section: Option<crate::harness::launch::ReminderSection>,
     pub passthrough: Vec<String>,
@@ -252,6 +254,12 @@ pub struct SupervisedRunRequest {
 }
 
 impl SupervisedRunRequest {
+    /// A launch a workflow run makes, for a table engine's attempt or a script's step: it has no
+    /// agent caller, and a trust problem refuses it rather than asking.
+    pub fn for_workflow(&self) -> bool {
+        self.workflow.is_some() || self.workflow_step.is_some()
+    }
+
     pub fn new(
         spec: String,
         prompt: String,
@@ -300,6 +308,7 @@ impl SupervisedRunRequest {
             loop_booked_by: Vec::new(),
             loop_on: None,
             workflow: None,
+            workflow_step: None,
             reminder_section: None,
             passthrough: Vec::new(),
             managed_launch,
@@ -628,28 +637,49 @@ fn update_record<T>(
     Ok((record, outcome))
 }
 
-/// Wake the live workflow attempt named on `record`, if any.
+/// Wake the script's run whose step `record` was launched for, if any.
 ///
 /// Called after releasing the workspace lock on a newly terminal transition,
 /// and by the host exec wrapper once a child exits with an already-terminal run.
 pub fn wake_workflow(paths: &StatePaths, record: &RunRecord) {
-    let Some(attempt) = &record.workflow else {
-        return;
-    };
-    let wake = (|| {
-        // Only a live run this RimZ runs is woken; any other attempt's run has nothing to hear.
-        let Some(crate::store::workflow::FoundRun {
-            class: crate::store::workflow::RunClass::Current(workflow),
-            finished: false,
-            ..
-        }) = crate::store::workflow::find(paths, &attempt.run)?
-        else {
+    if let Some(pin) = &record.workflow_step {
+        wake_workflow_run(paths, &pin.run);
+    }
+}
+
+/// Spawn the pass process of the script's run `id`, detached with fresh null stdio, when the
+/// run has not ended: the pass advances it once per change it finds.
+pub(crate) fn wake_workflow_run(paths: &StatePaths, id: &crate::ids::WorkflowRunId) {
+    let wake = || -> anyhow::Result<()> {
+        let Some(run) = crate::store::workflow_run::load(&paths.workflow_run(id))? else {
             return Ok(());
         };
-        crate::harness::workflow::wake_run(&workflow.project_root, &attempt.run)
-    })();
-    if let Err(error) = wake {
-        tracing::warn!(run_id = %record.run_id, %error, "could not wake workflow attempt");
+        if run.ended.is_some() && !run.report {
+            return Ok(());
+        }
+        if cfg!(test) {
+            return Ok(());
+        }
+        let root = crate::workspace::record::read(&paths.workspace_record)?.project_root;
+        let runtime = RuntimePaths::for_state(paths)?;
+        let args = crate::harness::workflow_run::advance_args(&root, id);
+        crate::child_process::spawn_detached_reaped(
+            crate::proc::rimz_exe(),
+            |cmd| {
+                crate::child_process::anchor_detached_command(cmd, &runtime).args(&args);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt;
+                    cmd.process_group(0);
+                }
+                Ok(())
+            },
+            "workflow-advance",
+        )?;
+        Ok(())
+    };
+    if let Err(error) = wake() {
+        tracing::warn!(%id, %error, "could not wake the workflow run");
     }
 }
 

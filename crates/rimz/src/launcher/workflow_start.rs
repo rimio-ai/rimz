@@ -1,17 +1,23 @@
-//! The job of `rimz workflow run` up to the created run, shared by the command and the MCP
-//! `workflow` tool. Warnings come back as values, so each caller presents them its own way.
+//! The one way into a script's run for the CLI, the MCP tools, and the loop runner: start (the
+//! lookup, the refusals a start owes, then the run's creation), advance inline, wake by spawning
+//! the pass process, cancel, resume, and the command host. Warnings come back as values, so each
+//! caller presents them its own way.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use anyhow::{Result, anyhow, bail};
+use serde_json::Value;
 
 use super::Interaction;
+use super::workflow_host::WorkflowRoom;
 use crate::config::MachineConfig;
 use crate::disk::paths;
 use crate::harness::workflow::{self, Deployed};
+use crate::harness::workflow_run::{self as engine, Room};
 use crate::ids::WorkflowRunId;
-use crate::store::workflow::{self as records, RunRecord};
-use crate::{ResolvedWorkspace, Store};
+use crate::store::workflow_run::{Origin, Record, Starter};
+use crate::{ResolvedWorkspace, StatePaths, Store};
 
 /// The definitions a workflow's agent steps resolve against.
 pub fn definitions() -> crate::config::definitions::LoadedDefinitions {
@@ -98,244 +104,272 @@ fn unwritable_home(error: crate::disk::lock::LockErr, action: &str) -> anyhow::E
     ))
 }
 
-/// Who starts a run from this process.
-pub struct StartedHere {
-    pub starting: workflow::Starting,
-    /// An agent resolves under a hosted variable with no run to start as: the start owes it
-    /// nothing, but it is still the agent's to refuse.
-    agent_without_run: bool,
+/// The directory an installed workflow `name` resolves to, the RimZ home's before a pack's,
+/// whatever format it holds: none when nothing claims the name.
+pub fn installed_dir(name: &str) -> Result<Option<PathBuf>> {
+    let found = deployed()?
+        .find(name)
+        .map_err(|conflict| anyhow!("{conflict}"))?
+        .map(Path::to_owned);
+    Ok(found)
 }
 
-/// Who starts a run from this process ([`workflow::starting`]): the run `RIMZ_WORKFLOW_RUN`
-/// names, when this RimZ reads it, the calling agent, when one resolves, and whether a run's
-/// command step or check spawned this process (`RIMZ_WORKFLOW_NODE`).
-pub fn started_here(store: &Store) -> StartedHere {
-    let enclosing = std::env::var("RIMZ_WORKFLOW_RUN")
-        .ok()
-        .and_then(|raw| raw.parse::<WorkflowRunId>().ok())
-        .and_then(|id| found_run(&id))
-        .and_then(|found| match found.class {
-            records::RunClass::Current(record) => Some(*record),
-            _ => None,
-        });
-    let snapshot = store.snapshot().ok();
-    let agent = snapshot.as_ref().and_then(|snapshot| {
-        crate::harness::ancestry::resolve_calling_agent(&snapshot.agents).ok()
-    });
-    let hosted = std::env::var_os("RIMZ_WORKFLOW_NODE").is_some();
-    StartedHere {
-        agent_without_run: hosted && enclosing.is_none() && agent.is_some(),
-        starting: workflow::starting(enclosing.as_ref(), agent, hosted),
+/// The directory of the installed script workflow `name`: one an installed name resolves to
+/// that holds a `workflow.js`.
+pub(super) fn installed(name: &str) -> Result<Option<PathBuf>> {
+    Ok(installed_dir(name)?.filter(|dir| dir.join(SCRIPT).is_file()))
+}
+
+const SCRIPT: &str = "workflow.js";
+
+/// The script of the workflow directory `dir`, refused when it holds none: one that still holds
+/// a `workflow.toml` is a table-format workflow, whose format RimZ no longer runs.
+pub fn require_script(dir: &Path) -> Result<PathBuf> {
+    let script = dir.join(SCRIPT);
+    if script.is_file() {
+        return Ok(script);
     }
-}
-
-fn found_run(id: &WorkflowRunId) -> Option<records::FoundRun> {
-    let (_, found) = records::find_under(&paths::rimz_home(), id).ok()??;
-    Some(found)
-}
-
-/// Whether an agent stands at the root of `starting`'s launch path: it starts the run itself, or
-/// it started the run whose step or script starts this one, at any depth. A starter run whose
-/// record cannot be read could be an agent's, so it counts as one.
-fn agent_started(starting: &workflow::Starting) -> bool {
-    let mut starter = starting.starter.clone();
-    for _ in 0..=starting.depth {
-        let run = match starter {
-            None => return false,
-            Some(records::RunStarter::Agent { .. }) => return true,
-            Some(records::RunStarter::Run { run, .. }) => run,
-        };
-        starter = match found_run(&run).map(|found| found.class) {
-            Some(records::RunClass::Current(record)) => record.starter,
-            Some(records::RunClass::Stranded { header, .. } | records::RunClass::Ended(header)) => {
-                header.starter
-            }
-            _ => return true,
-        };
+    let table = paths::workflow_spec_file(dir);
+    if table.is_file() {
+        bail!(
+            "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
+             script in {} (`rimz workflow types` prints the globals a script calls)",
+            table.display(),
+            script.display()
+        );
     }
-    true
+    bail!("{}: no {SCRIPT} here", dir.display())
 }
 
-/// What a start runs as: a loop task's own fire, or whoever called from this process.
-pub enum StartOrigin {
-    Task(workflow::TaskStart),
-    Here(StartedHere),
+/// Where a start's target leads: a target of one bare path component is an installed name,
+/// and any other the directory or script file it spells.
+pub fn resolve_target(target: &Path) -> Result<Origin> {
+    let mut components = target.components();
+    if let (Some(std::path::Component::Normal(name)), None) = (components.next(), components.next())
+        && let Some(name) = name.to_str()
+    {
+        let dir = installed_dir(name)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
+        require_script(&dir)?;
+        return Ok(Origin::Name(name.to_owned()));
+    }
+    if target.is_dir() {
+        require_script(target)?;
+    }
+    Ok(Origin::Path(std::path::absolute(target)?))
 }
 
-/// One start of the deployed or named definition at `dir`, already validated.
-pub struct WorkflowStart<'a> {
-    pub name: &'a Path,
-    pub dir: PathBuf,
+/// Who starts a run, as its caller resolved it.
+pub enum StartBy {
+    /// A person, from a shell, or a command of another run.
+    Hand,
+    /// The agent this process runs under, with the call's `detach`.
+    Agent { detach: bool },
+    /// A loop task's fire.
+    Task {
+        task: String,
+        fire: crate::ids::FireId,
+        facts: Value,
+        manual: bool,
+        booked_by: Vec<crate::agents::LaunchedBy>,
+    },
+}
+
+/// One start of a script's run.
+pub struct StartRequest<'a> {
+    pub target: &'a Path,
+    pub args: Option<Value>,
     pub worktree: Option<&'a str>,
     /// How a refusal names `worktree` to this caller: the command's flag or the tool's argument.
     pub worktree_arg: &'a str,
-    pub prompt: Option<String>,
-    pub args: workflow::StartArgs,
-    pub origin: StartOrigin,
+    pub timeout: Option<String>,
+    pub max_launches: Option<u32>,
+    pub give_up: Option<String>,
+    pub skip_capacity: bool,
+    pub by: StartBy,
+    /// Advance the run in this process, as the short-lived CLI does; otherwise wake it.
+    pub inline: bool,
     pub workspace: &'a ResolvedWorkspace,
     pub store: &'a Store,
     pub machine: &'a MachineConfig,
 }
 
-/// Create the run, after every refusal the start owes: scope, depth, what an agent or task may
-/// start, overlap, trust, and a writable home. `None` when the caller declined the checkout.
-/// An overlap is a [`workflow::WorkflowErr::Exists`] the caller can read from the error.
+/// Start a run after every refusal the start owes: what an agent or task may start, its depth,
+/// and a writable home. `None` when the caller declined the checkout.
 pub fn start(
-    request: WorkflowStart<'_>,
+    request: StartRequest<'_>,
     interaction: &mut dyn Interaction,
-) -> Result<Option<(RunRecord, workflow::Advance)>> {
-    let WorkflowStart {
-        name,
-        dir,
-        worktree,
-        worktree_arg,
-        prompt,
-        mut args,
-        origin,
-        workspace,
-        store,
-        machine,
-    } = request;
-    let definition = workflow::load(&dir)?;
-    if worktree.is_some() && definition.scope() == workflow::ScopeKind::Project {
+) -> Result<Option<WorkflowRunId>> {
+    let state = request.store.paths();
+    let (starter, depth) = match request.by {
+        StartBy::Hand => (Starter::Hand, 0),
+        StartBy::Task {
+            task,
+            fire,
+            facts,
+            manual,
+            booked_by,
+        } => (
+            Starter::Task {
+                task,
+                fire,
+                facts,
+                manual,
+                booked_by,
+            },
+            0,
+        ),
+        StartBy::Agent { detach } => {
+            let (kind, launch, depth) = calling_agent(request.store)?;
+            let limit = u32::from(request.machine.agents.max_workflow_depth);
+            if depth > limit {
+                bail!(
+                    "this run would sit {depth} deep, past [agents] max-workflow-depth = {limit}; \
+                     nothing was started"
+                );
+            }
+            (
+                Starter::Agent {
+                    kind,
+                    launch,
+                    detach,
+                },
+                depth,
+            )
+        }
+    };
+    let origin = resolve_target(request.target)?;
+    if !matches!(starter, Starter::Hand) && !matches!(origin, Origin::Name(_)) {
+        let who = if matches!(starter, Starter::Task { .. }) {
+            "a loop task"
+        } else {
+            "an agent"
+        };
         bail!(
-            "{} has scope = project, so it runs at {}; start it without {worktree_arg}",
-            workflow::directory_name(&dir).unwrap_or_else(|| dir.display().to_string()),
-            workspace.project_root.display()
+            "{}: {who} starts only a workflow in {} or an installed pack, by its name; run this \
+             directory from your own shell, or move it there or install its pack",
+            request.target.display(),
+            paths::workflows_dir_under(&paths::agents_home()).display()
         );
     }
-    let deployed = deployed()?;
-    // A task's own run starts nothing on a launch path; any other start is placed on one and
-    // bounded before anything is created. A task's run and an agent's start only what is
-    // deployed, read from the claim's own path so no link the caller made is recorded.
-    let (dir, task) = match origin {
-        StartOrigin::Task(task) => {
-            let claimed = deployed.claim(&dir).ok_or_else(|| {
-                anyhow!(
-                    "{}: a loop task starts only a workflow in {} or an installed pack",
-                    name.display(),
-                    deployed.home().display()
-                )
-            })?;
-            (claimed, Some(task))
-        }
-        StartOrigin::Here(here) => {
-            args.starting = here.starting;
-            args.starting.admit(machine.agents.max_workflow_depth)?;
-            if !here.agent_without_run && !agent_started(&args.starting) {
-                (dir, None)
-            } else {
-                let claimed = deployed.claim(&dir).ok_or_else(|| {
-                    anyhow!(
-                        "{}: an agent starts only a workflow in {} or an installed pack; run \
-                         this directory from your own shell, or move it there or install its \
-                         pack",
-                        name.display(),
-                        deployed.home().display()
-                    )
-                })?;
-                (claimed, None)
-            }
-        }
-    };
-    let env_fire = crate::harness::loop_task::read_fire_env().map(|fire| fire.fire);
-    let fire = task
-        .as_ref()
-        .map(|task| task.loop_fire.clone())
-        .or(env_fire.clone());
-    // A workflow task's fire names its run as the task's own. Any other run started under a
-    // loop fire carries the fire: listed and stopped by its task, reported to nobody.
-    let manual = task.as_ref().is_some_and(|task| task.manual);
-    let owned = task.is_some();
-    let source = match task {
-        Some(task) => workflow::DefinitionSource::Deployed {
-            dir: &dir,
-            task: Some(task.task),
-            loop_fire: Some(task.loop_fire),
-            fire: Some(task.fire),
-            fire_facts: Some(task.fire_facts),
-        },
-        None => workflow::DefinitionSource::Deployed {
-            dir: &dir,
-            task: None,
-            loop_fire: env_fire,
-            fire: None,
-            fire_facts: None,
-        },
-    };
-    let planned = match worktree {
-        Some(name) => crate::worktree::worktree_path(
-            workspace.launch_repo_root(),
-            &machine.agents.worktree,
-            name,
-        )?,
-        None => workspace.worktree_root.clone(),
-    };
-    let roots = |checkout: PathBuf| workflow::ScopeRoots {
-        checkout,
-        project: workspace.project_root.clone(),
-    };
-    // A slot a live run holds is named before the trust read, as `create` names it.
-    workflow::refuse_overlap(store.paths(), &source, roots(planned.clone()), args.once)?;
-    refuse_trust_problems(
-        workspace,
-        store,
-        machine,
-        &definition,
-        roots(planned).path(definition.scope()),
-        &args,
-        owned,
-    )?;
     refuse_unwritable_home("started")?;
-    let scope = match worktree {
+    let checkout = match request.worktree {
         Some(name) => {
             if name.trim().is_empty() {
-                bail!("{worktree_arg} takes a worktree name");
+                bail!("{} takes a worktree name", request.worktree_arg);
             }
-            match named_checkout(workspace, store, machine, name, fire.as_ref(), interaction)? {
-                Some(scope) => scope,
+            let fire = match &starter {
+                Starter::Task { fire, .. } => Some(fire.clone()),
+                _ => crate::harness::loop_task::read_fire_env().map(|fire| fire.fire),
+            };
+            match named_checkout(
+                request.workspace,
+                request.store,
+                request.machine,
+                name,
+                fire.as_ref(),
+                interaction,
+            )? {
+                Some(checkout) => checkout,
                 None => return Ok(None),
             }
         }
-        None => workspace.worktree_root.clone(),
+        None => request.workspace.worktree_root.clone(),
     };
-    let created = workflow::create(
-        store.paths(),
-        source,
-        roots(scope),
-        || Ok(prompt),
-        manual,
-        args,
+    let id = WorkflowRunId::new();
+    let room = room(state, &id);
+    engine::create(
+        state,
+        &room,
+        engine::Start {
+            id: id.clone(),
+            origin,
+            args: request.args,
+            checkout,
+            max_launches: request.max_launches,
+            timeout: request.timeout,
+            give_up: request.give_up,
+            skip_capacity: request.skip_capacity,
+            starter,
+            depth,
+            check_loads: request.inline,
+        },
     )?;
-    Ok(Some(created))
+    if request.inline {
+        engine::advance(state, &room, &id)?;
+    } else {
+        wake(state, &id);
+    }
+    Ok(Some(id))
 }
 
-/// Refuses the start, before anything is created, when the launcher's trust read refuses an
-/// agent step or judge the run could reach (with `--once`, the tried node and its rest check),
-/// listing each problem once with its fix and the nodes it blocks.
-fn refuse_trust_problems(
-    workspace: &ResolvedWorkspace,
+/// The agent this process runs under, by its kind and launch id, and the depth a run it starts
+/// sits at: one past the run its automation stamp names, which a step's agent and every peer or
+/// child it launches carry, else zero.
+fn calling_agent(
     store: &Store,
-    machine: &MachineConfig,
-    definition: &workflow::Definition,
-    scope: &Path,
-    args: &workflow::StartArgs,
-    task_run: bool,
+) -> Result<(crate::ids::AgentKind, crate::ids::AgentSessionId, u32)> {
+    let snapshot = store.snapshot()?;
+    let agent = crate::harness::ancestry::resolve_calling_agent(&snapshot.agents)?;
+    let launch = agent
+        .launch_id
+        .clone()
+        .ok_or_else(|| anyhow!("the calling agent has no launch id, so a run cannot name it"))?;
+    let depth = agent
+        .automation
+        .as_ref()
+        .map_or(0, crate::agents::Automation::workflow_depth);
+    Ok((agent.kind.clone(), launch, depth))
+}
+
+fn room(state: &StatePaths, id: &WorkflowRunId) -> Rc<dyn Room> {
+    Rc::new(WorkflowRoom::new(state, id))
+}
+
+/// Advance the run `id` in this process.
+pub fn advance(state: &StatePaths, id: &WorkflowRunId) -> Result<()> {
+    engine::advance(state, &room(state, id), id).map(drop)
+}
+
+/// Wake the run `id`: spawn its pass process, detached.
+pub fn wake(state: &StatePaths, id: &WorkflowRunId) {
+    crate::harness::run::wake_workflow_run(state, id);
+}
+
+/// End the run `id` canceled, and stop its work, in this process.
+pub fn cancel(state: &StatePaths, id: &WorkflowRunId) -> Result<()> {
+    engine::cancel(state, &room(state, id), id).map(drop)
+}
+
+/// Run the ended run `id` again from the first call that must run, in this process.
+pub fn resume(
+    state: &StatePaths,
+    id: &WorkflowRunId,
+    timeout: Option<&str>,
+    max_launches: Option<u32>,
 ) -> Result<()> {
-    let tried = args
-        .once
-        .then(|| args.at.as_deref().unwrap_or(definition.start()));
-    let problems = super::trust::workflow_start_problems(
-        workspace, store, machine, definition, scope, tried, task_run,
-    )?;
-    if problems.is_empty() {
-        return Ok(());
-    }
-    let mut message = String::from("workflow start refused; nothing was created:");
-    for (problem, nodes) in problems {
-        message.push_str(&format!("\n- {problem} (blocks {})", nodes.join(", ")));
-    }
-    bail!(message)
+    engine::resume(state, &room(state, id), id, timeout, max_launches).map(drop)
+}
+
+/// The body of the command host started for step `step` of run `id` at `attempt`.
+pub fn host(state: &StatePaths, id: &WorkflowRunId, step: u64, attempt: u32) -> Result<()> {
+    engine::host(state, &room(state, id), id, step, attempt).map(drop)
+}
+
+/// The first open agent or team step of `record` whose agent asks or awaits the user.
+pub fn waiting_on_user(store: &Store, record: &Record) -> Option<u64> {
+    let snapshot = store.snapshot_cached().ok()?;
+    let runs = crate::harness::run::list(store.paths()).ok()?;
+    crate::store::workflow_run::waits_on_user(record, |launch| {
+        runs.iter()
+            .find(|run| run.run_id.as_str() == launch)
+            .and_then(|run| run.launch_id.as_ref())
+            .is_some_and(|launch| {
+                snapshot.agents.iter().any(|agent| {
+                    agent.launch_id.as_ref() == Some(launch)
+                        && agent.status == crate::agents::AgentStatus::Waiting
+                })
+            })
+    })
 }
 
 /// The RimZ-owned worktree `-w <name>` names, created from the configured base when missing,
@@ -390,7 +424,7 @@ mod tests {
 
     #[test]
     fn unwritable_home_adds_the_sandbox_remedy_only_for_a_read_only_filesystem() {
-        for action in ["started", "resumed", "extended", "restarted"] {
+        for action in ["started", "resumed", "canceled"] {
             for kind in [
                 std::io::ErrorKind::ReadOnlyFilesystem,
                 std::io::ErrorKind::PermissionDenied,

@@ -1,57 +1,16 @@
 //! Workflow run phrases shared by workflow and loop inspection.
 
 use jiff::Timestamp;
-use rimz::config::GlyphRole;
 use rimz::harness::workflow::{Definition, Target};
 use rimz::store::workflow::{
-    Asking, AttemptKind, Hold, LiveAttempt, ParkReason, RunEnding, RunRecord, RunState,
+    Asking, AttemptKind, Hold, LiveAttempt, ParkReason, RunRecord, RunState,
 };
 
 use super::render;
 
-pub(super) use rimz::launcher::workflow_start::{definition_dir, definitions, deployed};
+pub(super) use rimz::launcher::workflow_start::definition_dir;
 
-pub(super) mod history;
 pub(super) mod resolve;
-
-/// The definition a `workflow run` starts from: a deployed name's directory, or any directory
-/// by path. Refused with every validation error; warnings print to stderr.
-pub(super) fn deployed_definition(
-    name: &std::path::Path,
-    project_root: Option<&std::path::Path>,
-) -> anyhow::Result<std::path::PathBuf> {
-    use std::io::Write;
-    let Some(dir) = definition_dir(name)? else {
-        let here = rimz::disk::paths::workflow_spec_file(name).is_file();
-        anyhow::bail!(
-            "{}{}",
-            rimz::launcher::workflow_start::not_deployed(name),
-            if here {
-                format!("; to run the directory here, write ./{}", name.display())
-            } else {
-                String::new()
-            }
-        );
-    };
-    for warning in rimz::launcher::workflow_start::validated(&dir, project_root)? {
-        writeln!(render::err(), "warning: {warning}")?;
-    }
-    Ok(dir)
-}
-
-/// The first error admission reports for a live run's definition, the one `workflow advance`
-/// refuses with while the run waits on it; none once the definition is admitted.
-pub(super) fn definition_refusal(
-    record: &RunRecord,
-    dir: &std::path::Path,
-    loaded: &rimz::config::definitions::LoadedDefinitions,
-) -> Option<String> {
-    let error =
-        rimz::harness::workflow::admit(dir, &record.workflow, loaded, Some(&record.project_root))
-            .err()?;
-    let text = error.to_string();
-    Some(render::one_line(text.lines().next().unwrap_or_default()))
-}
 
 pub(super) fn live_specs(
     state: &rimz::StatePaths,
@@ -100,51 +59,11 @@ pub(super) fn holder(record: &RunRecord) -> Option<(&LiveAttempt, &Hold)> {
         .find_map(|attempt| Some((attempt, attempt.held_on.as_ref()?)))
 }
 
-pub(super) fn held(record: &RunRecord) -> Option<&Hold> {
-    holder(record).map(|(_, hold)| hold)
-}
-
 /// The agent a hold names: its own handle, else its attempt's agent.
 pub(super) fn hold_handle<'r>(attempt: &'r LiveAttempt, hold: &'r Hold) -> Option<&'r str> {
     hold.handle
         .as_deref()
         .or_else(|| attempt.run.as_ref().map(|run| run.handle.as_str()))
-}
-
-/// [`RunRecord::calls_you`].
-pub(super) fn calls_you(record: &RunRecord) -> bool {
-    record.calls_you()
-}
-
-/// [`RunRecord::needs_you`].
-pub(super) fn needs_you(record: &RunRecord) -> bool {
-    record.needs_you()
-}
-
-/// The capacity wait an active run's record holds.
-pub(super) fn capacity_wait(record: &RunRecord) -> Option<&rimz::store::workflow::Wait> {
-    record
-        .wait
-        .as_ref()
-        .filter(|wait| record.state == RunState::Active && wait.outcome == "capacity")
-}
-
-pub(super) fn since(record: &RunRecord) -> Timestamp {
-    if record.state == RunState::Parked
-        && let Some(park) = &record.park
-    {
-        return park.at;
-    }
-    if let Some(asking) = asking(record) {
-        return asking.since;
-    }
-    // A trust wait dates from its first refusal, which each recheck keeps.
-    if record.state == RunState::Active
-        && let Some(wait) = record.wait.as_ref().filter(|wait| wait.outcome == "trust")
-    {
-        return wait.first;
-    }
-    held(record).map_or(record.entered_at, |hold| hold.since)
 }
 
 /// `<handle> held <age>: <what holds it>`, the hold as one phrase.
@@ -346,53 +265,9 @@ pub(super) fn with_you_suffix(
     }
 }
 
-/// The word a run's state is shown by: `tried` for a try that ended done, else the state's own.
-pub(super) fn state_word(state: RunState, ending: Option<&RunEnding>) -> &'static str {
-    rimz::store::workflow::state_word(state, ending)
-}
-
-/// The glyph of a run in a state that ends it; any other state reads as failed.
-pub(super) fn ended_glyph_role(state: RunState) -> GlyphRole {
-    match state {
-        RunState::Done => GlyphRole::StatusDone,
-        RunState::Canceled => GlyphRole::StatusIdle,
-        RunState::Failed | RunState::Active | RunState::Parked => GlyphRole::StatusAttention,
-    }
-}
-
-pub(super) fn glyph_role(record: &RunRecord) -> GlyphRole {
-    match record.state {
-        state if state.is_terminal() => return ended_glyph_role(state),
-        RunState::Parked => return GlyphRole::WorkflowHeld,
-        _ => {}
-    }
-    if calls_you(record) {
-        return GlyphRole::StatusWaiting;
-    }
-    if let Some(wait) = record
-        .wait
-        .as_ref()
-        .filter(|wait| wait.outcome == "capacity")
-    {
-        return if wait.hold.is_some_and(rimz::ids::HoldKind::needs_fix) {
-            GlyphRole::WorkflowHeld
-        } else {
-            GlyphRole::PipelineCurrent
-        };
-    }
-    if with_you(record) {
-        return GlyphRole::StatusWorking;
-    }
-    if record.wait.is_some() {
-        return GlyphRole::StatusSleeping;
-    }
-    GlyphRole::StatusWorking
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rimz::config::GlyphRole;
     use rimz::store::workflow::ScopeKind;
     use serde_json::json;
 
@@ -437,38 +312,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_judge_reads_as_checking_in_its_pane_and_shows_its_ask_and_hold() {
-        let now = Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_mins(2);
-        let mut record = record();
-        session(&mut record, false);
-        let attempt = record.attempt.as_mut().unwrap();
-        attempt.kind = AttemptKind::Judge;
-        assert_eq!(detail(&record, None, now, None), "checking in @fox");
-        let attempt = record.attempt.as_mut().unwrap();
-        attempt.held_on = Some(
-            serde_json::from_value(
-                json!({"since":Timestamp::UNIX_EPOCH, "handle":"@fox", "stop":"error"}),
-            )
-            .unwrap(),
-        );
-        assert_eq!(
-            detail(&record, None, now, None),
-            "@fox held 2m: errored turn"
-        );
-        assert!(calls_you(&record));
-        let attempt = record.attempt.as_mut().unwrap();
-        attempt.asking = Some(
-            serde_json::from_value(json!({"since":Timestamp::UNIX_EPOCH,
-                "text":"Which base?", "kind":"question", "handle":"@fox"}))
-            .unwrap(),
-        );
-        assert_eq!(
-            detail(&record, None, now, None),
-            "asking you: @fox (question): Which base?"
-        );
-    }
-
     /// A held session's rest-check judge asks or is held: the phrase names the judge's agent,
     /// and a hold that carries no handle names its attempt's.
     #[test]
@@ -502,11 +345,6 @@ mod tests {
             let mut record = record();
             record.scope.kind = kind;
             record.scope.path = path.into();
-            assert_eq!(
-                history::address(&record.header()).as_deref(),
-                Some(address),
-                "{kind:?} {path}"
-            );
             assert_eq!(record.address().to_string(), address, "{kind:?} {path}");
         }
     }
@@ -594,66 +432,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_names_its_stop_and_calls_you_only_when_no_wait_clears_it() {
-        let now = Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_mins(2);
-        let error = json!({"stop":"error", "class":"failed", "text":"API Error: 500"});
-        let cases = [
-            (
-                false,
-                error.clone(),
-                "@fox held 2m: errored turn (provider error): API Error: 500",
-                true,
-            ),
-            (
-                false,
-                json!({"stop":"error"}),
-                "@fox held 2m: errored turn",
-                true,
-            ),
-            (
-                false,
-                json!({"stop":"error", "class":"paused_rate_limit"}),
-                "@fox held 2m: rate limit",
-                false,
-            ),
-            (
-                false,
-                json!({"stop":"budget"}),
-                "@fox held 2m: budget park",
-                false,
-            ),
-            (
-                true,
-                error,
-                "@fox held 2m: errored turn (provider error): API Error: 500 · checking ruled",
-                true,
-            ),
-        ];
-        let actual = cases.clone().map(|(held, stop, _, _)| {
-            let mut record = record();
-            session(&mut record, held);
-            let mut hold = json!({"since":Timestamp::UNIX_EPOCH, "handle":"@fox"});
-            hold.as_object_mut()
-                .unwrap()
-                .extend(stop.as_object().unwrap().clone());
-            let attempt = match record.held.as_mut() {
-                Some(held) => &mut held.attempt,
-                None => record.attempt.as_mut().unwrap(),
-            };
-            attempt.held_on = Some(serde_json::from_value(hold).unwrap());
-            (
-                detail(&record, None, now, Some("@yagni")),
-                calls_you(&record),
-                since(&record),
-            )
-        });
-        assert_eq!(
-            actual,
-            cases.map(|(_, _, detail, calls)| (detail.to_owned(), calls, Timestamp::UNIX_EPOCH))
-        );
-    }
-
-    #[test]
     fn sleeps_replace_every_wait_phrase_with_the_entry_based_clock() {
         let now = Timestamp::UNIX_EPOCH + jiff::SignedDuration::from_mins(12);
         let actual = ["", "when=['ci=passed']\n"].map(|when| {
@@ -677,90 +455,5 @@ mod tests {
                 std::array::from_fn(|_| "sleeping 12m/30m when ci=passed → fix".to_owned()),
             ]
         );
-    }
-
-    #[test]
-    fn run_glyph_prioritizes_attention_capacity_and_live_sessions() {
-        let cases = [
-            ("active", true, Some("open"), None, GlyphRole::StatusWorking),
-            (
-                "active",
-                false,
-                Some("open"),
-                None,
-                GlyphRole::StatusSleeping,
-            ),
-            (
-                "active",
-                false,
-                Some("hold"),
-                None,
-                GlyphRole::StatusSleeping,
-            ),
-            (
-                "active",
-                false,
-                Some("capacity"),
-                Some("queue"),
-                GlyphRole::PipelineCurrent,
-            ),
-            (
-                "active",
-                false,
-                Some("capacity"),
-                Some("check_failed"),
-                GlyphRole::WorkflowHeld,
-            ),
-            (
-                "active",
-                false,
-                Some("capacity"),
-                Some("disk"),
-                GlyphRole::WorkflowHeld,
-            ),
-            (
-                "active",
-                false,
-                Some("capacity"),
-                Some("store"),
-                GlyphRole::WorkflowHeld,
-            ),
-            ("active", false, None, None, GlyphRole::StatusWorking),
-            ("parked", false, None, None, GlyphRole::WorkflowHeld),
-            ("done", false, None, None, GlyphRole::StatusDone),
-            ("failed", false, None, None, GlyphRole::StatusAttention),
-            ("canceled", false, None, None, GlyphRole::StatusIdle),
-        ];
-        let actual = cases.map(|(state, live, outcome, hold, _)| {
-            let mut record = record();
-            record.state = serde_json::from_value(json!(state)).unwrap();
-            if live {
-                session(&mut record, true);
-            }
-            if let Some(outcome) = outcome {
-                waiting(&mut record, outcome);
-                record.wait.as_mut().unwrap().hold =
-                    hold.map(|hold| serde_json::from_value(json!(hold)).unwrap());
-            }
-            glyph_role(&record)
-        });
-        assert_eq!(actual, cases.map(|(_, _, _, _, expected)| expected));
-        for held in [false, true] {
-            let mut record = record();
-            session(&mut record, held);
-            let attempt = if held {
-                &mut record.held.as_mut().unwrap().attempt
-            } else {
-                record.attempt.as_mut().unwrap()
-            };
-            attempt.asking = Some(
-                serde_json::from_value(json!({
-                    "since":Timestamp::UNIX_EPOCH, "text":"Which fix?",
-                    "kind":"question", "handle":"@fox",
-                }))
-                .unwrap(),
-            );
-            assert_eq!(glyph_role(&record), GlyphRole::StatusWaiting);
-        }
     }
 }

@@ -124,6 +124,7 @@ impl Fixture {
             loop_booked_by: Vec::new(),
             loop_on: None,
             workflow: None,
+            workflow_step: None,
             reminder_section: None,
             throttle_turn: None,
             reader: None,

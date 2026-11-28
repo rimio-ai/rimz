@@ -1,9 +1,7 @@
 //! The duration grammar of workflow definitions and their start limits: `s`, `m`, `h`, or `d`,
 //! at most a year; and the workflow time a deadline or a give-up takes, which may be one.
 
-pub(in crate::harness) fn duration(
-    raw: &str,
-) -> Result<std::time::Duration, crate::utils::time::TimeInputErr> {
+pub(crate) fn duration(raw: &str) -> Result<std::time::Duration, crate::utils::time::TimeInputErr> {
     use crate::utils::time::{
         DurationUnit, TimeInputErr, format_duration_compact, parse_duration_units,
     };
@@ -27,7 +25,7 @@ pub(in crate::harness) fn duration(
 }
 
 /// A workflow time, checked without a clock: what `[workflow].deadline`, `workflow run
-/// --deadline` and `--give-up`, `extend --deadline`, and a `workflow` block's `give_up` take.
+/// --give-up`, and a `workflow` block's `give_up` take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct When(Form);
 

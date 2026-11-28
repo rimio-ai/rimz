@@ -19,7 +19,6 @@ use crate::launcher::context::resolve_me;
 use crate::launcher::stop::{TreeStop, stop_resolved, stop_subagents};
 use crate::mcp::catalog::StopArgs;
 use crate::mcp::{Answer, Failure};
-use crate::store::workflow::RunClass;
 
 /// What `stop` answers: `stopped`, or `ended` for a thing that had ended before the call, with
 /// what a stopped schedule had started that runs on.
@@ -85,42 +84,12 @@ pub(super) fn stop(tools: &Tools, args: &StopArgs) -> Result<Answer, Failure> {
             failed(&id, stops.iter(), &notices)?;
             Stopped::new(id, "stopped")
         }
-        Named::Workflow { id: run, found } => {
-            let terminal = found
-                .class
-                .header()
-                .is_some_and(|header| header.is_terminal());
-            if found.finished || terminal {
+        Named::Workflow { id: run, record } => {
+            if record.ended.is_some() {
                 Stopped::new(id, "ended")
             } else {
-                let state = room.store.paths();
-                let host = crate::launcher::workflow_host::Host::new(
-                    state,
-                    None,
-                    None,
-                    None,
-                    Box::new(crate::launcher::Unattended),
-                );
-                let changed = crate::harness::workflow::cancel(state, &run, &host, Some("stop"));
-                crate::harness::schedule::run_log::collect_run(state, &run);
-                if changed.map_err(anyhow::Error::from)? {
-                    // A cancel stops only the step's waiting, so the runs it started go on.
-                    let still_running = match &found.class {
-                        RunClass::Current(record) => {
-                            crate::harness::workflow::started_runs_running(state, record)
-                                .iter()
-                                .map(|run| TaskKind::Workflow.id(&owned::run_name(&owners, run)))
-                                .collect()
-                        }
-                        _ => Vec::new(),
-                    };
-                    Stopped {
-                        still_running: Some(still_running),
-                        ..Stopped::new(id, "stopped")
-                    }
-                } else {
-                    Stopped::new(id, "ended")
-                }
+                crate::launcher::workflow_start::cancel(room.store.paths(), &run)?;
+                Stopped::new(id, "stopped")
             }
         }
         Named::Schedule { booked_by } => {
@@ -197,9 +166,7 @@ fn failed<'a>(
 /// The id a schedule's still-running launch answers by, when it has one.
 fn launch_id(owners: &Owners<'_>, launch: &Launch) -> Option<String> {
     match launch {
-        Launch::Workflow(record) => {
-            Some(TaskKind::Workflow.id(&owned::run_name(owners, &record.id)))
-        }
+        Launch::Workflow(record) => Some(TaskKind::Workflow.id(record.id.as_str())),
         Launch::Supervised(run) => run.agent_name.as_deref().map(|name| {
             let kind = if run.subagent {
                 TaskKind::Subagent

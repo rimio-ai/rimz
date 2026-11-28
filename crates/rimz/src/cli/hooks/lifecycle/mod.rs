@@ -537,12 +537,7 @@ pub(super) fn handle_lifecycle_frame(
         && let Some(raw) = rimz::harness::hook_drain::env_value("RIMZ_WORKFLOW_RUN")
     {
         match raw.parse::<rimz::ids::WorkflowRunId>() {
-            Ok(id) => {
-                if let Err(error) = rimz::harness::workflow::wake_run(&workspace.project_root, &id)
-                {
-                    warn!(%id, %error, "lifecycle: could not wake workflow attempt");
-                }
-            }
+            Ok(id) => rimz::launcher::workflow_start::wake(store.paths(), &id),
             Err(error) => warn!(%raw, %error, "lifecycle: ignoring invalid workflow run id"),
         }
     }

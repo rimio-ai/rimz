@@ -375,6 +375,10 @@ pub struct RunRecord {
     pub loop_fire: Option<crate::ids::FireId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<crate::agents::WorkflowAttemptRef>,
+    /// The step of a script's run this launch was made for. A record that holds only the table
+    /// engine's `workflow` pin reads as pinned to no step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_step: Option<crate::store::workflow_run::Pin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<RunVerify>,
     pub status: RunStatus,
@@ -707,6 +711,7 @@ impl RunRecord {
             loop_task: None,
             loop_fire: None,
             workflow: None,
+            workflow_step: None,
             verify: None,
             status: RunStatus::Pending,
             lifecycle: RunLifecycle::Turn,

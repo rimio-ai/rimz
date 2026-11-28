@@ -754,6 +754,7 @@ mod tests {
             subagents: None,
             model_reminder: None,
             keep_warm: None,
+            headroom: None,
             idle_compact: None,
             smart_compact: None,
             mode: None,

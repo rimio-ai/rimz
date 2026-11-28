@@ -7,206 +7,69 @@ use crate::config::TaskEntry;
 use crate::ids::{FireId, TaskId};
 use crate::store::workflow::ScopeKind;
 
-mod holds;
-
 const NAME: &str = "task";
 
 #[test]
-fn workflow_ticks_honor_backoff_pace_due_edges_and_retire_inactive_runs() {
+fn workflow_ticks_pace_rechecked_work_wake_on_passed_instants_and_retire_ended_runs() {
     let root = tempfile::tempdir().unwrap();
     let state = StatePaths::for_project_root(root.path()).unwrap();
     let runtime = RuntimePaths::for_state(&state).unwrap();
-    let mut record: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-        "version":crate::store::workflow::VERSION,"id":"wf_0190b8172c0070008000000000000001","workflow":"review",
-        "spec_dir":"/definitions/review","scope":{"kind":"worktree","path":root.path()},
-        "project_root":root.path(),"created_at":"2026-01-01T00:00:00Z","state":"active","node":"pr",
-        "entered_at":"2026-01-01T00:00:00Z","visits":{},"deadline_fired":false,"next_seq":1
-    })).unwrap();
-    let paths = state.workflow(&record.id);
-    std::fs::create_dir_all(&paths.home).unwrap();
     let cache = runtime.lane_path("workflow-tick.json");
+    let id: crate::ids::WorkflowRunId = "wf_0190b8172c0070008000000000000001".parse().unwrap();
+    let paths = state.workflow_run(&id);
+    std::fs::create_dir_all(&paths.home).unwrap();
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let watch = serde_json::json!({"kind": "watch"});
+    let held = serde_json::json!({"kind": "held", "since": at(0), "hold": {"by": "room", "reason": "capacity"}});
+    let launch = serde_json::json!({"kind": "launch", "launches": ["l1"]});
+    let empty = serde_json::Value::Null;
     let mut actual = Vec::new();
     let mut expected_stamps = Vec::new();
-    for (now, recheck, held, expected) in [
-        (999, Some(1000), false, 0),
-        (1000, None, false, 1000),
-        (1029, Some(1030), false, 1000),
-        (1030, Some(1030), false, 1030),
-        (1040, None, false, 1030),
-        (1090, None, false, 1090),
-        (1150, Some(10000), false, 1090),
-        (1160, Some(10000), true, 1160),
-        (1190, Some(10000), true, 1160),
-        (1220, Some(10000), true, 1220),
+    for (now, work, expires, ended, report, expected) in [
+        // A watch is rechecked once a tick.
+        (1000, &watch, None, false, false, Some(1000)),
+        (1059, &watch, None, false, false, Some(1000)),
+        (1060, &watch, None, false, false, Some(1060)),
+        // So is a step the room holds.
+        (1100, &held, None, false, false, Some(1060)),
+        (1120, &held, None, false, false, Some(1120)),
+        // So is a launch, whose settlement's wake may be lost, and between ticks it is due once
+        // its step's expiry passed.
+        (1150, &launch, None, false, false, Some(1120)),
+        (1180, &launch, None, false, false, Some(1180)),
+        (1200, &launch, Some(1190), false, false, Some(1200)),
+        // So is an unended run with no open step.
+        (1260, &empty, None, false, false, Some(1260)),
+        // An ended run is due once a tick while it owes its report, and retired after.
+        (1290, &launch, None, true, true, Some(1260)),
+        (1320, &launch, None, true, true, Some(1320)),
+        (1400, &launch, None, true, false, None),
     ] {
-        record.recheck_at = recheck.map(|second| Timestamp::from_second(second).unwrap());
-        let mut value = serde_json::to_value(&record).unwrap();
-        value["held"] = if held {
-            serde_json::json!({
-                "attempt":{"kind":"agent", "lifecycle":"session", "seq":1, "node":"work",
-                    "started_at":record.created_at, "host":{"pid":1,"start":null},
-                    "run":{"run_id":crate::ids::RunId::new(),"handle":"@worker"},
-                    "judged":{"agent_id":"leader", "started_at":record.created_at,
-                        "ended_at":record.created_at}},
-                "entered_at":record.created_at
-            })
-        } else {
-            serde_json::Value::Null
-        };
-        record = serde_json::from_value(value).unwrap();
+        let mut record = serde_json::json!({
+            "version": crate::store::workflow_run::VERSION, "id": id, "origin": {"name": "review"},
+            "checkout": root.path(), "engine": 1,
+            "bounds": {"launches": 50, "steps": 10000, "parallel": 8}, "launches": 0, "files": 1,
+            "log": {"generation": 1, "length": 0, "lines": 0}, "journal": 0,
+            "open": {"1": {"number": 1, "block": "agent", "object": {}, "digest": "d",
+                "summary": "review", "opened": at(0), "attempt": 1,
+                "expires": expires.map(at), "work": work}},
+            "created_at": at(0), "report": report
+        });
+        if ended || work.is_null() {
+            record["open"] = serde_json::json!({});
+        }
+        if ended {
+            record["ended"] = serde_json::json!({"ending": {"state": "canceled"}, "at": at(1400)});
+        }
         std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
-        tick_workflows(
-            &runtime,
-            root.path(),
-            Timestamp::from_second(now).unwrap(),
-            LoopRunHost::Detached,
-        );
+        tick_workflows(&runtime, root.path(), at(now), LoopRunHost::Detached);
         let stamps: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
             crate::disk::atomic::read_json_cache(&cache);
-        actual.push((now, stamps.get(&record.id).copied()));
-        expected_stamps.push((
-            now,
-            (expected != 0).then(|| Timestamp::from_second(expected).unwrap()),
-        ));
+        actual.push((now, stamps.get(&id).copied()));
+        expected_stamps.push((now, expected.map(at)));
     }
     assert_eq!(actual, expected_stamps);
-    record.held = None;
-    record.state = crate::store::workflow::RunState::Parked;
-    std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
-    tick_workflows(
-        &runtime,
-        root.path(),
-        Timestamp::from_second(1100).unwrap(),
-        LoopRunHost::Detached,
-    );
-    let stamps: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
-        crate::disk::atomic::read_json_cache(&cache);
-    assert!(stamps.is_empty());
-    record.state = crate::store::workflow::RunState::Failed;
-    record.task = Some("nightly".to_owned());
-    record.recheck_at = Some(Timestamp::from_second(10000).unwrap());
-    for (report, now, expected) in [
-        (crate::store::workflow::ReportMark::Owed, 1200, Some(1200)),
-        (crate::store::workflow::ReportMark::Sent, 1300, None),
-    ] {
-        record.report = report;
-        std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
-        tick_workflows(
-            &runtime,
-            root.path(),
-            Timestamp::from_second(now).unwrap(),
-            LoopRunHost::Detached,
-        );
-        let stamps: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
-            crate::disk::atomic::read_json_cache(&cache);
-        assert_eq!(
-            stamps.get(&record.id).copied(),
-            expected.map(|second| Timestamp::from_second(second).unwrap()),
-            "a finished run is due only while it owes its report: {report:?}"
-        );
-    }
 }
-
-#[test]
-fn an_owed_reports_retry_gap_doubles_from_one_tick_up_to_an_hour() {
-    let root = tempfile::tempdir().unwrap();
-    let state = StatePaths::for_project_root(root.path()).unwrap();
-    let runtime = RuntimePaths::for_state(&state).unwrap();
-    let cache = runtime.lane_path("workflow-tick.json");
-    let start = 1_000_000;
-    for (ended, ticks) in [
-        // Ten minutes finished at its last attempt: the next waits ten minutes, not a tick.
-        (
-            start - 600,
-            [
-                (start, start),
-                (start + 60, start),
-                (start + 600, start + 600),
-            ],
-        ),
-        // Days finished: the gap stops at an hour.
-        (
-            start - 3 * 86_400,
-            [
-                (start, start),
-                (start + 3599, start),
-                (start + 3600, start + 3600),
-            ],
-        ),
-    ] {
-        let _ = std::fs::remove_file(&cache);
-        let record: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-            "version":crate::store::workflow::VERSION,"id":"wf_0190b8172c0070008000000000000002","workflow":"review",
-            "spec_dir":"/definitions/review",
-            "scope":{"kind":"worktree","path":root.path()},"project_root":root.path(),
-            "created_at":"2026-01-01T00:00:00Z","state":"failed","node":"pr",
-            "entered_at":"2026-01-01T00:00:00Z","visits":{},
-            "deadline_fired":false,"next_seq":1,"task":"nightly","loop_report":"owed",
-            "terminal_at":Timestamp::from_second(ended).unwrap()
-        }))
-        .unwrap();
-        assert!(record.owes_loop_report());
-        let paths = state.workflow(&record.id);
-        std::fs::create_dir_all(&paths.home).unwrap();
-        std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
-        let mut actual = Vec::new();
-        for (now, _) in ticks {
-            tick_workflows(
-                &runtime,
-                root.path(),
-                Timestamp::from_second(now).unwrap(),
-                LoopRunHost::Detached,
-            );
-            let stamps: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
-                crate::disk::atomic::read_json_cache(&cache);
-            actual.push((now, stamps.get(&record.id).map(|at| at.as_second())));
-        }
-        let expected = ticks.map(|(now, stamp)| (now, Some(stamp)));
-        assert_eq!(actual, expected, "finished at {ended}");
-    }
-}
-
-#[test]
-fn a_home_awaiting_the_pass_spawns_it_at_most_once_a_tick() {
-    let root = tempfile::tempdir().unwrap();
-    let state = StatePaths::for_project_root(root.path()).unwrap();
-    let runtime = RuntimePaths::for_state(&state).unwrap();
-    let cache = runtime.lane_path("workflow-reconcile.json");
-    let paths = state.workflow(&"wf_0190b8172c0070008000000000000003".parse().unwrap());
-    std::fs::create_dir_all(&paths.home).unwrap();
-    let tick = |now: i64| {
-        tick_workflows(
-            &runtime,
-            root.path(),
-            Timestamp::from_second(now).unwrap(),
-            LoopRunHost::Detached,
-        );
-        crate::disk::atomic::read_json_cache::<Option<Timestamp>>(&cache).map(|at| at.as_second())
-    };
-    // A home without a record leaves the pass alone.
-    assert_eq!(tick(1000), None);
-    let older = crate::store::workflow::VERSION - 1;
-    std::fs::write(
-        &paths.record,
-        format!(r#"{{"version":{older},"state":"active"}}"#),
-    )
-    .unwrap();
-    let actual: Vec<_> = [1000, 1059, 1060, 1100, 1120]
-        .into_iter()
-        .map(|now| (now, tick(now)))
-        .collect();
-    assert_eq!(
-        actual,
-        [
-            (1000, Some(1000)),
-            (1059, Some(1000)),
-            (1060, Some(1060)),
-            (1100, Some(1060)),
-            (1120, Some(1120))
-        ]
-    );
-}
-
 fn worktree_tasks(
     hold: Option<&str>,
 ) -> (
@@ -1848,7 +1711,7 @@ fn condition_not_live_carries_both_maps() {
 fn workflow_tick_advances_leave_the_timer_service_like_loop_runs() {
     let exe = Path::new("/opt/rimz");
     let id = crate::ids::WorkflowRunId::new();
-    let advance = crate::harness::workflow::advance_args(Path::new("/repo"), Some(&id), None, None);
+    let advance = crate::harness::workflow_run::advance_args(Path::new("/repo"), &id);
     assert_eq!(
         workflow_advance_command(LoopRunHost::Detached, exe, Path::new("/repo"), &id),
         (exe.as_os_str().to_owned(), advance.clone()),

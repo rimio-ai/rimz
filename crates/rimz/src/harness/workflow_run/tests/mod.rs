@@ -75,6 +75,9 @@ impl Harness {
             timeout: None,
             give_up: None,
             skip_capacity: false,
+            starter: crate::store::workflow_run::Starter::Hand,
+            depth: 0,
+            check_loads: true,
         }
     }
 
@@ -336,6 +339,21 @@ fn a_script_that_does_not_load_refuses_the_start_and_leaves_no_home() {
         0,
         "a start refused for its timeout leaves no staging"
     );
+}
+
+#[test]
+fn a_script_that_does_not_load_unchecked_at_its_start_fails_at_its_first_pass() {
+    let h = Harness::new();
+    let mut input = h.input(Origin::Script("export const meta = {\nreturn (".to_owned()));
+    input.check_loads = false;
+    h.start_with(input);
+    let (reason, step, failure) = h.failed();
+    assert!(
+        reason.starts_with("the workflow's script does not load: "),
+        "{reason}"
+    );
+    assert_eq!(step, None);
+    assert_eq!(failure.unwrap()["cause"], "invalid");
 }
 
 #[test]

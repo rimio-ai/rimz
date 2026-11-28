@@ -379,6 +379,53 @@ pub(in crate::harness) enum Attempt {
     Held(Hold),
 }
 
+/// What the machine's gate answers a script run's step start.
+pub(crate) enum StepGate {
+    /// Start now, reporting the launch to the turn when one was granted.
+    Go(Option<Turn>),
+    Hold(String),
+    /// A start that can never fit, in this sentence.
+    Never(String),
+}
+
+/// One try at the machine's gate for a script run's agent or team step: the provider-kind and
+/// account groups of the agents it opens, the room it starts in, and the checkout it writes.
+pub(crate) fn admit_step(
+    root: &Path,
+    checkout: &Path,
+    groups: Vec<(AgentKind, Option<LoginName>, usize)>,
+    skip: bool,
+) -> StepGate {
+    let run = Run {
+        task: String::new(),
+        fire: None,
+        root: root.to_owned(),
+        checkout: checkout.to_owned(),
+        disk: checkout.to_owned(),
+        workspace: WorkspaceId::from_project_root(root),
+        groups: groups
+            .into_iter()
+            .map(|(kind, account, agents)| StartGroup {
+                kind,
+                account,
+                agents,
+            })
+            .collect(),
+        gives_up_ms: None,
+        machine_gated: true,
+        limits: None,
+        skip,
+    };
+    let config = MachineConfig::load_lenient().throttle.clone();
+    match check_group_size(&config, &run).and_then(|()| try_admit(&config, &run)) {
+        Ok(Attempt::Open) => StepGate::Go(None),
+        Ok(Attempt::Turn(turn)) => StepGate::Go(Some(turn)),
+        Ok(Attempt::Held(hold)) => StepGate::Hold(hold.text),
+        Err(error @ ThrottleError::Oversized { .. }) => StepGate::Never(error.to_string()),
+        Err(error) => StepGate::Hold(error.to_string()),
+    }
+}
+
 /// Try once at the queue's tail. A held start leaves no ticket behind, and no
 /// turn is granted at or past the run's give-up instant.
 pub(in crate::harness) fn try_admit(config: &ThrottleConfig, run: &Run) -> Result<Attempt> {
