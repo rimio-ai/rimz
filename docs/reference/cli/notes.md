@@ -70,7 +70,7 @@ Each note opens with a YAML header between `---` lines, then the body. RimZ writ
 | `channel` | The agent's channel, from `RIMZ_CHANNEL`. | The agent is on a named channel. |
 | `loop-task` | The loop task that started the writer, from `RIMZ_LOOP_TASK`. | A loop task started the writer as a start-throttle check or a workflow script. An agent a loop fire launches carries `workflow-run` instead. |
 | `loop-fire` | The fire that started the writer, from `RIMZ_LOOP_FIRE`. | A loop fire started the writer as a start-throttle check or a workflow script. |
-| `workflow-run` | The workflow run the writer belongs to, from `RIMZ_WORKFLOW_RUN`. | A workflow run launched it: a step's or a judge's agent, or a check's script. |
+| `workflow-run` | The workflow run the writer belongs to, from `RIMZ_WORKFLOW_RUN`. | A workflow run launched it: an `agent` or `team` step's agent, or a `shell` step's command. |
 
 These facts come from the writer's environment alone; RimZ reads no room record to fill them. A variable set to the empty string counts as absent, and a plain shell writes `kind`, `title`, `written`, and usually `project`. When resolving the project fails (a broken RimZ home, a failing `git`), the note is still written without `project`, and one warning on stderr says why; stdout still holds the path alone.
 

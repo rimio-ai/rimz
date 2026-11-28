@@ -207,7 +207,7 @@ Groups rank in this order ([`compare_groups`](../../../crates/rimz/src/store/sna
 
 1. Active project groups: those holding an actionable `?` or `!` row, then the root-lane group (including a process-only root), then every other active project group. A current child's actionable status counts through `attention_status()`. A root group with its own actionable row competes in the first tier.
 2. Actionable groups compare their highest actionable score. After urgency, unlanded groups precede landed ones. Bands and calm state do not rank groups. Running members do not exempt landed work.
-3. Within each tier, urgency and landed slice, groups with rows precede rowless groups. Groups with rows rank by newest maximum agent `registered_at`, falling back to highest pane ordinal, then label. Rowless groups rank by newest run node entry; one with no run has no entry and follows them, by label.
+3. Within each tier, urgency and landed slice, groups with rows precede rowless groups. Groups with rows rank by newest maximum agent `registered_at`, falling back to highest pane ordinal, then label. Rowless groups rank by their oldest run's start (`SidebarWorkflow::created_at`), newest first; one with no run has no start and follows them, by label.
 4. `external` groups follow all active project groups, whatever they hold.
 5. Inactive project groups last, ignoring landedness, ranked by newest last agent activity or process activity in process-only groups.
 

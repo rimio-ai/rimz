@@ -151,7 +151,7 @@ feat-a    feat-a  -   landed            -
 | `BRANCH` | The branch checked out now, or `-` on a detached `HEAD`. |
 | `PR` | The pull request number the tree's marker records ([`--from-pr`](#check-out-a-pull-request)), or `-`. |
 | `STATE` | `landed`, `unlanded`, or `unknown`, with ` · dirty` when `git status` shows any change, untracked files included, then ` · external` on a tree checked out from an [external pull request](#check-out-a-pull-request). |
-| `HOLDERS` | Holders using the sweep's occupancy rules, so an agent RimZ cannot prove dead still counts: at most three handles then `+N`, `pane` when open panes hold the tree and no agent does, `loop task NAME` for each holding task, `team NAME` for each holding board, then `workflow run ADDRESS` for each unfinished run, or `-`. Ended agents are omitted. |
+| `HOLDERS` | Holders using the sweep's occupancy rules, so an agent RimZ cannot prove dead still counts: at most three handles then `+N`, `pane` when open panes hold the tree and no agent does, `loop task NAME` for each holding task, `team NAME` for each holding board, then `workflow run ID` for each unfinished run, or `-`. Ended agents are omitted. |
 
 `--json` prints an array of objects in the same order, `[]` when there are none.
 
@@ -166,7 +166,7 @@ feat-a    feat-a  -   landed            -
 | `dirty` | `true` when `git status --porcelain` prints any line. |
 | `landed` | `true`, `false`, or `null` when unknown. |
 | `reasons` | All keep reason ids in precedence order: `in_use`, `uncommitted_changes`, `unlanded`, `unknown`. Empty means removable. |
-| `holders` | `agents` (full handles), `panes` (the count of protected panes with no agent), `loop_tasks` (deduplicated task names), `teams` (deduplicated team names), then `workflow_runs` (`{id, address}` objects, deduplicated by id). Arrays are `[]` when none. |
+| `holders` | `agents` (full handles), `panes` (the count of protected panes with no agent), `loop_tasks` (deduplicated task names), `teams` (deduplicated team names), then `workflow_runs` (`{id}` objects, deduplicated by id). Arrays are `[]` when none. |
 | `external` | The same object as [`new --json`](#create-a-worktree) prints, or `null`. |
 
 ## Open a shell in a worktree
@@ -233,7 +233,7 @@ removed feat-a
 | Refusal | When |
 | --- | --- |
 | ``worktree `NAME` is in use by HOLDERS; use --force to remove it`` | A live agent or an open pane other than your own holds the tree. `HOLDERS` lists handles, then `an open pane` or `N open panes` for panes with no agent, separated by commas. A stale record from a crashed agent does not count. Loop tasks and team boards do not block `remove`. |
-| ``worktree `NAME` is in use by HOLDERS; cancel with `rimz workflow cancel RUN`, or use --force to remove it and cancel its unfinished workflow runs`` | An unfinished workflow run is scoped inside the tree; `HOLDERS` includes `workflow run ADDRESS`, and `RUN` is named as [run addresses](./workflow.md#run-addresses) say. Several runs are joined with `and`. |
+| ``worktree `NAME` is in use by HOLDERS; cancel with `rimz workflow cancel ID`, or use --force to remove it and cancel its unfinished workflow runs`` | An unfinished workflow run is scoped inside the tree; `HOLDERS` includes `workflow run ID`. Several runs are joined with `and`. |
 | ``worktree `NAME` has uncommitted changes (N files); commit or stash them, or pass --force to discard them`` | The tree is dirty. |
 | ``worktree `NAME` has N commits not landed on TARGET; run `rimz worktree merge NAME`, or pass --force to delete them`` | The work is unlanded on its comparison ref. |
 | ``worktree `NAME` has work RimZ cannot prove landed; land it yourself, or pass --force to delete its branch`` | RimZ cannot prove whether the work landed, or it is unlanded with no commit count to report. |
@@ -242,7 +242,7 @@ Without `--force`, the branch is deleted when Git considers it merged or RimZ pr
 
 `--force` skips these checks and removes the tree with `git worktree remove --force`, then deletes the branch with `git branch -D`. When its tip could be read, the receipt prints ``branch deleted: BRANCH was at OID; restore with `git branch BRANCH OID` `` with the full commit id. When the tree was in use, `--force` first prints ``warning: worktree `NAME` is in use by HOLDERS; removing it anyway`` on stderr, with the same `HOLDERS` list as the refusal.
 
-After a successful forced removal, RimZ re-reads unfinished workflow runs across every room and cancels those scoped inside the removed tree. Runs that finished during removal are skipped; newly arrived runs are included. The receipt adds `canceled workflow run ADDRESS · worktree removed` for each cancellation, and the workflow history records that reason. No run is canceled if removal fails. If a cancellation fails, stderr prints ``failed to cancel workflow run ADDRESS (ID): ERROR; run `rimz workflow cancel RUN` to finish it``, `RUN` named as [run addresses](./workflow.md#run-addresses) say (a run of another room by its id); other runs are still attempted, the tree stays removed, and the command exits 1 with `could not cancel every workflow run after removing the worktree`.
+After a successful forced removal, RimZ re-reads unfinished workflow runs across every room and cancels each one whose checkout lies inside the removed tree, in its own room. Runs that finished during removal are skipped; newly arrived runs are included. The receipt adds `canceled workflow run ID · worktree removed` for each cancellation. No run is canceled if removal fails. If a cancellation fails, stderr prints ``failed to cancel workflow run ID: ERROR; run `rimz workflow cancel ID` to finish it``; other runs are still attempted, the tree stays removed, and the command exits 1 with `could not cancel every workflow run after removing the worktree`.
 
 `remove` also exits 1 if ending the sessions or archiving the messages fails, even though the checkout is already gone. Forced-removal cancellations are attempted even when that retirement fails. A failure to append the message history only warns and leaves the exit code 0 ([write classes](../../internals/store.md#write-classes)).
 
@@ -279,7 +279,7 @@ Each removal runs the optional [`removed` hook](../../guide/worktrees.md#prepare
 | `unlanded work` | The work has not landed. |
 | `unknown` | RimZ cannot prove whether the work landed. |
 
-The report groups each kept tree under its first reason, with the groups in the order `in use`, `unlanded work`, `uncommitted changes`, `unknown`. An `in use` row names its holders: up to four handles then `+N`, `N open pane(s)`, `loop task NAME`, `team NAME`, and `workflow run ADDRESS`. A row then names each further reason as `also REASON`, with `also dirty` for uncommitted changes, all joined by ` · `. Outside `in use`, a group whose trees each have only that one reason prints just their names, wrapped to the terminal width. The removed names wrap the same way, and the directory prints once.
+The report groups each kept tree under its first reason, with the groups in the order `in use`, `unlanded work`, `uncommitted changes`, `unknown`. An `in use` row names its holders: up to four handles then `+N`, `N open pane(s)`, `loop task NAME`, `team NAME`, and `workflow run ID`. A row then names each further reason as `also REASON`, with `also dirty` for uncommitted changes, all joined by ` · `. Outside `in use`, a group whose trees each have only that one reason prints just their names, wrapped to the terminal width. The removed names wrap the same way, and the directory prints once.
 
 `--json` prints one object:
 
@@ -293,6 +293,6 @@ The report groups each kept tree under its first reason, with the groups in the 
 
 Quitting an agent normally reclaims nothing: the pane prints how to resume or relaunch the agent, then drops to a shell in the tree. Closing the pane, or the end of a supervised `-p` run, checks the tree instead and can remove it ([cleanup](../../guide/worktrees.md#cleanup-once-work-lands)). Otherwise a tree goes away through `sweep`, through `remove`, or through the daily `gc` below, which runs this same sweep.
 
-A tree that fails to remove prints `  failed: PATH — ERROR`, and a failed message archive prints `    message archive failed: ERROR` after the removed names. The sweep continues past both and then exits 1 with `worktree sweep completed with N problem(s)`. If the agent roster, machine loop file, workspace listing, any workspace's instance-task file, any workflow record or workflows directory, or the owned-worktree listing cannot be read, `sweep` removes nothing and exits 1, naming the failed source. Listing is best-effort: unreadable task sources contribute no loop holders to `list`, a failed board enumeration contributes no team holders, and unreadable workflow records or directories are skipped while readable runs still hold (the listing itself still requires Git's worktree list).
+A tree that fails to remove prints `  failed: PATH — ERROR`, and a failed message archive prints `    message archive failed: ERROR` after the removed names. The sweep continues past both and then exits 1 with `worktree sweep completed with N problem(s)`. If the agent roster, machine loop file, workspace listing, any workspace's instance-task file, any room's workflow runs directory, or the owned-worktree listing cannot be read, `sweep` removes nothing and exits 1, naming the failed source. Listing is best-effort: unreadable task sources contribute no loop holders to `list`, a failed board enumeration contributes no team holders, and unreadable workflow records or directories are skipped while readable runs still hold (the listing itself still requires Git's worktree list).
 
 [`rimz gc`](./maintenance.md#sweep-stale-state) runs the same sweep as one area of its report.

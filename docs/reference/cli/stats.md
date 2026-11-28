@@ -215,7 +215,7 @@ In the timeline header, `N held` joins the detail. A line's mark names its kind:
 
 | Mark | Assist |
 | --- | --- |
-| `▶` | Resident launch: an older record of a scheduled task opening its agents; loop-started runs record `workflow_start` once they start an agent, a judge or a message, and a [quiet fire](./loop.md#quiet-fires) records none. |
+| `▶` | Resident launch: an older record of a scheduled task opening its agents; loop-started runs record `workflow_start` once they launch an agent or a team, or end other than done, and a [quiet fire](./loop.md#quiet-fires) records none. |
 | `↘` | Tier fallback: the profile used the next available model. |
 | `▶` | Auto-continue: a parked agent resumed, or `resume held` when delivery did not happen. |
 | `◷` | Cache keepalive (`forced cache keepalive` for the ping sent past the typing hold): idle duration (a range for repeats), the keep-warm horizon when one was holding, and newest pending-wait count, followed by agent, message, and delivery verdict. |
@@ -284,11 +284,11 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 | `link_open` | Laptop links | `host`, `scheme`, `url_host`, `error?` |
 | `workflow_start` | Workflow | `run`, `workflow`, `task`, `checkout`, `prompt` |
 | `workflow_step` | Workflow | `run`, `workflow`, `step`, `visit`, `seq`, `handle`, `run_id` |
-| `workflow_route` | Workflow | `run`, `workflow`, `node`, `outcome`, `to`, `count?` |
-| `workflow_park` | Workflow | `run`, `workflow`, `node`, `reason`, `text` |
+| `workflow_route` | Workflow | `run`, `workflow`, `node`, `outcome`, `to`, `count?`; written only by an older RimZ |
+| `workflow_park` | Workflow | `run`, `workflow`, `node`, `reason`, `text`; written only by an older RimZ |
 | `workflow_end` | Workflow | `run`, `workflow`, `state` |
 | `molt` | Molts | `kind`, `agent_id`, `label`, `successor_kind`, `successor_id`, `successor_label`, `generation?` |
-| `judge_decline` | Judge declines | `task`, `checkout`, `profile`, `kind`, `reason`, `cost_usd?` |
+| `judge_decline` | Judge declines | `task`, `checkout`, `profile`, `kind`, `reason`, `cost_usd?`; written only by an older RimZ |
 | `stall_notice` | Stall notice | `kind`, `agent_id`, `label?`, `parent`, `silent_secs`, `message_id`, `delivered`, `error?` |
 | `stall_nudge` | Stall nudge | `kind`, `agent_id`, `label?`, `team`, `stage`, `quiet_secs`, `message_id`, `delivered`, `error?` |
 | `resident_launch` | Resident launches | `task`, `checkout`, `condition?`, `stopped?`, `handles` |
@@ -320,7 +320,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 
 `Untrusted cwd: N` counts fresh explicit-cwd children started privately instead of stopping at an undecided folder-trust screen. `target` is the original directory and `cwd` the private one. The line names the provider, account, target, and profile, then the private cwd. Explicit `--empty-dir` launches do not count as fallbacks.
 
-`Judge declines: N` counts each judge decline in a workflow run that carries a loop task, once: a run that then waits out the decline adds none until its judge answers again. The line names the task, profile, reason, checkout, and recorded cost.
+`Judge declines: N` counts the `judge_decline` records an older RimZ's table-format workflow runs wrote, one per decline in a run that carried a loop task. The line names the task, profile, reason, checkout, and recorded cost.
 
 `Tier fallback: N` counts one per fresh tier move, whether it passed an unbuildable family, a spent account, or both. Replayed stamps, including a molt without `--agent`, are not counted again. The line names the first pass (`not buildable` or the usage reason); the event retains all usage `skipped` entries and optional `unbuildable` entries with their full build errors.
 
@@ -340,7 +340,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 
 `Launch retry: N` counts relaunches of agents whose CLI died before opening a session, one per [relaunch](./agents.md#launch-a-layout). `label` is the agent's handle, `run_id` is omitted for a launch without a supervised run, `attempt` counts relaunches of that launch from 1, `exit_code` is omitted when a signal killed the process, and `startup_ms` is how long the process that died lived. A relaunch that could not spawn appears with `--all` and `relaunched: false`.
 
-`Workflow: N` sums the five [workflow](./workflow.md) assist kinds. `run` is the `wf_` id. `workflow_start`, emitted only for loop-created runs, once the run first starts an agent, a judge or a message or ends other than done before that, carries `task` (the loop task) and `prompt` (whether the run has one); its line reads `workflow babysit-pr started by loop babysit-pr`. `workflow_step` carries the attempt's `handle` and `run_id` (both null for a command step); `workflow babysit-pr sweep launched (visit 2)`. `workflow_route` carries `to` (the next node, or `@wait`, `@done`, `@failed`, and legacy `@user`; for a one-node run, the target its route would have taken); `workflow babysit-pr pr said needs-sweep → sweep`. A merged wait writes one route when it closes, with `count` set to its final poll count; its line reads `workflow babysit-pr pr waited ci-pending ×12`. An open wait contributes no route yet; other routes omit `count`, and older events without it still render as `said`. `workflow_park` lines read `workflow babysit-pr triage parked: asked: Which fix ships first?`. `workflow_end` carries `state` (`done`, `failed`, or `canceled`); `workflow babysit-pr done`. Each line ends with ` · run <id>`.
+`Workflow: N` sums the five [workflow](./workflow.md) assist kinds. `run` is the `wf_` id. `workflow_start`, emitted only for loop-created runs, once the run first launches an agent or a team or ends other than done before that, carries `task` (the loop task) and `prompt`, always false; its line reads `workflow babysit-pr started by loop babysit-pr`. `workflow_step`, one per step a run closes, carries the step's summary as `step` (an `agent` step's profile, a `shell` step's command, a `watch` step's condition), its attempt as `visit`, its call number as `seq`, and the leader launch's `handle` and `run_id` (both null for a step with no launch); `workflow babysit-pr sweeper ran (visit 1)`. `workflow_route` and `workflow_park` come only from an older RimZ's table-format runs: a route carries `to` (the next node, or `@wait`, `@done`, `@failed`, and legacy `@user`), and its line reads `workflow babysit-pr pr said needs-sweep → sweep`, or `workflow babysit-pr pr waited ci-pending ×12` for a merged wait with its final `count`; a park reads `workflow babysit-pr triage parked: asked: Which fix ships first?`. `workflow_end` carries `state` (`done`, `failed`, or `canceled`); `workflow babysit-pr done`. Each line ends with ` · run <id>`.
 
 `Auto-gc: N` counts completed automatic sweeps. An `auto_gc` event carries `scope` (`room` or `machine`); records written before scopes existed read as `machine`. Totals cover the whole sweep's scope. The durable assist record additionally holds own-room `class_bytes` and `worktree_paths` (the first 50 removed paths in sweep order, `[]` for legacy records), which this JSON projection does not expose. `worktrees_removed` remains the full count, so a count above the path-list length indicates truncation on new records ([GC report](./maintenance.md#the-report)).
 

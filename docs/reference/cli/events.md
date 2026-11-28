@@ -1,6 +1,6 @@
 # Events CLI
 
-`rimz events` reads and writes the workspace's durable event log. `follow` prints each agent lifecycle transition and each signal as one JSON object per line, so a script can react to agent state without reading panes. `emit` appends a named signal of your own and hands it to the team signal bindings and workflow runs subscribed to it.
+`rimz events` reads and writes the workspace's durable event log. `follow` prints each agent lifecycle transition and each signal as one JSON object per line, so a script can react to agent state without reading panes. `emit` appends a named signal of your own, hands it to the team signal bindings subscribed to it, and wakes each workflow run that watches a condition.
 
 | Command | What it does |
 | --- | --- |
@@ -133,7 +133,7 @@ Every signal name, by who produces it. The families in the second column are [re
 | `worktree.created`, `worktree.removed` | `worktree` | `worktree` | A successful managed worktree creation or removal |
 | `team.idle`, `team.waiting`, `team.failed`, `team.ended` | `team` | `lifecycle` | The agent lifecycle hook, when a team member's transition changes its cohort |
 | `team.stage` ([payload](./teams.md#the-teamstage-signal)) | `team` | `team` | A team stage flip, and the [re-wake](./teams.md#the-owners-notice) of the stage owner when it is resumed |
-| `workflow.moved`, `workflow.waiting`, `workflow.failed`, `workflow.ended` ([payload](./workflow.md#run-signals)) | `workflow` | `lifecycle` | A committed write of a [workflow](./workflow.md) run that moves it, makes it need you, or ends it, and the room's workflow pass ending a run an older RimZ left |
+| `workflow.moved`, `workflow.waiting`, `workflow.failed`, `workflow.ended` ([payload](./workflow.md#run-signals)) | `workflow` | `lifecycle` | A published change of a [workflow](./workflow.md) run that moves it, makes it need you, or ends it |
 | `shell.<task-name>` | `shell` | `watch` | The watcher of a [`rimz shell`](./shell.md), at a check-in and its final outcome. A watcher an older RimZ started sends `wait.<task-name>` instead, which RimZ still accepts. |
 | `agent.started`, `agent.idle`, `agent.waiting`, `agent.failed`, `agent.ended` | `agent` | none | Derived from a lifecycle record. No signal line: the lifecycle line is its trace. |
 
@@ -161,7 +161,7 @@ A task that took the signal but did not start gets an indented `<task>: did not 
 | `<NAME>` | Dot-separated segments, at most 64 bytes in total. Each segment starts with a lowercase letter or digit and contains only lowercase letters, digits, `-`, and `_`. The first segment is the signal's family. |
 | `--json <OBJECT>` | One top-level JSON object, at most 64 KiB as typed (whitespace counts). Omitted, the payload is `{}`. |
 
-Firing happens inside the `emit` process, with no daemon. It needs an existing room but no running agent. It spawns one detached run for each live subscription that exists in this workspace at that moment, so a binding armed afterwards never sees the signal. A busy task can keep its trigger through its [overlap policy](./loop.md#overlapping-triggers). When the room has an active [workflow](./workflow.md) run, `emit` also starts one detached workflow advance, which hands the signal to the run's subscribed checks and steps. The receipt does not mention the advance. What a subscription matches, what it delivers, and when a delivery reaches its agent are in [`rimz loop` signals](./loop.md#signals).
+Firing happens inside the `emit` process, with no daemon. It needs an existing room but no running agent. It spawns one detached run for each live subscription that exists in this workspace at that moment, so a binding armed afterwards never sees the signal. A busy task can keep its trigger through its [overlap policy](./loop.md#overlapping-triggers). `emit` also wakes each unended [workflow](./workflow.md) run with an open `watch` step, so the run reads its condition again. The receipt does not mention the wake. What a subscription matches, what it delivers, and when a delivery reaches its agent are in [`rimz loop` signals](./loop.md#signals).
 
 `emit` refuses these inputs with exit code 1, before it writes anything:
 

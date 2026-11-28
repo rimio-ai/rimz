@@ -74,7 +74,7 @@ Any change lifts the scope's park for this room's agents. When the cap had parke
 
 ## What a cap blocks
 
-An interactive agent that crosses any cap is parked: RimZ interrupts its turn, and its card shows `⏸` with the cap that stopped it, such as `fleet budget: $50.21 of $50.00/day`. A non-workflow supervised turn run whose agent is parked by any cap ends with status `budget_exceeded` and exit `125`. Workflow steps keep their agent and run open on every lifecycle; a turn step's timeout pauses for the park. A human message sent after the park waives that agent's next turn once. The full resume rules are in the [budgets guide](../../guide/budget.md#what-resumes-a-parked-agent).
+An interactive agent that crosses any cap is parked: RimZ interrupts its turn, and its card shows `⏸` with the cap that stopped it, such as `fleet budget: $50.21 of $50.00/day`. A non-workflow supervised turn run whose agent is parked by any cap ends with status `budget_exceeded` and exit `125`. A workflow run's `agent` or `team` step launches such a run, and its call is answered with a `died` failure. A human message sent after the park waives that agent's next turn once. The full resume rules are in the [budgets guide](../../guide/budget.md#what-resumes-a-parked-agent).
 
 While a room or account cap has no headroom, automation does not launch:
 
@@ -82,7 +82,7 @@ While a room or account cap has no headroom, automation does not launch:
 | --- | --- |
 | `rimz agents <SPEC> -p`, `rimz subagents <PROFILE>`, `rimz subagents fanout` | Refused with the cap's reason and exit `125`, before that attempt's run record or agent pane exists. |
 | A loop delivery row (a `rimz shell`, a `rimz watch`, or a team binding) | Recorded as `budget skipped`, with no strike. |
-| A workflow agent step or judge | Waits at its node as [`budget <reason>`](./workflow.md#the-waiting-line), with no attempt or visit counted, until an advance finds headroom. |
+| A workflow run's `agent` or `team` step | Answered with an `invalid` failure carrying the cap's reason, which the script's call throws unless it catches it. |
 | A launch in a loop task's command | Met as the same launch from your shell: a refused `-p` launch exits `125`, so the fire fails and counts a strike. |
 | An interactive launch | Allowed. |
 

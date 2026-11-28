@@ -105,7 +105,7 @@ These are the producers of queued or launch-time text. Paths are relative to `cr
 | Resume prompt | `crates/rimz/src/launcher/mod.rs::queue_resume_prompt`, called by `launch_resume_layout` with the resume's prompt, `sender_for` on the launcher | `Human` or `Agent` / `Prompt` |
 | Fleet digest | `crates/rimz/src/cli/agents_cmd/subagent_report.rs::report_fleet_with_kind`, text from `crates/rimz/src/harness/run/report.rs::compose_digest` | `Harness { notice: SubagentReport }` when every row is a subagent run, else `AgentReport` / `Prompt` |
 | Team report | `crates/rimz/src/harness/run/team.rs::report_team_run` | `Harness { notice: TeamReport }` / `Prompt` |
-| Workflow report | `crates/rimz/src/harness/schedule/run_log/starter.rs::report`, text from `starter::text`, called by `run_log::collect_run` | `Harness { notice: WorkflowReport }` / `Prompt` |
+| Workflow report | `crates/rimz/src/launcher/workflow_host.rs::report`, text from `workflow_host::report_text`, called by `crates/rimz/src/launcher/workflow_start.rs::try_deliver` once the run has ended | `Harness { notice: WorkflowReport }` / `Prompt` |
 | Child restarted with its run open | `crates/rimz/src/cli/agents_cmd/restart.rs::notify_parent_restarted`, through `SyntheticMessage` | `Harness { notice: SubagentRestarted }` / `Prompt` |
 | Launched child silent mid-turn, never started, or stopped on a turn error nothing will retry | `crates/rimz/src/cli/agents_cmd/stall_notice.rs::run`, text from `crates/rimz/src/harness/stall_notice.rs::text`, through `SyntheticMessage` | `Harness { notice: SubagentStalled }` / `Prompt` |
 | Unfinished team at rest | `crates/rimz/src/harness/stall_nudge/helper.rs::queue`, through `SyntheticMessage`, called by the hidden stall-nudge helper | `Harness { notice: TeamStalled }` / `Prompt` |
@@ -127,9 +127,6 @@ These are the producers of queued or launch-time text. Paths are relative to `cr
 | Stage notice | `crates/rimz/src/harness/team_stage.rs::stage_open_body`, queued by `open_stage` from a flip, the exec wrapper's resume (`rewake_resumed`), or the registration backstop ([teams.md § Resume re-wake](./teams.md#resume-re-wake)) | `Harness { notice: Stage }` / `Prompt` |
 | Loop delivery, self-wait, or watch delivery | `crates/rimz/src/harness/schedule/runner.rs::Fire::effect_prompt`, `crates/rimz/src/harness/schedule/runner/prompt.rs::compose_wait`, dispatched by `crates/rimz/src/cli/loop_cmd/run.rs::execute_prepared_delivery` | `Harness { notice: Wait }` / `Prompt` |
 | Signal delivery | Same composition and dispatch, for a `Trigger::Signal` row. Team bindings are armed by `crates/rimz/src/harness/schedule/team.rs::arm_member` | `Harness { notice: Signal }` / `Prompt` |
-| Workflow message step | `crates/rimz/src/launcher/workflow_host.rs::Host::message`, through `queue_notice` and `attempt_now` | `Harness { notice: Wait }` / `Prompt` |
-| Signal forwarded to a workflow session's leader | `crates/rimz/src/launcher/workflow_host.rs::Host::forward`, through `queue_notice` with `about_run` set to the attempt's run | `Harness { notice: Signal }` / `Prompt` |
-| Workflow push-back | `crates/rimz/src/launcher/workflow_host.rs::Host::push`, through `SyntheticMessage` under the push's own message id | `System` / `Prompt` |
 | Launch in a loop task's command | `crates/rimz/src/cli/agents_cmd/mod.rs::dispatch_launch` appends the fire's `RIMZ_LOOP_TRIGGER` to the launch's own prompt | No queue record. The fire stamp, read by `crates/rimz/src/harness/loop_task.rs::read_fire_env` into the launch's `loop_fire`, supplies harness origin |
 | Supervised launch or subagent brief | `crates/rimz/src/launcher/resolve.rs::supervised_prompt`, fallback reminder from `crates/rimz/src/harness/launch_reminders.rs::subagent_reminder` | No queue record. Run origin is human or the subagent's parent |
 | Supervised retry | `crates/rimz/src/harness/prompt_compose.rs::retry_prompt` | No queue record. Keeps the run's origin |
@@ -188,7 +185,7 @@ The seven terminal states are final. A terminal transition removes the record fr
 | The address resolved to no agent, after the durable fallback | `Errored` |
 | A send failure with no retry path: a live pane target with no durable card, a failed compact-first command write, or a fresh steer to an agent waiting on input (a self wait's wake stays `Queued` instead) | `Errored` |
 | A queued compaction command would follow an unprompted compaction ([the repeat guards](#the-repeat-guards)) | `Errored` |
-| `message cancel`, `message clear`, the [join guard](#the-subagent-digest-join-guard), the [run-link guard](#the-run-linked-notice-guard), a compaction continue its row no longer owes or whose command ended untyped, the [idle-compaction turn guard](#the-idle-compaction-turn-guard), a reminder still unsent when its claim TTL lapses, or an ended workflow attempt's unconsumed push-back (including `Sent`) | `Canceled` |
+| `message cancel`, `message clear`, the [join guard](#the-subagent-digest-join-guard), the [run-link guard](#the-run-linked-notice-guard), a compaction continue its row no longer owes or whose command ended untyped, the [idle-compaction turn guard](#the-idle-compaction-turn-guard), a reminder still unsent when its claim TTL lapses | `Canceled` |
 | A retryable failure with `attempts` at its cap | `Abandoned` |
 | The receiver session ended, a session watched by an unmet `when` or `after` ended, or the channel was torn down | `Archived` |
 
@@ -406,9 +403,8 @@ A record holds only while its premises do. `MessageRecord.premises` (`crates/rim
 | RimZ-enforced ceiling compaction | open turn still at or over the auto-compact ceiling (`over_ceiling`), retired once RimZ's own key ends the turn |
 | Restart continue, recovery notice | not prompted since (pre-spawn copy), except a continue on the provider's command line, which carries none; the notice also its stage visit |
 | Stage hand-off notice | stage visit |
-| Verify re-prompt, deadline stop, stall and restart notices, forwarded workflow signal | the run (`about_run`) |
+| Verify re-prompt, deadline stop, stall and restart notices | the run (`about_run`) |
 | Result reminder | the run (`about_run`) still waiting on it (`RunRecord::pending_result_reminder`) |
-| Workflow push-back | none on the record; the workflow host retires it at every ending of its attempt (`Host::stop`, `Host::detach`) |
 | Fleet digest, team result | not fully joined |
 | "Still queued" warning | the original still queued or claimed |
 | `--ttl`, `--unless-prompted` | lifespan; not prompted since the send |
@@ -437,7 +433,7 @@ One race remains. A join after the post-claim scan can still race the send, beca
 
 ### The run-linked notice guard
 
-The stall helper sets `MessageRecord.about_run` to the child run it claimed before queueing its notice, `rimz agents restart` sets it to the open run of a child it moved to a new pane, and a signal forwarded to a workflow step's leader sets it to the attempt's run (`Host::forward`), a verify re-prompt sets it to the reopened run (`cli/supervised/verify.rs::deliver_reprompt`), a deadline stop sets it to the run it stops (`DispatchRequest.about_run`, set in `crates/rimz/src/cli/agents_cmd/run_timeout.rs::deadline_stop_request`), and a result-file subagent's reminder sets it to that subagent's run (`crates/rimz/src/harness/run/result_file.rs::queue_reminder`). `premise::broken` checks any record carrying that link, independently of its sender or notice kind, and adds one rule for a `HarnessNotice::Deadline` record and one for a System record about a result-file run. The run-link check adds no run read for an unlinked record; digest scans remain unchanged.
+The stall helper sets `MessageRecord.about_run` to the child run it claimed before queueing its notice, `rimz agents restart` sets it to the open run of a child it moved to a new pane, a verify re-prompt sets it to the reopened run (`cli/supervised/verify.rs::deliver_reprompt`), a deadline stop sets it to the run it stops (`DispatchRequest.about_run`, set in `crates/rimz/src/cli/agents_cmd/run_timeout.rs::deadline_stop_request`), and a result-file subagent's reminder sets it to that subagent's run (`crates/rimz/src/harness/run/result_file.rs::queue_reminder`). `premise::broken` checks any record carrying that link, independently of its sender or notice kind, and adds one rule for a `HarnessNotice::Deadline` record and one for a System record about a result-file run. The run-link check adds no run read for an unlinked record; digest scans remain unchanged.
 
 Before candidacy, the head's linked run is read even while the parent's turn-boundary gate is closed. After the claim, every claimed member passes the same check. A terminal run withdraws its record with reason `child run <status> before delivery`, using `RunStatus::as_str`; a missing run cancels it with `child run gone before delivery`. A deadline stop whose run is open but no longer holds a claimed stop rung (`crates/rimz/src/harness/deadline.rs::stop_claimed`: the run's `deadline_notice_at` short of its `deadline_at`) is withdrawn with `deadline stop superseded before delivery`: the run ended and a follow-up reopened it, which rearms the deadline and clears the claim, so the stop belongs to a turn that is over. A System record about an open result-file run that no longer waits on it (`RunRecord::pending_result_reminder` names another id or none: a turn started, or a turn paused by a limit or an overload cleared the reminder's park) is withdrawn with `result reminder spent before delivery`. A limit hold moves both stamps together and keeps the claim. No pane write follows, even if the cancel finds the record already closed. `rimz message show` keeps the reason in its timeline. When the guard cancels a record named by `message steer`, the command exits 1 with `message <id> is no longer queued`.
 
@@ -624,16 +620,16 @@ Content:
 | `SUBAGENT_REPORT` | The status-only fleet digest when every row is a `rimz subagents` run | `@rimz` |
 | `AGENT_REPORT` | The status-only fleet digest containing any solo agent row, including `--stay false` runs and launcher-opened interactive peer turns | `@rimz` |
 | `TEAM_REPORT` | An agent-launched team's leader, reported when the board flips to `Done` or the cohort ends before `Done`, followed by `Memory: <absolute board path>` as seen by the launcher | `@rimz` |
-| `WORKFLOW_REPORT` | A workflow run's ending, checkout, notes folder and history command, queued once for the live agent that started it without `--detach` ([workflow.md](./workflow.md#loop-tasks)) | `@rimz` |
+| `WORKFLOW_REPORT` | A workflow run's ending, its result or failure reason, checkout and branch, and history command, queued once for the live agent that started it without `--detach` ([workflow CLI](../../reference/cli/workflow.md#the-report)) | `@rimz` |
 | `SUBAGENT_RESTARTED` | A launched child `rimz agents restart` handed to a replacement pane with its run open, queued for its parent once per handover (none when the parent ran the restart) and withdrawn if its run ends before delivery | `@rimz` |
 | `SUBAGENT_STALLED` | A launched child silent mid-turn, not yet started, or stopped on a turn error nothing will retry, past the same stall window, queued for its parent once per run and withdrawn if its run ends before delivery ([backstops](./subagents.md#backstops)) | `@rimz` |
 | `TEAM_STALLED` | An unfinished team quiet for 55m, queued once per stage visit to its last-active member when enabled | `@rimz` |
 | `MESSAGE_UNDELIVERED` | An agent-sent message ended without delivery, sent once to its live sender | `@rimz` |
 | `MESSAGE_QUEUED` | An agent-sent message stays queued past its receiver-class delay, sent once to its live sender | `@rimz` |
 | `DEADLINE` | The deadline ladder's stop rung, typed into a supervised child's pane: an interrupt, sent at the deadline for a kind whose hook context does not carry the stop and, for a kind whose hook context does, once its hook has left the rung unclaimed past the delay. A stop left queued is withdrawn if its run ends, or ends and reopens, before delivery | `@rimz` |
-| `WAIT` | A timer, command, watch, clock, or condition wait delivery, or a workflow message step's message ([workflow.md](./workflow.md)) | `@rimz` |
+| `WAIT` | A timer, command, watch, clock, or condition wait delivery | `@rimz` |
 | `CACHE_KEEPALIVE` | A neutral prompt-cache ping ([policy](#prompt-cache-keepalive)) | `@rimz` |
-| `SIGNAL` | Every delivery fired by a `Trigger::Signal` row, and a signal forwarded to a workflow session's leader ([workflow.md](./workflow.md#the-signal-helper)) | `@rimz` |
+| `SIGNAL` | Every delivery fired by a `Trigger::Signal` row | `@rimz` |
 | `STAGE` | A prose-only stage-open delivery from a flip or a resume or registration re-wake | `@rimz` |
 | The notice name, upper-cased | A harness notice this binary does not know (`HarnessNotice::Other`) | `@rimz` |
 
@@ -968,7 +964,7 @@ A fresh launch decides its lane once and stores it whole on the launch event (`L
 1. A typed `--channel` the checkout owns (`main` at the root, the directory name in a RimZ worktree) is the checkout's own lane. The project directory's name is an ordinary name.
 2. Any other typed `--channel` is a named lane at the checkout, after the namespace checks below.
 3. A bare role joining a live cohort takes the caller's named lane, when that lane is at the target checkout.
-4. A named team launched in place at the project root takes the named lane of the team's name, with each whitespace character and `#` mapped to `-` (`LaneName::dashed`): team `forge` gets `forge`. It passes the namespace checks a typed name does except flatness, before the launch writes anything (team notes, records, panes): a managed worktree of that name refuses it (`WorktreeCollision`), and a team named `main` refuses with `TeamOwnLane`. A bare role joining a cohort already running there matched rule 3 first, and relaunches decide nothing, so neither is refused by the cohort's own lane. An in-place team inside a worktree takes rule 6. Workflow `delivers` and the `teams show` miss name the trunk cohort `<team>#<team>` from the team's name; resume reads the row's lane.
+4. A named team launched in place at the project root takes the named lane of the team's name, with each whitespace character and `#` mapped to `-` (`LaneName::dashed`): team `forge` gets `forge`. It passes the namespace checks a typed name does except flatness, before the launch writes anything (team notes, records, panes): a managed worktree of that name refuses it (`WorktreeCollision`), and a team named `main` refuses with `TeamOwnLane`. A bare role joining a cohort already running there matched rule 3 first, and relaunches decide nothing, so neither is refused by the cohort's own lane. An in-place team inside a worktree takes rule 6. The `teams show` miss names the trunk cohort `<team>#<team>` from the team's name; resume reads the row's lane.
 5. The calling agent's named lane, or a caller-less pane's pin (`RIMZ_CHANNEL` at `RIMZ_WORKTREE_PATH`), when it is at the target checkout. A pin that fails the namespace checks is ignored. Loop-task launches take no caller lane.
 6. Otherwise the checkout's own lane, named `main` at the project root and the directory name elsewhere.
 
