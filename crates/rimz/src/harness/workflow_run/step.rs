@@ -117,7 +117,7 @@ fn carry_stops(run: &Run<'_>) -> Result<bool> {
 fn sweep(run: &Run<'_>, record: &Record, seen: &[Seen]) {
     let strays: Vec<String> = seen
         .iter()
-        .filter(|seen| seen.alive && !held(record, &seen.pin))
+        .filter(|seen| seen.alive && !record.holds(&seen.pin))
         .map(|seen| seen.launch.clone())
         .collect();
     if !strays.is_empty()
@@ -125,15 +125,6 @@ fn sweep(run: &Run<'_>, record: &Record, seen: &[Seen]) {
     {
         tracing::warn!(%error, "stopping a workflow run's stray launches failed");
     }
-}
-
-fn held(record: &Record, pin: &Pin) -> bool {
-    record.ended.is_none()
-        && pin.run == record.id
-        && record.open.get(&pin.step).is_some_and(|step| {
-            step.attempt == pin.attempt
-                && matches!(step.work, Work::Starting { .. } | Work::Launch { .. })
-        })
 }
 
 /// R16 and R17: the run's expiry ends it; a step's writes its `timeout` failure and owes its

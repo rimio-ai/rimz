@@ -174,97 +174,46 @@ fn resolve_live_or_audit(
     }
 }
 
+/// Whether an agent is a workflow run's launch: `Held` while the run still holds the step it was
+/// launched for, `Former` for a table-format pin left on its row, which a relaunch clears.
 enum WorkflowPin {
     None,
-    Current {
+    Held {
         run: rimz::ids::WorkflowRunId,
-        /// How the agent reads the run: its address where that selects it, else its id.
-        shown: String,
-        step: String,
-        role: rimz::agents::WorkflowAttemptRole,
+        step: u64,
     },
     Former(rimz::agents::WorkflowAttemptRef),
-    Unreadable,
 }
 
 impl WorkflowPin {
+    /// The pin a relaunch clears once admitted; refuses to relaunch a step's launch outside the
+    /// workflow run that still holds the step.
     fn former(self) -> Result<Option<rimz::agents::WorkflowAttemptRef>> {
         match self {
-            Self::Current {
-                shown,
-                step,
-                role: rimz::agents::WorkflowAttemptRole::Judge,
-                ..
-            } => bail!(
-                "agent is still owned by run `{shown}`, judging check {step}; wait for its \
-                 answer or cancel the run with `rimz {}`",
-                rimz::store::workflow::workflow_command("cancel", &shown, &[])
-            ),
-            Self::Current { shown, .. } => bail!(
-                "agent is still owned by run `{shown}`; use `rimz {}`",
-                rimz::store::workflow::workflow_command("restart", &shown, &["--continue"])
+            Self::Held { run, step } => bail!(
+                "agent is the launch of step {step} of workflow run `{run}`, which still holds \
+                 it; cancel the run with `rimz workflow cancel {run}`, then \
+                 `rimz workflow resume {run}` runs it again"
             ),
             Self::Former(pin) => Ok(Some(pin)),
-            Self::None | Self::Unreadable => Ok(None),
+            Self::None => Ok(None),
         }
     }
 }
 
 fn workflow_pin(store: &rimz::Store, agent: &AgentState) -> Result<WorkflowPin> {
-    use rimz::agents::WorkflowAttemptRole;
-    use rimz::store::workflow::{self, AttemptKind};
-
-    let Some(pin) = &agent.workflow else {
-        return Ok(WorkflowPin::None);
-    };
-    let unreadable = |error: &dyn std::fmt::Display| -> Result<WorkflowPin> {
-        writeln!(
-            crate::cli::render::err(),
-            "warning: cannot read run `{}`: {error}; keeping its workflow pin",
-            pin.run
-        )?;
-        Ok(WorkflowPin::Unreadable)
-    };
-    // A finished or vanished run holds a former pin; one this RimZ cannot read keeps it.
-    let found = match workflow::find(store.paths(), &pin.run) {
-        Ok(found) => found,
-        Err(error) => return unreadable(&error),
-    };
-    let record = match found {
-        None => return Ok(WorkflowPin::Former(pin.clone())),
-        Some(found) if found.finished => return Ok(WorkflowPin::Former(pin.clone())),
-        Some(found) => match found.class {
-            workflow::RunClass::Current(record) => *record,
-            workflow::RunClass::Ended(_) | workflow::RunClass::Recordless => {
-                return Ok(WorkflowPin::Former(pin.clone()));
-            }
-            workflow::RunClass::Stranded { cause, .. } => return unreadable(&cause),
-            workflow::RunClass::Newer { version } => {
-                return unreadable(&format!("a newer RimZ wrote it (record version {version})"));
-            }
-            workflow::RunClass::NotObject => {
-                return unreadable(&"its record holds no JSON object");
-            }
-        },
-    };
-    let attempt = match pin.role {
-        WorkflowAttemptRole::Step => record.session_attempt(),
-        WorkflowAttemptRole::Judge => record
-            .attempt
-            .as_ref()
-            .filter(|attempt| attempt.kind == AttemptKind::Judge),
-    };
-    if !record.state.is_terminal()
-        && let Some(attempt) = attempt.filter(|attempt| attempt.seq == pin.seq)
-    {
-        return Ok(WorkflowPin::Current {
-            run: pin.run.clone(),
-            shown: workflow::RunNames::new(store.paths()).shown(&pin.run),
-            step: attempt.node.clone(),
-            role: pin.role,
-        });
+    if let Some(pin) = &agent.workflow {
+        return Ok(WorkflowPin::Former(pin.clone()));
     }
-    Ok(WorkflowPin::Former(pin.clone()))
+    let runs = rimz::harness::run::list(store.paths())?;
+    let held = rimz::harness::run::held_step_run(store.paths(), &runs, agent)?;
+    Ok(match held.and_then(|run| run.workflow_step.as_ref()) {
+        Some(pin) => WorkflowPin::Held {
+            run: pin.run.clone(),
+            step: pin.step,
+        },
+        None => WorkflowPin::None,
+    })
 }
 
 fn clear_former_workflow_pin(

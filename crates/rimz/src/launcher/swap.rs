@@ -578,23 +578,10 @@ fn handle(agent: &AgentState) -> String {
         .map_or_else(|| agent.agent_id.to_string(), |name| format!("@{name}"))
 }
 
-/// The open workflow session run `agent` leads. A restart or molt hands it to the replacement,
-/// so only the agent's holder session settles it, and a replaced session's exit never does.
-pub fn open_session_run<'a>(runs: &'a [RunRecord], agent: &AgentState) -> Option<&'a RunRecord> {
-    let attempt = agent.workflow.as_ref()?;
-    runs.iter().find(|run| {
-        run.lifecycle == crate::store::run::RunLifecycle::Session
-            && !run.status.is_terminal()
-            && run.workflow.as_ref() == Some(attempt)
-            && run.agent_name.is_some()
-            && run.agent_name == agent.name
-    })
-}
-
 /// A relaunch request that carries `run` with its exit policy, as the resume doorway sets them.
 pub fn with_run(request: ExecRequest, run: &RunRecord) -> ExecRequest {
     let (close_pane_on_exit, exit_on_run_completion) =
-        crate::harness::plan::run_exit_policy(!run.keep);
+        crate::harness::plan::run_exit_policy(run.self_cleanup);
     ExecRequest {
         run_id: Some(run.run_id.clone()),
         close_pane_on_exit,

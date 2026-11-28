@@ -210,6 +210,17 @@ impl Record {
         }
     }
 
+    /// Whether the run still holds the step attempt `pin` names: the run is open, and the step
+    /// is open at that attempt, starting or waiting on its launches.
+    pub fn holds(&self, pin: &Pin) -> bool {
+        self.ended.is_none()
+            && pin.run == self.id
+            && self.open.get(&pin.step).is_some_and(|step| {
+                step.attempt == pin.attempt
+                    && matches!(step.work, Work::Starting { .. } | Work::Launch { .. })
+            })
+    }
+
     /// Whether the run is a shell loop task's command: a task's fire starts a script's text only
     /// for its command, and an installed workflow by its name.
     pub fn runs_task_command(&self) -> bool {

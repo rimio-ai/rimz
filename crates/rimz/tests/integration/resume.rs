@@ -724,69 +724,60 @@ mod agent_ref {
     }
 
     #[test]
-    fn workflow_resume_refuses_current_pins_and_clears_former_pins_only_after_admission() {
+    fn workflow_resume_refuses_held_steps_and_clears_former_pins_only_after_admission() {
+        use crate::common::workflow_run as seeded;
         use rimz::agents::{WorkflowAttemptRef, WorkflowAttemptRole};
-        use rimz::disk::lock::WorkspaceLock;
-        use rimz::store::workflow::{self as records, RunRecord};
+        use rimz::store::workflow_run::{Ending, Pin, Starter, Work};
 
         let mut actual = Vec::new();
         let mut diagnostics = Vec::new();
-        for case in [
-            "current",
-            "held",
-            "terminal",
-            "newer",
-            "role",
-            "unreadable",
-            "refused",
-        ] {
-            let pin = WorkflowAttemptRef {
+        for case in ["held", "moved", "ended", "former", "refused"] {
+            let table_pin = matches!(case, "former" | "refused").then(|| WorkflowAttemptRef {
                 run: rimz::ids::WorkflowRunId::new(),
                 seq: 7,
                 role: WorkflowAttemptRole::Step,
-            };
+            });
             let fixture = Fixture::new(
                 LaunchParams {
-                    workflow: Some(pin.clone()),
+                    workflow: table_pin.clone(),
                     ..Default::default()
                 },
                 false,
                 None,
             );
             let store = fixture.env.store();
-            let paths = store.paths().workflow(&pin.run);
-            let state = if matches!(case, "terminal" | "refused") {
-                "done"
-            } else {
-                "active"
-            };
-            let seq = if case == "newer" { 8 } else { 7 };
-            let mut record: RunRecord = serde_json::from_value(serde_json::json!({
-                "version":rimz::store::workflow::VERSION, "id":pin.run, "workflow":"review", "spec_dir":fixture.cwd,
-                "project_root":fixture.env.project_root,
-                "scope":{"kind":"worktree","path":fixture.cwd},
-                "created_at":"2026-01-01T00:00:00Z", "state":state,
-                "node":"build", "entered_at":"2026-01-01T00:00:00Z", "deadline_fired":false,
-                "next_seq":8, "visits":{},
-                "attempt":{"kind":"agent", "seq":seq,
-                    "node":"build", "started_at":"2026-01-01T00:00:00Z", "host":{"pid":1,"start":null}}
-            })).unwrap();
-            if case == "role" {
-                record.attempt.as_mut().unwrap().kind = records::AttemptKind::Judge;
+            let mut record = seeded::record("review", &fixture.cwd, Starter::Hand);
+            let mut launch = rimz::store::run::RunRecord::new(
+                store.paths().workspace_id.clone(),
+                rimz::ids::AgentKind::new_unchecked("claude"),
+                PermissionMode::Auto,
+                "build".to_owned(),
+                fixture.cwd.clone(),
+            );
+            launch.launch_id = Some("saved-launch".into());
+            launch.agent_id = Some(SESSION.into());
+            launch.workflow_step = Some(Pin {
+                run: record.id.clone(),
+                step: 1,
+                attempt: 0,
+            });
+            seeded::open_agent_step(
+                &mut record,
+                jiff::Timestamp::now(),
+                Work::Launch {
+                    launches: vec![launch.run_id.to_string()],
+                    handle: None,
+                },
+            );
+            if case == "moved" {
+                record.open.get_mut(&1).unwrap().attempt = 1;
             }
-            if case == "held" {
-                record.held = Some(records::HeldSession {
-                    attempt: record.attempt.take().unwrap(),
-                    entered_at: record.entered_at,
-                    verdict: None,
-                });
-                record.node = "check".into();
+            if case == "ended" {
+                record = seeded::ended(record, Ending::Canceled);
             }
-            let guard = WorkspaceLock::acquire(&store.paths().workspace_lock).unwrap();
-            records::initialize(store.paths(), &record, &guard).unwrap();
-            drop(guard);
-            if case == "unreadable" {
-                std::fs::write(&paths.record, "not json").unwrap();
+            if table_pin.is_none() {
+                rimz::harness::run::create(store.paths(), &launch).unwrap();
+                seeded::seed(store.paths(), &record);
             }
             if case == "refused" {
                 std::fs::remove_dir_all(&fixture.cwd).unwrap();
@@ -796,20 +787,21 @@ mod agent_ref {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let rows = store.audit_rows().unwrap();
             let card = rows.find("claude", &SESSION.into()).unwrap();
+            let run = &record.id;
+            let refusal = format!(
+                "agent is the launch of step 1 of workflow run `{run}`, which still holds it; \
+                 cancel the run with `rimz workflow cancel {run}`, then \
+                 `rimz workflow resume {run}` runs it again"
+            );
+            let cleared = table_pin
+                .as_ref()
+                .is_some_and(|pin| stdout.contains(&format!("outside run `{}`", pin.run)));
             actual.push((
                 case,
                 output.status.success(),
                 card.workflow.is_some(),
-                stdout.contains(&format!("outside run `{}`", pin.run)),
-                stderr.contains(&format!(
-                    "rimz {}",
-                    rimz::store::workflow::workflow_command(
-                        "restart",
-                        &rimz::store::workflow::RunNames::new(store.paths()).shown(&pin.run),
-                        &["--continue"]
-                    )
-                )),
-                stderr.contains("keeping its workflow pin"),
+                cleared,
+                stderr.contains(&refusal),
                 !fixture.trace().contains("layout-json\t"),
             ));
             diagnostics.push((case, stdout.into_owned(), stderr.into_owned()));
@@ -817,13 +809,11 @@ mod agent_ref {
         assert_eq!(
             actual,
             [
-                ("current", false, true, false, true, false, true),
-                ("held", false, true, false, true, false, true),
-                ("terminal", true, false, true, false, false, false),
-                ("newer", true, false, true, false, false, false),
-                ("role", true, false, true, false, false, false),
-                ("unreadable", true, true, false, false, true, false),
-                ("refused", false, true, false, false, false, true),
+                ("held", false, false, false, true, true),
+                ("moved", true, false, false, false, false),
+                ("ended", true, false, false, false, false),
+                ("former", true, false, true, false, false),
+                ("refused", false, true, false, false, true),
             ],
             "{diagnostics:#?}"
         );
