@@ -354,6 +354,20 @@ impl WorkflowRoom {
             Starter::Hand | Starter::Agent { .. } => None,
         }
     }
+
+    /// The provider whose usage windows the run's `watch` reads, as the starting agent's own
+    /// `watch` would: the agent that started it, or the agent that booked its task. A run
+    /// started by hand reads none.
+    fn starter_kind(&self) -> Option<crate::ids::AgentKind> {
+        let record = crate::store::workflow_run::load(&self.state.workflow_run(&self.run))
+            .ok()
+            .flatten()?;
+        match record.starter {
+            Starter::Agent { kind, .. } => Some(kind),
+            Starter::Task { booked_by, .. } => booked_by.into_iter().next().map(|link| link.kind),
+            Starter::Hand => None,
+        }
+    }
 }
 
 /// What a launch of a task-started run carries of the fire: the task's name at the fire, the
@@ -385,6 +399,25 @@ pub(super) fn report(state: &StatePaths, record: &Record) -> Result<()> {
     let message = report_message(room.workspace_id, agent, record);
     store.queue_message_once(&message, &room.session_name)?;
     Ok(())
+}
+
+/// One look at `expr` from `dir`, under the freshness a condition task's fire reads with: a
+/// forge reading older than `since`, the step's start, or than CI's commit reads nothing.
+fn look_at(
+    expr: &crate::harness::when::WhenExpr,
+    dir: &Path,
+    source: Option<&crate::harness::when::CiSource>,
+    provider: Option<&crate::ids::AgentKind>,
+    windows: &crate::harness::when::WindowReadings<'_>,
+    since: Timestamp,
+    now: Timestamp,
+) -> Look {
+    let verdict = crate::harness::when::evaluate(expr, dir, source, provider, None, windows)
+        .freshen(expr, dir, source, Some(since), Some(now), true);
+    Look {
+        truth: verdict.truth,
+        readings: verdict.readings,
+    }
 }
 
 /// The `WORKFLOW_REPORT` of the ended run `record` to its starter `agent`, under an id derived
@@ -605,7 +638,7 @@ impl Room for WorkflowRoom {
         })
     }
 
-    fn look(&self, when: &str, dir: &Path) -> Look {
+    fn look(&self, when: &str, dir: &Path, since: Timestamp) -> Look {
         let expr = match crate::harness::when::WhenExpr::parse(&[when.to_owned()]) {
             Ok(expr) => expr,
             Err(_) => {
@@ -620,20 +653,18 @@ impl Room for WorkflowRoom {
             &root,
             crate::sidebar::fresh_sidebar_present,
         );
-        let windows =
-            crate::harness::when::WindowReadings::new(source.runtime.as_ref(), Timestamp::now());
-        let verdict = crate::harness::when::evaluate(
+        let now = Timestamp::now();
+        let windows = crate::harness::when::WindowReadings::new(source.runtime.as_ref(), now);
+        let provider = self.starter_kind();
+        look_at(
             &expr,
             dir,
             source.source.as_ref(),
-            None,
-            None,
+            provider.as_ref(),
             &windows,
-        );
-        Look {
-            truth: verdict.truth,
-            readings: verdict.readings,
-        }
+            since,
+            now,
+        )
     }
 
     fn book(&self, _run: &WorkflowRunId, _object: &Value) -> std::result::Result<String, String> {

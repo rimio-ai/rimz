@@ -2,7 +2,6 @@
 //! the starts, round after round until a round moves nothing.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use anyhow::Result;
 use jiff::Timestamp;
@@ -425,7 +424,7 @@ fn command(
 /// R13: one look; true, the readings of that look.
 fn watch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Option<Decision> {
     let when = step.object.get("when").and_then(Value::as_str)?;
-    let look = run.room.look(when, &place(record, step));
+    let look = run.room.look(when, &record.place(step), step.opened);
     (look.truth == Some(true)).then(|| {
         Decision::Settle(
             Settled::Result(to_value(&WatchResult {
@@ -434,14 +433,6 @@ fn watch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Option<Decision> {
             Vec::new(),
         )
     })
-}
-
-/// A step's `cwd`, absolute or relative to the checkout, else the checkout.
-fn place(record: &Record, step: &OpenStep) -> PathBuf {
-    match step.object.get("cwd").and_then(Value::as_str) {
-        Some(cwd) => record.checkout.join(cwd),
-        None => record.checkout.clone(),
-    }
 }
 
 fn pin(run: &Run<'_>, step: &OpenStep) -> Pin {

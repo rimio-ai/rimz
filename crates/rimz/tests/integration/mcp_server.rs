@@ -5339,6 +5339,39 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     server.close();
 }
 
+/// A run an agent starts reads usage windows as that agent's `watch` does: on the room's
+/// account of the agent's provider.
+#[test]
+fn a_workflow_an_agent_starts_watches_the_usage_window_of_its_provider() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+    crate::common::wait::publish_claude_5h(&env, 20);
+    deploy_workflow(
+        &env,
+        "roomy",
+        "export const meta = { name: 'roomy', description: 'waits for room' }\n\
+         return await watch({ when: 'window.5h.left>=50' })\n",
+    );
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+    let (start, is_error) =
+        server.answer(1, "workflow", json!({"source": "name", "value": "roomy"}));
+    assert!(!is_error, "{start}");
+    let (joined, is_error) = server.answer(2, "join", json!({"id": start["id"], "timeout": "30s"}));
+    assert!(!is_error, "{joined}");
+    let run = start["id"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("workflow:");
+    assert_eq!(
+        run_record(&env, run).0["ended"]["ending"],
+        json!({"state": "done", "result": {"readings": {"window.5h.left": "80"}}}),
+        "{joined}"
+    );
+    server.close();
+}
+
 /// `detach` reaches the run's starter, the run owes no report, and the answer promises none.
 #[test]
 fn a_detached_workflow_answers_that_no_report_comes() {
