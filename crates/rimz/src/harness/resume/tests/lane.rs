@@ -1657,6 +1657,7 @@ fn recovery_plan_sorts_equal_freshness_by_label() {
         ctx(2, None, &no_profiles()),
         |_| true,
         |_| true,
+        |_| None,
     );
     let mut recovery = RecoveryPlan::new(TeamsConfig::default(), TeamRestorePlan::default(), flat);
     recovery.sort_by_freshness();

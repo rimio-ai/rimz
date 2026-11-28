@@ -1649,6 +1649,234 @@ fn rebirth_cancels_only_workflow_runs_without_a_live_owner() {
 }
 
 #[test]
+fn rebirth_cancels_the_step_runs_of_dead_providers_it_did_not_resume() {
+    use crate::agents::PermissionMode;
+    use crate::store::run::{RunRecord, RunStatus};
+
+    let fixture = Fixture::new(&[("served", &std::env::temp_dir(), false)]);
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+    let (kind, served) = key("served");
+    store
+        .attach_agent_pane(
+            &kind,
+            &served,
+            None,
+            &crate::ids::LoginName::default(),
+            "rimz-test",
+            &PaneId::from_parts(MuxName::Tmux, "%served"),
+            crate::pane::RuntimeOwner::new(
+                crate::pane::RuntimeOwnerKind::Agent,
+                "served",
+                std::process::id(),
+                crate::proc::process_start_token(std::process::id()),
+            ),
+            None,
+            None,
+            None,
+        )
+        .expect("attach");
+    let mut kept = BTreeSet::new();
+    let mut expected = Vec::new();
+    let cases = [
+        "dead",
+        "resumed",
+        "pending",
+        "live",
+        "unstarted",
+        "served",
+        "unpinned",
+    ];
+    for case in cases {
+        let mut record = RunRecord::new(
+            fixture.paths.workspace_id.clone(),
+            AgentKind::new_unchecked("claude"),
+            PermissionMode::Auto,
+            "task".into(),
+            fixture.project.clone(),
+        );
+        record.agent_id = Some(AgentSessionId::from(case));
+        if case != "unpinned" {
+            record.workflow_step = Some(crate::store::workflow_run::Pin {
+                run: crate::ids::WorkflowRunId::new(),
+                step: 1,
+                attempt: 0,
+            });
+        }
+        if !["unstarted", "served"].contains(&case) {
+            record.provider_pid = Some(std::process::id());
+            record.provider_process_start = if case == "live" {
+                crate::proc::process_start_token(std::process::id())
+            } else {
+                Some("an-earlier-process".to_owned())
+            };
+        }
+        if ["resumed", "pending"].contains(&case) {
+            kept.insert((record.kind.clone(), AgentSessionId::from(case)));
+        }
+        crate::harness::run::create(&fixture.paths, &record).unwrap();
+        expected.push((case, record.run_id.clone()));
+    }
+    // A run that never recorded a pid is reaped only at a boundary, and only when no live agent
+    // serves its launch.
+    for boundary in [false, true] {
+        cancel_unresumed_step_runs(&store, &fixture.paths, &kept, boundary);
+        let canceled = |case| {
+            if case == "dead" || case == "unstarted" && boundary {
+                RunStatus::Canceled
+            } else {
+                RunStatus::Pending
+            }
+        };
+        let statuses: Vec<_> = expected
+            .iter()
+            .map(|(case, run_id)| {
+                let status = crate::harness::run::load(&fixture.paths, run_id)
+                    .unwrap()
+                    .status;
+                (*case, status)
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            cases.map(|case| (case, canceled(case))),
+            "boundary {boundary}"
+        );
+    }
+}
+
+#[test]
+fn a_restored_team_leader_resumes_with_its_held_step_run() {
+    use crate::store::workflow_run::{Pin, Record, Work};
+
+    let dir = tempfile::tempdir().unwrap();
+    let worktree = dir.path().join("forge");
+    let fixture = Fixture::new(&[("planner", &worktree, true)]);
+    fixture.stamp_team("planner", &worktree, "forge", "planner", "claude-plan");
+    let workflow = crate::ids::WorkflowRunId::new();
+    let mut record = crate::store::run::RunRecord::new(
+        fixture.paths.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
+        "lead".into(),
+        worktree.clone(),
+    );
+    record.agent_id = Some("planner".into());
+    record.workflow_step = Some(Pin {
+        run: workflow.clone(),
+        step: 1,
+        attempt: 1,
+    });
+    record.provider_pid = Some(std::process::id());
+    record.provider_process_start = Some("an-earlier-process".to_owned());
+    crate::harness::run::create(&fixture.paths, &record).unwrap();
+    let home = fixture.paths.workflow_run(&workflow);
+    let held = Record::sample(workflow, &worktree).with_step(
+        1,
+        "crew",
+        Work::Launch {
+            launches: vec![record.run_id.to_string()],
+            handle: None,
+        },
+    );
+    let guard = crate::disk::lock::WorkspaceLock::acquire(&fixture.paths.workspace_lock).unwrap();
+    let staged = home.home.with_extension("staged");
+    std::fs::create_dir_all(&staged).unwrap();
+    crate::store::workflow_run::create(&staged, &home, &held, &guard).unwrap();
+    drop(guard);
+
+    let outcome = materialize(
+        fixture.inspect_with(&team_machine(), false),
+        RebirthDisposition::RecoverKeep,
+        "rimz-test",
+    );
+    let tab = outcome
+        .tabs
+        .iter()
+        .find(|tab| tab.label == "#forge")
+        .expect("team tab");
+    let runs: Vec<_> = tab
+        .layout
+        .columns
+        .iter()
+        .flat_map(|column| &column.panes)
+        .map(|pane| {
+            let payload = pane
+                .argv
+                .windows(2)
+                .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+                .unwrap();
+            let payload = std::fs::read_to_string(payload).unwrap();
+            let request =
+                crate::harness::launch::decode_exec_request(&pane.argv[3], None, &payload).unwrap();
+            (
+                request.identity.name,
+                request.run_id,
+                (request.close_pane_on_exit, request.exit_on_run_completion),
+            )
+        })
+        .collect();
+    // The leader's pane outlives its run's turns, as it did before the rebirth.
+    assert_eq!(
+        runs.iter()
+            .filter_map(|(name, run, exit)| Some((name.as_deref()?, run.as_ref()?, *exit)))
+            .collect::<Vec<_>>(),
+        [("planner", &record.run_id, (false, false))],
+        "{runs:?}"
+    );
+    assert_eq!(
+        crate::harness::run::load(&fixture.paths, &record.run_id)
+            .unwrap()
+            .status,
+        crate::store::run::RunStatus::Pending
+    );
+}
+
+#[test]
+fn a_deferred_rebirth_keeps_the_step_run_of_a_candidate_still_pending() {
+    use crate::agents::PermissionMode;
+    use crate::store::run::{RunRecord, RunStatus};
+
+    let dir = tempfile::tempdir().expect("worktrees");
+    let worktree = dir.path().join("lane");
+    let fixture = Fixture::new(&[("root", &worktree, true)]);
+    let mut runs = Vec::new();
+    for agent in ["root", "gone"] {
+        let mut record = RunRecord::new(
+            fixture.paths.workspace_id.clone(),
+            AgentKind::new_unchecked("claude"),
+            PermissionMode::Auto,
+            "task".into(),
+            worktree.clone(),
+        );
+        record.agent_id = Some(agent.into());
+        record.workflow_step = Some(crate::store::workflow_run::Pin {
+            run: crate::ids::WorkflowRunId::new(),
+            step: 1,
+            attempt: 0,
+        });
+        record.provider_pid = Some(std::process::id());
+        record.provider_process_start = Some("an-earlier-process".to_owned());
+        crate::harness::run::create(&fixture.paths, &record).unwrap();
+        runs.push(record.run_id);
+    }
+    materialize(
+        fixture.inspect(false),
+        RebirthDisposition::Defer,
+        "rimz-test",
+    );
+    assert_eq!(pending(&fixture), BTreeSet::from([key("root")]));
+    let status = |run_id| {
+        crate::harness::run::load(&fixture.paths, run_id)
+            .unwrap()
+            .status
+    };
+    assert_eq!(
+        [status(&runs[0]), status(&runs[1])],
+        [RunStatus::Pending, RunStatus::Canceled]
+    );
+}
+
+#[test]
 fn rebirth_cancels_unresumed_child_runs_and_wakes_waiters() {
     use crate::agents::PermissionMode;
     use crate::harness::run;

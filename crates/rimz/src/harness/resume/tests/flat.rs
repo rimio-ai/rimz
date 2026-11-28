@@ -722,6 +722,53 @@ fn flat_resume_replays_every_durable_identity_field() {
 }
 
 #[test]
+fn resume_command_binds_the_run_it_carries_with_its_exit_policy() {
+    let agent = agent("claude", "a1", "/code/qe", 1);
+    let mut identity = crate::harness::plan::ResumeLaunchIdentity::from(&agent);
+    let command = |identity: &crate::harness::plan::ResumeLaunchIdentity| {
+        let argv = crate::harness::plan::resume_command(
+            Path::new(RIMZ_BIN),
+            &RUNTIME,
+            identity,
+            &crate::harness::plan::ResumeLaunchPosture::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        let request = decode_exec_request(&argv);
+        (
+            request.run_id,
+            request.close_pane_on_exit,
+            request.exit_on_run_completion,
+            request.result_file,
+        )
+    };
+    assert_eq!(command(&identity), (None, false, false, None));
+    let run_id = crate::ids::RunId::new();
+    identity.run = Some(crate::harness::plan::CarriedRun {
+        run_id: run_id.clone(),
+        cleanup: true,
+        result_file: Some("/state/step.output".into()),
+    });
+    assert_eq!(
+        command(&identity),
+        (
+            Some(run_id.clone()),
+            true,
+            true,
+            Some("/state/step.output".into())
+        )
+    );
+    identity.run.as_mut().unwrap().cleanup = false;
+    let (_, close_pane, exit_on_completion, _) = command(&identity);
+    assert_eq!(
+        (close_pane, exit_on_completion),
+        (false, false),
+        "a run whose pane outlives it"
+    );
+}
+
+#[test]
 fn resume_command_replays_launch_identity() {
     // A reborn agent re-stamps its durable launch identity, so it answers
     // to `@<profile>` and `@<role>` again after a mux rebirth.

@@ -359,6 +359,13 @@ impl RebirthPlan {
                 .filter(|key| !seeded.contains(key))
                 .collect();
             cancel_child_runs(store, &self.paths, &self.children, &children);
+            let pending = self
+                .candidates
+                .iter()
+                .filter(|_| dropped_as.is_none())
+                .map(|agent| (agent.kind.clone(), agent.agent_id.clone()));
+            let kept = seeded.iter().cloned().chain(pending).collect();
+            cancel_unresumed_step_runs(store, &self.paths, &kept, self.boundary);
             let ended = record_agents_ended(
                 store,
                 &self.paths.workspace_id,
@@ -591,6 +598,60 @@ fn cancel_child_runs(
         if let Err(err) = crate::harness::run::cancel_and_wake(store, &run.run_id) {
             tracing::warn!(workspace = %paths.workspace_id, run_id = %run.run_id, error = %err, "rebirth: could not cancel unrecovered child run");
             continue;
+        }
+    }
+}
+
+/// Cancel each open run of a workflow step whose provider is gone, unless its agent is `kept`:
+/// resumed by this rebirth, which carries the run, or left pending recovery, which may resume it
+/// yet. The cancel wakes the workflow run, which settles the step. A provider is gone once its pid
+/// is dead, or, at a `boundary`, when the run never recorded a pid and no live agent serves its
+/// launch: the launch died between publishing the run and `rimz agents exec`.
+fn cancel_unresumed_step_runs(
+    store: &Store,
+    paths: &StatePaths,
+    kept: &BTreeSet<(AgentKind, AgentSessionId)>,
+    boundary: bool,
+) {
+    let runs = match crate::harness::run::list(paths) {
+        Ok(runs) => runs,
+        Err(err) => {
+            tracing::warn!(workspace = %paths.workspace_id, error = %err, "rebirth: could not list workflow step runs");
+            return;
+        }
+    };
+    let agents = match boundary.then(|| store.runtime_projection(crate::RuntimeScope::Audit)) {
+        None => Vec::new(),
+        Some(Ok(projection)) => projection.agents,
+        Some(Err(err)) => {
+            tracing::warn!(workspace = %paths.workspace_id, error = %err, "rebirth: could not read the agents serving workflow step runs");
+            return;
+        }
+    };
+    let gone = |run: &crate::store::run::RunRecord| match run.provider_pid {
+        Some(pid) => !crate::proc::process_is_live(pid, run.provider_process_start.as_deref()),
+        None => {
+            boundary
+                && !agents.iter().any(|agent| {
+                    run.matches_agent(agent)
+                        && matches!(
+                            crate::store::runtime::agent_liveness(agent),
+                            crate::store::runtime::AgentLiveness::Live { .. }
+                        )
+                })
+        }
+    };
+    for run in runs.iter().filter(|run| {
+        run.workflow_step.is_some()
+            && !run.status.is_terminal()
+            && gone(run)
+            && !run
+                .agent_id
+                .as_ref()
+                .is_some_and(|id| kept.contains(&(run.kind.clone(), id.clone())))
+    }) {
+        if let Err(err) = crate::harness::run::cancel_and_wake(store, &run.run_id) {
+            tracing::warn!(workspace = %paths.workspace_id, run_id = %run.run_id, error = %err, "rebirth: could not cancel an unresumed step run");
         }
     }
 }
@@ -1199,6 +1260,37 @@ fn plan_recovery(
         .iter()
         .map(|planned| planned.cohort.seeds.len())
         .sum::<usize>();
+    let runs = crate::harness::run::list(paths).unwrap_or_else(|error| {
+        tracing::warn!(workspace = %paths.workspace_id, %error, "rebirth: could not list runs to carry");
+        Vec::new()
+    });
+    // A workflow step's launch resumes with its run, so the workflow run takes it up again.
+    let carried = |agent: &AgentState| {
+        crate::harness::run::held_step_run(paths, &runs, agent)
+            .inspect_err(|error| {
+                tracing::warn!(workspace = %paths.workspace_id, agent_id = %agent.agent_id, %error, "rebirth: could not read a step's workflow run");
+            })
+            .ok()
+            .flatten()
+            .map(|run| crate::harness::plan::CarriedRun {
+                run_id: run.run_id.clone(),
+                cleanup: run.self_cleanup,
+                result_file: run.result_file.clone(),
+            })
+    };
+    for planned in &mut team.tabs {
+        planned.leader_run = planned
+            .cohort
+            .seeds
+            .iter()
+            .enumerate()
+            .find_map(|(index, seed)| match seed {
+                crate::harness::plan::CohortSeed::Resume(agent) => {
+                    carried(agent).map(|run| (index, run))
+                }
+                crate::harness::plan::CohortSeed::Fresh => None,
+            });
+    }
     let flat = plan_resume_detailed(
         &flat_agents,
         &projection.ended,
@@ -1217,6 +1309,7 @@ fn plan_recovery(
         },
         Path::is_dir,
         resume_session_present,
+        carried,
     );
     let mut plan = RecoveryPlan::new(teams.clone(), team, flat);
     for (agent, reason, message) in skipped {
@@ -1468,6 +1561,7 @@ fn record_boundary_at(
         let agents = lost_agent_roster(&projection.agents, &roster);
         cancel_unserved_workflow_runs(&store, &paths);
         cancel_child_runs(&store, &paths, &agents, &roster);
+        cancel_unresumed_step_runs(&store, &paths, &roster, true);
     }
     close_boundary(Some(&store), &paths, session_name);
 }
