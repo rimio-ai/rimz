@@ -205,7 +205,7 @@ pub enum Automation {
     Workflow {
         workflow: String,
         step: String,
-        /// The depth of the step's run ([`crate::store::workflow::RunRecord::depth`]), which a
+        /// The depth of the step's run ([`crate::store::workflow_run::Record::depth`]), which a
         /// run this agent or a peer or child it launched starts one deeper than; absent reads as
         /// 0, a run started before the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]

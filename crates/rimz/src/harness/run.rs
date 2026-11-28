@@ -1719,15 +1719,43 @@ fn settle_session_exit_with_spend(
     }
 }
 
-/// Whether a registered session's provider exited at rest, by the reading that decides its
-/// rest ([`crate::harness::workflow::exited_at_rest`]). An unreadable snapshot warns and
-/// counts as rest, the settlement this exit had before the reading existed.
+/// Whether a registered session's provider exited at rest, by [`read_exit_rest`]. An
+/// unreadable snapshot warns and counts as rest, the settlement this exit had before the reading
+/// existed.
 fn exited_at_rest(store: &Store, record: &RunRecord, now: Timestamp) -> bool {
-    crate::harness::workflow::exited_at_rest(store, record, now).unwrap_or_else(|err| {
+    read_exit_rest(store, record, now).unwrap_or_else(|err| {
         tracing::warn!(run_id = %record.run_id, error = %err,
             "could not read the session's rest at exit; settling it completed");
         true
     })
+}
+
+/// Whether the agent of the session run `session` exited at rest, read at `now` while the
+/// caller holds the workspace lock. It reads the row's turn stamps (a turn was opened) and its
+/// rest states ([`rests`](super::idle_stop::rests): no ask, budget park, compaction, busy or
+/// parked turn, or background shell), an end stamped since aside. It leaves out the idle rest
+/// check's other gates, an owed message or running child and a pending ingress frame, so a
+/// session that exits at a clean rest while it owes a message or a child's result ended
+/// cleanly. The row read is the agent's holder: a run that still names a session a restart or
+/// molt replaced, which the snapshot drops, finds it through the retained rows. A session with no
+/// row in either ended at rest, since nothing shows it was not.
+fn read_exit_rest(
+    store: &Store,
+    session: &RunRecord,
+    now: Timestamp,
+) -> std::result::Result<bool, crate::store::StoreErr> {
+    let rests = |agent: &AgentState| {
+        agent.turn_started_at.is_some() && super::idle_stop::rests(agent, now).is_ok()
+    };
+    let Some(id) = session.agent_id.as_ref() else {
+        return Ok(true);
+    };
+    let snapshot = store.snapshot_cached()?;
+    if let Some(agent) = crate::address::launch_row(snapshot.agents.iter(), &session.kind, id) {
+        return Ok(rests(agent));
+    }
+    let rows = store.audit_rows()?;
+    Ok(crate::address::launch_row(rows.iter(), &session.kind, id).is_none_or(rests))
 }
 
 /// Fold a hook lifecycle and settle a newly terminal non-peer run's session spend.
