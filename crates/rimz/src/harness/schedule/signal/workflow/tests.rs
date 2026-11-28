@@ -1,19 +1,38 @@
+use std::path::Path;
+
 use super::*;
 use crate::store::event::SignalSource;
-use crate::store::workflow::RunState;
+use crate::store::workflow_run::{Ended, Origin};
 use serde_json::{Value, json};
 
-fn record(node: &str, state: &str) -> RunRecord {
-    serde_json::from_value(json!({
-        "version": crate::store::workflow::VERSION,
-        "id": "wf_0190b8172c0070008000000000000001",
-        "workflow": "review", "spec_dir": "/defs/review", "prompt": "Run request",
-        "project_root": "/repo", "scope": {"kind": "worktree", "path": "/repo/wt"},
-        "created_at": "2026-01-01T00:00:00Z", "state": state, "node": node,
-        "entered_at": "2026-01-01T00:00:00Z", "deadline_fired": false, "next_seq": 1,
-        "visits": {}
-    }))
-    .unwrap()
+const ID: &str = "wf_0190b8172c0070008000000000000001";
+
+/// A live run of `review` in `/repo/wt` whose open steps, by number, wait on `works`.
+fn open(works: impl IntoIterator<Item = (u64, Work)>) -> Record {
+    let mut record = Record::sample(ID.parse().unwrap(), Path::new("/repo/wt"));
+    record.origin = Origin::Name("review".to_owned());
+    works.into_iter().fold(record, |record, (number, work)| {
+        record.with_step(number, "step", work)
+    })
+}
+
+fn ended(mut record: Record, ending: Ending) -> Record {
+    record.ended = Some(Ended {
+        ending,
+        at: record.created_at,
+        open: record.open.keys().copied().collect(),
+    });
+    record
+}
+
+fn held(kind: crate::ids::HoldKind) -> Work {
+    Work::Held {
+        since: jiff::Timestamp::UNIX_EPOCH,
+        hold: Hold::Room {
+            reason: "held".to_owned(),
+            kind: Some(kind),
+        },
+    }
 }
 
 fn names(signals: &[Signal]) -> Vec<&str> {
@@ -22,37 +41,48 @@ fn names(signals: &[Signal]) -> Vec<&str> {
 
 #[test]
 fn each_committed_edge_fires_its_signals_once() {
-    let active = |node| record(node, "active");
-    let cases: [(RunRecord, RunRecord, &[&str]); 9] = [
-        (active("a"), active("b"), &["workflow.moved"]),
-        (active("a"), record("a", "done"), &["workflow.ended"]),
-        (active("a"), record("@done", "done"), &["workflow.ended"]),
+    use crate::ids::HoldKind;
+    let first = || open([(1, Work::Watch)]);
+    let failed = || Ending::Failed {
+        reason: "boom".to_owned(),
+        step: None,
+        failure: None,
+    };
+    let cases: [(Record, Record, &[&str]); 10] = [
+        (first(), open([(2, Work::Watch)]), &["workflow.moved"]),
         (
-            active("a"),
-            record("a", "failed"),
+            first(),
+            ended(first(), Ending::Done { result: json!(1) }),
+            &["workflow.ended"],
+        ),
+        (
+            first(),
+            ended(first(), failed()),
             &["workflow.ended", "workflow.failed"],
         ),
-        (active("a"), record("a", "canceled"), &["workflow.ended"]),
-        (active("a"), record("a", "parked"), &["workflow.waiting"]),
         (
-            active("a"),
-            record("b", "parked"),
+            first(),
+            ended(first(), Ending::Canceled),
+            &["workflow.ended"],
+        ),
+        (
+            first(),
+            open([(1, held(HoldKind::CheckFailed))]),
+            &["workflow.waiting"],
+        ),
+        (
+            first(),
+            open([(2, held(HoldKind::Disk))]),
             &["workflow.moved", "workflow.waiting"],
         ),
-        (record("a", "parked"), active("a"), &[]),
-        (record("a", "failed"), record("a", "failed"), &[]),
+        (first(), open([(1, held(HoldKind::Capacity))]), &[]),
+        (open([(1, held(HoldKind::Store))]), first(), &[]),
+        (ended(first(), failed()), ended(first(), failed()), &[]),
+        (first(), first(), &[]),
     ];
     for (before, after, expected) in cases {
         let fired = run_signals(&before, &after);
-        assert_eq!(
-            names(&fired),
-            expected,
-            "{:?} {} -> {:?} {}",
-            before.state,
-            before.node,
-            after.state,
-            after.node
-        );
+        assert_eq!(names(&fired), expected, "{before:?} -> {after:?}");
         assert!(
             fired
                 .iter()
@@ -60,77 +90,57 @@ fn each_committed_edge_fires_its_signals_once() {
             "{fired:?}"
         );
     }
-    assert!(run_signals(&active("a"), &active("a")).is_empty());
 }
 
 #[test]
 fn a_loop_tasks_own_command_run_fires_nothing() {
-    let inline = |node, state| {
-        let mut record = record(node, state);
-        record.origin = crate::store::workflow::RunOrigin::Inline;
+    let command = || {
+        let mut record = open([(1, Work::Due)]).task_started(
+            "nightly",
+            crate::ids::FireId::new(&crate::ids::TaskId::new()),
+        );
+        record.origin = Origin::Script("return 1".to_owned());
         record
     };
-    assert!(run_signals(&inline("command", "active"), &inline("command", "done")).is_empty());
-    assert!(run_signals(&inline("command", "active"), &inline("command", "failed")).is_empty());
+    let failed = Ending::Failed {
+        reason: "exit 1".to_owned(),
+        step: Some(1),
+        failure: None,
+    };
+    assert!(
+        run_signals(
+            &command(),
+            &ended(command(), Ending::Done { result: json!(0) })
+        )
+        .is_empty()
+    );
+    assert!(run_signals(&command(), &ended(command(), failed)).is_empty());
 }
 
 #[test]
-fn a_signal_names_the_run_its_node_and_its_checkout() {
+fn a_signal_names_the_run_its_newest_step_and_its_checkout() {
     let payload = |signal: &Signal| Value::Object(signal.payload.clone());
-    let moved = run_signals(&record("a", "active"), &record("b", "active"));
+    let moved = run_signals(&open([(1, Work::Watch)]), &open([(2, Work::Watch)]));
     assert_eq!(
         payload(&moved[0]),
         json!({
-            "run": "wf_0190b8172c0070008000000000000001", "workflow": "review", "node": "b",
-            "from": "a", "checkout": "/repo/wt"
+            "run": ID, "workflow": "review", "node": "step 2", "from": "step 1",
+            "checkout": "/repo/wt"
         })
     );
-    let ended = run_signals(&record("b", "active"), &record("b", "failed"));
-    for signal in &ended {
+    let failing = || open([(2, Work::Watch)]);
+    let failure = Ending::Failed {
+        reason: "boom".to_owned(),
+        step: Some(2),
+        failure: None,
+    };
+    for signal in &run_signals(&failing(), &ended(failing(), failure)) {
         assert_eq!(
             payload(signal),
             json!({
-                "run": "wf_0190b8172c0070008000000000000001", "workflow": "review", "node": "b",
-                "outcome": "failed", "checkout": "/repo/wt"
+                "run": ID, "workflow": "review", "node": "step 2", "outcome": "failed",
+                "checkout": "/repo/wt"
             })
         );
     }
-}
-
-#[test]
-fn a_stranded_run_ends_failed_unless_it_had_ended() {
-    let id: WorkflowRunId = "wf_0190b8172c0070008000000000000001".parse().unwrap();
-    let header = RunHeader {
-        workflow: Some("review".into()),
-        node: Some("b".into()),
-        state: Some(RunState::Active),
-        scope_path: Some("/repo/wt".into()),
-        ..RunHeader::default()
-    };
-    let fired = stranded_signals(&id, &header);
-    assert_eq!(names(&fired), ["workflow.ended", "workflow.failed"]);
-    assert_eq!(
-        Value::Object(fired[0].payload.clone()),
-        json!({
-            "run": "wf_0190b8172c0070008000000000000001", "workflow": "review", "node": "b",
-            "outcome": "failed", "checkout": "/repo/wt"
-        })
-    );
-    // A record that names no origin predates inline runs, so it is a deployed run's.
-    let deployed = RunHeader {
-        origin: RunOrigin::Deployed,
-        ..header.clone()
-    };
-    assert_eq!(names(&stranded_signals(&id, &deployed)), names(&fired));
-    // A loop shell task's own command run fires nothing when it strands, as while it ran.
-    let inline = RunHeader {
-        origin: RunOrigin::Inline,
-        ..header.clone()
-    };
-    assert!(stranded_signals(&id, &inline).is_empty());
-    let ended = RunHeader {
-        state: Some(RunState::Done),
-        ..header
-    };
-    assert!(stranded_signals(&id, &ended).is_empty());
 }

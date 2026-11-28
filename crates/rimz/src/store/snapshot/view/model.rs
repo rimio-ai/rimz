@@ -458,38 +458,29 @@ pub enum SidebarInactive {
     Unlanded,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkflowNodeKind {
-    Step,
-    Check,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SidebarWorkflowNode {
-    pub name: String,
-    pub kind: WorkflowNodeKind,
-    pub reached: bool,
-}
-
+/// A live workflow run's sidebar line; an ended run has none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SidebarWorkflow {
     pub run: crate::ids::WorkflowRunId,
     pub workflow: String,
     pub scope_path: String,
-    pub state: crate::store::workflow::RunState,
-    pub track: Vec<SidebarWorkflowNode>,
-    pub current: SidebarWorkflowNode,
-    pub detour_parent: Option<String>,
-    pub visits: u64,
-    pub capped: bool,
-    pub word: String,
-    pub since: jiff::Timestamp,
-    /// A `hold` outcome's configured limit, `?` when the definition gives none.
-    pub hold_limit: Option<String>,
-    pub entered_at: jiff::Timestamp,
+    /// The step the line names: the one that waits on the user, else the oldest open step.
+    pub step: Option<SidebarWorkflowStep>,
+    /// How many steps are open.
+    pub open: usize,
     pub created_at: jiff::Timestamp,
+    /// The named step's agent, whose row the line follows.
     pub agent: Option<(crate::ids::AgentKind, crate::ids::AgentSessionId)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarWorkflowStep {
+    pub summary: String,
+    /// What the step waits on, in a word.
+    pub word: String,
+    /// Whether the step waits on the user.
+    pub asking: bool,
+    pub opened: jiff::Timestamp,
 }
 
 /// The folder whose work made a group: the project root, a listed worktree,
@@ -542,8 +533,9 @@ pub struct SidebarWorktreeGroup {
     pub cohort_effort: Option<SidebarCohortEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<SidebarPipeline>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow: Option<SidebarWorkflow>,
+    /// The group's live workflow runs, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<SidebarWorkflow>,
     /// Latest work clock of an unfinished unit projected as stuck; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stalled_since: Option<jiff::Timestamp>,
@@ -722,11 +714,7 @@ impl SidebarWorktreeGroup {
     /// A live workflow run or an open pull request: what keeps a group standing
     /// once it has no rows, and what keeps any group out of the inactive fold.
     pub(crate) fn stands_without_rows(&self) -> bool {
-        self.pr_state == Some(WorktreePrState::Open)
-            || self
-                .workflow
-                .as_ref()
-                .is_some_and(|run| !run.state.is_terminal())
+        self.pr_state == Some(WorktreePrState::Open) || !self.workflows.is_empty()
     }
 
     pub fn unit_statuses(&self) -> BTreeMap<SidebarUnitKey<'_>, UnitStatus> {
@@ -768,8 +756,9 @@ impl SidebarWorktreeGroup {
         })
     }
 
-    pub(crate) fn workflow_owner(&self) -> Option<&SidebarRow> {
-        let (kind, session) = self.workflow.as_ref()?.agent.as_ref()?;
+    /// The row of `run`'s step agent.
+    pub(crate) fn workflow_owner(&self, run: &SidebarWorkflow) -> Option<&SidebarRow> {
+        let (kind, session) = run.agent.as_ref()?;
         self.rows
             .iter()
             .find(|row| row.is_agent() && row.name == kind.as_str() && row.id == session.as_str())
@@ -1042,7 +1031,7 @@ mod tests {
             team: None,
             cohort_effort: None,
             pipeline: None,
-            workflow: None,
+            workflows: Vec::new(),
             status_counts: Vec::new(),
             rows: rows.into(),
             diff_added: None,

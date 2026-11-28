@@ -168,9 +168,11 @@ pub enum StartBy {
     Task {
         task: String,
         fire: crate::ids::FireId,
+        evidence: Option<String>,
         facts: Value,
         manual: bool,
         booked_by: Vec<crate::agents::LaunchedBy>,
+        on: Option<crate::config::CheckOn>,
     },
 }
 
@@ -205,16 +207,20 @@ pub fn start(
         StartBy::Task {
             task,
             fire,
+            evidence,
             facts,
             manual,
             booked_by,
+            on,
         } => (
             Starter::Task {
                 task,
                 fire,
+                evidence,
                 facts,
                 manual,
                 booked_by,
+                on,
             },
             0,
         ),
@@ -296,6 +302,7 @@ pub fn start(
     )?;
     if request.inline {
         engine::advance(state, &room, &id)?;
+        deliver(state, &id);
     } else {
         wake(state, &id);
     }
@@ -325,9 +332,70 @@ fn room(state: &StatePaths, id: &WorkflowRunId) -> Rc<dyn Room> {
     Rc::new(WorkflowRoom::new(state, id))
 }
 
+/// The script a shell loop task's fire runs: its one command, under the task's timeout.
+const TASK_COMMAND: &str = include_str!("task_command.js");
+
+/// Start the run of a shell loop task's fire, which `start` names: the built-in script of its
+/// one command, in its checkout, then wake it.
+pub fn start_task_command(
+    start: &crate::harness::schedule::shell_task::TaskCommand,
+) -> Result<WorkflowRunId> {
+    let id = WorkflowRunId::new();
+    engine::create(
+        &start.state,
+        &room(&start.state, &id),
+        engine::Start {
+            id: id.clone(),
+            origin: Origin::Script(TASK_COMMAND.to_owned()),
+            args: Some(serde_json::json!({
+                "command": start.command,
+                "timeout": start.timeout,
+            })),
+            checkout: start.checkout.clone(),
+            max_launches: None,
+            timeout: None,
+            give_up: None,
+            skip_capacity: false,
+            starter: start.starter.clone(),
+            depth: 0,
+            check_loads: false,
+        },
+    )?;
+    wake(&start.state, &id);
+    Ok(id)
+}
+
 /// Advance the run `id` in this process.
 pub fn advance(state: &StatePaths, id: &WorkflowRunId) -> Result<()> {
-    engine::advance(state, &room(state, id), id).map(drop)
+    engine::advance(state, &room(state, id), id)?;
+    deliver(state, id);
+    Ok(())
+}
+
+/// Deliver the report the run `id` owes its starter once it has ended: an agent's notice, or
+/// its loop task's row. A report that does not land stays owed, and the tick wakes the run again.
+fn deliver(state: &StatePaths, id: &WorkflowRunId) {
+    if let Err(error) = try_deliver(state, id) {
+        tracing::warn!(run = %id, error = %format!("{error:#}"), "the workflow run's report did not land");
+    }
+}
+
+fn try_deliver(state: &StatePaths, id: &WorkflowRunId) -> Result<()> {
+    let Some(record) = crate::store::workflow_run::load(&state.workflow_run(id))? else {
+        return Ok(());
+    };
+    if !(record.report && record.ended.is_some()) {
+        return Ok(());
+    }
+    match &record.starter {
+        Starter::Hand => Ok(()),
+        Starter::Agent { .. } => {
+            super::workflow_host::report(state, &record)?;
+            let guard = crate::disk::lock::WorkspaceLock::acquire(&state.workspace_lock)?;
+            engine::strike_report(state, id, &guard).map(drop)
+        }
+        Starter::Task { .. } => crate::harness::schedule::run_log::collect_script_run(state, id),
+    }
 }
 
 /// Wake the run `id`: spawn its pass process, detached.
@@ -337,7 +405,9 @@ pub fn wake(state: &StatePaths, id: &WorkflowRunId) {
 
 /// End the run `id` canceled, and stop its work, in this process.
 pub fn cancel(state: &StatePaths, id: &WorkflowRunId) -> Result<()> {
-    engine::cancel(state, &room(state, id), id).map(drop)
+    engine::cancel(state, &room(state, id), id)?;
+    deliver(state, id);
+    Ok(())
 }
 
 /// Run the ended run `id` again from the first call that must run, in this process.
@@ -347,29 +417,24 @@ pub fn resume(
     timeout: Option<&str>,
     max_launches: Option<u32>,
 ) -> Result<()> {
-    engine::resume(state, &room(state, id), id, timeout, max_launches).map(drop)
+    engine::resume(state, &room(state, id), id, timeout, max_launches)?;
+    deliver(state, id);
+    Ok(())
 }
 
 /// The body of the command host started for step `step` of run `id` at `attempt`.
 pub fn host(state: &StatePaths, id: &WorkflowRunId, step: u64, attempt: u32) -> Result<()> {
-    engine::host(state, &room(state, id), id, step, attempt).map(drop)
+    engine::host(state, &room(state, id), id, step, attempt)?;
+    deliver(state, id);
+    Ok(())
 }
 
 /// The first open agent or team step of `record` whose agent asks or awaits the user.
 pub fn waiting_on_user(store: &Store, record: &Record) -> Option<u64> {
     let snapshot = store.snapshot_cached().ok()?;
     let runs = crate::harness::run::list(store.paths()).ok()?;
-    crate::store::workflow_run::waits_on_user(record, |launch| {
-        runs.iter()
-            .find(|run| run.run_id.as_str() == launch)
-            .and_then(|run| run.launch_id.as_ref())
-            .is_some_and(|launch| {
-                snapshot.agents.iter().any(|agent| {
-                    agent.launch_id.as_ref() == Some(launch)
-                        && agent.status == crate::agents::AgentStatus::Waiting
-                })
-            })
-    })
+    let agents = crate::store::workflow_run::StepAgents::new(&runs, &snapshot.agents);
+    crate::store::workflow_run::waits_on_user(record, &agents)
 }
 
 /// The RimZ-owned worktree `-w <name>` names, created from the configured base when missing,

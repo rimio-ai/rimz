@@ -159,37 +159,30 @@ fn tmp_evictions_count_successes_and_render_failures() {
     }
 }
 
+/// A log written before the script engine holds route and park lines, which no longer decode and
+/// so are skipped as any unreadable line is, and end lines, which still count.
 #[test]
-fn workflow_wait_counts_render_and_legacy_routes_still_parse() {
-    for count in [None, Some(7)] {
-        let mut wire = serde_json::json!({
-            "at":"2026-01-01T00:00:00Z", "assist":"workflow_route",
-            "run":"wf_0190b8172c0070008000000000000001", "workflow":"review",
-            "node":"pr", "outcome":"pending", "to":"@wait"
-        });
-        if let Some(count) = count {
-            wire["count"] = serde_json::json!(count);
-        }
-        let record: AssistRecord = serde_json::from_value(wire).unwrap();
-        let stats = AssistStats::from_records("all", vec![record]);
-        assert_eq!(stats.rollup.workflow_routes, 1);
-        let line = benefit_line(&stats.events[0], &jiff::tz::TimeZone::UTC);
-        if count.is_some() {
-            assert!(
-                line.contains("workflow review pr waited pending ×7"),
-                "{line}"
-            );
-            assert_eq!(serde_json::to_value(&stats.events[0]).unwrap()["count"], 7);
-        } else {
-            assert!(line.contains("said pending → @wait"), "{line}");
-            assert!(
-                serde_json::to_value(&stats.events[0])
-                    .unwrap()
-                    .get("count")
-                    .is_none()
-            );
-        }
+fn old_workflow_lines_skip_routes_and_parks_and_keep_ends() {
+    let run = "wf_0190b8172c0070008000000000000001";
+    let at = "2026-01-01T00:00:00Z";
+    for old in [
+        serde_json::json!({
+            "at": at, "assist": "workflow_route", "run": run, "workflow": "review",
+            "node": "pr", "outcome": "pending", "to": "@wait", "count": 7
+        }),
+        serde_json::json!({
+            "at": at, "assist": "workflow_park", "run": run, "workflow": "review",
+            "node": "pr", "reason": "user", "text": "review this"
+        }),
+    ] {
+        assert!(serde_json::from_value::<AssistRecord>(old).is_err());
     }
+    let end: AssistRecord = serde_json::from_value(serde_json::json!({
+        "at": at, "assist": "workflow_end", "run": run, "workflow": "review", "state": "done"
+    }))
+    .unwrap();
+    let stats = AssistStats::from_records("all", vec![end]);
+    assert_eq!(stats.rollup.workflow_ends, 1);
 }
 
 #[test]
@@ -1164,29 +1157,6 @@ mod repeats {
     }
 
     #[test]
-    fn timeline_counted_workflow_routes_keep_their_own_rows() {
-        let records = [7, 4].map(|count| {
-            serde_json::json!({
-                "assist": "workflow_route", "run": "wf_0190b8172c0070008000000000000001",
-                "workflow": "build", "node": "check", "outcome": "waiting", "to": "check",
-                "count": count
-            })
-        });
-        let stats = repeat_stats(records.into());
-        let (lines, older) = timeline_lines(&stats, 0, false, &jiff::tz::TimeZone::UTC);
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(
-            lines[0].contains("waiting ×7") && lines[1].contains("waiting ×4"),
-            "{lines:?}"
-        );
-        assert!(
-            lines.iter().all(|line| !line.contains(" over ")),
-            "{lines:?}"
-        );
-        assert_eq!(older, 0);
-    }
-
-    #[test]
     fn timeline_spend_rebuilds_keep_their_own_rows() {
         let records = ["2026-05-11", "2026-05-10"].map(|day| {
             serde_json::json!({
@@ -1333,10 +1303,6 @@ mod repeats {
             "assist": "hibernate", "kind": "claude", "agent_id": "a", "label": "@a",
             "idle_secs": 3600, "frozen": true, "reclaimed_bytes": 1024
         });
-        let route = serde_json::json!({
-            "assist": "workflow_route", "run": "wf_0190b8172c0070008000000000000001",
-            "workflow": "build", "node": "check", "outcome": "ready", "to": "build"
-        });
         let idle_compact = serde_json::json!({
             "assist": "idle_compact", "kind": "claude", "agent_id": "a", "idle_secs": 600,
             "idle_after_secs": 300, "occupied_tokens": 100000, "message_id": "msg_idle",
@@ -1374,13 +1340,6 @@ mod repeats {
                 "reclaimed_bytes",
                 serde_json::json!(0),
                 3,
-            ),
-            (route.clone(), "to", serde_json::json!("review"), 3),
-            (
-                route,
-                "run",
-                serde_json::json!("wf_0190b8172c0070008000000000000002"),
-                2,
             ),
         ];
         let results = cases

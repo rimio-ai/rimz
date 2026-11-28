@@ -2,11 +2,9 @@
 
 use super::*;
 use rimz::harness::signal::WatchVerdict;
-use rimz::harness::workflow::{Kind, Node};
 use serde::ser::{SerializeMap, Serializer as _};
 
 const CHECK_SUMMARY_OUTPUT_CAP: usize = 4 * 1024;
-const CHECK_LOG_TAIL_CAP: usize = 64 * 1024;
 
 pub(super) struct RunSummary<'a> {
     pub(super) record: &'a LoopRunRecord,
@@ -511,20 +509,7 @@ pub(super) fn write_record_forensics(
     {
         write_detail_link(out, "launched", launched)?;
     }
-    let evidence = workflow_run(record.run_id.as_deref(), workflow_runs)
-        .and_then(|run| run.evidence.as_deref());
-    let journal_has_output = evidence.is_some_and(journal_has_output);
-    write_check_section(
-        out,
-        record,
-        run_record.as_ref(),
-        prose,
-        detail,
-        journal_has_output,
-    )?;
-    if let Some(evidence) = evidence {
-        write_run_evidence(out, evidence, prose, detail)?;
-    }
+    write_check_section(out, record, run_record.as_ref(), prose, detail)?;
     write_verify_section(out, run_record.as_ref())?;
     if let Some(spend) = record_spend_label(record) {
         writeln!(
@@ -584,29 +569,12 @@ pub(super) fn write_record_forensics(
     write_stored_run_links(out, record, workflow_runs, run_record.as_ref())
 }
 
-/// Whether the run's journal names a check log that is still readable: the evaluation's own
-/// output block then prints the command's output, so the row's copy of it stays out.
-fn journal_has_output(evidence: &list::RunEvidence) -> bool {
-    evidence.journal.iter().any(|entry| {
-        matches!(
-            &entry.event,
-            rimz::store::workflow::JournalEvent::Evaluation { object, .. }
-                if object
-                    .get("log")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|log| Path::new(log).is_file())
-        )
-    })
-}
-
-/// `journal_has_output` leaves out the row's check output, which the run's journal prints.
 fn write_check_section(
     out: &mut impl Write,
     record: &LoopRunRecord,
     run_record: Option<&rimz::store::run::RunRecord>,
     prose: ui::prose::Prose,
     detail: Forensics,
-    journal_has_output: bool,
 ) -> std::io::Result<()> {
     for stage in record.stages() {
         if let RunStage::Judge(judge) = stage {
@@ -659,9 +627,7 @@ fn write_check_section(
             }
             continue;
         }
-        if let RunStage::Check(check) = stage
-            && !journal_has_output
-        {
+        if let RunStage::Check(check) = stage {
             if let Some(path) = &check.output_path {
                 write_detail_link(out, "output", &path.display().to_string())?;
             }
@@ -690,151 +656,6 @@ fn write_check_section(
         write_gutter_prose(out, last_message, prose)?;
     }
     Ok(())
-}
-
-fn workflow_run<'a>(
-    id: Option<&str>,
-    runs: Option<&'a [list::WorkflowRunRow]>,
-) -> Option<&'a list::WorkflowRunRow> {
-    let id = id?;
-    runs?.iter().find(|run| run.id.as_str() == id)
-}
-
-/// A run's checks and attempts as its journal records them, oldest first: each shell check's
-/// verdict, exit and output, each judge's answer, and each step attempt's end. Adjacent
-/// evaluations of one check with one outcome fold into the newest, counted.
-fn write_run_evidence(
-    out: &mut impl Write,
-    evidence: &list::RunEvidence,
-    prose: ui::prose::Prose,
-    detail: Forensics,
-) -> std::io::Result<()> {
-    use rimz::store::workflow::JournalEvent;
-    let journal = &evidence.journal;
-    for (index, entry) in journal.iter().enumerate() {
-        match &entry.event {
-            JournalEvent::Evaluation { outcome, .. } => {
-                let repeats = |other: &rimz::store::workflow::JournalEntry| {
-                    other.node == entry.node
-                        && matches!(&other.event, JournalEvent::Evaluation { outcome: next, .. } if next == outcome)
-                };
-                if journal.get(index + 1).is_some_and(repeats) {
-                    continue;
-                }
-                let count = journal[..index]
-                    .iter()
-                    .rev()
-                    .take_while(|other| repeats(other))
-                    .count()
-                    + 1;
-                write_evaluation(out, evidence, entry, count, prose, detail)?;
-            }
-            JournalEvent::Attempt {
-                outcome,
-                visit,
-                started_at,
-                ended_at,
-                handle,
-                cost_usd,
-                reason,
-                ..
-            } => {
-                let mut line = format!("{} attempt {visit}: {}", entry.node, outcome.as_str());
-                if let Some(handle) = handle {
-                    line.push_str(&format!(" · {handle}"));
-                }
-                if let Some(cost) = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0) {
-                    line.push_str(&format!(" · {}", render::run_cost(cost)));
-                }
-                line.push_str(&format!(" · {}", span(*started_at, *ended_at)));
-                writeln!(out, "  {line}")?;
-                if let Some(reason) = reason {
-                    write_gutter_prose(out, reason, prose)?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn write_evaluation(
-    out: &mut impl Write,
-    evidence: &list::RunEvidence,
-    entry: &rimz::store::workflow::JournalEntry,
-    count: usize,
-    prose: ui::prose::Prose,
-    detail: Forensics,
-) -> std::io::Result<()> {
-    let rimz::store::workflow::JournalEvent::Evaluation {
-        outcome,
-        object,
-        started_at,
-        ended_at,
-        cost_usd,
-        ..
-    } = &entry.event
-    else {
-        return Ok(());
-    };
-    // A definition that no longer reads names the judge by its node.
-    let check = evidence
-        .spec
-        .as_ref()
-        .and_then(|spec| spec.check(&entry.node));
-    let judge = match check.and_then(Node::kind) {
-        Some(Kind::Judge(agent)) => Some(agent),
-        _ => None,
-    };
-    let mut line = match judge {
-        Some(agent) => format!("judge {agent}: {outcome}"),
-        None => format!("{}: {outcome}", entry.node),
-    };
-    let reason = object.get("reason").and_then(serde_json::Value::as_str);
-    if let Some(reason) = reason.filter(|_| judge.is_some()) {
-        line.push_str(&format!(" — {}", render::first_line(reason)));
-    }
-    if let Some(code) = object.get("code").and_then(serde_json::Value::as_i64) {
-        line.push_str(&format!(" · exit {code}"));
-    }
-    if let Some(cost) = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0) {
-        line.push_str(&format!(" · {}", render::run_cost(cost)));
-    }
-    if count > 1 {
-        line.push_str(&format!(" · ×{count}"));
-    }
-    line.push_str(&format!(" · {}", span(*started_at, *ended_at)));
-    writeln!(out, "  {line}")?;
-    let Some(log) = object.get("log").and_then(serde_json::Value::as_str) else {
-        if let Some(reason) = reason.filter(|_| judge.is_none()) {
-            write_gutter_prose(out, reason, prose)?;
-        }
-        return Ok(());
-    };
-    let output = std::fs::read_to_string(log).unwrap_or_default();
-    let output = output.trim_end();
-    // A long log keeps its tail; `output:` names the whole file.
-    let output = output
-        .char_indices()
-        .map(|(at, _)| at)
-        .find(|at| output.len() - at <= CHECK_LOG_TAIL_CAP)
-        .map_or(output, |at| &output[at..]);
-    write_detail_link(out, "output", log)?;
-    if output.is_empty() {
-        return Ok(());
-    }
-    let passed = outcome == "pass";
-    let shown = match output.rmatch_indices('\n').nth(SUMMARY_CHECK_LINES - 1) {
-        Some((cut, _)) if passed && detail == Forensics::Summary => &output[cut + 1..],
-        _ => output,
-    };
-    write_gutter_block(out, (!passed).then(ui::palette::alarm), shown)
-}
-
-fn span(started: Timestamp, ended: Timestamp) -> String {
-    render::format_duration_ms(
-        u64::try_from(ended.duration_since(started).as_millis()).unwrap_or(0),
-    )
 }
 
 fn write_verify_section(
@@ -901,7 +722,7 @@ fn write_stored_run_links(
     Ok(())
 }
 
-/// `<label>: <id> · <state> at <node>[ · <detail>]` and the `workflow show` command, or
+/// `<label>: <id> · <state> at <step>[ · <detail>]` and the `workflow show` command, or
 /// `gone` once the run's home is removed.
 fn write_workflow_run_link(
     out: &mut impl Write,
@@ -913,8 +734,8 @@ fn write_workflow_run_link(
         return write_detail_link(out, label, &format!("{id} · gone"));
     };
     let mut state = format!("{id} · {}", run.state);
-    if !run.node.is_empty() {
-        state.push_str(&format!(" at {}", run.node));
+    if !run.step.is_empty() {
+        state.push_str(&format!(" at {}", run.step));
     }
     if !run.detail.is_empty() {
         state.push_str(&format!(" · {}", run.detail));
@@ -1138,7 +959,6 @@ mod tests {
                 None,
                 ui::prose::Prose::Raw,
                 Forensics::Full,
-                false,
             )
             .unwrap();
             let text = String::from_utf8(out).unwrap();

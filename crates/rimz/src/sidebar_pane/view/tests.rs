@@ -202,14 +202,13 @@ fn workflow_sections_partition_before_the_cap_and_survive_held_order() {
         .unwrap()
         .at(std::time::Duration::ZERO)
         .worktree_groups[0]
-        .workflow
-        .clone()
-        .unwrap();
+        .workflows[0]
+        .clone();
     run.agent = Some((
         crate::ids::AgentKind::new_unchecked("codex"),
         "idle-9".to_owned().into(),
     ));
-    group.workflow = Some(run);
+    group.workflows = vec![run];
     group.team = Some("crew".to_owned());
     group.pipeline = Some(crate::store::snapshot::SidebarPipeline {
         stages: vec![],
@@ -249,7 +248,9 @@ fn rowless_run_and_open_pr_visibility_has_no_phantom_ordinals() {
         .unwrap()
         .at(std::time::Duration::ZERO);
     let mut open_pr = run.clone();
-    std::sync::Arc::make_mut(&mut open_pr.worktree_groups)[0].workflow = None;
+    std::sync::Arc::make_mut(&mut open_pr.worktree_groups)[0]
+        .workflows
+        .clear();
     let mut merged = open_pr.clone();
     std::sync::Arc::make_mut(&mut merged.worktree_groups)[0].pr_state =
         Some(crate::store::snapshot::WorktreePrState::Merged);
@@ -654,7 +655,7 @@ fn group(rows: Vec<SidebarRow>) -> SidebarWorktreeGroup {
         team: None,
         cohort_effort: None,
         pipeline: None,
-        workflow: None,
+        workflows: Vec::new(),
         status_counts: crate::sidebar::test_support::status_counts_from_rows(&rows),
         rows: rows.into(),
         diff_added: None,

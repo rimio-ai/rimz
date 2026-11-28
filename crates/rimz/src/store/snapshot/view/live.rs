@@ -304,7 +304,7 @@ impl SidebarSnapshot {
                 carried = self
                     .worktree_groups
                     .iter()
-                    .filter_map(|group| group.workflow.clone())
+                    .flat_map(|group| group.workflows.iter().cloned())
                     .collect::<Vec<_>>();
                 &carried
             }

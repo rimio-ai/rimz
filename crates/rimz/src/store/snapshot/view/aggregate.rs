@@ -223,8 +223,8 @@ impl SidebarSnapshot {
                 });
         }
 
-        let mut runs_by_group = BTreeMap::<_, &super::SidebarWorkflow>::new();
-        for run in workflows.iter().filter(|run| !run.state.is_terminal()) {
+        let mut runs_by_group = BTreeMap::<_, Vec<super::SidebarWorkflow>>::new();
+        for run in workflows {
             let identity = resolver.resolve(GroupEntry {
                 lane: None,
                 path: Some(&run.scope_path),
@@ -236,12 +236,8 @@ impl SidebarSnapshot {
             let key = identity.key;
             runs_by_group
                 .entry(key.clone())
-                .and_modify(|current| {
-                    if run.created_at > current.created_at {
-                        *current = run;
-                    }
-                })
-                .or_insert(run);
+                .or_default()
+                .push(run.clone());
             by_group.entry(key).or_insert_with(|| {
                 (
                     identity.label,
@@ -292,7 +288,13 @@ impl SidebarSnapshot {
                 SidebarWorktreeGroup {
                     stalled_since: None,
                     pr_stack: Default::default(),
-                    workflow: runs_by_group.remove(&key).cloned(),
+                    workflows: runs_by_group
+                        .remove(&key)
+                        .map(|mut runs| {
+                            runs.sort_by_key(|run| run.created_at);
+                            runs
+                        })
+                        .unwrap_or_default(),
                     key,
                     label,
                     label_qualifier: None,

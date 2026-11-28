@@ -9,7 +9,7 @@
 //! so one attempt never has two live copies.
 //!
 //! The entries are `create`, `start`, `advance`, `host` (a command host's body), `cancel`,
-//! `resume`, and `strike_report`; the launcher's production room implements `Room`.
+//! `resume`, `strike_report`, and `release`; the launcher's production room implements `Room`.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -95,6 +95,11 @@ pub(crate) fn advance_args(project_root: &Path, id: &WorkflowRunId) -> Vec<std::
         "advance".into(),
         id.as_str().into(),
     ]
+}
+
+/// The argv, after the room's `--root`, of the command that cancels run `id`.
+pub(crate) fn cancel_args(id: &WorkflowRunId) -> Vec<std::ffi::OsString> {
+    vec!["workflow".into(), "cancel".into(), id.as_str().into()]
 }
 
 /// The argv of the command host of the step under `pin`, in the room at `project_root`.
@@ -216,18 +221,50 @@ pub(crate) fn cancel(
     step::advance(&run)
 }
 
-/// Strike the report an ended run owes its starter, once it is delivered: false when the record
-/// owed none, or has not ended.
+/// Strike the report an ended run owes its starter, once it is delivered, under `guard`: false
+/// when the record owed none, or has not ended.
 pub(crate) fn strike_report(
     state: &StatePaths,
-    room: &Rc<dyn Room>,
     id: &WorkflowRunId,
+    guard: &WorkspaceLock,
 ) -> Result<bool> {
-    let run = Run::new(state, room, id);
-    let struck = run.publish(|on_disk, change| {
-        (on_disk.report && on_disk.ended.is_some()).then(|| change.next.report = false)
-    })?;
-    Ok(struck.is_some())
+    rewrite(state, id, guard, |record| {
+        (record.report && record.ended.is_some()).then(|| record.report = false)
+    })
+}
+
+/// Release a run that has not ended from its starter, under `guard`: it reports to no one and
+/// names no task, as a hand start does. False when the run has ended.
+pub(crate) fn release(
+    state: &StatePaths,
+    id: &WorkflowRunId,
+    guard: &WorkspaceLock,
+) -> Result<bool> {
+    rewrite(state, id, guard, |record| {
+        record.ended.is_none().then(|| {
+            record.starter = Starter::Hand;
+            record.report = false;
+        })
+    })
+}
+
+/// One write of a run's record outside a pass, under `guard`, when `change` makes one.
+fn rewrite(
+    state: &StatePaths,
+    id: &WorkflowRunId,
+    guard: &WorkspaceLock,
+    change: impl FnOnce(&mut Record) -> Option<()>,
+) -> Result<bool> {
+    let paths = state.workflow_run(id);
+    let Some(on_disk) = store::load(&paths)? else {
+        return Ok(false);
+    };
+    let mut next = on_disk.clone();
+    if change(&mut next).is_none() {
+        return Ok(false);
+    }
+    store::commit(&paths, &on_disk, next, &[], &[], guard)?;
+    Ok(true)
 }
 
 /// Run an ended run again from the first call that must run, with a new `timeout`, and a new
@@ -298,6 +335,10 @@ pub(crate) fn resume(
                 next.files = files;
                 next.ended = None;
                 next.covered = None;
+                // A task's fire keeps its one ending; an agent is owed the resumed run's.
+                if matches!(next.starter, Starter::Agent { detach: false, .. }) {
+                    next.report = true;
+                }
                 if let Some(launches) = max_launches {
                     next.bounds.launches = launches;
                 }

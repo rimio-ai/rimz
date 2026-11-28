@@ -395,27 +395,10 @@ fn end_kept_wait(canceled: bool) {
             _ => None,
         })
         .collect();
-    let routes: Vec<_> = assist_log::recent(&crate::disk::paths::logs_dir(), None)
-        .into_iter()
-        .filter_map(|record| match record.assist {
-            Assist::WorkflowRoute {
-                run,
-                node,
-                outcome,
-                to,
-                count: Some(count),
-                ..
-            } if run == kept.id => Some((node, outcome, to, count)),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        (waits, routes),
-        (
-            vec![("pr".into(), 2)],
-            vec![("pr".into(), "pending".into(), "@wait".into(), 2)]
-        ),
-        "a kept wait belongs to its check in both the journal and route assist"
+        waits,
+        vec![("pr".into(), 2)],
+        "a kept wait belongs to its check in the journal"
     );
 }
 

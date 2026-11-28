@@ -61,6 +61,8 @@ pub mod throttle;
 pub mod tmp_floor;
 pub mod tune;
 pub mod when;
+// The old engine, losing its callers to `workflow_run` until its tree is deleted.
+#[allow(dead_code, unused_imports)]
 pub mod workflow;
 pub(crate) mod workflow_run;
 pub mod workflow_script;

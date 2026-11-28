@@ -180,7 +180,7 @@ impl LaunchKind {
     pub const fn timeout_bound(self) -> &'static str {
         match self {
             Self::Shell => "the task's `timeout` bounds its command",
-            Self::Workflow => "a workflow task's run is bounded by its workflow's deadline",
+            Self::Workflow => "a workflow task's run takes `--timeout` in its arguments after `--`",
             Self::Agent => "an agent task takes `--timeout` in its arguments after `--`",
             Self::Team => "a team task takes `--timeout` in its arguments after `--`",
         }

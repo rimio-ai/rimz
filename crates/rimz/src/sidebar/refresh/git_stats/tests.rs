@@ -75,29 +75,26 @@ fn rowless_active_and_parked_groups_supply_the_run_scope_to_git_demand() {
         serde_json::to_vec(&marker).unwrap(),
     )
     .unwrap();
-    for state in ["active", "parked"] {
+    {
         let mut snapshot =
             SidebarSnapshot::build_with_agents(workspace.clone(), vec![], Timestamp::UNIX_EPOCH);
         let mut group = worktree_group(dir.path(), Vec::new());
         group.kind = SidebarWorktreeKind::Channel;
         group.key = "channel:lane".into();
         group.label = "lane".into();
-        group.workflow = Some(
+        group.workflows = vec![
             serde_json::from_value(serde_json::json!({
                 "run": crate::ids::WorkflowRunId::new(), "workflow":"land", "scope_path":path,
-                "state":state, "track":[],
-                "current":{"name":"watch", "kind":"check", "reached":false},
-                "detour_parent":null, "visits":0, "capped":false, "word":"queued",
-                "since":snapshot.now, "hold_limit":null, "entered_at":snapshot.now,
-                "created_at":snapshot.now, "agent":null
+                "step":{"summary":"watch", "word":"watching", "asking":false, "opened":snapshot.now},
+                "open":1, "created_at":snapshot.now, "agent":null
             }))
             .unwrap(),
-        );
+        ];
         snapshot.worktree_groups = vec![group].into();
         assert_eq!(
             needed_worktree_paths(&snapshot, BTreeSet::new()),
             std::slice::from_ref(&path),
-            "{state} run checkout stays probed"
+            "a live run's checkout stays probed"
         );
         assert!(
             hot_worktree_paths(&snapshot).is_empty(),
@@ -569,7 +566,7 @@ fn active_workflows_supply_pane_free_forge_scopes_and_branches() {
     use crate::config::{TaskEntry, Tasks};
     use crate::harness::schedule::probe;
     use crate::ids::WorkflowRunId;
-    use crate::store::workflow::RunState;
+    use crate::store::workflow_run::{Ended, Ending, Record, Work};
 
     let root = tempfile::tempdir().unwrap();
     let state = crate::StatePaths::for_project_root(root.path()).unwrap();
@@ -577,78 +574,42 @@ fn active_workflows_supply_pane_free_forge_scopes_and_branches() {
     let checkout = root.path().join("checkout");
     let unscoped = root.path().join("unscoped");
     let now = Timestamp::now();
-    for (scope, status, condition) in [
+    for (scope, ended, work, when) in [
         (
             "checkout",
-            RunState::Active,
+            false,
+            Work::Watch,
             "ci=passed && (pr[feat/x]=merged || pr.queue[queue/x]=queued)",
         ),
         (
             "checkout",
-            RunState::Active,
+            false,
+            Work::Watch,
             "ci[other]=passed && pr[feat/x]=open",
         ),
-        ("unscoped", RunState::Active, "pr=open"),
-        ("stage", RunState::Active, "team.stage=Done"),
-        ("window", RunState::Active, "window.5h.left>=40"),
-        ("parked", RunState::Parked, "ci=passed"),
-        ("done", RunState::Done, "pr=open"),
-        ("failed", RunState::Failed, "pr=open"),
-        ("canceled", RunState::Canceled, "pr=open"),
-        ("unloadable", RunState::Active, "unloadable"),
-        ("invalid", RunState::Active, "ci=typo"),
+        ("unscoped", false, Work::Watch, "pr=open"),
+        ("stage", false, Work::Watch, "team.stage=Done"),
+        ("window", false, Work::Watch, "window.5h.left>=40"),
+        ("agent", false, Work::Due, "pr=open"),
+        ("ended", true, Work::Watch, "pr=open"),
+        ("invalid", false, Work::Watch, "ci=typo"),
     ] {
         let scope = root.path().join(scope);
         std::fs::create_dir_all(&scope).unwrap();
         let id = WorkflowRunId::new();
-        let paths = state.workflow(&id);
+        let mut record = Record {
+            created_at: now,
+            ended: ended.then_some(Ended {
+                ending: Ending::Canceled,
+                at: now,
+                open: Vec::new(),
+            }),
+            ..Record::sample(id.clone(), &scope.canonicalize().unwrap())
+        }
+        .with_step(1, "probe", work);
+        record.open.get_mut(&1).unwrap().object = serde_json::json!({ "when": when });
+        let paths = state.workflow_run(&id);
         std::fs::create_dir_all(&paths.home).unwrap();
-        let provider = if condition.starts_with("window.") {
-            "provider = \"codex\""
-        } else {
-            ""
-        };
-        let spec = format!(
-            r#"[workflow]
-scope = "worktree"
-start = "work"
-[agent.work]
-lifecycle='turn'
-agent = "codex"
-prompt-file = "work.md"
-then = "probe"
-[condition.probe]
-timeout = "1h"
-else = "pending"
-{provider}
-on = {{ ready = "@done", pending = "@wait", unknown = "@wait" }}
-[[condition.probe.cases]]
-when = ["team.stage=Done"]
-outcome = "ready"
-[[condition.probe.cases]]
-when = ["{condition}"]
-outcome = "ready"
-"#
-        );
-        let deployed = root.path().join("definitions").join(id.as_str());
-        std::fs::create_dir_all(&deployed).unwrap();
-        std::fs::write(
-            crate::disk::paths::workflow_spec_file(&deployed),
-            if condition == "unloadable" {
-                "["
-            } else {
-                &spec
-            },
-        )
-        .unwrap();
-        let record = serde_json::json!({
-            "version": crate::store::workflow::VERSION, "id": id, "workflow": "review",
-            "spec_dir": deployed,
-            "scope": {"kind": "worktree", "path": scope.canonicalize().unwrap()},
-            "project_root": root.path(), "created_at": now, "state": status,
-            "node": "work", "entered_at": now, "visits": {},
-            "deadline_fired": false, "next_seq": 1
-        });
         std::fs::write(paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
     }
     let catalog_path = crate::StatePaths::class_path(
@@ -691,7 +652,7 @@ outcome = "ready"
     );
     assert!(probe::probe_demand(&runtime, None).is_empty());
 
-    let runs = state.workflow(&WorkflowRunId::new());
+    let runs = state.workflow_run(&WorkflowRunId::new());
     let runs_dir = runs.home.parent().unwrap();
     std::fs::remove_dir_all(runs_dir).unwrap();
     std::fs::write(runs_dir, "not a directory").unwrap();
@@ -1394,7 +1355,7 @@ fn channel_group(label: &str, path: &Path) -> SidebarWorktreeGroup {
         team: None,
         cohort_effort: None,
         pipeline: None,
-        workflow: None,
+        workflows: Vec::new(),
         status_counts: Vec::new(),
         rows: vec![activity_row(false, None, Timestamp::now(), path)].into(),
         diff_added: None,

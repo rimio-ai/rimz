@@ -493,7 +493,7 @@ fn pr_state_projection_uses_the_given_map() {
     }
     assert_eq!(readings, expected);
 
-    for state in ["active", "parked"] {
+    {
         let mut rowless = snapshot.clone();
         let group = &mut Arc::make_mut(&mut rowless.worktree_groups)[0];
         group.key = "channel:feature".into();
@@ -504,17 +504,14 @@ fn pr_state_projection_uses_the_given_map() {
             foreign: false,
         });
         group.rows = Vec::new().into();
-        group.workflow = Some(
+        group.workflows = vec![
             serde_json::from_value(serde_json::json!({
                 "run": crate::ids::WorkflowRunId::new(), "workflow":"land", "scope_path":worktree,
-                "state":state, "track":[],
-                "current":{"name":"watch", "kind":"check", "reached":false},
-                "detour_parent":null, "visits":0, "capped":false, "word":"queued",
-                "since":rowless.now, "hold_limit":null, "entered_at":rowless.now,
-                "created_at":rowless.now, "agent":null
+                "step":{"summary":"watch", "word":"watching", "asking":false, "opened":rowless.now},
+                "open":1, "created_at":rowless.now, "agent":null
             }))
             .unwrap(),
-        );
+        ];
         group.pr_state = None;
         group.pr_queue = None;
         group.ci = None;

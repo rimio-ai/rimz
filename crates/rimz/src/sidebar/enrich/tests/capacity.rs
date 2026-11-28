@@ -1,23 +1,32 @@
 use super::*;
 
-fn workflow_wait(state: &StatePaths, suffix: u32, status: &str, outcome: &str) -> PathBuf {
+fn workflow_wait(
+    state: &StatePaths,
+    suffix: u32,
+    ended: bool,
+    kind: Option<crate::ids::HoldKind>,
+) -> PathBuf {
+    use crate::store::workflow_run::{Ended, Ending, Hold, Record, Work};
     let id = crate::ids::WorkflowRunId::parse(&format!("wf_0190b8172c00700080000000{suffix:08}"))
         .unwrap();
-    let paths = state.workflow(&id);
+    let at: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let held = Work::Held {
+        since: at,
+        hold: Hold::Room {
+            reason: "free disk low".to_owned(),
+            kind,
+        },
+    };
+    let record = Record {
+        ended: ended.then_some(Ended {
+            ending: Ending::Canceled,
+            at,
+            open: Vec::new(),
+        }),
+        ..Record::sample(id.clone(), std::path::Path::new("/repo")).with_step(1, "triage", held)
+    };
+    let paths = state.workflow_run(&id);
     std::fs::create_dir_all(&paths.home).unwrap();
-    let at = "2026-01-01T00:00:00Z";
-    let record = serde_json::json!({
-        "version": crate::store::workflow::VERSION, "id": id, "workflow": "review",
-        "spec_dir": "/definitions/review",
-        "scope": {"kind": "worktree", "path": "/repo"}, "project_root": "/repo",
-        "created_at": at, "state": status, "node": "triage", "entered_at": at,
-        "visits": {}, "deadline_fired": false, "next_seq": 1,
-        "wait": {
-            "node": "triage", "outcome": outcome, "detail": "free disk low", "hold": "disk",
-            "kinds": ["codex"], "first": at, "last": at, "count": 2,
-            "gives_up_at": "2026-01-01T06:00:00Z", "recheck_at": null
-        }
-    });
     std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
     paths.record
 }
@@ -37,15 +46,14 @@ fn workflow_capacity_waits_fold_alike_on_producer_and_consumer_folds() {
     let when_path = runtime.lane_path("loop-when.json");
     std::fs::create_dir_all(when_path.parent().unwrap()).unwrap();
     std::fs::write(when_path, serde_json::to_vec(&clocks).unwrap()).unwrap();
-    for (suffix, status, outcome) in [
-        (1, "active", "capacity"),
-        (2, "active", "capacity"),
-        (3, "active", "occupied"),
-        (4, "active", "window"),
-        (5, "done", "capacity"),
-        (6, "parked", "capacity"),
+    for (suffix, ended, kind) in [
+        (1, false, Some(crate::ids::HoldKind::Disk)),
+        (2, false, Some(crate::ids::HoldKind::Disk)),
+        (3, false, Some(crate::ids::HoldKind::Capacity)),
+        (4, false, None),
+        (5, true, Some(crate::ids::HoldKind::Disk)),
     ] {
-        workflow_wait(&state, suffix, status, outcome);
+        workflow_wait(&state, suffix, ended, kind);
     }
 
     let mut actual = Vec::new();
@@ -59,7 +67,7 @@ fn workflow_capacity_waits_fold_alike_on_producer_and_consumer_folds() {
     assert_eq!(
         actual,
         [expected.clone(), expected],
-        "count runs, not retry counts; ignore non-capacity and inactive runs"
+        "count held runs; ignore self-clearing holds and ended runs"
     );
 }
 
@@ -67,7 +75,7 @@ fn workflow_capacity_waits_fold_alike_on_producer_and_consumer_folds() {
 fn removed_workflow_waits_clear() {
     let (_dir, runtime, snapshot) = runtime();
     let state = StatePaths::under(runtime.workspace_id.clone(), &runtime.root).unwrap();
-    let record = workflow_wait(&state, 1, "active", "capacity");
+    let record = workflow_wait(&state, 1, false, Some(crate::ids::HoldKind::Disk));
     let projected = fold_cached(snapshot, None, &runtime);
     let before = serde_json::to_value(&projected).unwrap()["throttle_notices"].clone();
     std::fs::remove_file(record).unwrap();
@@ -86,7 +94,7 @@ fn removed_workflow_waits_clear() {
 fn self_clearing_and_legacy_holds_do_not_notify() {
     let (_dir, runtime, snapshot) = runtime();
     let state = StatePaths::under(runtime.workspace_id.clone(), &runtime.root).unwrap();
-    for hold in [serde_json::json!("capacity"), serde_json::Value::Null] {
+    for kind in [Some(crate::ids::HoldKind::Capacity), None] {
         let when = runtime.lane_path("loop-when.json");
         std::fs::create_dir_all(when.parent().unwrap()).unwrap();
         std::fs::write(
@@ -94,11 +102,7 @@ fn self_clearing_and_legacy_holds_do_not_notify() {
             br#"{"task":{"since":"2026-01-01T00:00:00Z","fired":true}}"#,
         )
         .unwrap();
-        let workflow = workflow_wait(&state, 1, "active", "capacity");
-        let mut record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&workflow).unwrap()).unwrap();
-        record["wait"]["hold"] = hold;
-        std::fs::write(workflow, serde_json::to_vec(&record).unwrap()).unwrap();
+        workflow_wait(&state, 1, false, kind);
         let projected = fold_cached(snapshot.clone(), None, &runtime);
         assert_eq!(
             serde_json::to_value(projected).unwrap()["throttle_notices"],

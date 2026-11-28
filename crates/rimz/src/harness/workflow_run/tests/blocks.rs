@@ -385,14 +385,14 @@ fn launches_past_the_parallel_cap_wait_their_turn_lowest_number_first() {
 fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it() {
     let h = Harness::new();
     h.fake
-        .set_admit(Admit::Hold("5h headroom is 3%".to_owned()));
+        .set_admit(Admit::Hold("5h headroom is 3%".to_owned(), None));
     let mut input = h.input(script(&format!(
         "try {{ {AGENT} }} catch (e) {{ return [e.cause, e.reason] }}"
     )));
     input.give_up = Some("1h".to_owned());
     let status = h.start_with(input).unwrap();
     assert!(
-        matches!(h.work(1), Work::Held { hold: Hold::Room { ref reason }, .. } if reason == "5h headroom is 3%")
+        matches!(h.work(1), Work::Held { hold: Hold::Room { ref reason, .. }, .. } if reason == "5h headroom is 3%")
     );
     assert_eq!(status.next, h.record().give_up);
     h.fake.later(jiff::SignedDuration::from_hours(2));
@@ -407,7 +407,7 @@ fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it()
 
     let h = Harness::new();
     h.fake
-        .set_admit(Admit::Hold("5h headroom is 3%".to_owned()));
+        .set_admit(Admit::Hold("5h headroom is 3%".to_owned(), None));
     h.start(script(
         "return await workflow({ source: 'script', value: \"return (await agent({ profile: 'opus', prompt: 'p' })).report\", skip_capacity: true })",
     ));
@@ -552,8 +552,10 @@ fn a_done_teams_seats_are_stopped_before_the_next_launch() {
 #[test]
 fn the_room_admits_each_launch_by_its_call() {
     let h = Harness::new();
-    h.fake
-        .set_admit_for("a", Admit::Hold("profile a has no headroom".to_owned()));
+    h.fake.set_admit_for(
+        "a",
+        Admit::Hold("profile a has no headroom".to_owned(), None),
+    );
     h.start(script(
         "const a = agent({ profile: 'a', prompt: 'p' })\n\
          const b = agent({ profile: 'b', prompt: 'p' })\n\

@@ -9,7 +9,7 @@ expression: screen
  ──────────────────────────────────────────────────────────────
 
  ⑂ merge-lane ✓ #91                                      ⇉ main
-   land ● ◉ watch parked 23m ○ ◇ ○ ◇                        25m
+   land ◉ merge queue asking 23m +2                         25m
 
 
 

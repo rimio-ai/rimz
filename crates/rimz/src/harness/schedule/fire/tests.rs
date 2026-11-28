@@ -4,8 +4,8 @@ use super::super::tests::{seconds_before, zdt};
 use super::*;
 
 use crate::config::TaskEntry;
+use crate::harness::schedule::task_record::ScopeKind;
 use crate::ids::{FireId, TaskId};
-use crate::store::workflow::ScopeKind;
 
 const NAME: &str = "task";
 

@@ -210,27 +210,19 @@ fn task_roots() -> BTreeSet<PathBuf> {
     roots
 }
 
-/// The roots whose live workflow directory needs a tick: the project root of an unfinished run
-/// or one that owes its loop report, and the room of every home the workflow pass has work in. A
-/// room that cannot be read is skipped.
+/// The roots whose workflow runs need a tick: the room of a run that has not ended or that owes
+/// its report or a stop. A room that cannot be read is skipped.
 fn workflow_roots() -> std::result::Result<BTreeSet<PathBuf>, rimz::disk::paths::PathErr> {
     let mut roots = BTreeSet::new();
     for state in rimz::disk::paths::recorded_rooms_under(&rimz::disk::paths::rimz_home())? {
-        let Ok(homes) = rimz::store::workflow::live(&state) else {
+        let Ok(runs) = rimz::store::workflow_run::list(&state) else {
             continue;
         };
-        let mut pass = false;
-        for home in homes {
-            match &home.class {
-                rimz::store::workflow::RunClass::Current(record)
-                    if !record.state.is_terminal() || record.owes_report() =>
-                {
-                    roots.insert(record.project_root.clone());
-                }
-                class => pass |= class.awaits_pass(),
-            }
-        }
-        if pass && let Ok(workspace) = rimz::workspace::record::read(&state.workspace_record) {
+        if runs
+            .iter()
+            .any(rimz::store::workflow_run::Record::needs_tick)
+            && let Ok(workspace) = rimz::workspace::record::read(&state.workspace_record)
+        {
             roots.insert(workspace.project_root);
         }
     }

@@ -7,7 +7,10 @@ fn binding(name: &str) -> Binding {
     }
 }
 
-fn mark(scope: crate::store::workflow::ScopeKind, result: Option<LoopRunResult>) -> FireMark {
+fn mark(
+    scope: crate::harness::schedule::task_record::ScopeKind,
+    result: Option<LoopRunResult>,
+) -> FireMark {
     FireMark {
         fire: FireId::new(&TaskId::new()),
         at: Timestamp::UNIX_EPOCH,
@@ -85,7 +88,7 @@ fn records_round_trip_and_look_up_by_binding() {
 
 #[test]
 fn a_checkout_is_held_by_a_project_mark_or_its_own_unfailed_one() {
-    use crate::store::workflow::ScopeKind;
+    use crate::harness::schedule::task_record::ScopeKind;
     let mut record = TaskRecord::new(binding("once"));
     let (here, there) = (PathBuf::from("/here"), PathBuf::from("/there"));
     record

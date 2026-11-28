@@ -254,7 +254,7 @@ fn frame_interval_uses_breath_for_pulse_and_fast_for_work() {
         team: None,
         cohort_effort: None,
         pipeline: None,
-        workflow: None,
+        workflows: Vec::new(),
         status_counts: Vec::new(),
         rows: vec![crate::store::snapshot::SidebarRow {
             checkout: None,

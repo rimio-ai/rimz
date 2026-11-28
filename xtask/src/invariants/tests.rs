@@ -820,7 +820,7 @@ fn sidebar_graph_on_the_real_tree_reaches_split_and_child_files_only() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let walked = sidebar_graph_harness_files(root).unwrap();
     let schedule = Path::new("crates/rimz/src/harness/schedule");
-    for name in ["run_control.rs", "shell_task.rs"] {
+    for name in ["run_control.rs", "task_record.rs"] {
         assert!(walked.contains(&schedule.join(name)), "{name}: {walked:?}");
     }
     for name in ["runner.rs", "window.rs"] {

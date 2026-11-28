@@ -11,7 +11,9 @@ use jiff::Timestamp;
 use rimz::disk::paths;
 use rimz::ids::WorkflowRunId;
 use rimz::launcher::workflow_start::{self, StartBy, StartRequest};
-use rimz::store::workflow_run::{self as records, Ending, Hold, Origin, Record, Settled, Work};
+use rimz::store::workflow_run::{
+    self as records, Ending, Hold, Origin, Record, Settled, Starter, Work,
+};
 use rimz::utils::time::format_local_timestamp;
 use serde_json::{Value, json};
 
@@ -267,15 +269,26 @@ fn caller(store: &rimz::Store, detach: bool) -> StartBy {
 
 /// A loop task's start, from the fire's `--loop-fire-json`.
 fn task_start(raw: &str) -> Result<StartBy> {
-    let start = serde_json::from_str::<rimz::harness::workflow::TaskStart>(raw)
-        .context("decoding --loop-fire-json")?;
-    Ok(StartBy::Task {
-        booked_by: start.fire.booked_by().to_vec(),
-        task: start.task,
-        fire: start.loop_fire,
-        facts: start.fire_facts,
-        manual: start.manual,
-    })
+    match serde_json::from_str::<Starter>(raw).context("decoding --loop-fire-json")? {
+        Starter::Task {
+            task,
+            fire,
+            evidence,
+            facts,
+            manual,
+            booked_by,
+            on,
+        } => Ok(StartBy::Task {
+            task,
+            fire,
+            evidence,
+            facts,
+            manual,
+            booked_by,
+            on,
+        }),
+        Starter::Hand | Starter::Agent { .. } => bail!("--loop-fire-json names no loop fire"),
+    }
 }
 
 /// `rimz loop add --workflow`'s check: the tail names an installed script workflow by its name,
@@ -300,12 +313,17 @@ pub(super) fn check_loop_launch(
     if *detach {
         bail!("--detach drops the report a task's run owes it; remove --detach");
     }
-    if !matches!(workflow_start::resolve_target(target)?, Origin::Name(_)) {
+    let mut components = target.components();
+    if !matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
         bail!(
             "`{}` is a path; --workflow takes an installed workflow's name",
             target.display()
         );
     }
+    workflow_start::resolve_target(target)?;
     if worktree.is_some() && place.each_worktree {
         bail!("-w in the tail places the run, and --each-worktree places each fire");
     }
@@ -332,11 +350,7 @@ fn listed_order(waits: bool, created_at: Timestamp) -> impl Ord {
 }
 
 fn workflow_name(record: &Record) -> String {
-    match &record.origin {
-        Origin::Name(name) => name.clone(),
-        Origin::Path(path) => path.display().to_string(),
-        Origin::Script(_) => "(script)".into(),
-    }
+    record.origin.label()
 }
 
 fn list(all: bool, json: bool) -> Result<()> {
@@ -398,7 +412,7 @@ fn waits_on(work: &Work) -> String {
             ..
         } => "the run's parallel cap".into(),
         Work::Held {
-            hold: Hold::Room { reason },
+            hold: Hold::Room { reason, .. },
             ..
         } => format!("the room: {reason}"),
         Work::Starting { .. } => "a start in progress".into(),

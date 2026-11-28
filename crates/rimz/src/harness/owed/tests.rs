@@ -195,36 +195,43 @@ fn owed_team_is_scoped_to_its_launcher_and_skips_done_boards() {
 
 #[test]
 fn a_run_the_agent_started_holds_it_until_its_report_is_sent() {
-    for (launch, state, report, expected) in [
-        ("parent", "active", "owed", Some(OwedWake::Workflow)),
-        ("parent", "done", "owed", Some(OwedWake::Workflow)),
-        ("parent", "done", "sent", None),
-        ("parent", "active", "none", None),
-        ("other", "active", "owed", None),
+    use crate::store::workflow_run::{Ended, Ending, Record, Starter};
+
+    for (launch, ended, report, detach, expected) in [
+        ("parent", false, true, false, Some(OwedWake::Workflow)),
+        ("parent", true, true, false, Some(OwedWake::Workflow)),
+        ("parent", true, false, false, None),
+        ("parent", false, false, true, None),
+        ("other", false, true, false, None),
     ] {
         let (_dir, store) = fixture();
         register(&store, "parent", None);
         register(&store, "other", None);
         let id = crate::ids::WorkflowRunId::new();
-        let paths = store.paths().workflow(&id);
+        let run = Record {
+            starter: Starter::Agent {
+                kind: AgentKind::new_unchecked("codex"),
+                launch: launch.into(),
+                detach,
+            },
+            depth: 1,
+            report,
+            ended: ended.then(|| Ended {
+                ending: Ending::Done {
+                    result: serde_json::Value::Null,
+                },
+                at: jiff::Timestamp::UNIX_EPOCH,
+                open: Vec::new(),
+            }),
+            ..Record::sample(id.clone(), std::path::Path::new("/project"))
+        };
+        let paths = store.paths().workflow_run(&id);
         std::fs::create_dir_all(&paths.home).unwrap();
-        let record = serde_json::json!({
-            "version":crate::store::workflow::VERSION, "id":id, "workflow":"review",
-            "spec_dir":"/definitions/review", "prompt":"Review",
-            "scope":{"kind":"worktree","path":"/project"}, "project_root":"/project",
-            "created_at":"2026-01-01T00:00:00Z", "state":state, "park":null, "node":"pr",
-            "entered_at":"2026-01-01T00:00:00Z", "input":null, "key":null,
-            "recheck_at":null, "wait":null, "visits":{}, "key_visits":{},
-            "deadline":null, "deadline_fired":false, "next_seq":1,
-            "attempt":null, "prev_attempt":null, "terminal_at":null,
-            "starter":{"by":"agent", "kind":"codex", "launch":launch},
-            "depth":1, "loop_report":report,
-        });
-        std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::write(&paths.record, serde_json::to_vec(&run).unwrap()).unwrap();
         assert_eq!(
             owed_wake(&store, &AgentKind::new_unchecked("codex"), &"parent".into()).unwrap(),
             expected,
-            "{launch} {state} {report}"
+            "{launch} ended={ended} report={report}"
         );
     }
     assert_eq!(OwedWake::Workflow.as_str(), "workflow run");

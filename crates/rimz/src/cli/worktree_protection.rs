@@ -38,16 +38,15 @@ fn add_loop_tasks(protection: &mut RuntimeProtection) -> Result<()> {
     Ok(())
 }
 
-fn add_workflow_runs(
-    protection: &mut RuntimeProtection,
-    mode: rimz::store::workflow::RunRead,
-) -> Result<()> {
-    for run in rimz::store::workflow::unfinished_under(&rimz::disk::paths::rimz_home(), mode)? {
-        protection.protections.insert_workflow_run(
-            &run.id,
-            &run.address().to_string(),
-            &run.scope.path,
-        );
+/// Every unended workflow run's checkout, across every room; `strict` fails on a room whose runs
+/// cannot be listed or that holds a run record this RimZ cannot read.
+fn add_workflow_runs(protection: &mut RuntimeProtection, strict: bool) -> Result<()> {
+    for (_, run) in
+        rimz::store::workflow_run::unended_under(&rimz::disk::paths::rimz_home(), strict)?
+    {
+        protection
+            .protections
+            .insert_workflow_run(&run.id, &run.checkout);
     }
     Ok(())
 }
@@ -82,7 +81,7 @@ pub(super) fn for_listing(
     let mut protection = assemble(&panes, agents, None, rimz::worktree::Occupancy::Unproven);
     let _ = add_loop_tasks(&mut protection);
     let _ = add_team_boards(&mut protection, &workspace.project_root);
-    let _ = add_workflow_runs(&mut protection, rimz::store::workflow::RunRead::BestEffort);
+    let _ = add_workflow_runs(&mut protection, false);
     protection
 }
 
@@ -90,7 +89,7 @@ pub(super) fn for_listing(
 ///
 /// Stale records do not block an explicit decision, and the command's own pane
 /// is excluded so invoking removal from inside a checkout can proceed.
-/// Unfinished workflow runs are read best-effort across every room.
+/// Unended workflow runs are read best-effort across every room.
 pub(super) fn for_explicit_removal(
     repo_roots: &[&Path],
     globals: &GlobalFlags,
@@ -129,8 +128,7 @@ pub(super) fn for_wrapper_cleanup(
         rimz::worktree::Occupancy::Unproven,
     );
     add_loop_tasks(&mut protection).context("loop tasks unavailable")?;
-    add_workflow_runs(&mut protection, rimz::store::workflow::RunRead::Strict)
-        .context("workflow runs unavailable")?;
+    add_workflow_runs(&mut protection, true).context("workflow runs unavailable")?;
     add_team_board(&mut protection, path);
     Ok(protection)
 }
@@ -150,8 +148,7 @@ pub(super) fn for_automatic_gc(
     let (_, panes) = list_panes(Some(workspace), globals);
     let mut protection = assemble(&panes, agents, None, rimz::worktree::Occupancy::Unproven);
     add_loop_tasks(&mut protection).map_err(ProtectionErr::LoopTasks)?;
-    add_workflow_runs(&mut protection, rimz::store::workflow::RunRead::Strict)
-        .map_err(ProtectionErr::WorkflowRuns)?;
+    add_workflow_runs(&mut protection, true).map_err(ProtectionErr::WorkflowRuns)?;
     add_team_boards(&mut protection, &workspace.project_root)
         .map_err(ProtectionErr::WorktreeListing)?;
     Ok(protection)

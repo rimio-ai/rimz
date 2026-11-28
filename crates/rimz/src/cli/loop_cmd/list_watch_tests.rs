@@ -279,7 +279,6 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
     let start = |hold, reason: &str| CapacityStart {
         checkout: "/repo".into(),
         wait: CapacityWaitView {
-            kinds: Vec::new(),
             since: Timestamp::from_millisecond(99_000_000).unwrap(),
             gives_up_at: None,
             reason: reason.into(),
@@ -382,7 +381,7 @@ fn mark(at: Timestamp) -> rimz::harness::schedule::task_record::FireMark {
         report: None,
         once: true,
         run: None,
-        scope: rimz::store::workflow::ScopeKind::Worktree,
+        scope: rimz::harness::schedule::task_record::ScopeKind::Worktree,
         result: None,
         kind: None,
         target: None,

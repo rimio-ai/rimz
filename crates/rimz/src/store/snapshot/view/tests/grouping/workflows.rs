@@ -1,19 +1,24 @@
 use super::*;
 use crate::agents::ParkDemotion;
-use crate::store::snapshot::{SidebarInactive, SidebarWorkflow};
-use crate::store::workflow::RunState;
+use crate::store::snapshot::{SidebarInactive, SidebarWorkflow, SidebarWorkflowStep};
 use std::sync::Arc;
 
-fn workflow(path: &str, state: RunState) -> SidebarWorkflow {
-    serde_json::from_value(serde_json::json!({
-        "run": crate::ids::WorkflowRunId::new(), "workflow": "land", "scope_path": path,
-        "state": state, "track": [],
-        "current": {"name": "watch", "kind": "check", "reached": false},
-        "detour_parent": null, "visits": 0, "capped": false, "word": "queued",
-        "since": ago(3601), "hold_limit": null, "entered_at": ago(3601),
-        "created_at": ago(7200), "agent": null
-    }))
-    .unwrap()
+/// A live run at `path`: the sidebar projects no ended run.
+fn workflow(path: &str) -> SidebarWorkflow {
+    SidebarWorkflow {
+        run: crate::ids::WorkflowRunId::new(),
+        workflow: "land".to_owned(),
+        scope_path: path.to_owned(),
+        step: Some(SidebarWorkflowStep {
+            summary: "watch".to_owned(),
+            word: "watching".to_owned(),
+            asking: false,
+            opened: ago(3601),
+        }),
+        open: 1,
+        created_at: ago(7200),
+        agent: None,
+    }
 }
 
 fn base() -> SidebarSnapshot {
@@ -34,36 +39,21 @@ fn base_with(agents: Vec<AgentState>) -> SidebarSnapshot {
 }
 
 #[test]
-fn live_runs_seed_groups_but_terminal_and_external_runs_do_not() {
-    let snapshot = base();
-    for state in [
-        RunState::Active,
-        RunState::Parked,
-        RunState::Done,
-        RunState::Failed,
-        RunState::Canceled,
-    ] {
-        let runs = [
-            workflow("/trees/lane", state),
-            workflow("/elsewhere", state),
-        ];
-        let groups =
-            snapshot.build_worktree_groups(Vec::new(), &ParkDemotion::default(), &runs, &[]);
-        let expected = usize::from(!state.is_terminal());
-        assert_eq!(
-            groups.len(),
-            expected,
-            "{state:?} contributes only a live non-external scope"
-        );
-        if let Some(group) = groups.first() {
-            assert_eq!(group.key, "channel:lane");
-            assert_eq!(group.workflow.as_ref(), Some(&runs[0]));
-            assert!(group.rows.is_empty());
-            assert!(group.unit_statuses().is_empty());
-            assert!(!group.collapses());
-            assert!(group.pipeline_owner().is_none());
-        }
-    }
+fn live_runs_seed_groups_but_external_runs_do_not() {
+    let runs = [workflow("/trees/lane"), workflow("/elsewhere")];
+    let groups = base().build_worktree_groups(Vec::new(), &ParkDemotion::default(), &runs, &[]);
+    assert_eq!(
+        groups.len(),
+        1,
+        "only the run in a known checkout seeds a group"
+    );
+    let group = &groups[0];
+    assert_eq!(group.key, "channel:lane");
+    assert_eq!(group.workflows, [runs[0].clone()]);
+    assert!(group.rows.is_empty());
+    assert!(group.unit_statuses().is_empty());
+    assert!(!group.collapses());
+    assert!(group.pipeline_owner().is_none());
 }
 
 #[test]
@@ -79,13 +69,13 @@ fn open_pr_roots_seed_one_rowless_group_per_listed_worktree() {
         ["channel:lane"],
         "an external path and the root lane seed nothing"
     );
-    assert!(groups[0].rows.is_empty() && groups[0].workflow.is_none());
+    assert!(groups[0].rows.is_empty() && groups[0].workflows.is_empty());
     assert!(groups[0].unit_statuses().is_empty());
     assert!(groups[0].pipeline_owner().is_none());
 
     let mut member = agent("codex", "member", AgentStatus::Idle, 0).worktree("/trees/lane");
     member.channel = Some("lane".to_owned());
-    let run = workflow("/trees/lane", RunState::Active);
+    let run = workflow("/trees/lane");
     let groups = base_with(vec![member.clone()]).build_worktree_groups(
         vec![row_from_agent(&member, epoch())],
         &ParkDemotion::default(),
@@ -95,22 +85,22 @@ fn open_pr_roots_seed_one_rowless_group_per_listed_worktree() {
     assert_eq!(groups.len(), 1, "the seed merges into the channel's group");
     assert_eq!(groups[0].key, "channel:lane");
     assert_eq!(groups[0].rows.len(), 1);
-    assert_eq!(groups[0].workflow.as_ref(), Some(&run));
+    assert_eq!(groups[0].workflows, std::slice::from_ref(&run));
 }
 
 #[test]
-fn step_launch_cwd_joins_the_run_group_and_newest_run_wins() {
+fn step_launch_cwd_joins_the_run_group_and_every_run_lists_oldest_first() {
     let mut step = agent("codex", "sweeper", AgentStatus::Running, 0).worktree("/trees/lane");
     step.channel = None;
     let snapshot = base();
-    let older = workflow("/trees/lane", RunState::Active);
+    let older = workflow("/trees/lane");
     let mut newer = older.clone();
     newer.run = crate::ids::WorkflowRunId::new();
     newer.created_at = ago(600);
     let groups = snapshot.build_worktree_groups(
         vec![row_from_agent(&step, epoch())],
         &ParkDemotion::default(),
-        &[newer.clone(), older],
+        &[newer.clone(), older.clone()],
         &[],
     );
     assert_eq!(
@@ -120,12 +110,12 @@ fn step_launch_cwd_joins_the_run_group_and_newest_run_wins() {
     );
     assert_eq!(groups[0].key, "channel:lane");
     assert_eq!(groups[0].rows[0].id, "sweeper");
-    assert_eq!(groups[0].workflow.as_ref(), Some(&newer));
+    assert_eq!(groups[0].workflows, [older, newer]);
 }
 
 #[test]
 fn a_run_on_a_path_with_two_branches_joins_its_one_group() {
-    let run = workflow("/repo/shared", RunState::Active);
+    let run = workflow("/repo/shared");
     let mut feature = agent("codex", "fixer", AgentStatus::Running, 1_000)
         .worktree("/repo/shared")
         .branch("feature");
@@ -150,21 +140,20 @@ fn a_run_on_a_path_with_two_branches_joins_its_one_group() {
     assert_eq!(groups.len(), 1, "the run mints no group beside the path's");
     assert_eq!(groups[0].key, "/repo/shared");
     assert_eq!(groups[0].rows.len(), 2);
-    assert_eq!(groups[0].workflow.as_ref(), Some(&run));
+    assert_eq!(groups[0].workflows, std::slice::from_ref(&run));
 }
 
 #[test]
 fn pane_exclusion_keeps_unrelated_and_newly_rowless_run_groups() {
     let live = pane("%1", "zsh", "/trees/lane");
     let mut snapshot = base().with_live_panes(vec![live.clone()], None);
-    Arc::make_mut(&mut snapshot.worktree_groups)[0].workflow =
-        Some(workflow("/trees/lane", RunState::Active));
+    Arc::make_mut(&mut snapshot.worktree_groups)[0].workflows = vec![workflow("/trees/lane")];
     let mut empty = snapshot.worktree_groups[0].clone();
     empty.key = "channel:other".into();
     empty.rows = Vec::new().into();
     let mut open_pr = empty.clone();
     open_pr.key = "channel:open-pr".into();
-    open_pr.workflow = None;
+    open_pr.workflows = Vec::new();
     open_pr.pr_state = Some(WorktreePrState::Open);
     let mut merged_pr = open_pr.clone();
     merged_pr.key = "channel:merged-pr".into();
@@ -188,36 +177,30 @@ fn pane_exclusion_keeps_unrelated_and_newly_rowless_run_groups() {
     );
     assert!(snapshot.worktree_groups.iter().all(|group| {
         group.rows.is_empty()
-            && (group.workflow.is_some() || group.pr_state == Some(WorktreePrState::Open))
+            && (!group.workflows.is_empty() || group.pr_state == Some(WorktreePrState::Open))
     }));
 }
 
 #[test]
-fn live_runs_and_open_prs_prevent_inactivity_and_ended_ones_use_member_clocks() {
+fn live_runs_and_open_prs_prevent_inactivity_and_runless_groups_use_member_clocks() {
     let mut actual = Vec::new();
     let mut expected = Vec::new();
-    for state in [
-        RunState::Active,
-        RunState::Parked,
-        RunState::Done,
-        RunState::Failed,
-        RunState::Canceled,
-    ] {
+    for live in [true, false] {
         use WorktreePrState::{Closed, Merged, Open};
-        let cases = if state.is_terminal() {
+        let cases = if live {
+            vec![
+                (Some(Open), None, None),
+                (Some(Merged), None, None),
+                (Some(Open), Some(90000), None),
+                (Some(Merged), Some(90000), None),
+            ]
+        } else {
             vec![
                 (Some(Merged), Some(3601), Some(SidebarInactive::Landed)),
                 (Some(Merged), Some(3600), None),
                 (Some(Closed), Some(3601), Some(SidebarInactive::Landed)),
                 (None, Some(90000), Some(SidebarInactive::Unlanded)),
                 (Some(Open), Some(90000), None),
-            ]
-        } else {
-            vec![
-                (Some(Open), None, None),
-                (Some(Merged), None, None),
-                (Some(Open), Some(90000), None),
-                (Some(Merged), Some(90000), None),
             ]
         };
         for (pr_state, row_age, inactive) in cases {
@@ -236,14 +219,11 @@ fn live_runs_and_open_prs_prevent_inactivity_and_ended_ones_use_member_clocks() 
                 .map(|member| row_from_agent(member, epoch()))
                 .collect();
             let mut projected = base_with(members);
-            let mut run = workflow("/trees/lane", state);
-            run.entered_at = if state.is_terminal() {
-                epoch()
-            } else {
-                ago(90000)
-            };
+            let mut run = workflow("/trees/lane");
+            run.created_at = ago(90000);
+            let runs = if live { vec![run] } else { Vec::new() };
             let mut groups =
-                projected.build_worktree_groups(rows, &ParkDemotion::default(), &[run], &[]);
+                projected.build_worktree_groups(rows, &ParkDemotion::default(), &runs, &[]);
             let group = &mut groups[0];
             group.clean = Some(true);
             group.pr_state = pr_state;
@@ -251,32 +231,32 @@ fn live_runs_and_open_prs_prevent_inactivity_and_ended_ones_use_member_clocks() 
             projected.sort_groups_for_presentation();
             let group = &projected.worktree_groups[0];
             actual.push((
-                state,
+                live,
                 pr_state,
                 row_age,
-                group.workflow.is_some(),
+                !group.workflows.is_empty(),
                 group.inactive,
             ));
-            expected.push((state, pr_state, row_age, !state.is_terminal(), inactive));
+            expected.push((live, pr_state, row_age, live, inactive));
         }
     }
     assert_eq!(actual, expected);
 }
 
 #[test]
-fn rowless_runs_follow_members_then_newest_node_entry_then_open_prs_by_label() {
+fn rowless_runs_follow_members_then_newest_run_start_then_open_prs_by_label() {
     let mut snapshot = base().with_live_panes(vec![pane("%1", "zsh", "/trees/members")], None);
     let mut older = snapshot.worktree_groups[0].clone();
     older.key = "channel:a-old".into();
     older.label = "a-old".into();
     older.rows = Vec::new().into();
-    older.workflow = Some(workflow("/trees/a-old", RunState::Active));
+    older.workflows = vec![workflow("/trees/a-old")];
     let mut newer = older.clone();
     newer.key = "channel:z-new".into();
     newer.label = "z-new".into();
-    newer.workflow.as_mut().unwrap().entered_at = ago(5);
+    newer.workflows[0].created_at = ago(5);
     let mut open_pr = older.clone();
-    open_pr.workflow = None;
+    open_pr.workflows = Vec::new();
     open_pr.pr_state = Some(WorktreePrState::Open);
     let pr_only = ["b-pr", "a-pr"].map(|label| {
         let mut group = open_pr.clone();

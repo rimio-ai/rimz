@@ -5525,24 +5525,12 @@ fn stopping_a_schedule_removes_its_booking_and_leaves_its_run_running() {
         .expect("the booking's record")
         .0
         .clone();
-    // `launches::alive` reads a task's runs from the table-format store until task runs move
-    // to the script engine.
     let run = {
-        let paths = env.state_path_for(&env.project_root);
-        let guard = rimz::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-        let now = jiff::Timestamp::now();
-        let id = rimz::ids::WorkflowRunId::new();
-        let record: rimz::store::workflow::RunRecord = serde_json::from_value(json!({
-            "version": rimz::store::workflow::VERSION, "id": id, "workflow": "review",
-            "spec_dir": "/definitions/review",
-            "scope": {"kind": "worktree", "path": env.project_root},
-            "project_root": env.project_root, "created_at": now, "entered_at": now,
-            "state": "active", "node": "agent", "visits": {}, "deadline_fired": false,
-            "next_seq": 1, "task": "nightly", "loop_fire": rimz::ids::FireId::new(&task),
-        }))
-        .unwrap();
-        rimz::store::workflow::initialize(&paths, &record, &guard).unwrap();
-        id.to_string()
+        use crate::common::workflow_run as seeded_runs;
+        let starter = seeded_runs::task_starter("nightly", rimz::ids::FireId::new(&task));
+        let record = seeded_runs::record("review", &env.project_root, starter);
+        seeded_runs::seed(&env.state_path_for(&env.project_root), &record);
+        record.id.to_string()
     };
     let mut server = serve_as_agent(&env);
     server.initialize();
@@ -5568,14 +5556,14 @@ fn stopping_a_schedule_removes_its_booking_and_leaves_its_run_running() {
         json!({
             "id": "schedule:nightly",
             "status": "stopped",
-            "still_running": ["workflow:review#main"],
+            "still_running": [format!("workflow:{run}")],
         })
     );
     let state = env.state_path_for(&env.project_root);
-    let found = rimz::store::workflow::find(&state, &run.parse().unwrap())
+    let found = rimz::store::workflow_run::load(&state.workflow_run(&run.parse().unwrap()))
         .unwrap()
         .expect("the run's home");
-    assert!(!found.finished, "the run runs on");
+    assert!(found.ended.is_none(), "the run runs on");
     // The stop's write of `loop.toml` drops the server's memo of it, so the next read is fresh.
     let (listed, _) = server.answer(4, "tasks", json!({"kind": "schedule"}));
     assert_eq!(listed, json!({"tasks": []}));
@@ -6624,7 +6612,7 @@ fn a_shell_booking_runs_its_command_in_its_checkout_under_its_time_limit() {
     let logs = String::from_utf8_lossy(&logs.stdout);
     assert!(logs.starts_with("✗ failed (timeout) · "), "{logs}");
     assert!(
-        logs.contains("│ command ran past its timeout 1s\n"),
+        logs.contains("│ the call ran past its timeout of 1s\n"),
         "{logs}"
     );
 }

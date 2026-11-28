@@ -617,18 +617,18 @@ pub fn project_local(
     snapshot
 }
 
-fn throttle_notices(workflows: &[crate::store::workflow::RunRecord]) -> Vec<ThrottleNotice> {
+fn throttle_notices(workflows: &[crate::store::workflow_run::Record]) -> Vec<ThrottleNotice> {
+    use crate::store::workflow_run::{Hold, Work};
     let workflow_waits = workflows
         .iter()
-        .filter(|record| record.state == crate::store::workflow::RunState::Active)
-        .filter_map(|record| record.wait.as_ref())
-        .filter(|wait| wait.outcome == "capacity")
-        .map(|wait| {
-            (
-                wait.hold,
-                wait.first,
-                wait.detail.as_deref().unwrap_or_default(),
-            )
+        .filter(|record| record.ended.is_none())
+        .flat_map(|record| record.open.values())
+        .filter_map(|step| match &step.work {
+            Work::Held {
+                since,
+                hold: Hold::Room { reason, kind },
+            } => Some((*kind, *since, reason.as_str())),
+            _ => None,
         });
     let mut notices: Vec<(Timestamp, ThrottleNotice)> = Vec::new();
     for (hold, since, reason) in workflow_waits {
@@ -664,8 +664,8 @@ fn throttle_notices(workflows: &[crate::store::workflow::RunRecord]) -> Vec<Thro
 fn project_workflow_and_throttle_state(
     snapshot: &mut SidebarSnapshot,
     state: &StatePaths,
-) -> Vec<crate::store::workflow::RunRecord> {
-    let records = crate::store::workflow::live_runs(state).unwrap_or_else(|err| {
+) -> Vec<crate::store::workflow_run::Record> {
+    let records = crate::store::workflow_run::list(state).unwrap_or_else(|err| {
         tracing::warn!(error = %err, "workflow runs unreadable for the sidebar");
         Vec::new()
     });
@@ -825,7 +825,16 @@ fn enrich_core(
     }
     let workflow_records = project_workflow_and_throttle_state(&mut snapshot, state);
     crate::harness::schedule::pending::project_workflow_waits(&mut snapshot, &workflow_records);
-    let workflow_seeds = workflows::seeds(&workflow_records, state);
+    // Only a run's open steps name supervised runs, so a room with none skips the listing.
+    let supervised = if workflow_records.is_empty() {
+        Vec::new()
+    } else {
+        crate::store::run::list(&state.runs_dir).unwrap_or_default()
+    };
+    let workflow_seeds = workflows::seeds(
+        &workflow_records,
+        &crate::store::workflow_run::StepAgents::new(&supervised, &snapshot.agents),
+    );
     // The pane fold seeds open-PR groups from the same reading the late PR
     // projection applies, so both see one map.
     let cached_pr_states;
@@ -991,7 +1000,7 @@ fn enrich_core(
         apply_pane_metrics(&mut snapshot, metrics);
     }
     // Pane ownership excludes shadowed sessions before the shared attempt join.
-    workflows::bind_agents(&mut snapshot, &workflow_records);
+    workflows::bind_agents(&mut snapshot, &workflow_records, &supervised);
     // Per-machine display preferences and the per-provider dashboard are
     // environment, not store, so the rollup base carries neither. The
     // producer probes accounts out of band and publishes them alongside its

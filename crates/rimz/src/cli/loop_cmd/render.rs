@@ -191,7 +191,7 @@ impl LaunchView {
         use schedule::launches::Launch;
         let address = launch.launch.address(rows);
         let (name, state, destination) = match &launch.launch {
-            Launch::Workflow(run) => (None, run.state.as_str(), Some(run.scope.path.clone())),
+            Launch::Workflow(run) => (None, "running", Some(run.checkout.clone())),
             Launch::Supervised(run) => (
                 run.agent_name.clone(),
                 run.status.as_str(),
@@ -389,7 +389,7 @@ impl WorktreeRow<'_> {
             CheckoutState::Workflow { .. }
                 if self
                     .run
-                    .is_some_and(|run| matches!(run.state, "active" | "parked" | "failed")) =>
+                    .is_some_and(|run| matches!(run.state, "running" | "failed")) =>
             {
                 3
             }
@@ -636,9 +636,9 @@ fn write_worktrees(
         }
         if has_launch {
             let launch = if let Some(run) = row.run {
-                let mut text = format!("{}  {}", run.name(), run.state);
-                if !run.node.is_empty() {
-                    text.push_str(&format!(" · {}", run.node));
+                let mut text = format!("{}  {}", run.short_name(), run.state);
+                if !run.step.is_empty() {
+                    text.push_str(&format!(" · {}", run.step));
                 }
                 if !run.detail.is_empty() {
                     text.push_str(&format!(" · {}", run.detail));
@@ -1282,9 +1282,8 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
             }
             let (paths, records) = workflow_records(&view.root)?;
             let acting_at = view.history.acting().map(|acting| acting.record.at);
-            let running =
-                attention::run_in_progress(None, &records, view.id.as_ref(), &view.root, acting_at)
-                    .and_then(|run| in_progress_text(&run, Timestamp::now()));
+            let running = attention::run_in_progress(None, &records, view.id.as_ref(), acting_at)
+                .and_then(|run| in_progress_text(&run, Timestamp::now()));
             let runs = workflow_log_runs(&paths, &view.root, &view.history.fires, globals);
             let launches = launch_views(view.id.as_ref(), &view.root, Timestamp::now())
                 .unwrap_or_else(|error| {
@@ -1474,38 +1473,25 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
     // compile to a workflow while the run it started still goes.
     let (workflow_runs, capacity, records) = if runs_workflows {
         let paths = StatePaths::for_project_root(&root)?;
-        let TaskRuns { records, ended } = task_runs(&paths, bound)?;
-        let capacity = list::capacity_waits(&records, id, &root)
+        let records = task_runs(&paths, bound)?;
+        let capacity = list::capacity_waits(&records, id)
             .map(|(checkout, wait)| (checkout.to_path_buf(), wait))
             .collect();
-        let specs = crate::cli::workflow_view::live_specs(&paths, &records);
+        let agents = list::RoomAgents::read(&paths);
         let mut rows = list::WorkflowRunRow::for_show(
             &records,
-            &ended,
             bound,
-            &root,
-            &specs,
+            &agents.step_agents(),
             now_zoned.timestamp(),
         );
-        name_workflow_runs(&mut rows, &records, &ended, &root, globals);
-        // LAST RUN reads its run's checks and attempts from the journal.
-        let detail = detail_index(&history.fires, history.quiet.as_ref())
-            .and_then(|index| history.fires[index].run_id.as_deref());
-        for row in rows
-            .iter_mut()
-            .filter(|row| Some(row.id.as_str()) == detail)
-        {
-            if let Some(record) = records.iter().find(|record| record.id == row.id) {
-                row.read_evidence(&paths, record);
-            }
-        }
+        name_workflow_runs(&mut rows, &root, globals);
         (rows, capacity, records)
     } else {
         let records = workflow_records(&root).map(|(_, records)| records);
         (Vec::new(), BTreeMap::new(), records.unwrap_or_default())
     };
     let acting_at = history.acting().map(|acting| acting.record.at);
-    let in_progress = attention::run_in_progress(in_flight, &records, id, &root, acting_at);
+    let in_progress = attention::run_in_progress(in_flight, &records, id, acting_at);
     let launches = launch_views(id, &root, now).unwrap_or_else(|error| {
         let _ = writeln!(
             ui::err(),
@@ -1597,7 +1583,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
 }
 
 /// One line per run not already named by a worktree: live runs first, then finished and gone
-/// runs newest first, adjacent ones that agree on checkout, state, and node folded, `limit`
+/// runs newest first, adjacent ones that agree on checkout, state, and step folded, `limit`
 /// finished rows at most; then the `workflow show` command for the first row that has one.
 fn write_workflow_runs(
     out: &mut impl Write,
@@ -1624,8 +1610,8 @@ fn write_workflow_runs(
         if let Some(at) = run.finished_at()
             && let Some((newest, count, oldest)) = rows.last_mut()
             && newest.finished_at().is_some()
-            && (&newest.checkout, newest.state, &newest.node)
-                == (&run.checkout, run.state, &run.node)
+            && (&newest.checkout, newest.state, &newest.step)
+                == (&run.checkout, run.state, &run.step)
         {
             *count += 1;
             *oldest = Some(at);
@@ -1644,7 +1630,7 @@ fn write_workflow_runs(
     } else {
         writeln!(out, "\nRUNS")?;
     }
-    let mut table = ui::Table::new(["RUN", "CHECKOUT", "STATE", "NODE", "DETAIL", "AGE"]).indent(2);
+    let mut table = ui::Table::new(["RUN", "CHECKOUT", "STATE", "STEP", "DETAIL", "AGE"]).indent(2);
     for (run, count, oldest) in &rows {
         let at = run.finished_at().unwrap_or(run.since);
         let (state, detail) = if *count > 1 {
@@ -1661,7 +1647,7 @@ fn write_workflow_runs(
             ui::cell(run.name()),
             ui::cell(display_path(&run.checkout)),
             ui::cell(state),
-            ui::cell(&run.node),
+            ui::cell(&run.step),
             ui::cell(detail),
             ui::cell(ui::rel_age(at, now)),
         ]);
@@ -2207,7 +2193,6 @@ pub(super) fn logs(args: LogsArgs, globals: &GlobalFlags) -> Result<()> {
         in_flight,
         records.as_ref().map_or(&[][..], |(_, records)| records),
         id.as_ref(),
-        root.as_deref().unwrap_or(Path::new("")),
         acting_at,
     )
     .filter(|_| !args.failed)
@@ -2265,100 +2250,53 @@ fn runs_workflows(task: &LoadedTask) -> bool {
 
 fn launched_run_failed(record: &LoopRunRecord, runs: &[list::WorkflowRunRow]) -> bool {
     record.result == LoopRunResult::Launched
-        && runs.iter().any(|run| {
-            record.run_id.as_deref() == Some(run.id.as_str())
-                && run.state == rimz::store::workflow::RunState::Failed.as_str()
-        })
+        && runs
+            .iter()
+            .any(|run| record.run_id.as_deref() == Some(run.id.as_str()) && run.state == "failed")
 }
 
-/// Names each row as `rimz workflow show` selects it, against one load of every room's runs.
-fn name_workflow_runs(
-    rows: &mut [list::WorkflowRunRow],
-    records: &[rimz::store::workflow::RunRecord],
-    ended: &[(rimz::ids::WorkflowRunId, rimz::store::workflow::RunHeader)],
-    root: &Path,
-    globals: &GlobalFlags,
-) {
+/// Names each row as `rimz workflow show` selects it: by its id, with `--root` outside the
+/// caller's room.
+fn name_workflow_runs(rows: &mut [list::WorkflowRunRow], root: &Path, globals: &GlobalFlags) {
     if rows.is_empty() {
         return;
     }
-    let targets = crate::cli::workflow_view::resolve::RunTargets::load(globals);
     let mut context = globals.clone();
     context.root = None;
     let home = crate::cli::workflow_view::resolve::caller(&context);
     for row in rows {
-        if let Some(record) = records.iter().find(|record| record.id == row.id) {
-            let commands = targets.commands(record);
-            row.named(
-                commands.target().to_owned(),
-                commands.command("show", None, None, &[]),
-            );
-        } else if ended.iter().any(|(id, _)| *id == row.id) {
-            let command = crate::cli::workflow_view::resolve::command(
-                "show",
-                &[row.id.as_str()],
-                (home.as_ref().map(|home| home.project_root.as_path()) != Some(root))
-                    .then_some(root),
-                None,
-                &[],
-            );
-            row.named(row.id.to_string(), command);
-        }
+        let command = crate::cli::workflow_view::resolve::command(
+            "show",
+            &[row.id.as_str()],
+            (home.as_ref().map(|home| home.project_root.as_path()) != Some(root)).then_some(root),
+            None,
+            &[],
+        );
+        row.named(row.id.to_string(), command);
     }
 }
 
-struct TaskRuns {
-    records: Vec<rimz::store::workflow::RunRecord>,
-    ended: Vec<(rimz::ids::WorkflowRunId, rimz::store::workflow::RunHeader)>,
-}
-
-// Live runs, live headers of runs ended in place (a stranded run whose move waits on its
-// release), and finished records or headers, without decoding another version's record.
+/// The room's runs a fire of the task started, or that its record marks.
 fn task_runs(
     paths: &StatePaths,
     task: Option<(&TaskId, &task_record::TaskRecord)>,
-) -> Result<TaskRuns> {
-    let mut records = Vec::new();
-    let mut ended = Vec::new();
+) -> Result<Vec<rimz::store::workflow_run::Record>> {
     let remembered = task
         .into_iter()
         .flat_map(|(_, record)| record.marks.values())
         .filter_map(|mark| mark.run.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    let ran_for = |owner: &dyn Fn(&TaskId) -> bool| task.is_some_and(|(id, _)| owner(id));
-    let live = rimz::store::workflow::live(paths)?
+    Ok(rimz::store::workflow_run::list(paths)?
         .into_iter()
-        .map(|run| (run.paths, Ok(run.class), true));
-    let finished = paths.finished_workflow_runs()?.into_iter().map(|home| {
-        let class = rimz::store::workflow::classify(&home);
-        (home, class, false)
-    });
-    for (home, class, live) in live.chain(finished) {
-        match class {
-            Ok(rimz::store::workflow::RunClass::Current(record))
-                if live || ran_for(&|id| record.ran_for(id)) || remembered.contains(&record.id) =>
-            {
-                records.push(*record);
-            }
-            Ok(rimz::store::workflow::RunClass::Ended(header)) => {
-                if let Some(id) = home
-                    .home
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| rimz::ids::WorkflowRunId::parse(name).ok())
-                    && (ran_for(&|task| header.ran_for(task)) || remembered.contains(&id))
-                {
-                    ended.push((id, *header));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(TaskRuns { records, ended })
+        .filter(|record| {
+            task.is_some_and(|(id, _)| attention::started_by(record, id))
+                || remembered.contains(&record.id)
+        })
+        .collect())
 }
 
-/// The runs a workflow task's log blocks name, live or finished, whichever task started them.
-/// The workflow runs a task's history names, found by the run ids its fires recorded.
+/// The workflow runs a task's history names, found by the run ids its fires recorded, whichever
+/// task started them; a run whose home is gone keeps its history row without this enrichment.
 fn workflow_log_runs(
     paths: &StatePaths,
     root: &Path,
@@ -2374,44 +2312,23 @@ fn workflow_log_runs(
         .filter_map(|fire| fire.run_id.as_deref())
         .chain(blockers)
         .collect::<std::collections::BTreeSet<_>>();
-    let mut ended = Vec::new();
-    // Missing homes keep their history rows without this enrichment.
-    let records = named
-        .into_iter()
-        .filter_map(|id| rimz::ids::WorkflowRunId::parse(id).ok())
-        .filter_map(|id| match rimz::store::workflow::find(paths, &id) {
-            Ok(Some(found)) => match found.class {
-                rimz::store::workflow::RunClass::Current(record) => Some(*record),
-                rimz::store::workflow::RunClass::Ended(header) if found.finished => {
-                    ended.push((id, *header));
-                    None
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let specs = crate::cli::workflow_view::live_specs(paths, &records);
-    let mut rows = records
+    let agents = list::RoomAgents::read(paths);
+    let mut rows = rimz::store::workflow_run::list(paths)
+        .unwrap_or_default()
         .iter()
+        .filter(|record| named.contains(record.id.as_str()))
         .map(|record| {
-            let mut row =
-                list::WorkflowRunRow::of_record(record, specs.get(&record.id), Timestamp::now());
-            row.read_evidence(paths, record);
-            row
+            list::WorkflowRunRow::of_record(record, &agents.step_agents(), Timestamp::now())
         })
-        .chain(ended.iter().map(|(id, header)| {
-            list::WorkflowRunRow::of_header(id, header, root, Timestamp::now())
-        }))
         .collect::<Vec<_>>();
-    name_workflow_runs(&mut rows, &records, &ended, root, globals);
+    name_workflow_runs(&mut rows, root, globals);
     rows
 }
 
-/// The live workflow runs of the room at `root`, listed once for every reader of the command.
-fn workflow_records(root: &Path) -> Result<(StatePaths, Vec<rimz::store::workflow::RunRecord>)> {
+/// The workflow runs of the room at `root`, listed once for every reader of the command.
+fn workflow_records(root: &Path) -> Result<(StatePaths, Vec<rimz::store::workflow_run::Record>)> {
     let paths = StatePaths::for_project_root(root)?;
-    let records = rimz::store::workflow::live_runs(&paths)?;
+    let records = rimz::store::workflow_run::list(&paths)?;
     Ok((paths, records))
 }
 

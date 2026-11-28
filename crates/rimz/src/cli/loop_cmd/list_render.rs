@@ -181,13 +181,13 @@ fn needs_you(
         trigger_width,
     )?;
     for row in &rows {
-        let parked: Vec<_> = row
+        let asking: Vec<_> = row
             .workflow_runs
             .iter()
             .filter(|run| run.reason.is_some())
             .collect();
-        // The first parked run is already the row's reason.
-        for run in parked
+        // The first asking run is already the row's reason.
+        for run in asking
             .into_iter()
             .skip(usize::from(row.attention == Some(Attention::Parked)))
         {

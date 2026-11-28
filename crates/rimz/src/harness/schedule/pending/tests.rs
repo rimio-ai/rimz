@@ -884,24 +884,30 @@ fn a_run_an_agent_started_shows_on_its_card_until_its_report_is_sent() {
     let mut planner = AgentState::stub("claude", "planner", AgentStatus::Idle);
     planner.launch_id = Some("launch_planner".into());
     let other = AgentState::stub("claude", "other", AgentStatus::Idle);
-    let record = |launch: &str, state: &str, report: &str| -> crate::store::workflow::RunRecord {
-        serde_json::from_value(serde_json::json!({
-            "version":crate::store::workflow::VERSION, "id":crate::ids::WorkflowRunId::new(),
-            "workflow":"review", "spec_dir":"/definitions/review", "prompt":"Review",
-            "scope":{"kind":"worktree","path":"/project"}, "project_root":"/project",
-            "created_at":"1970-01-01T00:00:00Z", "state":state, "park":null, "node":"pr",
-            "entered_at":"1970-01-01T00:00:00Z", "input":null, "key":null, "recheck_at":null,
-            "wait":null, "visits":{}, "key_visits":{}, "deadline":null,
-            "deadline_fired":false, "next_seq":1, "attempt":null, "prev_attempt":null,
-            "terminal_at":null, "starter":{"by":"agent", "kind":"claude", "launch":launch},
-            "depth":1, "loop_report":report,
-        }))
-        .unwrap()
+    let record = |launch: &str, ended: bool, report: bool| {
+        let mut record = crate::store::workflow_run::Record::sample(
+            crate::ids::WorkflowRunId::new(),
+            std::path::Path::new("/project"),
+        );
+        record.origin = crate::store::workflow_run::Origin::Name("review".to_owned());
+        record.starter = crate::store::workflow_run::Starter::Agent {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            launch: launch.to_owned().into(),
+            detach: false,
+        };
+        record.depth = 1;
+        record.report = report;
+        record.ended = ended.then(|| crate::store::workflow_run::Ended {
+            ending: crate::store::workflow_run::Ending::Canceled,
+            at: now,
+            open: Vec::new(),
+        });
+        record
     };
     let records = [
-        record("launch_planner", "active", "owed"),
-        record("launch_planner", "done", "sent"),
-        record("launch_planner", "active", "none"),
+        record("launch_planner", false, true),
+        record("launch_planner", true, false),
+        record("launch_planner", false, false),
     ];
     let mut snapshot = SidebarSnapshot::build_with_agents(
         crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),

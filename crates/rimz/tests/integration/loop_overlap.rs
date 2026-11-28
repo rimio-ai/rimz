@@ -155,7 +155,7 @@ fn concurrent_fires_admit_one_run() {
     // The admitted fire's run writes no launch row; the three refused fires each write one.
     let rows = read_loop_run_records(&env);
     assert_eq!(results(&rows), [LoopRunResult::Overlapped; 3], "{rows:?}");
-    let runs = rimz::store::workflow::live_runs(env.store().paths()).unwrap();
+    let runs = rimz::store::workflow_run::list(env.store().paths()).unwrap();
     assert_eq!(runs.len(), 1, "one workflow run for four fires: {runs:?}");
     wait_for_path(&env.project_root.join("check-ready"));
     std::fs::write(env.project_root.join("allow-exit"), "").unwrap();
@@ -283,8 +283,11 @@ fn replace_cancels_and_starts_only_once_the_blocker_is_terminal() {
     assert_eq!(rows[1].run_id, blocker.run_id);
     assert_eq!(replacement.signal.as_ref().unwrap().payload["to"], "b");
     let id = blocker.run_id.as_deref().unwrap().parse().unwrap();
-    let old = rimz::store::workflow::load(&run_paths(&env, &env.project_root, &id)).unwrap();
-    assert_eq!(old.state, rimz::store::workflow::RunState::Canceled);
+    let old = rimz::store::workflow_run::load(&run_paths(&env, &env.project_root, &id))
+        .unwrap()
+        .unwrap();
+    let ended = old.ended.as_ref().expect("the blocker ended");
+    assert_eq!(ended.ending, rimz::store::workflow_run::Ending::Canceled);
     // A report row's `at` is its run's end and its duration runs from the run's creation, in
     // whole milliseconds, so this start is at most 1 ms after the true one.
     let started = replacement
@@ -294,7 +297,7 @@ fn replace_cancels_and_starts_only_once_the_blocker_is_terminal() {
         ))
         .unwrap();
     assert!(
-        old.terminal_at.unwrap() <= started,
+        ended.at <= started,
         "the replacement started before its blocker ended: {old:?} {replacement:?}"
     );
     assert!(

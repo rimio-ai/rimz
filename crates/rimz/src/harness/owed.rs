@@ -23,10 +23,10 @@ use super::fleet::FleetRuns;
 /// (unless its board already reads Done), and a settled run's report is in
 /// the later queue read. That read must therefore count `TeamReport` too.
 ///
-/// The workflow term reads every run in the room's live directory that the
-/// agent started without `--detach`: its report is owed until the collector
-/// marks it sent, and the collector queues the report before that mark, so a
-/// reader that finds it sent finds the report in the later queue read.
+/// The workflow term reads every run of the room that the agent started
+/// without `--detach`: its report is owed until the report is struck, and the
+/// run queues the report before it strikes it, so a reader that finds it struck
+/// finds the report in the later queue read.
 ///
 /// The answer term reads the agent's call record: a `stay: false` agent whose call has a
 /// schema and no answer owes it until it hands one in or its deadline stops it.
@@ -68,10 +68,9 @@ pub fn owed_wake(
                 return Ok(Some(OwedWake::Team));
             }
         }
-        if crate::store::workflow::live(store.paths())?
+        if crate::store::workflow_run::list(store.paths())?
             .iter()
-            .filter_map(|run| run.class.header())
-            .any(|header| owes_report_to(&header, launcher))
+            .any(|run| owes_report_to(run, launcher))
         {
             return Ok(Some(OwedWake::Workflow));
         }
@@ -97,18 +96,10 @@ pub fn owed_wake(
     Ok(view.message_in_flight(agent).then_some(OwedWake::Message))
 }
 
-/// Whether `header` is a run `agent` started without `--detach` that has not yet sent it its
-/// report: a run still going, or one finished with its report owed, whatever version wrote its
-/// record. The workflow term's debt.
-pub(super) fn owes_report_to(
-    header: &crate::store::workflow::RunHeader,
-    agent: &AgentState,
-) -> bool {
-    header.report == Some(crate::store::workflow::ReportMark::Owed)
-        && header
-            .starter
-            .as_ref()
-            .is_some_and(|starter| starter.is_agent(agent))
+/// Whether `run` is a run `agent` started without `--detach` that has not yet sent it its
+/// report: a run still going, or one ended with its report owed. The workflow term's debt.
+fn owes_report_to(run: &crate::store::workflow_run::Record, agent: &AgentState) -> bool {
+    run.report && run.starter.is_agent(agent)
 }
 
 /// The launched members whose run is open or owes its report: the fleet term's debt.

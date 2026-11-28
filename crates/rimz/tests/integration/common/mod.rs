@@ -32,6 +32,7 @@ pub(crate) use shim::{
 #[cfg(unix)]
 pub(crate) mod ssh_trace;
 pub(crate) mod wait;
+pub(crate) mod workflow_run;
 mod zellij;
 
 use std::sync::{Arc, Mutex};

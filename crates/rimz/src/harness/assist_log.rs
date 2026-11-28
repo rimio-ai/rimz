@@ -81,26 +81,11 @@ pub enum Assist {
         handle: Option<String>,
         run_id: Option<crate::ids::RunId>,
     },
-    WorkflowRoute {
-        run: crate::ids::WorkflowRunId,
-        workflow: String,
-        node: String,
-        outcome: String,
-        to: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        count: Option<u64>,
-    },
-    WorkflowPark {
-        run: crate::ids::WorkflowRunId,
-        workflow: String,
-        node: String,
-        reason: crate::store::workflow::ParkReason,
-        text: Option<String>,
-    },
     WorkflowEnd {
         run: crate::ids::WorkflowRunId,
         workflow: String,
-        state: crate::store::workflow::RunState,
+        /// `done`, `failed`, or `canceled`.
+        state: String,
     },
     Molt {
         kind: AgentKind,

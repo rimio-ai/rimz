@@ -86,18 +86,13 @@ fn worktree_recreation_refuses_an_unfinished_workflow_run() {
         &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
     )
     .unwrap();
-    let run: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-        "version":crate::store::workflow::VERSION, "id":crate::ids::WorkflowRunId::new(), "workflow":"land",
-        "spec_dir":dir.path(), "project_root":repo,
-        "scope":{"kind":"worktree","path":created.marker.worktree_path},
-        "created_at":"2026-01-01T00:00:00Z", "state":"active", "node":"check",
-        "entered_at":"2026-01-01T00:00:00Z", "deadline_fired":false,
-        "next_seq":1, "visits":{}
-    }))
-    .unwrap();
-    let guard = crate::disk::lock::WorkspaceLock::acquire(&state.workspace_lock).unwrap();
-    crate::store::workflow::initialize(&state, &run, &guard).unwrap();
-    drop(guard);
+    let run = crate::store::workflow_run::Record::sample(
+        crate::ids::WorkflowRunId::new(),
+        &created.marker.worktree_path,
+    );
+    let paths = state.workflow_run(&run.id);
+    std::fs::create_dir_all(&paths.home).unwrap();
+    std::fs::write(&paths.record, serde_json::to_vec(&run).unwrap()).unwrap();
     let result = worktree_entry::remove(
         &workspace,
         &config,
@@ -113,7 +108,10 @@ fn worktree_recreation_refuses_an_unfinished_workflow_run() {
         .expect_err("a run must prevent recreation")
         .to_string();
     assert!(
-        error.contains("is in use by workflow run land#held; nothing removed; nothing launched"),
+        error.contains(&format!(
+            "is in use by workflow run {}; nothing removed; nothing launched",
+            run.id
+        )),
         "{error}"
     );
     assert!(created.marker.worktree_path.exists());

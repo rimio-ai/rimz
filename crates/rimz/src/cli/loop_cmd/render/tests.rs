@@ -102,7 +102,7 @@ fn workflow_view() -> ShowView {
     view.records.clear();
     view.subscriptions.clear();
     view.worktrees.clear();
-    let runs = ["active", "parked", "failed", "done", "canceled", "gone"]
+    let runs = ["running", "failed", "done", "canceled", "gone"]
         .into_iter()
         .enumerate()
         .map(|(index, state)| (state, state, 10 + index as i64))
@@ -111,10 +111,74 @@ fn workflow_view() -> ShowView {
     view
 }
 
+/// A workflow run fire `fire` of `sweep` started in `checkout` at `second`: `running` with its
+/// step 1 (`step`) open since 30 s later, else ended then `done`, `canceled`, or `failed` with
+/// the reason `<step> failed`.
+fn run_record(
+    id: &rimz::ids::WorkflowRunId,
+    fire: &rimz::ids::FireId,
+    checkout: &Path,
+    state: &str,
+    step: &str,
+    second: i64,
+) -> rimz::store::workflow_run::Record {
+    let at = Timestamp::from_second(second).unwrap();
+    let later = at + jiff::SignedDuration::from_secs(30);
+    let (open, ended) = match state {
+        "running" => (
+            serde_json::json!({"1": {
+                "number": 1, "block": "agent", "object": null, "digest": "", "summary": step,
+                "opened": later, "attempt": 1, "work": {"kind": "watch"},
+            }}),
+            serde_json::Value::Null,
+        ),
+        "done" => (
+            serde_json::json!({}),
+            serde_json::json!({"ending": {"state": "done", "result": null}, "at": later}),
+        ),
+        "failed" => (
+            serde_json::json!({}),
+            serde_json::json!({
+                "ending": {"state": "failed", "reason": format!("{step} failed")}, "at": later,
+            }),
+        ),
+        _ => (
+            serde_json::json!({}),
+            serde_json::json!({"ending": {"state": state}, "at": later}),
+        ),
+    };
+    serde_json::from_value(serde_json::json!({
+        "version": rimz::store::workflow_run::VERSION, "id": id, "origin": {"name": "review"},
+        "checkout": checkout, "engine": 1,
+        "bounds": {"launches": 50, "steps": 10_000, "parallel": 8},
+        "launches": 0, "files": 1, "log": {"generation": 1, "length": 0, "lines": 0},
+        "journal": 0, "open": open, "ended": ended, "created_at": at,
+        "starter": {"by": "task", "task": "sweep", "fire": fire},
+    }))
+    .unwrap()
+}
+
 /// Each `(checkout, state, second)` as a fire of the task into `/repo/<checkout>` whose
-/// workflow run is in `state` (`gone`: its record is no longer on disk), entered 30 s after
-/// its fire; a `Workflow` worktree row each, and the run rows `loop show` projects from the
-/// task record's marks.
+/// workflow run is in `state` (`gone`: its record is no longer on disk) from 30 s after its
+/// fire; a `Workflow` worktree row each, and the run rows `loop show` projects from the task
+/// record's marks.
+/// The id of the run `with_runs` launched in worktree `name`.
+fn run_of(view: &ShowView, name: &str) -> String {
+    view.worktrees
+        .iter()
+        .find_map(|row| match &row.state {
+            CheckoutState::Workflow { run, .. } if row.name == name => Some(run.to_string()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The id tail the worktrees table names that run by.
+fn tail_of(view: &ShowView, name: &str) -> String {
+    let id = run_of(view, name);
+    id[id.len() - 12..].to_owned()
+}
+
 fn with_runs(view: &mut ShowView, runs: &[(&str, &str, i64)]) {
     use rimz::harness::schedule::task_record::FireMark;
     let task = sweep_id();
@@ -126,23 +190,7 @@ fn with_runs(view: &mut ShowView, runs: &[(&str, &str, i64)]) {
         let checkout = PathBuf::from(format!("/repo/{name}"));
         let fire = rimz::ids::FireId::new(task);
         if state != "gone" {
-            records.push(
-                serde_json::from_value(serde_json::json!({
-                    "version": rimz::store::workflow::VERSION, "id": id, "workflow": "review", "task": "sweep",
-                    "loop_fire": fire,
-                    "spec_dir": "/spec", "scope": {
-                        "kind": "worktree", "path": checkout,
-                    },
-                    "project_root": "/repo", "created_at": at, "state": state,
-                    "park": (state == "parked").then(|| serde_json::json!({
-                        "reason": "user", "text": "review this", "at": at,
-                    })),
-                    "node": "gate", "entered_at": at + jiff::SignedDuration::from_secs(30),
-                    "visits": {},
-                    "deadline_fired": false, "next_seq": 1,
-                }))
-                .unwrap(),
-            );
+            records.push(run_record(&id, &fire, &checkout, state, "gate", second));
         }
         record.marks.insert(
             checkout.clone(),
@@ -154,7 +202,7 @@ fn with_runs(view: &mut ShowView, runs: &[(&str, &str, i64)]) {
                 report: None,
                 once: false,
                 run: Some(id.clone()),
-                scope: rimz::store::workflow::ScopeKind::Worktree,
+                scope: rimz::harness::schedule::task_record::ScopeKind::Worktree,
                 result: None,
                 kind: None,
                 target: None,
@@ -171,10 +219,8 @@ fn with_runs(view: &mut ShowView, runs: &[(&str, &str, i64)]) {
     }
     view.workflow_runs = list::WorkflowRunRow::for_show(
         &records,
-        &[],
         Some((task, &record)),
-        Path::new("/repo"),
-        &BTreeMap::new(),
+        &rimz::store::workflow_run::StepAgents::new(&[], &[]),
         view.now_zoned.timestamp(),
     );
 }
@@ -183,14 +229,14 @@ fn with_runs(view: &mut ShowView, runs: &[(&str, &str, i64)]) {
 fn workflow_run_projection_keeps_terminal_and_gone_launches() {
     let view = workflow_view();
     let json = serde_json::to_value(&view.workflow_runs).unwrap();
-    assert_eq!(json.as_array().unwrap().len(), 6, "{json}");
+    assert_eq!(json.as_array().unwrap().len(), 5, "{json}");
     let gone = json
         .as_array()
         .unwrap()
         .iter()
         .find(|row| row["state"] == "gone")
         .unwrap();
-    let CheckoutState::Workflow { run, at } = &view.worktrees[5].state else {
+    let CheckoutState::Workflow { run, at } = &view.worktrees[4].state else {
         panic!("workflow fixture");
     };
     assert_eq!(
@@ -203,7 +249,7 @@ fn workflow_run_projection_keeps_terminal_and_gone_launches() {
         json.as_array()
             .unwrap()
             .iter()
-            .filter(|row| row["state"] == "active")
+            .filter(|row| row["state"] == "running")
             .count(),
         1
     );
@@ -214,14 +260,19 @@ fn workflow_worktrees_keep_attention_and_unfold_finished_runs() {
     let mut view = workflow_view();
     let text = show_text(&view);
     assert!(text.contains("RUN") && !text.contains("LEADER"), "{text}");
-    for state in ["active", "parked", "failed"] {
+    for (index, shown) in ["running · step 1", "failed · gate failed"]
+        .into_iter()
+        .enumerate()
+    {
+        let CheckoutState::Workflow { run, .. } = &view.worktrees[index].state else {
+            panic!("workflow fixture");
+        };
         assert!(
             text.lines()
-                .any(|line| line.contains(&format!("review#{state}  {state} · gate"))),
+                .any(|line| line.contains(&format!("{}  {shown}", run.short()))),
             "{text}"
         );
     }
-    assert!(text.contains("· user: review this"), "{text}");
     assert!(
         text.contains("1 canceled") && text.contains("1 done") && text.contains("1 gone"),
         "{text}"
@@ -234,17 +285,12 @@ fn workflow_worktrees_keep_attention_and_unfold_finished_runs() {
     let all = show_text(&view);
     assert!(!all.contains("… 3 launched"), "{all}");
     for (index, state) in ["done", "canceled", "gone"].into_iter().enumerate() {
-        let CheckoutState::Workflow { run, .. } = &view.worktrees[index + 3].state else {
+        let CheckoutState::Workflow { run, .. } = &view.worktrees[index + 2].state else {
             panic!("workflow fixture");
-        };
-        let subject = if state == "gone" {
-            run.to_string()
-        } else {
-            format!("review#{state}")
         };
         assert!(
             all.lines()
-                .any(|line| line.contains(&format!("{subject}  {state}"))),
+                .any(|line| line.contains(&format!("{}  {state}", run.short()))),
             "{all}"
         );
     }
@@ -311,7 +357,7 @@ fn marks_with_a_result_show_it_as_their_run_state() {
                 report: None,
                 once: false,
                 run: Some(run.clone()),
-                scope: rimz::store::workflow::ScopeKind::Worktree,
+                scope: rimz::harness::schedule::task_record::ScopeKind::Worktree,
                 result,
                 kind: None,
                 target: None,
@@ -326,12 +372,11 @@ fn marks_with_a_result_show_it_as_their_run_state() {
             state: CheckoutState::Workflow { run, at },
         });
     }
+    let agents = rimz::store::workflow_run::StepAgents::new(&[], &[]);
     let mut rows = list::WorkflowRunRow::for_show(
         &[],
-        &[],
         Some((task, &record)),
-        Path::new("/repo"),
-        &BTreeMap::new(),
+        &agents,
         view.now_zoned.timestamp(),
     );
     assert_eq!(
@@ -340,15 +385,17 @@ fn marks_with_a_result_show_it_as_their_run_state() {
     );
     let json = serde_json::to_value(&rows).unwrap();
     assert_eq!(json[0]["state"], "done", "{json}");
-    let ended = rimz::ids::WorkflowRunId::new();
-    let header = rimz::store::workflow::RunHeader {
-        state: Some(rimz::store::workflow::RunState::Done),
-        ..Default::default()
-    };
-    rows.push(list::WorkflowRunRow::of_header(
+    let ended = run_record(
+        &rimz::ids::WorkflowRunId::new(),
+        &rimz::ids::FireId::new(task),
+        Path::new("/repo/ended"),
+        "done",
+        "gate",
+        30,
+    );
+    rows.push(list::WorkflowRunRow::of_record(
         &ended,
-        &header,
-        Path::new("/repo"),
+        &agents,
         view.now_zoned.timestamp(),
     ));
     #[derive(clap::Parser)]
@@ -357,13 +404,13 @@ fn marks_with_a_result_show_it_as_their_run_state() {
         globals: GlobalFlags,
     }
     let globals = <Flags as clap::Parser>::parse_from(["rimz"]).globals;
-    let ended = [(ended, header)];
-    name_workflow_runs(&mut rows, &[], &ended, Path::new("/repo"), &globals);
-    assert_eq!(
-        rows.iter()
-            .map(|row| row.command.is_some())
-            .collect::<Vec<_>>(),
-        [false, false, false, false, false, true]
+    name_workflow_runs(&mut rows, Path::new("/repo"), &globals);
+    assert!(
+        rows.iter().all(|row| row
+            .command
+            .as_deref()
+            .is_some_and(|command| command.contains(&format!("workflow show {}", row.id)))),
+        "every row is named by its id"
     );
     rows.pop();
     view.workflow_runs.extend(rows);
@@ -372,10 +419,10 @@ fn marks_with_a_result_show_it_as_their_run_state() {
         assert!(text.contains(count), "{text}");
     }
     assert!(!text.contains("completed"), "{text}");
-    let CheckoutState::Workflow { run, .. } = &view.worktrees[7].state else {
+    let CheckoutState::Workflow { run, .. } = &view.worktrees[6].state else {
         panic!("workflow fixture");
     };
-    assert!(text.contains(&format!("{run}  failed")), "{text}");
+    assert!(text.contains(&format!("{}  failed", run.short())), "{text}");
 }
 
 #[test]
@@ -388,12 +435,7 @@ fn workflow_runs_table_omits_worktree_runs_including_folded_rows() {
     let text = show_text(&view);
     assert!(text.contains("\nRUNS\n"), "{text}");
     for run in &view.workflow_runs {
-        let subject = if run.state == "gone" {
-            run.id.to_string()
-        } else {
-            format!("review#{}", run.state)
-        };
-        assert_eq!(text.matches(&subject).count(), 1, "{text}");
+        assert_eq!(text.matches(run.id.as_str()).count(), 1, "{text}");
     }
     assert!(text.contains("gone"), "{text}");
 }
@@ -1081,7 +1123,8 @@ fn worktrees_order_counts_terms_and_fold_lines() {
         .find(|line| line.starts_with("  newer "))
         .unwrap();
     assert!(
-        launched.contains("review#newer  failed · gate") && !launched.contains("✓"),
+        launched.contains(&format!("{}  failed · gate", tail_of(&view, "newer")))
+            && !launched.contains("✓"),
         "{text}"
     );
     let fired = table
@@ -1090,9 +1133,10 @@ fn worktrees_order_counts_terms_and_fold_lines() {
         .unwrap();
     assert!(fired.contains("fired · no run yet"), "{text}");
     assert!(
-        table.contains(
-            "… 4 launched: 2 done · 1 canceled · 1 gone · newest success review#success 1m ago"
-        ),
+        table.contains(&format!(
+            "… 4 launched: 2 done · 1 canceled · 1 gone · newest success {} 1m ago",
+            run_of(&view, "success")
+        )),
         "{text}"
     );
     assert!(
@@ -1155,7 +1199,10 @@ fn worktrees_all_unfolds_launched_rows() {
             && table.find("  paused ").unwrap() < table.find("  older ").unwrap(),
         "{text}"
     );
-    assert!(table.contains("review#ended  canceled"), "{text}");
+    assert!(
+        table.contains(&format!("{}  canceled", tail_of(&view, "ended"))),
+        "{text}"
+    );
     for row in &view.worktrees {
         assert!(table.contains(&format!("  {} ", row.name)), "{text}");
     }
@@ -1205,9 +1252,10 @@ fn worktrees_launched_fold_counts_only_folded_runs() {
     let view = worktree_view();
     let text = show_text(&view);
     assert!(
-        text.contains(
-            "… 4 launched: 2 done · 1 canceled · 1 gone · newest success review#success 1m ago"
-        ),
+        text.contains(&format!(
+            "… 4 launched: 2 done · 1 canceled · 1 gone · newest success {} 1m ago",
+            run_of(&view, "success")
+        )),
         "{text}"
     );
 }
@@ -1239,7 +1287,8 @@ fn worktrees_columns_follow_rendered_rows() {
         .find(|line| line.starts_with("  newer "))
         .unwrap();
     assert!(
-        launched.contains("review#newer  failed") && !launched.contains("armed"),
+        launched.contains(&format!("{}  failed", tail_of(&view, "newer")))
+            && !launched.contains("armed"),
         "{text}"
     );
     view.worktrees.retain(|row| row.name == "ready");
@@ -3329,7 +3378,7 @@ fn stale_tail_names_row_counts_and_counts_only_rowless_fires_while_running() {
 
 #[test]
 fn a_fire_skipped_behind_a_lock_free_run_names_no_lock() {
-    let holder = task_run("active", "c", "gate", 20);
+    let holder = task_run("running", "c", "gate", 20);
     let mut refused = scheduled(30, LoopRunResult::Overlapped);
     refused.blocking_run = Some(holder.id.clone());
     let records = [scheduled(10, LoopRunResult::Failed), refused];
@@ -4475,27 +4524,22 @@ fn sweep_record() -> rimz::harness::schedule::task_record::TaskRecord {
     }
 }
 
-fn task_run(state: &str, lane: &str, node: &str, second: i64) -> rimz::store::workflow::RunRecord {
-    let at = Timestamp::from_second(second).unwrap();
-    let terminal = !matches!(state, "active" | "parked");
-    serde_json::from_value(serde_json::json!({
-        "version": rimz::store::workflow::VERSION, "id": rimz::ids::WorkflowRunId::new(), "workflow": "review",
-        "task": "sweep", "loop_fire": rimz::ids::FireId::new(sweep_id()), "spec_dir": "/spec",
-        "scope": { "kind": "worktree", "path": format!("/repo/{lane}") },
-        "project_root": "/repo", "created_at": at, "state": state, "node": node,
-        "entered_at": at, "terminal_at": terminal.then_some(at),
-        "visits": {}, "deadline_fired": false, "next_seq": 1,
-    }))
-    .unwrap()
+fn task_run(state: &str, lane: &str, step: &str, second: i64) -> rimz::store::workflow_run::Record {
+    run_record(
+        &rimz::ids::WorkflowRunId::new(),
+        &rimz::ids::FireId::new(sweep_id()),
+        &PathBuf::from(format!("/repo/{lane}")),
+        state,
+        step,
+        second,
+    )
 }
 
-fn task_rows(records: &[rimz::store::workflow::RunRecord]) -> Vec<list::WorkflowRunRow> {
+fn task_rows(records: &[rimz::store::workflow_run::Record]) -> Vec<list::WorkflowRunRow> {
     let mut rows = list::WorkflowRunRow::for_show(
         records,
-        &[],
         Some((sweep_id(), &sweep_record())),
-        Path::new("/repo"),
-        &BTreeMap::new(),
+        &rimz::store::workflow_run::StepAgents::new(&[], &[]),
         Timestamp::from_second(100).unwrap(),
     );
     for row in &mut rows {
@@ -4507,12 +4551,17 @@ fn task_rows(records: &[rimz::store::workflow::RunRecord]) -> Vec<list::Workflow
 
 #[test]
 fn workflow_run_projection_lists_finished_runs_without_a_ledger_entry() {
-    let live = task_run("active", "a", "gate", 10);
+    let live = task_run("running", "a", "gate", 10);
     let done = task_run("done", "b", "merge", 30);
     let failed = task_run("failed", "c", "gate", 40);
-    let mut other = task_run("done", "d", "gate", 50);
-    other.task = Some("other".into());
-    other.loop_fire = Some(rimz::ids::FireId::new(&rimz::ids::TaskId::new()));
+    let other = run_record(
+        &rimz::ids::WorkflowRunId::new(),
+        &rimz::ids::FireId::new(&rimz::ids::TaskId::new()),
+        Path::new("/repo/d"),
+        "done",
+        "gate",
+        50,
+    );
     let rows = task_rows(&[done.clone(), live.clone(), failed.clone(), other]);
     let json = serde_json::to_value(&rows).unwrap();
     let ids = json
@@ -4527,12 +4576,12 @@ fn workflow_run_projection_lists_finished_runs_without_a_ledger_entry() {
         "{json}"
     );
     assert!(json[0].get("terminal_at").is_none(), "{json}");
-    for (row, state, node, at) in [
-        (&json[1], "failed", "gate", 40),
-        (&json[2], "done", "merge", 30),
-    ] {
+    for (row, state, at) in [(&json[1], "failed", 70), (&json[2], "done", 60)] {
         assert_eq!(row["state"], state, "{json}");
-        assert_eq!(row["node"], node, "{json}");
+        assert!(
+            row.get("step").is_none(),
+            "an ended run has no open step: {json}"
+        );
         assert_eq!(
             row["terminal_at"],
             serde_json::json!(Timestamp::from_second(at).unwrap()),
@@ -4556,7 +4605,7 @@ fn workflow_runs_fold_finished_rows_and_cap_them_by_runs() {
     let mut view = workflow_view();
     view.worktrees.clear();
     view.entry.each_worktree = false;
-    let live = task_run("active", "x", "gate", 5);
+    let live = task_run("running", "x", "gate", 5);
     let records = [
         live.clone(),
         task_run("done", "a", "merge", 70),
@@ -4626,7 +4675,7 @@ fn workflow_logs(records: &[LoopRunRecord], runs: &[list::WorkflowRunRow], faile
 fn workflow_log_blocks_show_their_runs_state_and_command() {
     let failed = task_run("failed", "a", "gate", 40);
     let done = task_run("done", "b", "merge", 50);
-    let holder = task_run("active", "c", "gate", 20);
+    let holder = task_run("running", "c", "gate", 20);
     let gone = rimz::ids::WorkflowRunId::new();
     let runs = task_rows(&[failed.clone(), done.clone(), holder.clone()]);
     let naming = |mut record: LoopRunRecord, id: &rimz::ids::WorkflowRunId| {
@@ -4641,9 +4690,9 @@ fn workflow_log_blocks_show_their_runs_state_and_command() {
     ];
     let text = workflow_logs(&records, &runs, false);
     for (id, state) in [
-        (&failed.id, "failed at gate"),
-        (&done.id, "done at merge"),
-        (&holder.id, "active at gate"),
+        (&failed.id, "failed · gate failed"),
+        (&done.id, "done"),
+        (&holder.id, "running at step 1"),
     ] {
         assert!(text.contains(&format!("  run: {id} · {state}")), "{text}");
         assert!(
@@ -4663,14 +4712,14 @@ fn workflow_log_blocks_show_their_runs_state_and_command() {
 
 #[test]
 fn workflow_log_overlap_names_its_blocking_run() {
-    let holder = task_run("active", "c", "gate", 20);
+    let holder = task_run("running", "c", "gate", 20);
     let runs = task_rows(std::slice::from_ref(&holder));
     for result in [LoopRunResult::Overlapped, LoopRunResult::Deferred] {
         let mut record = scheduled(30, result);
         record.blocking_run = Some(holder.id.clone());
         let text = workflow_logs(std::slice::from_ref(&record), &runs, false);
         assert!(
-            text.contains(&format!("  blocked by: {} · active at gate", holder.id)),
+            text.contains(&format!("  blocked by: {} · running at step 1", holder.id)),
             "{text}"
         );
         assert_eq!(

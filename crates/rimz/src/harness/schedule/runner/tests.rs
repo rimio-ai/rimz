@@ -424,7 +424,10 @@ fn scheduled_workflow_rechecks_launch_memory_under_early_and_late_run_locks() {
                 let (task, record) = records.bind(&binding);
                 record.marks.insert(
                     root.path().to_owned(),
-                    FireMark::open(&task, crate::store::workflow::ScopeKind::Worktree),
+                    FireMark::open(
+                        &task,
+                        crate::harness::schedule::task_record::ScopeKind::Worktree,
+                    ),
                 );
             })
             .unwrap();
@@ -721,14 +724,18 @@ fn check_room_hook_precedes_the_run_and_carries_the_rows_checkout() {
     assert_eq!(calls, 1);
     assert_eq!(done.record.result, LoopRunResult::Launched);
     let state = StatePaths::for_project_root(&project_root).unwrap();
-    let run = crate::store::workflow::live_runs(&state)
+    let run = crate::store::workflow_run::list(&state)
         .unwrap()
         .into_iter()
         .find(|run| done.record.run_id.as_deref() == Some(run.id.as_str()))
         .expect("the launched run is recorded");
-    assert_eq!(run.task.as_deref(), Some("room-check"));
+    assert!(
+        matches!(&run.starter, crate::store::workflow_run::Starter::Task { task, .. } if task == "room-check"),
+        "{:?}",
+        run.starter
+    );
     assert_eq!(
-        run.scope.path, worktree_root,
+        run.checkout, worktree_root,
         "the row's dir is the run's checkout"
     );
 }
@@ -959,18 +966,15 @@ fn assert_sealed_evidence_names_the_served_trigger(name: &str, switch: TriggerSw
         done.record
     );
     let state = StatePaths::for_project_root(root.path()).unwrap();
-    let run = crate::store::workflow::live_runs(&state)
+    let run = crate::store::workflow_run::list(&state)
         .unwrap()
         .into_iter()
         .find(|run| done.record.run_id.as_deref() == Some(run.id.as_str()))
         .expect("created workflow run");
-    assert_eq!(run.prompt, None, "the evidence is the fire's, not a prompt");
-    let evidence = run
-        .fire
-        .as_ref()
-        .and_then(|fire| fire.evidence())
-        .unwrap_or_default()
-        .to_owned();
+    let crate::store::workflow_run::Starter::Task { evidence, .. } = run.starter else {
+        panic!("the fire starts the run: {:?}", run.starter)
+    };
+    let evidence = evidence.unwrap_or_default();
     let signal = done.record.signal.as_ref().unwrap();
     let shown = format!("sealed evidence:\n{evidence}\nrecord signal: {signal:?}");
     assert_eq!(signal.payload["env"], env, "{shown}");
@@ -1465,21 +1469,17 @@ fn a_placed_workflow_task_sees_a_hand_started_run_in_its_worktree() {
     let tree =
         crate::worktree::worktree_path(&root, &MachineConfig::default().agents.worktree, "deps")
             .unwrap();
-    let start = |scope: &Path, once: bool| {
-        let run: crate::store::workflow::RunRecord = serde_json::from_value(serde_json::json!({
-            "version":crate::store::workflow::VERSION, "id":crate::ids::WorkflowRunId::new(),
-            "workflow":"smoke", "project_root":root,
-            "scope":{"kind":"worktree","path":scope},
-            "created_at":"2026-01-01T00:00:00Z", "state":"active", "node":"check",
-            "entered_at":"2026-01-01T00:00:00Z", "deadline_fired":false,
-            "next_seq":1, "visits":{}, "once":once
-        }))
-        .unwrap();
-        let guard = crate::disk::lock::WorkspaceLock::acquire(&state.workspace_lock).unwrap();
-        crate::store::workflow::initialize(&state, &run, &guard).unwrap();
+    let start = |scope: &Path| {
+        let run = crate::store::workflow_run::Record {
+            origin: crate::store::workflow_run::Origin::Name("smoke".to_owned()),
+            ..crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), scope)
+        };
+        let paths = state.workflow_run(&run.id);
+        std::fs::create_dir_all(&paths.home).unwrap();
+        std::fs::write(&paths.record, serde_json::to_vec(&run).unwrap()).unwrap();
         run.id
     };
-    start(&root, false);
+    start(&root);
     assert!(
         fire.core
             .hand_started_run(&state, "smoke")
@@ -1487,15 +1487,7 @@ fn a_placed_workflow_task_sees_a_hand_started_run_in_its_worktree() {
             .is_none()
     );
     std::fs::create_dir_all(&tree).unwrap();
-    start(&tree.canonicalize().unwrap(), true);
-    assert!(
-        fire.core
-            .hand_started_run(&state, "smoke")
-            .unwrap()
-            .is_none(),
-        "a live try does not block the fire"
-    );
-    let held = start(&tree.canonicalize().unwrap(), false);
+    let held = start(&tree.canonicalize().unwrap());
     assert_eq!(
         fire.core
             .hand_started_run(&state, "smoke")

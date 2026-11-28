@@ -1,7 +1,7 @@
 //! What a loop task's fires launched that is still alive, read from the fire stamps alone:
 //! the workflow runs, supervised runs and agents whose `loop_fire` names the task.
 //!
-//! Alive is durable state: a workflow run whose state is not terminal, a supervised run whose
+//! Alive is durable state: a workflow run that has not ended, a supervised run whose
 //! status is not terminal, an agent whose launch has not ended over the audit rows (an idle
 //! agent is alive). A team is its stamped agents. The one process read is a fire's launch child
 //! (`rimz` running the task's launch), alive while the pid and start token its mark holds run,
@@ -24,7 +24,7 @@ pub struct AliveLaunch {
 /// What an alive launch is.
 #[derive(Clone, Debug)]
 pub enum Launch {
-    Workflow(Box<crate::store::workflow::RunRecord>),
+    Workflow(Box<crate::store::workflow_run::Record>),
     Supervised(Box<crate::store::run::RunRecord>),
     /// The launch's current holder row: one entry per launch id, every cell of a team apart.
     Agent(Box<AgentState>),
@@ -48,17 +48,18 @@ impl Launch {
     }
 
     /// Whether a fire of a `kind` task launched it itself, as against something that launch went
-    /// on to start: a workflow fire's launch is its child and its run (`task` set), an agent
-    /// fire's its child, its supervised runs and agents, a team fire's its child and agents.
+    /// on to start: a workflow fire's launch is its child and its run, an agent fire's its child,
+    /// its supervised runs and agents, a team fire's its child and agents.
     pub(super) fn launched_by(&self, kind: crate::config::LaunchKind) -> bool {
         use crate::config::LaunchKind;
-        match (self, kind) {
-            (Self::Child { .. }, _) | (_, LaunchKind::Shell) => true,
-            (Self::Workflow(run), LaunchKind::Workflow) => run.task.is_some(),
-            (Self::Supervised(_) | Self::Agent(_), LaunchKind::Agent)
-            | (Self::Agent(_), LaunchKind::Team) => true,
-            _ => false,
-        }
+        matches!(
+            (self, kind),
+            (Self::Child { .. }, _)
+                | (_, LaunchKind::Shell)
+                | (Self::Workflow(_), LaunchKind::Workflow)
+                | (Self::Supervised(_) | Self::Agent(_), LaunchKind::Agent)
+                | (Self::Agent(_), LaunchKind::Team)
+        )
     }
 
     /// How to address it: a run's id, a launch child's pid, or an agent's `@handle#lane` among
@@ -144,8 +145,8 @@ pub fn alive<'a>(
         }
     }
     if paths.root.exists() {
-        for run in crate::store::workflow::live_runs(paths)? {
-            if let Some(fire) = ours(run.loop_fire.as_ref()).filter(|_| !run.state.is_terminal()) {
+        for run in crate::store::workflow_run::list(paths)? {
+            if let Some(fire) = ours(run.starter.fire()).filter(|_| run.ended.is_none()) {
                 alive.push(AliveLaunch {
                     fire,
                     launch: Launch::Workflow(Box::new(run)),

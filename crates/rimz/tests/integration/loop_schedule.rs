@@ -19,12 +19,14 @@ use rimz::harness::schedule::run_log::{LoopRunMode, LoopRunRecord, LoopRunResult
 use rimz::ids::{AgentKind, AgentSessionId, MuxName, WorkspaceId};
 use rimz::store::message::MessageStatus;
 use rimz::store::run::{RunRecord, RunStatus};
+use rimz::store::workflow_run::Ending;
 
 #[cfg(target_os = "linux")]
 use crate::common::wait::wait_for_loop_runs_to_exit;
 use crate::common::wait::{
     loop_runs_path, publish_claude_5h, read_loop_run_records, reset_minute, rewrite_loop_instances,
 };
+use crate::common::workflow_run as seeded_runs;
 use crate::common::{Env, ScrubSessionEnvExt, canonical, retained_runs_refusal};
 #[path = "loop_kinds.rs"]
 mod kind_tests;
@@ -36,106 +38,6 @@ mod overlap_tests;
 mod row_tests;
 #[path = "agents_tune.rs"]
 mod tune_tests;
-
-#[test]
-fn loop_views_keep_finished_headers_without_a_current_record() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    write_loop_config(
-        &env,
-        &format!(
-            "[tasks.old]\nargs=['true']\ntimeout='1m'\ncron='0 * * * *'\nonce-per-checkout=true\nroot={:?}\n",
-            env.project_root
-        ),
-    );
-    let task = seed_task(&env, &machine_task_key("old"));
-    let fire = rimz::ids::FireId::new(&task);
-    let state = env.state_path_for(&env.project_root);
-    let id = rimz::ids::WorkflowRunId::new();
-    let home = state.finished_workflow(&id);
-    std::fs::create_dir_all(&home.home).unwrap();
-    let ended = Timestamp::now() - SignedDuration::from_mins(2);
-    let header = json!({
-        "version": rimz::store::workflow::VERSION - 1,
-        "workflow": "review", "task": "old", "loop_fire": fire, "state": "failed",
-        "project_root": env.project_root, "scope": {"path": env.project_root},
-        "node": "hold", "terminal_at": ended,
-        "outcome": {"reason": "cannot continue this run"}
-    });
-    std::fs::write(&home.record, serde_json::to_vec(&header).unwrap()).unwrap();
-    let mut report = LoopRunRecord::new("old", LoopRunResult::Failed, LoopRunMode::Scheduled, 0);
-    report.at = ended;
-    report.root = Some(env.project_root.clone());
-    report.checkout = Some(env.project_root.clone());
-    report.run_id = Some(id.to_string());
-    report.task_id = Some(task.clone());
-    report.fire = Some(fire.clone());
-    write_loop_run_records(&env, &[report]);
-    let show_command = format!("rimz workflow show {id}");
-    for text in [
-        loop_ok(&env, &["loop", "show", "old"]),
-        loop_ok(&env, &["loop", "logs", "old"]),
-    ] {
-        assert!(
-            text.contains(&format!("run: {id} · failed at hold")),
-            "{text}"
-        );
-        assert!(
-            text.contains(&show_command) && !text.contains("· gone"),
-            "{text}"
-        );
-    }
-    let shown = loop_ok(&env, &["loop", "show", "old"]);
-    assert!(shown.contains("RUNS") && shown.contains("2m"), "{shown}");
-    let json: serde_json::Value =
-        serde_json::from_str(&loop_ok(&env, &["loop", "show", "old", "--json"])).unwrap();
-    let row = json["workflow_runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["id"] == id.as_str())
-        .unwrap_or_else(|| panic!("{json}"));
-    assert_eq!(row["state"], "failed");
-    assert_eq!(row["node"], "hold");
-    assert_eq!(row["terminal_at"], json!(ended));
-    // A fire mark naming the same run must join its header, not add a second or gone row.
-    edit_task_records(&env, |tasks| {
-        tasks[task.as_str()]["marks"] = json!({env.project_root.to_str().unwrap(): {
-            "fire": fire, "at": ended, "run": id, "scope": "project"
-        }});
-    });
-    let json: serde_json::Value =
-        serde_json::from_str(&loop_ok(&env, &["loop", "show", "old", "--json"])).unwrap();
-    assert_eq!(json["workflow_runs"].as_array().unwrap().len(), 1, "{json}");
-    assert_eq!(json["workflow_runs"][0]["state"], "failed", "{json}");
-    // A mark's join is by run id even when the header has lost its task, fire or node.
-    let mut incomplete = header.clone();
-    for key in ["task", "loop_fire", "node"] {
-        incomplete.as_object_mut().unwrap().remove(key);
-    }
-    std::fs::write(&home.record, serde_json::to_vec(&incomplete).unwrap()).unwrap();
-    for text in [
-        loop_ok(&env, &["loop", "show", "old"]),
-        loop_ok(&env, &["loop", "logs", "old"]),
-    ] {
-        assert!(text.contains(&format!("run: {id} · failed\n")), "{text}");
-        assert!(text.contains(&show_command), "{text}");
-    }
-    let output = env
-        .rimz()
-        .args(["workflow", "show", id.as_str()])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    std::fs::remove_dir_all(&home.home).unwrap();
-    for text in [
-        loop_ok(&env, &["loop", "show", "old"]),
-        loop_ok(&env, &["loop", "logs", "old"]),
-    ] {
-        assert!(text.contains(&format!("run: {id} · gone")), "{text}");
-        assert!(!text.contains(&show_command), "{text}");
-    }
-}
 
 #[test]
 fn loop_show_condition_evidence_and_watch_command_are_not_repeated_or_cut() {
@@ -5014,51 +4916,48 @@ fn loop_rename_keeps_the_tasks_runs_by_their_fire_id() {
     let own = task_id(&env, "old");
     let other = rimz::ids::TaskId::new();
     let paths = env.state_path_for(&env.project_root);
-    let records: Vec<(rimz::store::workflow::RunRecord, Vec<u8>)> = {
-        let guard = rimz::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-        [
-            ("parked", Some("old"), Some(&own)),
-            ("active", Some("old"), Some(&own)),
-            ("done", Some("old"), Some(&own)),
-            ("failed", Some("old"), Some(&own)),
-            ("canceled", Some("old"), Some(&own)),
-            ("active", Some("other"), Some(&other)),
-            // An older RimZ's run of a task named `old`, which names no fire.
-            ("active", Some("old"), None),
-            ("active", None, None),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (state, task, fire))| {
-            let record: rimz::store::workflow::RunRecord = serde_json::from_value(json!({
-                "version":rimz::store::workflow::VERSION, "id":rimz::ids::WorkflowRunId::new(), "workflow":"review",
-                "task":task, "loop_fire":fire.map(rimz::ids::FireId::new), "spec_dir":"/definitions/review",
-                "prompt":null, "scope":{"kind":"worktree","path":env.project_root.join(index.to_string())},
-                "project_root":env.project_root, "created_at":"2026-01-01T00:00:00Z",
-                "state":state, "park":if state == "parked" {
-                    json!({"reason":"user","text":null,"at":"2026-01-01T00:00:00Z"})
-                } else { json!(null) },
-                "node":"pr", "entered_at":"2026-01-01T00:00:00Z", "input":null,
-                "key":null, "recheck_at":null, "wait":null, "visits":{},
-                "deadline":null, "deadline_fired":false, "next_seq":1, "attempt":null,
-                "prev_attempt":null, "terminal_at":if matches!(state, "done" | "failed" | "canceled") {
-                    json!("2026-01-01T00:00:00Z")
-                } else { json!(null) }
-            })).unwrap();
-            rimz::store::workflow::initialize(&paths, &record, &guard).unwrap();
-            let bytes = std::fs::read(paths.workflow(&record.id).record).unwrap();
-            (record, bytes)
-        })
-        .collect()
-    };
+    let records: Vec<(rimz::store::workflow_run::Record, Vec<u8>)> = [
+        (None, &own),
+        (None, &own),
+        (
+            Some(Ending::Done {
+                result: json!(null),
+            }),
+            &own,
+        ),
+        (
+            Some(Ending::Failed {
+                reason: "no".into(),
+                step: None,
+                failure: None,
+            }),
+            &own,
+        ),
+        (Some(Ending::Canceled), &own),
+        (None, &other),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (ending, task))| {
+        let starter = seeded_runs::task_starter("old", rimz::ids::FireId::new(task));
+        let record =
+            seeded_runs::record("review", &env.project_root.join(index.to_string()), starter);
+        let record = match ending {
+            Some(ending) => seeded_runs::ended(record, ending),
+            None => record,
+        };
+        seeded_runs::seed(&paths, &record);
+        let bytes = std::fs::read(paths.workflow_run(&record.id).record).unwrap();
+        (record, bytes)
+    })
+    .collect();
 
     let receipt = loop_ok(&env, &["loop", "rename", "old", "new"]);
     assert_eq!(receipt.trim(), "renamed loop task `old` to `new`");
     assert_eq!(task_id(&env, "new"), own, "the rename keeps the task's id");
-    for (_, bytes) in &records {
-        let record: rimz::store::workflow::RunRecord = serde_json::from_slice(bytes).unwrap();
+    for (record, bytes) in &records {
         assert_eq!(
-            &std::fs::read(paths.workflow(&record.id).record).unwrap(),
+            &std::fs::read(paths.workflow_run(&record.id).record).unwrap(),
             bytes
         );
     }
@@ -5066,15 +4965,14 @@ fn loop_rename_keeps_the_tasks_runs_by_their_fire_id() {
     assert!(shown.contains("RUNS"), "{shown}");
     let json: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "show", "new", "--json"])).unwrap();
-    for (index, (record, _)) in records[..2].iter().enumerate() {
-        let address = format!("review#{index}");
-        assert!(shown.contains(&address), "{shown}");
+    for (record, _) in &records[..5] {
+        assert!(shown.contains(record.id.as_str()), "{shown}");
         assert!(
             json["workflow_runs"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|row| { row["id"] == json!(record.id) && row["address"] == address }),
+                .any(|row| row["id"] == json!(record.id)),
             "{json:#}"
         );
     }
@@ -5088,7 +4986,6 @@ fn loop_rename_keeps_the_tasks_runs_by_their_fire_id() {
         assert!(!ids.contains(&json!(record.id)), "{json:#}");
     }
     let listed = loop_ok(&env, &["loop", "list"]);
-    assert!(listed.contains("NEEDS YOU"), "{listed}");
     assert!(
         listed.split_whitespace().any(|word| word == "new"),
         "{listed}"
@@ -5393,7 +5290,7 @@ fn workflow_assists(env: &Env) -> Vec<serde_json::Value> {
 fn has_home(env: &Env, record: &LoopRunRecord) -> bool {
     let state = env.state_path_for(&env.project_root);
     let id = record.run_id.as_deref().expect("run id").parse().unwrap();
-    state.workflow(&id).home.exists() || state.finished_workflow(&id).home.exists()
+    state.workflow_run(&id).home.exists()
 }
 
 /// Wait until the quiet run a row names has no home: its collection writes the task's quiet
@@ -5595,17 +5492,8 @@ fn quiet_fires_leave_only_their_summary_until_a_failure_or_a_one_shot_keeps_them
         .filter(|row| row.task == "solo")
         .collect();
     assert_eq!(rows.len(), 1, "{rows:?}");
-    // The run moves to the finished directory after its report.
-    let state = env.state_path_for(&env.project_root);
-    let solo_id = solo.run_id.as_deref().unwrap().parse().unwrap();
-    let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
-    while !state.finished_workflow(&solo_id).home.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "the one-shot's run never finished"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    // The run strikes its report after the row lands.
+    wait_until_finished(&env, &solo);
 }
 
 #[cfg(unix)]
@@ -5685,298 +5573,6 @@ fn a_run_collected_before_its_launch_memory_is_remembered_only_when_it_succeeded
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn a_stranded_task_run_reports_one_failed_row_without_a_strike_and_retries_a_lost_report_and_release()
- {
-    let env = Env::new();
-    env.record(&env.project_root);
-    crate::common::room::seed_sidebar_heartbeat(
-        &env.runtime_paths(),
-        MuxName::Zellij,
-        &env.resolve_workspace(&env.project_root).session_name,
-        "strand",
-    );
-    let state = env.state_path_for(&env.project_root);
-    let notices = env.project_root.join("notices.log");
-    std::fs::write(
-        env.rimz_home().join("config.toml"),
-        format!(
-            "[notifications]\ncommand = '''printf '%s|%s\\n' \"$RIMZ_NOTIFY_KIND\" \
-             \"$RIMZ_NOTIFY_BODY\" >> '{}' '''\n",
-            notices.display()
-        ),
-    )
-    .unwrap();
-    let gate = env.home_root.join("strand-gate");
-    let hold = format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display());
-    write_loop_config(
-        &env,
-        &format!(
-            "[tasks.strand]\nargs = ['sh', '-c', {hold:?}]\ntimeout = '1h'\nroot = {:?}\n\
-             when = [\"pr=open\"]\nrepeat = true\nonce-per-checkout = true\n",
-            env.project_root
-        ),
-    );
-    let evidence =
-        json!({"when":"pr=open", "hold":null, "held_ms":0, "readings":{"pr":"open"}}).to_string();
-    let output = env
-        .rimz()
-        .args(["loop", "run", "strand", "--condition-json", &evidence])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let remembered = || holds_a_checkout(&env, "strand");
-    let id: rimz::ids::WorkflowRunId = fired_record(&env, "strand")
-        .run_id
-        .expect("in-flight run id")
-        .parse()
-        .unwrap();
-    let paths = state.workflow(&id);
-    let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
-    loop {
-        let record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
-        // The host's last write before the check runs publishes its child.
-        if record["node"] == "command" && record["attempt"]["child"]["pid"].is_u64() && remembered()
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the run never held: {record}");
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    // An older RimZ rewrote the run while its check ran.
-    let older = rimz::store::workflow::VERSION - 1;
-    rewrite_live_record(&state, &id, |record| record["version"] = json!(older));
-    let rows_before = read_loop_run_records(&env).len();
-    // A record holding no JSON object, which owes no report, is set aside by the same pass.
-    let aside = rimz::ids::WorkflowRunId::new();
-    std::fs::create_dir_all(state.workflow(&aside).home).unwrap();
-    std::fs::write(state.workflow(&aside).record, "corrupt").unwrap();
-    let diag_log = rimz::diag::DiagSink::under(
-        state.root.clone(),
-        state.workspace_id.clone(),
-        "rimz-test",
-        None,
-    )
-    .log_path()
-    .unwrap();
-
-    // The loop history cannot be appended: the report stays owed and the run stays live.
-    let log = loop_runs_path(&env);
-    let kept = log.with_extension("kept");
-    let had_log = std::fs::rename(&log, &kept).is_ok();
-    std::fs::create_dir_all(&log).unwrap();
-    loop_ok(&env, &["workflow", "reconcile"]);
-    let live: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
-    assert_eq!(
-        (&live["state"], &live["stranded"], &live["loop_report"]),
-        (&json!("failed"), &json!(true), &json!("owed")),
-        "{live}"
-    );
-    // The run stays live, so the pass that moves it tells the user; the notice names only the
-    // run the pass moved, which owed no report.
-    let read_notices = |count: usize| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let text = std::fs::read_to_string(&notices).unwrap_or_default();
-            if text.lines().count() >= count {
-                break text;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "no workflow_ended notice: {text}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
-    let notice = read_notices(1);
-    assert_eq!(
-        notice,
-        format!(
-            "workflow_ended|1 workflow run this RimZ cannot continue was ended as failed: 1 \
-             whose record holds no JSON object. Inspect with `rimz --root ~/project workflow show {aside}`.\n"
-        )
-    );
-    let diag = std::fs::read_to_string(&diag_log).unwrap();
-    let ended: Vec<&str> = diag
-        .lines()
-        .filter(|line| line.contains("\"workflow_runs_ended\""))
-        .collect();
-    assert_eq!(ended.len(), 1, "{diag}");
-    assert!(
-        ended[0].contains(&format!("\"runs\":[\"{aside}\"]")) && !ended[0].contains("unreported"),
-        "{diag}"
-    );
-    // An unrelated supervised-run record that does not decode fails every release.
-    let corrupt = state.runs_dir.join("corrupt.json");
-    std::fs::create_dir_all(&state.runs_dir).unwrap();
-    std::fs::write(&corrupt, "{").unwrap();
-
-    // Once the history can be appended, the next pass lands one row and frees the task's launch
-    // memory, but the failed release keeps the run live and unannounced.
-    std::fs::remove_dir(&log).unwrap();
-    if had_log {
-        std::fs::rename(&kept, &log).unwrap();
-    }
-    let (_, stderr) = loop_ok_with_stderr(&env, &["workflow", "reconcile"]);
-    assert!(
-        stderr.contains(&format!(
-            "warning: could not release the agents of workflow run `{id}`, so it stays live for \
-             the next pass: "
-        )),
-        "{stderr}"
-    );
-    let rows = read_loop_run_records(&env);
-    let added = &rows[rows_before..];
-    assert_eq!(added.len(), 1, "{added:?}");
-    assert_eq!(added[0].result, LoopRunResult::Failed, "{:?}", added[0]);
-    assert_eq!(added[0].run_id.as_deref(), Some(id.as_str()));
-    assert!(
-        format!("{:?}", added[0]).contains("this RimZ cannot continue the run"),
-        "{:?}",
-        added[0]
-    );
-    assert!(
-        !read_loop_strikes(&env).contains_key(&machine_task_key("strand")),
-        "a stranded run strikes no task"
-    );
-    assert!(!remembered(), "a stranded run keeps no launch memory");
-    assert!(paths.home.exists(), "a run whose release failed stays live");
-    // The run still live reads as the failed run it is, not as gone.
-    let show = loop_ok(&env, &["loop", "show", "strand"]);
-    assert!(
-        show.contains(&format!("{id} · failed")) && !show.contains("· gone"),
-        "{show}"
-    );
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(
-        std::fs::read_to_string(&notices).unwrap(),
-        notice,
-        "a run still live is announced by no pass"
-    );
-
-    // Once its agents can be released, the next pass moves the run and tells the user once.
-    std::fs::remove_file(&corrupt).unwrap();
-    let (_, stderr) = loop_ok_with_stderr(&env, &["workflow", "reconcile"]);
-    assert!(!stderr.contains("warning:"), "{stderr}");
-    let notice = read_notices(2).lines().nth(1).unwrap().to_owned();
-    assert!(
-        notice.starts_with(&format!(
-            "workflow_ended|1 workflow run this RimZ cannot continue was ended as failed: 1 \
-             written by an older RimZ (record version {older}). Inspect with `"
-        )) && notice.trim_end().ends_with(" loop list`."),
-        "{notice}"
-    );
-    // A command run holds no agent, and its report landed.
-    assert!(
-        !notice.contains("agents") && !notice.contains("loop report"),
-        "{notice}"
-    );
-    assert!(!paths.home.exists(), "the released run moved");
-    let finished: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(state.finished_workflow(&id).record).unwrap())
-            .unwrap();
-    assert_eq!(finished["loop_report"], "sent", "{finished}");
-    loop_ok(&env, &["workflow", "reconcile"]);
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(
-        std::fs::read_to_string(&notices).unwrap().lines().count(),
-        2,
-        "one notice for each pass that moved a run"
-    );
-    assert_eq!(read_loop_run_records(&env).len(), rows_before + 1);
-    std::fs::write(&gate, "").unwrap();
-}
-
-#[test]
-fn a_run_whose_record_lost_engaged_continues_and_is_kept() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    let state = env.state_path_for(&env.project_root);
-    let mut config = String::new();
-    // `old` stands for a record an older RimZ created: no `engaged`, no sealed fire facts.
-    // `rewritten` for one an older RimZ rewrote mid-run, dropping the `engaged` it did not know.
-    for (task, stripped) in [
-        ("old", &["engaged", "fire_facts"][..]),
-        ("rewritten", &["engaged"][..]),
-    ] {
-        let gate = env.home_root.join(format!("{task}-gate"));
-        let hold = format!(
-            "while [ ! -e {} ]; do sleep 0.05; done; printf released",
-            gate.display()
-        );
-        config.push_str(&format!(
-            "[tasks.{task}]\nargs = ['sh', '-c', {hold:?}]\ntimeout = '1h'\nroot = {:?}\n\
-             cron = '0 * * * *'\n",
-            env.project_root
-        ));
-        write_loop_config(&env, &config);
-        loop_ok(&env, &["loop", "fire", task]);
-        let id: rimz::ids::WorkflowRunId = fired_record(&env, task)
-            .run_id
-            .expect("in-flight run id")
-            .parse()
-            .unwrap();
-        let paths = state.workflow(&id);
-        // The host's last write before the check runs publishes its child: strip the fields
-        // after it, while the hold check runs, as the older binary's write would.
-        let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
-        let record = loop {
-            let record: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
-            if record["node"] == "command" && record["attempt"]["child"]["pid"].is_u64() {
-                break record;
-            }
-            assert!(Instant::now() < deadline, "{task} never held: {record}");
-            std::thread::sleep(Duration::from_millis(25));
-        };
-        assert_eq!(record["engaged"], false, "{record}");
-        // A run in flight is its launched row, in `loop show --json` as in the text.
-        let in_flight: serde_json::Value =
-            serde_json::from_str(&loop_ok(&env, &["loop", "show", task, "--json"])).unwrap();
-        assert_eq!(
-            (
-                &in_flight["runs"][0]["result"],
-                &in_flight["runs"][0]["run_id"]
-            ),
-            (&json!("launched"), &json!(id.as_str())),
-            "{in_flight}"
-        );
-        assert!(
-            loop_ok(&env, &["loop", "show", task]).contains("launched"),
-            "{task}"
-        );
-        rewrite_live_record(&state, &id, |record| {
-            for field in stripped {
-                record.as_object_mut().unwrap().remove(*field);
-            }
-        });
-        std::fs::write(&gate, "").unwrap();
-
-        let report = wait_for_loop_report(&env, task);
-        assert_eq!(
-            report.result,
-            LoopRunResult::Completed,
-            "{task}: {report:?}"
-        );
-        assert!(quiet_fires(&env, task).is_none(), "{task}");
-        wait_until_finished(&env, &report);
-        assert_definition_in_home(&env, &report, true);
-        let rows = read_loop_run_records(&env)
-            .into_iter()
-            .filter(|row| row.task == task)
-            .collect::<Vec<_>>();
-        assert_eq!(rows.len(), 1, "{task}: {rows:?}");
-        let finished: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(state.finished_workflow(&id).record).unwrap())
-                .unwrap();
-        assert_eq!(finished["state"], "done", "{task}: {finished}");
-        assert!(finished.get("engaged").is_none(), "{task}: {finished}");
-    }
-}
-
 #[test]
 fn loop_check_outcomes_report_once_and_render_from_their_runs() {
     let env = Env::new();
@@ -6033,7 +5629,7 @@ fn loop_check_outcomes_report_once_and_render_from_their_runs() {
     let show = loop_ok(&env, &["loop", "show", "history"]);
     assert!(
         show.contains("LAST RUN — ✗ failed")
-            && show.contains("command: fail · exit 127")
+            && show.contains("the command exited 127")
             && show.contains("broken"),
         "{show}"
     );
@@ -6047,77 +5643,6 @@ fn loop_check_outcomes_report_once_and_render_from_their_runs() {
         failed.contains("broken") && !failed.contains("healthy"),
         "{failed}"
     );
-}
-
-/// A fired run whose generated definition stops parsing while its command runs ends failed,
-/// and its saved history keeps the command's row with one line naming the unreadable definition.
-#[test]
-fn a_fired_run_ended_by_its_unparsable_definition_saves_its_rows() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    let go = env.home_root.join("go");
-    let script = format!(
-        "while [ ! -e {} ]; do sleep 0.05; done; printf boom; exit 1",
-        go.display()
-    );
-    loop_ok(
-        &env,
-        &[
-            "loop",
-            "add",
-            "unread",
-            "--cron",
-            "0 * * * *",
-            "--",
-            "sh",
-            "-c",
-            &script,
-        ],
-    );
-    // A live room: the fire births no sidebar, whose first tick would advance the run and
-    // close it on the broken definition before the command exits.
-    crate::common::room::seed_sidebar_heartbeat(
-        &env.runtime_paths(),
-        MuxName::Tmux,
-        &env.resolve_workspace(&env.project_root).session_name,
-        "unread",
-    );
-    let mut fire = env.rimz().args(["loop", "run", "unread"]).spawn().unwrap();
-    let state = env.state_path_for(&env.project_root);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let run = loop {
-        let live = rimz::store::workflow::live_runs(&state).unwrap_or_default();
-        // The command has started under the definition as it read then.
-        if let Some(run) = live.into_iter().find(|run| {
-            run.task.as_deref() == Some("unread")
-                && run
-                    .attempt
-                    .as_ref()
-                    .is_some_and(|attempt| attempt.child.is_some())
-        }) {
-            break run;
-        }
-        assert!(Instant::now() < deadline, "the fire started no command");
-        std::thread::sleep(Duration::from_millis(25));
-    };
-    let paths = state.workflow(&run.id);
-    std::fs::write(
-        run.definition_dir(&paths).join("workflow.toml"),
-        "[workflow",
-    )
-    .unwrap();
-    std::fs::write(&go, "").unwrap();
-    assert!(fire.wait().unwrap().success());
-    let report = wait_for_loop_report(&env, "unread");
-    assert_eq!(report.result, LoopRunResult::Failed, "{report:?}");
-    wait_until_finished(&env, &report);
-    let saved = std::fs::read_to_string(state.finished_workflow(&run.id).history()).unwrap();
-    assert!(saved.contains(" command said fail"), "{saved}");
-    assert!(
-        saved.contains("its definition could not be read"),
-        "{saved}"
-    );
-    assert_eq!(saved.matches("TOML parse error").count(), 1, "{saved}");
 }
 
 #[cfg(unix)]
@@ -6169,14 +5694,14 @@ fn loop_scheduled_one_shot_consumption_follows_preflight_boundary() {
     // detached run may already have ended, so a live run counts in any state. Its report row is
     // written before its home leaves the live directory, so reading the row second misses neither.
     let state = dispatch.state_path_for(&dispatch.project_root);
-    let runs = rimz::store::workflow::live(&state).unwrap();
+    let runs = rimz::store::workflow_run::list(&state).unwrap();
+    let task = task_id(&dispatch, "dispatch-fails");
     assert!(
-        runs.iter().any(|run| matches!(
-            rimz::store::workflow::load(&run.paths),
-            Ok(record) if record.ran_for(&task_id(&dispatch, "dispatch-fails"))
-        )) || read_loop_run_records(&dispatch)
-            .iter()
-            .any(|row| row.task == "dispatch-fails" && row.run_id.is_some()),
+        runs.iter()
+            .any(|run| rimz::harness::schedule::attention::started_by(run, &task))
+            || read_loop_run_records(&dispatch)
+                .iter()
+                .any(|row| row.task == "dispatch-fails" && row.run_id.is_some()),
         "no run for the spent one-shot: {runs:?}"
     );
 }
@@ -7883,27 +7408,17 @@ fn fired_record(env: &Env, task: &str) -> LoopRunRecord {
 /// its run `Sent` only after the history row, the strike, any auto-disable, and the strike-out
 /// notice, so the row alone can be read before the state that follows it.
 fn wait_for_loop_reports_sent(env: &Env, task: &str, runs: usize) {
-    use rimz::store::workflow::ReportMark;
     let task = &task_id(env, task);
     let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
     loop {
         let store = env.store();
-        let state = store.paths();
-        let mut records = rimz::store::workflow::live_runs(state).unwrap_or_default();
-        // A run whose report was sent has left the live directory but still counts.
-        for paths in state.finished_workflow_runs().unwrap_or_default() {
-            records.extend(rimz::store::workflow::load(&paths));
-        }
-        let reports: Vec<_> = records
+        let reports: Vec<_> = rimz::store::workflow_run::list(store.paths())
+            .unwrap_or_default()
             .into_iter()
-            .filter(|run| run.ran_for(task))
-            .map(|run| (run.state, run.report))
+            .filter(|run| rimz::harness::schedule::attention::started_by(run, task))
+            .map(|run| (run.ended.is_some(), run.report))
             .collect();
-        if reports.len() == runs
-            && reports
-                .iter()
-                .all(|(_, report)| *report == ReportMark::Sent)
-        {
+        if reports.len() == runs && reports.iter().all(|&(ended, owed)| ended && !owed) {
             return;
         }
         assert!(
@@ -7917,68 +7432,33 @@ fn wait_for_loop_reports_sent(env: &Env, task: &str, runs: usize) {
     }
 }
 
-/// The journal of the run a loop row names, rendered for substring checks.
-/// A workflow run's home wherever it lives now: an ended run leaves the live directory.
+/// A workflow run's home.
 fn run_paths(
     env: &Env,
     root: &Path,
     id: &rimz::ids::WorkflowRunId,
-) -> rimz::disk::paths::WorkflowPaths {
-    let state = env.state_path_for(root);
-    rimz::store::workflow::find(&state, id)
-        .unwrap()
-        .map_or_else(|| state.workflow(id), |found| found.paths)
+) -> rimz::disk::paths::WorkflowRunPaths {
+    env.state_path_for(root).workflow_run(id)
 }
 
-/// A finished run's home holds no copy of a deployed definition; an inline run keeps the one
-/// generated at its fire under `definition/`.
-fn assert_definition_in_home(env: &Env, record: &LoopRunRecord, inline: bool) {
-    let state = env.state_path_for(&env.project_root);
-    let id = record.run_id.as_deref().expect("run id").parse().unwrap();
-    let home = state.finished_workflow(&id);
-    assert!(
-        !home.home.join("workflow.toml").exists(),
-        "{}",
-        home.home.display()
-    );
-    assert_eq!(
-        home.definition.join("workflow.toml").is_file(),
-        inline,
-        "{}",
-        home.home.display()
-    );
-}
-
-/// Rewrite the live record of run `id` through `edit` as another RimZ would: read, edit and
-/// atomic publish under the workspace lock, so no engine load-modify-write straddles it.
-fn rewrite_live_record(
-    state: &rimz::StatePaths,
-    id: &rimz::ids::WorkflowRunId,
-    edit: impl FnOnce(&mut serde_json::Value),
-) {
-    let _guard = rimz::disk::lock::WorkspaceLock::acquire(&state.workspace_lock).unwrap();
-    let record = state.workflow(id).record;
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
-    edit(&mut value);
-    rimz::disk::atomic::write_temp_then_rename(&record, &value).unwrap();
-}
-
-/// Wait until the run a report names has moved to the finished directory: a view that reads its
-/// home mid-move finds neither copy.
+/// Wait until the run a report names has struck its report: the report row lands before the
+/// record says so.
 fn wait_until_finished(env: &Env, record: &LoopRunRecord) {
-    let state = env.state_path_for(&env.project_root);
-    let id = record.run_id.as_deref().expect("run id").parse().unwrap();
+    let id = record.run_id.as_deref().expect("run id");
+    let paths = run_paths(env, &env.project_root, &id.parse().unwrap());
     let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
-    while !state.finished_workflow(&id).record.exists() {
+    while !rimz::store::workflow_run::load(&paths)
+        .ok()
+        .flatten()
+        .is_some_and(|run| run.ended.is_some() && !run.report)
+    {
         assert!(Instant::now() < deadline, "run {id} never finished");
         std::thread::sleep(Duration::from_millis(25));
     }
 }
 
-/// A run's state, journal and check logs; for a quiet run, which left no home, the output its
-/// task's quiet summary stored. A home caught between the live and the finished directory is
-/// read again.
+/// A run's record and journal; for a quiet run, which left no home, the output its task's quiet
+/// summary stored. A home caught mid-write is read again.
 fn loop_run_journal(env: &Env, root: &Path, record: &LoopRunRecord) -> String {
     let id = record.run_id.as_deref().expect("run id").parse().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -8000,26 +7480,13 @@ fn loop_run_journal(env: &Env, root: &Path, record: &LoopRunRecord) -> String {
     }
 }
 
-/// A run home's state, journal and check logs, read whole or not at all.
-fn read_run_home(paths: &rimz::disk::paths::WorkflowPaths) -> anyhow::Result<String> {
-    let journal = rimz::store::workflow::journal(paths)?;
-    // A check's output lives in the log its evaluation names.
-    let logs = journal
-        .iter()
-        .filter_map(|entry| match &entry.event {
-            rimz::store::workflow::JournalEvent::Evaluation { object, .. } => object
-                .get("log")
-                .and_then(|log| log.as_str())
-                .map(Path::new),
-            _ => None,
-        })
-        .map(std::fs::read_to_string)
-        .collect::<std::io::Result<String>>()?;
-    let run = rimz::store::workflow::load(paths)?;
-    Ok(format!(
-        "{:?} node={} input={:?} wait={:?} attempt={:?}\n{journal:?}\n{logs}",
-        run.state, run.node, run.input, run.wait, run.attempt
-    ))
+/// A run home's record, journal and answers, read whole or not at all.
+fn read_run_home(paths: &rimz::disk::paths::WorkflowRunPaths) -> anyhow::Result<String> {
+    let run = rimz::store::workflow_run::load(paths)?
+        .ok_or_else(|| anyhow::anyhow!("no record at {}", paths.record.display()))?;
+    let journal = rimz::store::workflow_run::journal(paths, &run)?;
+    let answers = rimz::store::workflow_run::answers(paths, &run)?;
+    Ok(format!("{run:?}\n{journal:?}\n{answers:?}"))
 }
 
 fn last_loop_record(env: &Env) -> LoopRunRecord {

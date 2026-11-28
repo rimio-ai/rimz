@@ -3262,8 +3262,6 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
         AssistRollup {
             workflow_starts: 0,
             workflow_steps: 0,
-            workflow_routes: 0,
-            workflow_parks: 0,
             workflow_ends: 0,
             port_forwards: 1,
             link_opens: 1,

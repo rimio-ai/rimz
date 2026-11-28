@@ -78,16 +78,6 @@ fn listed_checks_keep_the_session_and_input_then_push_and_restart_at_the_first()
             .any(|hop| hop.node == "pr"
                 && hop.target.as_ref().map(|target| target.as_str()) == Some("review"))
     );
-    let assists = assist_log::recent(&crate::disk::paths::logs_dir(), None);
-    assert_eq!(
-        assists
-            .iter()
-            .filter(|row| matches!(&row.assist,
-        Assist::WorkflowRoute { run, node, to, .. }
-        if run == &live.id && node == "pr" && to == "review"))
-            .count(),
-        1
-    );
     check(dir.path(), json!({"outcome":"pending"}));
     host.observed
         .borrow_mut()

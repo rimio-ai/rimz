@@ -457,7 +457,6 @@ pub struct Holders {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WorkflowRunHolder {
     pub id: WorkflowRunId,
-    pub address: String,
 }
 
 impl Holders {
@@ -497,7 +496,7 @@ impl std::fmt::Display for Holders {
         parts.extend(
             self.workflow_runs
                 .iter()
-                .map(|run| format!("workflow run {}", run.address)),
+                .map(|run| format!("workflow run {}", run.id)),
         );
         f.write_str(&parts.join(", "))
     }
@@ -658,13 +657,10 @@ pub fn protection_set_from_runtime(
 }
 
 impl ProtectionSet {
-    pub fn insert_workflow_run(&mut self, id: &WorkflowRunId, address: &str, path: &Path) {
+    pub fn insert_workflow_run(&mut self, id: &WorkflowRunId, path: &Path) {
         self.insert(
             Some(path),
-            Holder::WorkflowRun(WorkflowRunHolder {
-                id: id.clone(),
-                address: address.to_owned(),
-            }),
+            Holder::WorkflowRun(WorkflowRunHolder { id: id.clone() }),
         );
     }
 

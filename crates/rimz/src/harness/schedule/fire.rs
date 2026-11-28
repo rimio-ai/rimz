@@ -293,7 +293,7 @@ fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, h
         if script_run_due(&record, last, now) {
             stamps.insert(record.id.clone(), now);
             due.push(record.id);
-        } else if let Some(last) = last.filter(|_| script_run_rechecked(&record)) {
+        } else if let Some(last) = last.filter(|_| record.needs_tick()) {
             stamps.insert(record.id, last);
         }
     }
@@ -313,15 +313,15 @@ fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, h
 }
 
 /// Whether the tick advances a script run whose last tick advance was `last`: when a step's
-/// expiry, the run's timeout, or a give-up passed since then, and once a tick while it is
-/// rechecked.
+/// expiry, the run's timeout, or a give-up passed since then, and once a tick while it
+/// needs one.
 fn script_run_due(
     record: &crate::store::workflow_run::Record,
     last: Option<Timestamp>,
     now: Timestamp,
 ) -> bool {
     let paced = last.is_none_or(|last| now.duration_since(last).as_secs() >= WORKFLOW_TICK_SECS);
-    if paced && script_run_rechecked(record) {
+    if paced && record.needs_tick() {
         return true;
     }
     if record.ended.is_some() {
@@ -338,13 +338,6 @@ fn script_run_due(
         .chain([record.bounds.expires, record.give_up])
         .flatten()
         .any(|at| at <= now && last.is_none_or(|last| last < at))
-}
-
-/// Whether the tick rechecks a run once a tick: while it has not ended, since any wake it waits
-/// on (a settlement, a signal, a process that carries its work) may be lost, and after it ended
-/// while it still owes a report or a stop.
-fn script_run_rechecked(record: &crate::store::workflow_run::Record) -> bool {
-    record.ended.is_none() || record.report || !record.owed.is_empty()
 }
 
 /// An advance outlives the tick the way a loop run does: under the systemd

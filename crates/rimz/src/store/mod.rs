@@ -141,6 +141,8 @@ pub enum StoreErr {
     #[error(transparent)]
     WorkflowStore(#[from] workflow::WorkflowStoreErr),
     #[error(transparent)]
+    WorkflowRunStore(#[from] workflow_run::WorkflowRunStoreErr),
+    #[error(transparent)]
     Lock(#[from] lock::LockErr),
     #[error(transparent)]
     Snapshot(#[from] snapshot::SnapshotErr),

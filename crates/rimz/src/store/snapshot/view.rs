@@ -46,10 +46,10 @@ pub use model::{
     RedeemForecast, RemoteControlBadge, SidebarCohortEffort, SidebarInactive, SidebarLinkFreshness,
     SidebarLinkHealth, SidebarPipeline, SidebarPlace, SidebarPresence, SidebarProviderPanel,
     SidebarSeatEffort, SidebarStallItem, SidebarStallPhase, SidebarStallResource,
-    SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow, SidebarWorkflowNode,
-    SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice, UnitStatus,
-    WorkflowNodeKind, WorktreeCi, WorktreePrQueue, WorktreePrState, WorktreeTrunkSync,
-    agent_idle_since, card_status, lead_unread_row, needs_you,
+    SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow, SidebarWorkflowStep,
+    SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice, UnitStatus, WorktreeCi,
+    WorktreePrQueue, WorktreePrState, WorktreeTrunkSync, agent_idle_since, card_status,
+    lead_unread_row, needs_you,
 };
 pub(crate) use model::{actionable_unread_count, triage_key};
 pub use reap::RuntimeReapInputs;
@@ -157,7 +157,7 @@ fn agent_panes_is_empty(panes: &Arc<Vec<PaneAgent>>) -> bool {
 /// A bump renames the one `*_contract_is_version_<N>` test in
 /// `assemble/tests.rs` rather than adding a second, and its reason goes in its
 /// own `pre_<x>_..._is_not_a_fresh_view` test.
-pub const SNAPSHOT_VERSION: u32 = 125;
+pub const SNAPSHOT_VERSION: u32 = 126;
 
 /// The first rollup row matching an exact provider and session identity.
 pub fn find_agent<'a>(
@@ -428,7 +428,7 @@ pub struct SidebarSnapshot {
     /// auto-continue producer reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_outcomes: Option<Arc<[ResumeOutcome]>>,
-    /// Needs-a-fix causes among the capacity waits of active workflow runs.
+    /// Needs-a-fix causes among the room holds of live workflow runs' open steps.
     #[serde(default)]
     pub throttle_notices: Vec<ThrottleNotice>,
 }

@@ -221,7 +221,11 @@ fn project_group<'a>(
     focused_pane: Option<&PaneId>,
 ) -> GroupProjection<'a> {
     let facts = lens.filter.map(|_| GroupFacts::new(group));
-    let owner = group.workflow_owner();
+    // The first run whose step agent has a row leads the group with that row.
+    let owner = group
+        .workflows
+        .iter()
+        .find_map(|run| group.workflow_owner(run));
     let mut rows = group.rows.iter().collect::<Vec<_>>();
     if group.kind != SidebarWorktreeKind::External {
         let pane_ordinal = |row: &SidebarRow| {
@@ -287,10 +291,7 @@ fn project_group<'a>(
     if contains(&group.label)
         || group.label_qualifier.as_deref().is_some_and(contains)
         || group.team.as_deref().is_some_and(contains)
-        || group
-            .workflow
-            .as_ref()
-            .is_some_and(|run| contains(&run.workflow))
+        || group.workflows.iter().any(|run| contains(&run.workflow))
         || group
             .pr_number
             .is_some_and(|number| format!("#{number}").contains(&query))

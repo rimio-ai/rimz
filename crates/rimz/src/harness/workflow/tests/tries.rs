@@ -362,17 +362,7 @@ fn misfit_both(
                 .filter(|entry| matches!(entry.event, JournalEvent::Terminal { .. }))
                 .map(|entry| entry.event)
                 .collect();
-            let routes = crate::harness::assist_log::recent(&crate::disk::paths::logs_dir(), None)
-                .into_iter()
-                .filter_map(|assist| match assist.assist {
-                    crate::harness::assist_log::Assist::WorkflowRoute { run, to, .. }
-                        if run == record.id =>
-                    {
-                        Some(to)
-                    }
-                    _ => None,
-                })
-                .collect();
+            let routes = Vec::new();
             (load(&state, &record), terminals, routes)
         })
         .collect()
@@ -381,7 +371,7 @@ fn misfit_both(
 /// A try whose definition stops fitting ends failed as the same run without `once` does: its
 /// node never answered, so there is no route to show.
 fn assert_misfit_fails(runs: &[(RunRecord, Vec<JournalEvent>, Vec<String>)], what: &str) {
-    let [(tried, terminals, routes), (plain, ..)] = runs else {
+    let [(tried, terminals, _), (plain, ..)] = runs else {
         panic!("two runs: {runs:#?}");
     };
     assert_eq!(
@@ -414,11 +404,6 @@ fn assert_misfit_fails(runs: &[(RunRecord, Vec<JournalEvent>, Vec<String>)], wha
             state: RunState::Failed,
             tried: None
         }]
-    );
-    assert_eq!(
-        routes.last().map(String::as_str),
-        Some("@failed"),
-        "{routes:?}"
     );
 }
 

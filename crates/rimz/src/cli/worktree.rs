@@ -2,7 +2,7 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -577,7 +577,7 @@ fn holder_chips(holders: &Holders, limit: usize) -> String {
         holders
             .workflow_runs
             .iter()
-            .map(|run| format!("workflow run {}", run.address)),
+            .map(|run| format!("workflow run {}", run.id)),
     );
     if chips.is_empty() {
         return "-".to_owned();
@@ -626,20 +626,10 @@ fn remove_worktree(
             let fix = if holders.workflow_runs.is_empty() {
                 "use --force to remove it".to_owned()
             } else {
-                let runs = rimz::store::workflow::RunNames::new(store.paths());
                 let commands = holders
                     .workflow_runs
                     .iter()
-                    .map(|run| {
-                        format!(
-                            "`rimz {}`",
-                            rimz::store::workflow::workflow_command(
-                                "cancel",
-                                &runs.shown(&run.id),
-                                &[]
-                            )
-                        )
-                    })
+                    .map(|run| format!("`rimz workflow cancel {}`", run.id))
                     .collect::<Vec<_>>()
                     .join(" and ");
                 format!(
@@ -679,7 +669,7 @@ fn remove_worktree(
         )?;
     }
     let cancellation = if force {
-        cancel_removed_workflow_runs(&workspace.project_root, &path, canonical.as_deref())
+        cancel_removed_workflow_runs(&path, canonical.as_deref())
     } else {
         Ok(())
     };
@@ -688,60 +678,39 @@ fn remove_worktree(
     cancellation
 }
 
-fn cancel_removed_workflow_runs(
-    repo_root: &Path,
-    path: &Path,
-    canonical: Option<&Path>,
-) -> Result<()> {
-    use rimz::store::workflow::{RunRead, unfinished_under};
+/// Cancel every unended run whose checkout lies under the removed `path`, in every recorded room,
+/// each in its own room: the runs the removal's protection saw.
+fn cancel_removed_workflow_runs(path: &Path, canonical: Option<&Path>) -> Result<()> {
     use rimz::utils::path::normalize_path_lexical;
 
     let path = normalize_path_lexical(path);
-    let runs =
-        unfinished_under(&rimz::disk::paths::rimz_home(), RunRead::BestEffort).unwrap_or_default();
-    let reason = "worktree removed";
+    let runs = rimz::store::workflow_run::unended_under(&rimz::disk::paths::rimz_home(), false)?;
     let mut failed = false;
-    for run in runs {
-        let scope = normalize_path_lexical(&run.scope.path);
-        if !scope.starts_with(&path) && !canonical.is_some_and(|path| scope.starts_with(path)) {
+    for (state, run) in &runs {
+        let checkout = normalize_path_lexical(&run.checkout);
+        if !checkout.starts_with(&path) && !canonical.is_some_and(|path| checkout.starts_with(path))
+        {
             continue;
         }
-        let error = match Command::new(rimz::proc::rimz_exe())
-            .args(rimz::harness::workflow::cancel_args(&run.id, reason))
-            .current_dir(repo_root)
-            .stdin(Stdio::null())
-            .output()
-        {
-            Ok(output) if output.status.success() => {
+        match rimz::launcher::workflow_start::cancel(state, &run.id) {
+            Ok(()) => {
                 writeln!(
                     render::out(),
-                    "  canceled workflow run {} · {reason}",
-                    run.address()
+                    "  canceled workflow run {} · worktree removed",
+                    run.id
                 )?;
-                continue;
             }
-            Ok(output) => format!(
-                "{}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-            Err(error) => error.to_string(),
-        };
-        failed = true;
-        // An address typed here selects among this room's runs, so another room's run keeps
-        // its id.
-        let target = if run.project_root == repo_root {
-            rimz::store::workflow::RunNames::of_project(repo_root).shown(&run.id)
-        } else {
-            run.id.to_string()
-        };
-        writeln!(
-            std::io::stderr().lock(),
-            "failed to cancel workflow run {} ({}): {error}; run `rimz {}` to finish it",
-            run.address(),
-            run.id,
-            rimz::store::workflow::workflow_command("cancel", &target, &[])
-        )?;
+            Err(error) => {
+                failed = true;
+                writeln!(
+                    std::io::stderr().lock(),
+                    "failed to cancel workflow run {}: {error:#}; run `rimz workflow cancel {}` \
+                     to finish it",
+                    run.id,
+                    run.id
+                )?;
+            }
+        }
     }
     if failed {
         bail!("could not cancel every workflow run after removing the worktree");
@@ -845,7 +814,7 @@ fn in_use_details(holders: &Holders) -> Vec<String> {
         holders
             .workflow_runs
             .iter()
-            .map(|run| format!("workflow run {}", run.address)),
+            .map(|run| format!("workflow run {}", run.id)),
     );
     details
 }
@@ -1282,34 +1251,30 @@ mod tests {
 
     #[test]
     fn holder_chips_include_teams_after_loop_tasks() {
+        let id = rimz::ids::WorkflowRunId::new();
         let holders = Holders {
             agents: vec!["@coder".into(), "@reviewer".into()],
             loop_tasks: vec!["nightly".into()],
             teams: vec!["forge".into()],
-            workflow_runs: vec![rimz::worktree::WorkflowRunHolder {
-                id: rimz::ids::WorkflowRunId::new(),
-                address: "land#demo".into(),
-            }],
+            workflow_runs: vec![rimz::worktree::WorkflowRunHolder { id: id.clone() }],
             ..Holders::default()
         };
         assert_eq!(
             holder_chips(&holders, 1),
-            "@coder +1 loop task nightly team forge workflow run land#demo"
+            format!("@coder +1 loop task nightly team forge workflow run {id}")
         );
         assert_eq!(holder_chips(&Holders::default(), 3), "-");
     }
 
     #[test]
     fn sweep_in_use_details_include_teams_after_loop_tasks() {
+        let id = rimz::ids::WorkflowRunId::new();
         let holders = Holders {
             agents: vec!["@coder".into()],
             panes: 2,
             loop_tasks: vec!["nightly".into()],
             teams: vec!["forge".into()],
-            workflow_runs: vec![rimz::worktree::WorkflowRunHolder {
-                id: rimz::ids::WorkflowRunId::new(),
-                address: "land#demo".into(),
-            }],
+            workflow_runs: vec![rimz::worktree::WorkflowRunHolder { id: id.clone() }],
             ..Holders::default()
         };
         let mut named = holders.clone();
@@ -1324,7 +1289,7 @@ mod tests {
                 "2 open panes",
                 "loop task nightly",
                 "team forge",
-                "workflow run land#demo"
+                &format!("workflow run {id}")
             ]
         );
     }

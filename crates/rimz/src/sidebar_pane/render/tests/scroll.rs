@@ -2141,7 +2141,7 @@ fn a_rowless_group_above_growth_and_a_newborn_below_move_the_view_as_the_base() 
         .at(Duration::ZERO)
         .worktree_groups[0]
         .clone();
-    assert!(lane.rows.is_empty() && lane.workflow.is_some());
+    assert!(lane.rows.is_empty() && !lane.workflows.is_empty());
     let label = lane.label.clone();
     Arc::make_mut(&mut snapshot.worktree_groups).insert(0, lane);
     let change = |snapshot: &mut SidebarSnapshot| {

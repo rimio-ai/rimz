@@ -79,6 +79,14 @@ impl Binding {
     }
 }
 
+/// Where a fire ran: in a checkout of its own, or at the project root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Worktree,
+    Project,
+}
+
 /// The last fire of a task in one checkout.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FireMark {
@@ -99,7 +107,7 @@ pub struct FireMark {
     /// The workflow run the fire published, once it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<WorkflowRunId>,
-    pub scope: crate::store::workflow::ScopeKind,
+    pub scope: crate::harness::schedule::task_record::ScopeKind,
     /// The fire's recorded outcome; `None` while it is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<LoopRunResult>,
@@ -224,7 +232,7 @@ impl TaskRecord {
         self.marks
             .values()
             .filter(held)
-            .find(|mark| mark.scope == crate::store::workflow::ScopeKind::Project)
+            .find(|mark| mark.scope == crate::harness::schedule::task_record::ScopeKind::Project)
             .or_else(|| self.marks.get(checkout).filter(held))
     }
 }
@@ -431,7 +439,7 @@ impl TaskRecords {
     /// A test record holding one task bound to `binding`, marked for each checkout given.
     pub(super) fn marked(
         binding: Binding,
-        marks: impl IntoIterator<Item = (PathBuf, crate::store::workflow::ScopeKind)>,
+        marks: impl IntoIterator<Item = (PathBuf, crate::harness::schedule::task_record::ScopeKind)>,
     ) -> (Self, TaskId) {
         let id = TaskId::new();
         let mut record = TaskRecord::new(binding);
@@ -448,7 +456,10 @@ impl TaskRecords {
 #[cfg(test)]
 impl FireMark {
     /// An open mark of a fire that counts for `once-per-checkout`.
-    pub(super) fn open(task: &TaskId, scope: crate::store::workflow::ScopeKind) -> Self {
+    pub(super) fn open(
+        task: &TaskId,
+        scope: crate::harness::schedule::task_record::ScopeKind,
+    ) -> Self {
         Self {
             fire: FireId::new(task),
             at: Timestamp::now(),

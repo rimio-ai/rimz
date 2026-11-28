@@ -13,9 +13,8 @@ use super::{LoopRunRecord, LoopRunResult, RunPolarity};
 use crate::agents::LaunchedBy;
 use crate::config::CheckOn;
 use crate::harness::signal::WatchVerdict;
-use crate::ids::{MessageId, WorkflowRunId};
-use crate::store::message::HarnessNotice;
-use crate::store::workflow::{RunHeader, RunOrigin};
+use crate::ids::MessageId;
+use crate::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
 
 /// Who a fire's outcome goes to, and which of its outcomes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,15 +53,17 @@ pub(super) enum Ran {
     Launch,
     /// A command, in the `shell` tool's wording.
     Command,
-    /// A workflow run, in the starter report's wording.
-    Workflow(WorkflowRunId, Box<RunHeader>),
+    /// A workflow run, in the starter report's words, which it holds.
+    Workflow(String),
 }
 
 impl Ran {
-    pub(super) fn of(run: &WorkflowRunId, header: &RunHeader) -> Self {
-        match header.origin {
-            RunOrigin::Inline => Self::Command,
-            _ => Self::Workflow(run.clone(), Box::new(header.clone())),
+    /// A shell task's command run is its command; any other run a fire started is a workflow's.
+    pub(super) fn of(run: &crate::store::workflow_run::Record) -> Self {
+        if run.runs_task_command() {
+            Self::Command
+        } else {
+            Self::Workflow(report_text(run))
         }
     }
 }
@@ -106,6 +107,36 @@ impl Owed {
     }
 }
 
+/// How a run ended, where it worked, and the command that shows it: the report its starter is
+/// owed, and what its fire's booker is sent.
+pub(crate) fn report_text(record: &crate::store::workflow_run::Record) -> String {
+    use crate::store::workflow_run::{Ending, Origin};
+    let name = match &record.origin {
+        Origin::Name(name) => name.clone(),
+        Origin::Path(path) => path.display().to_string(),
+        Origin::Script(_) => "a script".to_owned(),
+    };
+    let ended = record.ended.as_ref().map(|ended| &ended.ending);
+    let mut lines = vec![format!(
+        "workflow run {} ({name}) ended {}",
+        record.id,
+        record.state()
+    )];
+    match ended {
+        Some(Ending::Done { result }) if !result.is_null() => {
+            lines.push(format!("result {result}"));
+        }
+        Some(Ending::Failed { reason, .. }) => lines.push(format!("reason {reason}")),
+        _ => {}
+    }
+    let branch = crate::worktree::current_branch(&record.checkout)
+        .map(|branch| format!(" on branch {branch}"))
+        .unwrap_or_default();
+    lines.push(format!("checkout {}{branch}", record.checkout.display()));
+    lines.push(format!("history: rimz workflow show {}", record.id));
+    lines.join("\n")
+}
+
 /// Queue `owed` for its booker's live row; a failure is warned, since nothing retries it.
 pub(super) fn send(owed: Option<Owed>) {
     let Some(owed) = owed else {
@@ -114,10 +145,10 @@ pub(super) fn send(owed: Option<Owed>) {
     let sent = crate::StatePaths::for_project_root(&owed.root)
         .map_err(anyhow::Error::from)
         .and_then(|state| {
-            super::starter::queue_notice(
+            queue_notice(
                 &state,
                 &owed.booker.to,
-                text(&state, &owed.record, &owed.ran),
+                text(&owed.record, &owed.ran),
                 HarnessNotice::Wait,
                 &owed.booker.message,
             )
@@ -127,13 +158,44 @@ pub(super) fn send(owed: Option<Owed>) {
     }
 }
 
+/// Queue `text` as a harness `notice` for the live row of launch `to`, at its next turn
+/// boundary; a launch that ended, or a room without a record, is told nothing.
+fn queue_notice(
+    state: &crate::StatePaths,
+    to: &LaunchedBy,
+    text: String,
+    notice: HarnessNotice,
+    message: &MessageId,
+) -> anyhow::Result<()> {
+    let runtime = crate::disk::paths::RuntimePaths::for_state(state)?;
+    let Some(store) = crate::store::Store::open_existing(state.clone(), runtime) else {
+        return Ok(());
+    };
+    let mut projection = store.runtime_projection(crate::store::runtime::RuntimeScope::Audit)?;
+    crate::store::agent_context::attach_rest_certificates(
+        store.runtime_paths(),
+        projection.agents.iter_mut(),
+    );
+    let Some(agent) = crate::address::launch_row(&projection.agents, &to.kind, &to.agent_id)
+        .filter(|agent| agent.ended_at.is_none())
+    else {
+        return Ok(());
+    };
+    let room = crate::workspace::record::read(&state.workspace_record)?;
+    let mut record = MessageRecord::new(room.workspace_id, agent, text, DeliveryGate::Done)
+        .with_channel(agent.lane_name())
+        .with_sender(MessageSender::Harness { notice })
+        .with_automated(true);
+    record.message_id = message.clone();
+    store.queue_message_once(&record, &room.session_name)?;
+    Ok(())
+}
+
 /// The booking's id, then how the fire ended.
-fn text(state: &crate::StatePaths, record: &LoopRunRecord, ran: &Ran) -> String {
+fn text(record: &LoopRunRecord, ran: &Ran) -> String {
     let booking = format!("schedule:{}", record.task);
     match ran {
-        Ran::Workflow(run, header) => {
-            return format!("{booking}\n{}", super::starter::text(state, run, header));
-        }
+        Ran::Workflow(report) => return format!("{booking}\n{report}"),
         Ran::Command => {
             if let Some(check) = &record.check {
                 let elapsed_ms = check.duration_ms.or(record.duration_ms).unwrap_or(0);
@@ -182,7 +244,7 @@ mod tests {
             let record = LoopRunRecord::new("nightly", result, LoopRunMode::Scheduled, 0);
             Owed::new(std::path::Path::new("/repo"), booker, &record, ran).is_some()
         };
-        let workflow = || Ran::Workflow(WorkflowRunId::new(), Box::default());
+        let workflow = || Ran::Workflow(String::new());
         for result in [LoopRunResult::Canceled, LoopRunResult::ThrottleSkipped] {
             for on in [None, Some(CheckOn::Fail)] {
                 assert!(owes(on, result, Ran::Command), "{on:?} {result:?}");

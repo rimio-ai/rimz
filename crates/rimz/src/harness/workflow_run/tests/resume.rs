@@ -359,3 +359,29 @@ fn a_resume_removes_the_large_results_a_crashed_resume_left_in_its_log_generatio
     resumed(&h);
     assert!(!results.join("2.7.json").exists());
 }
+
+#[test]
+fn a_resume_owes_an_agent_starter_its_report_again_and_a_task_starter_none() {
+    use crate::store::workflow_run::Starter;
+    let task = Record::sample(WorkflowRunId::new(), Path::new("/checkout"))
+        .task_started("sh", crate::ids::FireId::new(&crate::ids::TaskId::new()))
+        .starter;
+    let agent = Starter::Agent {
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        launch: "lead".into(),
+        detach: false,
+    };
+    for (starter, owed) in [(agent, true), (task, false)] {
+        let h = Harness::new();
+        let mut input = h.input(script("throw new Error('once')"));
+        input.starter = starter;
+        h.start_with(input);
+        h.failed();
+        let guard = WorkspaceLock::acquire(&h.state.workspace_lock).unwrap();
+        assert!(strike_report(&h.state, &h.id, &guard).unwrap());
+        drop(guard);
+        resumed(&h);
+        h.failed();
+        assert_eq!(h.record().report, owed);
+    }
+}

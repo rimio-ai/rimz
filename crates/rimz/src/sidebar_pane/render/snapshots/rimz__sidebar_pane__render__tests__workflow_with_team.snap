@@ -10,7 +10,7 @@ expression: screen
  ? 1   ! 0   ⏸︎ 0   ✓ 0                          ⢿ 1   ☾ 0   ○ 0
 
  ⑂ pipeline
-   land ◉ sweep 0s ◇ ○ ◇ ○ ◇                                 0s
+   land ◉ merge queue 0s                                     0s
  ? sweeper
    —
    ▢ ──────────────────────────────────────────────  0.0%
@@ -21,7 +21,7 @@ expression: screen
  ⣾ coder
    —
    ▢ ──────────────────────────────────────────────  0.0%
- ○ zsh
+
 
 
 

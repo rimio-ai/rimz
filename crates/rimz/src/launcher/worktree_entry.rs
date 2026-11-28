@@ -332,12 +332,11 @@ pub fn explicit_removal_protections(
     mux: Option<crate::ids::MuxName>,
 ) -> crate::worktree::ProtectionSet {
     let mut protections = occupancy_protections(repo_roots, root, mux);
-    if let Ok(runs) = crate::store::workflow::unfinished_under(
-        &crate::disk::paths::rimz_home(),
-        crate::store::workflow::RunRead::BestEffort,
-    ) {
-        for run in runs {
-            protections.insert_workflow_run(&run.id, &run.address().to_string(), &run.scope.path);
+    if let Ok(runs) =
+        crate::store::workflow_run::unended_under(&crate::disk::paths::rimz_home(), false)
+    {
+        for (_, run) in runs {
+            protections.insert_workflow_run(&run.id, &run.checkout);
         }
     }
     protections

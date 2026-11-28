@@ -75,9 +75,9 @@ pub use view::{
     SidebarLinkFreshness, SidebarLinkHealth, SidebarPipeline, SidebarPlace, SidebarPresence,
     SidebarProviderPanel, SidebarSeatEffort, SidebarSnapshot, SidebarStallItem, SidebarStallPhase,
     SidebarStallResource, SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow,
-    SidebarWorkflowNode, SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice,
-    TruthNotice, UnitStatus, WorkflowNodeKind, WorktreeCi, WorktreePrQueue, WorktreePrState,
-    WorktreeTrunkSync, lead_unread_row,
+    SidebarWorkflowStep, SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice,
+    TruthNotice, UnitStatus, WorktreeCi, WorktreePrQueue, WorktreePrState, WorktreeTrunkSync,
+    lead_unread_row,
 };
 pub(crate) use view::{HeldRank, group_partition};
 pub(crate) use view::{actionable_unread_count, triage_key};

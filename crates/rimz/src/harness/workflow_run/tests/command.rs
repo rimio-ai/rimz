@@ -84,7 +84,7 @@ fn the_command_runs_in_its_cwd_with_its_context_and_the_runs_variables() {
 fn a_command_past_its_timeout_is_killed_with_its_group() {
     let h = Harness::new();
     h.start(script(
-        "try { await shell({ command: 'sleep 30 & echo $! > \"$RIMZ_WORKFLOW_DIR/child\"; wait', timeout: '1m' }) } catch (e) { return [e.cause, e.reason] }",
+        "try { await shell({ command: 'sleep 30 & echo $! > \"$RIMZ_WORKFLOW_DIR/child\"; wait', timeout: '1m' }) } catch (e) { return [e.cause, e.reason, e.output] }",
     ));
     let pid_file = h.state.workflow_run(&h.id).step(1).join("child");
     let fake = std::rc::Rc::clone(&h.fake);
@@ -97,9 +97,14 @@ fn a_command_past_its_timeout_is_killed_with_its_group() {
         started
     });
     h.run_hosts();
+    let log = h.state.workflow_run(&h.id).step(1).join("output.log");
     assert_eq!(
         h.done(),
-        json!(["timeout", "the call ran past its timeout of 1m"])
+        json!([
+            "timeout",
+            "the call ran past its timeout of 1m",
+            log.display().to_string()
+        ])
     );
     let pid: u32 = std::fs::read_to_string(&pid_file)
         .unwrap()

@@ -111,7 +111,7 @@ pub(super) fn epoch() -> jiff::Timestamp {
 }
 
 fn add_workflow_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
-    use crate::store::snapshot::{SidebarWorkflow, SidebarWorkflowNode, WorkflowNodeKind};
+    use crate::store::snapshot::{SidebarWorkflow, SidebarWorkflowStep};
 
     let mut group = worktree_group(WorktreeGroupSpec {
         key: "/srv/code/query-engine/.rimz/worktrees/merge-lane",
@@ -123,38 +123,22 @@ fn add_workflow_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
         ..WorktreeGroupSpec::default()
     });
     group.pr_queue = Some(crate::store::snapshot::WorktreePrQueue::Queued);
-    let track = [
-        ("sweep", WorkflowNodeKind::Step),
-        ("watch", WorkflowNodeKind::Check),
-        ("clean", WorkflowNodeKind::Step),
-        ("notes", WorkflowNodeKind::Check),
-        ("triage", WorkflowNodeKind::Step),
-        ("ruled", WorkflowNodeKind::Check),
-    ]
-    .map(|(name, kind)| SidebarWorkflowNode {
-        name: name.to_owned(),
-        kind,
-        reached: matches!(name, "sweep" | "watch"),
-    });
-    group.workflow = Some(SidebarWorkflow {
+    group.workflows = vec![SidebarWorkflow {
         run: "wf_0123456789abcdef0123456789abcdef"
             .parse()
             .expect("constant run id"),
         workflow: "land".to_owned(),
         scope_path: group.key.clone(),
-        state: crate::store::workflow::RunState::Active,
-        current: track[1].clone(),
-        track: track.into(),
-        detour_parent: None,
-        visits: 1,
-        capped: false,
-        word: "queued".to_owned(),
-        since: now - std::time::Duration::from_secs(23 * 60),
-        hold_limit: None,
-        entered_at: now - std::time::Duration::from_secs(24 * 60),
+        step: Some(SidebarWorkflowStep {
+            summary: "merge queue".to_owned(),
+            word: "watching".to_owned(),
+            asking: false,
+            opened: now - std::time::Duration::from_secs(23 * 60),
+        }),
+        open: 1,
         created_at: now - std::time::Duration::from_secs(25 * 60),
         agent: None,
-    });
+    }];
     snapshot.worktree_groups = vec![group].into();
 }
 
@@ -369,7 +353,7 @@ fn worktree_group(spec: WorktreeGroupSpec) -> SidebarWorktreeGroup {
         team: None,
         cohort_effort: None,
         pipeline: None,
-        workflow: None,
+        workflows: Vec::new(),
         status_counts: Vec::new(),
         rows: spec.rows.into(),
         diff_added: spec.diff_added,

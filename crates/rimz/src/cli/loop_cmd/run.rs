@@ -458,24 +458,26 @@ fn write_launched_run_command(
     else {
         return Ok(());
     };
-    let paths = StatePaths::for_project_root(&entry.resolved_root())?;
-    // A finished run keeps its `workflow show` hint; a run with no home left points at the task.
-    let run = match rimz::store::workflow::find(&paths, &id)? {
-        Some(rimz::store::workflow::FoundRun {
-            class: rimz::store::workflow::RunClass::Current(run),
-            ..
-        }) => *run,
-        Some(_) => return Ok(()),
-        None => {
-            writeln!(ui::out(), "  → rimz loop show {}", record.task)?;
-            return Ok(());
-        }
-    };
-    writeln!(
-        ui::out(),
-        "  → {}",
-        crate::cli::workflow_view::resolve::run_command(&run, "show", globals, None, None, &[])
-    )?;
+    let root = entry.resolved_root();
+    let paths = StatePaths::for_project_root(&root)?;
+    // A run keeps its `workflow show` hint while its home holds it; one with no home left points
+    // at the task.
+    if rimz::store::workflow_run::load(&paths.workflow_run(&id))?.is_none() {
+        writeln!(ui::out(), "  → rimz loop show {}", record.task)?;
+        return Ok(());
+    }
+    let mut context = globals.clone();
+    context.root = None;
+    let home = crate::cli::workflow_view::resolve::caller(&context);
+    let command = crate::cli::workflow_view::resolve::command(
+        "show",
+        &[id.as_str()],
+        (home.as_ref().map(|home| home.project_root.as_path()) != Some(root.as_path()))
+            .then_some(root.as_path()),
+        None,
+        &[],
+    );
+    writeln!(ui::out(), "  → {command}")?;
     Ok(())
 }
 

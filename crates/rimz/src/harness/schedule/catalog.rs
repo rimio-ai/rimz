@@ -545,7 +545,7 @@ impl TaskCatalog {
             let paths = StatePaths::for_project_root(&root)?;
             settle_runs(&paths, &root, id)?;
             super::backlog_store::remove(&paths, id.as_str())?;
-            crate::harness::workflow::reassign_task(&paths, id)?;
+            release_task_runs(&paths, id)?;
         }
         Ok(TaskMutation {
             changed,
@@ -772,17 +772,51 @@ impl TaskCatalog {
     }
 }
 
-/// Cancel the task's live runs that have not reached an agent, each in a detached
-/// `rimz workflow cancel`, which reports the run `canceled`; runs that launched one keep going.
+/// The task's runs that have not ended, by id, and whether each has launched an agent or a team.
+fn task_runs(
+    paths: &StatePaths,
+    task: &crate::ids::TaskId,
+) -> Result<Vec<(crate::ids::WorkflowRunId, bool)>> {
+    if !paths.root.exists() {
+        return Ok(Vec::new());
+    }
+    Ok(crate::store::workflow_run::list(paths)?
+        .into_iter()
+        .filter(|run| {
+            run.ended.is_none() && run.starter.fire().is_some_and(|fire| fire.task() == *task)
+        })
+        .map(|run| (run.id, run.launches > 0))
+        .collect())
+}
+
+/// Release a removed task's runs that have not ended: each stops reporting to loop and names
+/// no task. An ended run still owed its report keeps it, and reports under the task's id.
+fn release_task_runs(paths: &StatePaths, task: &crate::ids::TaskId) -> Result<()> {
+    if !paths.root.exists() {
+        return Ok(());
+    }
+    let guard = crate::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
+    for (run, _) in task_runs(paths, task)? {
+        crate::harness::workflow_run::release(paths, &run, &guard)?;
+    }
+    Ok(())
+}
+
+/// Cancel the task's runs that have not ended and have not launched an agent or a team, each
+/// in a detached `rimz workflow cancel`, which reports the run `canceled`; runs that launched
+/// one keep going. `reason` names why in the warning a failed spawn leaves.
 fn cancel_unacted_runs(
     paths: &StatePaths,
     root: &Path,
     task: &crate::ids::TaskId,
     reason: &str,
 ) -> Result<()> {
-    for run in crate::harness::workflow::unacted_task_runs(paths, task)? {
+    for (run, acted) in task_runs(paths, task)? {
+        if acted {
+            continue;
+        }
         let mut args: Vec<std::ffi::OsString> = vec!["--root".into(), root.into()];
-        args.extend(crate::harness::workflow::cancel_args(&run, reason));
+        args.extend(crate::harness::workflow_run::cancel_args(&run));
         let spawned = RuntimePaths::for_state(paths)
             .map_err(anyhow::Error::from)
             .and_then(|runtime| {
@@ -793,6 +827,7 @@ fn cancel_unacted_runs(
             tracing::warn!(
                 %task,
                 %run,
+                reason,
                 error = %format!("{error:#}"),
                 "cannot cancel a run of a changed loop task"
             );

@@ -9,7 +9,7 @@ expression: rendered
  ────────────────────────────────────────────────────
 
  ⑂ merge-lane ✓ #91                            ⇉ main
-   land ● ◉ watch queued 23m ○ ◇ ○ ◇              25m
+   land ◉ merge queue watching 23m                25m
 
 
 

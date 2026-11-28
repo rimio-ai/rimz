@@ -565,7 +565,7 @@ fn task_action_from_entry_maps_field_combinations() {
                 target: Some("review".into()),
                 ..spawn_entry()
             },
-            "loop task `task` of kind `workflow` sets `timeout`; remove it; a workflow task's run is bounded by its workflow's deadline",
+            "loop task `task` of kind `workflow` sets `timeout`; remove it; a workflow task's run takes `--timeout` in its arguments after `--`",
         ),
         (
             TaskEntry {
@@ -1871,38 +1871,6 @@ fn cron_next_after_matches_a_minute_walk_across_zone_shifts() {
             "{expr}"
         );
     }
-}
-
-#[test]
-fn trigger_clauses_word_each_trigger_as_a_runs_brief_names_it() {
-    let clause = |row: &str| {
-        let entry: TaskEntry = toml::from_str(row).unwrap();
-        trigger_clause(&catalog::LoadedTask::new(
-            "land",
-            entry,
-            catalog::TaskSource::Config,
-        ))
-    };
-    let shell = |row: &str| clause(&format!("args=['true']\ntimeout='1m'\n{row}"));
-    let when = "when=['pr=open && team.stage=Done && !ci=pending,failed']\nfor='3m'\n";
-    assert_eq!(
-        shell(&format!("{when}each-worktree=true\n")).as_deref(),
-        Some(
-            "when `pr=open && team.stage=Done && !ci=pending,failed` held in this worktree for 3m"
-        )
-    );
-    assert_eq!(
-        shell(when).as_deref(),
-        Some("when `pr=open && team.stage=Done && !ci=pending,failed` held for 3m")
-    );
-    assert_eq!(
-        shell("cron='0 * * * *'\n").as_deref(),
-        Some("on the cron schedule `0 * * * *`")
-    );
-    assert_eq!(
-        clause("team='forge#main'\nsignal='deploy.done'\n").as_deref(),
-        Some("on the signal `deploy.done`")
-    );
 }
 
 /// A store holding one agent's swap: launch `launch_a` registered as `s1`,

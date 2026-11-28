@@ -20,36 +20,8 @@ fn home() -> (
 
 fn record(id: WorkflowRunId) -> Record {
     Record {
-        version: VERSION,
-        id,
         origin: Origin::Script("return 1".to_owned()),
-        checkout: PathBuf::from("/checkout"),
-        args: None,
-        engine: 1,
-        bounds: Bounds {
-            launches: 50,
-            steps: 10_000,
-            parallel: 8,
-            expires: None,
-        },
-        give_up: None,
-        skip_capacity: false,
-        launches: 0,
-        files: 1,
-        log: LogCursor {
-            generation: 1,
-            length: 0,
-            lines: 0,
-        },
-        journal: 0,
-        covered: None,
-        open: BTreeMap::new(),
-        owed: Vec::new(),
-        ended: None,
-        created_at: Timestamp::UNIX_EPOCH,
-        starter: Starter::Hand,
-        depth: 0,
-        report: false,
+        ..Record::sample(id, Path::new("/checkout"))
     }
 }
 
@@ -146,6 +118,50 @@ fn a_record_of_another_version_is_refused_before_it_decodes() {
     assert!(error.to_string().ends_with(
         "has record version 2, written by another RimZ version; this RimZ reads only version 1"
     ));
+}
+
+#[test]
+fn a_strict_listing_fails_on_a_record_the_best_effort_one_skips() {
+    let (_dir, state, paths) = home();
+    created(&state, &paths);
+    std::fs::write(&paths.record, br#"{"version": 2}"#).unwrap();
+    assert!(list(&state).unwrap().is_empty());
+    let error = list_with(&state, true).unwrap_err();
+    assert!(
+        matches!(error, WorkflowRunStoreErr::Version { version: 2, .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_tick_wakes_a_run_until_it_ended_owing_nothing() {
+    let ended = Some(Ended {
+        ending: Ending::Canceled,
+        at: Timestamp::UNIX_EPOCH,
+        open: Vec::new(),
+    });
+    let stop = Stop::Process {
+        process: Process {
+            pid: 7,
+            start: None,
+        },
+    };
+    let mut ticks = Vec::new();
+    for (ended, report, owed) in [
+        (None, false, vec![]),
+        (ended.clone(), true, vec![]),
+        (ended.clone(), false, vec![stop]),
+        (ended, false, vec![]),
+    ] {
+        let run = Record {
+            ended,
+            report,
+            owed,
+            ..record(WorkflowRunId::new())
+        };
+        ticks.push(run.needs_tick());
+    }
+    assert_eq!(ticks, [true, true, true, false]);
 }
 
 #[test]
@@ -302,9 +318,11 @@ fn a_starter_round_trips_and_a_record_without_one_was_started_by_hand() {
     started.starter = Starter::Task {
         task: "land".to_owned(),
         fire: crate::ids::FireId::new(&crate::ids::TaskId::new()),
+        evidence: Some("manual".to_owned()),
         facts: json!({"trigger": "manual"}),
         manual: true,
         booked_by: Vec::new(),
+        on: Some(crate::config::CheckOn::Fail),
     };
     started.depth = 2;
     started.report = true;

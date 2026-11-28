@@ -51,7 +51,7 @@ pub(super) struct Opening<'a> {
     /// Which of the fire's outcomes message its booker.
     pub(super) on: Option<crate::config::CheckOn>,
     pub(super) once: bool,
-    pub(super) scope: crate::store::workflow::ScopeKind,
+    pub(super) scope: crate::harness::schedule::task_record::ScopeKind,
     pub(super) at: Timestamp,
     pub(super) kind: crate::config::LaunchKind,
     pub(super) target: Option<String>,

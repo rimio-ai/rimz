@@ -16,25 +16,24 @@ fn live_room() -> Env {
     env
 }
 
-/// A deployed workflow `name` whose one shell step runs `shell`, in the given scope.
-fn deploy_workflow(env: &Env, name: &str, scope: &str, shell: &str) {
+/// An installed workflow `name` whose script runs `shell` as its one command.
+fn deploy_workflow(env: &Env, name: &str, shell: &str) {
     let dir = env.rimz_home().join("workflows").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
-        dir.join("workflow.toml"),
+        dir.join("workflow.js"),
         format!(
-            "[workflow]\nscope='{scope}'\nstart='step'\n[test.step]\ntimeout='5m'\nshell={shell:?}\non={{pass='@done',fail='@failed'}}\n"
+            "export const meta = {{ name: '{name}', description: 'a fixture' }}\n\
+             return await shell({{ command: {shell:?}, timeout: '5m' }})\n"
         ),
     )
     .unwrap();
 }
 
-/// The `worker` agent profile and the `forge` team, and the `smoke` (worktree) and `whole`
-/// (project) workflows.
+/// The `worker` agent profile and the `forge` team, and the `smoke` workflow.
 fn kinds_fixture(env: &Env) {
     write_team_signal_config(env);
-    deploy_workflow(env, "smoke", "worktree", "true");
-    deploy_workflow(env, "whole", "project", "true");
+    deploy_workflow(env, "smoke", "true");
 }
 
 fn stored_rows(env: &Env) -> toml::Table {
@@ -250,14 +249,10 @@ fn loop_add_resolves_a_bare_role_in_its_team_lane() {
 fn loop_add_refuses_what_a_launch_task_cannot_carry() {
     let env = live_room();
     kinds_fixture(&env);
-    let cases: [(&[&str], &str); 34] = [
+    let cases: [(&[&str], &str); 28] = [
         (
             &["--workflow", "smoke", "--each-worktree", "--", "-w", "x"],
             "loop task `t`: --workflow `smoke`: -w in the tail places the run, and --each-worktree places each fire",
-        ),
-        (
-            &["--workflow", "whole", "--", "-w", "x"],
-            "loop task `t`: --workflow `whole`: whole has scope = project, so it runs at the project root; remove -w from the tail",
         ),
         (
             &["--agent", "worker", "--", "-p", "go", "--bg"],
@@ -283,15 +278,15 @@ fn loop_add_refuses_what_a_launch_task_cannot_carry() {
         ),
         (
             &["--workflow", "./smoke"],
-            "loop task `t`: --workflow `./smoke`: `./smoke` is a path; --workflow takes a deployed workflow's name",
+            "loop task `t`: --workflow `./smoke`: `./smoke` is a path; --workflow takes an installed workflow's name",
         ),
         (
             &["--workflow", "."],
-            "loop task `t`: --workflow `.`: `.` is a path; --workflow takes a deployed workflow's name",
+            "loop task `t`: --workflow `.`: `.` is a path; --workflow takes an installed workflow's name",
         ),
         (
             &["--workflow", ".."],
-            "loop task `t`: --workflow `..`: `..` is a path; --workflow takes a deployed workflow's name",
+            "loop task `t`: --workflow `..`: `..` is a path; --workflow takes an installed workflow's name",
         ),
         (
             &["--agent", "worker", "--", "--detach", "go"],
@@ -310,30 +305,12 @@ fn loop_add_refuses_what_a_launch_task_cannot_carry() {
             "loop task `t`: --team `forge`: --detach drops the report a launch owes; remove it from the tail",
         ),
         (
-            &["--workflow", "smoke", "--", "--at", "x"],
-            "loop task `t`: --workflow `smoke`: --at starts a run by hand at a node, and a task's fire runs from the workflow's start; remove --at\n",
-        ),
-        (
-            &[
-                "--workflow",
-                "smoke",
-                "--",
-                "--input",
-                r#"{"outcome":"red"}"#,
-            ],
-            "loop task `t`: --workflow `smoke`: --input hands a run's start an input by hand, and a task's fire gives none; remove --input\n",
-        ),
-        (
-            &["--workflow", "smoke", "--", "--once"],
-            "loop task `t`: --workflow `smoke`: --once tries one node by hand, and a task's fire runs the whole workflow; remove --once\n",
-        ),
-        (
             &["--workflow", "smoke", "--", "--detach"],
             "loop task `t`: --workflow `smoke`: --detach drops the report a task's run owes it; remove --detach\n",
         ),
         (
             &["--workflow", "smoke", "--timeout", "1h"],
-            "loop task `t`: --workflow `smoke`: --timeout bounds a shell task's command; remove it: a workflow task's run is bounded by its workflow's deadline\n",
+            "loop task `t`: --workflow `smoke`: --timeout bounds a shell task's command; remove it: a workflow task's run takes `--timeout` in its arguments after `--`\n",
         ),
         (
             &["--agent", "worker", "--timeout", "1h"],
@@ -372,20 +349,12 @@ fn loop_add_refuses_what_a_launch_task_cannot_carry() {
             "loop task `t`: --team `forge#lane`: --channel cannot be used with team#worktree addressing",
         ),
         (
-            &["--workflow", "whole", "--each-worktree"],
-            "loop task `t`: --workflow `whole`: whole has scope = project, so it runs at the project root; remove --each-worktree",
-        ),
-        (
             &["-w", "deps", "--agent", "worker", "--", "-w", "other", "go"],
             "loop task `t`: --agent `worker`: -w `deps` and the launch's worktree `other` differ; keep one\n",
         ),
         (
             &["-w", "deps", "--team", "forge", "--", "-w"],
             "loop task `t`: --team `forge`: -w `deps` and the launch's worktree (a generated name) differ; keep one\n",
-        ),
-        (
-            &["-w", "deps", "--workflow", "whole"],
-            "loop task `t`: --workflow `whole`: whole has scope = project, so it runs at the project root; remove -w\n",
         ),
         (
             &[
@@ -722,7 +691,6 @@ fn a_workflow_fire_publishes_the_tasks_run_and_a_hand_started_run_overlaps_it() 
     deploy_workflow(
         &env,
         "smoke",
-        "worktree",
         &format!(
             "while [ ! -e {:?} ]; do sleep 0.05; done",
             release.display().to_string()
@@ -790,7 +758,6 @@ fn a_workflow_fire_sees_a_hand_started_run_through_another_link() {
     deploy_workflow(
         &env,
         "first",
-        "worktree",
         &format!(
             "while [ ! -e {:?} ]; do sleep 0.05; done",
             release.display().to_string()
@@ -845,7 +812,6 @@ fn a_fire_from_a_shell_pinned_to_another_room_launches_in_the_tasks_room() {
     deploy_workflow(
         &env,
         "smoke",
-        "worktree",
         &format!(
             "while [ ! -e {:?} ]; do sleep 0.05; done",
             release.display().to_string()
@@ -878,7 +844,13 @@ fn a_fire_from_a_shell_pinned_to_another_room_launches_in_the_tasks_room() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    let live_runs = |root: &Path| env.state_path_for(root).workflow_runs().unwrap().len();
+    let live_runs = |root: &Path| {
+        rimz::store::workflow_run::list(&env.state_path_for(root))
+            .unwrap()
+            .iter()
+            .filter(|run| run.ended.is_none())
+            .count()
+    };
     // The fire returns once its launch child exits, so the held run is published by now.
     let (tasks, pinned) = (live_runs(&env.project_root), live_runs(&other));
     std::fs::write(&release, "").unwrap();
@@ -889,72 +861,6 @@ fn a_fire_from_a_shell_pinned_to_another_room_launches_in_the_tasks_room() {
     );
     let report = wait_for_loop_report_after(&env, "wf", before);
     assert_eq!(report.result, LoopRunResult::Completed, "{report:?}");
-}
-
-/// A workflow fire whose run the trust read refuses at its start (an agent step on an account
-/// without hooks) creates no run: an `error` strike carrying the refusal and its fix. A turn
-/// step is read as the supervised leader; a session step of a task's run as the layout recipe's
-/// leader, with that recipe's own hook verdict.
-#[test]
-fn a_workflow_fire_refused_on_trust_strikes_with_the_refusal() {
-    let env = live_room();
-    let _ = std::fs::remove_file(env.agent_config_path("claude"));
-    let home = env.agent_config_path("claude");
-    std::fs::create_dir_all(home.parent().unwrap()).unwrap();
-    let layout = format!(
-        "RimZ hooks are missing for claude account `default` at `{}`",
-        home.parent().unwrap().display()
-    );
-    for (task, lifecycle, problem) in [
-        (
-            "turn",
-            "turn",
-            "claude hooks are missing, so the supervised turn cannot report completion; \
-             run `rimz hooks install claude` (blocks build)",
-        ),
-        ("session", "session", layout.as_str()),
-    ] {
-        let dir = env.rimz_home().join("workflows").join(task);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("prompt.md"), "Review this\n").unwrap();
-        std::fs::write(
-            dir.join("workflow.toml"),
-            format!(
-                "[workflow]\nscope='worktree'\nstart='build'\n[agent.build]\nagent='claude'\n\
-                 prompt-file='prompt.md'\nlifecycle='{lifecycle}'\nthen='@done'\n"
-            ),
-        )
-        .unwrap();
-        loop_ok(
-            &env,
-            &[
-                "loop",
-                "add",
-                task,
-                "--workflow",
-                task,
-                "--cron",
-                "0 * * * *",
-            ],
-        );
-        let before = read_loop_run_records(&env).len();
-        loop_ok(&env, &["loop", "run", task]);
-        let records = read_loop_run_records(&env);
-        assert_eq!(records.len(), before + 1, "{records:?}");
-        let row = records.last().unwrap();
-        assert_eq!(row.result, LoopRunResult::Errored, "{row:?}");
-        assert!(
-            row.error.as_deref().is_some_and(|error| {
-                error.contains("workflow start refused; nothing was created:")
-                    && error.contains(problem)
-            }),
-            "{task}: {row:?}"
-        );
-        assert!(
-            env.store().paths().workflow_runs().unwrap().is_empty(),
-            "{row:?}"
-        );
-    }
 }
 
 /// A target written by hand that no longer resolves fails at the fire's launch: an `error`
@@ -2026,11 +1932,11 @@ fn seed_fire_run(env: &Env, fire: &rimz::ids::FireId) -> RunRecord {
 fn a_workflow_fire_whose_run_left_the_live_directory_first_is_launched() {
     use std::os::unix::fs::PermissionsExt;
     let env = live_room();
-    deploy_workflow(&env, "smoke", "worktree", "true");
-    deploy_workflow(&env, "loud", "worktree", "echo out; exit 1");
+    deploy_workflow(&env, "smoke", "true");
+    deploy_workflow(&env, "loud", "echo out; exit 1");
     let live = env
         .state_path_for(&env.project_root)
-        .workflow(&rimz::ids::WorkflowRunId::new())
+        .workflow_run(&rimz::ids::WorkflowRunId::new())
         .home
         .parent()
         .unwrap()
@@ -2093,62 +1999,6 @@ fn a_workflow_fire_whose_run_left_the_live_directory_first_is_launched() {
     );
 }
 
-/// A workflow fire whose child is refused because another task's run of the workflow is live
-/// in the checkout records the neutral `overlapped`, never a strike.
-#[cfg(unix)]
-#[test]
-fn a_workflow_fire_refused_by_a_live_run_in_its_checkout_is_overlapped() {
-    let env = live_room();
-    let release = env.home_root.join("release");
-    deploy_workflow(
-        &env,
-        "smoke",
-        "worktree",
-        &format!(
-            "while [ ! -e {:?} ]; do sleep 0.05; done",
-            release.display().to_string()
-        ),
-    );
-    for task in ["first", "second"] {
-        loop_ok(
-            &env,
-            &[
-                "loop",
-                "add",
-                task,
-                "--workflow",
-                "smoke",
-                "--cron",
-                "0 * * * *",
-            ],
-        );
-    }
-    loop_ok(&env, &["loop", "run", "first"]);
-    let rows = read_loop_run_records(&env).len();
-    let holder = rimz::store::workflow::live_runs(&env.state_path_for(&env.project_root))
-        .unwrap()
-        .into_iter()
-        .find(|run| run.task.as_deref() == Some("first"))
-        .expect("the first task's run holds the checkout")
-        .id;
-    loop_ok(&env, &["loop", "run", "second"]);
-    let records = read_loop_run_records(&env);
-    std::fs::write(&release, "").unwrap();
-    assert_eq!(records.len(), rows + 1, "{records:?}");
-    let refused = records.last().unwrap();
-    assert_eq!(refused.task, "second", "{refused:?}");
-    assert_eq!(refused.result, LoopRunResult::Overlapped, "{refused:?}");
-    assert_eq!(refused.blocking_run.as_ref(), Some(&holder), "{refused:?}");
-    assert_eq!(
-        refused.error.as_deref(),
-        Some(format!("workflow run {holder} holds the checkout — skipped").as_str()),
-    );
-    assert_eq!(
-        read_loop_strikes(&env).get(&machine_task_key("second")),
-        None
-    );
-}
-
 /// `rimz loop stop` acts on the task it loaded, never on a retired record of the same name
 /// another scope left, and each stop it forwards carries `--root <task root>` before its
 /// subcommand, so it acts in the task's room whatever room it runs from.
@@ -2205,7 +2055,7 @@ fn loop_stop_forwards_rooted_stops_to_the_loaded_tasks_launches() {
 #[test]
 fn a_workflow_fire_is_held_only_by_its_own_run() {
     let env = live_room();
-    deploy_workflow(&env, "smoke", "worktree", "true");
+    deploy_workflow(&env, "smoke", "true");
     loop_ok(
         &env,
         &[

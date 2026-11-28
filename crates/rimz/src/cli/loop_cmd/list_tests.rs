@@ -5,7 +5,6 @@ fn start(hold: rimz::ids::HoldKind, since_ms: i64, reason: &str) -> CapacityStar
     CapacityStart {
         checkout: "/repo".into(),
         wait: CapacityWaitView {
-            kinds: Vec::new(),
             since: Timestamp::from_millisecond(since_ms).unwrap(),
             gives_up_at: None,
             reason: reason.into(),
@@ -116,23 +115,10 @@ fn needs_a_fix_starts_use_the_oldest_reason_for_attention() {
 
 #[test]
 fn capacity_json_retains_the_typed_hold_and_omits_unknown() {
-    let mut record: rimz::store::workflow::Wait = serde_json::from_value(serde_json::json!({
-        "node": "agent", "outcome": "capacity", "detail": "free disk low", "hold": "disk",
-        "first": "2026-01-01T00:00:00Z", "last": "2026-01-01T00:00:00Z", "count": 1,
-        "recheck_at": null
-    }))
-    .unwrap();
-    assert_eq!(
-        serde_json::to_value(CapacityWaitView::from(&record)).unwrap()["hold"],
-        "disk"
-    );
-    record.hold = None;
-    assert!(
-        serde_json::to_value(CapacityWaitView::from(&record))
-            .unwrap()
-            .get("hold")
-            .is_none()
-    );
+    let mut view = start(rimz::ids::HoldKind::Disk, 0, "free disk low").wait;
+    assert_eq!(serde_json::to_value(&view).unwrap()["hold"], "disk");
+    view.hold = None;
+    assert!(serde_json::to_value(&view).unwrap().get("hold").is_none());
 }
 
 /// Every mark that holds its checkout counts, an open fire with no run yet included; a fire
@@ -150,7 +136,7 @@ fn launched_counts_cover_the_marks_holding_a_checkout() {
         report: None,
         once: true,
         run,
-        scope: rimz::store::workflow::ScopeKind::Worktree,
+        scope: rimz::harness::schedule::task_record::ScopeKind::Worktree,
         result,
         kind: None,
         target: None,
@@ -209,24 +195,21 @@ fn launched_counts_cover_the_marks_holding_a_checkout() {
 fn workflow_run_json_includes_only_nonempty_detail() {
     let mut row = WorkflowRunRow {
         id: rimz::ids::WorkflowRunId::new(),
-        address: Some("review#repo".into()),
         checkout: "/repo".into(),
-        state: "parked",
-        node: "gate".into(),
+        state: "running",
+        step: "step 2".into(),
         since: Timestamp::from_second(100).unwrap(),
-        reason: Some("user"),
+        reason: Some("asking"),
         text: Some("review the probe".into()),
-        parked_at: None,
-        detail: "user: review the probe".into(),
+        detail: "1 open step(s) · started 1m ago".into(),
         terminal_at: None,
         live: true,
         target: None,
         command: None,
-        evidence: None,
     };
     assert_eq!(
         serde_json::to_value(&row).unwrap()["detail"],
-        "user: review the probe"
+        "1 open step(s) · started 1m ago"
     );
     row.detail.clear();
     assert!(serde_json::to_value(&row).unwrap().get("detail").is_none());
@@ -385,7 +368,7 @@ fn shared_watch_state_keeps_strike_disabled_reason_out_of_next() {
 }
 
 #[test]
-fn needs_you_lists_parked_runs_under_a_stronger_attention() {
+fn needs_you_lists_asking_runs_under_a_stronger_attention() {
     let now = Timestamp::from_second(1_000).unwrap();
     let mut row = TaskRow::rowless("babysit".into(), InProgress::Locked(None), None);
     row.section = Section::NeedsYou;
@@ -393,22 +376,20 @@ fn needs_you_lists_parked_runs_under_a_stronger_attention() {
     row.reason = "disabled after 3 strikes".into();
     let run = || WorkflowRunRow {
         id: rimz::ids::WorkflowRunId::new(),
-        address: Some("live#probe".into()),
         checkout: "/repo-worktrees/probe".into(),
-        state: "parked",
-        node: "gate".into(),
+        state: "running",
+        step: "step 2".into(),
         since: now,
-        reason: Some("user"),
+        reason: Some("asking"),
         text: Some("review the probe 界 ".repeat(8)),
-        parked_at: None,
         detail: String::new(),
         terminal_at: None,
         live: true,
         target: None,
         command: None,
-        evidence: None,
     };
     row.workflow_runs = vec![run()];
+    let struck = row.workflow_runs[0].id.to_string();
     row.head = "every 5m".into();
     row.continuation = "each worktree".into();
     let mut parked = TaskRow::rowless("parked".into(), InProgress::Locked(None), None);
@@ -441,7 +422,7 @@ fn needs_you_lists_parked_runs_under_a_stronger_attention() {
     .unwrap();
     let rendered = String::from_utf8(out).unwrap();
     assert!(
-        rendered.contains("  live#probe gate user: review the probe"),
+        rendered.contains(&format!("  {struck} step 2 asking: review the probe")),
         "{rendered}"
     );
     let mut out = Vec::new();
@@ -463,42 +444,31 @@ fn needs_you_lists_parked_runs_under_a_stronger_attention() {
     );
     let summary = rendered
         .lines()
-        .find(|line| line.contains("1 run(s) parked:"))
+        .find(|line| line.contains("1 run(s) waiting on you:"))
         .unwrap();
     assert!(summary.ends_with("… 0s"), "{rendered}");
 }
 
 #[test]
-fn needs_you_prints_each_of_two_parked_summaries_once_with_park_age() {
+fn needs_you_prints_each_of_two_asking_summaries_once_with_their_age() {
     let now = Timestamp::from_second(1_000).unwrap();
-    let task = rimz::ids::TaskId::new();
-    let records = ["first", "second"].map(|lane| {
-        serde_json::from_value(serde_json::json!({
-            "version":rimz::store::workflow::VERSION, "id":rimz::ids::WorkflowRunId::new(), "workflow":"review",
-            "spec_dir":"/spec", "project_root":"/repo",
-            "scope":{"kind":"worktree", "path":format!("/repo/{lane}")},
-            "created_at":now, "entered_at":Timestamp::from_second(100).unwrap(),
-            "state":"parked", "node":"gate", "task":"babysit",
-            "loop_fire":rimz::ids::FireId::new(&task),
-            "park":{
-                "reason":"user", "text":"review this 界 ".repeat(8),
-                "at":Timestamp::from_second(880).unwrap(),
-            },
-            "visits":{}, "deadline_fired":false, "next_seq":1,
-        }))
-        .unwrap()
+    let rows = ["first", "second"].map(|lane| WorkflowRunRow {
+        id: rimz::ids::WorkflowRunId::new(),
+        checkout: format!("/repo/{lane}").into(),
+        state: "running",
+        step: "step 2".into(),
+        since: Timestamp::from_second(880).unwrap(),
+        reason: Some("asking"),
+        text: Some("review this 界 ".repeat(8)),
+        detail: String::new(),
+        terminal_at: None,
+        live: true,
+        target: None,
+        command: None,
     });
+    let ids = rows.each_ref().map(|row| row.id.to_string());
     let mut row = TaskRow::rowless("babysit".into(), InProgress::Locked(None), None);
-    row.attach_workflow_runs(
-        WorkflowRunRow::of_task(
-            &records,
-            Some(&task),
-            Path::new("/repo"),
-            &BTreeMap::new(),
-            now,
-        ),
-        now,
-    );
+    row.attach_workflow_runs(rows.into(), now);
     let room = Room {
         root: "/repo".into(),
         open: true,
@@ -526,9 +496,9 @@ fn needs_you_prints_each_of_two_parked_summaries_once_with_park_age() {
     )
     .unwrap();
     let text = String::from_utf8(out).unwrap();
-    for lane in ["first", "second"] {
+    for id in &ids {
         let summary = format!(
-            "review#{lane} gate user: {} 2m",
+            "{id} step 2 asking: {} 2m",
             "review this 界 ".repeat(8).trim_end()
         );
         assert_eq!(text.matches(&summary).count(), 1, "{text}");

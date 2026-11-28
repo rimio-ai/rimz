@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/sidebar_pane/render/tests/mod.rs
+expression: screen
+---
+ ⌘ query-engine …engine
+
+ ◎ 0    ◇ 0 ↘ 0 ↗ 0 ◌ 0
+ ¤ 0 ⑃ 1          $0.00
+ ──────────────────────
+
+ ⑂ merge-… ✓ #91 ⇉ main
+   ◉ merge qu… watching
+
+
+
+ ──────────────────────
+  W: ◎ 0  ◇ 0 ↘ 0 $0.00
+  M: ◎ 0  ◇ 0 ↘ 0 $0.00
+
+             ? for help

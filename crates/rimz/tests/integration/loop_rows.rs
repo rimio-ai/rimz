@@ -148,8 +148,8 @@ fn exit_zero_ends_done_and_a_failure_or_timeout_ends_failed_with_a_strike() {
             "{verb}: the command's own exit code: {shown}"
         );
         assert!(
-            shown.contains("command: fail · exit 3 · "),
-            "{verb}: the command's journal line: {shown}"
+            shown.contains("the command exited 3"),
+            "{verb}: the run's failure: {shown}"
         );
         assert_eq!(
             (

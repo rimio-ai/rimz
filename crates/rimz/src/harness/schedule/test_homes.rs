@@ -64,7 +64,7 @@ pub(super) fn dead_mark(fire: FireId, child: bool) -> FireMark {
         report: None,
         once: false,
         run: None,
-        scope: crate::store::workflow::ScopeKind::Worktree,
+        scope: crate::harness::schedule::task_record::ScopeKind::Worktree,
         result: None,
         kind: Some(LaunchKind::Agent),
         target: None,

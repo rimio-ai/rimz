@@ -1436,8 +1436,10 @@ fn pr_count_click_keeps_a_rowless_lens_open() {
         .unwrap()
         .at(Duration::ZERO);
     let mut open_pr = run.clone();
-    std::sync::Arc::make_mut(&mut open_pr.worktree_groups)[0].workflow = None;
-    for (snapshot, shown) in [(run, "watch queued"), (open_pr, "merge-lane")] {
+    std::sync::Arc::make_mut(&mut open_pr.worktree_groups)[0]
+        .workflows
+        .clear();
+    for (snapshot, shown) in [(run, "merge queue watching"), (open_pr, "merge-lane")] {
         pr_count_click_keeps_a_rowless_lens_open_in(&snapshot, shown);
     }
 }
