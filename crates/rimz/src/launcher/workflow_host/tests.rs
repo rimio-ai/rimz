@@ -70,7 +70,7 @@ fn a_runs_report_has_one_id_per_ending() {
     let mut record = Record::sample(WorkflowRunId::new(), Path::new("/room"));
     let ended = |second| {
         Some(crate::store::workflow_run::Ended {
-            ending: crate::store::workflow_run::Ending::Canceled,
+            ending: Ending::Canceled,
             at: Timestamp::from_second(second).unwrap(),
             open: Vec::new(),
         })
@@ -281,4 +281,35 @@ fn a_runs_launch_starts_fresh_in_a_closed_checkout() {
         let launch = layout_launch(block, &object, Path::new("/repo")).unwrap();
         assert!(launch.cohort.fresh, "{}", block.as_str());
     }
+}
+
+/// A publish records a step's assist only for a call it answered: a step a cancel ended open, or
+/// a pass dropped, settled nothing.
+#[test]
+fn a_publish_records_a_step_assist_only_for_the_calls_it_answered() {
+    use crate::store::workflow_run::{Ended, Work};
+    let before = Record::sample(WorkflowRunId::new(), Path::new("/repo"))
+        .with_step(1, "answered", Work::Watch)
+        .with_step(2, "dropped", Work::Watch)
+        .with_step(3, "still open", Work::Watch);
+    let steps = |after: &Record, settled: &[u64]| -> Vec<u64> {
+        assists(&before, after, settled)
+            .into_iter()
+            .filter_map(|assist| match assist {
+                crate::harness::assist_log::Assist::WorkflowStep { seq, .. } => Some(seq),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut passed = before.clone();
+    passed.open.retain(|number, _| *number == 3);
+    assert_eq!(steps(&passed, &[1]), [1]);
+    let mut canceled = before.clone();
+    canceled.open.clear();
+    canceled.ended = Some(Ended {
+        ending: Ending::Canceled,
+        at: Timestamp::UNIX_EPOCH,
+        open: vec![1, 2, 3],
+    });
+    assert_eq!(steps(&canceled, &[]), Vec::<u64>::new());
 }

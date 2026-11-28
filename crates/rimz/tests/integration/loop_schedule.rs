@@ -5412,6 +5412,36 @@ fn quiet_fires_leave_only_their_summary_until_a_failure_or_a_one_shot_keeps_them
     let (count, last) = quiet_fires(&env, "steady").unwrap();
     assert_eq!(count, 2);
     assert_eq!(last.run_id, second.run_id);
+    // A failed command that launched nothing records the run's start and its end, and no step.
+    let failed_run = failed.run_id.as_deref().unwrap();
+    let assists: Vec<_> = workflow_assists(&env)
+        .iter()
+        .map(|assist| {
+            (
+                assist["assist"].clone(),
+                assist["run"].clone(),
+                assist["task"].clone(),
+                assist["state"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        assists,
+        [
+            (
+                json!("workflow_start"),
+                json!(failed_run),
+                json!("steady"),
+                serde_json::Value::Null
+            ),
+            (
+                json!("workflow_end"),
+                json!(failed_run),
+                serde_json::Value::Null,
+                json!("failed")
+            ),
+        ]
+    );
     let show = loop_ok(&env, &["loop", "show", "steady"]);
     assert!(
         show.contains("LAST RUN — ✗ failed") && show.contains("LAST QUIET FIRE"),

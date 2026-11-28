@@ -16,7 +16,7 @@ use crate::harness::throttle::{StepGate, Turn};
 use crate::harness::workflow_run::{Admit, LaunchEnding, Launched, Look, Pin, Room, Seen};
 use crate::ids::{RunId, WorkflowRunId};
 use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
-use crate::store::workflow_run::{Process, Record, Starter, seat_launch};
+use crate::store::workflow_run::{Ending, Process, Record, Starter, seat_launch};
 use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
 
 /// One admission group: the provider kind, the account, and how many agents a call starts on it.
@@ -755,8 +755,8 @@ impl Room for WorkflowRoom {
         env
     }
 
-    fn published(&self, before: &Record, after: &Record) {
-        record_assists(before, after);
+    fn published(&self, before: &Record, after: &Record, settled: &[u64]) {
+        record_assists(before, after, settled);
         let signals = crate::harness::schedule::signal::workflow::run_signals(before, after);
         if signals.is_empty() {
             return;
@@ -779,35 +779,53 @@ impl Room for WorkflowRoom {
     }
 }
 
-/// The assists one publish of a run records: a task-started run's start at its first script
-/// pass, each step it settles, and its ending. A loop task's own command run records none: the
-/// task's history row is its account.
-fn record_assists(before: &Record, after: &Record) {
-    use crate::harness::assist_log::{self, Assist, AssistRecord};
-    if after.runs_task_command() {
-        return;
-    }
+/// The assists one publish of a run records: each step it answered (`settled`, the numbers of
+/// its answer lines), and its ending. A task-started run that has launched nothing records none:
+/// it records its start when it first launches, or when it ends other than done, and its assists
+/// follow from there.
+fn record_assists(before: &Record, after: &Record, settled: &[u64]) {
     let at = Timestamp::now();
-    let workflow = after.origin.label();
-    if let Starter::Task { task, .. } = &after.starter
-        && before.covered.is_none()
-        && after.covered.is_some()
-    {
-        assist_log::append(&AssistRecord {
+    for assist in assists(before, after, settled) {
+        crate::harness::assist_log::append(&crate::harness::assist_log::AssistRecord {
             at,
-            assist: Assist::WorkflowStart {
-                run: after.id.clone(),
-                workflow: workflow.clone(),
-                task: Some(task.clone()),
-                checkout: after.checkout.clone(),
-                prompt: false,
-            },
+            assist,
+        });
+    }
+}
+
+fn assists(
+    before: &Record,
+    after: &Record,
+    settled: &[u64],
+) -> Vec<crate::harness::assist_log::Assist> {
+    use crate::harness::assist_log::Assist;
+    let quiet =
+        |record: &Record| matches!(record.starter, Starter::Task { .. }) && record.launches == 0;
+    let ends_undone = before.ended.is_none()
+        && after
+            .ended
+            .as_ref()
+            .is_some_and(|ended| !matches!(ended.ending, Ending::Done { .. }));
+    if quiet(after) && !ends_undone {
+        return Vec::new();
+    }
+    let workflow = after.origin.label();
+    let mut assists = Vec::new();
+    if let Starter::Task { task, .. } = &after.starter
+        && quiet(before)
+    {
+        assists.push(Assist::WorkflowStart {
+            run: after.id.clone(),
+            workflow: workflow.clone(),
+            task: Some(task.clone()),
+            checkout: after.checkout.clone(),
+            prompt: false,
         });
     }
     for step in before
         .open
         .values()
-        .filter(|step| !after.open.contains_key(&step.number))
+        .filter(|step| !quiet(before) && settled.contains(&step.number))
     {
         let (handle, run_id) = match &step.work {
             crate::store::workflow_run::Work::Launch { launches, handle } => (
@@ -816,29 +834,24 @@ fn record_assists(before: &Record, after: &Record) {
             ),
             _ => (None, None),
         };
-        assist_log::append(&AssistRecord {
-            at,
-            assist: Assist::WorkflowStep {
-                run: after.id.clone(),
-                workflow: workflow.clone(),
-                step: step.summary.clone(),
-                visit: u64::from(step.attempt),
-                seq: step.number,
-                handle,
-                run_id,
-            },
+        assists.push(Assist::WorkflowStep {
+            run: after.id.clone(),
+            workflow: workflow.clone(),
+            step: step.summary.clone(),
+            visit: u64::from(step.attempt),
+            seq: step.number,
+            handle,
+            run_id,
         });
     }
     if after.ended.is_some() && before.ended.is_none() {
-        assist_log::append(&AssistRecord {
-            at,
-            assist: Assist::WorkflowEnd {
-                run: after.id.clone(),
-                workflow,
-                state: after.state().to_owned(),
-            },
+        assists.push(Assist::WorkflowEnd {
+            run: after.id.clone(),
+            workflow,
+            state: after.state().to_owned(),
         });
     }
+    assists
 }
 
 /// The launch an agent or team call asks for, as the script passed it, into `checkout`.
