@@ -497,7 +497,7 @@ impl Room for Fake {
         Ok(host)
     }
 
-    fn look(&self, when: &str, _dir: &Path) -> Look {
+    fn look(&self, when: &str, _dir: &Path, _since: Timestamp) -> Look {
         self.at("look", false);
         self.inner
             .borrow()

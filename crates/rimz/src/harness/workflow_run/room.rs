@@ -93,8 +93,9 @@ pub(crate) trait Room {
     fn kill(&self, process: &Process, group: bool) -> anyhow::Result<()>;
     /// Start a detached command host for the step under `pin`.
     fn start_host(&self, pin: &Pin) -> anyhow::Result<Process>;
-    /// One look at the condition `when` from `dir`.
-    fn look(&self, when: &str, dir: &Path) -> Look;
+    /// One look at the condition `when` from `dir`, for a watch that started at `since`: a forge
+    /// reading taken before then reads nothing.
+    fn look(&self, when: &str, dir: &Path, since: Timestamp) -> Look;
     /// Book a `schedule` call for the run: the booking's id, or the sentence that refuses it.
     fn book(&self, run: &WorkflowRunId, object: &Value) -> Result<String, String>;
     /// The directory of the installed workflow `name`.
