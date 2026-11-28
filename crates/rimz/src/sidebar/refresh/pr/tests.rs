@@ -1544,6 +1544,7 @@ fn build_targets_marks_main_and_the_resolved_trunk() {
         repo_root: repo.path().to_path_buf(),
         worktree_path: repo.path().to_path_buf(),
         created_at: marker_created_at,
+        pr_head: None,
     };
     std::fs::write(
         repo.path().join(".git/rimz-worktree.json"),

@@ -212,6 +212,9 @@ pub struct WorktreeMarker {
     /// branch of `origin`; `None` for every other tree, and for trees made before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<ExternalCheckout>,
+    /// The PR head the tree was checked out at, so a tree still at it reads as holding no work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_head: Option<String>,
 }
 
 /// The confirmation that let an external pull request be checked out into a tree.
@@ -1014,6 +1017,7 @@ pub fn create(
             base_ref,
             from_pr: None,
             external: None,
+            pr_head: None,
         },
         Checkout::NewBranch(&checkout_base_ref),
         &config.hooks,
@@ -2233,6 +2237,7 @@ struct MarkerProvenance {
     base_ref: String,
     from_pr: Option<u64>,
     external: Option<ExternalCheckout>,
+    pr_head: Option<String>,
 }
 
 enum WorktreeCreateTarget {
@@ -2349,6 +2354,7 @@ fn finish_worktree(
         base_ref,
         from_pr,
         external,
+        pr_head,
     } = provenance;
     let marker = WorktreeMarker {
         version: MARKER_VERSION,
@@ -2362,6 +2368,7 @@ fn finish_worktree(
         created_at: jiff::Timestamp::now(),
         loop_fire: None,
         external,
+        pr_head,
     };
     write_marker(&path, &marker)?;
     let included = include::copy_includes(repo_root, &path);
@@ -2518,6 +2525,17 @@ fn base_branch_superseded(
     base_branch != trunk
         && !is_ancestor(cwd, base_branch, trunk)
         && memo.proof(cwd, trunk, base_branch).0 == LandedVerdict::Landed
+}
+
+/// Whether the checkout's HEAD is published beyond the tree: in its branch's upstream, or in the PR
+/// head the tree was checked out at, which stands in for an upstream a fork or review-only checkout
+/// does not resolve.
+pub(crate) fn head_is_published(cwd: &Path, marker: &WorktreeMarker) -> bool {
+    is_ancestor(cwd, "HEAD", "@{upstream}")
+        || marker
+            .pr_head
+            .as_deref()
+            .is_some_and(|pr_head| is_ancestor(cwd, "HEAD", pr_head))
 }
 
 fn is_ancestor(cwd: &Path, ancestor: &str, descendant: &str) -> bool {

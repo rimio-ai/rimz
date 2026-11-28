@@ -233,7 +233,9 @@ pub struct Agent {
     /// branches as its team does. For a pull request, name the tree `rimz worktree new --from-pr`
     /// made.
     pub worktree: Option<String>,
-    /// `worktree` only: start a new session in a closed worktree (otherwise refused).
+    /// `worktree` only: start a new session in a closed worktree that holds work (uncommitted
+    /// files, or commits neither the trunk, its upstream, nor its pull request head has), which
+    /// is otherwise refused.
     #[serde(default)]
     pub fresh: bool,
     /// Existing directory to work in.

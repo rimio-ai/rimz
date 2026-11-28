@@ -1286,18 +1286,23 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
     assert_eq!(stopped["id"], json!(id), "{stopped}");
 }
 
-/// A worktree whose cohort has closed refuses a plain launch, and the hint names what the called
-/// tool offers: `agent` has `fresh`, which then launches, and `team` does not.
+/// A worktree whose cohort has closed is entered again while it holds no work. Once it holds an
+/// uncommitted file a plain launch is refused, and the hint names what the called tool offers:
+/// `agent` has `fresh`, which then launches, and `team` does not.
 ///
-/// The seat never goes live, so the refusal comes from `worktree_entry::check`.
+/// The seat never goes live, so the entry and the refusal come from `worktree_entry::check`.
 #[cfg(unix)]
 #[test]
 fn a_closed_worktree_refusal_hints_in_the_called_tools_terms() {
     let room = LayoutRoom::new();
     let mut server = room.serve("parent-launch");
+    let worktrees = room.env.home_root.join("project-worktrees");
     let call = json!({"profile": "worker", "prompt": "p", "worktree": "closed-agent"});
     let (opened, is_error) = server.answer(1, "agent", call.clone());
     assert!(!is_error, "{opened}");
+    let (entered, is_error) = server.answer(11, "agent", call.clone());
+    assert!(!is_error, "{entered}");
+    std::fs::write(worktrees.join("closed-agent/unfinished.txt"), "keep\n").unwrap();
     let (refused, is_error) = server.answer(2, "agent", call.clone());
     assert!(is_error, "{refused}");
     assert_eq!(
@@ -1313,6 +1318,9 @@ fn a_closed_worktree_refusal_hints_in_the_called_tools_terms() {
     let call = json!({"team": "solo", "prompt": "p", "worktree": "closed-team"});
     let (opened, is_error) = server.answer(4, "team", call.clone());
     assert!(!is_error, "{opened}");
+    let (entered, is_error) = server.answer(41, "team", call.clone());
+    assert!(!is_error, "{entered}");
+    std::fs::write(worktrees.join("closed-team/unfinished.txt"), "keep\n").unwrap();
     let (refused, is_error) = server.answer(5, "team", call);
     assert!(is_error, "{refused}");
     assert_eq!(
@@ -1320,6 +1328,60 @@ fn a_closed_worktree_refusal_hints_in_the_called_tools_terms() {
         json!("name another `worktree`"),
         "{refused}"
     );
+}
+
+/// A `team` call enters an external PR tree `rimz worktree new --from-pr` made while its `HEAD` is
+/// the PR head, and refuses it while a commit only the tree has sits on top.
+#[cfg(unix)]
+#[test]
+fn a_team_call_enters_an_external_pr_tree_at_its_head() {
+    use crate::common::git::git;
+    let room = LayoutRoom::new();
+    let root = &room.env.project_root;
+    let origin = room.env.home_root.join("origin.git");
+    let origin = origin.to_str().unwrap();
+    git(root, &["init", "-q", "--bare", origin]);
+    git(root, &["remote", "add", "origin", origin]);
+    git(root, &["push", "-q", "origin", "main"]);
+    crate::common::git::commit_file(root, "outside.txt", "outside\n", "outside work");
+    git(root, &["push", "-q", "origin", "HEAD:refs/pull/1/head"]);
+    git(root, &["reset", "-q", "--hard", "HEAD~1"]);
+    let checkout = room
+        .env
+        .rimz()
+        .args([
+            "worktree",
+            "new",
+            "review/x",
+            "--from-pr",
+            "1",
+            "--allow-external",
+        ])
+        .output()
+        .unwrap();
+    assert!(checkout.status.success(), "{checkout:?}");
+    let tree = room.env.home_root.join("project-worktrees/review-x");
+    crate::common::trust_claude_project(&room.env, &tree);
+    let mut server = room.serve("parent-launch");
+    let call = json!({"team": "solo", "prompt": "p", "worktree": "review/x"});
+    crate::common::git::commit_file(&tree, "on-top.txt", "local\n", "on top");
+    let (refused, is_error) = server.answer(1, "team", call.clone());
+    assert!(is_error, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("worktree `review-x` has work in progress"),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["hint"],
+        json!("name another `worktree`"),
+        "{refused}"
+    );
+    git(&tree, &["reset", "-q", "--hard", "HEAD~1"]);
+    let (entered, is_error) = server.answer(2, "team", call);
+    assert!(!is_error, "{entered}");
 }
 
 /// `agent` and `team` take no `from_pr`: a call carrying one is refused as an unknown field

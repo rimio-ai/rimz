@@ -610,7 +610,6 @@ fn antigravity_agent_started_launch_into_the_pr_holder_inherits_trust() {
             "antigravity",
             "-w",
             "feature",
-            "--fresh",
             "--bg",
             "--new-pane",
         ])

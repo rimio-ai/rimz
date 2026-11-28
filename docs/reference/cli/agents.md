@@ -207,7 +207,7 @@ The launched agent is not a child. It has no parent, gets no child reminder, and
 
 SPEC must be exactly one profile name from `[subagents.profiles]`. Before any pane or record exists, the launch refuses no SPEC, a name defined only under `[agents.profiles]`, a team, a `<team>.<role>`, a bare agent kind, an `[agents.commands]` entry, a built-in cell or a variant spelled in the name (`term`, `codex-fast`, `<profile>-fast`; pass `--fast` to the profile instead), and anything that is not a single profile name, such as an inline layout. Each refusal reads `--subagent-profile takes one profile name defined under [subagents.profiles], and ` followed by the spec and what it is instead (````forge` is a team``).
 
-Into an existing named worktree with no agent running, the launch takes the [single-agent entry check](#relaunch-into-a-named-worktree), even when the worktree holds a closed agent of the same profile: it offers `(fresh/cancel)` or `(remove/fresh/cancel)`, never a resume, and the fresh command it prints keeps `--subagent-profile`.
+Into an existing named worktree with no agent running, the launch takes the [single-agent entry check](#relaunch-into-a-named-worktree), even when the worktree holds a closed agent of the same profile: a tree holding no work is entered, and one holding work offers `(fresh/cancel)`, never a resume, and the fresh command it prints keeps `--subagent-profile`.
 
 ### Shared launch params
 
@@ -296,14 +296,14 @@ Before either closed-cohort offer, stderr shows the tree's age, last recorded ag
 
 Enter takes the default, and an unrecognized answer or end of input refuses with `canceled; nothing launched` and exit 1. Without a terminal on stdin, RimZ refuses with exit 1 and prints the resume-or-remove command and the `--fresh` command instead of prompting. Relaunch commands preserve the supplied prompt; teams use `team#lane` addresses.
 
-A single-agent launch, a supervised `-p` run, or a team or multi-cell layout with no matching cohort also checks before entering an existing named RimZ-owned worktree when no agent occupies it. Occupancy follows the checkout path, including its subdirectories, not just the channel name. Stderr shows the same facts as the closed-cohort offers above:
+A single-agent launch, a supervised `-p` run, or a team or multi-cell layout with no matching cohort also checks before entering an existing named RimZ-owned worktree when no agent occupies it. Occupancy follows the checkout path, including its subdirectories, not just the channel name. A tree holds work when it has uncommitted files, or a `HEAD` that neither the comparison branch of its landed state, nor its branch's upstream, nor the pull request head `rimz worktree new --from-pr` checked it out at contains; a landed state Git cannot settle counts as not landed. A tree `rimz worktree new` just made, a pull request's tree at or behind the PR head (same-repository, fork, review-only, or external), and a tree only behind the trunk hold none.
 
-| Existing unoccupied tree | Terminal choice | Default |
-| --- | --- | --- |
-| Dirty, not landed, or landed state unknown | `(fresh/cancel)` | `fresh` |
-| Clean and landed | `(remove/fresh/cancel)` | `cancel` |
+| Existing unoccupied tree | Result |
+| --- | --- |
+| Holds no work | Entered with new sessions, with or without a terminal. |
+| Holds work | Shows the same facts as the closed-cohort offers above and asks `(fresh/cancel)`, default `fresh`. Without a terminal, refuses with the facts and fresh command. |
 
-`fresh` keeps the checkout and prints ``launching <subject> fresh in worktree `NAME` ``. `remove` uses the same protections and recreation as the closed-cohort choice. Cancellation, EOF, or an unknown answer starts nothing and prints `canceled; nothing launched` with the fresh command. Without a terminal, entry refuses with the facts and fresh command, plus `rimz worktree remove NAME` only for a clean, landed tree. The refusal writes no agent row and leaves the checkout intact. It exits `1`, or `2` on `-p`.
+Entering prints ``launching <subject> fresh in worktree `NAME` ``, as `fresh` does, and keeps the checkout. Cancellation, EOF, or an unknown answer starts nothing and prints `canceled; nothing launched` with the fresh command. The refusal writes no agent row and leaves the checkout intact. It exits `1`, or `2` on `-p`.
 
 The fresh command is `rimz agents <spec> -w NAME --fresh [PROMPT]`, `rimz teams TEAM#NAME --fresh [PROMPT]`, or `rimz agents <spec> -p -w NAME --fresh [PROMPT]`, with `--subagent-profile` after `<spec>` for a launch that passed it. It shell-quotes the prompt as one argument. Print runs keep `--stdin` or `--input-format stream-json` when used, never stdin content. Other launch flags are not repeated. `message --create --worktree NAME` uses this check too and prints the agents command with the message as its prompt.
 
@@ -372,7 +372,7 @@ A supervised run refuses at entry, before it writes a run record or opens a pane
 - RimZ's hooks for the agent are not installed and trusted, because hooks are the completion signal;
 - the working directory is your home directory (`$HOME`), for every agent kind: nobody answers an unattended run's folder-trust prompt, and Claude never saves trust there. Run it from a project directory or pass `--cwd <DIR>`; a subdirectory of home passes;
 - a Claude or Codex project has no recorded trust decision, because its folder-trust screen would block the prompt (run `rimz trust grant --agents claude` or `rimz trust grant --agents codex` there, or answer that screen once in the provider's own interactive session), and when the provider keys that trust on another directory than the launch directory (a Codex project's repository root), the refusal names that directory too; a Codex folder saved as untrusted also refuses, since its Folder access prompt recurs on every launch. RimZ leaves that decision alone; trust the folder in Codex before a supervised run. Codex projectless folders without a saved decision pass;
-- `-w NAME` names an existing unoccupied RimZ-owned tree and stdin is not a terminal, unless `--fresh` is passed; the refusal includes the facts and fresh command from the [entry table](#relaunch-into-a-named-worktree);
+- `-w NAME` names an existing unoccupied RimZ-owned tree that holds work and stdin is not a terminal, unless `--fresh` is passed; the refusal includes the facts and fresh command from the [entry table](#relaunch-into-a-named-worktree);
 - the room's daily cap or provider account's day or month cap has no headroom (exit `125`; see the [Budget CLI](./budget.md#what-a-cap-blocks));
 - a fresh Qwen run's exact Alibaba account has an exhausted quota window (exit `125`); missing or mismatched readings allow the launch.
 

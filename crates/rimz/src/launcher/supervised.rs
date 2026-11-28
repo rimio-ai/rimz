@@ -496,8 +496,6 @@ fn prepare(
         worktree_entry::check(
             &workspace,
             &machine_config,
-            context.root.as_deref(),
-            context.mux,
             &store,
             &name,
             &request.spec,

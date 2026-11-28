@@ -104,7 +104,11 @@ interface Agent {
   cwd?: string;
   /** Label for `tasks` and the sidebar, 3 to 5 words. */
   description?: string;
-  /** `worktree` only: start a new session in a closed worktree (otherwise refused). */
+  /**
+   * `worktree` only: start a new session in a closed worktree that holds work (uncommitted
+   * files, or commits neither the trunk, its upstream, nor its pull request head has), which
+   * is otherwise refused.
+   */
   fresh?: boolean;
   /** Distinct handle when the channel already holds this profile's, the caller's own included. */
   name?: string;

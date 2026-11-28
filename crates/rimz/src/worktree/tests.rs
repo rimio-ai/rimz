@@ -68,6 +68,7 @@ fn mark_lane(path: &Path, created_at: Timestamp) {
         repo_root: path.to_owned(),
         worktree_path: path.to_owned(),
         created_at,
+        pr_head: None,
     };
     std::fs::write(
         git_dir.join("rimz-worktree.json"),
@@ -1376,6 +1377,7 @@ fn sweep_entry(
                 repo_root: PathBuf::from("/repo"),
                 worktree_path: path.clone(),
                 created_at: jiff::Timestamp::now(),
+                pr_head: None,
             },
             path,
             branch: Some(name.to_owned()),
@@ -1933,6 +1935,7 @@ fn marker_v3_json_parses_without_pr_provenance() {
     assert_eq!(marker.version, 3);
     assert_eq!(marker.from_pr, None);
     assert_eq!(marker.external, None);
+    assert_eq!(marker.pr_head, None);
 }
 
 /// A per-fire tree's marker, written before loop tasks stopped cutting a tree each fire, carries
@@ -1981,6 +1984,7 @@ fn checkout_metadata_marker_reader_follows_relative_gitdir_file() {
         repo_root: dir.path().to_path_buf(),
         worktree_path: worktree.clone(),
         created_at: jiff::Timestamp::now(),
+        pr_head: None,
     };
     crate::disk::atomic::write_temp_then_rename(&admin.join(MARKER_FILE), &marker).unwrap();
 
@@ -2023,6 +2027,7 @@ fn checkout_metadata_marker_memo_revalidates_files_and_preserves_errors() {
         repo_root: dir.path().to_path_buf(),
         worktree_path: worktree.clone(),
         created_at: at(20),
+        pr_head: None,
     };
     crate::disk::atomic::write_temp_then_rename(&marker_file, &marker).unwrap();
     std::thread::scope(|scope| {
@@ -2130,6 +2135,7 @@ fn checkout_metadata_marker_memo_evicts_the_oldest_parse_at_its_limit() {
                 repo_root: dir.path().to_path_buf(),
                 worktree_path: checkout.clone(),
                 created_at: at(20),
+                pr_head: None,
             };
             let marker = serde_json::to_vec(&marker).unwrap();
             std::fs::write(checkout.join(".git").join(MARKER_FILE), marker).unwrap();
