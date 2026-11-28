@@ -474,17 +474,17 @@ fn prepare(
             request.from_pr.is_some(),
         )?;
         companion_logins = check_companions(
-            &prospective,
+            launch_worktree.as_ref().unwrap_or(&prospective),
             store.runtime_paths(),
             (&layout, leader_index),
             &machine_config,
             (&mut checked_folder_trust, &mut noticed_hook_trust),
             (
                 unattended,
-                match &launch_worktree {
-                    Some(worktree) => crate::harness::launch::PreflightCheckout::Worktree(worktree),
-                    None if worktree_launch => crate::harness::launch::PreflightCheckout::Pending,
-                    None => crate::harness::launch::PreflightCheckout::Cwd,
+                if worktree_launch && launch_worktree.is_none() {
+                    crate::harness::launch::PreflightCheckout::Pending
+                } else {
+                    crate::harness::launch::PreflightCheckout::Cwd
                 },
             ),
             interaction,
@@ -860,7 +860,7 @@ fn check_companions(
     ),
     (unattended, checkout): (
         Option<trust::Unattended>,
-        crate::harness::launch::PreflightCheckout<'_>,
+        crate::harness::launch::PreflightCheckout,
     ),
     interaction: &mut dyn Interaction,
 ) -> Result<Vec<crate::ids::LoginName>> {

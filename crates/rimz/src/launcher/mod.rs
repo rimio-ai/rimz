@@ -805,14 +805,15 @@ pub fn prepare_layout(
             explicit_worktree_name.as_deref(),
             args.launch.cohort.from_pr.is_some(),
         )?;
-        let checkout = match &launch_worktree {
-            Some(worktree) => crate::harness::launch::PreflightCheckout::Worktree(worktree),
-            None if worktree_launch => crate::harness::launch::PreflightCheckout::Pending,
-            None => crate::harness::launch::PreflightCheckout::Cwd,
+        let checkout = if worktree_launch && launch_worktree.is_none() {
+            crate::harness::launch::PreflightCheckout::Pending
+        } else {
+            crate::harness::launch::PreflightCheckout::Cwd
         };
+        let cell_workspace = launch_worktree.as_ref().unwrap_or(&preflight_workspace);
         for (index, cell) in layout.agent_cells().enumerate() {
             let (login, prepared) = check_cell(
-                &preflight_workspace,
+                cell_workspace,
                 store.runtime_paths(),
                 cell,
                 crate::config::Isolation::resolve(
@@ -1551,19 +1552,24 @@ enum CellStart<'a> {
     Pick,
 }
 
-/// The worktree a `-w` launch runs in when it exists already; `None` when the launch creates
-/// its checkout after the preflight, as a new worktree or a pull request's is.
+/// The workspace at the worktree a `-w` launch runs in when that tree exists already, so the
+/// preflight reads folder trust and listed project skills where the agent runs;
+/// `None` when the launch creates its checkout after the preflight, as a new worktree or a pull
+/// request's is.
 fn existing_launch_worktree(
     workspace: &crate::ResolvedWorkspace,
     config: &crate::config::WorktreeConfig,
     name: Option<&str>,
     from_pr: bool,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<crate::ResolvedWorkspace>> {
     let Some(name) = name.filter(|_| !from_pr) else {
         return Ok(None);
     };
     let path = reconcile::cohort_worktree_path(workspace, config, name)?;
-    Ok(path.is_dir().then_some(path))
+    if !path.is_dir() {
+        return Ok(None);
+    }
+    Ok(Some(workspace.at_launch_dir(&path)?))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1578,7 +1584,7 @@ fn check_cell(
     hook_fix: impl FnOnce() -> String,
     unattended: Option<trust::Unattended>,
     empty_dir: Option<(&[AgentState], Option<&str>)>,
-    checkout: crate::harness::launch::PreflightCheckout<'_>,
+    checkout: crate::harness::launch::PreflightCheckout,
     interaction: &mut dyn Interaction,
 ) -> Result<(
     crate::ids::LoginName,
