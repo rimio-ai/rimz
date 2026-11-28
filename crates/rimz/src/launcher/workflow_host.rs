@@ -16,7 +16,7 @@ use crate::harness::throttle::{StepGate, Turn};
 use crate::harness::workflow_run::{Admit, LaunchEnding, Launched, Look, Pin, Room, Seen};
 use crate::ids::{RunId, WorkflowRunId};
 use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
-use crate::store::workflow_run::{Process, Record, Starter};
+use crate::store::workflow_run::{Process, Record, Starter, seat_launch};
 use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
 
 /// One admission group: the provider kind, the account, and how many agents a call starts on it.
@@ -24,6 +24,116 @@ type Group = (crate::ids::AgentKind, Option<crate::ids::LoginName>, usize);
 
 /// A profile's `headroom` clause, by the profile's name.
 type Headroom = (String, String);
+
+/// One seat a call opens: its provider kind, its account (none for the room's), and its
+/// profile's `headroom` clause.
+struct Seat {
+    kind: crate::ids::AgentKind,
+    account: Option<crate::ids::LoginName>,
+    headroom: Option<Headroom>,
+}
+
+/// The seats a call of `block` with `object` opens, resolved as `WorkflowRoom::open` resolves
+/// its launch (an agent call's `agent` included), each with the account its launch pins and its
+/// profile's `headroom` clause.
+fn seats(
+    effective: &crate::config::effective::LaunchAgents,
+    machine: &crate::config::MachineConfig,
+    block: BlockName,
+    object: &Value,
+) -> Result<Vec<Seat>> {
+    let key = if block == BlockName::Team {
+        "team"
+    } else {
+        "profile"
+    };
+    let spec = object
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let agent = match block {
+        BlockName::Agent => {
+            let agent: block::Agent =
+                block::parse(object.clone(), Caller::Script).map_err(anyhow::Error::msg)?;
+            crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
+        }
+        _ => None,
+    };
+    let resolved = crate::harness::plan::resolve_launch(
+        effective,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some(spec),
+        &crate::config::Selection::new(&machine.tiers).agent(agent.as_deref()),
+    )?;
+    let seats = resolved
+        .layout
+        .agent_cells()
+        .map(|cell| Seat {
+            kind: cell.kind.clone(),
+            account: cell.launch.login.clone(),
+            headroom: cell.launch.profile.as_ref().and_then(|name| {
+                let clause = effective.profiles.0.get(name)?.headroom.clone()?;
+                Some((name.clone(), clause))
+            }),
+        })
+        .collect();
+    Ok(seats)
+}
+
+/// The hold of the first seat whose profile's `headroom` clause a reading of the seat's own
+/// provider and account finds short in `checkout`: a window no reading covers holds nothing. A
+/// clause that does not parse refuses.
+fn short_headroom(
+    seats: &[Seat],
+    checkout: &Path,
+    windows: &crate::harness::when::WindowReadings<'_>,
+) -> std::result::Result<Option<String>, String> {
+    for seat in seats {
+        let Some((profile, clause)) = &seat.headroom else {
+            continue;
+        };
+        let expr = crate::harness::when::WhenExpr::parse(&[window_condition(clause)])
+            .map_err(|error| format!("profile `{profile}` headroom `{clause}`: {error}"))?;
+        let truth = crate::harness::when::evaluate(
+            &expr,
+            checkout,
+            None,
+            Some(&seat.kind),
+            seat.account.as_ref(),
+            windows,
+        )
+        .truth;
+        if truth == Some(false) {
+            return Ok(Some(format!(
+                "profile `{profile}` waits for headroom {clause}"
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// A `headroom` clause in the condition grammar: each `<span>.left` key it reads becomes that
+/// grammar's `window.<span>.left`.
+fn window_condition(clause: &str) -> String {
+    let key = |char: char| char.is_ascii_alphanumeric() || matches!(char, '.' | '_');
+    let mut condition = String::with_capacity(clause.len());
+    let mut rest = clause;
+    while let Some(start) = rest.find(key) {
+        condition.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|char| !key(char)).unwrap_or(rest.len());
+        let token = &rest[..end];
+        if token.ends_with(".left") && !token.starts_with("window.") {
+            condition.push_str("window.");
+        }
+        condition.push_str(token);
+        rest = &rest[end..];
+    }
+    condition.push_str(rest);
+    condition
+}
 
 /// The room of the run `run` in the workspace of `state`.
 pub(crate) struct WorkflowRoom {
@@ -95,67 +205,7 @@ impl WorkflowRoom {
         checkout: &Path,
         pin: &Pin,
     ) -> std::result::Result<Launched, String> {
-        let launch = match block {
-            BlockName::Agent => {
-                let agent: block::Agent = block::parse(object.clone(), Caller::Script)?;
-                let cwd = agent
-                    .cwd
-                    .as_deref()
-                    .map_or_else(|| checkout.to_owned(), |cwd| checkout.join(cwd));
-                super::LayoutLaunch {
-                    spec: Some(agent.profile.trim().to_owned()),
-                    prompt: Some(agent.prompt),
-                    name: agent.name,
-                    cwd: agent.worktree.is_none().then_some(cwd),
-                    cohort: super::CohortRequest {
-                        worktree: agent.worktree,
-                        description: agent.description,
-                        fresh: agent.fresh,
-                        bg: true,
-                        new_tab: true,
-                        ..Default::default()
-                    },
-                    overrides: super::LaunchOverrides {
-                        agent: crate::harness::plan::normalized_preset_value(
-                            agent.agent.as_deref(),
-                        ),
-                        ..Default::default()
-                    },
-                    one_seat: true,
-                    report_to: ReportTo::Nobody,
-                    call: Some(crate::harness::call::CallSpec {
-                        stay: agent.stay,
-                        schema: agent.schema,
-                        timeout: None,
-                    }),
-                    ..Default::default()
-                }
-            }
-            BlockName::Team => {
-                let team: block::Team = block::parse(object.clone(), Caller::Script)?;
-                super::LayoutLaunch {
-                    spec: Some(team.team.trim().to_owned()),
-                    prompt: Some(team.prompt),
-                    cohort: super::CohortRequest {
-                        worktree: Some(team.worktree),
-                        description: team.description,
-                        bg: true,
-                        new_tab: true,
-                        ..Default::default()
-                    },
-                    teams_scene: true,
-                    report_to: ReportTo::Nobody,
-                    call: Some(crate::harness::call::CallSpec {
-                        stay: crate::harness::block::Stay::UntilStopped,
-                        schema: None,
-                        timeout: None,
-                    }),
-                    ..Default::default()
-                }
-            }
-            other => return Err(format!("the room launches no `{}` step", other.as_str())),
-        };
-        let mut launch = launch;
+        let mut launch = layout_launch(block, object, checkout)?;
         let fire = self.task_fire();
         if let Some(fire) = &fire {
             if let (Some(evidence), Some(prompt)) = (&fire.evidence, launch.prompt.as_mut())
@@ -278,57 +328,24 @@ impl WorkflowRoom {
         })
     }
 
-    /// The headroom clauses of the profiles an agent or team call launches, by profile, and the
-    /// provider-kind and account groups of its agents.
-    fn demand(&self, block: BlockName, object: &Value) -> Result<(Vec<Headroom>, Vec<Group>)> {
-        let key = if block == BlockName::Team {
-            "team"
-        } else {
-            "profile"
-        };
-        let spec = object
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
+    /// The seats an agent or team call opens, each on the account it runs under.
+    fn demand(&self, block: BlockName, object: &Value) -> Result<Vec<Seat>> {
         let machine = crate::config::MachineConfig::load_lenient();
         let effective = crate::config::effective::load(&machine, &self.project_root()?)?;
-        let resolved = crate::harness::plan::resolve_launch(
-            &effective,
-            crate::config::effective::ProfileScope::Agents,
-            &machine.agents.commands,
-            Some(spec),
-            &crate::config::Selection::new(&machine.tiers),
-        )?;
-        let profiles = match effective.teams.0.get(spec) {
-            Some(team) => team.roles.iter().map(|role| role.profile.clone()).collect(),
-            None => vec![spec.to_owned()],
-        };
-        let headroom = profiles
-            .into_iter()
-            .filter_map(|name| {
-                let clause = effective.profiles.0.get(&name)?.headroom.clone()?;
-                Some((name, clause))
-            })
-            .collect();
         let runtime = RuntimePaths::for_state(&self.state)?;
-        let mut groups: Vec<Group> = Vec::new();
-        for cell in resolved.layout.agent_cells() {
-            let requested = cell.launch.login.clone().map_or(
-                crate::store::writer::LaunchLogin::RoomDefault,
-                crate::store::writer::LaunchLogin::Pinned,
-            );
-            let login = crate::harness::task_login::task_login(&requested, &cell.kind, &runtime)?;
-            let account = login.as_ref().map(|login| login.name().clone());
-            match groups
-                .iter_mut()
-                .find(|(kind, name, _)| *kind == cell.kind && *name == account)
-            {
-                Some(group) => group.2 += 1,
-                None => groups.push((cell.kind.clone(), account, 1)),
-            }
-        }
-        Ok((headroom, groups))
+        seats(&effective, &machine, block, object)?
+            .into_iter()
+            .map(|mut seat| {
+                let requested = seat.account.take().map_or(
+                    crate::store::writer::LaunchLogin::RoomDefault,
+                    crate::store::writer::LaunchLogin::Pinned,
+                );
+                let login =
+                    crate::harness::task_login::task_login(&requested, &seat.kind, &runtime)?;
+                seat.account = login.map(|login| login.name().clone());
+                Ok(seat)
+            })
+            .collect()
     }
 
     /// The run's record, and the loop fire that started it when one did.
@@ -496,56 +513,40 @@ impl Room for WorkflowRoom {
         crate::proc::process_is_live(process.pid, process.start.as_deref())
     }
 
-    fn admit(&self, block: BlockName, object: &Value, checkout: &Path) -> Admit {
-        let (headroom, groups) = match self.demand(block, object) {
-            Ok(demand) => demand,
+    fn admit(&self, block: BlockName, object: &Value, checkout: &Path, skip: bool) -> Admit {
+        let seats = match self.demand(block, object) {
+            Ok(seats) => seats,
             Err(error) => return Admit::Refuse(format!("{error:#}")),
         };
         let runtime = RuntimePaths::for_state(&self.state).ok();
         let windows = crate::harness::when::WindowReadings::new(runtime.as_ref(), Timestamp::now());
-        for (profile, clause) in &headroom {
-            let window = if clause.trim_start().starts_with("window.") {
-                clause.clone()
-            } else {
-                format!("window.{}", clause.trim_start())
-            };
-            let expr = match crate::harness::when::WhenExpr::parse(&[window]) {
-                Ok(expr) => expr,
-                Err(error) => {
-                    return Admit::Refuse(format!(
-                        "profile `{profile}` headroom `{clause}`: {error}"
-                    ));
-                }
-            };
-            // A window no reading covers holds nothing: only a reading short of it waits.
-            let short = groups.iter().any(|(kind, account, _)| {
-                crate::harness::when::evaluate(
-                    &expr,
-                    checkout,
-                    None,
-                    Some(kind),
-                    account.as_ref(),
-                    &windows,
-                )
-                .truth
-                    == Some(false)
-            });
-            if short {
-                return Admit::Hold(
-                    format!("profile `{profile}` waits for headroom {clause}"),
-                    None,
-                );
+        match short_headroom(&seats, checkout, &windows) {
+            Ok(Some(hold)) if !skip => return Admit::Hold(hold, None),
+            Err(refusal) if !skip => return Admit::Refuse(refusal),
+            _ => {}
+        }
+        let mut groups: Vec<Group> = Vec::new();
+        for seat in seats {
+            match groups
+                .iter_mut()
+                .find(|(kind, account, _)| *kind == seat.kind && *account == seat.account)
+            {
+                Some(group) => group.2 += 1,
+                None => groups.push((seat.kind, seat.account, 1)),
             }
         }
         let root = match self.project_root() {
             Ok(root) => root,
+            Err(_) if skip => return Admit::Go,
             Err(error) => return Admit::Hold(format!("{error:#}"), None),
         };
-        match crate::harness::throttle::admit_step(&root, checkout, groups, false) {
+        match crate::harness::throttle::admit_step(&root, checkout, groups, skip) {
             StepGate::Go(turn) => {
                 *self.turn.borrow_mut() = turn;
                 Admit::Go
             }
+            // A step that skips capacity launches whatever the gate answers.
+            _ if skip => Admit::Go,
             StepGate::Hold(reason, kind) => Admit::Hold(reason, kind),
             StepGate::Never(reason) => Admit::Refuse(reason),
         }
@@ -557,17 +558,28 @@ impl Room for WorkflowRoom {
     }
 
     fn launches(&self, run: &WorkflowRunId) -> Result<Vec<Seen>> {
-        Ok(self
-            .pinned(run)?
-            .into_iter()
+        let pinned = self.pinned(run)?;
+        let mut seen: Vec<Seen> = pinned
+            .iter()
             .map(|(pin, record)| Seen {
-                pin,
+                pin: pin.clone(),
                 launch: record.run_id.to_string(),
                 handle: record.agent_name.as_ref().map(|name| format!("@{name}")),
                 alive: !record.status.is_terminal(),
-                ending: ending(&self.state, &record),
+                ending: ending(&self.state, record),
             })
-            .collect())
+            .collect();
+        if pinned
+            .iter()
+            .any(|(_, record)| record.lifecycle == RunLifecycle::Session)
+        {
+            let rows = self
+                .ctx()?
+                .store
+                .runtime_projection(crate::RuntimeScope::Audit)?;
+            seen.extend(team_seats(&pinned, &rows.agents));
+        }
+        Ok(seen)
     }
 
     fn board(&self, pin: &Pin) -> Option<String> {
@@ -589,7 +601,21 @@ impl Room for WorkflowRoom {
         };
         let mut notices = Vec::new();
         let mut failures = Vec::new();
-        for launch in launches {
+        let (seats, runs): (Vec<&String>, Vec<&String>) = launches
+            .iter()
+            .partition(|launch| launch.starts_with("seat:"));
+        if !seats.is_empty() {
+            let snapshot = ctx.store.snapshot_cached()?;
+            let agents: Vec<&crate::agents::AgentState> = snapshot
+                .agents
+                .iter()
+                .filter(|row| row.ended_at.is_none() && seats.contains(&&seat_launch(row)))
+                .collect();
+            for stopped in stop::stop_resolved(room, &snapshot, &agents, &mut notices)? {
+                failures.extend(stopped.error());
+            }
+        }
+        for launch in runs {
             let run: RunId = launch.parse().with_context(|| format!("launch {launch}"))?;
             let record = crate::harness::run::load(&self.state, &run)?;
             if record.status.is_terminal() {
@@ -806,3 +832,106 @@ fn record_assists(before: &Record, after: &Record) {
         });
     }
 }
+
+/// The launch an agent or team call asks for, as the script passed it, into `checkout`.
+fn layout_launch(
+    block: BlockName,
+    object: &Value,
+    checkout: &Path,
+) -> std::result::Result<super::LayoutLaunch, String> {
+    Ok(match block {
+        BlockName::Agent => {
+            let agent: block::Agent = block::parse(object.clone(), Caller::Script)?;
+            let cwd = agent
+                .cwd
+                .as_deref()
+                .map_or_else(|| checkout.to_owned(), |cwd| checkout.join(cwd));
+            super::LayoutLaunch {
+                spec: Some(agent.profile.trim().to_owned()),
+                prompt: Some(agent.prompt),
+                name: agent.name,
+                cwd: agent.worktree.is_none().then_some(cwd),
+                cohort: super::CohortRequest {
+                    worktree: agent.worktree,
+                    description: agent.description,
+                    fresh: true,
+                    bg: true,
+                    new_tab: true,
+                    ..Default::default()
+                },
+                overrides: super::LaunchOverrides {
+                    agent: crate::harness::plan::normalized_preset_value(agent.agent.as_deref()),
+                    ..Default::default()
+                },
+                one_seat: true,
+                report_to: ReportTo::Nobody,
+                call: Some(crate::harness::call::CallSpec {
+                    stay: agent.stay,
+                    schema: agent.schema,
+                    timeout: None,
+                }),
+                ..Default::default()
+            }
+        }
+        BlockName::Team => {
+            let team: block::Team = block::parse(object.clone(), Caller::Script)?;
+            super::LayoutLaunch {
+                spec: Some(team.team.trim().to_owned()),
+                prompt: Some(team.prompt),
+                cohort: super::CohortRequest {
+                    worktree: Some(team.worktree),
+                    description: team.description,
+                    fresh: true,
+                    bg: true,
+                    new_tab: true,
+                    ..Default::default()
+                },
+                teams_scene: true,
+                report_to: ReportTo::Nobody,
+                call: Some(crate::harness::call::CallSpec {
+                    stay: crate::harness::block::Stay::UntilStopped,
+                    schema: None,
+                    timeout: None,
+                }),
+                ..Default::default()
+            }
+        }
+        other => return Err(format!("the room launches no `{}` step", other.as_str())),
+    })
+}
+
+/// The live seats of each pinned team but its leader, each under its leader's pin: only the
+/// leader's launch carries the run, so its team's other seats are found through its cohort.
+/// `rows` are the room's audit rows, which keep the row of a leader that has ended.
+fn team_seats(pinned: &[(Pin, RunRecord)], rows: &[crate::agents::AgentState]) -> Vec<Seen> {
+    let cohorts = crate::address::team_cohorts(rows);
+    let mut seats = Vec::new();
+    for (pin, record) in pinned {
+        let Some(instance) = rows
+            .iter()
+            .find(|row| row.is_team_seat() && record.matches_agent(row))
+            .and_then(crate::agents::AgentState::team_instance)
+        else {
+            continue;
+        };
+        let members = cohorts
+            .iter()
+            .filter(|cohort| cohort.instance == instance)
+            .flat_map(|cohort| &cohort.members);
+        seats.extend(
+            members
+                .filter(|member| !record.matches_agent(member))
+                .map(|member| Seen {
+                    pin: pin.clone(),
+                    launch: seat_launch(member),
+                    handle: None,
+                    alive: true,
+                    ending: None,
+                }),
+        );
+    }
+    seats
+}
+
+#[cfg(test)]
+mod tests;

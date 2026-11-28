@@ -412,9 +412,9 @@ fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it()
         "return await workflow({ source: 'script', value: \"return (await agent({ profile: 'opus', prompt: 'p' })).report\", skip_capacity: true })",
     ));
     assert_eq!(
-        h.fake.live().len(),
-        1,
-        "skip_capacity of the enclosing call passes the room's hold"
+        (h.fake.live().len(), h.fake.calls("admit")),
+        (1, 1),
+        "skip_capacity of the enclosing call passes the room's hold, and still takes its turn"
     );
 }
 

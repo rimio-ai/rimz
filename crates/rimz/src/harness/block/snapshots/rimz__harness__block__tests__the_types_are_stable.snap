@@ -1,5 +1,6 @@
 ---
 source: crates/rimz/src/harness/block/tests.rs
+assertion_line: 715
 expression: typescript()
 ---
 // The globals of a RimZ workflow script, printed by `rimz workflow types`.
@@ -85,7 +86,8 @@ interface CasesResult {
 /**
  * Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
  * in its caller's checkout. A script's call resolves when a staying agent's session has closed,
- * a rest's included, or when a `stay: false` agent's turn has ended.
+ * a rest's included, or when a `stay: false` agent's turn has ended. A script's call with a
+ * `worktree` starts fresh there whatever `fresh` it passes.
  */
 declare function agent(block: Agent & { schema: object }): Promise<any>;
 declare function agent(block: Agent): Promise<AgentResult>;

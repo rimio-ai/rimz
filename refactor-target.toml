@@ -5036,7 +5036,8 @@ path = "crates/rimz/src/store"
 # less the old sidebar node types (+9 net).
 # `workflow_run::Record::holds` is the one reading of a held step, for the engine sweep and relaunches (+1).
 # `Record::{needs_tick, place}`: whether the tick wakes a run, and where a step reads and runs (+2).
-surface-budget = 781
+# `workflow_run::seat_launch`: a team seat's launch as a team step's launches name it (+1).
+surface-budget = 782
 
 [[verdict]]
 kind = "item"

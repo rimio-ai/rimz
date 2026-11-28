@@ -414,3 +414,49 @@ fn a_run_holds_only_the_open_attempt_of_a_starting_or_launched_step() {
     });
     assert!(!record.holds(&pin), "an ended run");
 }
+
+#[test]
+fn a_team_step_waits_on_the_user_when_any_of_its_seats_asks() {
+    let checkout = Path::new("/repo");
+    let mut leader = crate::testkit::agent_state("claude", "leader", Timestamp::UNIX_EPOCH);
+    leader.launch_id = Some("launch-leader".to_owned().into());
+    let mut seat = crate::testkit::agent_state("codex", "helper", Timestamp::UNIX_EPOCH);
+    seat.launch_id = Some("launch-helper".to_owned().into());
+    let mut run = crate::store::run::RunRecord::new(
+        crate::ids::WorkspaceId::from_project_root(checkout),
+        leader.kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "lead".to_owned(),
+        checkout.to_path_buf(),
+    );
+    run.launch_id = leader.launch_id.clone();
+    let team = |launches: Vec<String>| {
+        Record::sample(WorkflowRunId::new(), checkout).with_step(
+            1,
+            "crew",
+            Work::Launch {
+                launches,
+                handle: None,
+            },
+        )
+    };
+    let record = team(vec![
+        run.run_id.to_string(),
+        "seat:codex:launch-helper".to_owned(),
+    ]);
+    let runs = [run];
+
+    for (asking, waits) in [(false, None), (true, Some(1))] {
+        seat.status = if asking {
+            crate::agents::AgentStatus::Waiting
+        } else {
+            crate::agents::AgentStatus::Running
+        };
+        let agents = [leader.clone(), seat.clone()];
+        assert_eq!(
+            waits_on_user(&record, &StepAgents::new(&runs, &agents)),
+            waits,
+            "{asking}"
+        );
+    }
+}

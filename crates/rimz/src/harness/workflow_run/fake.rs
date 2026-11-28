@@ -363,8 +363,11 @@ impl Room for Fake {
         !self.inner.borrow().dead.contains(&process.pid)
     }
 
-    fn admit(&self, _block: BlockName, object: &Value, _checkout: &Path) -> Admit {
+    fn admit(&self, _block: BlockName, object: &Value, _checkout: &Path, skip: bool) -> Admit {
         self.at("admit", false);
+        if skip {
+            return Admit::Go;
+        }
         let inner = self.inner.borrow();
         let profile = object.get("profile").and_then(Value::as_str);
         profile

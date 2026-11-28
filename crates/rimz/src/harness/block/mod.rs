@@ -216,7 +216,8 @@ fn drop_field_null(field: &mut Value) {
 
 /// Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
 /// in its caller's checkout. A script's call resolves when a staying agent's session has closed,
-/// a rest's included, or when a `stay: false` agent's turn has ended.
+/// a rest's included, or when a `stay: false` agent's turn has ended. A script's call with a
+/// `worktree` starts fresh there whatever `fresh` it passes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
