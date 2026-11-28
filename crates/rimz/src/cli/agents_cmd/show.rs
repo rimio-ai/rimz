@@ -29,6 +29,8 @@ struct ShowReport {
     messages: Vec<ShowMessage>,
     #[serde(skip)]
     system_messages_hidden: usize,
+    #[serde(skip)]
+    system_messages_target: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     capture: Option<rimz::mux::PaneCapture>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -169,6 +171,21 @@ fn collect_show_report(
         Ok::<_, rimz::store::StoreErr>(started)
     });
     let (started, started_unread) = split_started(started);
+    // `message list --all` resolves its target with the reader's lane dropped.
+    let system_messages_target = agent
+        .as_ref()
+        .map(|agent| {
+            let address = rimz::address::paste_address(
+                agent,
+                snapshot,
+                &rimz::address::AddressContext {
+                    channel: None,
+                    ..reader.clone()
+                },
+            );
+            shlex::try_quote(&address).map_or(address.clone(), |quoted| quoted.into_owned())
+        })
+        .unwrap_or_default();
     let report_agent = agent.as_ref().map(|agent| {
         build_entry(
             &demotion,
@@ -238,6 +255,7 @@ fn collect_show_report(
             ask_next_step,
             messages,
             system_messages_hidden,
+            system_messages_target,
             capture: pane_capture,
             started,
             started_unread,
@@ -291,7 +309,12 @@ fn render_show_sections(
         render_run_section(w, run, now)?;
     }
     if !report.messages.is_empty() || report.system_messages_hidden > 0 {
-        render_messages_section(w, &report.messages, report.system_messages_hidden, agent)?;
+        render_messages_section(
+            w,
+            &report.messages,
+            report.system_messages_hidden,
+            &report.system_messages_target,
+        )?;
     }
     if let Some(started) = report
         .started
@@ -869,7 +892,7 @@ fn render_messages_section(
     w: &mut impl Write,
     messages: &[ShowMessage],
     system_messages_hidden: usize,
-    agent: &AgentReportEntry,
+    target: &str,
 ) -> std::io::Result<()> {
     section(w, "Messages")?;
     let mut table = render::Table::new(["ID", "STATUS", "FROM", "AGE", "TEXT"]);
@@ -896,8 +919,7 @@ fn render_messages_section(
             render::paint(
                 render::palette::faint(),
                 &format!(
-                    "{system_messages_hidden} system message{plural} hidden — rimz message list --all --system {}",
-                    agent.handle
+                    "{system_messages_hidden} system message{plural} hidden — rimz message list --all --system {target}"
                 ),
             )
         )?;

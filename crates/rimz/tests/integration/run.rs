@@ -5968,6 +5968,11 @@ fn agents_show_filters_live_and_delivered_system_messages_in_human_and_json_view
         );
         observation.agent_name = Some("lucid-atlas".to_owned());
         observation.worktree_branch = Some("docs".to_owned());
+        observation.launch.lane = Some(crate::common::wait::stamped_lane(
+            &env,
+            &env.project_root,
+            "docs",
+        ));
         store
             .append_event(&EventEnvelope::agent_lifecycle(
                 env.workspace_id.clone(),
@@ -5977,6 +5982,24 @@ fn agents_show_filters_live_and_delivered_system_messages_in_human_and_json_view
                 &observation,
             ))
             .expect("register agent");
+        // A same-named agent in another lane makes the bare handle ambiguous once a command
+        // drops the reader's lane.
+        let mut rival =
+            AgentLifecycleObservation::new(Some("sess-rival".into()), LifecycleSignal::Registered);
+        rival.launch.lane = Some(crate::common::wait::stamped_lane(
+            &env,
+            &env.project_root,
+            "other",
+        ));
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                env.workspace_id.clone(),
+                "session",
+                "claude",
+                "SessionStart",
+                &rival,
+            ))
+            .expect("register rival");
 
         let mut visible_ids = Vec::new();
         let mut hidden_ids = Vec::new();
@@ -6041,74 +6064,85 @@ fn agents_show_filters_live_and_delivered_system_messages_in_human_and_json_view
             }
         }
 
-        let output = env
-            .rimz()
-            .args(["agents", "show", "lucid-atlas"])
-            .output()
-            .expect("human agents show");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let human = String::from_utf8(output.stdout).expect("human show output");
-        assert!(human.contains("Messages"), "{human}");
-        assert!(
-            human.contains("4 system messages hidden — rimz message list --all --system @claude"),
-            "{human}"
-        );
-        assert_eq!(
-            human.lines().any(|line| line
-                .split_whitespace()
-                .eq(["ID", "STATUS", "FROM", "AGE", "TEXT"])),
-            conversation,
-            "{human}"
-        );
-        // The human view names each message by the short id an agent types back.
-        let short = |id: &str| rimz::ids::MessageId::parse(id).unwrap().shown();
-        for id in &visible_ids {
+        // The hint runs as printed from the root and from a seat in the agent's own lane.
+        for lane in [None, Some("docs")] {
+            let rimz = || {
+                let mut command = env.rimz();
+                if let Some(lane) = lane {
+                    command.env("RIMZ_CHANNEL", lane);
+                }
+                command
+            };
+            let output = rimz()
+                .args(["agents", "show", "lucid-atlas"])
+                .output()
+                .expect("human agents show");
             assert!(
-                human.contains(&short(id)),
-                "missing conversation {id}: {human}"
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
             );
-        }
-        for id in &hidden_ids {
+            let human = String::from_utf8(output.stdout).expect("human show output");
+            assert!(human.contains("Messages"), "{human}");
             assert!(
-                !human.contains(&short(id)),
-                "system message {id} leaked: {human}"
+                human.contains(
+                    "4 system messages hidden — rimz message list --all --system '@claude#docs'"
+                ),
+                "{human}"
             );
-        }
-        assert!(!human.contains("system-only text"), "{human}");
-        assert!(!human.contains("harness-only text"), "{human}");
+            assert_eq!(
+                human.lines().any(|line| line
+                    .split_whitespace()
+                    .eq(["ID", "STATUS", "FROM", "AGE", "TEXT"])),
+                conversation,
+                "{human}"
+            );
+            // The human view names each message by the short id an agent types back.
+            let short = |id: &str| rimz::ids::MessageId::parse(id).unwrap().shown();
+            for id in &visible_ids {
+                assert!(
+                    human.contains(&short(id)),
+                    "missing conversation {id}: {human}"
+                );
+            }
+            for id in &hidden_ids {
+                assert!(
+                    !human.contains(&short(id)),
+                    "system message {id} leaked: {human}"
+                );
+            }
+            assert!(!human.contains("system-only text"), "{human}");
+            assert!(!human.contains("harness-only text"), "{human}");
 
-        let hint = human
-            .lines()
-            .find_map(|line| {
-                line.split_once(" — rimz message list ")
-                    .map(|(_, args)| args)
-            })
-            .expect("message list hint");
-        let output = env
-            .rimz()
-            .args(["message", "list"])
-            .args(hint.split_whitespace())
-            .arg("--json")
-            .output()
-            .expect("run hint from main lane");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let rows: serde_json::Value = serde_json::from_slice(&output.stdout).expect("hint JSON");
-        for id in &hidden_ids {
+            let hint = human
+                .lines()
+                .find_map(|line| {
+                    line.split_once(" — rimz message list ")
+                        .map(|(_, args)| args)
+                })
+                .expect("message list hint");
+            let output = rimz()
+                .args(["message", "list"])
+                .args(shlex::split(hint).expect("hint parses as shell words"))
+                .arg("--json")
+                .output()
+                .expect("run hint");
             assert!(
-                rows.as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|row| row["message_id"] == *id),
-                "hidden message {id} missing from hint: {rows}"
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
             );
+            let rows: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("hint JSON");
+            for id in &hidden_ids {
+                assert!(
+                    rows.as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["message_id"] == *id),
+                    "hidden message {id} missing from hint: {rows}"
+                );
+            }
         }
 
         let output = env
