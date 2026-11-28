@@ -36,13 +36,6 @@ pub struct CheckOutcome {
     /// The signal that killed the command, when one did.
     signal: Option<i32>,
     stderr_line: String,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a workflow run's command host reads it once runs are built"
-        )
-    )]
     stdout: Option<String>,
 }
 
@@ -75,13 +68,6 @@ impl CheckOutcome {
     }
 
     /// The command's stdout alone, kept under `CheckEcho::TeeApart`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a workflow run's command host reads it once runs are built"
-        )
-    )]
     pub(in crate::harness) fn stdout(&self) -> Option<&str> {
         self.stdout.as_deref()
     }

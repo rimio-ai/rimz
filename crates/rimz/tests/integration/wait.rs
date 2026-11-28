@@ -948,14 +948,10 @@ fn wait_run_output_file_holds_only_the_command_output() {
     env.record(&env.project_root);
     env.install_agent_hooks("claude");
     register_calling_agent(&env);
-    // A file in place of the live-runs directory makes the watcher's workflow wake warn.
-    let workflow = env
-        .store()
-        .paths()
-        .workflow(&rimz::ids::WorkflowRunId::new());
-    let homes = workflow.home.parent().unwrap();
-    std::fs::create_dir_all(homes.parent().unwrap()).unwrap();
-    std::fs::write(homes, "not a directory").unwrap();
+    // A file in place of the workflow-runs directory makes the watcher's workflow wake warn.
+    let runs = env.store().paths().workflow_runs_dir();
+    std::fs::create_dir_all(runs.parent().unwrap()).unwrap();
+    std::fs::write(&runs, "not a directory").unwrap();
     let output = agent_wait(&env)
         .args(["shell", "--", "printf 'first line\\nsecond line\\n'"])
         .output()

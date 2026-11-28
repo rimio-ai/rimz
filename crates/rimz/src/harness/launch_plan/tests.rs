@@ -3476,6 +3476,7 @@ fn profile_model_reminder_flag_reaches_launch_reminders() {
                 isolation: None,
                 model_reminder: Some(model_reminder),
                 keep_warm: None,
+                headroom: None,
                 idle_compact: None,
                 smart_compact: None,
                 description: None,
@@ -3517,6 +3518,7 @@ fn profile_model_reminder_flag_reaches_launch_reminders() {
                 isolation: None,
                 model_reminder: Some(model_reminder),
                 keep_warm: None,
+                headroom: None,
                 idle_compact: None,
                 smart_compact: None,
                 description: None,
@@ -5047,6 +5049,7 @@ fn a_provider_temp_root_follows_tmpdir() {
                             | "RIMZ_WORKFLOW_DIR"
                             | "RIMZ_WORKFLOW_DEFINITION"
                             | "RIMZ_WORKFLOW_NODE"
+                            | "RIMZ_WORKFLOW_STEP"
                             | "RIMZ_LAUNCH_FAST"
                             | "RIMZ_LAUNCH_AUTO_APPROVE"
                             | "RIMZ_LONG_CACHE_ENV"

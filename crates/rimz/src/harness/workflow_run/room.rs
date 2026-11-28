@@ -10,15 +10,8 @@ use serde_json::Value;
 
 use crate::harness::block::BlockName;
 use crate::ids::WorkflowRunId;
-use crate::store::workflow_run::Process;
-
-/// What every launch of a run's step carries, so the run finds it again by it alone.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Pin {
-    pub run: WorkflowRunId,
-    pub step: u64,
-    pub attempt: u32,
-}
+pub(crate) use crate::store::workflow_run::Pin;
+use crate::store::workflow_run::{Process, Record};
 
 /// Whether the room would launch a step now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,4 +98,9 @@ pub(crate) trait Room {
     fn book(&self, run: &WorkflowRunId, object: &Value) -> Result<String, String>;
     /// The directory of the installed workflow `name`.
     fn installed(&self, name: &str) -> Option<PathBuf>;
+    /// The run's record moved from `before` to `after` in one publish: what the room records
+    /// or reports of a settled step or an ending is its own.
+    fn published(&self, before: &Record, after: &Record) {
+        let _ = (before, after);
+    }
 }

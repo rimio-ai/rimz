@@ -61,6 +61,7 @@ fn profile_to_definition(profile: Profile) -> (AgentFrontmatter, TomlExtras) {
     fm.auto_compact = profile.auto_compact;
     fm.budget = profile.budget;
     fm.keep_warm = profile.keep_warm;
+    fm.headroom = profile.headroom;
     fm.idle_compact = profile.idle_compact;
     fm.smart_compact = profile.smart_compact;
     fm.model_reminder = profile.model_reminder;

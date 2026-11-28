@@ -142,25 +142,16 @@ impl Sources<'_> {
                 (TaskKind::Team, instance.to_string(), "running", about, None)
             }
             RowKey::Workflow(id) => {
-                let run = crate::ids::WorkflowRunId::parse(id).ok();
-                let found = run
-                    .as_ref()
-                    .and_then(|run| crate::store::workflow::find(self.state, run).ok()?);
-                let header = found.as_ref().and_then(|found| found.class.header());
-                let ended = header.as_ref().is_some_and(|header| header.is_terminal());
-                let prompt = match found.as_ref().map(|found| &found.class) {
-                    Some(crate::store::workflow::RunClass::Current(record)) => {
-                        record.prompt.as_deref().and_then(one_line)
-                    }
-                    _ => None,
+                let record = crate::ids::WorkflowRunId::parse(id).ok().and_then(|run| {
+                    crate::store::workflow_run::load(&self.state.workflow_run(&run)).ok()?
+                });
+                let status = if record.as_ref().is_some_and(|record| record.ended.is_some()) {
+                    "done"
+                } else {
+                    "running"
                 };
-                let status = if ended { "done" } else { "running" };
-                let created = header.and_then(|header| header.created_at);
-                let name = run.map_or_else(
-                    || id.clone(),
-                    |run| super::owned::run_name(&self.owners, &run),
-                );
-                (TaskKind::Workflow, name, status, prompt, created)
+                let created = record.as_ref().map(|record| record.created_at);
+                (TaskKind::Workflow, id.clone(), status, None, created)
             }
             RowKey::Task(name) => {
                 let status = if row.status == "disabled" {

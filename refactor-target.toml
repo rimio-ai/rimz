@@ -2661,7 +2661,7 @@ path = "crates/rimz/src/harness"
 # workflow::{StartArgs, Advance, parse_when} and AttemptHost::machine_gated carry a start's capacity choice and give-up from the CLI to admission (+5).
 # run::release_workflow lets a stranded workflow run's agents go on as kept session runs, for the workflow pass and cancel (+1).
 # run_log::{QuietFires, with_quiet}, QuietFires::streak_beside and TaskHistory::acting carry a task's quiet-fire summary to the loop CLI and merge it into the streak (+4).
-# run_log::try_collect_run and workflow::reconcile_args let the workflow pass report a run and the tick spawn the pass (+2).
+# run_log::try_collect_run and workflow::reconcile_args let the table-format workflow pass report a run (+2).
 # schedule::attention::read_catalog, when::forge_branch and CiSource::branch_pr give the sidebar's bookings lane the loop's verdicts and a booking's pull request reading (+3).
 # launch::ENV_AGENT_EPOCH names the epoch key the launch writes and the hook and ttyd strip read (+1).
 # schedule::arm::release_replaced_session releases what a swapped-out session held while its agent's waits stay armed (+1).
@@ -2764,7 +2764,10 @@ path = "crates/rimz/src/harness"
 # `schedule` tool and the CLI's loop views; `fleet::reports_outcome` is the one rule of which
 # outcomes a fired launch reports under its booking's `on`, for the team run and the CLI's
 # agent report (+2).
-surface-budget = 1510
+# The run engine's entries, its `Room` seam, the pin, the pass argv, the shared `duration`
+# grammar, the start throttle's `StepGate` and `admit_step`, and the run's `wake_workflow_run`:
+# what the launcher's production room and facade call (+26).
+surface-budget = 1536
 
 [[verdict]]
 kind = "item"
@@ -3257,8 +3260,8 @@ path = "crates/rimz/src/launcher"
 # `@me` resolution and its refusal move from the CLI so the MCP self tools resolve the caller (+2).
 # The agent tree stop, its run lookups, and the subagent stop move out of the CLI so the MCP
 # stop ends what an agent started in process (+24).
-# The production workflow attempt host moves here so a stop can cancel a workflow run in process,
-# and the Room notice carries the host's backend notices to its interaction (+3).
+# The production room of a script's run lives here (workflow_host), and the Room notice carries
+# a launch's backend notices to its interaction (+1).
 # The agent and team waits move here as agent_join and team_join so the MCP join shares them (+22).
 # agent_join::WaitSet::once is the one-poll join the CLI's join deferring to the caller's report runs (+1).
 # launch_background with BackgroundLaunch and BackgroundLaunchOutcome is the one background
@@ -3268,16 +3271,18 @@ path = "crates/rimz/src/launcher"
 # molt exposes caller preparation, a bound receipt, and caller-owned cleanup in process (+9).
 # molt books the replaced session's close, and its turn-end hook and hidden helper close it (+3).
 # Molted::name hands the CLI receipt the replaced agent's name to print beside its handle (+1).
-# workflow_start is the job of `workflow run` up to the created run, for the CLI and the MCP
-# workflow tool: the module, start, WorkflowStart, StartOrigin, StartedHere with its starting
-# field, started_here, definitions, deployed, definition_dir, not_deployed, validated, and
-# refuse_unwritable_home (+12).
+# workflow_start is the one way into the script engine, for the CLI, the MCP workflow tool, and
+# the wakes: the module, start with StartRequest and StartBy, advance, wake, cancel, resume, host,
+# waiting_on_user, installed_dir, require_script, resolve_target, definitions, deployed,
+# definition_dir, not_deployed, validated, and refuse_unwritable_home.
 # The ended-child resume and the relaunch plan it shares with restart and explain move here
 # from the CLI, so `rimz message` and the MCP `message` tool resume alike (+6).
 # LayoutRoom::enter, launch_layout and require_named_worktree are the one layout launch the CLI
 # and the MCP launch tools share (+4).
 # child_resume::reopen_child and ReopenChildOutcome reopen an ended launched child without a message (+2).
-surface-budget = 215
+# The workflow facade (`workflow_start`): start, advance, wake, cancel, resume, host, the installed
+# lookup, the script and target checks, and `waiting_on_user`, which the CLI and MCP tools call (+7).
+surface-budget = 222
 
 [[verdict]]
 kind = "item"
@@ -5019,7 +5024,9 @@ path = "crates/rimz/src/store"
 # RunAddress::{selects, newest}, RunNames (new, of_project, select, shown) and workflow_command
 # give the CLI and the MCP tools one run address rule and one quoting of the commands they print
 # (+8).
-surface-budget = 763
+# `Pin`, `Starter`, `Record::owed`, `waits_on_user`, and `list`: the launch pin, who started a
+# run, its report debt, the user-wait predicate, and the listing the tick and views read (+5).
+surface-budget = 770
 
 [[verdict]]
 kind = "item"
@@ -6198,6 +6205,8 @@ allowed-dependencies = [
     "mcp::wording",
     "mux::domain",
     "sandbox",
+    # Compile reads a launch's workflow step pin from its run record.
+    "store::run",
     # Compile reads the pinned run's definition folder for workflow environment pins.
     "store::workflow",
     "workspace",
@@ -6221,6 +6230,8 @@ surface-budget = 18
 path = "crates/rimz/src/harness/run.rs"
 allowed-dependencies = [
     "agents",
+    # A settled pinned launch spawns its run's advance pass as a detached, reaped helper.
+    "child_process",
     "config",
     # Terminal transitions publish response files through the shared atomic writer.
     "disk::atomic",
@@ -6241,6 +6252,8 @@ allowed-dependencies = [
     "harness::throttle",
     # Terminal supervised attempts wake their workflow after releasing the lock.
     "harness::workflow",
+    # The wake spawns the pass on the argv the run engine owns.
+    "harness::workflow_run",
     "ids",
     "proc",
     "store",
@@ -6277,7 +6290,9 @@ allowed-dependencies = [
 # TeamReportOutcome and report_team_run move out of the CLI with the cohort flip, which the CLI and the blackboard tools share; team_report_on_flip reaches team_stage::flip_cohort, its one caller, inside harness only (+3).
 # SupervisedRunRequest::call, time_out_run, and the re-exported time_out_idle_peer and
 # report_team_timeout: a call's record rides the launch, and its timeout helper settles the run (+3).
-surface-budget = 76
+# `RunRecord::for_workflow` and `wake_workflow_run`: a launch pinned to a script's step, and the
+# wake its settlement spawns (+2).
+surface-budget = 78
 
 [[verdict]]
 kind = "item"
@@ -6667,7 +6682,10 @@ allowed-dependencies = [
 ]
 # `Start`, `Status`, `start`, `advance`, `cancel`, `resume`: the run's entries, which link 4's
 # `rimz workflow` calls (+6).
-surface-budget = 6
+# `create`, `host`, `strike_report`, `advance_args`, `host_args`, and the `Room` seam (`Room`,
+# `Admit`, `Launched`, `Look`, `Seen`, `LaunchEnding`, `Pin`): what the launcher's room and facade
+# call (+11).
+surface-budget = 17
 
 [[module]]
 path = "crates/rimz/src/harness/check_run"
@@ -13711,16 +13729,6 @@ reason = "The engine settles an off-lock host launch under its original sequence
 kind = "item"
 key = "harness::workflow::engine::agent::finish"
 reason = "All agent end causes share the off-lock stop and locked settlement path."
-
-[[verdict]]
-kind = "item"
-key = "launcher::workflow_host::Host"
-reason = "The production attempt host binds the harness attempt seam to the library launcher and tree stop, for the CLI and the MCP stop alike."
-
-[[verdict]]
-kind = "item"
-key = "launcher::workflow_host::Host::new"
-reason = "A caller constructs the attempt host with the interaction its launches ask through."
 
 [[verdict]]
 kind = "item"

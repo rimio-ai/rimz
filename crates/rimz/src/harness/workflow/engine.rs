@@ -2900,6 +2900,7 @@ fn checks_hear(spec: &Definition, record: &RunRecord, signal: &Signal) -> Result
 /// reaches no step of that run. Reads records and definitions, and the leader's recorded session
 /// through `session` as `from_leader` needs it; it runs where a signal fires, with no attempt
 /// host.
+#[cfg(test)]
 pub(crate) fn hears_lifecycle(
     state: &StatePaths,
     signal: &Signal,

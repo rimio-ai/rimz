@@ -16,7 +16,7 @@ use crate::harness::schedule::catalog::TaskCatalog;
 use crate::ids::{AgentKind, AgentSessionId, TeamInstanceId, WorkflowRunId};
 use crate::mcp::Failure;
 use crate::store::runtime::AuditRows;
-use crate::store::workflow::{FoundRun, RunAddress, RunClass, RunNames, RunStarter};
+use crate::store::workflow_run::{Record, Starter};
 
 /// How many links a walk reads before it gives up: a chain is a few links long.
 const MAX_WALK: usize = 64;
@@ -24,7 +24,6 @@ const MAX_WALK: usize = 64;
 /// One link of a starter chain.
 enum Link {
     Agent(AgentKind, AgentSessionId),
-    Run(WorkflowRunId),
 }
 
 /// The caller and the records its starter walks read.
@@ -33,8 +32,6 @@ pub(super) struct Owners<'a> {
     live: &'a [AgentState],
     audit: &'a AuditRows,
     state: &'a StatePaths,
-    /// The room's runs, read once for every run a call selects or names.
-    runs: RunNames,
 }
 
 impl<'a> Owners<'a> {
@@ -49,7 +46,6 @@ impl<'a> Owners<'a> {
             live,
             audit,
             state,
-            runs: RunNames::new(state),
         }
     }
 
@@ -86,24 +82,14 @@ impl<'a> Owners<'a> {
             if seen.len() >= MAX_WALK {
                 break;
             }
-            match link {
-                Link::Agent(kind, id) => {
-                    if self.is_caller(&kind, &id) {
-                        return true;
-                    }
-                    if seen.insert(format!("agent {kind} {id}"))
-                        && let Some(row) = self.row(&kind, &id)
-                    {
-                        queue.extend(agent_links(row));
-                    }
-                }
-                Link::Run(run) => {
-                    if seen.insert(format!("run {run}"))
-                        && let Ok(Some(found)) = crate::store::workflow::find(self.state, &run)
-                    {
-                        queue.extend(run_links(&found));
-                    }
-                }
+            let Link::Agent(kind, id) = link;
+            if self.is_caller(&kind, &id) {
+                return true;
+            }
+            if seen.insert(format!("agent {kind} {id}"))
+                && let Some(row) = self.row(&kind, &id)
+            {
+                queue.extend(agent_links(row));
             }
         }
         false
@@ -113,8 +99,8 @@ impl<'a> Owners<'a> {
         self.reaches(agent_links(row))
     }
 
-    pub(super) fn started_run(&self, found: &FoundRun) -> bool {
-        self.reaches(run_links(found))
+    pub(super) fn started_run(&self, record: &Record) -> bool {
+        self.reaches(run_links(record))
     }
 
     /// The agent a wait pinned to `target` wakes, read through the wait rules of `pending`.
@@ -186,23 +172,12 @@ fn booking_links(booked_by: &[LaunchedBy]) -> impl Iterator<Item = Link> + '_ {
         .map(|link| Link::Agent(link.kind.clone(), link.agent_id.clone()))
 }
 
-fn run_links(found: &FoundRun) -> Vec<Link> {
-    let mut links = Vec::new();
-    match found
-        .class
-        .header()
-        .and_then(|header| header.starter.clone())
-    {
-        Some(RunStarter::Agent { kind, launch }) => links.push(Link::Agent(kind, launch)),
-        Some(RunStarter::Run { run, .. }) => links.push(Link::Run(run)),
-        None => {}
+fn run_links(record: &Record) -> Vec<Link> {
+    match &record.starter {
+        Starter::Agent { kind, launch, .. } => vec![Link::Agent(kind.clone(), launch.clone())],
+        Starter::Task { booked_by, .. } => booking_links(booked_by).collect(),
+        Starter::Hand => Vec::new(),
     }
-    if let RunClass::Current(record) = &found.class
-        && let Some(fire) = &record.fire
-    {
-        links.extend(booking_links(fire.booked_by()));
-    }
-    links
 }
 
 /// What an id names, once the caller is known to have started it.
@@ -216,7 +191,7 @@ pub(super) enum Named<'a> {
     Team(TeamCohort<'a>),
     Workflow {
         id: WorkflowRunId,
-        found: Box<FoundRun>,
+        record: Box<Record>,
     },
     /// A schedule, with the booking the caller was found to have made, which its removal
     /// checks again.
@@ -319,19 +294,16 @@ pub(super) fn resolve<'a>(
             Ok(Named::Team(cohort))
         }
         TaskKind::Workflow => {
-            let Ok(run) = WorkflowRunId::parse(name) else {
-                let address = RunAddress::from_str(name).map_err(|_| unknown())?;
-                return addressed_run(owners, &address)?.ok_or_else(unknown);
-            };
-            let found = crate::store::workflow::find(owners.state, &run)
+            let run = WorkflowRunId::parse(name).map_err(|_| unknown())?;
+            let record = crate::store::workflow_run::load(&owners.state.workflow_run(&run))
                 .map_err(anyhow::Error::from)?
                 .ok_or_else(unknown)?;
-            if !owners.started_run(&found) {
+            if !owners.started_run(&record) {
                 return Err(refused());
             }
             Ok(Named::Workflow {
                 id: run,
-                found: Box::new(found),
+                record: Box::new(record),
             })
         }
         TaskKind::Schedule | TaskKind::Shell | TaskKind::Watch => {
@@ -366,35 +338,6 @@ pub(super) fn resolve<'a>(
             }
         }
     }
-}
-
-/// The run `address` selects among the room's runs, as `rimz workflow` selects it: none when it
-/// selects no run, refused when another agent started the run it selects.
-fn addressed_run<'a>(
-    owners: &Owners<'a>,
-    address: &RunAddress,
-) -> Result<Option<Named<'a>>, Failure> {
-    let Some(id) = owners.runs.select(address).map(|run| run.id.clone()) else {
-        return Ok(None);
-    };
-    let Some(found) =
-        crate::store::workflow::find(owners.state, &id).map_err(anyhow::Error::from)?
-    else {
-        return Ok(None);
-    };
-    if !owners.started_run(&found) {
-        return Err(refused(&TaskKind::Workflow.id(&address.to_string())));
-    }
-    Ok(Some(Named::Workflow {
-        id,
-        found: Box::new(found),
-    }))
-}
-
-/// The name a workflow run answers to in an id: its address while that address selects it,
-/// else its stored id.
-pub(super) fn run_name(owners: &Owners<'_>, run: &WorkflowRunId) -> String {
-    owners.runs.shown(run)
 }
 
 /// Whether the wake row `entry` is a shell or a watch.

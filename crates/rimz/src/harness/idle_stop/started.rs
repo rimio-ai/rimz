@@ -18,7 +18,9 @@ use super::super::schedule::pending::SessionWaits;
 use super::super::schedule::{
     TaskAction, TaskTiming, TaskTimingState, attention, fire, task_record,
 };
-use super::{Hold, board_done, child_holds, closing_with, open_message, open_run, rests};
+use super::{
+    Hold, board_done, child_holds, closing_with, open_message, open_run, rests, stop_cancels,
+};
 use crate::Store;
 use crate::address::AddressContext;
 use crate::agents::{AgentState, AgentStatus, LaunchedBy, PendingWaitTrigger, TurnPhase};
@@ -221,6 +223,26 @@ fn live_runs(store: &Store) -> Result<Vec<(String, RunHeader)>, StoreErr> {
             Some((id, header))
         })
         .collect())
+}
+
+/// The room's script runs; none when their directory cannot be read.
+fn script_runs(store: &Store) -> Vec<crate::store::workflow_run::Record> {
+    crate::store::workflow_run::list(store.paths()).unwrap_or_default()
+}
+
+/// Whether `agent` started the script run `record`, by launch id, and if so whether it asked
+/// for no report.
+fn script_starter(record: &crate::store::workflow_run::Record, agent: &AgentState) -> Option<bool> {
+    let crate::store::workflow_run::Starter::Agent {
+        kind,
+        launch,
+        detach,
+    } = &record.starter
+    else {
+        return None;
+    };
+    (agent.launch_id.as_ref() == Some(launch) || (kind == &agent.kind && agent.answers_to(launch)))
+        .then_some(*detach)
 }
 
 /// A booking or launch link that names `agent`, by launch id.
@@ -453,7 +475,7 @@ impl<'a> List<'a> {
             self.natives();
         }
         let runs = crate::harness::run::listing(store.paths())?;
-        self.owed(&runs, &workflows);
+        self.owed(store, &runs, &workflows);
         let messages = store.list_messages()?;
         let (conversation, system): (Vec<_>, Vec<_>) = messages
             .iter()
@@ -498,7 +520,10 @@ impl<'a> List<'a> {
                 command: None,
             });
         }
-        for run in runs.iter().filter(|run| open_run(run, agent)) {
+        for run in runs
+            .iter()
+            .filter(|run| open_run(run, agent) && stop_cancels(run))
+        {
             self.started.holding.push(StartedRow {
                 kind: RowKind::Run,
                 name: run.run_id.to_string(),
@@ -672,7 +697,7 @@ impl<'a> List<'a> {
     }
 
     /// The launched members and teams the owed wake's fleet and team terms hold on.
-    fn owed(&mut self, runs: &[RunRecord], workflows: &[(String, RunHeader)]) {
+    fn owed(&mut self, store: &Store, runs: &[RunRecord], workflows: &[(String, RunHeader)]) {
         let audit = self.audit;
         let Some(launcher) = audit.find(self.agent.kind.as_str(), &self.agent.agent_id) else {
             return;
@@ -695,6 +720,46 @@ impl<'a> List<'a> {
                 self.push_workflow(Group::Holding, id, header);
             }
         }
+        for record in script_runs(store) {
+            if script_starter(&record, self.agent) == Some(false)
+                && (record.ended.is_none() || record.report)
+            {
+                self.push_script_run(Group::Holding, &record);
+            }
+        }
+    }
+
+    /// A script's run the agent started, cancelable while it has not ended.
+    fn push_script_run(&mut self, group: Group, record: &crate::store::workflow_run::Record) {
+        use crate::store::workflow_run::Origin;
+        let id = record.id.to_string();
+        if !self.seen.insert(workflow_key(&id)) {
+            return;
+        }
+        let ended = record.ended.is_some();
+        let status = record.state();
+        let workflow = match &record.origin {
+            Origin::Name(name) => Some(name.clone()),
+            Origin::Path(path) => Some(path.display().to_string()),
+            Origin::Script(_) => None,
+        };
+        let row = StartedRow {
+            kind: RowKind::Workflow,
+            name: id.clone(),
+            status: status.to_owned(),
+            tone: AgentStatus::Running,
+            phase: TurnPhase::Idle,
+            provider: None,
+            since: Some(record.created_at),
+            due: None,
+            detail: workflow
+                .into_iter()
+                .chain(ended.then(|| "report owed".to_owned()))
+                .collect(),
+            command: (!ended).then(|| format!("{} workflow cancel {id}", self.seat.rimz)),
+            key: Some(RowKey::Workflow(id)),
+        };
+        self.group(group).push(row);
     }
 
     /// A workflow run the agent started, cancelable while it has not ended.
@@ -731,6 +796,11 @@ impl<'a> List<'a> {
     /// Live runs the agent started that are not listed above: those started with `--detach`,
     /// and for an ended agent, which nothing can hold, every live run it started.
     fn detached_runs(&mut self, store: &Store) {
+        for record in script_runs(store) {
+            if record.ended.is_none() && script_starter(&record, self.agent).is_some() {
+                self.push_script_run(Group::Outliving, &record);
+            }
+        }
         let Ok(runs) = live_runs(store) else {
             return;
         };

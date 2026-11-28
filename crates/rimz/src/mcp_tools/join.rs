@@ -13,7 +13,6 @@ use super::room::Room;
 use super::start::TaskKind;
 use crate::agents::AgentState;
 use crate::harness::schedule::catalog::TaskCatalog;
-use crate::harness::workflow::join::{self as workflow_join, JoinTarget, Reading};
 use crate::launcher::agent_join::{self, TerminalPayload, WaitSet, WaitTarget};
 use crate::launcher::context::{current_channel, resolve_me};
 use crate::launcher::team_join::{self, TeamTarget};
@@ -213,56 +212,51 @@ pub(super) fn join(
                 team_join::Joined::StillRunning => Joined::stopped(id, None),
             }
         }
-        Named::Workflow { id: run, .. } => {
-            let reading = match workflow_join::look(&run)? {
-                None => Reading::Ended(workflow_join::Ended::quiet()),
-                Some(Ok(reading)) => reading,
-                Some(Err(_)) => {
-                    return Err(
-                        Failure::new(format!("{id} has a record this RimZ cannot read"))
-                            .with_hint("`rimz workflow show` names the RimZ that can"),
-                    );
-                }
-            };
-            let mut targets = [JoinTarget { id: run, reading }];
-            let joined = workflow_join::join(&mut targets, false, Some(timeout), &mut interrupt)?;
-            let [target] = targets;
-            match (joined, target.reading) {
-                (_, Reading::Ended(ended)) => {
-                    let state =
-                        crate::store::workflow::state_word(ended.state, ended.ending.as_ref());
-                    let detail = match &ended.checkout {
-                        Some(checkout) => format!("{state} · checkout {}", checkout.display()),
-                        None => state.to_owned(),
-                    };
-                    Joined::done(
-                        id,
-                        ended.notes.map(|notes| notes.display().to_string()),
-                        Some(detail),
-                    )
-                }
-                (_, Reading::NeedsYou { .. }) => Joined {
-                    hint: Some(format!(
-                        "the run waits on a person; `rimz {}` says why",
-                        crate::store::workflow::workflow_command(
-                            "show",
-                            &owned::run_name(&owners, &target.id),
-                            &[]
-                        )
-                    )),
-                    ..Joined::new(id, "running")
-                },
-                (workflow_join::Joined::Interrupted(why), _) => Joined::stopped(id, Some(why)),
-                (workflow_join::Joined::Unreadable(_), _) => {
-                    return Err(Failure::new(format!(
-                        "{id} has a record this RimZ cannot read"
-                    )));
-                }
-                _ => Joined::stopped(id, None),
-            }
-        }
+        Named::Workflow { id: run, .. } => join_workflow(&room, id, &run, timeout, &mut interrupt)?,
     };
     Ok(Answer::data(&joined))
+}
+
+/// Wait on the script run `run` until it ends, a step of it waits on the user, or the join stops.
+fn join_workflow(
+    room: &Room,
+    id: &str,
+    run: &crate::ids::WorkflowRunId,
+    timeout: Duration,
+    interrupt: &mut dyn FnMut() -> Option<Interrupt>,
+) -> Result<Joined, Failure> {
+    use crate::store::workflow_run::Ending;
+    let state = room.store.paths();
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let record = crate::store::workflow_run::load(&state.workflow_run(run))
+            .map_err(anyhow::Error::from)?
+            .ok_or_else(|| Failure::new(format!("{id} has no record left to read")))?;
+        if let Some(ended) = &record.ended {
+            return Ok(match &ended.ending {
+                Ending::Done { result } => Joined::done(id, Some(result.to_string()), None),
+                Ending::Failed { reason, .. } => {
+                    Joined::done(id, None, Some(format!("failed: {reason}")))
+                }
+                Ending::Canceled => Joined::done(id, None, Some("canceled".to_owned())),
+            });
+        }
+        if let Some(step) = crate::launcher::workflow_start::waiting_on_user(&room.store, &record) {
+            return Ok(Joined {
+                hint: Some(format!(
+                    "step {step} of the run waits on the user; `rimz workflow show {run}` shows it"
+                )),
+                ..Joined::new(id, "running")
+            });
+        }
+        if let Some(why) = interrupt() {
+            return Ok(Joined::stopped(id, Some(why)));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(Joined::stopped(id, None));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 /// What a shell join reads and writes of a shell, apart from the store.

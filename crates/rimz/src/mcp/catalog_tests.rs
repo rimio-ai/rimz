@@ -37,6 +37,22 @@ fn the_reference_table_lists_every_tool_under_its_capability() {
 }
 
 #[test]
+fn a_workflow_calls_args_keep_a_null_apart_from_none() {
+    for (arguments, expected) in [
+        (
+            json!({"source": "name", "value": "ship", "args": null}),
+            Some(Value::Null),
+        ),
+        (json!({"source": "name", "value": "ship"}), None),
+    ] {
+        let Call::Workflow(workflow) = call("workflow", arguments) else {
+            panic!("a workflow call");
+        };
+        assert_eq!(workflow.args, expected);
+    }
+}
+
+#[test]
 fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     let schedule = tool("schedule");
     assert_eq!(schedule.commands(), Vec::<String>::new());
@@ -61,7 +77,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
 
     let agent_args = json!({"profile": "worker", "prompt": "go"});
     let team_args = json!({"team": "forge", "prompt": "go"});
-    let workflow_args = json!({"name": "held"});
+    let workflow_args = json!({"source": "name", "value": "held"});
 
     // Valid flat calls across triggers and all four targets.
     for valid in [
@@ -129,10 +145,12 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "value": "0 9 * * mon",
             "tool": "workflow",
             "arguments": {
-                "name": "held",
-                "prompt": "--check",
-                "deadline": "8h",
+                "source": "name",
+                "value": "held",
+                "args": {"note": "--check"},
+                "timeout": "8h",
                 "give_up": "2h",
+                "max_launches": 4,
                 "skip_capacity": true,
             },
             "on": "success",
@@ -280,7 +298,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         ),
         (
             "arguments.worktree on workflow",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "worktree": "feat"}}),
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held", "worktree": "feat"}}),
             "arguments.worktree",
         ),
         (
@@ -304,14 +322,14 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "`arguments`: unknown field `goal`",
         ),
         (
-            "workflow missing required name",
+            "workflow missing required source",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {}}),
-            "`arguments`: missing field `name`",
+            "`arguments`: missing field `source`",
         ),
         (
             "workflow path name",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "a/b"}}),
-            "`arguments`: `name` is a deployed workflow's name, not a path",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "a/b"}}),
+            "`arguments`: `value` is an installed workflow's name, not a path",
         ),
         (
             "agent blank profile",
@@ -339,13 +357,13 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "`arguments`: unknown field `model`",
         ),
         (
-            "workflow input",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "input": {"outcome": "go"}}}),
-            "arguments.input",
+            "workflow source not served",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "path", "value": "held"}}),
+            "unknown variant `path`",
         ),
         (
             "workflow detach",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "detach": true}}),
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held", "detach": true}}),
             "arguments.detach",
         ),
         (
@@ -380,8 +398,8 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         ),
         (
             "workflow flag name",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "-nightly"}}),
-            "arguments.name",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "-nightly"}}),
+            "arguments.value",
         ),
         (
             "top-level worktree flag",
@@ -409,9 +427,9 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "arguments.cwd",
         ),
         (
-            "NUL in workflow deadline",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "deadline": "8h\0"}}),
-            "arguments.deadline",
+            "NUL in workflow timeout",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held", "timeout": "8h\0"}}),
+            "arguments.timeout",
         ),
         (
             "NUL in top-level worktree",
@@ -433,7 +451,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     for unknown in [
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "team", "arguments": {"team": "forge", "goal": "go"}}),
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "model": "opus"}}),
-        json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "once": true}}),
+        json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held", "once": true}}),
     ] {
         let err = schedule
             .call(unknown.clone())
@@ -953,15 +971,25 @@ fn arguments_outside_the_schema_shape_are_refused() {
             json!({"team": "forge", "prompt": " ", "worktree": "a"}),
         ),
         ("team", json!({"team": "forge", "prompt": "p"})),
-        ("workflow", json!({"prompt": "p"})),
-        ("workflow", json!({"name": ""})),
-        ("workflow", json!({"name": "./ship"})),
-        ("workflow", json!({"name": "../ship"})),
-        ("workflow", json!({"name": "/srv/ship"})),
-        ("workflow", json!({"name": "a/b"})),
-        ("workflow", json!({"name": "ship", "worktree": " "})),
-        ("workflow", json!({"name": "ship", "once": true})),
-        ("workflow", json!({"name": "ship", "input": "{}"})),
+        ("workflow", json!({"value": "ship"})),
+        ("workflow", json!({"source": "name", "value": ""})),
+        ("workflow", json!({"source": "name", "value": "./ship"})),
+        ("workflow", json!({"source": "name", "value": "../ship"})),
+        ("workflow", json!({"source": "name", "value": "/srv/ship"})),
+        ("workflow", json!({"source": "name", "value": "a/b"})),
+        (
+            "workflow",
+            json!({"source": "name", "value": "ship", "worktree": " "}),
+        ),
+        (
+            "workflow",
+            json!({"source": "name", "value": "ship", "once": true}),
+        ),
+        ("workflow", json!({"source": "path", "value": "ship"})),
+        (
+            "workflow",
+            json!({"source": "name", "value": "ship", "max_launches": -1}),
+        ),
         ("message", json!({"to": "@coder"})),
         ("message", json!({"to": " ", "text": "t"})),
         ("message", json!({"to": "@coder", "text": "\n"})),

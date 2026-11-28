@@ -720,6 +720,7 @@ pub(super) fn empty_profile(kind: &str) -> Profile {
         subagents: None,
         model_reminder: None,
         keep_warm: None,
+        headroom: None,
         idle_compact: None,
         smart_compact: None,
         mode: None,
@@ -1831,6 +1832,7 @@ fn finish_profile(
         ));
     }
     profile.keep_warm = fm.keep_warm.clone();
+    profile.headroom.clone_from(&fm.headroom);
     profile.model_reminder = fm.model_reminder;
     profile.description = Some(frontmatter::description(path, fm.description.as_deref())?);
     if let CraftState::Pending {

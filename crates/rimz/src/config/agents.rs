@@ -779,6 +779,10 @@ pub struct Profile {
     /// the `agent` base chain, then falls back to the machine default.
     #[serde(default, rename = "keep-warm", skip_serializing_if = "Option::is_none")]
     pub keep_warm: Option<super::KeepWarmPolicy>,
+    /// The window a workflow run's launch of this profile waits for, in the window grammar
+    /// (`5h.left>=25`): a step that finds less is held. Gates RimZ's own start, no command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headroom: Option<String>,
     /// The context size at which this seat is compacted while idle; unset
     /// inherits up the `agent` chain, then `harness.idle_compact`.
     #[serde(

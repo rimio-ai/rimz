@@ -45,6 +45,8 @@ pub struct LeaderRun {
     pub loop_booked_by: Vec<crate::agents::LaunchedBy>,
     pub loop_on: Option<crate::config::CheckOn>,
     pub workflow: Option<crate::agents::WorkflowAttemptRef>,
+    /// The step of a script's run this launch is made for, stamped on its run.
+    pub workflow_step: Option<crate::store::workflow_run::Pin>,
     pub reminder_section: Option<crate::harness::launch::ReminderSection>,
     pub throttle_turn: Option<crate::harness::throttle::Turn>,
     pub reader: Option<String>,
@@ -332,6 +334,7 @@ fn open_fresh(
             record.loop_task.clone_from(&leader.loop_task);
             record.loop_fire.clone_from(&leader.loop_fire);
             record.workflow.clone_from(&leader.workflow);
+            record.workflow_step.clone_from(&leader.workflow_step);
             record.reader.clone_from(&leader.reader);
             // A read-only child, and one whose launch text rides its prompt (composed before
             // it has a name), keep their final reply as their result.

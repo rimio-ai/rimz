@@ -85,6 +85,92 @@ pub enum Origin {
     Script(String),
 }
 
+impl Origin {
+    /// The origin as a reader names the run: the installed name, the path, or `(script)`.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Name(name) => name.clone(),
+            Self::Path(path) => path.display().to_string(),
+            Self::Script(_) => "(script)".to_owned(),
+        }
+    }
+}
+
+/// What every launch of a run's step carries, in its supervised run's record, so the run finds it
+/// again by it alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pin {
+    pub run: WorkflowRunId,
+    pub step: u64,
+    pub attempt: u32,
+}
+
+/// Who started a run, which is who its ending is reported to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum Starter {
+    /// A person, from a shell, or a command of another run.
+    #[default]
+    Hand,
+    /// An agent, by its launch id; `detach` when it asked for no report.
+    Agent {
+        kind: crate::ids::AgentKind,
+        launch: crate::ids::AgentSessionId,
+        #[serde(default)]
+        detach: bool,
+    },
+    /// A loop task's fire: the task's name at the fire, the fire, what the fire sealed into the
+    /// run for its report row, whether it was fired by hand, and the fire's booking chain.
+    Task {
+        task: String,
+        fire: crate::ids::FireId,
+        #[serde(default, skip_serializing_if = "Value::is_null")]
+        facts: Value,
+        #[serde(default)]
+        manual: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        booked_by: Vec<crate::agents::LaunchedBy>,
+    },
+}
+
+impl Starter {
+    /// Whether the run's ending is owed to its starter: an agent that did not detach, or a task.
+    pub fn owed(&self) -> bool {
+        match self {
+            Self::Hand => false,
+            Self::Agent { detach, .. } => !detach,
+            Self::Task { .. } => true,
+        }
+    }
+}
+
+impl Record {
+    /// The run's state word: `running` until it ends, then `done`, `failed`, or `canceled`.
+    pub fn state(&self) -> &'static str {
+        match self.ended.as_ref().map(|ended| &ended.ending) {
+            None => "running",
+            Some(Ending::Done { .. }) => "done",
+            Some(Ending::Failed { .. }) => "failed",
+            Some(Ending::Canceled) => "canceled",
+        }
+    }
+}
+
+/// The first open agent or team step of `record` that waits on the user: one whose launch
+/// `asking` reads as asking or awaiting the user. The one reading of "a step waits on the user"
+/// for the sidebar, attention, `rimz workflow list`, and `rimz workflow wait`.
+pub fn waits_on_user(record: &Record, asking: impl Fn(&str) -> bool) -> Option<u64> {
+    if record.ended.is_some() {
+        return None;
+    }
+    record.open.values().find_map(|step| match &step.work {
+        Work::Launch { launches, .. } if launches.iter().any(|launch| asking(launch)) => {
+            Some(step.number)
+        }
+        _ => None,
+    })
+}
+
 /// A process, by its id and its start token where the platform has one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Process {
@@ -152,6 +238,15 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
     pub created_at: Timestamp,
+    #[serde(default)]
+    pub starter: Starter,
+    /// How many agent starts stand above this run: zero for a hand or task start, else one past
+    /// the run whose step stamped the starting agent's launch, or the launch of an agent above it.
+    #[serde(default)]
+    pub depth: u32,
+    /// The ending is owed to the starter, until the report is delivered.
+    #[serde(default)]
+    pub report: bool,
 }
 
 /// A field that is present, `null` included.
@@ -383,6 +478,35 @@ pub fn load(paths: &WorkflowRunPaths) -> Result<Option<Record>> {
     serde_json::from_value(value)
         .map(Some)
         .map_err(json_err(&paths.record))
+}
+
+/// Every run record of the room `state`, the newest first. A record this RimZ cannot read is
+/// skipped with a warning, so one broken home hides no other run.
+pub fn list(state: &crate::StatePaths) -> Result<Vec<Record>> {
+    let dir = state.workflow_runs_dir();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(io_err(&dir)(source)),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err(&dir))?;
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| WorkflowRunId::parse(name).ok())
+        else {
+            continue;
+        };
+        match load(&state.workflow_run(&id)) {
+            Ok(Some(record)) => records.push(record),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(run = %id, %error, "skipping an unreadable workflow run"),
+        }
+    }
+    records.sort_by_key(|record| std::cmp::Reverse(record.created_at));
+    Ok(records)
 }
 
 /// Publish a run's first record by one rename of a staged home `staged`, which holds its first

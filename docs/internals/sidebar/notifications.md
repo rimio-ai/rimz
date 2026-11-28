@@ -16,7 +16,7 @@ This page owns the push path: who decides a notification, who delivers it on eac
 | [`osc.rs`](../../../crates/rimz/src/osc.rs) | OSC 777 and BEL bytes, the tmux DCS wrap, and the terminal-local variant for processes outside a sidebar pane |
 | [`config/notifications.rs`](../../../crates/rimz/src/config/notifications.rs) | `NotificationsPrefs`, `NotificationKind`, handler conditions, template rendering and validation |
 | [`diag/notify.rs`](../../../crates/rimz/src/diag/notify.rs) | The `audit/notify.log.jsonl` record schema |
-| [`cli/remote/supervisor.rs`](../../../crates/rimz/src/cli/remote/supervisor.rs), [`cli/loop_cmd/run.rs`](../../../crates/rimz/src/cli/loop_cmd/run.rs), [`cli/workflow/reconcile.rs`](../../../crates/rimz/src/cli/workflow/reconcile.rs), [`cli/room_notice.rs`](../../../crates/rimz/src/cli/room_notice.rs), [`cli/sidebar.rs`](../../../crates/rimz/src/cli/sidebar.rs) | The CLI emitters: remote link alerts, `loop_disabled`, `workflow_ended`, and `notify-test`; `room_notice.rs` sends the two room notices that name no agent |
+| [`cli/remote/supervisor.rs`](../../../crates/rimz/src/cli/remote/supervisor.rs), [`cli/loop_cmd/run.rs`](../../../crates/rimz/src/cli/loop_cmd/run.rs), [`cli/room_notice.rs`](../../../crates/rimz/src/cli/room_notice.rs), [`cli/sidebar.rs`](../../../crates/rimz/src/cli/sidebar.rs) | The CLI emitters: remote link alerts, `loop_disabled`, and `notify-test`; `room_notice.rs` sends the two room notices that name no agent |
 
 ## Channels
 
@@ -39,7 +39,7 @@ Five code paths construct a notification, and each sets its `NotificationKind`. 
 | `reminder` | The host, over the room's unread scope ([unread reminders](#unread-reminders)) | Handlers once, then `SidebarEvent::Notify` to every renderer |
 | `link_lost`, `link_restored` | The local `rimz remote connect` supervisor ([remote link alerts](#remote-link-alerts)) | OSC and BEL on the supervisor's stderr, and handlers |
 | `loop_disabled` | `rimz loop` when a task auto-disables after consecutive failed fires (`crates/rimz/src/cli/loop_cmd/run.rs::notify_loop_disabled`) | Handlers, then a broadcast `Notify` event with no panes |
-| `workflow_ended` | The room's workflow pass, or `rimz workflow advance` on one run, when it moves the homes of runs this RimZ cannot continue to the finished directory (`crates/rimz/src/cli/workflow/reconcile.rs::report`); once per pass that moved any, never for a pass that moved none, so each such run is announced once | Handlers, then a broadcast `Notify` event with no panes |
+| `workflow_ended` | No pass sends it: the table-format workflow pass that ended the runs this RimZ could not continue is gone, and a script run's ending reaches its starter as `WORKFLOW_REPORT` | Handlers, then a broadcast `Notify` event with no panes |
 | any but the two link kinds | `rimz sidebar notify-test <target>`, a hidden verb in `cli/sidebar.rs` | Handlers unless `--no-command`, then a broadcast `Notify` event for the target rows' panes |
 
 Only the agent episode path applies triggers, debounce, and coalescing. Agent notifications and reminders both honour focus suppression, and the host writes a `notification_emitted` trace record for each one it delivers. The CLI emitters write no such record.

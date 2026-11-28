@@ -207,7 +207,7 @@ pub enum Automation {
         step: String,
         /// The depth of the step's run ([`crate::store::workflow::RunRecord::depth`]), which a
         /// run this agent or a peer or child it launched starts one deeper than; absent reads as
-        /// 1, a run started before the field.
+        /// 0, a run started before the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         depth: Option<u32>,
     },
@@ -221,11 +221,12 @@ impl Automation {
         }
     }
 
-    /// How many workflow runs sit on this agent's launch path: 0 outside any workflow.
+    /// The depth a run this agent starts sits at: one past its step's run, 0 outside any
+    /// workflow.
     pub fn workflow_depth(&self) -> u32 {
         match self {
             Self::Loop => 0,
-            Self::Workflow { depth, .. } => depth.unwrap_or(1),
+            Self::Workflow { depth, .. } => depth.unwrap_or(0) + 1,
         }
     }
 }
@@ -821,7 +822,7 @@ mod tests {
             serde_json::from_value::<Automation>(newer)
                 .unwrap()
                 .workflow_depth(),
-            2
+            3
         );
     }
 

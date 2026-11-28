@@ -1731,23 +1731,15 @@ rimz help workflow advance [hidden]
 
 rimz help workflow cancel
 
-rimz help workflow extend
+rimz help workflow host [hidden]
 
 rimz help workflow list
-
-rimz help workflow reconcile [hidden]
-
-rimz help workflow restart
 
 rimz help workflow resume
 
 rimz help workflow run
 
-rimz help workflow schema
-
 rimz help workflow show
-
-rimz help workflow submit
 
 rimz help workflow try
 
@@ -4326,14 +4318,12 @@ rimz workflow
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz workflow advance [hidden]
-    <id>  [action=set takes=1..=1]
+    <id>  [action=set takes=1..=1 required]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     -h, --help  [action=help takes=0..=0]
     --mux <MUX>  [action=set takes=1..=1 global]
     --root <ROOT>  [action=set takes=1..=1 global]
     --tmux  [action=set-true takes=0..=0 global]
-    --wake-signal <WAKE_SIGNAL>  [action=set takes=1..=1]
-    --woken-by <WOKEN_BY>  [action=set takes=1..=1 hidden]
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz workflow cancel
@@ -4341,21 +4331,8 @@ rimz workflow cancel
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     -h, --help  [action=help takes=0..=0]
     --mux <MUX>  [action=set takes=1..=1 global]
-    --reason <TEXT>  [action=set takes=1..=1 hidden]
     --root <ROOT>  [action=set takes=1..=1 global]
     --tmux  [action=set-true takes=0..=0 global]
-    --zellij  [action=set-true takes=0..=0 global]
-
-rimz workflow extend
-    <id>  [action=set takes=1..=1 required]
-    <step>  [action=set takes=1..=1]
-    --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
-    --deadline <WHEN>  [action=set takes=1..=1]
-    -h, --help  [action=help takes=0..=0]
-    --mux <MUX>  [action=set takes=1..=1 global]
-    --root <ROOT>  [action=set takes=1..=1 global]
-    --tmux  [action=set-true takes=0..=0 global]
-    --visits <+N>  [action=set takes=1..=1]
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz workflow help
@@ -4364,25 +4341,17 @@ rimz workflow help advance [hidden]
 
 rimz workflow help cancel
 
-rimz workflow help extend
-
 rimz workflow help help
 
+rimz workflow help host [hidden]
+
 rimz workflow help list
-
-rimz workflow help reconcile [hidden]
-
-rimz workflow help restart
 
 rimz workflow help resume
 
 rimz workflow help run
 
-rimz workflow help schema
-
 rimz workflow help show
-
-rimz workflow help submit
 
 rimz workflow help try
 
@@ -4392,30 +4361,22 @@ rimz workflow help validate
 
 rimz workflow help wait
 
+rimz workflow host [hidden]
+    <attempt>  [action=set takes=1..=1 required]
+    <id>  [action=set takes=1..=1 required]
+    <step>  [action=set takes=1..=1 required]
+    --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
+    -h, --help  [action=help takes=0..=0]
+    --mux <MUX>  [action=set takes=1..=1 global]
+    --root <ROOT>  [action=set takes=1..=1 global]
+    --tmux  [action=set-true takes=0..=0 global]
+    --zellij  [action=set-true takes=0..=0 global]
+
 rimz workflow list
     --all  [action=set-true takes=0..=0]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     -h, --help  [action=help takes=0..=0]
     --json  [action=set-true takes=0..=0]
-    -n, --limit <LIMIT>  [action=set takes=1..=1 default=20]
-    --mux <MUX>  [action=set takes=1..=1 global]
-    --root <ROOT>  [action=set takes=1..=1 global]
-    --tmux  [action=set-true takes=0..=0 global]
-    --zellij  [action=set-true takes=0..=0 global]
-
-rimz workflow reconcile [hidden]
-    --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
-    -h, --help  [action=help takes=0..=0]
-    --mux <MUX>  [action=set takes=1..=1 global]
-    --root <ROOT>  [action=set takes=1..=1 global]
-    --tmux  [action=set-true takes=0..=0 global]
-    --zellij  [action=set-true takes=0..=0 global]
-
-rimz workflow restart
-    <id>  [action=set takes=1..=1 required]
-    --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
-    --continue  [action=set-true takes=0..=0]
-    -h, --help  [action=help takes=0..=0]
     --mux <MUX>  [action=set takes=1..=1 global]
     --root <ROOT>  [action=set takes=1..=1 global]
     --tmux  [action=set-true takes=0..=0 global]
@@ -4423,62 +4384,38 @@ rimz workflow restart
 
 rimz workflow resume
     <id>  [action=set takes=1..=1 required]
-    --at <NODE>  [action=set takes=1..=1]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     -h, --help  [action=help takes=0..=0]
+    --max-launches <N>  [action=set takes=1..=1]
     --mux <MUX>  [action=set takes=1..=1 global]
     --root <ROOT>  [action=set takes=1..=1 global]
+    --timeout <DURATION>  [action=set takes=1..=1]
     --tmux  [action=set-true takes=0..=0 global]
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz workflow run
-    <name>  [action=set takes=1..=1 required]
-    --at <NODE>  [action=set takes=1..=1]
+    <target>  [action=set takes=1..=1 required]
+    --args <JSON>  [action=set takes=1..=1]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
-    --deadline <WHEN>  [action=set takes=1..=1]
     --detach  [action=set-true takes=0..=0]
-    --give-up <WHEN>  [action=set takes=1..=1]
+    --give-up <DURATION>  [action=set takes=1..=1]
     -h, --help  [action=help takes=0..=0]
-    --input <OBJECT>  [action=set takes=1..=1]
     --loop-fire-json <JSON>  [action=set takes=1..=1 hidden]
+    --max-launches <N>  [action=set takes=1..=1]
     --mux <MUX>  [action=set takes=1..=1 global]
-    --once  [action=set-true takes=0..=0]
-    --prompt <TEXT>  [action=set takes=1..=1]
     --root <ROOT>  [action=set takes=1..=1 global]
     --skip-capacity  [action=set-true takes=0..=0]
+    --timeout <DURATION>  [action=set takes=1..=1]
     --tmux  [action=set-true takes=0..=0 global]
     -w, --worktree <WORKTREE>  [action=set takes=1..=1]
     --zellij  [action=set-true takes=0..=0 global]
 
-rimz workflow schema
-    --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
-    -h, --help  [action=help takes=0..=0]
-    --mux <MUX>  [action=set takes=1..=1 global]
-    --root <ROOT>  [action=set takes=1..=1 global]
-    --tmux  [action=set-true takes=0..=0 global]
-    --zellij  [action=set-true takes=0..=0 global]
-
 rimz workflow show
-    <id>  [action=set takes=1..=1]
-    <node>  [action=set takes=1..=1]
+    <id>  [action=set takes=1..=1 required]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     -h, --help  [action=help takes=0..=0]
-    --history  [action=set-true takes=0..=0]
     --json  [action=set-true takes=0..=0]
     --mux <MUX>  [action=set takes=1..=1 global]
-    --root <ROOT>  [action=set takes=1..=1 global]
-    --tmux  [action=set-true takes=0..=0 global]
-    --zellij  [action=set-true takes=0..=0 global]
-
-rimz workflow submit
-    <outcome>  [action=set takes=1..=1 required]
-    --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
-    -h, --help  [action=help takes=0..=0]
-    --json <OBJECT>  [action=set takes=1..=1]
-    --key <KEY>  [action=set takes=1..=1]
-    --mux <MUX>  [action=set takes=1..=1 global]
-    --reason <TEXT>  [action=set takes=1..=1]
-    --recheck-at <WHEN>  [action=set takes=1..=1]
     --root <ROOT>  [action=set takes=1..=1 global]
     --tmux  [action=set-true takes=0..=0 global]
     --zellij  [action=set-true takes=0..=0 global]
@@ -4503,10 +4440,9 @@ rimz workflow types
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz workflow validate
-    <dir>  [action=set takes=1..=1]
+    <target>  [action=set takes=1..=1 required]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     -h, --help  [action=help takes=0..=0]
-    --json  [action=set-true takes=0..=0]
     --mux <MUX>  [action=set takes=1..=1 global]
     --root <ROOT>  [action=set takes=1..=1 global]
     --tmux  [action=set-true takes=0..=0 global]

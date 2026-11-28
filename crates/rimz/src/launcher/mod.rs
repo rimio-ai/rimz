@@ -855,7 +855,9 @@ pub fn prepare_layout(
 /// A workflow session step a loop task started, or one naming a team (validation admits no
 /// other run-bearing team), launches through the layout path, keeping its leader's run.
 fn resident_leader(request: &LayoutRequest, leader: &LeaderRun) -> bool {
-    if leader.lifecycle != crate::store::run::RunLifecycle::Session || request.workflow.is_none() {
+    if leader.lifecycle != crate::store::run::RunLifecycle::Session
+        || (request.workflow.is_none() && leader.workflow_step.is_none())
+    {
         return false;
     }
     if leader.loop_task.is_some() {

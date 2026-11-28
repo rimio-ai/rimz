@@ -3973,37 +3973,40 @@ fn a_cancelled_call_gets_no_reply_and_the_server_keeps_answering() {
 const GONE: &str = "nothing of this name runs now: it ended, or never existed, and RimZ keeps no \
      record that tells which";
 
-/// Seed a live workflow run in the fixture's room, started by the agent whose launch is
-/// `starter`, with `extra` merged into its record; returns its id.
+/// Seed a live script run in the fixture's room, one watch step open, started by the agent whose
+/// launch is `starter`, with `extra` merged into its record; returns its id.
 fn seed_started_run(env: &Env, starter: &str, extra: Value) -> String {
-    let paths = env.state_path_for(&env.project_root);
-    let guard = rimz::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
+    let state = env.state_path_for(&env.project_root);
     let now = jiff::Timestamp::now();
     let id = rimz::ids::WorkflowRunId::new();
     let mut record = json!({
-        "version": rimz::store::workflow::VERSION, "id": id, "workflow": "review",
-        "spec_dir": "/definitions/review",
-        "scope": {"kind": "worktree", "path": env.project_root},
-        "project_root": env.project_root, "created_at": now, "entered_at": now,
-        "state": "active", "node": "agent", "visits": {}, "deadline_fired": false,
-        "next_seq": 1, "starter": {"by": "agent", "kind": "claude", "launch": starter},
+        "version": rimz::store::workflow_run::VERSION, "id": id, "origin": {"name": "review"},
+        "checkout": env.project_root, "engine": 1,
+        "bounds": {"launches": 50, "steps": 10000, "parallel": 8}, "launches": 0, "files": 1,
+        "log": {"generation": 1, "length": 0, "lines": 0}, "journal": 0,
+        "open": {"1": {"number": 1, "block": "watch", "object": {"when": "pr=merged"},
+            "digest": "d", "summary": "pr=merged", "opened": now, "attempt": 1,
+            "work": {"kind": "watch"}}},
+        "created_at": now, "report": true,
+        "starter": {"by": "agent", "kind": "claude", "launch": starter},
     });
     if let (Some(record), Value::Object(extra)) = (record.as_object_mut(), extra) {
         record.extend(extra);
     }
-    let record: rimz::store::workflow::RunRecord = serde_json::from_value(record).unwrap();
-    rimz::store::workflow::initialize(&paths, &record, &guard).unwrap();
+    let paths = state.workflow_run(&id);
+    std::fs::create_dir_all(&paths.home).unwrap();
+    rimz::disk::atomic::write_temp_then_rename(&paths.record, &record).unwrap();
     id.to_string()
 }
 
-/// The record of run `id` and whether its home is the finished one.
+/// The record of run `id` and whether it ended.
 fn run_record(env: &Env, id: &str) -> (Value, bool) {
-    let state = env.state_path_for(&env.project_root);
-    let found = rimz::store::workflow::find(&state, &id.parse().unwrap())
-        .unwrap()
-        .unwrap_or_else(|| panic!("run {id} has no home"));
-    let record = serde_json::from_slice(&std::fs::read(&found.paths.record).unwrap()).unwrap();
-    (record, found.finished)
+    let paths = env
+        .state_path_for(&env.project_root)
+        .workflow_run(&id.parse().unwrap());
+    let record: Value = serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
+    let ended = !record["ended"].is_null();
+    (record, ended)
 }
 
 /// A wait the agent armed is a row of `tasks` by its id; `join` answers that its outcome
@@ -5186,9 +5189,8 @@ fn message_parks_for_a_live_agent_and_reaches_an_ended_childs_resume() {
 }
 
 /// A workflow run the agent started: `join` answers `running` at its deadline, `stop`
-/// cancels it, and until the room's reconcile moves its home, `join` and a second `stop`
-/// read the cancelled run in the live home as ended. After the reconcile, its record is
-/// the one `rimz workflow cancel` leaves, in the finished home.
+/// cancels it, and `join` and a second `stop` read it as ended, with the ending
+/// `rimz workflow cancel` leaves. A run another agent started is refused.
 #[test]
 fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
     let env = Env::new();
@@ -5222,19 +5224,19 @@ fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
 
     let (stopped, is_error) = server.answer(3, "stop", json!({"id": id}));
     assert!(!is_error, "{stopped}");
+    assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
+    let (record, ended) = run_record(&env, &run);
+    assert!(ended, "{record:#}");
     assert_eq!(
-        stopped,
-        json!({"id": id, "status": "stopped", "still_running": []})
+        record["ended"]["ending"],
+        json!({"state": "canceled"}),
+        "{record:#}"
     );
-    let (record, finished) = run_record(&env, &run);
-    assert!(!finished, "the stop leaves the home for the reconcile");
-    assert_eq!(record["state"], json!("canceled"), "{record:#}");
     let (joined, is_error) = server.answer(4, "join", json!({"id": id}));
     assert!(!is_error, "{joined}");
-    let detail = format!("canceled · checkout {}", env.project_root.display());
     assert_eq!(
         joined,
-        json!({"id": id, "status": "done", "detail": detail})
+        json!({"id": id, "status": "done", "detail": "canceled"})
     );
     let (again, _) = server.answer(5, "stop", json!({"id": id}));
     assert_eq!(again, json!({"id": id, "status": "ended"}));
@@ -5246,7 +5248,7 @@ fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
         failure["error"],
         json!(format!("workflow:{foreign} was started by another agent"))
     );
-    assert_eq!(run_record(&env, &foreign).0["state"], json!("active"));
+    assert!(!run_record(&env, &foreign).1);
     server.close();
 
     let output = env
@@ -5255,133 +5257,35 @@ fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    let output = env.rimz().args(["workflow", "reconcile"]).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let (record, finished) = run_record(&env, &run);
-    let (cli, cli_finished) = run_record(&env, &by_cli);
-    assert!(finished && cli_finished, "both homes are finished");
-    let settled = |record: &Value| (record["state"].clone(), record["loop_report"].clone());
-    assert_eq!(settled(&record), settled(&cli), "{record:#}\n{cli:#}");
+    let settled = |record: &Value| (record["ended"]["ending"].clone(), record["open"].clone());
+    assert_eq!(
+        settled(&run_record(&env, &run).0),
+        settled(&run_record(&env, &by_cli).0)
+    );
 }
 
-/// An address names the newest run at it that the caller started, live runs first: `tasks`
-/// lists that run by its address and an older one by its stored id, `join` and `stop` act on
-/// it, and an address only another agent's run holds is refused as theirs.
-#[test]
-fn a_workflow_address_names_the_newest_live_run_the_caller_started() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    crate::common::wait::register_calling_agent(&env);
-    let at = |second: i64| json!({"created_at": jiff::Timestamp::from_second(second).unwrap()});
-    let older = seed_started_run(&env, "launch-session", at(1_700_000_000));
-    let newer = seed_started_run(&env, "launch-session", at(1_700_000_100));
-    let mut theirs = at(1_700_000_300);
-    theirs["scope"] = json!({"kind": "worktree", "path": env.project_root.join("lane-x")});
-    seed_started_run(&env, "launch-other", theirs);
-    let mut server = serve_as_agent(&env);
-    server.initialize();
-    let (listed, is_error) = server.answer(1, "tasks", json!({"kind": "workflow"}));
-    assert!(!is_error, "{listed}");
-    let mut ids = task_ids(&listed);
-    ids.sort_unstable();
-    let stored = format!("workflow:{older}");
-    assert_eq!(ids, ["workflow:review#main", stored.as_str()], "{listed}");
+/// A script whose one watch holds the run live until it is canceled.
+const HELD_WORKFLOW: &str = "export const meta = { name: 'held', description: 'holds' }\n\
+    return await watch({ when: 'pr=merged' })\n";
 
-    let (joined, is_error) = server.answer(
-        2,
-        "join",
-        json!({"id": "workflow:review#main", "timeout": "1s"}),
-    );
-    assert!(!is_error, "{joined}");
-    assert_eq!(
-        joined,
-        json!({"id": "workflow:review#main", "status": "running"})
-    );
-    for (call, canceled) in [(3, &newer), (4, &older)] {
-        let (stopped, is_error) =
-            server.answer(call, "stop", json!({"id": "workflow:review#main"}));
-        assert!(!is_error, "{stopped}");
-        assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
-        assert_eq!(run_record(&env, canceled).0["state"], json!("canceled"));
-    }
-
-    let (failure, is_error) = server.answer(5, "stop", json!({"id": "workflow:review#lane-x"}));
-    assert!(is_error, "{failure}");
-    assert_eq!(
-        failure["error"],
-        json!("workflow:review#lane-x was started by another agent")
-    );
-    let (unknown, is_error) = server.answer(6, "join", json!({"id": "workflow:review#nowhere"}));
-    assert!(is_error, "{unknown}");
-    assert_eq!(
-        unknown["error"],
-        json!("no workflow named `review#nowhere`")
-    );
-    server.close();
-}
-
-/// An address another starter's newer run holds selects that run: the caller's ended run there
-/// lists by its id, and a stop or join of the address refuses as not the caller's rather than
-/// reaching the caller's own.
-#[test]
-fn an_address_another_agents_newer_run_holds_refuses_and_names_the_callers_run_by_its_id() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    crate::common::wait::register_calling_agent(&env);
-    let at = |second: i64| jiff::Timestamp::from_second(second).unwrap();
-    let mine = seed_started_run(
-        &env,
-        "launch-session",
-        json!({"created_at": at(1_700_000_000), "state": "done", "loop_report": "owed"}),
-    );
-    seed_started_run(
-        &env,
-        "launch-other",
-        json!({"created_at": at(1_700_000_100)}),
-    );
-    let mut server = serve_as_agent(&env);
-    server.initialize();
-    let (listed, is_error) = server.answer(1, "tasks", json!({"kind": "workflow"}));
-    assert!(!is_error, "{listed}");
-    assert_eq!(
-        task_ids(&listed),
-        [format!("workflow:{mine}").as_str()],
-        "{listed}"
-    );
-    for (call, tool) in [(2, "stop"), (3, "join")] {
-        let (failure, is_error) = server.answer(call, tool, json!({"id": "workflow:review#main"}));
-        assert!(is_error, "{tool}: {failure}");
-        assert_eq!(
-            failure["error"],
-            json!("workflow:review#main was started by another agent"),
-            "{tool}"
-        );
-    }
-    assert_eq!(run_record(&env, &mine).0["state"], json!("done"));
-    server.close();
-}
-
-/// A definition whose one script holds the run live until it is canceled.
-const HELD_WORKFLOW: &str = "[workflow]\nscope = 'worktree'\nstart = 'hold'\n\
-    [script.hold]\nrun = 'sleep 300'\ntimeout = '1h'\non = { done = '@done' }\n";
-
-fn deploy_workflow(env: &Env, name: &str, spec: &str) {
+fn deploy_workflow(env: &Env, name: &str, script: &str) {
     let dir = env.rimz_home().join("workflows").join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("workflow.toml"), spec).unwrap();
-    std::fs::write(dir.join("prompt.md"), "Build it").unwrap();
+    std::fs::write(dir.join("workflow.js"), script).unwrap();
 }
 
 fn live_run_ids(env: &Env) -> Vec<String> {
-    rimz::store::workflow::live_runs(&env.state_path_for(&env.project_root))
+    rimz::store::workflow_run::list(&env.state_path_for(&env.project_root))
         .unwrap()
         .into_iter()
+        .filter(|record| record.ended.is_none())
         .map(|record| record.id.to_string())
         .collect()
 }
 
 /// A run the tool starts is its caller's from the tool's answer on: `tasks` lists it, `join`
-/// reads it running, and the returned stop call cancels it. The record names the caller.
+/// reads it running, and the returned stop call cancels it. The record names the caller and
+/// holds the call's `args` and `timeout`.
 #[test]
 fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     let env = Env::new();
@@ -5390,14 +5294,15 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     deploy_workflow(&env, "held", HELD_WORKFLOW);
     let mut server = serve_as_agent(&env);
     server.initialize();
+    let args = json!({"base": "origin/main", "detail": {"checks": 3}});
     let (start, is_error) = server.answer(
         1,
         "workflow",
-        json!({"name": "held", "prompt": "keep the API", "deadline": "8h"}),
+        json!({"source": "name", "value": "held", "args": args.clone(), "timeout": "8h"}),
     );
     assert!(!is_error, "{start}");
     let [run] = live_run_ids(&env).try_into().expect("one live run");
-    let id = "workflow:held#main".to_owned();
+    let id = format!("workflow:{run}");
     assert_eq!(
         start,
         json!({
@@ -5411,12 +5316,12 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     let (record, _) = run_record(&env, &run);
     assert_eq!(
         record["starter"],
-        json!({"by": "agent", "kind": "claude", "launch": "launch-session"}),
+        json!({"by": "agent", "kind": "claude", "launch": "launch-session", "detach": false}),
         "{record:#}"
     );
-    assert_eq!(record["loop_report"], json!("owed"), "{record:#}");
-    assert_eq!(record["prompt"], json!("keep the API"), "{record:#}");
-    assert!(record["deadline"].is_string(), "{record:#}");
+    assert_eq!(record["report"], json!(true), "{record:#}");
+    assert_eq!(record["args"], args, "{record:#}");
+    assert!(record["bounds"]["expires"].is_string(), "{record:#}");
 
     let (listed, is_error) = server.answer(2, "tasks", json!({"kind": "workflow"}));
     assert!(!is_error, "{listed}");
@@ -5427,36 +5332,14 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     let (stopped, is_error) = server.answer(4, "stop", json!({"id": id}));
     assert!(!is_error, "{stopped}");
     assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
-    assert_eq!(run_record(&env, &run).0["state"], json!("canceled"));
-    server.close();
-}
-
-/// The run's input reaches its record whole, and its `key` becomes the run's.
-#[test]
-fn a_workflow_the_tool_starts_reads_its_input_back_from_the_run() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    crate::common::wait::register_calling_agent(&env);
-    deploy_workflow(&env, "held", HELD_WORKFLOW);
-    let mut server = serve_as_agent(&env);
-    server.initialize();
-    let input = json!({"outcome": "green", "key": "pr-7", "detail": {"checks": 3}});
-    let (start, is_error) = server.answer(
-        1,
-        "workflow",
-        json!({"name": "held", "input": input.clone()}),
+    assert_eq!(
+        run_record(&env, &run).0["ended"]["ending"],
+        json!({"state": "canceled"})
     );
-    assert!(!is_error, "{start}");
-    let [run] = live_run_ids(&env).try_into().expect("one live run");
-    let (record, _) = run_record(&env, &run);
-    assert_eq!(record["input"], input, "{record:#}");
-    assert_eq!(record["key"], json!("pr-7"), "{record:#}");
-    let (stopped, _) = server.answer(2, "stop", json!({"id": format!("workflow:{run}")}));
-    assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
     server.close();
 }
 
-/// `detach` reaches the run's record, and the answer promises no report.
+/// `detach` reaches the run's starter, the run owes no report, and the answer promises none.
 #[test]
 fn a_detached_workflow_answers_that_no_report_comes() {
     let env = Env::new();
@@ -5465,7 +5348,11 @@ fn a_detached_workflow_answers_that_no_report_comes() {
     deploy_workflow(&env, "held", HELD_WORKFLOW);
     let mut server = serve_as_agent(&env);
     server.initialize();
-    let (start, is_error) = server.answer(1, "workflow", json!({"name": "held", "detach": true}));
+    let (start, is_error) = server.answer(
+        1,
+        "workflow",
+        json!({"source": "name", "value": "held", "detach": true}),
+    );
     assert!(!is_error, "{start}");
     assert_eq!(
         start["report"],
@@ -5473,169 +5360,122 @@ fn a_detached_workflow_answers_that_no_report_comes() {
         "{start}"
     );
     let [run] = live_run_ids(&env).try_into().expect("one live run");
-    assert_eq!(run_record(&env, &run).0["loop_report"], json!("none"));
+    let (record, _) = run_record(&env, &run);
+    assert_eq!(
+        (&record["starter"]["detach"], &record["report"]),
+        (&json!(true), &json!(false)),
+        "{record:#}"
+    );
     let (stopped, _) = server.answer(2, "stop", json!({"id": format!("workflow:{run}")}));
     assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
     server.close();
 }
 
-/// A validation warning the command prints to stderr reaches the caller in `warnings`.
-#[test]
-fn a_workflow_definition_warning_reaches_the_answer() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    crate::common::wait::register_calling_agent(&env);
-    deploy_workflow(
-        &env,
-        "fan",
-        "[workflow]\nscope = 'worktree'\nstart = 'spread'\n\
-         [runs.spread]\nstart = [{ workflow = 'ghost' }]\ntimeout = '1m'\nthen = '@done'\n",
-    );
-    let mut server = serve_as_agent(&env);
-    server.initialize();
-    let (start, is_error) = server.answer(1, "workflow", json!({"name": "fan"}));
-    assert!(!is_error, "{start}");
-    assert_eq!(
-        start["warnings"],
-        json!([
-            "warning: runs.spread.start.0.workflow: ghost is not a deployed workflow; the step \
-             fails when it starts it"
-        ]),
-        "{start}"
-    );
-    server.close();
-}
-
-/// Each refusal of `rimz workflow run` reaches the caller as the tool's error, and nothing
-/// starts.
+/// Each refusal of the start reaches the caller as the tool's error, and nothing starts.
 #[test]
 fn the_workflow_tool_refuses_what_the_command_refuses() {
     let env = Env::new();
     env.record(&env.project_root);
     crate::common::wait::register_calling_agent(&env);
     deploy_workflow(&env, "held", HELD_WORKFLOW);
-    deploy_workflow(
-        &env,
-        "whole",
-        "[workflow]\nscope = 'project'\nstart = 'hold'\n\
-         [script.hold]\nrun = 'true'\ntimeout = '1m'\non = { done = '@done' }\n",
-    );
-    deploy_workflow(
-        &env,
-        "agentic",
-        "[workflow]\nscope = 'worktree'\nstart = 'build'\n\
-         [agent.build]\nagent = 'claude'\nprompt-file = 'prompt.md'\nthen = '@done'\n\
-         lifecycle = 'turn'\n",
-    );
+    deploy_workflow(&env, "broken", "return (\n");
+    let table = env.rimz_home().join("workflows/table");
+    std::fs::create_dir_all(&table).unwrap();
+    std::fs::write(table.join("workflow.toml"), "[workflow]\nstart = 'pr'\n").unwrap();
     let mut server = serve_as_agent(&env);
     server.initialize();
     let home = env.rimz_home().join("workflows");
-    let (failure, is_error) = server.answer(1, "workflow", json!({"name": "ghost"}));
-    assert!(is_error, "{failure}");
+    let start = |server: &mut McpServer, id: i64, arguments: Value| {
+        let (failure, is_error) = server.answer(id, "workflow", arguments);
+        assert!(is_error, "{failure}");
+        failure["error"].as_str().unwrap().to_owned()
+    };
     assert_eq!(
-        failure["error"],
-        json!(format!(
+        start(&mut server, 1, json!({"source": "name", "value": "ghost"})),
+        format!(
             "ghost: no workflow of that name in {} or an installed pack",
             home.display()
-        ))
+        )
     );
-    let (failure, is_error) = server.answer(2, "workflow", json!({"name": "./held"}));
-    assert!(is_error, "{failure}");
     assert_eq!(
-        failure["error"],
-        json!("invalid arguments: `name` is a deployed workflow's name, not a path")
+        start(&mut server, 2, json!({"source": "name", "value": "./held"})),
+        "invalid arguments: `value` is an installed workflow's name, not a path"
     );
-    let (failure, is_error) = server.answer(
-        3,
-        "workflow",
-        json!({"name": "held", "deadline": "whenever"}),
-    );
-    assert!(is_error, "{failure}");
     assert!(
-        failure["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("invalid deadline `whenever`: "),
-        "{failure}"
-    );
-    let (failure, is_error) =
-        server.answer(4, "workflow", json!({"name": "whole", "worktree": "feat"}));
-    assert!(is_error, "{failure}");
-    let error = failure["error"].as_str().unwrap();
-    assert!(
-        error.starts_with("whole has scope = project, so it runs at ")
-            && error.ends_with("; start it without `worktree`"),
-        "{failure}"
-    );
-    let (failure, is_error) =
-        server.answer(9, "workflow", json!({"name": "held", "worktree": "feat"}));
-    assert!(is_error, "{failure}");
-    assert_eq!(
-        failure["error"],
-        json!("`worktree` requires a git repository-backed room")
-    );
-    for (id, input, reason) in [
-        (
-            10,
-            json!({"key": "pr-7"}),
-            "expected an object with a string `outcome`",
-        ),
-        (
-            11,
-            json!({"outcome": 7}),
-            "expected an object with a string `outcome`",
-        ),
-        (
-            12,
-            json!({"outcome": "go", "key": true}),
-            "expected a `key` that is a string or an integer",
-        ),
-    ] {
-        let (failure, is_error) =
-            server.answer(id, "workflow", json!({"name": "held", "input": input}));
-        assert!(is_error, "{failure}");
-        assert_eq!(failure["error"], json!(format!("invalid input: {reason}")));
-    }
-    let (failure, is_error) = server.answer(13, "workflow", json!({"name": "held", "input": []}));
-    assert!(is_error, "{failure}");
-    assert!(
-        failure["error"]
-            .as_str()
-            .unwrap()
+        start(&mut server, 3, json!({"source": "path", "value": "held"}))
             .starts_with("invalid arguments: "),
-        "{failure}"
+        "a source other than `name` is not served yet"
     );
-    let (failure, is_error) = server.answer(5, "workflow", json!({"name": "agentic"}));
-    assert!(is_error, "{failure}");
-    let error = failure["error"].as_str().unwrap();
-    assert!(
-        error.starts_with("workflow start refused; nothing was created:\n- ")
-            && error.contains("(blocks build)"),
-        "{failure}"
+    assert_eq!(
+        start(&mut server, 4, json!({"source": "name", "value": "table"})),
+        format!(
+            "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
+             script in {} (`rimz workflow types` prints the globals a script calls)",
+            table.join("workflow.toml").display(),
+            table.join("workflow.js").display()
+        )
+    );
+    assert_eq!(
+        start(
+            &mut server,
+            6,
+            json!({"source": "name", "value": "held", "worktree": "feat"})
+        ),
+        "`worktree` requires a git repository-backed room"
     );
     assert_eq!(live_run_ids(&env), Vec::<String>::new());
-
-    let (started, is_error) = server.answer(6, "workflow", json!({"name": "held"}));
-    assert!(!is_error, "{started}");
-    let [run] = live_run_ids(&env).try_into().expect("one live run");
-    let (failure, is_error) = server.answer(7, "workflow", json!({"name": "held"}));
-    assert!(is_error, "{failure}");
-    assert_eq!(
-        failure["error"],
-        json!(format!(
-            "workflow held already has run held#main for {}",
-            env.project_root.display()
-        )),
-        "the overlap names the live run by its address: {failure}"
+    assert!(
+        std::fs::read_dir(env.state_path_for(&env.project_root).workflow_runs_dir())
+            .map_or(true, |mut dir| dir.next().is_none()),
+        "a refused start leaves no home"
     );
-    assert_eq!(live_run_ids(&env), vec![run.clone()]);
-    let (stopped, _) = server.answer(8, "stop", json!({"id": format!("workflow:{run}")}));
-    assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
+    // The tool starts a script without loading it, and the run's first pass ends it failed with
+    // the load error the command refuses with before it makes a home.
+    let (started, is_error) =
+        server.answer(5, "workflow", json!({"source": "name", "value": "broken"}));
+    assert!(!is_error, "{started}");
+    let run = started["id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("workflow:"))
+        .expect("the started run's id")
+        .to_owned();
+    let advanced = env
+        .rimz()
+        .args(["workflow", "advance", &run])
+        .output()
+        .unwrap();
+    assert!(advanced.status.success(), "{advanced:?}");
+    let (record, ended) = run_record(&env, &run);
+    assert!(ended, "{record:#}");
+    let ending = &record["ended"]["ending"];
+    assert_eq!(ending["state"], json!("failed"), "{record:#}");
+    assert!(
+        ending["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("the workflow's script does not load: ")),
+        "{record:#}"
+    );
+    let refused = env
+        .rimz()
+        .args(["workflow", "run", "broken"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("the workflow's script does not load: "),
+        "{stderr}"
+    );
+    let runs = rimz::store::workflow_run::list(&env.state_path_for(&env.project_root)).unwrap();
+    assert_eq!(
+        runs.len(),
+        1,
+        "the refused command leaves no home: {runs:?}"
+    );
     server.close();
 }
 
-/// A caller RimZ cannot identify starts nothing, and neither does one inside an inline run,
-/// whose start would record no starter.
+/// A caller RimZ cannot identify starts nothing.
 #[test]
 fn the_workflow_tool_starts_nothing_for_a_caller_it_could_not_own_it_for() {
     let env = Env::new();
@@ -5645,7 +5485,8 @@ fn the_workflow_tool_starts_nothing_for_a_caller_it_could_not_own_it_for() {
     command.args(["mcp", "serve"]);
     let mut stranger = McpServer::spawn(command);
     stranger.initialize();
-    let (failure, is_error) = stranger.answer(1, "workflow", json!({"name": "held"}));
+    let (failure, is_error) =
+        stranger.answer(1, "workflow", json!({"source": "name", "value": "held"}));
     assert!(is_error, "{failure}");
     assert_eq!(
         failure["error"],
@@ -5654,24 +5495,6 @@ fn the_workflow_tool_starts_nothing_for_a_caller_it_could_not_own_it_for() {
     );
     assert_eq!(live_run_ids(&env), Vec::<String>::new());
     stranger.close();
-
-    crate::common::wait::register_calling_agent(&env);
-    let inline = seed_started_run(&env, "launch-session", json!({"origin": "inline"}));
-    let mut command = crate::common::wait::agent_wait(&env);
-    command
-        .args(["mcp", "serve"])
-        .env("RIMZ_WORKFLOW_RUN", &inline);
-    let mut inside = McpServer::spawn(command);
-    inside.initialize();
-    let (failure, is_error) = inside.answer(1, "workflow", json!({"name": "held"}));
-    assert!(is_error, "{failure}");
-    assert_eq!(
-        failure["error"],
-        json!("a workflow started here would record no agent as its starter, so nothing started"),
-        "{failure}"
-    );
-    assert_eq!(live_run_ids(&env), [inline]);
-    inside.close();
 }
 
 /// A schedule the agent booked: `join` answers that a message comes after each fire, and
@@ -5702,11 +5525,25 @@ fn stopping_a_schedule_removes_its_booking_and_leaves_its_run_running() {
         .expect("the booking's record")
         .0
         .clone();
-    let run = seed_started_run(
-        &env,
-        "launch-unrelated",
-        json!({"task": "nightly", "loop_fire": rimz::ids::FireId::new(&task)}),
-    );
+    // `launches::alive` reads a task's runs from the table-format store until task runs move
+    // to the script engine.
+    let run = {
+        let paths = env.state_path_for(&env.project_root);
+        let guard = rimz::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
+        let now = jiff::Timestamp::now();
+        let id = rimz::ids::WorkflowRunId::new();
+        let record: rimz::store::workflow::RunRecord = serde_json::from_value(json!({
+            "version": rimz::store::workflow::VERSION, "id": id, "workflow": "review",
+            "spec_dir": "/definitions/review",
+            "scope": {"kind": "worktree", "path": env.project_root},
+            "project_root": env.project_root, "created_at": now, "entered_at": now,
+            "state": "active", "node": "agent", "visits": {}, "deadline_fired": false,
+            "next_seq": 1, "task": "nightly", "loop_fire": rimz::ids::FireId::new(&task),
+        }))
+        .unwrap();
+        rimz::store::workflow::initialize(&paths, &record, &guard).unwrap();
+        id.to_string()
+    };
     let mut server = serve_as_agent(&env);
     server.initialize();
     let (listed, _) = server.answer(1, "tasks", json!({"kind": "schedule"}));
@@ -5734,7 +5571,11 @@ fn stopping_a_schedule_removes_its_booking_and_leaves_its_run_running() {
             "still_running": ["workflow:review#main"],
         })
     );
-    assert_eq!(run_record(&env, &run).0["state"], json!("active"));
+    let state = env.state_path_for(&env.project_root);
+    let found = rimz::store::workflow::find(&state, &run.parse().unwrap())
+        .unwrap()
+        .expect("the run's home");
+    assert!(!found.finished, "the run runs on");
     // The stop's write of `loop.toml` drops the server's memo of it, so the next read is fresh.
     let (listed, _) = server.answer(4, "tasks", json!({"kind": "schedule"}));
     assert_eq!(listed, json!({"tasks": []}));
@@ -6327,10 +6168,12 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
             "0 9 * * mon",
             "workflow",
             json!({
-                "name": "held",
-                "prompt": "--look at the flaky test",
-                "deadline": "8h",
+                "source": "name",
+                "value": "held",
+                "args": {"note": "--look at the flaky test"},
+                "timeout": "8h",
                 "give_up": "2h",
+                "max_launches": 4,
                 "skip_capacity": true,
             }),
             None,
@@ -6899,8 +6742,8 @@ fn a_workflow_fire_messages_its_booker_when_its_run_ends() {
     deploy_workflow(
         &env,
         "quick",
-        "[workflow]\nscope = 'project'\nstart = 'hold'\n\
-         [test.hold]\ntimeout = '5m'\nshell = 'true'\non = { pass = '@done', fail = '@failed' }\n",
+        "export const meta = { name: 'quick', description: 'ends' }\n\
+         await shell({ command: 'true', timeout: '5m' })\nreturn 'ok'\n",
     );
     let mut server = serve_as_agent(&env);
     server.initialize();
@@ -6908,7 +6751,7 @@ fn a_workflow_fire_messages_its_booker_when_its_run_ends() {
         1,
         "schedule",
         json!({"name": "flow", "trigger": "cron", "value": "0 0 1 1 *", "tool": "workflow",
-               "arguments": {"name": "quick"}}),
+               "arguments": {"source": "name", "value": "quick"}}),
     );
     assert!(!is_error, "{booked}");
     server.close();
@@ -7237,17 +7080,11 @@ fn a_when_booking_stores_a_row_the_command_accepts() {
 #[test]
 fn the_schedule_tool_refuses_what_the_command_refuses() {
     let env = schedule_room();
-    deploy_workflow(
-        &env,
-        "whole",
-        "[workflow]\nscope = 'project'\nstart = 'hold'\n\
-         [test.hold]\ntimeout = '5m'\nshell = 'true'\non = { pass = '@done', fail = '@failed' }\n",
-    );
     let mut server = serve_as_agent(&env);
     server.initialize();
     let agent = json!({"profile": "worker", "prompt": "go"});
     let held = |extra: Value| {
-        let mut workflow = json!({"name": "held"});
+        let mut workflow = json!({"source": "name", "value": "held"});
         workflow
             .as_object_mut()
             .unwrap()
@@ -7293,11 +7130,6 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         ),
         (
             json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
-                   "arguments": held(json!({"input": {"outcome": "go"}}))}),
-            "invalid arguments: `arguments.input`: a fire starts a run with no input".to_owned(),
-        ),
-        (
-            json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
                    "arguments": held(json!({"detach": true}))}),
             "invalid arguments: `arguments.detach`: a fire's run owes its task a report".to_owned(),
         ),
@@ -7334,12 +7166,6 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
             "`arguments.profile` `forge` is a team; book it with `tool` `team`".to_owned(),
         ),
         (
-            json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "worktree": "feat",
-                   "tool": "workflow", "arguments": {"name": "whole"}}),
-            "workflow `whole` has scope = project, so it runs at the project root; remove `worktree`"
-                .to_owned(),
-        ),
-        (
             json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "agent",
                    "arguments": {"profile": "claude,true", "prompt": "go"}}),
             "`arguments.profile` `claude,true` names more than one cell; name one agent profile"
@@ -7359,8 +7185,8 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         ),
         (
             json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
-                   "arguments": {"name": "-nightly"}}),
-            "invalid arguments: `arguments.name` starts with `-`, which a fire's launch reads as a flag"
+                   "arguments": {"source": "name", "value": "-nightly"}}),
+            "invalid arguments: `arguments.value` starts with `-`, which a fire's launch reads as a flag"
                 .to_owned(),
         ),
         (
@@ -7386,8 +7212,8 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         ),
         (
             json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
-                   "arguments": held(json!({"prompt": "go\u{0}"}))}),
-            "invalid arguments: `arguments.prompt` holds a NUL character, which a fire's \
+                   "arguments": held(json!({"timeout": "1h\u{0}"}))}),
+            "invalid arguments: `arguments.timeout` holds a NUL character, which a fire's \
              launch cannot pass"
                 .to_owned(),
         ),
@@ -7459,7 +7285,7 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         100,
         "schedule",
         json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
-               "arguments": {"name": "ghost"}}),
+               "arguments": {"source": "name", "value": "ghost"}}),
     );
     assert!(is_error, "{failure}");
     assert!(
@@ -7505,9 +7331,9 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
 #[test]
 fn a_schedule_refuses_padded_path_workflow_names() {
     let env = schedule_room();
-    std::fs::write(env.project_root.join("workflow.toml"), HELD_WORKFLOW).unwrap();
+    std::fs::write(env.project_root.join("workflow.js"), HELD_WORKFLOW).unwrap();
     std::fs::write(
-        env.project_root.parent().unwrap().join("workflow.toml"),
+        env.project_root.parent().unwrap().join("workflow.js"),
         HELD_WORKFLOW,
     )
     .unwrap();
@@ -7522,7 +7348,7 @@ fn a_schedule_refuses_padded_path_workflow_names() {
                 "trigger": "cron",
                 "value": "0 * * * *",
                 "tool": "workflow",
-                "arguments": {"name": padded},
+                "arguments": {"source": "name", "value": padded},
             }),
         );
         assert!(is_error, "{padded:?} was accepted: {failure}");

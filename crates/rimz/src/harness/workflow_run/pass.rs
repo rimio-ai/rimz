@@ -124,11 +124,15 @@ fn apply(
     now: Timestamp,
     zone: &jiff::tz::TimeZone,
 ) {
+    let first = change.next.covered.is_none();
     change.next.covered = Some(lines.len());
     let replay = match replayed {
         Ok(replay) => replay,
         Err(error) => {
-            let reason = format!("the script no longer loads: {error}");
+            let reason = match first {
+                true => format!("the workflow's script does not load: {error}"),
+                false => format!("the script no longer loads: {error}"),
+            };
             let failure = run_failure(Cause::Invalid, reason.clone(), None);
             change.end(
                 Ending::Failed {

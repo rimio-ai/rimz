@@ -21,6 +21,12 @@ use crate::store::workflow_run::{
 };
 
 pub(super) fn advance(run: &Run<'_>) -> Result<Status> {
+    let status = advance_rounds(run);
+    run.flush();
+    status
+}
+
+fn advance_rounds(run: &Run<'_>) -> Result<Status> {
     loop {
         let mut moved = carry_stops(run)?;
         if run.load()?.ended.is_some() {

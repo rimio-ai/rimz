@@ -43,7 +43,6 @@ pub(super) const RESIDENT_RETRY_SECS: i64 = 5 * 60;
 /// may hold no lock and record nothing before the pass dispatches the row again.
 const FIRE_AT_RETRY_SECS: i64 = 5 * 60;
 const WORKFLOW_TICK_SECS: i64 = 60;
-const REPORT_RETRY_MAX_SECS: i64 = 60 * 60;
 const BACKLOG_TICK_SECS: i64 = 60;
 
 fn tick_backlog_with(
@@ -273,61 +272,30 @@ fn spawn_settle(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, hos
 }
 
 fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, host: LoopRunHost) {
-    let homes = match StatePaths::for_project_root(project_root)
+    let records = match StatePaths::for_project_root(project_root)
         .map_err(|error| error.to_string())
-        .and_then(|state| crate::store::workflow::live(&state).map_err(|error| error.to_string()))
-    {
-        Ok(homes) => homes,
+        .and_then(|state| {
+            crate::store::workflow_run::list(&state).map_err(|error| error.to_string())
+        }) {
+        Ok(records) => records,
         Err(error) => {
             tracing::warn!(%error, "workflow tick could not read runs");
             return;
         }
     };
-    if homes.iter().any(|home| home.class.awaits_pass()) {
-        spawn_reconcile(runtime, project_root, now, host);
-    }
-    let records = homes.into_iter().filter_map(|home| match home.class {
-        crate::store::workflow::RunClass::Current(record) => Some(*record),
-        _ => None,
-    });
-    // A finished run that still owes its loop task a report is due like an active one: its
-    // advance only reports, and `tick_pace` spaces out the retries of a report that failed.
-    let active: BTreeMap<_, _> = records
-        .into_iter()
-        .filter(|record| {
-            record.state == crate::store::workflow::RunState::Active || record.owes_report()
-        })
-        .map(|record| (record.id.clone(), record))
-        .collect();
     let path = runtime.lane_path("workflow-tick.json");
     let previous: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
         crate::disk::atomic::read_json_cache(&path);
-    let mut stamps = previous.clone();
-    stamps.retain(|id, _| active.contains_key(id));
+    let mut stamps = BTreeMap::new();
     let mut due = Vec::new();
-    for (id, record) in active {
-        // A deadline granted after `recheck_at` was published is not clamped
-        // into it, so an unfired deadline is a due edge of its own.
-        let deadline = record.deadline.filter(|_| !record.deadline_fired);
-        if !record.owes_report()
-            && record.recheck_at.is_some_and(|at| at > now)
-            && record.held.is_none()
-            && !deadline.is_some_and(|at| at <= now)
-            && !record.wait.as_ref().is_some_and(|wait| wait.is_hold())
-        {
-            continue;
+    for record in records {
+        let last = previous.get(&record.id).copied();
+        if script_run_due(&record, last, now) {
+            stamps.insert(record.id.clone(), now);
+            due.push(record.id);
+        } else if let Some(last) = last.filter(|_| script_run_rechecked(&record)) {
+            stamps.insert(record.id, last);
         }
-        if stamps.get(&id).is_some_and(|last| {
-            now.duration_since(*last).as_secs() < tick_pace(&record, *last)
-                && ![record.recheck_at, deadline]
-                    .into_iter()
-                    .flatten()
-                    .any(|at| *last < at && at <= now)
-        }) {
-            continue;
-        }
-        stamps.insert(id.clone(), now);
-        due.push(id);
     }
     if stamps == previous {
         return;
@@ -344,48 +312,39 @@ fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, h
     }
 }
 
-/// Spawn the room's workflow pass, at most once per tick interval: the pace stamp is published
-/// before the spawn, so a pass that cannot start waits a tick like one that ran.
-fn spawn_reconcile(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, host: LoopRunHost) {
-    let path = runtime.lane_path("workflow-reconcile.json");
-    let last: Option<Timestamp> = crate::disk::atomic::read_json_cache(&path);
-    if last.is_some_and(|last| now.duration_since(last).as_secs() < WORKFLOW_TICK_SECS) {
-        return;
+/// Whether the tick advances a script run whose last tick advance was `last`: when a step's
+/// expiry, the run's timeout, or a give-up passed since then, and once a tick while it is
+/// rechecked.
+fn script_run_due(
+    record: &crate::store::workflow_run::Record,
+    last: Option<Timestamp>,
+    now: Timestamp,
+) -> bool {
+    let paced = last.is_none_or(|last| now.duration_since(last).as_secs() >= WORKFLOW_TICK_SECS);
+    if paced && script_run_rechecked(record) {
+        return true;
     }
-    if let Err(error) = write_temp_then_rename_cache(&path, &Some(now)) {
-        tracing::warn!(%error, "workflow tick could not publish the pass pace");
-        return;
+    if record.ended.is_some() {
+        return false;
     }
-    if cfg!(test) {
-        return;
-    }
-    let args = crate::harness::workflow::reconcile_args(project_root);
-    let (program, args) = loop_run_command(host, &crate::proc::rimz_exe(), &args, "workflow pass");
-    let spawned = if host == LoopRunHost::Detached {
-        crate::child_process::spawn_detached_rimz(runtime, &args, "workflow-tick").map(|()| None)
-    } else {
-        crate::child_process::spawn_detached_program(&program, &args, runtime, "workflow-tick")
-    };
-    match spawned {
-        Ok(Some(pid)) if host == LoopRunHost::TransientScope => {
-            wait_for_scope(pid, "workflow pass");
-        }
-        Ok(_) => {}
-        Err(error) => tracing::warn!(%error, "workflow tick could not spawn the workflow pass"),
-    }
+    let step_instants = record.open.values().flat_map(|step| {
+        let give_up = match step.work {
+            crate::store::workflow_run::Work::Workflow { give_up, .. } => give_up,
+            _ => None,
+        };
+        [step.expires, give_up]
+    });
+    step_instants
+        .chain([record.bounds.expires, record.give_up])
+        .flatten()
+        .any(|at| at <= now && last.is_none_or(|last| last < at))
 }
 
-/// How long a run's advance waits after its last spawn: one tick for an active run. A
-/// finished run that still owes its report waits as long as it had been finished at that
-/// spawn, so each failed report attempt doubles the gap, from one tick up to an hour.
-fn tick_pace(record: &crate::store::workflow::RunRecord, last: Timestamp) -> i64 {
-    match record.terminal_at.filter(|_| record.owes_report()) {
-        Some(ended) => last
-            .duration_since(ended)
-            .as_secs()
-            .clamp(WORKFLOW_TICK_SECS, REPORT_RETRY_MAX_SECS),
-        None => WORKFLOW_TICK_SECS,
-    }
+/// Whether the tick rechecks a run once a tick: while it has not ended, since any wake it waits
+/// on (a settlement, a signal, a process that carries its work) may be lost, and after it ended
+/// while it still owes a report or a stop.
+fn script_run_rechecked(record: &crate::store::workflow_run::Record) -> bool {
+    record.ended.is_none() || record.report || !record.owed.is_empty()
 }
 
 /// An advance outlives the tick the way a loop run does: under the systemd
@@ -396,7 +355,7 @@ fn workflow_advance_command(
     project_root: &Path,
     id: &crate::ids::WorkflowRunId,
 ) -> (OsString, Vec<OsString>) {
-    let args = crate::harness::workflow::advance_args(project_root, Some(id), None, None);
+    let args = crate::harness::workflow_run::advance_args(project_root, id);
     loop_run_command(host, exe, &args, &format!("workflow {id}"))
 }
 

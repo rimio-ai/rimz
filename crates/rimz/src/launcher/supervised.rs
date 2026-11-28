@@ -31,6 +31,7 @@ pub(super) fn prepare_run_layout(
         .description
         .clone_from(&request.launch.cohort.description);
     supervised.workflow.clone_from(&leader.workflow);
+    supervised.workflow_step.clone_from(&leader.workflow_step);
     supervised.loop_task.clone_from(&leader.loop_task);
     supervised.loop_fire.clone_from(&leader.loop_fire);
     supervised.loop_booked_by.clone_from(&leader.loop_booked_by);
@@ -128,7 +129,7 @@ fn prepare(
     // Harness-owned launches have no agent caller, from either env or ancestry: a launch under
     // a loop fire, and a workflow step's.
     let harness_owned = request.loop_fire.is_some()
-        || request.workflow.is_some()
+        || request.for_workflow()
         || run_layout
             .as_ref()
             .is_some_and(|(layout, _)| matches!(layout.starter, Starter::Workflow));
@@ -406,7 +407,7 @@ fn prepare(
             None,
         )
     };
-    if request.workflow.is_some() {
+    if request.for_workflow() {
         // A workflow reads the leader's hooks before its checkout exists, so a launch that waits
         // on them makes no checkout.
         let problems = trust::workflow_problems(
@@ -527,7 +528,7 @@ fn prepare(
     if cwd.is_some() {
         launch.repo_root = workspace.at_launch_dir(&launch.cwd)?.cwd_project_root;
     }
-    let home_fix = if request.workflow.is_some() {
+    let home_fix = if request.for_workflow() {
         trust::WORKFLOW_HOME_FIX
     } else if request.loop_fire.is_some() {
         "re-add the loop task from a project directory"
@@ -639,7 +640,7 @@ fn prepare(
     )?;
     // Judge the agent's hooks in the account home it will run under before
     // touching the multiplexer.
-    if request.workflow.is_some() {
+    if request.for_workflow() {
         let problems = trust::workflow_problems(
             trust::TrustRecipe::Supervised,
             adapter,
@@ -762,6 +763,7 @@ fn prepare(
             loop_booked_by: request.loop_booked_by.clone(),
             loop_on: request.loop_on,
             workflow: request.workflow.clone(),
+            workflow_step: request.workflow_step.clone(),
             reminder_section: request.reminder_section.clone(),
             throttle_turn: None,
             reader,

@@ -67,7 +67,7 @@ pub(super) fn restart_agent(
                     err
                 })?
                 .clone();
-                return restart_one(&ctx, &snapshot, agent, None, account, no_continue, globals);
+                return restart_one(&ctx, &snapshot, agent, None, account, no_continue);
             }
             let snapshot = ctx.alive_snapshot()?;
             let reader = ctx.address_context();
@@ -95,7 +95,6 @@ pub(super) fn restart_agent(
                 Some(&target.address),
                 account.clone(),
                 no_continue,
-                globals,
             )
         });
         if let Err(err) = restarted {
@@ -116,30 +115,19 @@ fn restart_one(
     selected: Option<&str>,
     account: Option<rimz::ids::LoginName>,
     no_continue: bool,
-    globals: &GlobalFlags,
 ) -> Result<()> {
     let ownership = workflow_pin(&ctx.store, &agent)?;
     if let WorkflowPin::Current {
         run,
-        shown,
         step,
         role: rimz::agents::WorkflowAttemptRole::Step,
+        ..
     } = &ownership
     {
-        let command = rimz::store::workflow::workflow_command("restart", shown, &["--continue"]);
-        if account.is_some() || no_continue {
-            bail!(
-                "restart refused: this agent runs step {step} of workflow run {shown}, which \
-                 `--account` and `--no-continue` do not apply to; run `rimz {command}` \
-                 instead"
-            );
-        }
-        writeln!(
-            crate::cli::render::out(),
-            "{}restarting step {step} of run {shown} via rimz {command}",
-            receipt_prefix(selected)
-        )?;
-        return crate::cli::workflow::restart(run.as_str(), true, globals);
+        bail!(
+            "restart refused: this agent runs step {step} of table-format workflow run {run}, \
+             a format RimZ no longer runs"
+        );
     }
     let former_workflow = ownership.former()?;
     if former_workflow.is_some() {

@@ -8,9 +8,10 @@
 //! starts only once everything the record names for the earlier one is found dead with no ending,
 //! so one attempt never has two live copies.
 //!
-//! The entries are `start`, `advance`, `host` (a command host's body), `cancel`, and `resume`.
+//! The entries are `create`, `start`, `advance`, `host` (a command host's body), `cancel`,
+//! `resume`, and `strike_report`; the launcher's production room implements `Room`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{Result, anyhow, bail};
@@ -23,7 +24,7 @@ use crate::harness::block::{BlockName, Cause, Failure};
 use crate::ids::WorkflowRunId;
 use crate::store::workflow_run::{
     self as store, AnswerLine, Ended, Ending, Entry, Event, OpenStep, Origin, Record, Settled,
-    Stop, Work,
+    Starter, Stop, Work,
 };
 
 mod command;
@@ -37,7 +38,8 @@ mod fake;
 #[cfg(test)]
 mod tests;
 
-use room::Room;
+pub(crate) use command::host;
+pub(crate) use room::{Admit, Ending as LaunchEnding, Launched, Look, Pin, Room, Seen};
 
 /// The version of this engine, which a run's record keeps.
 const ENGINE: u32 = 1;
@@ -69,6 +71,11 @@ pub(crate) struct Start {
     pub timeout: Option<String>,
     pub give_up: Option<String>,
     pub skip_capacity: bool,
+    pub starter: Starter,
+    pub depth: u32,
+    /// Refuse a script that does not load before its home exists, by a pass in this process:
+    /// the short-lived CLI's start. Any other start leaves it to the run's first pass.
+    pub check_loads: bool,
 }
 
 /// Where an entry left the run: its ending once it has one, and the earliest instant at which it
@@ -79,9 +86,41 @@ pub(crate) struct Status {
     pub next: Option<Timestamp>,
 }
 
-/// Start a run: seal its script, write its record, and advance it. A script that does not load
-/// refuses the start and leaves no home.
+/// The argv of the pass process that advances run `id` of the room at `project_root`.
+pub(crate) fn advance_args(project_root: &Path, id: &WorkflowRunId) -> Vec<std::ffi::OsString> {
+    vec![
+        "--root".into(),
+        project_root.as_os_str().into(),
+        "workflow".into(),
+        "advance".into(),
+        id.as_str().into(),
+    ]
+}
+
+/// The argv of the command host of the step under `pin`, in the room at `project_root`.
+pub(crate) fn host_args(project_root: &Path, pin: &Pin) -> Vec<std::ffi::OsString> {
+    vec![
+        "--root".into(),
+        project_root.as_os_str().into(),
+        "workflow".into(),
+        "host".into(),
+        pin.run.as_str().into(),
+        pin.step.to_string().into(),
+        pin.attempt.to_string().into(),
+    ]
+}
+
+/// Start a run: [`create`] it, then advance it in this process.
+#[cfg(test)]
 pub(crate) fn start(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> Result<Status> {
+    let id = input.id.clone();
+    create(state, room, input)?;
+    step::advance(&Run::new(state, room, &id))
+}
+
+/// Create a run: seal its script and write its record, advancing nothing. Under `check_loads`, a
+/// script that does not load refuses the start and leaves no home.
+pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> Result<()> {
     let run = Run::new(state, room, &input.id);
     let now = room.now();
     let timeout = input.timeout.as_deref().map(duration).transpose()?;
@@ -98,7 +137,10 @@ pub(crate) fn start(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> Re
     let checkout = input.checkout.clone();
     let first = files::generation(&staged, 1);
     let root = files::seal_root(&first, &input.origin, &checkout, &**room);
-    let root = root.and_then(|()| files::check_loads(&first));
+    let root = root.and_then(|()| match input.check_loads {
+        true => files::check_loads(&first),
+        false => Ok(()),
+    });
     if let Err(error) = root {
         let _ = std::fs::remove_dir_all(&staged);
         return Err(error);
@@ -131,6 +173,9 @@ pub(crate) fn start(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> Re
         owed: Vec::new(),
         ended: None,
         created_at: now,
+        report: input.starter.owed(),
+        starter: input.starter,
+        depth: input.depth,
     };
     let created = WorkspaceLock::acquire(&state.workspace_lock)
         .map_err(anyhow::Error::from)
@@ -139,7 +184,7 @@ pub(crate) fn start(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> Re
         let _ = std::fs::remove_dir_all(&staged);
         return Err(error);
     }
-    step::advance(&run)
+    Ok(())
 }
 
 /// Advance a run as far as it goes: carry out owed stops, settle and take up work, enforce
@@ -169,6 +214,20 @@ pub(crate) fn cancel(
             .then(|| change.end(Ending::Canceled, now))
     })?;
     step::advance(&run)
+}
+
+/// Strike the report an ended run owes its starter, once it is delivered: false when the record
+/// owed none, or has not ended.
+pub(crate) fn strike_report(
+    state: &StatePaths,
+    room: &Rc<dyn Room>,
+    id: &WorkflowRunId,
+) -> Result<bool> {
+    let run = Run::new(state, room, id);
+    let struck = run.publish(|on_disk, change| {
+        (on_disk.report && on_disk.ended.is_some()).then(|| change.next.report = false)
+    })?;
+    Ok(struck.is_some())
 }
 
 /// Run an ended run again from the first call that must run, with a new `timeout`, and a new
@@ -301,6 +360,8 @@ struct Run<'a> {
     room: &'a Rc<dyn Room>,
     id: &'a WorkflowRunId,
     paths: WorkflowRunPaths,
+    /// The publishes made and not yet handed to the room, which hears of them off the lock.
+    published: std::cell::RefCell<Vec<(Record, Record)>>,
 }
 
 /// A publish being built from the record on disk: the next record, and the lines and entries
@@ -318,6 +379,15 @@ impl<'a> Run<'a> {
             state,
             room,
             id,
+            published: Default::default(),
+        }
+    }
+
+    /// Hand the room every publish made since the last call; called with the lock released.
+    fn flush(&self) {
+        let published = std::mem::take(&mut *self.published.borrow_mut());
+        for (before, after) in &published {
+            self.room.published(before, after);
         }
     }
 
@@ -332,7 +402,10 @@ impl<'a> Run<'a> {
         change: impl FnOnce(&Record, &mut Change) -> Option<T>,
     ) -> Result<Option<T>> {
         let guard = WorkspaceLock::acquire(&self.state.workspace_lock)?;
-        self.publish_held(&guard, change)
+        let out = self.publish_held(&guard, change);
+        drop(guard);
+        self.flush();
+        out
     }
 
     fn publish_held<T>(
@@ -349,7 +422,7 @@ impl<'a> Run<'a> {
         let Some(out) = change(&on_disk, &mut building) else {
             return Ok(None);
         };
-        store::commit(
+        let next = store::commit(
             &self.paths,
             &on_disk,
             building.next,
@@ -357,6 +430,7 @@ impl<'a> Run<'a> {
             &building.entries,
             guard,
         )?;
+        self.published.borrow_mut().push((on_disk, next));
         Ok(Some(out))
     }
 }

@@ -6,7 +6,7 @@ use crate::agents::{
 use crate::ids::MuxName;
 use crate::store::idle_stop::IdleStopRequest;
 use crate::store::message::{DeliveryGate, MessageRecord, MessageStatus};
-use crate::store::run::{PeerRun, ReportTo, RunRecord, RunStatus};
+use crate::store::run::{PeerRun, ReportTo, RunLifecycle, RunRecord, RunStatus};
 use crate::store::snapshot::PaneAgent;
 
 fn ts(seconds: i64) -> Timestamp {
@@ -743,9 +743,15 @@ fn a_harness_wake_in_flight_holds_until_it_lands() {
     }
 }
 
+/// An open run holds the stop, which would cancel it; a session run settles as its session
+/// closes, so it holds nothing.
 #[test]
 fn an_open_run_holds_so_the_stop_never_cancels() {
-    for peer in [false, true] {
+    for (peer, lifecycle) in [
+        (false, RunLifecycle::Turn),
+        (true, RunLifecycle::Turn),
+        (false, RunLifecycle::Session),
+    ] {
         for status in [RunStatus::Running, RunStatus::Completed] {
             let (dir, store) = fixture();
             let (mut agent, stop) = rested();
@@ -763,8 +769,9 @@ fn an_open_run_holds_so_the_stop_never_cancels() {
                 opened_by: Vec::new(),
             });
             run.status = status;
+            run.lifecycle = lifecycle;
             super::super::run::create(store.paths(), &run).expect("run");
-            let expected = if status.is_terminal() {
+            let expected = if status.is_terminal() || lifecycle == RunLifecycle::Session {
                 Verdict::Stop { idle_secs: 180 }
             } else {
                 Verdict::Hold(Hold::OpenRun)
@@ -772,7 +779,7 @@ fn an_open_run_holds_so_the_stop_never_cancels() {
             assert_eq!(
                 verdict(&store, &agent, &stop, DUE),
                 expected,
-                "peer={peer} {status:?}"
+                "peer={peer} {lifecycle:?} {status:?}"
             );
         }
     }

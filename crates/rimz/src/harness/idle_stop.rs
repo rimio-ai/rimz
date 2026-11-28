@@ -19,7 +19,7 @@ use crate::disk::atomic::write_temp_then_rename_cache;
 use crate::ids::{AgentKind, AgentSessionId, PaneId, WorkspaceId};
 use crate::store::StoreErr;
 use crate::store::message::MessageRecord;
-use crate::store::run::RunRecord;
+use crate::store::run::{RunLifecycle, RunRecord};
 use crate::store::snapshot::{SidebarSnapshot, find_agent};
 use crate::{RuntimePaths, StatePaths, Store};
 
@@ -184,6 +184,12 @@ fn open_message(message: &MessageRecord, agent: &AgentState) -> bool {
     message.same_agent_card(agent) && !message.status.is_terminal()
 }
 
+/// Whether a stop of `run`'s agent cancels it: a session run (a staying workflow step's)
+/// settles as its session closes instead, so it holds no stop.
+fn stop_cancels(run: &RunRecord) -> bool {
+    run.lifecycle != RunLifecycle::Session
+}
+
 /// A run bound to `agent`'s session that is not terminal.
 fn open_run(run: &RunRecord, agent: &AgentState) -> bool {
     run.matches_agent(agent) && !run.status.is_terminal()
@@ -217,7 +223,11 @@ pub fn decide(
         return Ok(Verdict::Hold(Hold::Clock));
     }
     let messages = store.list_messages()?;
-    let runs = super::run::listing(store.paths())?;
+    let runs: Vec<RunRecord> = super::run::listing(store.paths())?
+        .iter()
+        .filter(|run| stop_cancels(run))
+        .cloned()
+        .collect();
     if let Some(hold) = debt(store, &messages, &runs, agent)? {
         return Ok(Verdict::Hold(hold));
     }
