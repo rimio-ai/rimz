@@ -346,6 +346,18 @@ pub(super) struct ResumeLaunchIdentity {
     pub loop_fire: Option<crate::ids::FireId>,
     pub loop_booked_by: Vec<crate::agents::LaunchedBy>,
     pub loop_on: Option<crate::config::CheckOn>,
+    /// The supervised run the resumed launch binds again, with its exit policy.
+    pub run: Option<CarriedRun>,
+}
+
+/// An open supervised run a resumed launch carries: a workflow step's run its workflow run still
+/// holds, so the run takes the resumed agent up as its launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CarriedRun {
+    pub run_id: crate::ids::RunId,
+    /// The run's pane closes once the run completes (`RunRecord::self_cleanup`).
+    pub cleanup: bool,
+    pub result_file: Option<PathBuf>,
 }
 
 impl From<&crate::agents::AgentState> for ResumeLaunchIdentity {
@@ -382,6 +394,7 @@ impl From<&crate::agents::AgentState> for ResumeLaunchIdentity {
             loop_fire: agent.loop_fire.clone(),
             loop_booked_by: agent.loop_booked_by.clone(),
             loop_on: agent.loop_on,
+            run: None,
         }
     }
 }
@@ -2380,11 +2393,23 @@ pub(super) fn resume_command(
         loop_on: identity.loop_on,
         ..Default::default()
     };
+    let (close_pane_on_exit, exit_on_run_completion) = identity
+        .run
+        .as_ref()
+        .map_or((close_pane_on_exit, false), |run| {
+            run_exit_policy(run.cleanup)
+        });
     crate::harness::launch::exec_argv(
         rimz_bin,
         runtime,
         &crate::harness::launch::ExecRequest {
             close_pane_on_exit,
+            exit_on_run_completion,
+            run_id: identity.run.as_ref().map(|run| run.run_id.clone()),
+            result_file: identity
+                .run
+                .as_ref()
+                .and_then(|run| run.result_file.clone()),
             worktree_path: cwd.map(Path::to_path_buf),
             identity: crate::harness::launch::ExecIdentity {
                 resume_model_override: posture.resume_model_override,
@@ -2537,10 +2562,19 @@ pub fn compile_layout_panes(
                                         .as_ref()
                                         .and(agent.worktree_path.as_deref())
                                         .map(Path::new);
+                                    let mut identity = ResumeLaunchIdentity::from(agent.as_ref());
+                                    identity.run = params
+                                        .leader_run
+                                        .filter(|run| run.leader_index == agent_index)
+                                        .map(|run| CarriedRun {
+                                            run_id: run.run_id.clone(),
+                                            cleanup: run.cleanup,
+                                            result_file: run.result_file.map(Path::to_path_buf),
+                                        });
                                     let argv = resume_command(
                                         &rimz_bin,
                                         params.runtime,
-                                        &ResumeLaunchIdentity::from(agent.as_ref()),
+                                        &identity,
                                         &ResumeLaunchPosture::from(cell),
                                         !params.in_place,
                                         checkout,

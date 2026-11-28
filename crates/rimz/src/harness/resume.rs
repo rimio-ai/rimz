@@ -28,8 +28,9 @@ use crate::config::effective::ProfileScope;
 use crate::config::{CommandsConfig, ProfilesConfig, TeamsConfig};
 use crate::disk::paths::RuntimePaths;
 use crate::harness::plan::{
-    CohortCell, CohortResumePlan, CohortSeed, LayoutPaneParams, ResumeLaunchIdentity,
-    ResumeLaunchPosture, cohort_cells, compile_layout_panes, launch_identity_requests,
+    CarriedRun, CohortCell, CohortResumePlan, CohortSeed, LayoutPaneParams, LayoutRunParams,
+    ResumeLaunchIdentity, ResumeLaunchPosture, cohort_cells, compile_layout_panes,
+    launch_identity_requests,
 };
 use crate::harness::spec::{LayoutSpec, TuningSource};
 use crate::ids::{
@@ -803,6 +804,8 @@ pub(super) struct PlannedTeamTab {
     pub layout: LayoutSpec,
     pub cohort: CohortResumePlan,
     pub freshest: Timestamp,
+    /// The seed index of the leader that resumes with its held workflow step's run, and that run.
+    pub leader_run: Option<(usize, CarriedRun)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1227,6 +1230,7 @@ impl ResumeCandidate {
                 loop_fire: None,
                 loop_booked_by: Vec::new(),
                 loop_on: None,
+                run: None,
             },
             stamped_mode: None,
             effective_isolation: None,
@@ -1868,6 +1872,7 @@ fn plan_closed_lane(
             },
             path_exists,
             &session_backed,
+            |_| None,
         )
     };
     if request.fresh && team.tabs.is_empty() {
@@ -2057,7 +2062,18 @@ fn materialize_team_restore_tab(
             launch_identities: identities,
             agents: &[],
             reminder_section: None,
-            leader_run: None,
+            leader_run: planned
+                .leader_run
+                .as_ref()
+                .map(|(leader_index, run)| LayoutRunParams {
+                    run_id: &run.run_id,
+                    resume: None,
+                    leader_index: *leader_index,
+                    managed_launch: None,
+                    cleanup: run.cleanup,
+                    subagent: false,
+                    result_file: run.result_file.as_deref(),
+                }),
         },
     )
     .context("building team restore layout")
@@ -2252,6 +2268,7 @@ fn plan_team_restore_tabs(
             layout,
             cohort,
             freshest: newest.last_activity,
+            leader_run: None,
         });
     }
     plan.tabs
@@ -2392,7 +2409,10 @@ pub fn plan_resume(
     worktree_exists: impl Fn(&Path) -> bool,
     session_backed: impl Fn(&AgentState) -> bool,
 ) -> ResumePlan {
-    plan_resume_detailed(agents, ended, ctx, worktree_exists, session_backed).lower()
+    plan_resume_detailed(agents, ended, ctx, worktree_exists, session_backed, |_| {
+        None
+    })
+    .lower()
 }
 
 /// Overrides and machine policy for one explicitly selected session.
@@ -2457,18 +2477,25 @@ pub fn plan_provider_resume(
     (name, plan, facts)
 }
 
+/// `carried` names the open run each agent's resumed launch binds again.
 pub(super) fn plan_resume_detailed(
     agents: &[AgentState],
     ended: &BTreeSet<(AgentKind, AgentSessionId)>,
     ctx: ResumeContext<'_>,
     worktree_exists: impl Fn(&Path) -> bool,
     session_backed: impl Fn(&AgentState) -> bool,
+    carried: impl Fn(&AgentState) -> Option<CarriedRun>,
 ) -> DetailedResumePlan {
     let candidates = agents
         .iter()
         .filter(|agent| !ended.contains(&(agent.kind.clone(), agent.agent_id.clone())))
         .filter_map(|agent| {
-            ResumeCandidate::from_agent(agent, ctx.logins, ctx.catalog, || session_backed(agent))
+            let mut candidate =
+                ResumeCandidate::from_agent(agent, ctx.logins, ctx.catalog, || {
+                    session_backed(agent)
+                })?;
+            candidate.identity.run = carried(agent);
+            Some(candidate)
         })
         .collect();
     plan_resume_candidates_detailed(candidates, ctx, worktree_exists, None, None).0
