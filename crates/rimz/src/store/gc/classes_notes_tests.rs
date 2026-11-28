@@ -1,6 +1,5 @@
 use super::*;
-use crate::disk::lock::WorkspaceLock;
-use crate::store::{event::EventEnvelope, notes, workflow};
+use crate::store::{event::EventEnvelope, notes};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -15,11 +14,16 @@ fn expire(run: &Path) {
     fs::File::open(run).unwrap().set_modified(old).unwrap();
 }
 
+/// The last record version the table engine wrote, whose homes GC still collects.
+const TABLE_VERSION: u32 = 19;
+
+/// A table-engine run's live home, its record written as that engine wrote it, owning a fresh
+/// notes archive.
 fn workflow_record(
     paths: &crate::StatePaths,
     home: &Path,
     state: &str,
-) -> (workflow::RunRecord, PathBuf) {
+) -> (serde_json::Value, PathBuf) {
     let id = crate::ids::WorkflowRunId::new();
     let at = jiff::Timestamp::now();
     let relative = notes::allocate(
@@ -32,17 +36,21 @@ fn workflow_record(
         at,
     )
     .unwrap();
-    let record = serde_json::from_value(json!({
-        "version":crate::store::workflow::VERSION,"id":id,"workflow":"test","spec_dir":home,
+    let record = json!({
+        "version":TABLE_VERSION,"id":id,"workflow":"test","spec_dir":home,
         "project_root":home,"notes":relative,
         "scope":{"kind":"worktree","path":home},"state":state,"node":"build",
         "created_at":at,"entered_at":at,"terminal_at":at,
         "deadline_fired":false,"next_seq":1,"visits":{},
-    }))
-    .unwrap();
-    let guard = WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-    workflow::initialize(paths, &record, &guard).unwrap();
+    });
+    let live = paths.workflow(&id);
+    fs::create_dir_all(&live.work).unwrap();
+    fs::write(&live.record, serde_json::to_vec(&record).unwrap()).unwrap();
     (record, relative)
+}
+
+fn table_id(record: &serde_json::Value) -> crate::ids::WorkflowRunId {
+    serde_json::from_value(record["id"].clone()).unwrap()
 }
 
 /// A run of the script engine owning a fresh notes archive, ended with `ending` when given.
@@ -93,7 +101,8 @@ fn finished_homes_expire_by_record_age_after_their_history_reaches_the_notes() {
     // Each case: whether the notes archive refuses the copy, and whether the record is aged.
     for (blocked, aged) in [(false, true), (true, true), (false, false)] {
         let (record, relative) = workflow_record(&paths, home.path(), "done");
-        let live = paths.workflow(&record.id);
+        let id = table_id(&record);
+        let live = paths.workflow(&id);
         if aged {
             age(&live.record);
         }
@@ -101,11 +110,12 @@ fn finished_homes_expire_by_record_age_after_their_history_reaches_the_notes() {
         if blocked {
             fs::create_dir_all(archive.join("history.txt").join("blocker")).unwrap();
         }
-        let guard = WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
-        // The move keeps the record's mtime: the grace runs from the run's last write.
-        let moved = workflow::finish(&paths, &record.id, Some(b"history"), &guard).unwrap();
-        assert_eq!(moved, workflow::Finished::Moved);
-        drop(guard);
+        // The table engine's finish wrote the history, then moved the home by one rename, which
+        // keeps the record's mtime: the grace runs from the run's last write.
+        fs::write(live.history(), b"history").unwrap();
+        let finished = paths.finished_workflow(&id);
+        fs::create_dir_all(finished.home.parent().unwrap()).unwrap();
+        fs::rename(&live.home, &finished.home).unwrap();
         collect_owned(
             &paths,
             &Vec::new().into(),
@@ -114,7 +124,7 @@ fn finished_homes_expire_by_record_age_after_their_history_reaches_the_notes() {
         )
         .unwrap();
         actual.push((
-            paths.finished_workflow(&record.id).home.exists(),
+            paths.finished_workflow(&id).home.exists(),
             fs::read(archive.join("history.txt")).ok(),
         ));
     }
@@ -136,16 +146,16 @@ fn live_homes_stay_unless_they_never_got_a_record() {
     let (current, _) = workflow_record(&paths, home.path(), "done");
     let (stranded, _) = workflow_record(&paths, home.path(), "active");
     let (newer, _) = workflow_record(&paths, home.path(), "active");
-    for (record, version) in [(&stranded, 3), (&newer, workflow::VERSION + 1)] {
-        let live = paths.workflow(&record.id);
-        let mut value = serde_json::to_value(record).unwrap();
+    for (record, version) in [(&stranded, 3), (&newer, TABLE_VERSION + 1)] {
+        let live = paths.workflow(&table_id(record));
+        let mut value = record.clone();
         value["version"] = json!(version);
         fs::write(&live.record, serde_json::to_vec(&value).unwrap()).unwrap();
     }
     let recordless = paths.workflow(&crate::ids::WorkflowRunId::new());
     fs::create_dir_all(&recordless.home).unwrap();
     for record in [&current, &stranded, &newer] {
-        age(&paths.workflow(&record.id).record);
+        age(&paths.workflow(&table_id(record)).record);
     }
     age(&recordless.home);
     collect_owned(
@@ -157,7 +167,7 @@ fn live_homes_stay_unless_they_never_got_a_record() {
     .unwrap();
     assert_eq!(
         [&current, &stranded, &newer]
-            .map(|record| paths.workflow(&record.id).home.exists())
+            .map(|record| paths.workflow(&table_id(record)).home.exists())
             .into_iter()
             .chain([recordless.home.exists()])
             .collect::<Vec<_>>(),

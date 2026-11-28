@@ -812,7 +812,8 @@ fn owned_grace_uses_ended_at_but_a_live_owner_always_wins() {
 
 #[test]
 fn finished_workflow_homes_expire_by_age_whatever_wrote_them_and_live_homes_stay() {
-    use crate::store::workflow::RunRecord;
+    // The last record version the table engine wrote, whose homes GC still collects.
+    const TABLE_VERSION: u32 = 19;
     let temp = tempfile::tempdir().unwrap();
     let paths = crate::StatePaths::under(
         crate::WorkspaceId::from_project_root(temp.path()),
@@ -833,27 +834,21 @@ fn finished_workflow_homes_expire_by_age_whatever_wrote_them_and_live_homes_stay
         ("parked", "none"),
         ("failed", "owed"),
     ] {
-        let mut record: RunRecord = serde_json::from_value(serde_json::json!({
-            "version":crate::store::workflow::VERSION, "id":crate::ids::WorkflowRunId::new(), "workflow":"review",
+        let record = serde_json::json!({
+            "version":TABLE_VERSION, "id":crate::ids::WorkflowRunId::new(), "workflow":"review",
             "spec_dir":"/definitions/review", "prompt":null,
             "scope":{"kind":"worktree","path":"/project"}, "project_root":"/project",
             "created_at":"2026-01-01T00:00:00Z", "state":state, "park":null, "node":"pr",
             "entered_at":"2026-01-01T00:00:00Z", "input":null, "key":null, "recheck_at":null,
             "wait":null, "visits":{}, "deadline":null,
             "deadline_fired":false, "next_seq":1, "attempt":null, "prev_attempt":null,
-            "terminal_at":null
-        }))
-        .unwrap();
-        record.task = Some("nightly".to_owned());
-        record.report = serde_json::from_value(serde_json::json!(report)).unwrap();
+            "terminal_at":null, "task":"nightly", "report":report
+        });
         let bytes = serde_json::to_vec(&record).unwrap();
         cases.push((Some(bytes.clone()), true, false));
         cases.push((Some(bytes), true, true));
     }
-    let older = format!(
-        r#"{{"version":{},"state":"active"}}"#,
-        crate::store::workflow::VERSION - 1
-    );
+    let older = format!(r#"{{"version":{},"state":"active"}}"#, TABLE_VERSION - 1);
     for bytes in [
         &b"corrupt"[..],
         older.as_bytes(),
