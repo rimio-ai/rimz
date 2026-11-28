@@ -31,8 +31,6 @@ pub(super) fn inspect(
 pub(super) fn check(
     workspace: &crate::ResolvedWorkspace,
     config: &crate::config::MachineConfig,
-    root: Option<&Path>,
-    mux: Option<crate::ids::MuxName>,
     store: &crate::Store,
     name: &str,
     spec: &str,
@@ -61,6 +59,9 @@ pub(super) fn check(
         return launch_fresh(name, &subject, interaction);
     }
     let facts = inspect(store, &path, &marker)?;
+    if !holds_work(&facts, &marker, &path) {
+        return launch_fresh(name, &subject, interaction);
+    }
     let (_, command) = relaunch_commands(name, spec, team, None, prompt, None, subagent_profile);
     let choice = interaction.closed_cohort(ClosedCohort {
         name,
@@ -70,20 +71,22 @@ pub(super) fn check(
         fresh_command: fresh_command.unwrap_or(&command),
     })?;
     match choice {
-        CohortChoice::Recreate => remove(
-            workspace,
-            config,
-            root,
-            mux,
-            store,
-            name,
-            &path,
-            &subject,
-            interaction,
-        ),
-        CohortChoice::Fresh | CohortChoice::Resume => launch_fresh(name, &subject, interaction),
+        // A tree holding work is never removable, so the offer carries no remove.
+        CohortChoice::Recreate | CohortChoice::Fresh | CohortChoice::Resume => {
+            launch_fresh(name, &subject, interaction)
+        }
         CohortChoice::Cancel => canceled(None, fresh_command.unwrap_or(&command)),
     }
+}
+
+/// Whether the checkout at `path` holds work a launch must not enter unasked: uncommitted
+/// files, or a HEAD that neither the landed comparison (its base branch or the trunk), nor its
+/// branch's upstream, nor the PR head the tree was checked out at contains. A landed verdict Git
+/// could not reach counts as not landed.
+fn holds_work(facts: &WorktreeEntry, marker: &WorktreeMarker, path: &Path) -> bool {
+    facts.status.dirty()
+        || (facts.status.landed != LandedVerdict::Landed
+            && !crate::worktree::head_is_published(path, marker))
 }
 
 pub fn facts_block(name: &str, facts: &WorktreeEntry) -> String {

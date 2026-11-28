@@ -1531,6 +1531,7 @@ mod tests {
             repo_root: PathBuf::from("/repo"),
             worktree_path: PathBuf::from("/recorded/demo"),
             created_at: jiff::Timestamp::now(),
+            pr_head: None,
         }
     }
 }

@@ -2813,36 +2813,38 @@ fn agents_existing_unmanaged_worktree_requires_consent_and_preserves_checkout() 
 fn existing_managed_dirty_worktree_enter_launches_fresh() {
     require_tmux!();
     if !git_missing() {
-        managed_worktree_prompt(true, "\n", true, false, false);
+        managed_worktree_prompt(true, "\n", true, false);
     }
 }
 
 #[test]
-fn existing_managed_clean_worktree_enter_cancels() {
+fn existing_managed_dirty_worktree_cancel_launches_nothing() {
     require_tmux!();
     if !git_missing() {
-        managed_worktree_prompt(false, "\n", false, false, false);
+        managed_worktree_prompt(true, "c\n", false, false);
     }
 }
 
 #[test]
-fn existing_managed_clean_worktree_remove_recreates() {
+fn existing_managed_clean_worktree_enters_without_asking() {
     require_tmux!();
     if !git_missing() {
-        managed_worktree_prompt(false, "remove\n", true, true, false);
+        managed_worktree_prompt(false, "", true, false);
     }
 }
 
 #[test]
-fn existing_managed_clean_worktree_remove_refuses_a_pane_holder() {
+fn existing_managed_clean_worktree_beside_a_shell_pane_enters_without_asking() {
     require_tmux!();
     if !git_missing() {
-        managed_worktree_prompt(false, "remove\n", false, false, true);
+        managed_worktree_prompt(false, "", true, true);
     }
 }
 
+/// A clean tree another room's repository owns is entered once the cross-repository launch is
+/// confirmed, with no entry question, though a pane in the owning room sits in it.
 #[test]
-fn existing_managed_cross_repo_worktree_remove_refuses_owning_room_holder() {
+fn existing_managed_cross_repo_clean_worktree_enters_after_consent() {
     require_tmux!();
     if git_missing() {
         return;
@@ -2915,13 +2917,12 @@ fn existing_managed_cross_repo_worktree_remove_refuses_owning_room_holder() {
             room.workspace_id.as_str(),
         )
         .env(rimz::workspace::ENV_PROJECT_ROOT, &room.project_root);
-    let (status, output) = worktree_prompt_output(&env, &command, "y\nremove\n");
+    let (status, output) = worktree_prompt_output(&env, &command, "y\n");
     let marker = rimz::worktree::read_marker_for_worktree(&tree).unwrap();
     assert!(
-        status == Some(false)
-            && output.contains("(remove/fresh/cancel) [cancel]")
-            && output.contains("worktree `demo` is in use by")
-            && output.contains("nothing removed; nothing launched")
+        status == Some(true)
+            && !output.contains("/fresh/cancel)")
+            && output.contains("launching `claude` fresh in worktree `demo`")
             && marker.as_ref().map(|marker| marker.created_at) == Some(created_at),
         "status: {status:?}, original created_at: {created_at}, \
          marker: {marker:?}, output: {output}"
@@ -3013,7 +3014,7 @@ fn supervised_fresh_enters_existing_worktree() {
     );
 }
 
-fn managed_worktree_prompt(dirty: bool, answer: &str, success: bool, recreated: bool, held: bool) {
+fn managed_worktree_prompt(dirty: bool, answer: &str, success: bool, held: bool) {
     let env = Env::new();
     init_repo(&env.project_root);
     env.record(&env.project_root);
@@ -3079,21 +3080,14 @@ fn managed_worktree_prompt(dirty: bool, answer: &str, success: bool, recreated: 
     let rows = env.store().snapshot_cached().unwrap().agents;
     assert!(
         status == Some(success)
-            && output.contains(if dirty {
-                "(fresh/cancel) [fresh]"
-            } else {
-                "(remove/fresh/cancel) [cancel]"
-            })
-            && output.contains(if held {
-                "nothing removed"
-            } else if recreated {
-                "removed worktree `demo`; recreating `claude`"
-            } else if success {
-                "launching `claude`"
+            && output.contains("(fresh/cancel) [fresh]") == dirty
+            && !output.contains("(remove/fresh/cancel)")
+            && output.contains(if success {
+                "launching `claude` fresh in worktree `demo`"
             } else {
                 "canceled; nothing launched"
             })
-            && (marker.created_at != created_at) == recreated
+            && marker.created_at == created_at
             && rows.is_empty() != success,
         "status: {status:?}, marker: {marker:?}, rows: {rows:?}, output: {output}"
     );

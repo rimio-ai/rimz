@@ -511,6 +511,7 @@ mod tests {
                 repo_root: "/repo".into(),
                 worktree_path: path.clone(),
                 created_at: jiff::Timestamp::UNIX_EPOCH,
+                pr_head: None,
             },
             path,
             branch: Some(branch.to_owned()),

@@ -442,7 +442,7 @@ The caller supplies the named worktree path without creating it. Reconciliation 
 
 | History in that worktree | Outcome |
 | --- | --- |
-| none | check entry into an existing unoccupied managed tree, then continue with a fresh launch |
+| none | check entry into an existing unoccupied managed tree (entered at once when it holds no work), then continue with a fresh launch |
 | live members | with a prompt, dispatch to the live leader at the Done boundary and print the shared message receipt; without one, focus the newest bound member. `LaunchFocus::Keep` suppresses either focus jump. A missing leader refuses without sending |
 | closed, with dirty or unproven work | offer resume / fresh / cancel, default resume |
 | closed, clean and content-landed | offer remove / fresh / cancel, default cancel |

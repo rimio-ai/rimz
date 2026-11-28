@@ -1151,8 +1151,6 @@ fn settle_layout(
         worktree_entry::check(
             workspace,
             &machine_config,
-            ctx.root.as_deref(),
-            ctx.mux,
             store,
             name,
             args.launch.spec.as_deref().unwrap_or("<spec>"),

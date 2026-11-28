@@ -117,6 +117,7 @@ fn project_group_roots_publishes_exact_marker_names() {
         repo_root: main.clone(),
         worktree_path: external.clone(),
         created_at: jiff::Timestamp::now(),
+        pr_head: None,
     };
     let output = Command::new("git")
         .arg("-C")

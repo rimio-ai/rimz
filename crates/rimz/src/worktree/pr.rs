@@ -529,20 +529,17 @@ fn add_pr_worktree(
     )
 }
 
-fn pr_marker_provenance(
-    repo_root: &Path,
-    fallback_commit: &str,
-    pr_number: u64,
-) -> MarkerProvenance {
+fn pr_marker_provenance(repo_root: &Path, pr_head: &str, pr_number: u64) -> MarkerProvenance {
     let base_branch = trunk_ref(repo_root);
     let base_ref_name = base_branch.as_deref().unwrap_or("origin/HEAD");
-    let base_ref = resolve_base_commit(repo_root, base_ref_name)
-        .unwrap_or_else(|_| fallback_commit.to_owned());
+    let base_ref =
+        resolve_base_commit(repo_root, base_ref_name).unwrap_or_else(|_| pr_head.to_owned());
     MarkerProvenance {
         base_branch,
         base_ref,
         from_pr: Some(pr_number),
         external: None,
+        pr_head: Some(pr_head.to_owned()),
     }
 }
 
@@ -808,5 +805,23 @@ mod tests {
             .expect("marker");
         assert_eq!(marker.version, 4);
         assert_eq!(marker.from_pr, Some(69));
+        assert_eq!(marker.pr_head.as_deref(), Some(head.as_str()));
+        let contains = |marker: &WorktreeMarker| crate::worktree::head_is_published(&path, marker);
+        assert!(
+            contains(&marker),
+            "a tree at its PR head has nothing of its own"
+        );
+        let before_the_record = WorktreeMarker {
+            pr_head: None,
+            ..marker.clone()
+        };
+        assert!(
+            !contains(&before_the_record),
+            "a marker without the head reads as work"
+        );
+        std::fs::write(path.join("on-top.txt"), "local\n").expect("write");
+        git_run(&path, ["add", "on-top.txt"]).expect("add");
+        git_run(&path, ["commit", "-m", "on top"]).expect("commit on top");
+        assert!(!contains(&marker), "a commit on top is the tree's own");
     }
 }

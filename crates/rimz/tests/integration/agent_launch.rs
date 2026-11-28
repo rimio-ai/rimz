@@ -10322,6 +10322,9 @@ fn subagent_profile_launch_into_a_closed_worktree_offers_only_a_flagged_fresh() 
     }
 }
 
+/// A tree holding work, an uncommitted file or a commit only it has, asks before a launch
+/// enters it, so a launch with nobody to answer refuses and leaves the tree and roster as they
+/// were.
 #[cfg(unix)]
 #[test]
 fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
@@ -10330,13 +10333,13 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
             vec!["agents", "claude", "-w", "demo"],
             1,
             "rimz agents claude -w demo --fresh",
-            false,
+            true,
         ),
         (
             vec!["agents", "claude", "-w", "demo"],
             1,
             "rimz agents claude -w demo --fresh",
-            true,
+            false,
         ),
         (
             vec![
@@ -10351,7 +10354,7 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
             ],
             2,
             "rimz agents claude -p -w demo --fresh ship",
-            false,
+            true,
         ),
         (
             vec!["teams", "solo#demo"],
@@ -10370,10 +10373,11 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
             ],
             1,
             "rimz agents claude -w demo --fresh ship",
-            false,
+            true,
         ),
     ];
-    let observed = cases.map(|(args, exit, command, dirty)| {
+    let observed = cases.map(|(args, exit, command, uncommitted)| {
+        use crate::common::git::git;
         let env = team_worktree_launch_env();
         env.rimz()
             .args(["worktree", "new", "demo"])
@@ -10381,8 +10385,10 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
             .success();
         let tree = env.home_root.join("project-worktrees/demo");
         crate::common::trust_claude_project(&env, &tree);
-        if dirty {
-            std::fs::write(tree.join("unfinished.txt"), "keep this\n").unwrap();
+        std::fs::write(tree.join("unfinished.txt"), "keep this\n").unwrap();
+        if !uncommitted {
+            git(&tree, &["add", "unfinished.txt"]);
+            git(&tree, &["commit", "-q", "-m", "unfinished"]);
         }
         let before = rimz::worktree::read_marker_for_worktree(&tree)
             .unwrap()
@@ -10390,22 +10396,172 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
         let output = launch_team_worktree(&env, &args);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let after = rimz::worktree::read_marker_for_worktree(&tree).unwrap();
+        let state = if uncommitted {
+            "1 uncommitted file(s); landed on main"
+        } else {
+            "0 uncommitted file(s); not landed (1 commits ahead of main)"
+        };
         let correct = output.status.code() == Some(exit)
-            && stderr.contains(command)
-            && stderr.contains("worktree `demo`")
-            && stderr.contains("created ")
+            && stderr.contains(&format!(
+                "worktree `demo` has work in progress; launch fresh with `{command}`\n"
+            ))
             && stderr.contains("last agent activity: none recorded")
-            && stderr.contains(&format!("{} uncommitted file(s)", u8::from(dirty)))
-            && stderr.contains("landed on main")
-            && stderr.contains("rimz worktree remove demo") != dirty
+            && stderr.contains(state)
+            && !stderr.contains("rimz worktree remove demo")
             && env.store().snapshot_cached().unwrap().agents.is_empty()
             && after.is_some_and(|after| after.created_at == before.created_at)
-            && (!dirty
-                || std::fs::read_to_string(tree.join("unfinished.txt")).unwrap() == "keep this\n");
+            && std::fs::read_to_string(tree.join("unfinished.txt")).unwrap() == "keep this\n";
         (correct, stderr.into_owned())
     });
     assert!(
         observed.iter().all(|(correct, _)| *correct),
+        "{observed:#?}"
+    );
+}
+
+/// A tree that holds no work, as `rimz worktree new` leaves it, is entered without asking by a
+/// single agent and by a team with no cohort there, with new sessions and the tree kept.
+#[cfg(unix)]
+#[test]
+fn existing_worktree_without_work_is_entered_without_asking() {
+    for (args, notice) in [
+        (
+            vec!["agents", "claude", "-w", "demo"],
+            "launching `claude` fresh in worktree `demo`",
+        ),
+        (
+            vec!["teams", "solo#demo"],
+            "launching team `solo` fresh in worktree `demo`",
+        ),
+    ] {
+        let env = team_worktree_launch_env();
+        env.rimz()
+            .args(["worktree", "new", "demo"])
+            .assert()
+            .success();
+        let tree = env.home_root.join("project-worktrees/demo");
+        crate::common::trust_claude_project(&env, &tree);
+        let before = rimz::worktree::read_marker_for_worktree(&tree)
+            .unwrap()
+            .unwrap();
+        let output = launch_team_worktree(&env, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert!(stderr.contains(notice), "{args:?}: {stderr}");
+        assert!(!env.store().snapshot_cached().unwrap().agents.is_empty());
+        assert_eq!(
+            rimz::worktree::read_marker_for_worktree(&tree)
+                .unwrap()
+                .unwrap()
+                .created_at,
+            before.created_at
+        );
+    }
+}
+
+/// A tree `rimz worktree new --from-pr` made is entered without `--fresh` while its `HEAD` is the
+/// PR head, whichever way it was checked out: same-repository, fork, review-only, or external
+/// after `--allow-external`. A commit only the tree has makes each ask first.
+#[cfg(unix)]
+#[test]
+fn a_pr_tree_at_its_head_is_entered_without_asking() {
+    use crate::common::git::{git, publish_pr_ref, publish_pr_ref_without_branch};
+    if crate::common::git::git_missing() {
+        return;
+    }
+    let same_repo = crate::common::gh_same_repo_head();
+    let agent = ["agents", "claude", "-w"];
+    let cases = [
+        (
+            "same-repository",
+            true,
+            same_repo,
+            &["--from-pr", "1"][..],
+            "pr-1",
+            &["teams", "solo", "-w"][..],
+        ),
+        (
+            "fork",
+            true,
+            crate::common::gh_fork_head(),
+            &["--from-pr", "1"],
+            "pr-1",
+            &agent,
+        ),
+        (
+            "review-only",
+            true,
+            same_repo,
+            &["--from-pr", "1", "--branch", "review"],
+            "pr-1",
+            &agent,
+        ),
+        (
+            "external",
+            false,
+            same_repo,
+            &["review/x", "--from-pr", "1", "--allow-external"],
+            "review/x",
+            &agent,
+        ),
+    ];
+    let observed = cases.map(
+        |(kind, branch_on_origin, forge_head, checkout, name, launch)| {
+            let env = team_worktree_launch_env();
+            if branch_on_origin {
+                publish_pr_ref(&env, "refs/pull/1/head");
+            } else {
+                publish_pr_ref_without_branch(&env, "refs/pull/1/head");
+            }
+            crate::common::git::configure_github_origin_rewrite(&env);
+            let forge = crate::common::write_gh_pr_head_shim(&env, forge_head);
+            env.rimz()
+                .args(["worktree", "new"])
+                .args(checkout)
+                .env("PATH", path_with_front(&forge))
+                .assert()
+                .success();
+            let tree_name = name.replace('/', "-");
+            let tree = env.home_root.join("project-worktrees").join(&tree_name);
+            crate::common::trust_claude_project(&env, &tree);
+            let launch = [launch, &[name]].concat();
+            let (fresh, notice) = if launch[0] == "teams" {
+                (
+                    format!("rimz teams 'solo#{tree_name}' --fresh"),
+                    format!("launching team `solo` fresh in worktree `{tree_name}`"),
+                )
+            } else {
+                (
+                    format!("rimz agents claude -w {tree_name} --fresh"),
+                    format!("launching `claude` fresh in worktree `{tree_name}`"),
+                )
+            };
+            std::fs::write(tree.join("unpushed.txt"), "local\n").unwrap();
+            git(&tree, &["add", "unpushed.txt"]);
+            git(&tree, &["commit", "-q", "-m", "unpushed"]);
+            let refused = launch_team_worktree(&env, &launch);
+            let refused_stderr = String::from_utf8_lossy(&refused.stderr).into_owned();
+            let refused_ok = refused.status.code() == Some(1)
+                && refused_stderr.contains(&format!(
+                    "worktree `{tree_name}` has work in progress; launch fresh with `{fresh}`\n"
+                ))
+                && env.store().snapshot_cached().unwrap().agents.is_empty();
+            git(&tree, &["reset", "-q", "--hard", "HEAD~1"]);
+            let entered = launch_team_worktree(&env, &launch);
+            let entered_stderr = String::from_utf8_lossy(&entered.stderr).into_owned();
+            let entered_ok = entered.status.success()
+                && entered_stderr.contains(&notice)
+                && !entered_stderr.contains("work in progress");
+            (
+                kind,
+                refused_ok && entered_ok,
+                refused_stderr,
+                entered_stderr,
+            )
+        },
+    );
+    assert!(
+        observed.iter().all(|(_, correct, _, _)| *correct),
         "{observed:#?}"
     );
 }
