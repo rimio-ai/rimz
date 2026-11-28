@@ -2784,6 +2784,27 @@ fn restart_whose_replacement_never_binds_leaves_the_agent_in_its_old_session() {
     assert!(!trace.contains("close-pane"), "{trace}");
 }
 
+/// A restart beside its checkout's dead language-server broker, whose lease holder lives, starts
+/// a broker that takes the row over.
+#[cfg(unix)]
+#[test]
+fn restart_revives_its_checkouts_lost_language_server() {
+    let panes =
+        r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"claude","pane_command":"claude"}]"#;
+    let (env, mut command) = owed_planner_restart(false, panes);
+    let (directory, previous) = crate::lsp::lost_row_for_relaunch(&env);
+    let output = command
+        .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
+        .bounded_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    crate::lsp::assert_relaunch_revived(&env, &directory, &previous);
+}
+
 /// A stop cancels the starting swap's reservation before it ends the old
 /// session, so the restart reads the cancellation first and the end after.
 #[cfg(unix)]
@@ -8393,6 +8414,7 @@ fn agent_fork_hook_trust_depends_on_the_starter() {
             "[agents]\nisolation = 'host'\n",
         )
         .unwrap();
+        let (lsp_row, lost) = crate::lsp::lost_row_for_relaunch(&env);
         let shim = write_env_dump_shim(&env, "codex");
         let workspace = env.resolve_workspace(&env.project_root);
         let transcript = env.project_root.join("source.jsonl");
@@ -8460,7 +8482,15 @@ fn agent_fork_hook_trust_depends_on_the_starter() {
                 before
             );
             assert!(!log.exists(), "a refused fork must not reach the mux");
+            let kept: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(lsp_row.join("entry.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                kept["broker_pid"], lost["broker_pid"],
+                "a refused fork starts no language server"
+            );
         } else {
+            crate::lsp::assert_relaunch_revived(&env, &lsp_row, &lost);
             assert!(
                 stderr.contains("Codex will ask you to trust them in the new pane"),
                 "{stderr}"

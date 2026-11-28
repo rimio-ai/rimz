@@ -180,6 +180,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         rimz::mux::ambient_pane_id().is_some(),
     )?;
     let room = RoomContext::live_tab(workspace, config.clone(), globals.mux)?;
+    crate::cli::launch_interaction::admit_lsp(&seed.cwd, &config)?;
     let mux = room.mux_name();
     let backend = room.backend();
 

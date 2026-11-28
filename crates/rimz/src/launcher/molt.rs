@@ -308,6 +308,31 @@ fn booked_close(store: &Store, kind: &AgentKind, agent_id: &AgentSessionId) -> O
         .map(|request| request.stop)
 }
 
+/// Molt's notice channel as a launch interaction: each notice's line goes to the report, and
+/// every decision answers as an unattended launch does.
+struct Reported<'a, F>(&'a mut F);
+
+impl<F: FnMut(String) -> std::io::Result<()>> super::Interaction for Reported<'_, F> {
+    fn cross_repo(&mut self, workspace: &ResolvedWorkspace) -> anyhow::Result<bool> {
+        super::Unattended.cross_repo(workspace)
+    }
+    fn unmanaged_checkout(&mut self, name: &str, cwd: &std::path::Path) -> anyhow::Result<bool> {
+        super::Unattended.unmanaged_checkout(name, cwd)
+    }
+    fn closed_cohort(
+        &mut self,
+        cohort: super::ClosedCohort<'_>,
+    ) -> anyhow::Result<super::CohortChoice> {
+        super::Unattended.closed_cohort(cohort)
+    }
+    fn notice(&mut self, notice: super::Notice<'_>) -> anyhow::Result<()> {
+        if let Some(line) = notice.line() {
+            (self.0)(line)?;
+        }
+        Ok(())
+    }
+}
+
 fn launch_replacement(
     workspace: &ResolvedWorkspace,
     caller: MoltSource<'_>,
@@ -428,8 +453,8 @@ fn launch_replacement(
     )
     .map_err(MoltErr::other)?;
     let mut notices = Vec::new();
-    // An accepted window, as at restart's re-find: the briefing and the reservation run after
-    // this read, while the close stays guarded by the post-bind hosting read.
+    // An accepted window, as at restart's re-find: admission, the briefing, and the reservation
+    // run after this read, while the close stays guarded by the post-bind hosting read.
     let found = agent_pane::find(
         workspace,
         store,
@@ -449,6 +474,7 @@ fn launch_replacement(
         Err(agent_pane::FindErr::Nowhere) => return Err(MoltErr::NoPane),
         Err(err) => return Err(MoltErr::Find(Box::new(err))),
     };
+    super::lsp_admission::admit(&cwd, machine, &mut Reported(report)).map_err(MoltErr::other)?;
     let mut request = molt_request(&agent, &posture, login.clone())?;
     request.prompt = swap::swap_briefing(
         store,

@@ -240,6 +240,8 @@ Rebirth runs the same check once per planned kind in `crates/rimz/src/harness/re
 
 A supervised run keeps its own stricter gate, `crates/rimz/src/launcher/supervised.rs::preflight_agent`. `rimz agents explain` runs none of this, so it still renders a plan for an agent whose hooks are gone. Room birth and account switching call `ProviderLogin::preflight`, which skips `default`. A process plugin declares no config home, so `health` passes it. A workflow step's layout uses the layout recipe with the loop's trust verdicts and workflow-named refusals (`crates/rimz/src/launcher/trust.rs::workflow_problems`).
 
+Language-server admission also covers the relaunch paths that build no layout: restart, molt, fork, and both child resumes admit their checkout after their preflights and before they reserve or open a pane ([lsp.md § Which launches register a broker](../lsp.md#which-launches-register-a-broker)).
+
 Folder trust follows login health at the same launch and relaunch sites, and `crates/rimz/src/launcher/trust.rs::preflight` decides by who launched (`launcher::trust::Unattended`). A fresh launch takes its class from a loop fire first, then an agent caller, then a team; a launch with none of these is a human launch.
 
 | Launch | Undecided folder | Restricted folder (Codex's saved-untrusted decision) |

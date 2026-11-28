@@ -397,6 +397,7 @@ fn prepare_child_resume(
         (!isolation.is_scoped()).then_some(store.runtime_paths()),
         crate::harness::launch::PreflightCheckout::Cwd,
     )?;
+    super::lsp_admission::admit(&cwd, &machine, interaction)?;
     let launch_id = child
         .launch_id
         .clone()
