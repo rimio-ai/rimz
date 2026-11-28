@@ -242,8 +242,14 @@ impl<'a> StepAgents<'a> {
         Self { runs, agents }
     }
 
-    /// The agent of the supervised run `launch`.
+    /// The agent of `launch`: a supervised run's, or a team seat's.
     pub fn agent(&self, launch: &str) -> Option<&'a crate::agents::AgentState> {
+        if launch.starts_with("seat:") {
+            return self
+                .agents
+                .iter()
+                .find(|agent| seat_launch(agent) == launch);
+        }
         let id = self
             .runs
             .iter()
@@ -260,6 +266,12 @@ impl<'a> StepAgents<'a> {
         self.agent(launch)
             .is_some_and(|agent| agent.status == crate::agents::AgentStatus::Waiting)
     }
+}
+
+/// A team seat's launch as a team step's launches name it: a seat other than its team's leader
+/// carries no supervised run.
+pub fn seat_launch(seat: &crate::agents::AgentState) -> String {
+    format!("seat:{}:{}", seat.kind, seat.launch_key())
 }
 
 /// The first open agent or team step of `record` that waits on the user: one whose launch

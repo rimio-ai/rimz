@@ -968,11 +968,30 @@ fn settle_layout(
         .as_deref()
         .map(LaneName::dashed)
         .or(default_lane);
-    let room = match args.entry {
-        RoomEntry::Live => RoomContext::live_tab(workspace, machine_config.clone(), ctx.mux)?,
-        // A team's leader run opens its tab in the room its fire ensured.
+    let (room, entry) = match args.entry {
+        RoomEntry::Live => (
+            RoomContext::live_tab(workspace, machine_config.clone(), ctx.mux)?,
+            RoomEntry::Live,
+        ),
+        // A team's leader run opens its tab in the live room, or births the room first as a
+        // supervised launch does.
         RoomEntry::Birth if args.leader_run.is_some() => {
-            RoomContext::live_tab(workspace, machine_config.clone(), ctx.mux)?
+            match leader_entry(RoomContext::live_tab(
+                workspace,
+                machine_config.clone(),
+                ctx.mux,
+            ))? {
+                Some(room) => (room, RoomEntry::Live),
+                None => (
+                    RoomContext::from_resolved(
+                        workspace,
+                        machine_config.clone(),
+                        crate::mux::auto_detect_backend(ctx.mux)?,
+                        crate::room::RoomSizing::Birth,
+                    )?,
+                    RoomEntry::Birth,
+                ),
+            }
         }
         RoomEntry::Birth => bail!("room birth requires a leader run"),
     };
@@ -1233,11 +1252,15 @@ fn settle_layout(
         // A run-bearing leader opens its own tab, as a supervised launch does.
         force_new_tab: args.leader_run.is_some(),
         agent_shell_persistence: crate::harness::launch::AgentShellPersistence::Room,
-        room: Some(Arc::new(room)),
+        // A room still to be born is born by the launch, with the shell persistence it sets.
+        room: matches!(entry, RoomEntry::Live).then(|| Arc::new(room)),
         recovery: crate::room::AttendedRecovery::RequireExplicitReset,
-        entry: RoomEntry::Live,
+        entry,
         soft_name: false,
-        throttle_turn: None,
+        throttle_turn: args
+            .leader_run
+            .as_ref()
+            .and_then(|leader| leader.throttle_turn.clone()),
         fallback_assist: None,
         call: args.launch.call.clone(),
     })))
@@ -2321,6 +2344,23 @@ fn validate_picker(layout: &LayoutSpec, team: Option<&str>) -> Result<()> {
 fn shell_command<'a>(argv: impl IntoIterator<Item = &'a str>) -> String {
     // Process arguments cannot carry the NUL byte, the only input shlex refuses.
     shlex::try_join(argv).expect("argv words carry no NUL byte")
+}
+
+/// The live room a team leader's launch opens its tab in, or none when the room has no live
+/// session and the launch births it; any other failure to reach the room fails the launch.
+fn leader_entry<R>(live: Result<R>) -> Result<Option<R>> {
+    match live {
+        Ok(room) => Ok(Some(room)),
+        Err(error)
+            if matches!(
+                error.downcast_ref(),
+                Some(crate::room::LiveRoomErr::Unavailable { .. })
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

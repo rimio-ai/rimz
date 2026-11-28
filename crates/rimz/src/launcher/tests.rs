@@ -2837,3 +2837,24 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
         "{err:#}"
     );
 }
+
+#[test]
+fn a_team_leader_births_the_room_only_when_it_has_no_live_session() {
+    let unavailable = || {
+        anyhow::Error::from(crate::room::LiveRoomErr::Unavailable {
+            session_name: "rimz-demo".into(),
+        })
+    };
+    assert_eq!(leader_entry(Ok(7)).unwrap(), Some(7));
+    assert_eq!(leader_entry::<u8>(Err(unavailable())).unwrap(), None);
+    let probe = anyhow::Error::from(crate::room::LiveRoomErr::from(
+        crate::mux::MuxErr::NoMuxFound,
+    ));
+    for error in [probe, anyhow::anyhow!("reading the room record")] {
+        let wording = error.to_string();
+        assert_eq!(
+            leader_entry::<u8>(Err(error)).unwrap_err().to_string(),
+            wording
+        );
+    }
+}

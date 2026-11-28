@@ -554,19 +554,17 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     let (give_up, skip) = enclosing(record, step);
     // Some: this is a launch step (`begin` matched its block).
     let block = block_of(step).expect("a launch step names its block");
-    if !skip {
-        match run.room.admit(block, &step.object, &record.checkout) {
-            Admit::Go => {}
-            Admit::Hold(reason, _) if give_up.is_some_and(|at| at <= now) => {
-                let reason = format!("the room held the launch past its give_up: {reason}");
-                let settled = failed(&failure(step, Cause::Capacity, reason));
-                return settle_unchanged(run, step, settled, now);
-            }
-            Admit::Hold(reason, kind) => return hold(run, step, Hold::Room { reason, kind }, now),
-            Admit::Refuse(reason) => {
-                let settled = failed(&failure(step, Cause::Invalid, reason));
-                return settle_unchanged(run, step, settled, now);
-            }
+    match run.room.admit(block, &step.object, &record.checkout, skip) {
+        Admit::Go => {}
+        Admit::Hold(reason, _) if give_up.is_some_and(|at| at <= now) => {
+            let reason = format!("the room held the launch past its give_up: {reason}");
+            let settled = failed(&failure(step, Cause::Capacity, reason));
+            return settle_unchanged(run, step, settled, now);
+        }
+        Admit::Hold(reason, kind) => return hold(run, step, Hold::Room { reason, kind }, now),
+        Admit::Refuse(reason) => {
+            let settled = failed(&failure(step, Cause::Invalid, reason));
+            return settle_unchanged(run, step, settled, now);
         }
     }
     let me = run.room.me();
