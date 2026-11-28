@@ -197,36 +197,14 @@ pub fn create_from_pr(
     pr: &forge::PrTarget,
     name: Option<&str>,
     branch: Option<&str>,
-    reuse_existing: bool,
     choice: Option<PrBranchChoice>,
     external: Option<ExternalCheckout>,
 ) -> Result<CreatedWorktree> {
     config.hooks.validate()?;
     ensure_repo(repo_root)?;
     let default_name = format!("pr-{}", pr.number);
-    let target = resolve_fresh_worktree(
-        repo_root,
-        config,
-        name,
-        Some(default_name.as_str()),
-        reuse_existing,
-    );
-    let target = match target {
-        Ok(WorktreeCreateTarget::Reuse(reused)) if reused.marker.from_pr.is_some() => {
-            if reused.marker.from_pr != Some(pr.number) {
-                return Err(WorktreeErr::PrWorktreeMismatch {
-                    name: reused.marker.name,
-                    existing: reused.marker.from_pr,
-                    requested: pr.number,
-                });
-            }
-            let remote = origin_remote(repo_root, pr.number)?;
-            let remote_repo = forge::RemoteRepo::parse(&remote);
-            validate_pr_origin(pr, &remote, remote_repo.as_ref())?;
-            return Ok(*reused);
-        }
-        target => target,
-    };
+    let target =
+        resolve_fresh_worktree(repo_root, config, name, Some(default_name.as_str()), false);
     let requested = name.map(super::parse_requested_name).transpose()?;
     let review_branch = branch.or(requested.as_ref().and_then(|name| name.branch.as_deref()));
 
@@ -357,7 +335,6 @@ fn review_only_checkout(
     let pr_head = fetch_pr_head(repo_root, context.number, &context.remote, &context.refspec)?;
     let external = external_record(
         context.number,
-        fresh.branch.as_deref().unwrap_or(&fresh.name),
         &pr_head.oid,
         None,
         origin_branch_tips(repo_root),
@@ -529,7 +506,6 @@ fn fork_checkout(
     };
     let external = external_record(
         context.number,
-        &fresh.name,
         &pr_head.oid,
         Some(&repo_full_name),
         origin_branch_tips(repo_root),
@@ -634,7 +610,6 @@ fn origin_branch_tips(repo_root: &Path) -> std::result::Result<String, String> {
 /// refusal that asks for one. Tips that could not be read count as external, the side that asks.
 fn external_record(
     number: u64,
-    name: &str,
     commit: &str,
     repository: Option<&str>,
     branch_tips: std::result::Result<String, String>,
@@ -659,7 +634,6 @@ fn external_record(
                 repository: repository.map(str::to_owned),
                 branches_unread,
             },
-            name: name.to_owned(),
         })
         .map(Some)
 }
@@ -931,25 +905,15 @@ mod tests {
         git_run(&repo, ["reset", "--hard", "HEAD~1"]).unwrap();
         let config = WorktreeConfig::default();
         let pr = forge::parse("1").unwrap();
-        let checkout = |name, external| {
-            create_from_pr(&repo, &config, &pr, Some(name), None, false, None, external)
-        };
+        let checkout =
+            |name, external| create_from_pr(&repo, &config, &pr, Some(name), None, None, external);
 
-        let branch_style = checkout("review/x", None).expect_err("an external head");
-        assert!(
-            branch_style.to_string().ends_with(
-                "check it out with `rimz worktree new review/x --from-pr 1 --allow-external`, \
-                 then launch again with `--from-pr 1 -w review/x`"
-            ),
-            "the printed command keeps the branch a branch-style name asks for: {branch_style}"
-        );
         let refused = checkout("pr-1", None).expect_err("an external head needs a confirmation");
         assert_eq!(
             refused.to_string(),
             format!(
                 "PR #1 is external: its head {} is on no branch of origin, so its code is not \
-                 verified; check it out with `rimz worktree new pr-1 --from-pr 1 \
-                 --allow-external`, then launch again with `--from-pr 1 -w pr-1`",
+                 verified",
                 &head[..7]
             )
         );
@@ -991,36 +955,21 @@ mod tests {
     #[test]
     fn unreadable_origin_branches_count_as_external() {
         let unread = || Err("fatal: could not read from remote repository".to_owned());
-        let refused = external_record(
-            3,
-            "pr-3",
-            "1234567890ab",
-            Some("alice/fork"),
-            unread(),
-            None,
-        )
-        .expect_err("an unchecked head needs a confirmation");
+        let refused = external_record(3, "1234567890ab", Some("alice/fork"), unread(), None)
+            .expect_err("an unchecked head needs a confirmation");
         assert_eq!(
             refused.to_string(),
             "PR #3 is external: origin's branches could not be read (fatal: could not read from \
              remote repository), so its head 1234567 from alice/fork was not checked and its code \
-             is not verified; check it out with `rimz worktree new pr-3 --from-pr 3 \
-             --allow-external`, then launch again with `--from-pr 3 -w pr-3`"
+             is not verified"
         );
         let confirmed = ExternalCheckout {
             confirmed_by: super::super::ConfirmedBy::Prompt,
             agent: None,
         };
         assert_eq!(
-            external_record(
-                3,
-                "pr-3",
-                "1234567890ab",
-                None,
-                unread(),
-                Some(confirmed.clone())
-            )
-            .expect("a confirmed unchecked head"),
+            external_record(3, "1234567890ab", None, unread(), Some(confirmed.clone()))
+                .expect("a confirmed unchecked head"),
             Some(confirmed)
         );
     }

@@ -8,7 +8,6 @@ use crate::store::message::DeliveryGate;
 pub(super) enum Reconciled {
     Absent,
     Continue,
-    Removed,
     Done,
     PromptDispatched,
     Resume(PathBuf),
@@ -205,7 +204,7 @@ pub(super) fn reconcile_cohort_launch(
                         &subject,
                         interaction,
                     )?;
-                    Ok(Reconciled::Removed)
+                    Ok(Reconciled::Continue)
                 }
                 CohortChoice::Cancel => {
                     worktree_entry::canceled(resume_command.as_deref(), &fresh_command)

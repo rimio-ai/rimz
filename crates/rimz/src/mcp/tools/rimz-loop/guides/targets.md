@@ -8,7 +8,7 @@ A `signal` or `when` fire appends its evidence line (``Rule `ci-fix` fired here.
 
 ## Agent
 
-A relative `cwd` resolves at the booking call and is stored absolute. A worktree booking already launches fresh into a closed worktree an earlier fire left, so `fresh` is accepted beside `worktree` and stored once. `from_pr` works on a plain profile for both one-shot and repeating bookings; a repeating booking whose target resolves to a team seat (such as `team.role` or a bare role qualified by the root's lane) refuses `from_pr` because a later fire strikes on the closed pull-request worktree.
+A relative `cwd` resolves at the booking call and is stored absolute. A worktree booking already launches fresh into a closed worktree an earlier fire left, so `fresh` is accepted beside `worktree` and stored once.
 
 The fire records `launched` once the launch places the agent, so only a failed launch strikes. A headless run (`-p`), a fresh worktree per fire (a bare `-w`), and permission flags stay with `rimz loop add <name> --agent <profile> ... -- <arguments>`.
 

@@ -7,7 +7,6 @@ use rimz::agents::{
     AgentState, AgentStatus, AgentTurnError, LaunchPreset, TurnErrorClass, TurnPhase,
 };
 use rimz::config::{MachineConfig, Profile, ProfilesConfig, ThemeConfig, ThemeGlyphsConfig};
-use rimz::forge::Forge;
 use rimz::harness::plan::LaunchFinalizeOptions;
 use rimz::ids::{AgentKind, AgentSessionId, MessageId, MuxName, PaneId, RunId, WorkspaceId};
 use rimz::store::run::{RunRecord, RunStatus};
@@ -161,7 +160,6 @@ fn provider_resume_rejects_launch_inputs() {
         vec!["-n", "coder"],
         vec!["-p"],
         vec!["--channel", "docs"],
-        vec!["--from-pr", "12"],
         vec!["--description", "note"],
         vec!["--budget", "5"],
         vec!["--system-prompt-file", "/prompt"],
@@ -1097,7 +1095,7 @@ mod parse {
         ]))
         .unwrap();
         assert_eq!(request.cwd.as_deref(), Some(Path::new("/tmp/clean")));
-        for flag in ["--worktree=demo", "--from-pr=12", "--continue", "--fresh"] {
+        for flag in ["--worktree=demo", "--continue", "--fresh"] {
             let error =
                 AgentsHarness::try_parse_from(["rimz", "claude", "--cwd", "/tmp/clean", flag])
                     .unwrap_err();
@@ -1117,7 +1115,7 @@ mod parse {
         );
         assert!(args.launch.cohort.bg);
 
-        let argv: Vec<_> = "rimz claude fix-auth --from-pr https://gitlab.com/org/repo/-/merge_requests/12 --worktree review-12 --model opus --description port-auth --effort high --system-prompt-file /abs/prompt.md -p --max-turns 3 --retries 2 --verify true --max-attempts 4 -n swift-otter"
+        let argv: Vec<_> = "rimz claude fix-auth --worktree review-12 --model opus --description port-auth --effort high --system-prompt-file /abs/prompt.md -p --max-turns 3 --retries 2 --verify true --max-attempts 4 -n swift-otter"
             .split_ascii_whitespace()
             .collect();
         let args = parse_agents(&argv);
@@ -1152,9 +1150,30 @@ mod parse {
             ),
             (Some(2), Some("true"), Some(4), Some("swift-otter"),)
         );
-        assert_eq!(
-            args.launch.cohort.from_pr.unwrap().forge,
-            Some(Forge::GitLab)
+        assert_clap_error(
+            &[
+                "rimz",
+                "claude",
+                "fix-auth",
+                "--from-pr",
+                "https://gitlab.com/org/repo/-/merge_requests/12",
+            ],
+            clap::error::ErrorKind::UnknownArgument,
+        );
+        // The prompt positional takes `--from-pr=42` whole, so its parser names the checkout;
+        // the spaced form leaves the number over.
+        let error = AgentsHarness::try_parse_from(["rimz", "claude", "--from-pr=42"])
+            .expect_err("a launch names a local tree");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        assert!(
+            error
+                .to_string()
+                .contains("rimz worktree new --from-pr <PR>"),
+            "{error}"
+        );
+        assert_clap_error(
+            &["rimz", "claude", "--from-pr", "42"],
+            clap::error::ErrorKind::UnknownArgument,
         );
 
         let resume = parse_agents(&["rimz", "forge", "--continue"]);
@@ -1262,7 +1281,7 @@ mod parse {
     }
 
     #[test]
-    fn fresh_launch_parses_and_conflicts_with_resume_and_from_pr() {
+    fn fresh_launch_parses_and_conflicts_with_resume() {
         for argv in [
             vec!["rimz", "forge", "--fresh"],
             vec!["rimz", "forge", "--worktree=topic", "--fresh"],
@@ -1271,10 +1290,6 @@ mod parse {
         }
         assert_clap_error(
             &["rimz", "forge", "-w", "topic", "--fresh", "--continue"],
-            clap::error::ErrorKind::ArgumentConflict,
-        );
-        assert_clap_error(
-            &["rimz", "forge", "--fresh", "--from-pr", "1"],
             clap::error::ErrorKind::ArgumentConflict,
         );
         let supervised = parse_agents(&["rimz", "claude", "ship", "-w", "topic", "--fresh", "-p"]);
@@ -1323,7 +1338,7 @@ mod parse {
             &["rimz", "claude", "--from-trunk"],
             clap::error::ErrorKind::MissingRequiredArgument,
         );
-        for conflict in [&["--from-pr", "1"][..], &["--continue"], &["--cwd", "/tmp"]] {
+        for conflict in [&["--continue"][..], &["--cwd", "/tmp"]] {
             let argv = [
                 &["rimz", "claude", "-w", "topic", "--from-trunk"][..],
                 conflict,
@@ -1340,40 +1355,20 @@ mod parse {
     #[test]
     fn lane_resume_forms_parse_public_contract() {
         let scoped = parse_agents(&["rimz", "resume", "#docs"]);
-        let pr = parse_agents(&[
-            "rimz",
-            "resume",
-            "--from-pr",
-            "https://github.com/rimz/rimz/pull/69",
-            "--bg",
-        ]);
         assert!(matches!(
             scoped.command,
             Some(AgentsSubcmd::Resume {
                 scope: Some(scope),
                 worktree: None,
-                from_pr: None,
                 bg: false,
                 fresh: false,
                 overrides,
             })
                 if scope == "#docs" && overrides == SessionResumeOverrides::default()
         ));
-        assert!(matches!(
-            pr.command,
-            Some(AgentsSubcmd::Resume {
-                scope: None,
-                worktree: None,
-                from_pr: Some(rimz::forge::PrTarget { number: 69, .. }),
-                bg: true,
-                fresh: false,
-                overrides,
-            })
-                if overrides == SessionResumeOverrides::default()
-        ));
         assert_clap_error(
-            &["rimz", "resume", "#docs", "--from-pr", "69"],
-            clap::error::ErrorKind::ArgumentConflict,
+            &["rimz", "resume", "--from-pr", "69"],
+            clap::error::ErrorKind::UnknownArgument,
         );
     }
 
@@ -1382,7 +1377,6 @@ mod parse {
         for argv in [
             vec!["rimz", "resume", "#docs", "--fresh", "--bg"],
             vec!["rimz", "resume", "-w", "docs", "--fresh", "--bg"],
-            vec!["rimz", "resume", "--from-pr", "69", "--fresh", "--bg"],
         ] {
             let args = parse_agents(&argv);
             assert!(matches!(
@@ -1446,7 +1440,6 @@ mod parse {
         }
         for override_args in [
             &["--channel=design"][..],
-            &["--from-pr", "1"],
             &["--name", "swift-otter"],
             &["--description", "work"],
             &["--budget", "5"],
@@ -1834,7 +1827,6 @@ mod parse {
             (&["rimz", ""], "rimz agents list"),
             (&["rimz", " \t", "--json"], "rimz agents list --json"),
             (&["rimz", "--yolo"], "rimz agents list"),
-            (&["rimz", "--from-pr", "1"], "rimz agents list"),
             (&["rimz", "--channel", "docs"], "rimz agents list"),
             (&["rimz", "--", "term"], "rimz agents list"),
             (&["rimz", "--model", "opus"], "rimz agents list"),

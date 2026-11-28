@@ -327,6 +327,11 @@ fn parse_launch_prompt(value: &str, shorts: &[char]) -> Result<String, String> {
     if value == "--resume" || value.starts_with("--resume=") {
         return Err("use --continue to reopen a cohort".to_owned());
     }
+    if value == "--from-pr" || value.starts_with("--from-pr=") {
+        return Err(
+            "check the pull request out with `rimz worktree new --from-pr <PR>`, then launch into its tree with `-w NAME`".to_owned(),
+        );
+    }
     if let Some(short) = value.strip_prefix('-').and_then(|rest| rest.chars().next())
         && shorts.contains(&short)
     {
@@ -365,17 +370,14 @@ pub(crate) struct CohortLaunchArgs {
         add = clap_complete::ArgValueCandidates::new(crate::cli::complete::channels)
     )]
     pub(crate) channel: Option<String>,
-    /// Create or reuse a RimZ-owned worktree from a pull request number or URL.
-    #[arg(long = "from-pr", value_name = "PR", value_parser = parse_pr, conflicts_with = "channel")]
-    pub(crate) from_pr: Option<rimz::forge::PrTarget>,
     /// Continue a matching prior cohort, optionally scoped by -w or cwd.
     #[arg(
         long = "continue",
-        conflicts_with_all = ["channel", "from_pr", "description", "budget"]
+        conflicts_with_all = ["channel", "description", "budget"]
     )]
     pub(crate) continue_cohort: bool,
     /// Launch new sessions in a named worktree without asking to enter it or resume a closed cohort.
-    #[arg(long, conflicts_with_all = ["continue_cohort", "from_pr"])]
+    #[arg(long, conflicts_with = "continue_cohort")]
     pub(crate) fresh: bool,
     /// Cap each member's spend for the session (`5`) or local day (`20/day`).
     #[arg(long, value_name = "AMOUNT[/day]")]
@@ -514,20 +516,20 @@ pub(crate) struct AgentLaunchArgs {
         num_args = 0..=1,
         value_parser = clap::builder::NonEmptyStringValueParser::new(),
         conflicts_with_all = [
-            "continue_cohort", "prompt", "channel", "from_pr", "description", "budget",
+            "continue_cohort", "prompt", "channel", "description", "budget",
             "worktree", "fresh", "detach", "cwd", "name", "print", "account",
             "system_prompt_file", "append_system_prompt_files", "passthrough"
         ]
     )]
     pub(crate) resume: Option<Option<String>>,
     /// Working directory for the launched agent; the room stays the caller's.
-    #[arg(long, value_name = "DIR", conflicts_with_all = ["worktree", "from_pr", "continue_cohort", "fresh"])]
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["worktree", "continue_cohort", "fresh"])]
     pub(crate) cwd: Option<PathBuf>,
     /// Cut a worktree this launch creates from the remote default branch, as team launches do.
     #[arg(
         long,
         requires = "worktree",
-        conflicts_with_all = ["from_pr", "continue_cohort", "channel", "cwd"]
+        conflicts_with_all = ["continue_cohort", "channel", "cwd"]
     )]
     pub(crate) from_trunk: bool,
     #[arg(skip)]
@@ -961,7 +963,7 @@ enum AgentsSubcmd {
         /// `@handle` or a session id for one closed session.
         #[arg(
             value_name = "SCOPE",
-            conflicts_with_all = ["from_pr", "worktree"],
+            conflicts_with = "worktree",
             add = clap_complete::ArgValueCandidates::new(crate::cli::complete::scope_names)
         )]
         scope: Option<String>,
@@ -970,13 +972,9 @@ enum AgentsSubcmd {
             long,
             short = 'w',
             value_name = "NAME",
-            conflicts_with = "from_pr",
             add = clap_complete::ArgValueCandidates::new(crate::cli::complete::worktrees)
         )]
         worktree: Option<String>,
-        /// Resume the lane developed from this pull request (number or URL).
-        #[arg(long, value_name = "PR", value_parser = parse_pr)]
-        from_pr: Option<rimz::forge::PrTarget>,
         /// Start new sessions in the lane's saved shape.
         #[arg(long)]
         fresh: bool,
@@ -1295,7 +1293,6 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
         Some(AgentsSubcmd::Resume {
             scope,
             worktree,
-            from_pr,
             bg,
             fresh,
             overrides,
@@ -1313,7 +1310,7 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
                     "launch overrides apply to one closed session (@handle or @<session-id>); to change a lane's settings use rimz agents <spec> --continue or rimz teams resume".to_owned(),
                 ).into());
             }
-            return resume_lane(scope.or(worktree), from_pr, bg, fresh, globals);
+            return resume_lane(scope.or(worktree), bg, fresh, globals);
         }
         Some(AgentsSubcmd::Refresh(args)) => return run_refresh(args, globals),
         None => {}
@@ -1640,7 +1637,6 @@ pub(super) fn cohort_place_flag(cohort: &CohortLaunchArgs) -> Option<&'static st
     [
         (cohort.worktree.is_some(), "-w"),
         (cohort.channel.is_some(), "--channel"),
-        (cohort.from_pr.is_some(), "--from-pr"),
     ]
     .into_iter()
     .find_map(|(set, flag)| set.then_some(flag))
@@ -1769,7 +1765,6 @@ fn into_supervised_request(
     request.cwd = args.launch.cwd;
     request.add_dirs = args.launch.add_dirs;
     request.empty_dir = args.launch.empty_dir;
-    request.from_pr = args.launch.cohort.from_pr;
     request.channel = args.launch.cohort.channel;
     request.name = args.launch.name;
     request.subagent_profile = args.launch.subagent_profile;
@@ -1962,10 +1957,6 @@ impl AgentsArgs {
             ..Default::default()
         }
     }
-}
-
-fn parse_pr(raw: &str) -> std::result::Result<rimz::forge::PrTarget, String> {
-    rimz::forge::parse(raw)
 }
 
 /// Launch a missing agent for `message --create`. A *type* handle — a kind

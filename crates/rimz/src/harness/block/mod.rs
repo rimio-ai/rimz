@@ -211,9 +211,9 @@ fn drop_field_null(field: &mut Value) {
     }
 }
 
-/// Launches one agent: one seat, never a team. Without a place (`worktree`, `from_pr`,
-/// `cwd`) it works in its caller's checkout. A script's call resolves when a staying agent's
-/// session has closed, a rest's included, or when a `stay: false` agent's turn has ended.
+/// Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
+/// in its caller's checkout. A script's call resolves when a staying agent's session has closed,
+/// a rest's included, or when a `stay: false` agent's turn has ended.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
@@ -228,15 +228,14 @@ pub struct Agent {
     /// Inherit this profile or provider kind below the launched profile; omit unless the user
     /// asks.
     pub agent: Option<String>,
-    /// Kebab-case worktree name (at most two words); at most one of `worktree`, `from_pr`, and
-    /// `cwd`. A new one branches from `agents.worktree.base` when set, else from the `HEAD` of the
-    /// main checkout; a `team.role` branches as its team does.
+    /// Kebab-case worktree name (at most two words); not with `cwd`. A new one branches from
+    /// `agents.worktree.base` when set, else from the `HEAD` of the main checkout; a `team.role`
+    /// branches as its team does. For a pull request, name the tree `rimz worktree new --from-pr`
+    /// made.
     pub worktree: Option<String>,
     /// `worktree` only: start a new session in a closed worktree (otherwise refused).
     #[serde(default)]
     pub fresh: bool,
-    /// Worktree for this open pull request, by number or URL.
-    pub from_pr: Option<String>,
     /// Existing directory to work in.
     pub cwd: Option<PathBuf>,
     /// `true` or `"true"` (the default): the agent stays in the room after its first turn until
@@ -373,12 +372,11 @@ pub struct Team {
     pub team: String,
     /// The brief, delivered to the team's leader.
     pub prompt: String,
-    /// Kebab-case worktree name (at most two words); give exactly one of `worktree` and
-    /// `from_pr`. A new one branches from `agents.worktree.base` when set, else from origin's
-    /// default branch fetched at launch (or `HEAD` with no origin).
-    pub worktree: Option<String>,
-    /// Open pull request, by number or URL, to create or reuse a worktree for.
-    pub from_pr: Option<String>,
+    /// Kebab-case worktree name (at most two words). A new one branches from
+    /// `agents.worktree.base` when set, else from origin's default branch fetched at launch (or
+    /// `HEAD` with no origin). For a pull request, name the tree `rimz worktree new --from-pr`
+    /// made.
+    pub worktree: String,
     /// Label each seat carries in the sidebar, a few words; `tasks` shows the team's goal.
     pub description: Option<String>,
     /// Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): its
@@ -671,18 +669,13 @@ impl Block for Agent {
         if let Some(blank) = blank_field(&[("profile", &self.profile), ("prompt", &self.prompt)]) {
             return Some(blank);
         }
-        let places = [
-            self.worktree.is_some(),
-            self.from_pr.is_some(),
-            self.cwd.is_some(),
-        ];
-        if places.into_iter().filter(|given| *given).count() > 1 {
-            return Some("give at most one of `worktree`, `from_pr`, and `cwd`".to_owned());
+        if self.worktree.is_some() && self.cwd.is_some() {
+            return Some("give at most one of `worktree` and `cwd`".to_owned());
         }
         if self.fresh && self.worktree.is_none() {
             return Some("`fresh` needs `worktree`".to_owned());
         }
-        blank_place(self.worktree.as_deref(), self.from_pr.as_deref())
+        blank_worktree(self.worktree.as_deref())
             .or_else(|| {
                 self.schema
                     .as_ref()
@@ -697,14 +690,12 @@ impl Block for Team {
     type Result = TeamResult;
 
     fn refusal(&self, _caller: Caller) -> Option<String> {
-        if let Some(blank) = blank_field(&[("team", &self.team), ("prompt", &self.prompt)]) {
-            return Some(blank);
-        }
-        if self.worktree.is_some() == self.from_pr.is_some() {
-            return Some("give exactly one of `worktree` and `from_pr`".to_owned());
-        }
-        blank_place(self.worktree.as_deref(), self.from_pr.as_deref())
-            .or_else(|| duration_refusal("timeout", self.timeout.as_deref()))
+        blank_field(&[
+            ("team", &self.team),
+            ("prompt", &self.prompt),
+            ("worktree", &self.worktree),
+        ])
+        .or_else(|| duration_refusal("timeout", self.timeout.as_deref()))
     }
 }
 
@@ -761,7 +752,7 @@ impl Block for Workflow {
                     .to_owned(),
             );
         }
-        blank_place(self.worktree.as_deref(), None)
+        blank_worktree(self.worktree.as_deref())
             .or_else(|| duration_refusal("timeout", self.timeout.as_deref()))
             .or_else(|| {
                 let error = crate::harness::duration::parse_when(self.give_up.as_deref()?).err()?;
@@ -860,7 +851,7 @@ impl Schedule {
             carried.insert("worktree".to_owned(), Value::String(worktree.clone()));
         }
         let booked = B::parse_call(Value::Object(carried)).map_err(carried_reason)?;
-        match booked.booking_refusal(self.repeats()) {
+        match booked.booking_refusal() {
             Some(reason) => Err(reason),
             None => Ok(booked),
         }
@@ -884,7 +875,7 @@ pub(crate) trait Booked: Sized {
     /// The carried object, parsed as a call of its own and refused with that call's sentence.
     fn parse_call(object: Value) -> Result<Self, String>;
     /// Why a call that runs on its own cannot ride a fire's stored launch.
-    fn booking_refusal(&self, repeats: bool) -> Option<String>;
+    fn booking_refusal(&self) -> Option<String>;
 }
 
 impl Booked for Agent {
@@ -892,7 +883,7 @@ impl Booked for Agent {
         parse(object, Caller::Tool)
     }
 
-    fn booking_refusal(&self, _repeats: bool) -> Option<String> {
+    fn booking_refusal(&self) -> Option<String> {
         let profile = self.profile.trim();
         nul_refusal("arguments.profile", Some(&self.profile))
             .or_else(|| flag_refusal("arguments.profile", profile))
@@ -919,7 +910,6 @@ impl Booked for Agent {
             .or_else(|| nul_refusal("arguments.description", self.description.as_deref()))
             .or_else(|| nul_refusal("arguments.name", self.name.as_deref()))
             .or_else(|| nul_refusal("arguments.agent", self.agent.as_deref()))
-            .or_else(|| nul_refusal("arguments.from_pr", self.from_pr.as_deref()))
             .or_else(|| {
                 let cwd = self.cwd.as_deref().map(|path| path.to_string_lossy());
                 nul_refusal("arguments.cwd", cwd.as_deref())
@@ -932,7 +922,7 @@ impl Booked for Team {
         parse(object, Caller::Tool)
     }
 
-    fn booking_refusal(&self, repeats: bool) -> Option<String> {
+    fn booking_refusal(&self) -> Option<String> {
         let team = self.team.trim();
         nul_refusal("arguments.team", Some(&self.team))
             .or_else(|| flag_refusal("arguments.team", team))
@@ -945,14 +935,6 @@ impl Booked for Team {
             .or_else(|| text_flag_refusal("arguments.prompt", &self.prompt))
             .or_else(|| nul_refusal("arguments.prompt", Some(&self.prompt)))
             .or_else(|| nul_refusal("arguments.description", self.description.as_deref()))
-            .or_else(|| nul_refusal("arguments.from_pr", self.from_pr.as_deref()))
-            .or_else(|| {
-                (repeats && self.from_pr.is_some()).then(|| {
-                    "`arguments.from_pr`: a repeating team booking cannot use `from_pr`; set \
-                     top-level `worktree` or use a one-shot trigger"
-                        .to_owned()
-                })
-            })
     }
 }
 
@@ -961,7 +943,7 @@ impl Booked for Workflow {
         parse(object, Caller::Tool)
     }
 
-    fn booking_refusal(&self, _repeats: bool) -> Option<String> {
+    fn booking_refusal(&self) -> Option<String> {
         None
     }
 }
@@ -987,11 +969,10 @@ fn blank_field(fields: &[(&str, &String)]) -> Option<String> {
         .map(|(field, _)| format!("`{field}` is blank"))
 }
 
-fn blank_place(worktree: Option<&str>, from_pr: Option<&str>) -> Option<String> {
-    [("worktree", worktree), ("from_pr", from_pr)]
-        .into_iter()
-        .find(|(_, value)| value.is_some_and(|value| value.trim().is_empty()))
-        .map(|(field, _)| format!("`{field}` is blank"))
+fn blank_worktree(worktree: Option<&str>) -> Option<String> {
+    worktree
+        .is_some_and(|worktree| worktree.trim().is_empty())
+        .then(|| "`worktree` is blank".to_owned())
 }
 
 /// Why a value a fire's launch passes as a word of its own would read as a flag there.

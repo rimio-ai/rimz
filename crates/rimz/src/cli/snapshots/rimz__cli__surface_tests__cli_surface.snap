@@ -1,6 +1,5 @@
 ---
 source: crates/rimz/src/cli/surface_tests.rs
-assertion_line: 172
 expression: rendered
 ---
 rimz
@@ -133,7 +132,6 @@ rimz agents
     --effort <LEVEL>  [action=set takes=1..=1]
     --fast  [action=set-true takes=0..=0]
     --fresh  [action=set-true takes=0..=0]
-    --from-pr <PR>  [action=set takes=1..=1]
     --from-trunk  [action=set-true takes=0..=0]
     -h, --help  [action=help takes=0..=0]
     --input-format <FORMAT>  [action=set takes=1..=1 values=text|stream-json]
@@ -488,7 +486,6 @@ rimz agents launch
     --effort <LEVEL>  [action=set takes=1..=1]
     --fast  [action=set-true takes=0..=0]
     --fresh  [action=set-true takes=0..=0]
-    --from-pr <PR>  [action=set takes=1..=1]
     --from-trunk  [action=set-true takes=0..=0]
     -h, --help  [action=help takes=0..=0]
     --input-format <FORMAT>  [action=set takes=1..=1 values=text|stream-json]
@@ -672,7 +669,6 @@ rimz agents resume
     --effort <LEVEL>  [action=set takes=1..=1]
     --fast  [action=set-true takes=0..=0]
     --fresh  [action=set-true takes=0..=0]
-    --from-pr <PR>  [action=set takes=1..=1]
     -h, --help  [action=help takes=0..=0]
     --isolation <host|scoped|sandbox>  [action=set takes=1..=1]
     --model <MODEL>  [action=set takes=1..=1]
@@ -3807,7 +3803,6 @@ rimz teams
     --description <TEXT>  [action=set takes=1..=1]
     --detach  [action=set-true takes=0..=0]
     --fresh  [action=set-true takes=0..=0]
-    --from-pr <PR>  [action=set takes=1..=1]
     -h, --help  [action=help takes=0..=0]
     --isolation <host|scoped|sandbox>  [action=set takes=1..=1]
     --json  [action=set-true takes=0..=0 hidden]
@@ -3878,7 +3873,6 @@ rimz teams launch
     --description <TEXT>  [action=set takes=1..=1]
     --detach  [action=set-true takes=0..=0]
     --fresh  [action=set-true takes=0..=0]
-    --from-pr <PR>  [action=set takes=1..=1]
     -h, --help  [action=help takes=0..=0]
     --isolation <host|scoped|sandbox>  [action=set takes=1..=1]
     --mux <MUX>  [action=set takes=1..=1 global]

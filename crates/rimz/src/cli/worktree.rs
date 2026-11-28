@@ -230,7 +230,6 @@ fn new_worktree(
                 pr,
                 name.as_deref(),
                 branch.as_deref(),
-                false,
                 choice,
                 external,
             )
@@ -244,7 +243,7 @@ fn new_worktree(
                 };
                 create(Some(choice), None)?
             }
-            Err(rimz::worktree::WorktreeErr::PrExternal { head, .. }) => {
+            Err(rimz::worktree::WorktreeErr::PrExternal { head }) => {
                 let agent = rimz::launcher::context::resolve_caller(&store)?.map(|caller| {
                     caller
                         .name

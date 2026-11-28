@@ -45,7 +45,6 @@ pub struct LaneWorktree {
     pub name: String,
     pub path: PathBuf,
     pub branch: Option<String>,
-    pub from_pr: Option<u64>,
 }
 
 /// User-facing way to select lane resume work.
@@ -53,7 +52,6 @@ pub struct LaneWorktree {
 pub enum LaneResumeSelector {
     List,
     Scope(String),
-    PullRequest(u64),
     Current,
 }
 
@@ -170,10 +168,6 @@ pub enum LaneResumeError {
         "worktree for '{scope}' was removed; recreate it with rimz agents <spec> -w {worktree}"
     )]
     Removed { scope: String, worktree: String },
-    #[error(
-        "PR {number} has no local worktree; start one with rimz agents <spec> --from-pr {number}"
-    )]
-    PrNotLocal { number: u64 },
     #[error("nothing to resume in '{scope}'")]
     Nothing { scope: String },
     #[error("cannot relaunch '{scope}' fresh with live members {labels}; stop them with rimz agents stop, or resume without --fresh", labels = .labels.join(", "))]
@@ -1454,7 +1448,6 @@ pub fn plan_lane_resume(
 fn resolve_lane(request: &LaneResumeRequest<'_>) -> Result<ResolvedLane, LaneResumeError> {
     match &request.selector {
         LaneResumeSelector::List => unreachable!("list returns before lane resolution"),
-        LaneResumeSelector::PullRequest(number) => resolve_pr_lane(*number, request.worktrees),
         LaneResumeSelector::Scope(scope) => {
             resolve_scope_lane(scope, request.agents, request.worktrees)
         }
@@ -1494,19 +1487,6 @@ pub fn check_lane_scope(
                 .map(|worktree| format!("#{}", worktree.name)),
         )
         .collect())
-}
-
-fn resolve_pr_lane(
-    number: u64,
-    worktrees: &[LaneWorktree],
-) -> Result<ResolvedLane, LaneResumeError> {
-    let fallback = format!("pr-{number}");
-    let worktree = worktrees
-        .iter()
-        .find(|worktree| worktree.from_pr == Some(number))
-        .or_else(|| worktrees.iter().find(|worktree| worktree.name == fallback))
-        .ok_or(LaneResumeError::PrNotLocal { number })?;
-    Ok(lane_from_worktree(worktree))
 }
 
 fn resolve_scope_lane(

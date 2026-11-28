@@ -218,8 +218,6 @@ fn launch_checkout_without_flags_keeps_current_worktree() {
         &WorktreeConfig::default(),
         None,
         None,
-        None,
-        None,
         LaunchBase::Configured,
     )
     .expect("current checkout");
@@ -240,8 +238,6 @@ fn launch_checkout_cwd_override_is_user_owned() {
         &workspace,
         &WorktreeConfig::default(),
         None,
-        None,
-        None,
         Some(directory.path()),
         LaunchBase::Configured,
     )
@@ -249,7 +245,6 @@ fn launch_checkout_cwd_override_is_user_owned() {
     assert_eq!(checkout.cwd, directory.path());
     assert!(!checkout.owns_checkout_lifecycle());
     assert_eq!(checkout.worktree_name, None);
-    assert_eq!(checkout.review_only_reason, None);
 }
 
 #[test]
@@ -287,35 +282,12 @@ fn launch_checkout_reports_non_repository_flags_exactly() {
         &config,
         Some("demo"),
         None,
-        None,
-        None,
         LaunchBase::Configured,
     )
     .expect_err("worktree needs repo");
     assert_eq!(
         worktree.to_string(),
         "--worktree requires a git repository-backed room"
-    );
-
-    let pr = PrTarget {
-        number: 42,
-        forge: None,
-        host: None,
-        repo: None,
-    };
-    let from_pr = resolve_launch_checkout(
-        &workspace,
-        &config,
-        None,
-        Some(&pr),
-        None,
-        None,
-        LaunchBase::Configured,
-    )
-    .expect_err("PR needs repo");
-    assert_eq!(
-        from_pr.to_string(),
-        "--from-pr requires a git repository-backed room"
     );
 }
 
@@ -332,8 +304,6 @@ fn launch_checkout_creates_from_the_current_repo_root() {
         &workspace,
         &WorktreeConfig::default(),
         Some("cross-root"),
-        None,
-        None,
         None,
         LaunchBase::Configured,
     )
@@ -372,8 +342,6 @@ fn launch_checkout_reports_actual_branch_not_directory_name() {
         &config,
         Some("directory-name"),
         None,
-        None,
-        None,
         LaunchBase::Configured,
     )
     .expect("managed checkout");
@@ -384,8 +352,6 @@ fn launch_checkout_reports_actual_branch_not_directory_name() {
         &config,
         Some("directory-name"),
         None,
-        None,
-        None,
         LaunchBase::Configured,
     )
     .expect("existing managed checkout");
@@ -393,16 +359,8 @@ fn launch_checkout_reports_actual_branch_not_directory_name() {
     assert_eq!(selected.worktree_name.as_deref(), Some("directory-name"));
 
     workspace.worktree_root = checkout.cwd.clone();
-    let current = resolve_launch_checkout(
-        &workspace,
-        &config,
-        None,
-        None,
-        None,
-        None,
-        LaunchBase::Configured,
-    )
-    .expect("current checkout");
+    let current = resolve_launch_checkout(&workspace, &config, None, None, LaunchBase::Configured)
+        .expect("current checkout");
     assert_eq!(current.branch.as_deref(), Some("actual-branch"));
 
     let unmanaged_path = worktree_path(&repo, &config, "user-checkout").expect("path");
@@ -427,22 +385,12 @@ fn launch_checkout_reports_actual_branch_not_directory_name() {
         &config,
         Some("directory-name"),
         None,
-        None,
-        None,
         LaunchBase::Configured,
     )
     .expect("detached managed checkout");
     assert_eq!(detached.branch, None);
-    let current = resolve_launch_checkout(
-        &workspace,
-        &config,
-        None,
-        None,
-        None,
-        None,
-        LaunchBase::Configured,
-    )
-    .expect("detached current");
+    let current = resolve_launch_checkout(&workspace, &config, None, None, LaunchBase::Configured)
+        .expect("detached current");
     assert_eq!(current.branch, None);
 
     git_run(&unmanaged_path, ["checkout", "--detach"]).expect("detach user checkout");
@@ -464,8 +412,6 @@ fn launch_checkout_falls_back_to_the_room_repo_without_a_current_repo() {
         &WorktreeConfig::default(),
         Some("room-root"),
         None,
-        None,
-        None,
         LaunchBase::Configured,
     )
     .expect("create from room repo");
@@ -482,13 +428,11 @@ fn generated_launch_name_is_exposed_only_for_bare_checkout() {
     let generated = LaunchCheckout {
         stale_base: None,
         trunk_fetch: None,
-        reused: false,
         created: None,
         cwd: PathBuf::from("/code/query-engine-worktrees/swift-orbit"),
         branch: Some("swift-orbit".to_owned()),
         repo_root: Some(PathBuf::from("/code/query-engine")),
         worktree_name: Some("swift-orbit".to_owned()),
-        review_only_reason: None,
         generated_name: true,
         ownership: CheckoutOwnership::Rimz,
     };
@@ -2569,8 +2513,6 @@ fn stale_base_is_reported_only_for_fresh_local_tracking_bases() {
             &config,
             Some("launch"),
             None,
-            None,
-            None,
             LaunchBase::Configured,
         )
         .unwrap()
@@ -2817,16 +2759,9 @@ fn team_worktree_fetch_failure_without_cached_refs_uses_local_head() {
     workspace.cwd_project_root = Some(repo.clone());
     workspace.worktree_root = repo.clone();
     let config = test_worktree_config(dir.path());
-    let launch = resolve_launch_checkout(
-        &workspace,
-        &config,
-        Some("offline"),
-        None,
-        None,
-        None,
-        LaunchBase::Team,
-    )
-    .unwrap();
+    let launch =
+        resolve_launch_checkout(&workspace, &config, Some("offline"), None, LaunchBase::Team)
+            .unwrap();
     assert!(
         launch.trunk_fetch.is_some(),
         "launch checkout must carry the fetch warning"

@@ -20,7 +20,6 @@ use uuid::Uuid;
 use crate::agents::AgentState;
 use crate::agents::attribution::{LaneLifetime, LaneLifetimes};
 use crate::config::{WorktreeBase, WorktreeConfig, WorktreeHooks};
-use crate::forge::PrTarget;
 use crate::ids::{PaneId, WorkflowRunId};
 use crate::pane::PaneRef;
 use crate::store::runtime::AgentLiveness;
@@ -67,8 +66,6 @@ pub enum WorktreeErr {
     NotRepo,
     #[error("--worktree requires a git repository-backed room")]
     LaunchWorktreeRequiresRepo,
-    #[error("--from-pr requires a git repository-backed room")]
-    LaunchPrRequiresRepo,
     #[error(
         "invalid worktree name `{0}`; use letters, numbers, `_`, `-`, with `/` separating branch-style segments; omit the channel's leading `#` (use `feat-a` for `#feat-a`)"
     )]
@@ -189,17 +186,8 @@ pub enum WorktreeErr {
         holder: PathBuf,
         detail: String,
     },
-    #[error(
-        "{head}; check it out with `rimz worktree new {name} --from-pr {} --allow-external`, then launch again with `--from-pr {} -w {name}`",
-        head.number,
-        head.number
-    )]
-    PrExternal {
-        head: ExternalPrHead,
-        /// The worktree name as the caller spelled it, so the printed command keeps the branch a
-        /// branch-style name asks for.
-        name: String,
-    },
+    #[error("{head}")]
+    PrExternal { head: ExternalPrHead },
     #[error("local PR branch `{branch}` differs from the PR head: {divergence}; {}", pr::alignment_commands(branch, holder.as_deref()))]
     PrBranchDiverged {
         branch: String,
@@ -323,12 +311,10 @@ pub struct LaunchCheckout {
     /// Present only after a fresh managed creation, including its hook, succeeded.
     pub created: Option<WorktreeMarker>,
     pub cwd: PathBuf,
-    pub reused: bool,
     pub branch: Option<String>,
     /// Repository root from workspace resolution, or `None` outside Git; `--root` can override it.
     pub repo_root: Option<PathBuf>,
     pub worktree_name: Option<String>,
-    pub review_only_reason: Option<String>,
     generated_name: bool,
     ownership: CheckoutOwnership,
 }
@@ -1151,8 +1137,6 @@ pub fn resolve_launch_checkout(
     workspace: &ResolvedWorkspace,
     config: &WorktreeConfig,
     worktree: Option<&str>,
-    from_pr: Option<&PrTarget>,
-    pr_branch: Option<PrBranchChoice>,
     cwd: Option<&Path>,
     base: LaunchBase,
 ) -> Result<LaunchCheckout> {
@@ -1160,62 +1144,25 @@ pub fn resolve_launch_checkout(
         return Ok(LaunchCheckout {
             stale_base: None,
             trunk_fetch: None,
-            reused: false,
             created: None,
             cwd: cwd.to_path_buf(),
             branch: current_branch(cwd),
             repo_root: None,
             worktree_name: None,
-            review_only_reason: None,
             generated_name: false,
             ownership: CheckoutOwnership::User,
         });
     }
     let repo_root = workspace.launch_repo_root();
-    if let Some(pr) = from_pr {
-        if workspace.cwd_project_root.is_none() && workspace.root_class != RootClass::Repo {
-            return Err(WorktreeErr::LaunchPrRequiresRepo);
-        }
-        let name = worktree.map(str::trim).filter(|name| !name.is_empty());
-        let created = create_from_pr(
-            repo_root,
-            config,
-            pr,
-            name,
-            None,
-            name.is_some(),
-            pr_branch,
-            None,
-        )?;
-        let created_marker = (!created.reused).then(|| created.marker.clone());
-        let review_only_reason = created.review_only_reason;
-        let marker = created.marker;
-        return Ok(LaunchCheckout {
-            stale_base: None,
-            trunk_fetch: None,
-            reused: created.reused,
-            created: created_marker,
-            branch: current_branch(&marker.worktree_path),
-            cwd: marker.worktree_path,
-            repo_root: Some(repo_root.to_path_buf()),
-            worktree_name: Some(marker.name),
-            review_only_reason,
-            generated_name: false,
-            ownership: CheckoutOwnership::Rimz,
-        });
-    }
-
     let Some(raw_name) = worktree else {
         return Ok(LaunchCheckout {
             stale_base: None,
             trunk_fetch: None,
-            reused: false,
             created: None,
             branch: current_branch(&workspace.worktree_root),
             cwd: workspace.worktree_root.clone(),
             repo_root: workspace.cwd_project_root.clone(),
             worktree_name: None,
-            review_only_reason: None,
             generated_name: false,
             ownership: CheckoutOwnership::User,
         });
@@ -1238,13 +1185,11 @@ pub fn resolve_launch_checkout(
     Ok(LaunchCheckout {
         stale_base: created.stale_base,
         trunk_fetch: created.trunk_fetch,
-        reused: created.reused,
         created: created_marker,
         branch: current_branch(&marker.worktree_path),
         cwd: marker.worktree_path,
         repo_root: Some(repo_root.to_path_buf()),
         worktree_name: Some(marker.name),
-        review_only_reason: None,
         generated_name: name.is_empty(),
         ownership: CheckoutOwnership::Rimz,
     })
@@ -1291,13 +1236,11 @@ pub fn resolve_unmanaged_launch_checkout(
     Ok(LaunchCheckout {
         stale_base: None,
         trunk_fetch: None,
-        reused: false,
         created: None,
         branch: current_branch(&path),
         cwd: path,
         repo_root: Some(repo_root.to_path_buf()),
         worktree_name: Some(name),
-        review_only_reason: None,
         generated_name: false,
         ownership: CheckoutOwnership::User,
     })

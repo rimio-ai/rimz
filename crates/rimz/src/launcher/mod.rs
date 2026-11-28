@@ -116,7 +116,6 @@ pub struct CohortRequest {
     pub worktree: Option<String>,
     /// Cut a created worktree with `LaunchBase::Team` even when no team is named.
     pub from_trunk: bool,
-    pub from_pr: Option<crate::forge::PrTarget>,
     pub channel: Option<String>,
     pub description: Option<String>,
     pub budget: Option<BudgetSpec>,
@@ -435,7 +434,6 @@ struct PreparedLayout {
     prompt_agent_index: Option<usize>,
     checked_folder_trust: HashSet<(LoginKey, PathBuf)>,
     noticed_hook_trust: HashSet<LoginKey>,
-    unattended: Option<trust::Unattended>,
     preflighted_logins: Vec<LoginName>,
     empty_dir: Option<crate::agents::empty_dir::Prepared>,
     placement: Placement,
@@ -518,8 +516,7 @@ pub fn prepare_layout(
             .map(|name| crate::worktree::parse_requested_name(name).map(|requested| requested.name))
             .transpose()?
     };
-    let worktree_launch =
-        args.launch.cohort.worktree.is_some() || args.launch.cohort.from_pr.is_some();
+    let worktree_launch = args.launch.cohort.worktree.is_some();
     let workspace = &ctx.workspace;
     let store = &ctx.store;
     interaction.notice(Notice::Config(&machine_config))?;
@@ -650,7 +647,6 @@ pub fn prepare_layout(
         preflight_workspace.cwd_project_root = Some(workspace.launch_repo_root().to_path_buf());
     }
     if args.launch.selection != Selection::Cohort
-        && args.launch.cohort.from_pr.is_none()
         && let Some(name) = team_name.as_deref()
         && let Some(team) = team
     {
@@ -803,7 +799,6 @@ pub fn prepare_layout(
             workspace,
             &machine_config.agents.worktree,
             explicit_worktree_name.as_deref(),
-            args.launch.cohort.from_pr.is_some(),
         )?;
         let checkout = if worktree_launch && launch_worktree.is_none() {
             crate::harness::launch::PreflightCheckout::Pending
@@ -865,7 +860,6 @@ pub fn prepare_layout(
             prompt_agent_index,
             checked_folder_trust,
             noticed_hook_trust,
-            unattended,
             preflighted_logins,
             empty_dir,
             placement,
@@ -930,9 +924,8 @@ fn settle_layout(
         focus,
         receipt_leader_index,
         prompt_agent_index,
-        mut checked_folder_trust,
-        mut noticed_hook_trust,
-        unattended,
+        checked_folder_trust,
+        noticed_hook_trust,
         preflighted_logins,
         empty_dir,
         placement,
@@ -948,8 +941,7 @@ fn settle_layout(
         .leader_run
         .as_ref()
         .and_then(|run| run.loop_task.clone());
-    let worktree_launch =
-        args.launch.cohort.worktree.is_some() || args.launch.cohort.from_pr.is_some();
+    let worktree_launch = args.launch.cohort.worktree.is_some();
     let single_cell = layout
         .columns
         .iter()
@@ -1011,43 +1003,14 @@ fn settle_layout(
     } else {
         crate::worktree::LaunchBase::Configured
     };
-    // A choice-less PR lookup discovers the holder without moving its local tip.
-    let mut checkout = args.launch.cohort.from_pr.as_ref().map(|pr| {
-        crate::worktree::resolve_launch_checkout(
-            workspace,
-            &machine_config.agents.worktree,
-            args.launch.cohort.worktree.as_deref(),
-            Some(pr),
-            None,
-            cwd.as_deref(),
-            base,
-        )
-    });
     let cohort_target = if team_name.is_some() || cells.len() >= 2 {
-        match checkout.as_ref() {
-            Some(Ok(launch)) if launch.reused => launch
-                .worktree_name
-                .as_ref()
-                .map(|name| (name.clone(), launch.cwd.clone())),
-            // Agents record the marker's lexical path; Git lists the holder realpath'd.
-            Some(Err(crate::worktree::WorktreeErr::PrBranchDiverged {
-                holder: Some(path),
-                ..
-            })) => crate::worktree::read_marker_for_worktree(path)?
-                .map(|marker| (marker.name, marker.worktree_path)),
-            Some(_) => None,
-            None => explicit_worktree_name
-                .as_deref()
-                .map(|name| {
-                    reconcile::cohort_worktree_path(
-                        workspace,
-                        &machine_config.agents.worktree,
-                        name,
-                    )
+        explicit_worktree_name
+            .as_deref()
+            .map(|name| {
+                reconcile::cohort_worktree_path(workspace, &machine_config.agents.worktree, name)
                     .map(|path| (name.to_owned(), path))
-                })
-                .transpose()?,
-        }
+            })
+            .transpose()?
     } else {
         None
     };
@@ -1067,18 +1030,11 @@ fn settle_layout(
             Some((None, path))
         } else if let Some((name, path)) = cohort_target.as_ref() {
             Some((Some(name.as_str()), path.as_path()))
+        } else if args.launch.cohort.worktree.is_some() {
+            // A generated worktree has no prior occupants.
+            None
         } else {
-            match checkout.as_ref() {
-                Some(Ok(launch)) => Some((launch.worktree_name.as_deref(), launch.cwd.as_path())),
-                Some(Err(crate::worktree::WorktreeErr::PrBranchDiverged {
-                    holder: Some(path),
-                    ..
-                })) => Some((None, path.as_path())),
-                Some(Err(_)) => None,
-                // A generated worktree has no prior occupants.
-                None if args.launch.cohort.worktree.is_some() => None,
-                None => Some((None, workspace.worktree_root.as_path())),
-            }
+            Some((None, workspace.worktree_root.as_path()))
         };
         if let Some((name, path)) = target
             && let Some(hold) = crate::harness::resume::inspect_team_hold(&projection.agents, path)
@@ -1179,21 +1135,6 @@ fn settle_layout(
                 )?
                 .resolved
                 .layout;
-                if let Some(checkout) = checkout.take()
-                    && checkout::settle_launch_checkout(
-                        workspace,
-                        &machine_config.agents.worktree,
-                        args.launch.cohort.worktree.as_deref(),
-                        args.launch.cohort.from_pr.as_ref(),
-                        cwd.as_deref(),
-                        base,
-                        checkout,
-                        interaction,
-                    )?
-                    .is_none()
-                {
-                    return Ok(SettledLayout::Handled(LaunchOutcome::Declined));
-                }
                 return launch_resume_layout(
                     &args,
                     &machine_config,
@@ -1218,13 +1159,11 @@ fn settle_layout(
             }
             reconcile::Reconciled::Absent => check_entry = true,
             reconcile::Reconciled::Continue => {}
-            reconcile::Reconciled::Removed => checkout = None,
         }
     }
 
     if check_entry
         && loop_task.is_none()
-        && args.launch.cohort.from_pr.is_none()
         && args.launch.selection == Selection::Fresh
         && let Some(name) = explicit_worktree_name.as_deref()
     {
@@ -1245,64 +1184,18 @@ fn settle_layout(
         )?;
     }
 
-    let launch = match checkout {
-        Some(checkout) => checkout::settle_launch_checkout(
-            workspace,
-            &machine_config.agents.worktree,
-            args.launch.cohort.worktree.as_deref(),
-            args.launch.cohort.from_pr.as_ref(),
-            cwd.as_deref(),
-            base,
-            checkout,
-            interaction,
-        ),
-        None => checkout::resolve_launch_checkout(
-            workspace,
-            &machine_config,
-            args.launch.cohort.worktree.as_deref(),
-            args.launch.cohort.from_pr.as_ref(),
-            cwd.as_deref(),
-            base,
-            interaction,
-        ),
-    }?;
-    let Some(mut launch) = launch else {
+    let Some(mut launch) = checkout::resolve_launch_checkout(
+        workspace,
+        &machine_config,
+        args.launch.cohort.worktree.as_deref(),
+        cwd.as_deref(),
+        base,
+        interaction,
+    )?
+    else {
         return Ok(SettledLayout::Handled(LaunchOutcome::Declined));
     };
     checkout::stamp_created_tree(&launch, args.launch.loop_fire.as_ref());
-    // The first check runs before the launch settles which worktree it lands in: check each
-    // cell again at the pull-request worktree for the project skills it lists, and for folder
-    // trust at the real tree, which Qoder keys on.
-    if args.launch.cohort.from_pr.is_some() {
-        let pr_workspace = workspace.at_launch_dir(&launch.cwd)?;
-        for cell in layout.agent_cells() {
-            check_cell(
-                &pr_workspace,
-                store.runtime_paths(),
-                cell,
-                crate::config::Isolation::resolve(
-                    cell.launch.isolation,
-                    cell.isolation_default,
-                    machine_config.agents.isolation,
-                ),
-                CellStart::Launch(None),
-                &mut checked_folder_trust,
-                &mut noticed_hook_trust,
-                || {
-                    crate::config::definitions::hook_trust_fix(
-                        &cell.kind,
-                        cell.launch.profile.as_deref(),
-                        None,
-                    )
-                },
-                unattended,
-                None,
-                // The worktree is settled now, so a listed name it lacks refuses before any pane.
-                crate::harness::launch::PreflightCheckout::Cwd,
-                interaction,
-            )?;
-        }
-    }
     let checkout = empty_dir.as_ref().map(|_| launch.cwd.display().to_string());
     if let Some(prepared) = &empty_dir {
         launch.cwd.clone_from(&prepared.cwd);
@@ -1554,19 +1447,23 @@ enum CellStart<'a> {
 
 /// The workspace at the worktree a `-w` launch runs in when that tree exists already, so the
 /// preflight reads folder trust and listed project skills where the agent runs;
-/// `None` when the launch creates its checkout after the preflight, as a new worktree or a pull
-/// request's is.
+/// `None` when the launch creates its worktree after the preflight, or when the directory at
+/// that path is neither a RimZ tree nor a linked worktree, which the checkout then refuses.
 fn existing_launch_worktree(
     workspace: &crate::ResolvedWorkspace,
     config: &crate::config::WorktreeConfig,
     name: Option<&str>,
-    from_pr: bool,
 ) -> Result<Option<crate::ResolvedWorkspace>> {
-    let Some(name) = name.filter(|_| !from_pr) else {
+    let Some(name) = name else {
         return Ok(None);
     };
     let path = reconcile::cohort_worktree_path(workspace, config, name)?;
     if !path.is_dir() {
+        return Ok(None);
+    }
+    let enterable = crate::worktree::read_marker_for_worktree(&path)?.is_some()
+        || crate::worktree::resolve_unmanaged_launch_checkout(workspace, config, name).is_ok();
+    if !enterable {
         return Ok(None);
     }
     Ok(Some(workspace.at_launch_dir(&path)?))

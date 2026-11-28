@@ -31,7 +31,6 @@ struct Launch {
     name: Option<String>,
     agent: Option<String>,
     worktree: Option<String>,
-    from_pr: Option<crate::forge::PrTarget>,
     cwd: Option<PathBuf>,
     fresh: bool,
     teams_scene: bool,
@@ -46,7 +45,6 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         .as_deref()
         .map(|cwd| tools.dir(Some(cwd)))
         .transpose()?;
-    let from_pr = pr_target(args.from_pr.as_deref())?;
     let (room, machine, effective) = caller_room(tools, "an agent")?;
     let spec = args.profile.trim();
     if effective.teams.0.contains_key(spec) {
@@ -78,7 +76,6 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         request.cwd = cwd;
         request.worktree.clone_from(&args.worktree);
         request.fresh = args.fresh;
-        request.from_pr = from_pr;
         request.name.clone_from(&args.name);
         request.description.clone_from(&args.description);
         request.agent = agent;
@@ -95,7 +92,6 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
             name: args.name.clone(),
             agent,
             worktree: args.worktree.clone(),
-            from_pr,
             cwd,
             fresh: args.fresh,
             teams_scene: false,
@@ -118,7 +114,6 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
 
 /// Launch a configured team's cohort in its worktree, started by the caller.
 pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure> {
-    let from_pr = pr_target(args.from_pr.as_deref())?;
     let (room, machine, effective) = caller_room(tools, "a team")?;
     let team = args.team.trim();
     require_team(&effective, team)?;
@@ -131,8 +126,7 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
             description: args.description.clone(),
             name: None,
             agent: None,
-            worktree: args.worktree.clone(),
-            from_pr,
+            worktree: Some(args.worktree.clone()),
             cwd: None,
             fresh: false,
             teams_scene: true,
@@ -184,12 +178,7 @@ fn launch_worker(
             "the launch was declined or found an open launch of the same name; nothing launched",
         )
         .with_hint("call `tasks` to see what you have running"),
-        Err(err) => with_closed_cohort_hint(
-            Failure::from(err),
-            closed.as_deref(),
-            TaskKind::Agent,
-            request.from_pr.is_some(),
-        ),
+        Err(err) => with_closed_cohort_hint(Failure::from(err), closed.as_deref(), TaskKind::Agent),
     };
     Err(with_warnings(failure, warnings))
 }
@@ -210,11 +199,6 @@ fn team_id(team: &str, opened: &OpenedLayout) -> Result<String, Failure> {
     let instance = crate::ids::TeamInstanceId::new(team, Some(opened.lane.routing_name()))
         .map_err(|err| Failure::new(err.to_string()))?;
     Ok(format!("{}#{}", instance.team(), instance.lane_text()))
-}
-
-fn pr_target(raw: Option<&str>) -> Result<Option<crate::forge::PrTarget>, Failure> {
-    raw.map(|raw| crate::forge::parse(raw).map_err(Failure::new))
-        .transpose()
 }
 
 /// The caller's room, refused for a caller RimZ cannot identify, with the configuration the
@@ -277,7 +261,6 @@ fn open(
     } else {
         TaskKind::Agent
     };
-    let from_pr = launch.from_pr.is_some();
     let outcome = enter_and_launch(room, machine, launch, &mut notices);
     let closed = notices.closed_cohort().map(str::to_owned);
     let warnings = notices.into_lines();
@@ -297,38 +280,22 @@ fn open(
             prompt_delivered: false,
         }) => Failure::new("a cohort is already live in this worktree; nothing launched")
             .with_hint("call `tasks` to see what you have running"),
-        Err(err) => with_closed_cohort_hint(Failure::from(err), closed.as_deref(), tool, from_pr),
+        Err(err) => with_closed_cohort_hint(Failure::from(err), closed.as_deref(), tool),
     };
     Err(with_warnings(failure, warnings))
 }
 
 /// The way past a refused closed cohort, in the called tool's terms: the library's text names
 /// the command's `--fresh`, which `team` has no argument for, and its resume command when one
-/// exists. `agent` refuses `fresh` beside `from_pr`, so after a `from_pr` call the hint names
-/// the closed worktree, a marker name that `worktree` takes as it is.
-fn with_closed_cohort_hint(
-    failure: Failure,
-    closed: Option<&str>,
-    tool: TaskKind,
-    from_pr: bool,
-) -> Failure {
-    let Some(name) = closed else {
+/// exists.
+fn with_closed_cohort_hint(failure: Failure, closed: Option<&str>, tool: TaskKind) -> Failure {
+    if closed.is_none() {
         return failure;
-    };
-    let hint = match (tool, from_pr) {
-        (TaskKind::Team, false) => "name another `worktree`".to_owned(),
-        (TaskKind::Team, true) => {
-            "`team` cannot start a new session in this worktree; name another \
-             `worktree` in place of `from_pr` to launch outside the pull request"
-                .to_owned()
-        }
-        (_, false) => "set `fresh` to start a new session in this worktree".to_owned(),
-        (_, true) => format!(
-            "to start a new session in this worktree, call again with `worktree` {name:?} and \
-             `fresh` in place of `from_pr`"
-        ),
-    };
-    failure.with_hint(hint)
+    }
+    failure.with_hint(match tool {
+        TaskKind::Team => "name another `worktree`",
+        _ => "set `fresh` to start a new session in this worktree",
+    })
 }
 
 fn enter_and_launch(
@@ -342,7 +309,6 @@ fn enter_and_launch(
         mux: None,
         machine,
         worktree: launch.worktree.as_deref(),
-        from_pr: launch.from_pr.is_some(),
         fresh: launch.fresh,
         cwd: launch.cwd.as_deref(),
         under_fire: false,
@@ -355,7 +321,6 @@ fn enter_and_launch(
         cwd: launch.cwd,
         cohort: CohortRequest {
             worktree: launch.worktree,
-            from_pr: launch.from_pr,
             description: launch.description,
             fresh: launch.fresh,
             bg: true,
@@ -414,35 +379,21 @@ mod tests {
 
     #[test]
     fn only_a_refused_closed_cohort_gets_a_hint_in_the_called_tools_terms() {
-        let hint = |error: &str, closed, tool, from_pr| {
-            with_closed_cohort_hint(Failure::new(error), closed, tool, from_pr).hint
+        let hint = |error: &str, closed, tool| {
+            with_closed_cohort_hint(Failure::new(error), closed, tool).hint
         };
         let closed = "worktree `pr-1` is closed";
-        let fresh = Some("set `fresh` to start a new session in this worktree".to_owned());
-        assert_eq!(hint(closed, Some("pr-1"), TaskKind::Agent, false), fresh);
         assert_eq!(
-            hint(closed, Some("pr-1"), TaskKind::Agent, true),
-            Some(
-                "to start a new session in this worktree, call again with `worktree` \"pr-1\" \
-                 and `fresh` in place of `from_pr`"
-                    .to_owned()
-            ),
+            hint(closed, Some("pr-1"), TaskKind::Agent),
+            Some("set `fresh` to start a new session in this worktree".to_owned()),
         );
         assert_eq!(
-            hint(closed, Some("pr-1"), TaskKind::Team, false),
+            hint(closed, Some("pr-1"), TaskKind::Team),
             Some("name another `worktree`".to_owned()),
         );
-        assert_eq!(
-            hint(closed, Some("pr-1"), TaskKind::Team, true),
-            Some(
-                "`team` cannot start a new session in this worktree; name another `worktree` \
-                 in place of `from_pr` to launch outside the pull request"
-                    .to_owned()
-            ),
-        );
         let names_the_flag = "cannot relaunch 'demo' fresh; or resume without --fresh";
-        for (tool, from_pr) in [(TaskKind::Agent, true), (TaskKind::Team, false)] {
-            assert_eq!(hint(names_the_flag, None, tool, from_pr), None);
+        for tool in [TaskKind::Agent, TaskKind::Team] {
+            assert_eq!(hint(names_the_flag, None, tool), None);
         }
     }
 

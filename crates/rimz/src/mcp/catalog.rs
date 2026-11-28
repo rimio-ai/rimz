@@ -990,7 +990,7 @@ impl Booked for WorkflowArgs {
         parse::<Self>(object).map_err(|error| error.to_string())
     }
 
-    fn booking_refusal(&self, _repeats: bool) -> Option<String> {
+    fn booking_refusal(&self) -> Option<String> {
         if self.name.trim().is_empty() {
             return Some("`arguments.name` is blank".to_owned());
         }

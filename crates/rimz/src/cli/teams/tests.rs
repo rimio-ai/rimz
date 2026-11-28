@@ -409,6 +409,20 @@ fn wait_parses_references_and_join_flags() {
 #[test]
 fn all_team_launch_doorways_parse_the_same_cohort_payload() {
     assert!(TeamsHarness::try_parse_from(["rimz", "forge", "--resume"]).is_err());
+    // `--from-pr` is no flag, so the prompt positional takes it and the PR number is left over.
+    for (argv, kind) in [
+        (
+            &["rimz", "forge", "--from-pr", "1"][..],
+            clap::error::ErrorKind::ArgumentConflict,
+        ),
+        (
+            &["rimz", "launch", "forge", "--from-pr", "1"],
+            clap::error::ErrorKind::UnknownArgument,
+        ),
+    ] {
+        let error = TeamsHarness::try_parse_from(argv).expect_err("a team launch names a tree");
+        assert_eq!(error.kind(), kind, "{argv:?}");
+    }
     let agents = AgentsHarness::try_parse_from([
         "rimz", "forge", "ship", "-w", "feat-x", "--budget", "20", "--bg", "--fresh",
     ])

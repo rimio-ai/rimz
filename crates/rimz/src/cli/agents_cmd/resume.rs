@@ -532,7 +532,6 @@ fn resume_selected(
 
 pub(super) fn resume_lane(
     scope: Option<String>,
-    from_pr: Option<rimz::forge::PrTarget>,
     bg: bool,
     fresh: bool,
     globals: &GlobalFlags,
@@ -562,11 +561,7 @@ pub(super) fn resume_lane(
         &rimz::config::MachineConfig::load_lenient(),
     )?;
     let catalog = rimz::agents::LoginCatalog::room_view(&machine_config.accounts).0;
-    let selector = lane_selector(
-        scope,
-        from_pr.map(|target| target.number),
-        workspace.worktree_root == workspace.project_root,
-    );
+    let selector = lane_selector(scope, workspace.worktree_root == workspace.project_root);
     let scoped = matches!(selector, LaneResumeSelector::Scope(_));
     let action = match plan_lane_resume(
         LaneResumeRequest {
@@ -871,16 +866,11 @@ pub(super) fn resume_lane(
     }
 }
 
-fn lane_selector(
-    scope: Option<String>,
-    from_pr: Option<u64>,
-    at_project_root: bool,
-) -> LaneResumeSelector {
-    match (scope, from_pr, at_project_root) {
-        (_, Some(number), _) => LaneResumeSelector::PullRequest(number),
-        (Some(scope), None, _) => LaneResumeSelector::Scope(scope),
-        (None, None, true) => LaneResumeSelector::List,
-        (None, None, false) => LaneResumeSelector::Current,
+fn lane_selector(scope: Option<String>, at_project_root: bool) -> LaneResumeSelector {
+    match (scope, at_project_root) {
+        (Some(scope), _) => LaneResumeSelector::Scope(scope),
+        (None, true) => LaneResumeSelector::List,
+        (None, false) => LaneResumeSelector::Current,
     }
 }
 
@@ -895,7 +885,6 @@ pub(super) fn local_worktrees(workspace: &rimz::ResolvedWorkspace) -> Result<Vec
                 name: entry.marker.name,
                 path: rimz::utils::path::normalize_path_lexical(&entry.path),
                 branch: entry.branch,
-                from_pr: entry.marker.from_pr,
             })
         })
         .collect()
@@ -1199,17 +1188,10 @@ mod tests {
     #[test]
     fn selector_translation_preserves_cli_precedence() {
         assert_eq!(
-            lane_selector(Some("docs".to_owned()), Some(42), true),
-            LaneResumeSelector::PullRequest(42)
-        );
-        assert_eq!(
-            lane_selector(Some("docs".to_owned()), None, true),
+            lane_selector(Some("docs".to_owned()), true),
             LaneResumeSelector::Scope("docs".to_owned())
         );
-        assert_eq!(lane_selector(None, None, true), LaneResumeSelector::List);
-        assert_eq!(
-            lane_selector(None, None, false),
-            LaneResumeSelector::Current
-        );
+        assert_eq!(lane_selector(None, true), LaneResumeSelector::List);
+        assert_eq!(lane_selector(None, false), LaneResumeSelector::Current);
     }
 }

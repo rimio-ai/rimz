@@ -537,8 +537,6 @@ impl<'a> Fire<'a> {
             &self.config.agents.worktree,
             Some(name),
             None,
-            None,
-            None,
             crate::worktree::LaunchBase::Configured,
         )
         .with_context(placing)?;

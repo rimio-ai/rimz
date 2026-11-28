@@ -9,85 +9,30 @@ pub fn resolve_launch_checkout(
     workspace: &crate::ResolvedWorkspace,
     config: &crate::config::MachineConfig,
     worktree: Option<&str>,
-    from_pr: Option<&crate::forge::PrTarget>,
     cwd: Option<&std::path::Path>,
     base: crate::worktree::LaunchBase,
     interaction: &mut dyn Interaction,
 ) -> Result<Option<crate::worktree::LaunchCheckout>> {
-    if worktree.is_some() || from_pr.is_some() {
+    if worktree.is_some() {
         config.require_readable_core("create a worktree")?;
     }
     let config = &config.agents.worktree;
-    let checkout = crate::worktree::resolve_launch_checkout(
-        workspace, config, worktree, from_pr, None, cwd, base,
-    );
-    settle_launch_checkout(
-        workspace,
-        config,
-        worktree,
-        from_pr,
-        cwd,
-        base,
-        checkout,
-        interaction,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn settle_launch_checkout(
-    workspace: &crate::ResolvedWorkspace,
-    config: &crate::config::WorktreeConfig,
-    worktree: Option<&str>,
-    from_pr: Option<&crate::forge::PrTarget>,
-    cwd: Option<&std::path::Path>,
-    base: crate::worktree::LaunchBase,
-    checkout: crate::worktree::Result<crate::worktree::LaunchCheckout>,
-    interaction: &mut dyn Interaction,
-) -> Result<Option<crate::worktree::LaunchCheckout>> {
-    let launch = match checkout {
-        Ok(launch) => launch,
-        Err(err @ crate::worktree::WorktreeErr::PrBranchDiverged { .. }) => {
-            let Some(choice) = interaction.pr_branch(&err)? else {
-                interaction.notice(Notice::Warning("Launch aborted; nothing changed."))?;
-                return Ok(None);
-            };
-            crate::worktree::resolve_launch_checkout(
-                workspace,
-                config,
-                worktree,
-                from_pr,
-                Some(choice),
-                cwd,
-                base,
-            )?
-        }
-        Err(crate::worktree::WorktreeErr::Unmarked { name, .. }) if from_pr.is_none() => {
-            let launch =
-                crate::worktree::resolve_unmanaged_launch_checkout(workspace, config, &name)?;
-            if !interaction.unmanaged_checkout(&name, &launch.cwd)? {
-                interaction.notice(Notice::Warning("Launch aborted; nothing changed."))?;
-                return Ok(None);
+    let launch =
+        match crate::worktree::resolve_launch_checkout(workspace, config, worktree, cwd, base) {
+            Ok(launch) => launch,
+            Err(crate::worktree::WorktreeErr::Unmarked { name, .. }) => {
+                let launch =
+                    crate::worktree::resolve_unmanaged_launch_checkout(workspace, config, &name)?;
+                if !interaction.unmanaged_checkout(&name, &launch.cwd)? {
+                    interaction.notice(Notice::Warning("Launch aborted; nothing changed."))?;
+                    return Ok(None);
+                }
+                launch
             }
-            launch
-        }
-        Err(err) => return Err(err.into()),
-    };
-    if let Some(pr) = from_pr.filter(|_| launch.reused) {
-        interaction.notice(Notice::Warning(&format!(
-            "reusing worktree `{}` at {} (PR #{} head branch `{}`)",
-            launch.worktree_name.as_deref().unwrap_or_default(),
-            launch.cwd.display(),
-            pr.number,
-            launch.branch.as_deref().unwrap_or_default(),
-        )))?;
-    }
+            Err(err) => return Err(err.into()),
+        };
     if let Some(marker) = &launch.created {
         record_creation(workspace, marker);
-    }
-    if let Some(reason) = launch.review_only_reason.as_deref() {
-        interaction.notice(Notice::Warning(&format!(
-            "review-only checkout ({reason}); pushes are not configured — install gh/tea for a pushable checkout",
-        )))?;
     }
     if let Some(stale) = &launch.stale_base {
         interaction.notice(Notice::Warning(&format!(
