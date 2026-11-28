@@ -693,9 +693,11 @@ impl Room for WorkflowRoom {
         )
     }
 
-    fn book(&self, _run: &WorkflowRunId, _object: &Value) -> std::result::Result<String, String> {
-        Err("a run's `schedule` call books nothing yet: book the task from an agent's `schedule` tool"
-            .to_owned())
+    fn book(&self, run: &WorkflowRunId, object: &Value) -> std::result::Result<String, String> {
+        let record = crate::store::workflow_run::load(&self.state.workflow_run(run))
+            .map_err(|error| format!("{error:#}"))?
+            .ok_or_else(|| format!("no record of run {run}"))?;
+        crate::mcp_tools::book_for_run(&record.checkout, &record.starter, object.clone())
     }
 
     fn installed(&self, name: &str) -> Option<PathBuf> {

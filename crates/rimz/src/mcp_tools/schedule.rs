@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use serde_json::Value;
 
 use super::Tools;
 use super::room::Room;
@@ -26,8 +27,9 @@ use crate::harness::schedule::{self, TaskShape, shell_task, timer_units};
 use crate::harness::spec::Cell;
 use crate::launcher::LaunchOverrides;
 use crate::launcher::workflow_start;
-use crate::mcp::catalog::{Booking, ScheduleTarget, WorkflowArgs};
+use crate::mcp::catalog::{Booking, Call, ScheduleTarget, TOOLS, WorkflowArgs};
 use crate::mcp::{Answer, Failure};
+use crate::store::workflow_run::Starter;
 
 /// What a booker hears of a fire: each one's outcome, as a message.
 const REPORT: &str = "a message to you follows each fire; `tasks` lists it and `stop` removes it";
@@ -62,7 +64,6 @@ struct Launch {
 
 /// Book `booking` in the caller's room, owned by the caller.
 pub(super) fn book(tools: &Tools, booking: &Booking) -> Result<Answer, Failure> {
-    let args = &booking.schedule;
     let room = Room::open(&tools.dir(None)?)?;
     let rows = room
         .store
@@ -73,11 +74,83 @@ pub(super) fn book(tools: &Tools, booking: &Booking) -> Result<Answer, Failure> 
             .with_hint("serve this tool to an agent RimZ launched in this room")
     })?;
     let machine = MachineConfig::load_lenient();
+    let booked_by = agent_chain(&rows.agents, booker, &machine)?;
+    let start = book_as(tools, &room, &machine, booking, booked_by)?;
+    Ok(Answer::data(&start))
+}
+
+/// Book the `schedule` call `object` of a workflow run working in `checkout` as this tool books
+/// it, for the run's `starter`: an agent as that agent's own call would, a loop fire with the
+/// booking chain the fire's launches carry, and a hand start with no booker, as `rimz loop add`
+/// books. The booking's id, or the sentence that refuses it.
+pub(crate) fn book_for_run(
+    checkout: &Path,
+    starter: &Starter,
+    object: Value,
+) -> std::result::Result<String, String> {
+    let booked = || -> Result<Start, Failure> {
+        let tools = Tools {
+            start_dir: checkout.to_owned(),
+            pinned_room: None,
+            follower: None,
+        };
+        let booking = match TOOLS.iter().find(|tool| tool.name == "schedule") {
+            Some(tool) => match tool.call(object) {
+                Ok(Call::Schedule(booking)) => booking,
+                Ok(_) => return Err(Failure::new("the `schedule` tool parsed another call")),
+                Err(error) => return Err(Failure::new(error.to_string())),
+            },
+            None => return Err(Failure::new("the tool catalog lists no `schedule` tool")),
+        };
+        let room = Room::open(&tools.dir(None)?)?;
+        let machine = MachineConfig::load_lenient();
+        let booked_by = match starter {
+            Starter::Hand => Vec::new(),
+            Starter::Task { booked_by, .. } => booked_by.clone(),
+            Starter::Agent { kind, launch, .. } => {
+                let rows = room
+                    .store
+                    .runtime_projection(crate::RuntimeScope::Audit)
+                    .map_err(anyhow::Error::from)?;
+                let agent =
+                    crate::address::launch_row(&rows.agents, kind, launch).ok_or_else(|| {
+                        Failure::new("the agent that started this run is not in its room")
+                    })?;
+                agent_chain(&rows.agents, agent, &machine)?
+            }
+        };
+        book_as(&tools, &room, &machine, &booking, booked_by)
+    };
+    booked()
+        .map(|start| start.id)
+        .map_err(|failure| match failure.hint {
+            Some(hint) => format!("{}; {hint}", failure.error),
+            None => failure.error,
+        })
+}
+
+/// The booking chain of a booking `booker` makes, refused where a launch `booker` made would be.
+fn agent_chain(
+    agents: &[crate::agents::AgentState],
+    booker: &crate::agents::AgentState,
+    machine: &MachineConfig,
+) -> Result<Vec<LaunchedBy>, Failure> {
     refuse_chain_limit(booker, machine.agents.max_chain_length)?;
-    let booked_by = booking_chain(&rows.agents, booker);
+    Ok(booking_chain(agents, booker))
+}
+
+/// Book `booking` in `room` under the booking chain `booked_by`.
+fn book_as(
+    tools: &Tools,
+    room: &Room,
+    machine: &MachineConfig,
+    booking: &Booking,
+    booked_by: Vec<LaunchedBy>,
+) -> Result<Start, Failure> {
+    let args = &booking.schedule;
     crate::harness::name::validate_name(&args.name).map_err(anyhow::Error::from)?;
     let root = room.workspace.project_root.clone();
-    let launch = launch(tools, &room, &machine, booking)?;
+    let launch = launch(tools, room, machine, booking)?;
     let mut entry = TaskEntry {
         kind: Some(launch.kind),
         target: (launch.kind != LaunchKind::Shell).then(|| launch.target.clone()),
@@ -106,7 +179,7 @@ pub(super) fn book(tools: &Tools, booking: &Booking) -> Result<Answer, Failure> 
         booked_by,
         ..TaskEntry::default()
     };
-    set_trigger(&mut entry, args, &machine)?;
+    set_trigger(&mut entry, args, machine)?;
     if let Some(clauses) = &entry.when {
         let scope = when_scope(&entry);
         let place = WhenPlace {
@@ -134,14 +207,14 @@ pub(super) fn book(tools: &Tools, booking: &Booking) -> Result<Answer, Failure> 
     let mut warnings = launch.warnings;
     warnings.extend(idle_warning(booking));
     warnings.extend(timer_warning());
-    Ok(Answer::data(&Start {
+    Ok(Start {
         warnings,
         ..Start::running(
             TaskKind::Schedule,
             &args.name,
             report_sentence(&launch.kinds),
         )
-    }))
+    })
 }
 
 /// A fire resolves no caller, so a booking is refused where a direct launch from the booker
