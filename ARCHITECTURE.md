@@ -92,15 +92,14 @@ State is tiers of plain files, scoped by what each one outlives. [`disk/paths.rs
 workspace store         ~/.rimz/ws/<basename>-<hex>/
   one room's durable truth: the framed event log and the records beside it,
   plus the producer caches that survive a reboot
-  log/, records/, audit/, cache/, owned/, tmp/, shared/, team-notes/, automation-notes/,
+  log/, records/, audit/, cache/, owned/, tmp/, shared/, team-notes/,
   out/, locks/ group files by lifetime;
   every room flock lives in locks/, never cleared by reset or teardown
   room.lock: exclusive birth/reset claim, shared pane-supervisor lifetime holds
   workspace.json (layout: 2) and rimz remain room identity at the root
   records/lsp-usage.jsonl retains room-scoped query counts across broker restarts
-  owned/workflows/<run-id>/ holds live workflow records, inline runs' definitions and journals;
-  its work/ subtree is the node-writable workflow directory; an ended run's home
-  moves whole to owned/finished-workflows/<run-id>/ with its saved history.txt
+  owned/workflow-runs/<run-id>/ holds a workflow run's record, answer logs, journal, files,
+  steps, and results
 
 empty agent directories ~/.rimz/empty/<workspace-dir>/<candidate-handle>/
   persistent agent cwd, separate from temp units; retained session rows keep it

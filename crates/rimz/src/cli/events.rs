@@ -52,7 +52,8 @@ enum EventsSubcmd {
         #[arg(long)]
         signal: Option<SignalSelector>,
     },
-    /// Emit a durable signal to the loop tasks and active workflow runs that subscribe to it.
+    /// Emit a durable signal to the loop tasks subscribed to it, and wake each workflow run that
+    /// watches a condition.
     Emit {
         /// Lowercase dot-separated signal name.
         name: String,

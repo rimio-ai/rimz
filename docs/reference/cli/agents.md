@@ -408,7 +408,7 @@ Resolution checks live agents first, then retained agents under the same channel
 
 Peers launched by another agent are eligible: a child has a recorded parent, not merely a positive launch depth. Resume preserves the peer's recorded `launch_depth` and `launched_by`, so it does not reset the launch-chain budget. It does not reconnect the peer's `report_to` to its original launcher.
 
-A session still owned by a workflow step refuses with `rimz workflow restart <run> --continue`; a judge still answering its check refuses with `rimz workflow cancel <run>` as the way out. A former step agent resumes outside its old run: once admission succeeds, RimZ clears its workflow pin and prints `@<name> is now outside run <run>` before the resume receipt. An unreadable workflow record is not proof that the agent detached; RimZ warns and retains that pin.
+Resuming the launch of a step a workflow run still holds refuses, naming `rimz workflow cancel <run>` and then `rimz workflow resume <run>` as the way out.
 
 The session keeps its provider, working directory, channel, and saved launch posture, with its profile rendered from current definitions. Account selection is the same as lane resume: the room's selected account must share the session's history pool. Missing worktrees, unsupported resume CLIs, absent saved conversations, resume caps, unsupported prompt replacement, and unavailable or mismatched accounts refuse rather than launching fresh. A missing worktree also records the session ended. Success prints `resumed <kind>:<name> (<session-id>)` on stdout.
 
@@ -1161,7 +1161,7 @@ When the provider has no resume command or no recorded conversation, restart lau
 
 Closing the old pane ends the replaced session but not the agent: waits the agent armed for itself, its loop and team bindings, and its messages stay with it and reach the replacement. A restart that fails before the old pane closes leaves every row intact.
 
-Restarting a current workflow step agent uses `rimz workflow restart <run> --continue`, with a routing line before its receipt. This resets the step's visits and replaces its whole layout; it refuses rather than silently starting fresh when the conversation cannot resume. Restarting a former step agent is an ordinary agent restart, clears its old workflow pin, and prints that the agent is now outside that run. A workflow judge still answering its check refuses, as resume does. `--account` or `--no-continue` on a current step agent refuses and names `rimz workflow restart <run> --continue`. [`rimz teams restart`](./teams.md#drive-a-live-team) takes neither flag, carries no run over, checks no spend, and starts a fresh member with no `From: @rimz` section; its only continue is the leader's while no stage is open.
+Restarting the launch of a step a workflow run still holds hands the step over to the replacement. When the conversation cannot resume, or `--no-continue` would abandon an interrupted turn, the restart refuses, naming `rimz workflow cancel <run>` and then `rimz workflow resume <run>`. [`rimz teams restart`](./teams.md#drive-a-live-team) takes neither flag, carries no run over, checks no spend, and starts a fresh member with no `From: @rimz` section; its only continue is the leader's while no stage is open.
 
 #### `compact`
 

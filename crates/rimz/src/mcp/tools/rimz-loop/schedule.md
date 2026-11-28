@@ -9,7 +9,7 @@ Pick `trigger`; `value` is its argument:
 
 `at` fires once and removes the booking; a repeating clock never replays a missed fire, while a time that passed with no room open fires late. Before writing a `when` beyond `ci=passed,failed` or `pr=merged`, call `guide` with `conditions`.
 
-Required `arguments` keys by `tool`: `agent` (`profile`, `prompt`), `team` (`team`, `prompt`, plus top-level `worktree`; in a folder whose trust is undecided it waits at the trust prompt), `workflow` (`name`; no `input` or `detach`; without a `deadline` only its steps' timeouts bound a run), or `shell` (`command`; `timeout` defaults to the `loop.default-timeout` setting, else `2h`; no `input` or `check_in`).
+Required `arguments` keys by `tool`: `agent` (`profile`, `prompt`), `team` (`team`, `prompt`, plus top-level `worktree`; in a folder whose trust is undecided it waits at the trust prompt), `workflow` (`source` and `value`; no `detach`; without a `timeout` the run has no time limit of its own, and only each step's own bound applies), or `shell` (`command`; `timeout` defaults to the `loop.default-timeout` setting, else `2h`; no `input` or `check_in`).
 
 A booking reads `when` in your checkout (a `shell` booking in its `cwd`) and fires there unless `worktree` or `cwd` places it, and a fire whose checkout is gone fails: give one that writes files a `worktree`. Each file a prompt names must exist at the fire. A fire stays live until what it launched ends, an idle agent included; on a repeating booking, say in `arguments.prompt` when the session ends or set `overlap`.
 

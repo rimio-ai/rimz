@@ -73,7 +73,7 @@ To try one before its time, run `rimz loop fire sweep` ([See what a task did](#s
 
 A bare `-w` among the arguments gives each fire's launch a fresh worktree, as it does from a shell; the task's own `-w <name>` reuses one named tree for every fire. `loop add` refuses the two together when they name different trees. The receipt reads the launch back on a `launch:` line (the worktree, whether a prompt was found, and the time limit a `--timeout` sets), and warns when a repeating agent or team task leaves its agent idle with no `-p`, no `--overlap` policy and no `--once-per-checkout`, since that agent holds every later fire. The second example launches `recon`, a team you have defined or installed ([Teams](./teams.md) shows both); `loop add` refuses a team it cannot load.
 
-For an agent or team task, RimZ appends one line to the launched agent's prompt saying which task fired and why, such as ``Rule `ci-fix` fired here. ci.failed on feature #42 @88824c2``. An unattended agent then knows what happened without asking. A plain command, and each command or check of a workflow task's run, reads the same line from the `RIMZ_LOOP_TRIGGER` environment variable, `RIMZ_LOOP_TASK` holds the task's name, and `RIMZ_LOOP_FIRE` the id of this one fire. A workflow task's agent and message steps get the line at the end of their prompt or message, after any `--prompt` the task passes. A clock fire or a manual fire carries no such line, unless the manual fire names a signal with `--signal`.
+For an agent or team task, RimZ appends one line to the launched agent's prompt saying which task fired and why, such as ``Rule `ci-fix` fired here. ci.failed on feature #42 @88824c2``. An unattended agent then knows what happened without asking. A plain command, and each command of a workflow task's run, reads the same line from the `RIMZ_LOOP_TRIGGER` environment variable, `RIMZ_LOOP_TASK` holds the task's name, and `RIMZ_LOOP_FIRE` the id of this one fire. A workflow task's agent steps get the line at the end of their prompt. A clock fire or a manual fire carries no such line, unless the manual fire names a signal with `--signal`.
 
 A [workflow](./workflows.md) task (`--workflow <name>`) starts the deployed workflow's run as the task's own, and the fire's outcome is the run's. A `rimz workflow run` that a shell task's script runs starts an ordinary run instead, which carries the fire's id and reports to nobody.
 
@@ -95,7 +95,7 @@ Missed time is not made up in bulk. A new repeating task arms without firing, so
 
 ## Signals
 
-A clock is a guess about when something will happen. A signal is the event itself, and most signals need no wiring. The sidebar already polls the forge (GitHub or Gitea) for the pull request and CI result of each [worktree](./worktrees.md) branch in the room, the reporting hooks already know when an agent or a team changes state, and every workflow run reports its own moves. Each of those changes is a signal. A task fires on the state a signal reports with `--when` ([below](#wait-for-done-and-green)), a workflow session step hears signals through [`subscribe`](./workflows.md#hand-signals-to-a-session), and a team wakes its own members on one through [signal bindings](./teams.md#define-your-own-team).
+A clock is a guess about when something will happen. A signal is the event itself, and most signals need no wiring. The sidebar already polls the forge (GitHub or Gitea) for the pull request and CI result of each [worktree](./worktrees.md) branch in the room, the reporting hooks already know when an agent or a team changes state, and every workflow run reports its own moves. Each of those changes is a signal. A task fires on the state a signal reports with `--when` ([below](#wait-for-done-and-green)), and a team wakes its own members on one through [signal bindings](./teams.md#define-your-own-team).
 
 | Family | Signals | Fires when |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ A clock is a guess about when something will happen. A signal is the event itsel
 | `worktree` | `worktree.created`, `worktree.removed` | RimZ creates or removes a managed worktree. |
 | `agent` | `agent.started`, `agent.idle`, `agent.waiting`, `agent.failed`, `agent.ended` | One agent changes state. |
 | `team` | `team.idle`, `team.waiting`, `team.failed`, `team.ended`, `team.stage` | A [team](./teams.md) cohort settles, or its board changes stage. |
-| `workflow` | `workflow.moved`, `workflow.waiting`, `workflow.failed`, `workflow.ended` | A [workflow](./workflows.md) run moves to another node, starts to need you, fails, or ends. |
+| `workflow` | `workflow.moved`, `workflow.waiting`, `workflow.failed`, `workflow.ended` | A [workflow](./workflows.md) run moves to another step, starts to need you, fails, or ends. |
 
 The [loop reference](../reference/cli/loop.md#built-in-signals) gives the exact moment each one fires and the payload fields it carries.
 
