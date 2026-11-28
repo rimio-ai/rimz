@@ -19,12 +19,6 @@ impl Interaction for CliInteraction {
             |line| writeln!(render::err(), "{line}"),
         )
     }
-    fn pr_branch(
-        &mut self,
-        facts: &rimz::worktree::WorktreeErr,
-    ) -> Result<Option<rimz::worktree::PrBranchChoice>> {
-        super::resolve_pr_branch_choice(facts)
-    }
     fn unmanaged_checkout(&mut self, name: &str, cwd: &Path) -> Result<bool> {
         if !std::io::stdin().is_terminal() {
             return launcher::Unattended.unmanaged_checkout(name, cwd);

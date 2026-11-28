@@ -38,7 +38,7 @@ pub use own_lane::own_lane;
 
 pub use exclude::exclude_team_scratch;
 pub use landed_memo::LandedMemo;
-pub use pr::{ExternalPrHead, PrBranchChoice, PrBranchDivergence, create_from_pr};
+pub use pr::{ExternalPrHead, create_from_pr};
 
 const MARKER_FILE: &str = "rimz-worktree.json";
 const MARKER_VERSION: u32 = 4;
@@ -162,11 +162,11 @@ pub enum WorktreeErr {
         origin_repo: String,
     },
     #[error(
-        "worktree `{name}` was created from PR {existing:?}, not requested PR {requested}; use another --worktree name or remove it first"
+        "worktree `{name}` was created from PR {existing}, not requested PR {requested}; it holds the PR's branch, so launch into it with `rimz agents <spec> -w {name}`, or remove it with `rimz worktree remove {name}` and rerun `rimz worktree new --from-pr {requested}`"
     )]
     PrWorktreeMismatch {
         name: String,
-        existing: Option<u64>,
+        existing: u64,
         requested: u64,
     },
     #[error(
@@ -177,23 +177,8 @@ pub enum WorktreeErr {
         "local PR branch `{branch}` conflicts with the remote head ({detail}); resolve the local branch or pass --branch <name> for a review-only checkout"
     )]
     PrBranchConflict { branch: String, detail: String },
-    #[error(
-        "could not move local PR branch `{branch}` to the PR head in {}; commit or stash changes there first: {detail}",
-        holder.display()
-    )]
-    PrBranchAlignFailed {
-        branch: String,
-        holder: PathBuf,
-        detail: String,
-    },
     #[error("{head}")]
     PrExternal { head: ExternalPrHead },
-    #[error("local PR branch `{branch}` differs from the PR head: {divergence}; {}", pr::alignment_commands(branch, holder.as_deref()))]
-    PrBranchDiverged {
-        branch: String,
-        holder: Option<PathBuf>,
-        divergence: PrBranchDivergence,
-    },
     #[error("could not parse git output: {0}")]
     Parse(String),
     #[error(transparent)]

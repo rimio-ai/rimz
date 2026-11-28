@@ -592,6 +592,11 @@ fn antigravity_agent_started_launch_into_the_pr_holder_inherits_trust() {
         !env.home_root.join("project-worktrees/pr-1").exists(),
         "the holder is named, not a second tree cut"
     );
+    let marker =
+        rimz::worktree::read_marker_for_worktree(&env.home_root.join("project-worktrees/feature"))
+            .unwrap()
+            .unwrap();
+    assert_eq!(marker.from_pr, None, "the stop records no PR on the holder");
     crate::common::wait::register_calling_agent(&env);
     let log = env.home_root.join("mux.log");
     let output = env

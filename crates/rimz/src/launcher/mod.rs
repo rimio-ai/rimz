@@ -338,10 +338,6 @@ pub enum CohortChoice {
 
 pub trait Interaction {
     fn cross_repo(&mut self, workspace: &crate::ResolvedWorkspace) -> anyhow::Result<bool>;
-    fn pr_branch(
-        &mut self,
-        facts: &crate::worktree::WorktreeErr,
-    ) -> anyhow::Result<Option<crate::worktree::PrBranchChoice>>;
     fn unmanaged_checkout(&mut self, name: &str, cwd: &std::path::Path) -> anyhow::Result<bool>;
     fn closed_cohort(&mut self, cohort: ClosedCohort<'_>) -> anyhow::Result<CohortChoice>;
     fn notice(&mut self, notice: Notice<'_>) -> anyhow::Result<()>;
@@ -364,21 +360,6 @@ impl Interaction for Unattended {
             root.display(),
             root.display()
         );
-    }
-    fn pr_branch(
-        &mut self,
-        facts: &crate::worktree::WorktreeErr,
-    ) -> anyhow::Result<Option<crate::worktree::PrBranchChoice>> {
-        if matches!(
-            facts,
-            crate::worktree::WorktreeErr::PrBranchDiverged {
-                divergence: crate::worktree::PrBranchDivergence::Behind { .. },
-                ..
-            }
-        ) {
-            return Ok(Some(crate::worktree::PrBranchChoice::Remote));
-        }
-        anyhow::bail!("{facts}")
     }
     fn unmanaged_checkout(&mut self, name: &str, _cwd: &std::path::Path) -> anyhow::Result<bool> {
         anyhow::bail!(

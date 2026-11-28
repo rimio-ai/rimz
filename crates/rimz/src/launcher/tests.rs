@@ -1188,12 +1188,6 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         fn cross_repo(&mut self, _: &crate::ResolvedWorkspace) -> anyhow::Result<bool> {
             Ok(true)
         }
-        fn pr_branch(
-            &mut self,
-            _: &crate::worktree::WorktreeErr,
-        ) -> anyhow::Result<Option<crate::worktree::PrBranchChoice>> {
-            Ok(None)
-        }
         fn unmanaged_checkout(&mut self, _: &str, _: &std::path::Path) -> anyhow::Result<bool> {
             Ok(true)
         }
@@ -2749,12 +2743,6 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
     impl Interaction for AcceptAll {
         fn cross_repo(&mut self, _: &crate::ResolvedWorkspace) -> anyhow::Result<bool> {
             Ok(true)
-        }
-        fn pr_branch(
-            &mut self,
-            _: &crate::worktree::WorktreeErr,
-        ) -> anyhow::Result<Option<crate::worktree::PrBranchChoice>> {
-            Ok(None)
         }
         fn unmanaged_checkout(&mut self, _: &str, _: &std::path::Path) -> anyhow::Result<bool> {
             Ok(true)

@@ -12,9 +12,10 @@ use crate::forge;
 
 use super::{
     Checkout, CreatedWorktree, ExternalCheckout, FreshWorktree, MarkerProvenance, PushDestination,
-    Result, WorktreeCreateTarget, WorktreeErr, add_worktree, ensure_repo, git_network_output,
-    git_run, git_stdout, is_ancestor, list_worktrees, merge_tree, read_marker_for_worktree,
-    resolve_base_commit, resolve_branch, resolve_fresh_worktree, trunk_ref, write_marker,
+    Result, WorktreeCreateTarget, WorktreeErr, WorktreeMarker, add_worktree, discover_owned,
+    ensure_repo, git_network_output, git_run, git_stdout, is_ancestor, list_worktrees,
+    read_marker_for_worktree, resolve_base_commit, resolve_branch, resolve_fresh_worktree,
+    trunk_ref,
 };
 
 const PR_HEAD_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,96 +23,6 @@ const PR_HEAD_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 // room for ordinary remote latency and repository negotiation.
 const PR_FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 static TEMP_REF_NONCE: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrBranchChoice {
-    Local,
-    Remote,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PrBranchDivergence {
-    Behind {
-        behind: u32,
-    },
-    Rebased {
-        ahead: u32,
-        behind: u32,
-    },
-    Diverged {
-        ahead: u32,
-        behind: u32,
-        conflicts: bool,
-    },
-}
-
-fn classify_divergence(repo: &Path, local: &str, remote: &str) -> Result<PrBranchDivergence> {
-    let counts = git_stdout(
-        repo,
-        [
-            "rev-list",
-            "--left-right",
-            "--count",
-            &format!("{local}...{remote}"),
-        ],
-    )?;
-    let mut counts = counts.split_whitespace();
-    let mut count = || {
-        counts
-            .next()
-            .and_then(|value| value.parse::<u32>().ok())
-            .ok_or_else(|| WorktreeErr::Parse("invalid ahead/behind counts".into()))
-    };
-    let ahead = count()?;
-    let behind = count()?;
-    if is_ancestor(repo, local, remote) {
-        return Ok(PrBranchDivergence::Behind { behind });
-    }
-    let patches = git_stdout(
-        repo,
-        [
-            "log",
-            "--cherry-pick",
-            "--right-only",
-            "--no-merges",
-            &format!("{remote}...{local}"),
-        ],
-    )?;
-    if patches.is_empty() {
-        return Ok(PrBranchDivergence::Rebased { ahead, behind });
-    }
-    let conflicts = merge_tree(repo, local, remote).is_err();
-    Ok(PrBranchDivergence::Diverged {
-        ahead,
-        behind,
-        conflicts,
-    })
-}
-
-impl std::fmt::Display for PrBranchDivergence {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Behind { behind } => write!(f, "{behind} commits behind the PR head"),
-            Self::Rebased { ahead, behind } => write!(
-                f,
-                "the PR head was rebased: {ahead} local commits are all contained in it ({behind} PR commits are not local)"
-            ),
-            Self::Diverged {
-                ahead,
-                behind,
-                conflicts,
-            } => write!(
-                f,
-                "{ahead} local commits are not in the PR head ({behind} PR commits are not local); they {}",
-                if *conflicts {
-                    "conflict"
-                } else {
-                    "merge cleanly"
-                }
-            ),
-        }
-    }
-}
 
 /// A pull request head that is on no branch of `origin`: code that is not the user's own, so a
 /// checkout holds it only on the caller's confirmation.
@@ -152,33 +63,6 @@ impl std::fmt::Display for ExternalPrHead {
     }
 }
 
-pub(super) fn alignment_commands(branch: &str, holder: Option<&Path>) -> String {
-    let quote = |value: &str| {
-        shlex::Quoter::new()
-            .allow_nul(true)
-            .quote(value)
-            .expect("allow_nul disables the quoter's only error")
-            .into_owned()
-    };
-    let remote = quote(&format!("origin/{branch}"));
-    let branch = quote(branch);
-    let take_remote = match holder {
-        Some(path) => format!(
-            "git -C {} reset --keep {remote}",
-            quote(&path.to_string_lossy())
-        ),
-        None => format!("git branch -f {branch} {remote}"),
-    };
-    let changes = if holder.is_some() {
-        " (commit or stash changes there first)"
-    } else {
-        ""
-    };
-    format!(
-        "take the PR head with `{take_remote}`{changes}, or push the local tip with `git push origin {branch}`; then rerun, or rerun in a terminal to choose"
-    )
-}
-
 struct PrContext<'a> {
     hooks: &'a WorktreeHooks,
     number: u64,
@@ -187,30 +71,36 @@ struct PrContext<'a> {
     refspec: String,
 }
 
-/// Check `pr` out into a tree, or reuse the tree that holds it. A head on no branch of `origin`
-/// refuses with [`WorktreeErr::PrExternal`] unless `external` carries the caller's confirmation,
-/// which the tree's marker then records.
-#[allow(clippy::too_many_arguments)]
+/// Check `pr` out into a new tree, or name the tree that already holds it, which checks nothing.
+/// A new tree's head on no branch of `origin` refuses with [`WorktreeErr::PrExternal`] unless
+/// `external` carries the caller's confirmation, which the tree's marker then records.
 pub fn create_from_pr(
     repo_root: &Path,
     config: &WorktreeConfig,
     pr: &forge::PrTarget,
     name: Option<&str>,
     branch: Option<&str>,
-    choice: Option<PrBranchChoice>,
     external: Option<ExternalCheckout>,
 ) -> Result<CreatedWorktree> {
     config.hooks.validate()?;
     ensure_repo(repo_root)?;
-    let default_name = format!("pr-{}", pr.number);
-    let target =
-        resolve_fresh_worktree(repo_root, config, name, Some(default_name.as_str()), false);
     let requested = name.map(super::parse_requested_name).transpose()?;
     let review_branch = branch.or(requested.as_ref().and_then(|name| name.branch.as_deref()));
 
     let remote = origin_remote(repo_root, pr.number)?;
     let remote_repo = forge::RemoteRepo::parse(&remote);
     validate_pr_origin(pr, &remote, remote_repo.as_ref())?;
+    // A tree recording the PR is named whatever NAME or --branch asks for, before the forge
+    // CLI or a fetch.
+    if let Some(owned) = discover_owned(repo_root)?
+        .into_iter()
+        .find(|owned| owned.marker.from_pr == Some(pr.number))
+    {
+        return Ok(existing_tree(owned.marker));
+    }
+    let default_name = format!("pr-{}", pr.number);
+    let target =
+        resolve_fresh_worktree(repo_root, config, name, Some(default_name.as_str()), false);
     let remote_forge = pr.forge.unwrap_or_else(|| {
         remote_repo
             .as_ref()
@@ -274,16 +164,23 @@ pub fn create_from_pr(
     };
 
     if same_repo {
-        same_repo_checkout(
-            repo_root,
-            target,
-            &context,
-            head.branch,
-            requested.as_ref().map(|name| name.name.as_str()),
-            choice,
-        )
+        same_repo_checkout(repo_root, target, &context, head.branch)
     } else {
         fork_checkout(repo_root, require_fresh(target)?, &context, head, external)
+    }
+}
+
+/// The tree a PR checkout names instead of creating one: reported as reused, left as it is.
+fn existing_tree(marker: WorktreeMarker) -> CreatedWorktree {
+    CreatedWorktree {
+        stale_base: None,
+        trunk_fetch: None,
+        marker,
+        reused: true,
+        included: 0,
+        linked: 0,
+        push_destination: None,
+        review_only_reason: None,
     }
 }
 
@@ -353,15 +250,19 @@ fn review_only_checkout(
     Ok(created)
 }
 
+/// Names the checkout already holding the PR's branch, refusing one RimZ cannot hand on, before
+/// any fetch; with no holder, fetches the head and creates the tree on the branch.
 fn same_repo_checkout(
     repo_root: &Path,
     target: Result<WorktreeCreateTarget>,
     context: &PrContext<'_>,
     branch: String,
-    requested_name: Option<&str>,
-    choice: Option<PrBranchChoice>,
 ) -> Result<CreatedWorktree> {
     validate_pr_branch(repo_root, context.number, &branch)?;
+    if let Some((path, main)) = branch_worktree(repo_root, &branch)? {
+        return holder_tree(&path, main, branch, context.number);
+    }
+    let fresh = require_fresh(target)?;
     let remote_ref = format!("origin/{branch}");
     let fetch_refspec = format!("+refs/heads/{branch}:refs/remotes/{remote_ref}");
     git_network_output(
@@ -377,78 +278,16 @@ fn same_repo_checkout(
     )
     .map_err(pr_fetch_err(context.number, &context.remote))?;
     let remote_head = git_stdout(repo_root, ["rev-parse", remote_ref.as_str()])?;
-    let holder = branch_worktree(repo_root, &branch)?;
-    let marker = match holder.as_ref() {
-        Some((path, main)) => {
-            if *main {
-                return Err(WorktreeErr::PrBranchConflict {
-                    branch,
-                    detail: format!(
-                        "it is checked out in the main checkout at {}; switch that checkout to another branch",
-                        path.display()
-                    ),
-                });
-            }
-            let marker = read_marker_for_worktree(path)?.ok_or_else(|| WorktreeErr::PrBranchConflict { branch: branch.clone(), detail: format!("it is checked out at {}, which RimZ does not manage; free the branch there or remove that checkout", path.display()) })?;
-            if marker
-                .from_pr
-                .is_some_and(|number| number != context.number)
-            {
-                return Err(WorktreeErr::PrWorktreeMismatch {
-                    name: marker.name,
-                    existing: marker.from_pr,
-                    requested: context.number,
-                });
-            }
-            if requested_name.is_some_and(|name| name != marker.name) {
-                return Err(WorktreeErr::PrBranchConflict {
-                    branch,
-                    detail: format!(
-                        "it is checked out at {}; omit -w, or pass -w {}",
-                        path.display(),
-                        marker.name
-                    ),
-                });
-            }
-            Some(marker)
-        }
-        None => None,
-    };
-    // Validate the destination before a choice can move a branch.
-    let fresh = if holder.is_none() {
-        Some(require_fresh(target)?)
-    } else {
-        None
-    };
     let provenance = pr_marker_provenance(repo_root, &remote_head, context.number);
-    let checkout = match prepare_local_pr_branch(
-        repo_root,
-        &branch,
-        &remote_ref,
-        &remote_head,
-        holder.as_ref().map(|(path, _)| path.as_path()),
-        choice,
-    )? {
+    // A tree that took the branch while the fetch ran stops the checkout as one that held it
+    // before, so the branch is not moved under that tree's files.
+    if let Some((path, main)) = branch_worktree(repo_root, &branch)? {
+        return holder_tree(&path, main, branch, context.number);
+    }
+    let checkout = match prepare_local_pr_branch(repo_root, &branch, &remote_ref, &remote_head)? {
         LocalPrBranch::New => Checkout::Tracking(&remote_ref),
         LocalPrBranch::Existing => Checkout::Existing,
     };
-    if let Some(mut marker) = marker {
-        if marker.from_pr.is_none() {
-            marker.from_pr = Some(context.number);
-            write_marker(&marker.worktree_path, &marker)?;
-        }
-        return Ok(CreatedWorktree {
-            stale_base: None,
-            trunk_fetch: None,
-            marker,
-            reused: true,
-            included: 0,
-            linked: 0,
-            push_destination: None,
-            review_only_reason: None,
-        });
-    }
-    let fresh = fresh.expect("a checkout without a holder has a validated fresh destination");
     add_worktree(
         repo_root,
         fresh.name,
@@ -458,6 +297,35 @@ fn same_repo_checkout(
         checkout,
         context.hooks,
     )
+}
+
+/// The answer for a PR whose head branch a tree has checked out: that tree when RimZ manages
+/// it and it records no other PR, else the refusal that names the holder.
+fn holder_tree(path: &Path, main: bool, branch: String, number: u64) -> Result<CreatedWorktree> {
+    if main {
+        return Err(WorktreeErr::PrBranchConflict {
+            branch,
+            detail: format!(
+                "it is checked out in the main checkout at {}; switch that checkout to another branch",
+                path.display()
+            ),
+        });
+    }
+    let marker = read_marker_for_worktree(path)?.ok_or_else(|| WorktreeErr::PrBranchConflict {
+        branch: branch.clone(),
+        detail: format!(
+            "it is checked out at {}, which RimZ does not manage; free the branch there or remove that checkout",
+            path.display()
+        ),
+    })?;
+    if let Some(existing) = marker.from_pr.filter(|other| *other != number) {
+        return Err(WorktreeErr::PrWorktreeMismatch {
+            name: marker.name,
+            existing,
+            requested: number,
+        });
+    }
+    Ok(existing_tree(marker))
 }
 
 fn fork_checkout(
@@ -728,39 +596,36 @@ enum LocalPrBranch {
     Existing,
 }
 
+/// Readies the unheld local `branch` for a new tree: absent, the tree creates it tracking
+/// `remote_ref`; at or behind the PR head, it moves forward to the head; with commits the head
+/// lacks, it refuses before anything moves.
 fn prepare_local_pr_branch(
     repo_root: &Path,
     branch: &str,
     remote_ref: &str,
     remote_head: &str,
-    holder: Option<&Path>,
-    choice: Option<PrBranchChoice>,
 ) -> Result<LocalPrBranch> {
     let Some(local_head) = local_branch_tip(repo_root, branch) else {
         return Ok(LocalPrBranch::New);
     };
     if local_head != remote_head {
-        let divergence = classify_divergence(repo_root, &local_head, remote_head)?;
-        let Some(choice) = choice else {
-            return Err(WorktreeErr::PrBranchDiverged {
+        if !is_ancestor(repo_root, &local_head, remote_head) {
+            return Err(WorktreeErr::PrBranchConflict {
                 branch: branch.to_owned(),
-                holder: holder.map(Path::to_path_buf),
-                divergence,
+                detail: "it has commits the PR head lacks; rename or delete it, or check it out yourself"
+                    .to_owned(),
             });
-        };
-        if choice == PrBranchChoice::Remote {
-            if let Some(path) = holder {
-                git_run(path, ["reset", "--keep", remote_ref]).map_err(|err| {
-                    WorktreeErr::PrBranchAlignFailed {
-                        branch: branch.to_owned(),
-                        holder: path.to_path_buf(),
-                        detail: err.to_string(),
-                    }
-                })?;
-            } else {
-                git_run(repo_root, ["branch", "-f", branch, remote_ref])?;
-            }
         }
+        let ref_name = format!("refs/heads/{branch}");
+        git_run(
+            repo_root,
+            [
+                "update-ref",
+                ref_name.as_str(),
+                remote_head,
+                local_head.as_str(),
+            ],
+        )?;
     }
     git_run(
         repo_root,
@@ -821,69 +686,6 @@ mod tests {
         assert_eq!(local_branch_tip(&repo, "feature"), Some(head));
     }
 
-    #[test]
-    fn classifies_behind_rebased_and_both_merge_outcomes() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path();
-        git_run(repo, ["init"]).unwrap();
-        git_run(repo, ["config", "user.name", "Test"]).unwrap();
-        git_run(repo, ["config", "user.email", "test@example.test"]).unwrap();
-        git_run(repo, ["commit", "--allow-empty", "-m", "base"]).unwrap();
-        let base = git_stdout(repo, ["rev-parse", "HEAD"]).unwrap();
-        std::fs::write(repo.join("patch"), "remote").unwrap();
-        git_run(repo, ["add", "."]).unwrap();
-        git_run(repo, ["commit", "-m", "patch"]).unwrap();
-        let remote = git_stdout(repo, ["rev-parse", "HEAD"]).unwrap();
-        assert_eq!(
-            classify_divergence(repo, &base, &remote).unwrap(),
-            PrBranchDivergence::Behind { behind: 1 }
-        );
-        git_run(repo, ["reset", "--hard", &base]).unwrap();
-        std::fs::write(repo.join("other"), "base").unwrap();
-        git_run(repo, ["add", "."]).unwrap();
-        git_run(repo, ["commit", "-m", "other"]).unwrap();
-        let local = git_stdout(repo, ["rev-parse", "HEAD"]).unwrap();
-        let before_clean = super::super::tests::object_files(repo);
-        assert_eq!(
-            classify_divergence(repo, &local, &remote).unwrap(),
-            PrBranchDivergence::Diverged {
-                ahead: 1,
-                behind: 1,
-                conflicts: false
-            }
-        );
-        let after_clean = super::super::tests::object_files(repo);
-        git_run(repo, ["cherry-pick", &remote]).unwrap();
-        let rebased = git_stdout(repo, ["rev-parse", "HEAD"]).unwrap();
-        assert_eq!(
-            classify_divergence(repo, &remote, &rebased).unwrap(),
-            PrBranchDivergence::Rebased {
-                ahead: 1,
-                behind: 2
-            }
-        );
-        git_run(repo, ["reset", "--hard", &base]).unwrap();
-        std::fs::write(repo.join("patch"), "local").unwrap();
-        git_run(repo, ["add", "."]).unwrap();
-        git_run(repo, ["commit", "-m", "conflict"]).unwrap();
-        let local = git_stdout(repo, ["rev-parse", "HEAD"]).unwrap();
-        let before_conflict = super::super::tests::object_files(repo);
-        assert_eq!(
-            classify_divergence(repo, &local, &remote).unwrap(),
-            PrBranchDivergence::Diverged {
-                ahead: 1,
-                behind: 1,
-                conflicts: true
-            }
-        );
-        let after_conflict = super::super::tests::object_files(repo);
-        assert_eq!(
-            [before_clean, before_conflict],
-            [after_clean, after_conflict],
-            "PR divergence checks must not add repository objects"
-        );
-    }
-
     /// A head on no branch of `origin` refuses until the caller confirms it, and the tree records
     /// the confirmation; once the head is a branch tip there, the checkout needs none.
     #[test]
@@ -904,11 +706,13 @@ mod tests {
         git_run(&repo, ["push", "origin", "HEAD:refs/pull/1/head"]).unwrap();
         git_run(&repo, ["reset", "--hard", "HEAD~1"]).unwrap();
         let config = WorktreeConfig::default();
-        let pr = forge::parse("1").unwrap();
-        let checkout =
-            |name, external| create_from_pr(&repo, &config, &pr, Some(name), None, None, external);
+        let checkout = |number, name, external| {
+            let pr = forge::parse(number).unwrap();
+            create_from_pr(&repo, &config, &pr, Some(name), None, external)
+        };
 
-        let refused = checkout("pr-1", None).expect_err("an external head needs a confirmation");
+        let refused =
+            checkout("1", "pr-1", None).expect_err("an external head needs a confirmation");
         assert_eq!(
             refused.to_string(),
             format!(
@@ -928,7 +732,7 @@ mod tests {
             confirmed_by: super::super::ConfirmedBy::Flag,
             agent: Some("young-cable".to_owned()),
         };
-        let created = checkout("pr-1", Some(confirmed.clone())).expect("confirmed checkout");
+        let created = checkout("1", "pr-1", Some(confirmed.clone())).expect("confirmed checkout");
         assert_eq!(created.marker.external, Some(confirmed.clone()));
         let path = created.marker.worktree_path;
         assert_eq!(git_stdout(&path, ["rev-parse", "HEAD"]).unwrap(), head);
@@ -938,12 +742,10 @@ mod tests {
             "the record is durable on the marker"
         );
 
-        git_run(
-            &repo,
-            ["push", "origin", &format!("{head}:refs/heads/feature")],
-        )
-        .unwrap();
-        let own = checkout("own", Some(confirmed)).expect("own checkout");
+        for refspec in ["refs/heads/feature", "refs/pull/2/head"] {
+            git_run(&repo, ["push", "origin", &format!("{head}:{refspec}")]).unwrap();
+        }
+        let own = checkout("2", "own", Some(confirmed)).expect("own checkout");
         assert_eq!(
             own.marker.external, None,
             "a branch tip on origin is the user's own"

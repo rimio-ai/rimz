@@ -42,13 +42,13 @@ pub struct WorktreeArgs {
 enum WorktreeSubcmd {
     /// Create a RimZ-owned worktree.
     New {
-        /// Name without `#`; `/` becomes `-` in the directory but stays in the branch. Omit for a generated name (or the PR's tree with --from-pr).
+        /// Name without `#`; `/` becomes `-` in the directory but stays in the branch. Omit for a generated name (`pr-<N>` with --from-pr).
         #[arg(value_name = "NAME")]
         name: Option<String>,
         /// Base: `head` (main checkout's HEAD, default unless [agents.worktree] base is set), `fresh` (origin/HEAD as last fetched), or any ref.
         #[arg(long, value_parser = parse_base)]
         base: Option<WorktreeBase>,
-        /// Create the worktree from a pull request number or URL.
+        /// Create a new worktree from a pull request number or URL; when a tree already records the PR or holds its branch, name that tree instead and change nothing.
         #[arg(long = "from-pr", value_name = "PR", value_parser = rimz::forge::parse, conflicts_with = "base")]
         from_pr: Option<rimz::forge::PrTarget>,
         /// Branch to create instead of `<name>`.
@@ -223,26 +223,18 @@ fn new_worktree(
         }
     }
     let created = if let Some(pr) = from_pr.as_ref() {
-        let create = |choice, external| {
+        let create = |external| {
             rimz::worktree::create_from_pr(
                 &workspace.project_root,
                 config,
                 pr,
                 name.as_deref(),
                 branch.as_deref(),
-                choice,
                 external,
             )
         };
-        match create(None, None) {
+        match create(None) {
             Ok(created) => created,
-            Err(err @ rimz::worktree::WorktreeErr::PrBranchDiverged { .. }) => {
-                let Some(choice) = super::resolve_pr_branch_choice(&err)? else {
-                    writeln!(render::err(), "nothing changed.")?;
-                    return Ok(());
-                };
-                create(Some(choice), None)?
-            }
             Err(rimz::worktree::WorktreeErr::PrExternal { head }) => {
                 let agent = rimz::launcher::context::resolve_caller(&store)?.map(|caller| {
                     caller
@@ -253,13 +245,10 @@ fn new_worktree(
                     writeln!(render::err(), "nothing changed.")?;
                     return Ok(());
                 };
-                create(
-                    None,
-                    Some(ExternalCheckout {
-                        confirmed_by,
-                        agent,
-                    }),
-                )?
+                create(Some(ExternalCheckout {
+                    confirmed_by,
+                    agent,
+                }))?
             }
             Err(err) => return Err(err.into()),
         }
@@ -383,7 +372,22 @@ fn report_created(created: &rimz::worktree::CreatedWorktree, created_hook_ran: b
     } else {
         writeln!(out, "  branch : {}, from {base}", marker.branch)?;
     }
+    let source = marker.external.as_ref().map(|external| {
+        let how = match external.confirmed_by {
+            ConfirmedBy::Prompt => "confirmed at the prompt",
+            ConfirmedBy::Flag => "allowed by --allow-external",
+        };
+        let agent = external
+            .agent
+            .as_deref()
+            .map(|agent| format!(" from @{agent}"))
+            .unwrap_or_default();
+        format!("  source : external, {how}{agent}")
+    });
     if created.reused {
+        if let Some(source) = source.as_deref() {
+            writeln!(out, "{source}")?;
+        }
         writeln!(
             out,
             "  next   : rimz agents <spec> -w {}    or    rimz worktree cd {}",
@@ -406,17 +410,8 @@ fn report_created(created: &rimz::worktree::CreatedWorktree, created_hook_ran: b
             "  review : review-only checkout ({reason}); pushes are not configured — install gh/tea for a pushable checkout"
         )?;
     }
-    if let Some(external) = marker.external.as_ref() {
-        let how = match external.confirmed_by {
-            ConfirmedBy::Prompt => "confirmed at the prompt",
-            ConfirmedBy::Flag => "allowed by --allow-external",
-        };
-        let agent = external
-            .agent
-            .as_deref()
-            .map(|agent| format!(" from @{agent}"))
-            .unwrap_or_default();
-        writeln!(out, "  source : external, {how}{agent}")?;
+    if let Some(source) = source {
+        writeln!(out, "{source}")?;
     }
     if created.included > 0 {
         writeln!(
