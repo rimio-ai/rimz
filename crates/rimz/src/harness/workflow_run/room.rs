@@ -104,8 +104,8 @@ pub(crate) trait Room {
     /// The directory of the installed workflow `name`.
     fn installed(&self, name: &str) -> Option<PathBuf>;
     /// What the environment of each command of the run `record` adds, beside the step's own:
-    /// a task-started run's fire and room pin. Read under the lock, so it reads only the record
-    /// and the room's workspace record.
+    /// the room's pin and saved terminal PATH, and a task-started run's fire. Read under the
+    /// lock, so it reads only the record and the room's workspace record.
     fn env(&self, record: &Record) -> Vec<(String, String)> {
         let _ = record;
         Vec::new()

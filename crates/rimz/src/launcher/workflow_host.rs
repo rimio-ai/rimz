@@ -708,6 +708,16 @@ impl Room for WorkflowRoom {
         use crate::harness::loop_task::{
             LOOP_BOOKED_BY_ENV, LOOP_FIRE_ENV, LOOP_ON_ENV, LOOP_TASK_ENV, LOOP_TRIGGER_ENV,
         };
+        let mut env = Vec::new();
+        // Whichever process advances the run, its commands run pinned to the room and on the
+        // PATH the room's terminal saved, as a hook's or a timer's process need not have it.
+        if let Ok(room) = crate::workspace::record::read(&self.state.workspace_record) {
+            env.extend(crate::workspace::pin_env(
+                &self.state.workspace_id,
+                &room.project_root,
+            ));
+            env.extend(room.terminal_path.map(|path| ("PATH".to_owned(), path)));
+        }
         let Starter::Task {
             task,
             fire,
@@ -717,20 +727,16 @@ impl Room for WorkflowRoom {
             ..
         } = &record.starter
         else {
-            return Vec::new();
+            return env;
         };
-        let mut env = vec![
+        env.extend([
             (LOOP_FIRE_ENV.to_owned(), fire.to_string()),
             (LOOP_TASK_ENV.to_owned(), task.clone()),
             (
                 crate::workspace::ENV_WORKTREE_PATH.to_owned(),
                 record.checkout.display().to_string(),
             ),
-        ];
-        // A fire's runner drops the room pin, which its commands get back from the room.
-        if let Ok(root) = self.project_root() {
-            env.extend(crate::workspace::pin_env(&self.state.workspace_id, &root));
-        }
+        ]);
         env.extend(
             evidence
                 .clone()

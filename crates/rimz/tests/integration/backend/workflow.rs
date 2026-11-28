@@ -2,7 +2,9 @@ use std::fs;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::common::{Env, path_with_front, write_fake_login_shell, write_path_shim};
+use crate::common::{
+    CommandTimeoutExt, Env, path_with_front, write_fake_login_shell, write_path_shim,
+};
 use rimz::agents::{AgentLifecycleObservation, LifecycleSignal};
 use rimz::mux::{MuxBackend, PaneListOptions, PaneReadConsistency};
 use rimz::store::workflow_run::Ending;
@@ -285,4 +287,71 @@ pub(super) fn check_agent_step(
         assert_eq!(result, expected, "{call}");
         closed(&cell);
     }
+}
+
+/// A run's command runs on the PATH the room started with, whichever process advanced the run:
+/// `workflow run` here runs from the test process, whose PATH lacks the command's directory, as
+/// a tmux server's or a hook's can. `attach` holds a client on the room `command` starts.
+pub(super) fn check_command_runs_on_the_room_path<G>(
+    env: &Env,
+    command: impl Fn() -> Command,
+    attach: impl FnOnce() -> G,
+) {
+    let bin = env.home_root.join("room-bin");
+    let ran = env.home_root.join("room-path-check.ran");
+    write_path_shim(
+        &bin,
+        "room-path-check",
+        &format!(
+            "printf '%s' \"$PATH\" > {}",
+            shlex::try_quote(ran.to_str().unwrap()).unwrap()
+        ),
+    );
+    command()
+        .env("PATH", path_with_front(&bin))
+        .args(["start", "--no-attach"])
+        .assert_success_within_timeout("start the room on the PATH with the check");
+    let _client = attach();
+    let dir = env.rimz_home().join("workflows/room-path");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("workflow.js"),
+        "export const meta = { name: 'room-path', description: 'One command' }\n\
+         return await shell({ command: 'room-path-check' })\n",
+    )
+    .unwrap();
+    let output = command()
+        .args(["workflow", "run", "room-path"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "workflow run: {output:?}");
+    let id: rimz::ids::WorkflowRunId = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap_or_else(|| panic!("the receipt names the run: {output:?}"))
+        .parse()
+        .unwrap();
+    let state = env.state_path_for(&env.project_root);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let ending = loop {
+        let record = rimz::store::workflow_run::load(&state.workflow_run(&id))
+            .unwrap()
+            .unwrap();
+        if let Some(ended) = record.ended {
+            break ended.ending;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the command must settle the run: {record:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        (
+            matches!(ending, Ending::Done { .. }),
+            fs::read_to_string(&ran).ok()
+        ),
+        (true, Some(path_with_front(&bin).into_string().unwrap())),
+        "{ending:?}"
+    );
 }
