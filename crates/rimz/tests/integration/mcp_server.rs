@@ -1289,9 +1289,7 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
 /// A worktree whose cohort has closed refuses a plain launch, and the hint names what the called
 /// tool offers: `agent` has `fresh`, which then launches, and `team` does not.
 ///
-/// The seat never goes live, so the refusal comes from `worktree_entry::check`; a `from_pr` call
-/// skips that check and reaches the closed-cohort branch only for a seat that went live and ended,
-/// as `a_closed_pull_request_worktree_refusal_hints_a_retry_the_tool_accepts` shows.
+/// The seat never goes live, so the refusal comes from `worktree_entry::check`.
 #[cfg(unix)]
 #[test]
 fn a_closed_worktree_refusal_hints_in_the_called_tools_terms() {
@@ -1324,67 +1322,33 @@ fn a_closed_worktree_refusal_hints_in_the_called_tools_terms() {
     );
 }
 
-/// A pull request's worktree whose cohort has closed refuses a team seat or team launched with
-/// `from_pr`, and the hint names a retry the called tool accepts: `agent` cannot take `fresh`
-/// with `from_pr`, so its hint names the worktree, which then launches; `team` has no `fresh`.
+/// `agent` and `team` take no `from_pr`: a call carrying one is refused as an unknown field
+/// before anything launches.
 #[cfg(unix)]
 #[test]
-fn a_closed_pull_request_worktree_refusal_hints_a_retry_the_tool_accepts() {
-    use crate::common::git::{configure_github_origin_rewrite, publish_pr_ref};
-
+fn a_from_pr_call_is_refused_as_an_unknown_field() {
     let room = LayoutRoom::new();
-    publish_pr_ref(&room.env, "refs/pull/1/head");
-    configure_github_origin_rewrite(&room.env);
-    crate::common::write_path_shim(
-        &room.agent_bin,
-        "gh",
-        &format!("printf '%s\\n' '{}'", crate::common::gh_same_repo_head()),
-    );
     let mut server = room.serve("parent-launch");
-    let call = json!({"profile": "solo.lead", "prompt": "p", "from_pr": "1"});
-    let (opened, is_error) = server.answer(1, "agent", call.clone());
-    assert!(!is_error, "{opened}");
-    let agents = room.agents();
-    let seat = agents
-        .iter()
-        .find(|agent| agent.team.as_deref() == Some("solo"))
-        .expect("the seat's launch row");
-    let mut process = room.register(seat, "terminal_3");
-    process.kill().unwrap();
-    process.wait().unwrap();
-    let (refused, is_error) = server.answer(2, "agent", call);
-    assert!(is_error, "{refused}");
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("worktree `pr-1` "),
-        "{refused}"
-    );
-    assert_eq!(
-        refused["hint"],
-        json!(
-            "to start a new session in this worktree, call again with `worktree` \"pr-1\" and `fresh` in place of `from_pr`"
+    let before = room.agents().len();
+    for (id, tool, call) in [
+        (
+            1,
+            "agent",
+            json!({"profile": "solo.lead", "prompt": "p", "from_pr": "1"}),
         ),
-        "{refused}"
-    );
-    let retry = json!({"profile": "solo.lead", "prompt": "p", "worktree": "pr-1", "fresh": true});
-    let (relaunched, is_error) = server.answer(3, "agent", retry);
-    assert!(!is_error, "{relaunched}");
-
-    let (refused, is_error) = server.answer(
-        4,
-        "team",
-        json!({"team": "solo", "prompt": "p", "from_pr": "1"}),
-    );
-    assert!(is_error, "{refused}");
-    assert_eq!(
-        refused["hint"],
-        json!(
-            "`team` cannot start a new session in this worktree; name another `worktree` in place of `from_pr` to launch outside the pull request"
+        (
+            2,
+            "team",
+            json!({"team": "solo", "prompt": "p", "from_pr": "1"}),
         ),
-        "{refused}"
-    );
+    ] {
+        let (refused, is_error) = server.answer(id, tool, call);
+        assert!(is_error, "{refused}");
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.starts_with("invalid arguments: "), "{refused}");
+        assert!(error.contains("unknown field `from_pr`"), "{refused}");
+    }
+    assert_eq!(room.agents().len(), before, "nothing launched");
 }
 
 /// A caller whose recorded checkout is in another repository gets the tools' cross-repository
@@ -6193,33 +6157,24 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
         ),
         (
             5,
-            "to-pr-team",
+            "to-once-team",
             "in",
             "30m",
             "team",
-            json!({"team": "forge", "from_pr": "42", "prompt": "ship pr"}),
-            None,
+            json!({"team": "forge", "prompt": "ship once"}),
+            Some("once"),
         ),
         (
             6,
-            "to-pr-agent",
-            "cron",
-            "0 9 * * mon",
+            "to-once-seat",
+            "in",
+            "30m",
             "agent",
-            json!({"profile": "worker", "from_pr": "42", "prompt": "watch pr"}),
+            json!({"profile": "forge.coder", "prompt": "ship once seat"}),
             None,
         ),
         (
             7,
-            "to-pr-seat",
-            "in",
-            "30m",
-            "agent",
-            json!({"profile": "forge.coder", "from_pr": "42", "prompt": "ship pr seat"}),
-            None,
-        ),
-        (
-            8,
             "to-workflow",
             "cron",
             "0 9 * * mon",
@@ -6288,7 +6243,6 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
             "to-crew",
             vec!["--fresh", "--description=- daily crew", "- ship it"],
         ),
-        ("to-pr-agent", vec!["--from-pr=42", "watch pr"]),
         (
             "to-resting",
             vec![
@@ -6307,18 +6261,19 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
             rows[name]
         );
     }
-    let pr_team = &instances["to-pr-team"];
-    assert_eq!(pr_team.target.as_deref(), Some("forge"));
-    assert_eq!(pr_team.args, vec!["--from-pr=42", "ship pr"]);
-    assert_eq!(pr_team.worktree, None);
-    let pr_seat = &instances["to-pr-seat"];
-    assert_eq!(pr_seat.target.as_deref(), Some("forge.coder"));
-    assert_eq!(pr_seat.args, vec!["--from-pr=42", "ship pr seat"]);
-    assert_eq!(pr_seat.worktree, None);
+    let once_team = &instances["to-once-team"];
+    assert_eq!(once_team.target.as_deref(), Some("forge"));
+    assert_eq!(once_team.args, vec!["--fresh", "ship once"]);
+    assert_eq!(once_team.worktree.as_deref(), Some("once"));
+    let once_seat = &instances["to-once-seat"];
+    assert_eq!(once_seat.target.as_deref(), Some("forge.coder"));
+    assert_eq!(once_seat.args, vec!["ship once seat"]);
+    assert_eq!(once_seat.worktree, None);
     for (name, flag, row) in [
-        ("to-pr-team", "--team", pr_team),
-        ("to-pr-seat", "--agent", pr_seat),
+        ("to-once-team", "--team", once_team),
+        ("to-once-seat", "--agent", once_seat),
     ] {
+        let worktree = row.worktree.as_deref().map(|name| ["-w", name]);
         let check = env
             .rimz()
             .args([
@@ -6327,10 +6282,9 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
                 &format!("check-{name}"),
                 flag,
                 row.target.as_deref().unwrap(),
-                "--every",
-                "1h",
-                "--",
             ])
+            .args(worktree.iter().flatten())
+            .args(["--every", "1h", "--"])
             .args(&row.args)
             .output()
             .unwrap();
@@ -6341,7 +6295,6 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
         ("to-builder", "--agent"),
         ("to-builder-fresh", "--agent"),
         ("to-crew", "--team"),
-        ("to-pr-agent", "--agent"),
         ("to-workflow", "--workflow"),
         ("to-resting", "--agent"),
         ("to-timed-crew", "--team"),
@@ -6490,7 +6443,7 @@ fn a_schedule_carrying_cwd_name_agent_and_description_stores_a_row_the_command_a
     assert!(output.status.success(), "{tail:?}: {output:?}");
 
     // From a linked worktree, the "runs at the project root" warning appears only when the
-    // booking carries no place at all (`worktree`, `from_pr`, or `cwd`).
+    // booking carries no place at all (`worktree` or `cwd`).
     for args in [
         &["init", "-q", "-b", "main"][..],
         &["config", "user.email", "rimz@example.test"],
@@ -6526,24 +6479,8 @@ fn a_schedule_carrying_cwd_name_agent_and_description_stores_a_row_the_command_a
         placed.get("warnings").is_none(),
         "placed booking should not warn about project root: {placed}"
     );
-    let (placed_pr, is_error) = in_wt.answer(
-        2,
-        "schedule",
-        json!({
-            "name": "placed-pr",
-            "trigger": "in",
-            "value": "10m",
-            "tool": "agent",
-            "arguments": {"profile": "worker", "prompt": "go", "from_pr": "42"},
-        }),
-    );
-    assert!(!is_error, "{placed_pr}");
-    assert!(
-        placed_pr.get("warnings").is_none(),
-        "from_pr booking should not warn about project root: {placed_pr}"
-    );
     let (unplaced, is_error) = in_wt.answer(
-        3,
+        2,
         "schedule",
         json!({
             "name": "unplaced",
@@ -6747,30 +6684,7 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         (
             json!({"name": "bad", "trigger": "in", "value": "5m", "tool": "team",
                    "arguments": {"team": "forge", "prompt": "go"}}),
-            "invalid arguments: `arguments` (with top-level `worktree`): give exactly one of \
-             `worktree` and `from_pr`"
-                .to_owned(),
-        ),
-        (
-            json!({"name": "bad", "trigger": "every", "value": "1h", "tool": "team",
-                   "arguments": {"team": "forge", "prompt": "go", "from_pr": "42"}}),
-            "invalid arguments: `arguments.from_pr`: a repeating team booking cannot use `from_pr`; \
-             set top-level `worktree` or use a one-shot trigger"
-                .to_owned(),
-        ),
-        (
-            json!({"name": "bad", "trigger": "every", "value": "1h", "tool": "agent",
-                   "arguments": {"profile": "forge.coder", "prompt": "go", "from_pr": "42"}}),
-            "`arguments.from_pr`: a repeating booking of a team seat cannot use `from_pr`; set \
-             top-level `worktree` or use a one-shot trigger"
-                .to_owned(),
-        ),
-        (
-            json!({"name": "bad", "trigger": "signal", "value": "ci.failed", "repeat": true,
-                   "tool": "agent",
-                   "arguments": {"profile": "forge.coder", "prompt": "go", "from_pr": "42"}}),
-            "`arguments.from_pr`: a repeating booking of a team seat cannot use `from_pr`; set \
-             top-level `worktree` or use a one-shot trigger"
+            "invalid arguments: `arguments` (with top-level `worktree`): missing field `worktree`"
                 .to_owned(),
         ),
         (
@@ -6913,7 +6827,7 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         failure["error"]
             .as_str()
             .unwrap()
-            .starts_with("`arguments.from_pr`: "),
+            .starts_with("invalid arguments: `arguments`: unknown field `from_pr`"),
         "{failure}"
     );
     let (failure, is_error) = server.answer(

@@ -83,9 +83,9 @@ interface CasesResult {
 }
 
 /**
- * Launches one agent: one seat, never a team. Without a place (`worktree`, `from_pr`,
- * `cwd`) it works in its caller's checkout. A script's call resolves when a staying agent's
- * session has closed, a rest's included, or when a `stay: false` agent's turn has ended.
+ * Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
+ * in its caller's checkout. A script's call resolves when a staying agent's session has closed,
+ * a rest's included, or when a `stay: false` agent's turn has ended.
  */
 declare function agent(block: Agent & { schema: object }): Promise<any>;
 declare function agent(block: Agent): Promise<AgentResult>;
@@ -106,8 +106,6 @@ interface Agent {
   description?: string;
   /** `worktree` only: start a new session in a closed worktree (otherwise refused). */
   fresh?: boolean;
-  /** Worktree for this open pull request, by number or URL. */
-  from_pr?: string;
   /** Distinct handle when the channel already holds this profile's, the caller's own included. */
   name?: string;
   /**
@@ -130,9 +128,10 @@ interface Agent {
    */
   timeout?: string;
   /**
-   * Kebab-case worktree name (at most two words); at most one of `worktree`, `from_pr`, and
-   * `cwd`. A new one branches from `agents.worktree.base` when set, else from the `HEAD` of the
-   * main checkout; a `team.role` branches as its team does.
+   * Kebab-case worktree name (at most two words); not with `cwd`. A new one branches from
+   * `agents.worktree.base` when set, else from the `HEAD` of the main checkout; a `team.role`
+   * branches as its team does. For a pull request, name the tree `rimz worktree new --from-pr`
+   * made.
    */
   worktree?: string;
 }
@@ -155,21 +154,20 @@ interface Team {
   team: string;
   /** The brief, delivered to the team's leader. */
   prompt: string;
+  /**
+   * Kebab-case worktree name (at most two words). A new one branches from
+   * `agents.worktree.base` when set, else from origin's default branch fetched at launch (or
+   * `HEAD` with no origin). For a pull request, name the tree `rimz worktree new --from-pr`
+   * made.
+   */
+  worktree: string;
   /** Label each seat carries in the sidebar, a few words; `tasks` shows the team's goal. */
   description?: string;
-  /** Open pull request, by number or URL, to create or reuse a worktree for. */
-  from_pr?: string;
   /**
    * Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): its
    * report, and a script's call, read timed out. None by default.
    */
   timeout?: string;
-  /**
-   * Kebab-case worktree name (at most two words); give exactly one of `worktree` and
-   * `from_pr`. A new one branches from `agents.worktree.base` when set, else from origin's
-   * default branch fetched at launch (or `HEAD` with no origin).
-   */
-  worktree?: string;
 }
 
 interface TeamResult {

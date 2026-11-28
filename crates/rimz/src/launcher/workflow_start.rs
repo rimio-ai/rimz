@@ -365,7 +365,6 @@ fn named_checkout(
         machine,
         Some(name),
         None,
-        None,
         crate::worktree::LaunchBase::Configured,
         interaction,
     )?

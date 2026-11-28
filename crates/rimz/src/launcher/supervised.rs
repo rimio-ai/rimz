@@ -24,9 +24,6 @@ pub(super) fn prepare_run_layout(
         .clone_from(&request.launch.cohort.worktree);
     supervised.fresh = request.launch.cohort.fresh;
     supervised
-        .from_pr
-        .clone_from(&request.launch.cohort.from_pr);
-    supervised
         .channel
         .clone_from(&request.launch.cohort.channel);
     supervised.name.clone_from(&request.launch.name);
@@ -144,7 +141,7 @@ fn prepare(
     };
     let machine_config = context.machine;
     machine_config.agents.startup_relaunch_wait()?;
-    let worktree_launch = request.worktree.is_some() || request.from_pr.is_some();
+    let worktree_launch = request.worktree.is_some();
     if worktree_launch {
         machine_config.require_readable_core("create a worktree")?;
     }
@@ -471,7 +468,6 @@ fn prepare(
             &workspace,
             &machine_config.agents.worktree,
             worktree_name.as_deref(),
-            request.from_pr.is_some(),
         )?;
         companion_logins = check_companions(
             launch_worktree.as_ref().unwrap_or(&prospective),
@@ -494,7 +490,6 @@ fn prepare(
         return Ok(Preparation::Handled(LaunchOutcome::Declined));
     }
     if !harness_owned
-        && request.from_pr.is_none()
         && let Some(name) = request.worktree.as_deref().filter(|name| !name.is_empty())
     {
         let name = crate::worktree::parse_requested_name(name)?.name;
@@ -518,7 +513,6 @@ fn prepare(
         &workspace,
         &machine_config,
         request.worktree.as_deref(),
-        request.from_pr.as_ref(),
         cwd.as_deref(),
         if team_name.is_some() || request.from_trunk {
             crate::worktree::LaunchBase::Team
@@ -531,22 +525,6 @@ fn prepare(
         return Ok(Preparation::Handled(LaunchOutcome::Declined));
     };
     checkout::stamp_created_tree(&launch, request.loop_fire.as_ref());
-    // The first check runs before the launch settles which worktree it lands in: check the
-    // companions again at the pull-request worktree for the project skills they list, and for
-    // folder trust at the real tree, which Qoder keys on.
-    if request.from_pr.is_some()
-        && let Some(unattended) = companion_unattended
-    {
-        check_companions(
-            &workspace.at_launch_dir(&launch.cwd)?,
-            store.runtime_paths(),
-            (&layout, leader_index),
-            &machine_config,
-            (&mut checked_folder_trust, &mut noticed_hook_trust),
-            (unattended, crate::harness::launch::PreflightCheckout::Cwd),
-            interaction,
-        )?;
-    }
     if cwd.is_some() {
         launch.repo_root = workspace.at_launch_dir(&launch.cwd)?.cwd_project_root;
     }

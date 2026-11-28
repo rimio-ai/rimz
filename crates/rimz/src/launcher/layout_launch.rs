@@ -9,7 +9,6 @@ pub struct LayoutEntry<'a> {
     pub mux: Option<crate::ids::MuxName>,
     pub machine: Arc<crate::config::MachineConfig>,
     pub worktree: Option<&'a str>,
-    pub from_pr: bool,
     pub fresh: bool,
     pub cwd: Option<&'a Path>,
     /// A launch under a loop fire resolves no caller.
@@ -33,7 +32,7 @@ impl LayoutRoom {
     /// Refuse what cannot launch, before anything opens, and open the existing room.
     pub fn enter(entry: LayoutEntry<'_>) -> Result<Self> {
         require_named_worktree(entry.fresh, entry.worktree)?;
-        if entry.worktree.is_some() || entry.from_pr {
+        if entry.worktree.is_some() {
             entry.machine.require_readable_core("create a worktree")?;
         }
         checkout::check_launch_room(entry.root.as_deref())?;

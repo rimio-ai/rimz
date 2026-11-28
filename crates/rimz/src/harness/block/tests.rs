@@ -453,7 +453,7 @@ fn the_tool_refusals_hold_for_both_callers() {
                 "cwd",
                 json!("/tmp"),
             ),
-            "give at most one of `worktree`, `from_pr`, and `cwd`",
+            "give at most one of `worktree` and `cwd`",
         ),
         (
             BlockName::Agent,
@@ -462,13 +462,14 @@ fn the_tool_refusals_hold_for_both_callers() {
         ),
         (
             BlockName::Agent,
-            with(agent, "from_pr", json!(" ")),
-            "`from_pr` is blank",
+            with(agent, "from_pr", json!("1")),
+            "unknown field `from_pr`, expected one of `profile`, `prompt`, `description`, `name`, \
+             `agent`, `worktree`, `fresh`, `cwd`, `stay`, `schema`, `timeout`",
         ),
         (
             BlockName::Team,
             json!({ "team": "t", "prompt": "x" }),
-            "give exactly one of `worktree` and `from_pr`",
+            "missing field `worktree`",
         ),
         (
             BlockName::Shell,
@@ -571,9 +572,9 @@ fn the_tool_refusals_hold_for_both_callers() {
         ),
         (
             BlockName::Schedule,
-            booking(json!({ "tool": "team",
+            booking(json!({ "tool": "team", "worktree": "w",
                             "arguments": { "team": "t", "prompt": "x", "from_pr": "42" } })),
-            "`arguments.from_pr`",
+            "`arguments`",
         ),
     ];
     let got: Vec<_> = cases

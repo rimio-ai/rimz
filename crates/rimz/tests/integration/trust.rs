@@ -537,12 +537,12 @@ fn antigravity_grant_saves_the_project_root_and_a_subfolder_launch_bridges_it() 
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), granted);
 }
 
-/// A worktree already holding a same-repository pull request's head branch, reused by an
-/// agent-started `--from-pr` launch (which backfills the pull request into its marker), inherits
-/// agy trust from its trusted primary checkout, so the launch opens its pane.
+/// A worktree already holding a same-repository pull request's head branch is the tree
+/// `rimz worktree new --from-pr` names, and an agent-started `-w` launch into it inherits agy
+/// trust from its trusted primary checkout, so the launch opens its pane.
 #[cfg(unix)]
 #[test]
-fn antigravity_agent_started_from_pr_launch_reuses_the_holder_with_inherited_trust() {
+fn antigravity_agent_started_launch_into_the_pr_holder_inherits_trust() {
     if crate::common::git::git_missing() {
         return;
     }
@@ -581,6 +581,17 @@ fn antigravity_agent_started_from_pr_launch_reuses_the_holder_with_inherited_tru
     std::fs::write(&settings, saved.to_string()).unwrap();
     let workspace = env.resolve_workspace(&env.project_root);
     env.store().record_workspace(&workspace).unwrap();
+    let checkout = env
+        .rimz()
+        .args(["worktree", "new", "--from-pr", "1"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(checkout.status.success(), "{checkout:?}");
+    assert!(
+        !env.home_root.join("project-worktrees/pr-1").exists(),
+        "the holder is named, not a second tree cut"
+    );
     crate::common::wait::register_calling_agent(&env);
     let log = env.home_root.join("mux.log");
     let output = env
@@ -592,8 +603,9 @@ fn antigravity_agent_started_from_pr_launch_reuses_the_holder_with_inherited_tru
             "zellij",
             "agents",
             "antigravity",
-            "--from-pr",
-            "1",
+            "-w",
+            "feature",
+            "--fresh",
             "--bg",
             "--new-pane",
         ])
@@ -612,18 +624,6 @@ fn antigravity_agent_started_from_pr_launch_reuses_the_holder_with_inherited_tru
     assert!(output.status.success(), "{stderr}");
     assert!(!stderr.contains("refused"), "{stderr}");
     let worktree = env.home_root.join("project-worktrees/feature");
-    assert_eq!(
-        rimz::worktree::read_marker_for_worktree(&worktree)
-            .unwrap()
-            .unwrap()
-            .from_pr,
-        Some(1),
-        "the reuse backfills the pull request"
-    );
-    assert!(
-        !env.home_root.join("project-worktrees/pr-1").exists(),
-        "the holder is reused, not a second tree cut"
-    );
     let trust = env
         .rimz()
         .current_dir(&worktree)
@@ -647,105 +647,10 @@ fn antigravity_agent_started_from_pr_launch_reuses_the_holder_with_inherited_tru
     );
 }
 
-/// Qoder keys trust on the launch directory alone, so a grant on the primary checkout leaves a
-/// fresh pull-request worktree beside it undecided. Only the launcher's check at the settled
-/// worktree can see that, and an agent-started `--from-pr` launch refuses there before any pane.
-#[cfg(unix)]
-#[test]
-fn qoder_agent_started_from_pr_launch_refuses_the_untrusted_pr_worktree() {
-    if crate::common::git::git_missing() {
-        return;
-    }
-    let env = Env::new();
-    env.record(&env.project_root);
-    crate::common::git::publish_pr_ref(&env, "refs/pull/1/head");
-    crate::common::git::configure_github_origin_rewrite(&env);
-    let forge = crate::common::write_gh_pr_head_shim(&env, crate::common::gh_same_repo_head());
-    let qoder = env.home_root.join("qoder-bin");
-    std::fs::create_dir_all(&qoder).unwrap();
-    let stub = qoder.join("qodercli");
-    std::fs::write(&stub, "#!/bin/sh\necho 'qodercli 1.1.72'\n").unwrap();
-    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        forge.display(),
-        path_with_front(&qoder).to_string_lossy()
-    );
-    let install = env
-        .rimz()
-        .args(["hooks", "install", "qoder"])
-        .env("PATH", &path)
-        .output()
-        .unwrap();
-    assert!(install.status.success(), "{install:?}");
-    std::fs::write(
-        env.rimz_home().join("config.toml"),
-        "[agents]\nisolation = 'host'\n",
-    )
-    .unwrap();
-    let settings = env.agent_config_path("qoder");
-    let mut saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
-    let root = env.project_root.canonicalize().unwrap();
-    saved["permissions"] = serde_json::json!({"trustDirectories": [root]});
-    std::fs::write(&settings, saved.to_string()).unwrap();
-    let workspace = env.resolve_workspace(&env.project_root);
-    env.store().record_workspace(&workspace).unwrap();
-    crate::common::wait::register_calling_agent(&env);
-    let log = env.home_root.join("mux.log");
-    let output = env
-        .rimz()
-        .env("RIMZ_AGENT_KIND", "claude")
-        .env("RIMZ_AGENT_ID", "launch-session")
-        .args([
-            "--mux",
-            "zellij",
-            "agents",
-            "qoder",
-            "--from-pr",
-            "1",
-            "--bg",
-            "--new-pane",
-        ])
-        .env("PATH", &path)
-        .env("ZELLIJ_PANE_ID", "1")
-        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
-        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
-        .env("RIMZ_TEST_ZELLIJ_LOG", &log)
-        .env(
-            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
-            format!("{} [Created 1s ago]\n", workspace.session_name),
-        )
-        .bounded_output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let worktree = env
-        .home_root
-        .join("project-worktrees/pr-1")
-        .canonicalize()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert_eq!(
-        stderr.lines().find_map(|line| line.strip_prefix("error: ")),
-        Some(
-            format!(
-                "agent-started launch refused: qoder has no trust decision for `{0}`; the pane would stop at its folder-trust prompt with nobody watching; ask the user to run `rimz trust grant --agents qoder` in `{0}`, or answer qoder's folder-trust prompt once there; launch from a directory the account already trusts: on `rimz agents`, `--cwd <DIR>` chooses one and dropping `--cwd` uses your own checkout",
-                worktree.display()
-            )
-            .as_str()
-        ),
-        "{stderr}"
-    );
-    let trace = std::fs::read_to_string(&log).unwrap_or_default();
-    assert!(
-        !trace.contains("new-pane") && !trace.contains("new-tab"),
-        "a refused launch opens no pane: {trace}"
-    );
-}
-
 /// Qoder keys trust on the launch directory alone, so a grant on the primary checkout leaves the
 /// pull-request worktree `rimz worktree new --from-pr` cuts beside it undecided. An agent-started
 /// launch with `-w` into that existing tree is preflighted at the tree, and refuses before any pane.
+/// A plain directory at a tree's path is no tree to preflight, so that launch fails at the checkout.
 #[cfg(unix)]
 #[test]
 fn qoder_agent_started_launch_into_an_existing_pr_worktree_refuses_the_untrusted_tree() {
@@ -843,6 +748,46 @@ fn qoder_agent_started_launch_into_an_existing_pr_worktree_refuses_the_untrusted
     assert!(
         !trace.contains("new-pane") && !trace.contains("new-tab"),
         "a refused launch opens no pane: {trace}"
+    );
+    let plain = env.home_root.join("project-worktrees/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let output = env
+        .rimz()
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", "launch-session")
+        .args([
+            "--mux",
+            "zellij",
+            "agents",
+            "qoder",
+            "-w",
+            "plain",
+            "--bg",
+            "--new-pane",
+        ])
+        .env("PATH", &path)
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr.lines().find_map(|line| line.strip_prefix("error: ")),
+        Some(
+            format!(
+                "{0}/../project-worktrees/plain is not a linked worktree of {0}",
+                env.project_root.display()
+            )
+            .as_str()
+        ),
+        "a plain directory at the tree's path fails at the checkout, not at trust: {stderr}"
     );
 }
 

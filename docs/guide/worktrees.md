@@ -5,7 +5,7 @@ Agents working in parallel need isolation, and Git already ships the primitive: 
 ```sh
 rimz agents claude,codex -w feat-a    # a pair, isolated on their own branch
 rimz teams forge -w feat-b            # a whole team, its own worktree
-rimz agents codex --from-pr 42        # a tree checked out from a pull request
+rimz worktree new --from-pr 42        # a tree checked out from a pull request
 ```
 
 ## Why a tree per task
@@ -54,14 +54,15 @@ Already made the tree with `git worktree add`? If it is in the configured worktr
 
 ### Start from a pull request
 
-`--from-pr <number|url>` fetches a pull request's head over your `origin` credentials and lands the layout in its worktree, named `pr-<N>` when creating one by default. Reach for it to address review comments or chase a failing check: the agent works the PR's own branch, and on a forge RimZ can ask, its fixes push straight back to the PR.
+`rimz worktree new --from-pr <number|url>` fetches a pull request's head over your `origin` credentials and checks it out in its own worktree, named `pr-<N>` by default, or names the tree that already serves it; launch into the tree it names with `-w`. Reach for it to address review comments or chase a failing check: the agent works the PR's own branch, and on a forge RimZ can ask, its fixes push straight back to the PR.
 
-If you started the same-repository PR's branch in a `-w` tree, `--from-pr` returns to that marked tree and records the PR number for later resume; when the tips differ, the [PR checkout rules](../reference/cli/worktree.md#check-out-a-pull-request) determine whether RimZ asks you to choose or fast-forwards an unattended launch. Teams and multi-agent layouts first [reconcile the existing cohort](../reference/cli/agents.md#relaunch-into-a-named-worktree), so a running team is reported without moving its branch or launching a duplicate.
+If you started the same-repository PR's branch in a `-w` tree, `--from-pr` returns to that marked tree and records the PR number; when the tips differ, the [PR checkout rules](../reference/cli/worktree.md#check-out-a-pull-request) determine whether RimZ asks you to choose or fast-forwards.
 
 ```sh
-rimz agents claude --from-pr 42               # review PR 42 in its own tree
-rimz agents codex --from-pr 42 -w review-42   # name the tree yourself
-rimz agents resume --from-pr 42               # come back to that PR's tree later
+rimz worktree new --from-pr 42                # check out PR 42; prints the tree it names
+rimz agents claude -w pr-42                   # review it there, in the tree it named
+rimz worktree new review-42 --from-pr 42      # name the tree yourself
+rimz agents resume pr-42                      # come back to that tree later
 ```
 
 The fetch works on any host. RimZ knows each one's PR ref, `refs/pull/<N>/head` on GitHub, Gitea, and Forgejo and `refs/merge-requests/<N>/head` on GitLab, and a PR URL must name the same host and repository as your `origin`.
@@ -70,7 +71,7 @@ Whether the tree can push back is the part that varies, because it depends on an
 
 Everywhere else you get a review-only checkout: the exact PR head on a local branch, with no push destination configured, and a `review :` line on the create report saying why. That covers GitLab, a self-hosted forge whose hostname carries none of those names, and a host whose CLI is simply not installed. A CLI that is installed but cannot answer, usually because you are not logged in, refuses the checkout instead of quietly downgrading it; log in, or pass `--branch <name>` to ask for review-only on purpose. The full table of checkout shapes and refusals is in [pull request checkouts](../reference/cli/worktree.md#check-out-a-pull-request).
 
-A pull request can come from anyone, and once its code is in a tree, your agents build it and run its tests as you. So before a fork or review-only checkout creates anything, RimZ checks whether the PR's head commit is the tip of a branch on `origin`, which only someone who can push there could have put in place (`git ls-remote --heads origin`, read after the fetch). When it is not, or when the branches of `origin` cannot be read, `rimz worktree new --from-pr` warns that the PR is external and its code is not verified, and asks before it goes on. Answer `y` and you get an ordinary tree, which `rimz worktree list` marks `external`. A script or an agent without a terminal passes `--allow-external` to say yes, and the tree records that the flag said it and which agent ran the command. A launch with `--from-pr` never asks: at an external PR it stops and prints the `rimz worktree new` command to run first, after which you launch again with `--from-pr N -w NAME` to enter that tree. The prompt, the flag, and the record are in [pull request checkouts](../reference/cli/worktree.md#check-out-a-pull-request), and the threat this answers is in [security](./security.md#pull-requests-from-outside).
+A pull request can come from anyone, and once its code is in a tree, your agents build it and run its tests as you. So before a fork or review-only checkout creates anything, RimZ checks whether the PR's head commit is the tip of a branch on `origin`, which only someone who can push there could have put in place (`git ls-remote --heads origin`, read after the fetch). When it is not, or when the branches of `origin` cannot be read, `rimz worktree new --from-pr` warns that the PR is external and its code is not verified, and asks before it goes on. Answer `y` and you get an ordinary tree, which `rimz worktree list` marks `external`. A script or an agent without a terminal passes `--allow-external` to say yes, and the tree records that the flag said it and which agent ran the command. The prompt, the flag, and the record are in [pull request checkouts](../reference/cli/worktree.md#check-out-a-pull-request), and the threat this answers is in [security](./security.md#pull-requests-from-outside).
 
 ### Seed the tree
 
@@ -109,7 +110,7 @@ removed = "~/bin/rimz-drop-target"
 
 Both commands are optional; neither runs by default. The script paths above are yours to supply. For an artifact directory, have the setup script choose a destination unique to the repository and worktree, then create and link it. Ignore `target/` in Git so the hook does not leave every tree dirty. The removal script undoes that setup using the same destination.
 
-If the machine's `config.toml` cannot be read or parsed, `rimz worktree new` and launches using `-w` or `--from-pr` refuse rather than silently skipping setup. Correct the reported file before retrying; `rimz config get` shows the strict config error. Listing and removing trees remain available with defaults and a warning.
+If the machine's `config.toml` cannot be read or parsed, `rimz worktree new` and launches using `-w` refuse rather than silently skipping setup. Correct the reported file before retrying; `rimz config get` shows the strict config error. Listing and removing trees remain available with defaults and a warning.
 
 The lifecycle runs in this order:
 

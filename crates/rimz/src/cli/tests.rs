@@ -118,8 +118,6 @@ fn caller_launch_anchors_at_the_recorded_checkout() {
         &Default::default(),
         None,
         None,
-        None,
-        None,
         rimz::worktree::LaunchBase::Configured,
     )
     .unwrap();

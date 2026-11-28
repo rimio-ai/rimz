@@ -38,7 +38,7 @@ struct Launch {
     target: String,
     args: Vec<String>,
     worktree: Option<String>,
-    /// Whether the booking sets a place (`worktree`, `from_pr`, or `cwd`).
+    /// Whether the booking sets a place (`worktree` or `cwd`).
     has_place: bool,
     /// The agent kinds the target routes to; empty for a team or a workflow.
     kinds: Vec<String>,
@@ -247,13 +247,6 @@ fn launch(
                 crate::harness::plan::validate_agent_name(name)
                     .map_err(|err| Failure::new(format!("`arguments.name`: {err}")))?;
             }
-            let from_pr = parse_pr_flag(agent.from_pr.as_deref())?;
-            if args.repeats() && from_pr.is_some() && finalized.resolved.team_name.is_some() {
-                return Err(Failure::new(
-                    "`arguments.from_pr`: a repeating booking of a team seat cannot use \
-                     `from_pr`; set top-level `worktree` or use a one-shot trigger",
-                ));
-            }
             let cwd = agent
                 .cwd
                 .as_deref()
@@ -293,9 +286,6 @@ fn launch(
             if let Some(agent_override) = &agent_override {
                 tail.push(format!("--agent={agent_override}"));
             }
-            if let Some(from_pr) = &from_pr {
-                tail.push(format!("--from-pr={from_pr}"));
-            }
             if let Some(cwd) = &cwd {
                 tail.push(format!("--cwd={cwd}"));
             }
@@ -322,7 +312,7 @@ fn launch(
                 target: profile.to_owned(),
                 args: tail,
                 worktree: args.worktree.clone(),
-                has_place: args.worktree.is_some() || from_pr.is_some() || cwd.is_some(),
+                has_place: args.worktree.is_some() || cwd.is_some(),
                 kinds,
                 warnings: Vec::new(),
             })
@@ -344,14 +334,10 @@ fn launch(
                 }
                 return Err(Failure::new(format!("unknown team `{team_name}`")));
             }
-            let from_pr = parse_pr_flag(team.from_pr.as_deref())?;
             let mut tail = Vec::new();
             tail.extend(fresh);
             if let Some(description) = &team.description {
                 tail.push(format!("--description={description}"));
-            }
-            if let Some(from_pr) = &from_pr {
-                tail.push(format!("--from-pr={from_pr}"));
             }
             if let Some(timeout) = &team.timeout {
                 tail.push(format!("--timeout={timeout}"));
@@ -369,15 +355,6 @@ fn launch(
         }
         ScheduleTarget::Workflow(run) => workflow_launch(root, args.worktree.as_deref(), run),
     }
-}
-
-fn parse_pr_flag(raw: Option<&str>) -> Result<Option<String>, Failure> {
-    raw.map(|raw| {
-        crate::forge::parse(raw)
-            .map(|_| raw.trim().to_owned())
-            .map_err(|err| Failure::new(format!("`arguments.from_pr`: {err}")))
-    })
-    .transpose()
 }
 
 fn workflow_launch(

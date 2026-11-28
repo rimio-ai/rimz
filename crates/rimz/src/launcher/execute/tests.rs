@@ -44,8 +44,6 @@ impl Fixture {
             &machine.agents.worktree,
             None,
             None,
-            None,
-            None,
             crate::worktree::LaunchBase::Configured,
         )
         .unwrap();

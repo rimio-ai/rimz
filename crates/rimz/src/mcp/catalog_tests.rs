@@ -94,20 +94,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         }),
         json!({
             "name": "n",
-            "trigger": "in",
-            "value": "30m",
-            "tool": "team",
-            "arguments": {"team": "forge", "prompt": "go", "from_pr": "42"},
-        }),
-        json!({
-            "name": "n",
-            "trigger": "every",
-            "value": "1h",
-            "tool": "agent",
-            "arguments": {"profile": "worker", "prompt": "go", "from_pr": "42"},
-        }),
-        json!({
-            "name": "n",
             "trigger": "every",
             "value": "1h",
             "worktree": "fix",
@@ -261,12 +247,17 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         (
             "team with no place",
             json!({"name": "n", "trigger": "in", "value": "5m", "tool": "team", "arguments": team_args}),
-            "`arguments` (with top-level `worktree`): give exactly one of `worktree` and `from_pr`",
+            "`arguments` (with top-level `worktree`): missing field `worktree`",
         ),
         (
             "team with worktree and from_pr",
             json!({"name": "n", "trigger": "in", "value": "5m", "worktree": "fix", "tool": "team", "arguments": {"team": "forge", "prompt": "go", "from_pr": "42"}}),
-            "`arguments` (with top-level `worktree`): give exactly one of `worktree` and `from_pr`",
+            "`arguments`: unknown field `from_pr`",
+        ),
+        (
+            "agent with from_pr",
+            json!({"name": "n", "trigger": "every", "value": "1h", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "from_pr": "42"}}),
+            "`arguments`: unknown field `from_pr`",
         ),
         (
             "team with goal instead of prompt",
@@ -289,16 +280,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "`arguments`: `profile` is blank",
         ),
         (
-            "repeating team every with from_pr",
-            json!({"name": "n", "trigger": "every", "value": "1h", "tool": "team", "arguments": {"team": "forge", "prompt": "go", "from_pr": "42"}}),
-            "arguments.from_pr",
-        ),
-        (
-            "repeating team signal with from_pr",
-            json!({"name": "n", "trigger": "signal", "value": "ci.failed", "repeat": true, "tool": "team", "arguments": {"team": "forge", "prompt": "go", "from_pr": "42"}}),
-            "arguments.from_pr",
-        ),
-        (
             "team with #lane",
             json!({"name": "n", "trigger": "every", "value": "1h", "worktree": "fix", "tool": "team", "arguments": {"team": "forge#fix", "prompt": "go"}}),
             "arguments.team",
@@ -311,7 +292,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         (
             "agent worktree with cwd",
             json!({"name": "n", "trigger": "every", "value": "1h", "worktree": "fix", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "cwd": "."}}),
-            "`arguments` (with top-level `worktree`): give at most one of `worktree`, `from_pr`, and `cwd`",
+            "`arguments` (with top-level `worktree`): give at most one of `worktree` and `cwd`",
         ),
         (
             "agent unknown field",
@@ -905,14 +886,6 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ),
         (
             "agent",
-            json!({"profile": "coder", "prompt": "p", "worktree": "a", "from_pr": "1"}),
-        ),
-        (
-            "agent",
-            json!({"profile": "coder", "prompt": "p", "from_pr": "1", "cwd": "/b"}),
-        ),
-        (
-            "agent",
             json!({"profile": "coder", "prompt": "p", "worktree": " "}),
         ),
         (
@@ -941,14 +914,6 @@ fn arguments_outside_the_schema_shape_are_refused() {
             json!({"team": "forge", "prompt": " ", "worktree": "a"}),
         ),
         ("team", json!({"team": "forge", "prompt": "p"})),
-        (
-            "team",
-            json!({"team": "forge", "prompt": "p", "worktree": "a", "from_pr": "1"}),
-        ),
-        (
-            "team",
-            json!({"team": "forge", "prompt": "p", "from_pr": " "}),
-        ),
         ("workflow", json!({"prompt": "p"})),
         ("workflow", json!({"name": ""})),
         ("workflow", json!({"name": "./ship"})),

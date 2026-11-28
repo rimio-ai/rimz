@@ -161,7 +161,8 @@ rimz agents claude,codex -w feat-a             # two agents, side by side
 rimz agents planner,coder+reviewer -w feat-b   # profiles compose like kinds
 rimz agents 'vim,codex+term' -w feat-c         # editor | agent tiled over a shell
 rimz agents 'claude/codex/term' -w feat-d      # one stack; focus opens a member
-rimz agents codex --from-pr 42                 # worktree checked out from a pull request
+rimz worktree new --from-pr 42                 # worktree pr-42 checked out from a pull request
+rimz agents codex -w pr-42                     # launch into it
 ```
 
 **Combine models as teams.** A named [team](./docs/guide/teams.md) gives each role a handle and launches the whole set in its layout, each role in its own context window, cooperating over messages. Pair model strengths across providers: one plans, another writes the code, a third reviews the diff blind. A staged team tracks its progress through `.rimz/team/blackboard.md`, linked into room state that survives worktree removal, and `rimz teams flip` hands a stage to the next role. RimZ is built this way; `examples/teams/` ships the `forge` team it uses, plus `mill` for refactors and `spot` for small fixes.

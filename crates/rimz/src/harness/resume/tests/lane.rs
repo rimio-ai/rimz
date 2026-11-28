@@ -110,7 +110,7 @@ fn discovered_lane_never_resumes_or_lists_recorded_children() {
         "/repo-worktrees/docs",
         1,
     )];
-    let worktrees = [lane_worktree("docs", "docs", None)];
+    let worktrees = [lane_worktree("docs", "docs")];
     for selector in [
         LaneResumeSelector::Scope("docs".into()),
         LaneResumeSelector::List,
@@ -404,7 +404,7 @@ fn fresh_lane_refuses_live_members_and_discovered_only_lanes() {
         assert!(error.contains("rimz agents stop"), "{error}");
         assert!(error.contains("without --fresh"), "{error}");
     }
-    let worktrees = [lane_worktree("docs", "docs", None)];
+    let worktrees = [lane_worktree("docs", "docs")];
     let error = LaneCase::new(LaneResumeSelector::Scope("docs".into()), &[])
         .worktrees(&worktrees)
         .fresh()
@@ -564,12 +564,7 @@ fn lane_selectors_resolve_to_a_place() {
         name: "review".to_owned(),
         path: PathBuf::from("/repo-worktrees/docs"),
         branch: Some("feat/docs".to_owned()),
-        from_pr: None,
     }];
-    let pr_lanes = [
-        lane_worktree("pr-42", "legacy", None),
-        lane_worktree("review", "pull/42", Some(42)),
-    ];
     let scope = |name: &str| LaneResumeSelector::Scope(name.to_owned());
 
     for (label, selector, agents, worktrees, resolved) in [
@@ -577,7 +572,7 @@ fn lane_selectors_resolve_to_a_place() {
             "a durable agent outranks a colliding worktree name",
             scope("docs"),
             agent_lane.as_slice(),
-            [lane_worktree("docs", "feat/docs", None)].as_slice(),
+            [lane_worktree("docs", "feat/docs")].as_slice(),
             "agent-lane",
         ),
         (
@@ -599,13 +594,6 @@ fn lane_selectors_resolve_to_a_place() {
             scope("docs"),
             &[],
             &review,
-            "review",
-        ),
-        (
-            "a PR marker outranks the legacy pr-<n> name",
-            LaneResumeSelector::PullRequest(42),
-            &[],
-            &pr_lanes,
             "review",
         ),
     ] {
@@ -1232,8 +1220,8 @@ fn lane_listing_discovers_only_worktrees_without_durable_members() {
         agent
     });
     let worktrees = [
-        lane_worktree("docs", "feat/docs", None),
-        lane_worktree("native", "feat/native", None),
+        lane_worktree("docs", "feat/docs"),
+        lane_worktree("native", "feat/native"),
     ];
     let action = LaneCase::new(LaneResumeSelector::List, &durable)
         .worktrees(&worktrees)
@@ -1749,12 +1737,11 @@ fn lane_scope_check_agrees_with_resume_and_names_known_lanes() {
         in_lane(agent("codex", "docs", "/docs", 30), "docs"),
     ];
     let worktrees = [
-        lane_worktree("review", "feat/review", None),
+        lane_worktree("review", "feat/review"),
         LaneWorktree {
             name: "docs".to_owned(),
             path: PathBuf::from("/docs"),
             branch: None,
-            from_pr: None,
         },
     ];
     for scope in ["#api", "docs", "#review", "feat/review"] {

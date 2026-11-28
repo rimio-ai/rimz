@@ -27,7 +27,6 @@ pub(super) fn launch_layout(
         mux: globals.mux,
         machine: machine_config.clone(),
         worktree: args.launch.cohort.worktree.as_deref(),
-        from_pr: args.launch.cohort.from_pr.is_some(),
         fresh: args.launch.cohort.fresh,
         cwd: args.launch.cwd.as_deref(),
         under_fire: fire.is_some(),
@@ -119,7 +118,6 @@ pub(super) fn launch_layout(
         cohort: rimz::launcher::CohortRequest {
             worktree: launch.cohort.worktree,
             from_trunk: launch.from_trunk,
-            from_pr: launch.cohort.from_pr,
             channel: launch.cohort.channel,
             description: launch.cohort.description,
             budget: launch.cohort.budget,

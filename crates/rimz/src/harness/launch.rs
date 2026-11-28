@@ -2422,9 +2422,8 @@ fn trusted_agent_env(
 pub enum PreflightCheckout {
     /// The launch directory's own checkout.
     Cwd,
-    /// A checkout the launch settles only after its preflight (one it creates, or the worktree
-    /// a pull request resolves to), so a listed name no other root holds is left to the re-check
-    /// a pull-request worktree gets once the launch settles it, else to the exec wrapper's compile.
+    /// A worktree the launch creates after its preflight, so a listed name no other root holds
+    /// is left to the exec wrapper's compile.
     Pending,
 }
 

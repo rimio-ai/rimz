@@ -557,12 +557,11 @@ fn team_configs() -> (TeamsConfig, ProfilesConfig, CommandsConfig) {
     (teams, profiles, CommandsConfig::default())
 }
 
-fn lane_worktree(name: &str, branch: &str, from_pr: Option<u64>) -> LaneWorktree {
+fn lane_worktree(name: &str, branch: &str) -> LaneWorktree {
     LaneWorktree {
         name: name.to_owned(),
         path: PathBuf::from(format!("/repo-worktrees/{name}")),
         branch: Some(branch.to_owned()),
-        from_pr,
     }
 }
 

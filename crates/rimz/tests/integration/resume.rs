@@ -1086,14 +1086,7 @@ mod agent_ref {
     #[test]
     fn lane_resume_refuses_launch_overrides_as_usage_without_placing_a_pane() {
         let fixture = Fixture::new(LaunchParams::default(), false, None);
-        let outputs = [
-            vec![],
-            vec!["#saved"],
-            vec!["-w", "saved"],
-            vec!["--from-pr", "12"],
-            vec![UUID],
-        ]
-        .map(|scope| {
+        let outputs = [vec![], vec!["#saved"], vec!["-w", "saved"], vec![UUID]].map(|scope| {
             let args = [vec!["resume"], scope, vec!["--yolo"]].concat();
             fixture.command_args(&args).bounded_output().unwrap()
         });
@@ -1106,7 +1099,7 @@ mod agent_ref {
             }),
             [Some(
                 "launch overrides apply to one closed session (@handle or @<session-id>); to change a lane's settings use rimz agents <spec> --continue or rimz teams resume"
-            ); 5]
+            ); 4]
         );
         for output in outputs {
             assert_eq!(output.status.code(), Some(2));

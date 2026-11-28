@@ -44,8 +44,6 @@ fn a_refused_launch_discards_only_a_generated_tree() {
             &config.agents.worktree,
             Some(name),
             None,
-            None,
-            None,
             crate::worktree::LaunchBase::Configured,
         )
         .unwrap();
@@ -1091,7 +1089,6 @@ fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
         cwd: None,
         add_dirs: Vec::new(),
         empty_dir: false,
-        from_pr: None,
         channel: None,
         name: None,
         background: false,
@@ -2818,7 +2815,7 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
         )
         .map(drop)
     };
-    let existing = existing_launch_worktree(&workspace, &config, Some("feat"), false)
+    let existing = existing_launch_worktree(&workspace, &config, Some("feat"))
         .unwrap()
         .expect("the feat worktree exists");
     assert_eq!(existing.worktree_root, feat);
@@ -2832,12 +2829,12 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
     );
     check(&existing, crate::harness::launch::PreflightCheckout::Cwd)
         .unwrap_or_else(|err| panic!("the feat worktree holds the listed skill: {err:#}"));
-    for (name, from_pr) in [(Some("fresh"), false), (None, true)] {
+    for name in [Some("fresh"), None] {
         assert!(
-            existing_launch_worktree(&workspace, &config, name, from_pr)
+            existing_launch_worktree(&workspace, &config, name)
                 .unwrap()
                 .is_none(),
-            "{name:?} {from_pr}: the launch creates its checkout"
+            "{name:?}: the launch creates its checkout"
         );
     }
     check(

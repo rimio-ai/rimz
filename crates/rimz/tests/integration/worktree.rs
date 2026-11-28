@@ -406,9 +406,7 @@ fn unmanaged_launch_checkout_preserves_ownership_and_local_work() {
             &config,
             Some("feat/review"),
             None,
-            None,
-            None,
-            rimz::worktree::LaunchBase::Configured,
+            rimz::worktree::LaunchBase::Configured
         ),
         Err(rimz::worktree::WorktreeErr::Unmarked { .. })
     ));
@@ -2649,7 +2647,7 @@ fn worktree_new_main_refuses_before_reading_the_pr() {
 }
 
 #[test]
-fn from_pr_reuse_requires_matching_pr_provenance() {
+fn worktree_new_from_pr_at_a_taken_name_checks_the_url_then_refuses() {
     if git_missing() {
         return;
     }
@@ -2668,35 +2666,37 @@ fn from_pr_reuse_requires_matching_pr_provenance() {
         .assert()
         .success();
 
-    let target = rimz::forge::parse("2").expect("PR target");
-    let err = rimz::worktree::create_from_pr(
-        &env.project_root,
-        &rimz::config::WorktreeConfig::default(),
-        &target,
-        Some("review"),
-        None,
-        true,
-        None,
-        None,
-    )
-    .expect_err("different PR must not reuse worktree");
-
-    assert!(err.to_string().contains("not requested PR 2"), "{err}");
+    let output = env
+        .rimz()
+        .args(["worktree", "new", "review", "--from-pr", "2"])
+        .output()
+        .expect("run worktree new");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("worktree `review` already exists at "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("not requested PR"), "{stderr}");
 
     configure_origin_rewrite(&env, "https://github.com/org/repo.git");
-    let other_repo = rimz::forge::parse("https://github.com/other/repo/pull/1").unwrap();
-    let err = rimz::worktree::create_from_pr(
-        &env.project_root,
-        &rimz::config::WorktreeConfig::default(),
-        &other_repo,
-        Some("review"),
-        None,
-        true,
-        None,
-        None,
-    )
-    .expect_err("reused worktree must still validate URL identity");
-    assert!(err.to_string().contains("other/repo"), "{err}");
+    let output = env
+        .rimz()
+        .args([
+            "worktree",
+            "new",
+            "review",
+            "--from-pr",
+            "https://github.com/other/repo/pull/1",
+        ])
+        .output()
+        .expect("run worktree new");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("PR URL targets `other/repo` but origin is `org/repo`"),
+        "{stderr}"
+    );
 }
 
 #[cfg(unix)]
