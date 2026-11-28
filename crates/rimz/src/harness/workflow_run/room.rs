@@ -110,9 +110,10 @@ pub(crate) trait Room {
         let _ = record;
         Vec::new()
     }
-    /// The run's record moved from `before` to `after` in one publish: what the room records
-    /// or reports of a settled step or an ending is its own.
-    fn published(&self, before: &Record, after: &Record) {
-        let _ = (before, after);
+    /// The run's record moved from `before` to `after` in one publish, which answered the calls
+    /// numbered `settled`: what the room records or reports of a settled step or an ending is
+    /// its own.
+    fn published(&self, before: &Record, after: &Record, settled: &[u64]) {
+        let _ = (before, after, settled);
     }
 }

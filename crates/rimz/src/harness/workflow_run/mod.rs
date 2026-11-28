@@ -402,8 +402,9 @@ struct Run<'a> {
     room: &'a Rc<dyn Room>,
     id: &'a WorkflowRunId,
     paths: WorkflowRunPaths,
-    /// The publishes made and not yet handed to the room, which hears of them off the lock.
-    published: std::cell::RefCell<Vec<(Record, Record)>>,
+    /// The publishes made and not yet handed to the room, which hears of them off the lock: the
+    /// record before and after, and the numbers of the calls each answered.
+    published: std::cell::RefCell<Vec<(Record, Record, Vec<u64>)>>,
 }
 
 /// A publish being built from the record on disk: the next record, and the lines and entries
@@ -428,8 +429,8 @@ impl<'a> Run<'a> {
     /// Hand the room every publish made since the last call; called with the lock released.
     fn flush(&self) {
         let published = std::mem::take(&mut *self.published.borrow_mut());
-        for (before, after) in &published {
-            self.room.published(before, after);
+        for (before, after, settled) in &published {
+            self.room.published(before, after, settled);
         }
     }
 
@@ -464,6 +465,7 @@ impl<'a> Run<'a> {
         let Some(out) = change(&on_disk, &mut building) else {
             return Ok(None);
         };
+        let settled = building.lines.iter().map(|line| line.number).collect();
         let next = store::commit(
             &self.paths,
             &on_disk,
@@ -472,7 +474,7 @@ impl<'a> Run<'a> {
             &building.entries,
             guard,
         )?;
-        self.published.borrow_mut().push((on_disk, next));
+        self.published.borrow_mut().push((on_disk, next, settled));
         Ok(Some(out))
     }
 }
