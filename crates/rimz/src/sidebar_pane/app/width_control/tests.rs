@@ -503,6 +503,44 @@ fn write_zellij_topology_panes(
     .expect("write pane topology");
 }
 
+fn write_zellij_topology_without_rectangles(runtime: &RuntimePaths, produced_at_ms: u64) {
+    use crate::mux::zellij::pane_topology::{PaneTopologyCache, PaneTopologyPane};
+
+    let pane = |id, title: &str| PaneTopologyPane {
+        id,
+        is_plugin: false,
+        is_fullscreen: false,
+        is_held: false,
+        exited: false,
+        is_suppressed: false,
+        is_floating: false,
+        tab_position: 0,
+        tab_viewed: true,
+        stable_tab_id: Some(0),
+        tab_name: None,
+        pane_columns: None,
+        pane_x: None,
+        title: Some(title.to_owned()),
+        pane_command: None,
+        pane_cwd: None,
+        pane_pid: None,
+        terminal_command: None,
+    };
+    crate::mux::zellij::pane_topology::write_pane_topology_cache(
+        runtime,
+        &PaneTopologyCache {
+            session_name: "rimz-test".to_owned(),
+            produced_at_ms,
+            writer: None,
+            focused_pane: None,
+            clients_withheld: true,
+            clients: None,
+            panes: vec![pane(1, "rimz-sidebar"), pane(2, "work")],
+        },
+    )
+    .expect("write pane topology without rectangles");
+}
+
 fn expire_no_progress_cycle(
     controller: &mut WidthController,
     measured_cols: u16,
@@ -1543,6 +1581,219 @@ fn topology_change_preserves_drag_classification_until_settle() {
 }
 
 #[test]
+fn failed_roster_proof_rearms_and_steps_on_the_next_proving_topology_note() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    let diag = DiagSink::disabled();
+    controller.backstop(Some(50), Some(2), None, &diag);
+    assert_eq!(controller.convergence.target(), Some(target(50)));
+
+    let close_at_ms = crate::utils::time::unix_now_ms().saturating_add(10);
+    write_zellij_topology_without_rectangles(&runtime, close_at_ms);
+    assert!(!controller.note_structural(StructuralChange::Roster, close_at_ms, Some(50), &diag,));
+    assert!(!controller.convergence.in_flight());
+
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    assert!(controller.classification_deadline.is_some());
+
+    let refill_at_ms = close_at_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, refill_at_ms);
+    assert!(controller.note_structural(StructuralChange::Topology, refill_at_ms, Some(83), &diag,));
+    assert!(
+        controller.convergence.in_flight(),
+        "paying the owed roster proof must re-arm and step at once, not wait for classification",
+    );
+
+    // The debt is paid once: parking again after the paying proof and sending
+    // another Topology note must neither re-arm nor disturb drag classification.
+    controller.convergence.in_flight = None;
+    controller.convergence.steps_issued = MAX_STEPS;
+    controller.observe(83, SidebarWidthControlTrigger::Backstop, &diag);
+    assert_eq!(
+        controller.convergence.idle.unwrap().reason,
+        WidthIdleReason::StepBudget
+    );
+    let later_ms = refill_at_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, later_ms);
+    assert!(controller.note_structural(StructuralChange::Topology, later_ms, Some(83), &diag,));
+    assert!(
+        !controller.convergence.in_flight(),
+        "a Topology note after the debt was paid must not re-arm convergence",
+    );
+    assert_eq!(
+        controller.convergence.idle.unwrap().reason,
+        WidthIdleReason::StepBudget
+    );
+}
+
+#[test]
+fn failed_sibling_backstop_owes_roster_proof_paid_by_baseline_probe() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    let diag = DiagSink::disabled();
+    controller.backstop(Some(83), Some(1), None, &diag);
+    park_after_silent_backend(&mut controller, 83, &diag);
+    assert!(controller.convergence.is_unacknowledged());
+
+    let close_at_ms = crate::utils::time::unix_now_ms().saturating_add(10);
+    write_zellij_topology_without_rectangles(&runtime, close_at_ms);
+    controller.backstop(Some(83), Some(2), Some(close_at_ms), &diag);
+    assert!(controller.convergence.is_unacknowledged());
+    assert!(!controller.convergence.in_flight());
+    assert!(controller.baseline_probe_deadline.is_some());
+
+    // A still-unproven baseline probe never steps and keeps the debt owed.
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    assert!(controller.classification_deadline.is_some());
+    let still_unproven = controller.baseline_probe_deadline.unwrap();
+    controller.backstop_at(Some(83), Some(2), Some(close_at_ms), &diag, still_unproven);
+    assert!(!controller.convergence.in_flight());
+    assert!(controller.convergence.is_unacknowledged());
+
+    // Once complete rectangles arrive, the baseline probe pays the debt,
+    // unparks convergence, and steps at once, before the later classification
+    // deadline arrives.
+    let refill_at_ms = close_at_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, refill_at_ms);
+    let due = controller.baseline_probe_deadline.unwrap();
+    controller.classification_deadline = Some(due + Duration::from_secs(1));
+    controller.backstop_at(Some(83), Some(2), Some(refill_at_ms), &diag, due);
+    assert!(
+        !controller.convergence.is_unacknowledged(),
+        "baseline probe must re-arm convergence when paying a failed roster proof",
+    );
+    assert!(controller.convergence.in_flight());
+    assert_eq!(controller.baseline_probe_deadline, None);
+}
+
+#[test]
+fn owed_roster_proof_is_consumed_even_when_pane_stays_on_target() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    let diag = DiagSink::disabled();
+    controller.backstop(Some(50), Some(2), None, &diag);
+
+    let close_at_ms = crate::utils::time::unix_now_ms().saturating_add(10);
+    write_zellij_topology_without_rectangles(&runtime, close_at_ms);
+    assert!(!controller.note_structural(StructuralChange::Roster, close_at_ms, Some(50), &diag,));
+
+    // Refill proves while the sidebar is still on target (50 cols): debt paid,
+    // no step issued.
+    let refill_at_ms = close_at_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, refill_at_ms);
+    assert!(controller.note_structural(StructuralChange::Topology, refill_at_ms, Some(50), &diag,));
+    assert!(!controller.convergence.in_flight());
+
+    // A later drag classification must not be interrupted by a Topology note.
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    let classification = controller.classification_deadline;
+    assert!(classification.is_some());
+    let later_ms = refill_at_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, later_ms);
+    assert!(controller.note_structural(StructuralChange::Topology, later_ms, Some(83), &diag,));
+    assert!(!controller.convergence.in_flight());
+    assert_eq!(controller.classification_deadline, classification);
+}
+
+#[test]
+fn proving_roster_note_consumes_owed_roster_proof_so_later_wakes_do_not_repay() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    let diag = DiagSink::disabled();
+    controller.backstop(Some(50), Some(2), None, &diag);
+    assert_eq!(controller.convergence.target(), Some(target(50)));
+
+    let close_at_ms = crate::utils::time::unix_now_ms().saturating_add(10);
+    write_zellij_topology_without_rectangles(&runtime, close_at_ms);
+    assert!(!controller.note_structural(StructuralChange::Roster, close_at_ms, Some(50), &diag));
+
+    // A proving Roster note pays the debt: re-arms and steps immediately.
+    let refill_at_ms = close_at_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, refill_at_ms);
+    assert!(controller.note_structural(StructuralChange::Roster, refill_at_ms, Some(83), &diag));
+    assert!(controller.convergence.in_flight());
+
+    // Park convergence on step budget and arm a drag classification off target.
+    controller.convergence.in_flight = None;
+    controller.convergence.steps_issued = MAX_STEPS;
+    controller.observe(83, SidebarWidthControlTrigger::Backstop, &diag);
+    assert_eq!(
+        controller.convergence.idle.unwrap().reason,
+        WidthIdleReason::StepBudget,
+    );
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    let classification = controller.classification_deadline;
+    assert!(classification.is_some());
+    let structural_before_stamped = controller.structural_at_ms;
+    assert_eq!(structural_before_stamped, Some(refill_at_ms));
+
+    // A later stamped non-structural event must not re-arm, step, disturb
+    // classification, or advance structural_at_ms.
+    let stamped_ms = refill_at_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, stamped_ms);
+    assert!(
+        !controller.note_topology_observation(stamped_ms, Some(83), &diag),
+        "stamped wake must ignore an already-paid roster debt",
+    );
+    assert!(!controller.convergence.in_flight());
+    assert_eq!(
+        controller.convergence.idle.unwrap().reason,
+        WidthIdleReason::StepBudget,
+    );
+    assert_eq!(controller.classification_deadline, classification);
+    assert_eq!(controller.structural_at_ms, structural_before_stamped);
+
+    // A later Topology note must also neither re-arm nor step nor disturb classification.
+    let topology_ms = stamped_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, topology_ms);
+    assert!(controller.note_structural(StructuralChange::Topology, topology_ms, Some(83), &diag));
+    assert!(!controller.convergence.in_flight());
+    assert_eq!(
+        controller.convergence.idle.unwrap().reason,
+        WidthIdleReason::StepBudget,
+    );
+    assert_eq!(controller.classification_deadline, classification);
+}
+
+#[cfg(unix)]
+#[test]
+fn tmux_failed_roster_proof_owes_nothing_to_the_baseline_probe() {
+    let (shim, memo) = tmux_width_memo("%1 @1 83 200 1\n");
+    let (_dir, _runtime, mut controller) = controller(MuxName::Tmux);
+    controller.tmux_geometry = Arc::new(Mutex::new(memo));
+    let diag = DiagSink::disabled();
+    controller.backstop(Some(83), Some(1), None, &diag);
+    park_after_silent_backend(&mut controller, 83, &diag);
+    assert!(controller.convergence.is_unacknowledged());
+
+    // Simulate a transient list-panes failure on a tmux Roster note.
+    std::fs::remove_file(shim.path().join("panes")).unwrap();
+    let roster_at_ms = crate::utils::time::unix_now_ms();
+    assert!(!controller.note_structural(StructuralChange::Roster, roster_at_ms, Some(83), &diag));
+    let due = controller
+        .baseline_probe_deadline
+        .expect("failed roster proof arms baseline probe");
+    assert!(controller.convergence.is_unacknowledged());
+
+    // Restore list-panes after the floor; the baseline probe proves and
+    // observes without re-arming the parked convergence.
+    std::fs::write(shim.path().join("panes"), "%1 @1 83 200 1\n").unwrap();
+    while crate::utils::time::unix_now_ms() <= roster_at_ms {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    controller.backstop_at(Some(83), Some(1), None, &diag, due);
+    assert_eq!(
+        controller.baseline_probe_deadline, None,
+        "baseline probe must succeed once list-panes recovers",
+    );
+    assert!(
+        controller.convergence.is_unacknowledged(),
+        "tmux baseline probe must not re-arm a parked convergence after a failed roster proof",
+    );
+    assert!(!controller.convergence.in_flight());
+}
+
+#[test]
 fn roster_event_releases_unacknowledged_park() {
     let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
     write_zellij_topology(&runtime);
@@ -1557,6 +1808,24 @@ fn roster_event_releases_unacknowledged_park() {
     assert!(!controller.convergence.is_unacknowledged());
     assert!(controller.convergence.in_flight());
     assert_eq!(controller.convergence.no_progress_cycles, 0);
+}
+
+#[test]
+fn proving_roster_note_leaves_pending_drag_classification_armed() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    let diag = DiagSink::disabled();
+    controller.backstop(Some(50), Some(1), None, &diag);
+
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    let classification = controller.classification_deadline;
+    assert!(classification.is_some());
+
+    let observed_at_ms = crate::utils::time::unix_now_ms();
+    write_zellij_topology_for_view_at(&runtime, 200, observed_at_ms);
+    assert!(controller.note_structural(StructuralChange::Roster, observed_at_ms, Some(83), &diag));
+    assert!(controller.convergence.in_flight());
+    assert_eq!(controller.classification_deadline, classification);
 }
 
 #[test]

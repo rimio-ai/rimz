@@ -1091,6 +1091,8 @@ fn pane_closed_pruned_topology_publishes_without_a_list_panes_fork() {
 
     let mut pruned = env.topology_cache_for_tabs(unix_now_ms(), &[(7, 0, "main")]);
     pruned.panes[0].pane_cwd = Some(env.project_root.display().to_string());
+    pruned.panes[0].pane_x = None;
+    pruned.panes[0].pane_columns = None;
     let pruned_json = serde_json::to_string(&pruned).expect("serialize pruned topology");
     let wake = env.wake_with(
         "alive",
@@ -1105,6 +1107,14 @@ fn pane_closed_pruned_topology_publishes_without_a_list_panes_fork() {
     assert!(
         wake.status.success(),
         "PaneClosed-pruned topology wake must succeed"
+    );
+    let written =
+        read_pane_topology_cache(&env.runtime, SESSION_NAME).expect("written topology cache");
+    assert_eq!(written.panes.len(), 1, "written cache: {written:?}");
+    assert_eq!(
+        (written.panes[0].pane_x, written.panes[0].pane_columns),
+        (None, None),
+        "host must write absent rectangles as published without inventing them: {written:?}",
     );
 
     let output = env.snapshot();
