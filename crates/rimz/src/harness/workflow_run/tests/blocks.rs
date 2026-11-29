@@ -697,3 +697,114 @@ fn a_launch_whose_outcome_is_unknown_hands_its_step_back_when_the_launches_do_no
     assert!(start(&h.state, &h.room, h.input(script(AGENT))).is_err());
     assert!(matches!(h.work(1), Work::Due), "{:?}", h.work(1));
 }
+
+#[test]
+fn root_and_nested_calls_report_root_body_to_admit_launch_and_book() {
+    let h = Harness::new();
+    let root = h.workflow(
+        "land",
+        "await agent({ profile: 'root-agent', prompt: 'p' })\n\
+         await schedule({ name: 'root-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'root-agent', prompt: 'p' } })\n\
+         return await workflow({ source: 'path', value: 'sub.js' })",
+    );
+    std::fs::write(
+        root.join("sub.js"),
+        format!(
+            "{META}await agent({{ profile: 'nested-agent', prompt: 'p' }})\n\
+             await schedule({{ name: 'nested-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'nested-agent', prompt: 'p' }} }})\n\
+             return 'ok'"
+        ),
+    )
+    .unwrap();
+    h.fake.install("land", &root);
+    h.start(Origin::Name("land".to_owned()));
+    h.fake.end("L1", completed("root done"));
+    h.advance();
+    h.fake.end("L2", completed("nested done"));
+    h.advance();
+    assert_eq!(h.done(), json!("ok"));
+    assert_eq!(
+        h.fake.admit_roots(),
+        [
+            ("root-agent".to_owned(), true),
+            ("nested-agent".to_owned(), false),
+        ]
+    );
+    assert_eq!(
+        h.fake.launch_roots(),
+        [
+            ("root-agent".to_owned(), true),
+            ("nested-agent".to_owned(), false),
+        ]
+    );
+    assert_eq!(
+        h.fake.booking_roots(),
+        [
+            ("root-sched".to_owned(), true),
+            ("nested-sched".to_owned(), false),
+        ]
+    );
+}
+
+#[test]
+fn seal_refuses_embedded_trees_on_path_start_and_nested_call() {
+    let h = Harness::new();
+    let path_flow = h.workflow("path-flow", "return 'ok'");
+    std::fs::create_dir_all(path_flow.join("agents")).unwrap();
+    std::fs::create_dir_all(path_flow.join("subagents")).unwrap();
+    let err = create(&h.state, &h.room, h.input(Origin::Path(path_flow.clone())))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(&path_flow.display().to_string()),
+        "expected folder path in refusal: {err}"
+    );
+    assert!(
+        err.contains("agents/") && err.contains("subagents/"),
+        "expected both trees named in refusal: {err}"
+    );
+    assert!(
+        err.contains("workflows") && err.contains("by name"),
+        "expected install-and-start-by-name fix in refusal: {err}"
+    );
+
+    let root = h.workflow(
+        "land",
+        "const out = []\n\
+         for (const call of [\n\
+           { source: 'name', value: 'child-installed' },\n\
+           { source: 'path', value: 'child-rel' },\n\
+         ]) {\n\
+           try { await workflow(call) } catch (e) { out.push([e.cause, e.reason]) }\n\
+         }\n\
+         return out",
+    );
+    std::fs::create_dir_all(root.join("agents")).unwrap();
+    let child_installed = h.workflow("child-installed", "return 'child'");
+    std::fs::create_dir_all(child_installed.join("agents")).unwrap();
+    let child_rel = root.join("child-rel");
+    std::fs::create_dir_all(child_rel.join("subagents")).unwrap();
+    std::fs::write(child_rel.join("workflow.js"), format!("{META}return 'rel'")).unwrap();
+    h.fake.install("land", &root);
+    h.fake.install("child-installed", &child_installed);
+    h.start(Origin::Name("land".to_owned()));
+    let done = h.done();
+    let calls = done.as_array().unwrap();
+    assert_eq!(calls.len(), 2, "{done}");
+    assert_eq!(calls[0][0], json!("invalid"), "{done}");
+    let installed_reason = calls[0][1].as_str().unwrap();
+    assert!(
+        installed_reason.contains(&child_installed.display().to_string())
+            && installed_reason.contains("agents/")
+            && installed_reason.contains("started directly"),
+        "unexpected nested installed refusal: {installed_reason}"
+    );
+    assert_eq!(calls[1][0], json!("invalid"), "{done}");
+    let rel_reason = calls[1][1].as_str().unwrap();
+    assert!(
+        rel_reason.contains(&child_rel.display().to_string())
+            && rel_reason.contains("subagents/")
+            && rel_reason.contains("started directly"),
+        "unexpected nested path refusal: {rel_reason}"
+    );
+}

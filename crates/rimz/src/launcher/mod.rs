@@ -65,6 +65,9 @@ pub struct LayoutRequest {
     pub starter: Starter,
     pub automation: Option<crate::agents::Automation>,
     pub leader_run: Option<LeaderRun>,
+    /// The installed workflow whose embedded definitions this launch may resolve, set only for a
+    /// root-body `agent` step of a name-origin workflow run.
+    pub(crate) embedded_workflow: Option<String>,
 }
 
 #[derive(Default)]
@@ -434,13 +437,15 @@ pub fn prepare_layout(
     interaction: &mut dyn Interaction,
 ) -> Result<Preparation> {
     // A team keeps its leader's run but launches as a staying loop task's team does.
-    if !request.leader_run.as_ref().is_some_and(|leader| {
-        resident_leader(
-            &request,
-            leader,
-            crate::harness::plan::EmbeddedAdmission::None,
-        )
-    }) && let Some(leader) = request.leader_run.take()
+    let embedded = request.embedded_workflow.as_deref().map_or(
+        crate::harness::plan::EmbeddedAdmission::None,
+        crate::harness::plan::EmbeddedAdmission::Workflow,
+    );
+    if !request
+        .leader_run
+        .as_ref()
+        .is_some_and(|leader| resident_leader(&request, leader, embedded))
+        && let Some(leader) = request.leader_run.take()
     {
         return supervised::prepare_run_layout(request, leader, interaction);
     }
@@ -505,12 +510,16 @@ pub fn prepare_layout(
         tier: None,
         ..args.launch.overrides.clone()
     };
+    let embedded = args.embedded_workflow.as_deref().map_or(
+        crate::harness::plan::EmbeddedAdmission::None,
+        crate::harness::plan::EmbeddedAdmission::Workflow,
+    );
     if args.launch.subagent_profile {
         crate::harness::plan::check_subagent_profile_spec(
             &effective,
             &machine_config.agents.commands,
             args.launch.spec.as_deref(),
-            crate::harness::plan::EmbeddedAdmission::None,
+            embedded,
         )?;
     }
     let mut reported_warnings = Vec::new();
@@ -553,7 +562,7 @@ pub fn prepare_layout(
         args.launch.qualifying_lane(lane.as_ref()),
         args.launch.name.is_some(),
         Some((store.runtime_paths(), store.paths())),
-        crate::harness::plan::EmbeddedAdmission::None,
+        embedded,
     )
     .inspect_err(|err| {
         if let Some(err) = err.downcast_ref::<crate::harness::plan::LaunchFinalizeError>() {

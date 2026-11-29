@@ -237,7 +237,7 @@ fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
     );
     let effective = crate::config::effective::load(&machine, dir.path()).unwrap();
     let read = |block, object: Value| {
-        let mut seats = seats(&effective, &machine, block, &object)
+        let mut seats = seats(&effective, &machine, block, &object, None)
             .unwrap()
             .into_iter()
             .map(|seat| {
@@ -278,7 +278,7 @@ fn a_runs_launch_starts_fresh_in_a_closed_checkout() {
             serde_json::json!({ "team": "crew", "prompt": "p", "worktree": "w" }),
         ),
     ] {
-        let launch = layout_launch(block, &object, Path::new("/repo")).unwrap();
+        let launch = layout_launch(block, &object, Path::new("/repo"), None).unwrap();
         assert!(launch.cohort.existing, "{}", block.as_str());
     }
 }
@@ -312,4 +312,269 @@ fn a_publish_records_a_step_assist_only_for_the_calls_it_answered() {
         open: vec![1, 2, 3],
     });
     assert_eq!(steps(&canceled, &[]), Vec::<u64>::new());
+}
+
+fn load_embedded_workflow_fixture(
+    home: &Path,
+) -> (
+    crate::config::MachineConfig,
+    crate::config::effective::LaunchAgents,
+) {
+    let write = |rel: &str, body: &str| {
+        let path = home.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    };
+    write(
+        "agents/triager.md",
+        "---\ndescription: Shared triager\nagent: claude\n---\nShared triager.\n",
+    );
+    write(
+        "agents/shared_only.md",
+        "---\ndescription: Shared only\nagent: claude\n---\nShared only.\n",
+    );
+    write(
+        "agents/broken.md",
+        "---\ndescription: Healthy shared\nagent: claude\n---\nHealthy shared broken namesake.\n",
+    );
+    write(
+        "teams/forge.md",
+        "---\ndescription: Forge team\nleader: triager\nstages: [Plan]\nroles:\n  - role: triager\n    agent: triager\n    owns: [Plan]\n---\nForge pipeline.\n",
+    );
+    write(
+        "workflows/land/workflow.js",
+        "export const meta = { name: 'land' }\nexport default async function () {}\n",
+    );
+    write(
+        "workflows/land/agents/triager.md",
+        "---\ndescription: Embedded triager\nagent: codex\nheadroom: 5h.left>=40\n---\nEmbedded triager.\n",
+    );
+    write(
+        "workflows/land/agents/broken.md",
+        "---\ndescription: Broken embedded\nagent: nonexistent_parent\n---\nBroken embedded.\n",
+    );
+    let mut machine = crate::config::MachineConfig::default();
+    let loaded = crate::config::definitions::load(
+        home,
+        crate::config::definitions::SkillCheck::Skip,
+        &machine.agents.commands,
+        &home.join("config.toml"),
+        &machine.tiers,
+        machine.harness.auto_compact_default(),
+    );
+    machine.agents.profiles = loaded.agent_profiles;
+    machine.subagents.profiles = loaded.subagent_profiles;
+    machine.agents.teams = loaded.teams;
+    machine.notices.failed_definitions = loaded.failed;
+    machine.notices.failed_teams = loaded.failed_teams;
+    machine.notices.definition_errors = loaded.errors;
+    let effective = crate::config::effective::load(&machine, home).unwrap();
+    (machine, effective)
+}
+
+#[test]
+fn embedded_workflow_seats_and_layout_launch_qualify_root_agent_only_and_surface_broken_definition()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let (machine, effective) = load_embedded_workflow_fixture(dir.path());
+
+    let triager = serde_json::json!({ "profile": "triager", "prompt": "p" });
+    let root_seats = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &triager,
+        Some("land"),
+    )
+    .unwrap();
+    assert_eq!(root_seats.len(), 1);
+    assert_eq!(root_seats[0].kind.as_str(), "codex");
+    assert_eq!(
+        root_seats[0].headroom,
+        Some(("land~triager".to_owned(), "5h.left>=40".to_owned()))
+    );
+
+    let with_override = serde_json::json!({
+        "profile": "triager",
+        "agent": "triager",
+        "prompt": "p",
+    });
+    let root_launch = layout_launch(
+        BlockName::Agent,
+        &with_override,
+        dir.path(),
+        Some(("land", &effective, &machine.agents.commands)),
+    )
+    .unwrap();
+    assert_eq!(root_launch.spec.as_deref(), Some("land~triager"));
+    assert_eq!(root_launch.overrides.agent.as_deref(), Some("land~triager"));
+
+    let nested_seats = seats(&effective, &machine, BlockName::Agent, &triager, None).unwrap();
+    assert_eq!(nested_seats.len(), 1);
+    assert_eq!(nested_seats[0].kind.as_str(), "claude");
+    assert_eq!(nested_seats[0].headroom, None);
+
+    let nested_launch = layout_launch(BlockName::Agent, &triager, dir.path(), None).unwrap();
+    assert_eq!(nested_launch.spec.as_deref(), Some("triager"));
+
+    let team_call = serde_json::json!({ "team": "forge", "prompt": "p", "worktree": "w" });
+    let team_seats = seats(
+        &effective,
+        &machine,
+        BlockName::Team,
+        &team_call,
+        Some("land"),
+    )
+    .unwrap();
+    assert_eq!(team_seats.len(), 1);
+    assert_eq!(team_seats[0].kind.as_str(), "claude");
+    assert_eq!(team_seats[0].headroom, None);
+    let team_launch = layout_launch(
+        BlockName::Team,
+        &team_call,
+        dir.path(),
+        Some(("land", &effective, &machine.agents.commands)),
+    )
+    .unwrap();
+    assert_eq!(team_launch.spec.as_deref(), Some("forge"));
+
+    let broken = serde_json::json!({ "profile": "broken", "prompt": "p" });
+    let err = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &broken,
+        Some("land"),
+    )
+    .err()
+    .expect("broken embedded profile must fail instead of falling back to shared namesake")
+    .to_string();
+    assert!(
+        err.contains("broken.md") && err.contains("nonexistent_parent"),
+        "expected broken embedded definition detail: {err}"
+    );
+
+    // Inline roles keep their role suffix while qualifying the embedded cell word.
+    for (raw, expected_spec) in [
+        ("triager:critic", "land~triager:critic"),
+        ("triager-fast:critic", "land~triager-fast:critic"),
+    ] {
+        let with_role = serde_json::json!({ "profile": raw, "prompt": "p" });
+        let role_seats = seats(
+            &effective,
+            &machine,
+            BlockName::Agent,
+            &with_role,
+            Some("land"),
+        )
+        .unwrap();
+        assert_eq!(role_seats.len(), 1, "{raw}");
+        assert_eq!(role_seats[0].kind.as_str(), "codex", "{raw}");
+        assert_eq!(
+            role_seats[0].headroom,
+            Some(("land~triager".to_owned(), "5h.left>=40".to_owned())),
+            "{raw}"
+        );
+        let role_launch = layout_launch(
+            BlockName::Agent,
+            &with_role,
+            dir.path(),
+            Some(("land", &effective, &machine.agents.commands)),
+        )
+        .unwrap();
+        assert_eq!(role_launch.spec.as_deref(), Some(expected_spec), "{raw}");
+    }
+
+    let broken_role = serde_json::json!({ "profile": "broken:critic", "prompt": "p" });
+    let err = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &broken_role,
+        Some("land"),
+    )
+    .err()
+    .expect("broken embedded profile with inline role must fail")
+    .to_string();
+    assert!(
+        err.contains("broken.md") && err.contains("nonexistent_parent"),
+        "expected broken embedded detail with inline role: {err}"
+    );
+}
+
+#[test]
+fn embedded_workflow_schedule_refuses_embedded_profile_and_agent_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let (machine, effective) = load_embedded_workflow_fixture(dir.path());
+    let load = || Ok((effective.clone(), machine.agents.commands.clone()));
+    let booking = |tool: &str, arguments: Value| {
+        serde_json::json!({
+            "name": "later",
+            "trigger": "at",
+            "value": "5m",
+            "tool": tool,
+            "arguments": arguments,
+        })
+    };
+
+    let err = refuse_embedded_schedule(
+        "land",
+        &booking(
+            "agent",
+            serde_json::json!({ "profile": "triager", "prompt": "p" }),
+        ),
+        load,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("triager")
+            && err.contains("land")
+            && err.contains("outside the run")
+            && err.contains("shared"),
+        "unexpected schedule refusal: {err}"
+    );
+
+    for raw in ["triager-fast", "triager:critic", "triager-fast:critic"] {
+        let err = refuse_embedded_schedule(
+            "land",
+            &booking(
+                "agent",
+                serde_json::json!({ "profile": raw, "prompt": "p" }),
+            ),
+            load,
+        )
+        .unwrap_err();
+        assert!(err.contains(raw) && err.contains("land"), "{raw}: {err}");
+    }
+
+    let err = refuse_embedded_schedule(
+        "land",
+        &booking(
+            "agent",
+            serde_json::json!({ "profile": "shared_only", "agent": "triager", "prompt": "p" }),
+        ),
+        load,
+    )
+    .unwrap_err();
+    assert!(err.contains("triager") && err.contains("land"), "{err}");
+
+    assert!(
+        refuse_embedded_schedule(
+            "land",
+            &booking(
+                "agent",
+                serde_json::json!({ "profile": "shared_only", "prompt": "p" }),
+            ),
+            load,
+        )
+        .is_ok()
+    );
+    assert!(
+        refuse_embedded_schedule(
+            "land",
+            &booking("shell", serde_json::json!({ "command": "echo hi" })),
+            || Err("effective config must not load for non-agent schedules".to_owned()),
+        )
+        .is_ok()
+    );
 }

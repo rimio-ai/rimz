@@ -471,6 +471,7 @@ fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
                 starter: crate::launcher::Starter::Workflow,
                 automation: None,
                 leader_run: None,
+                embedded_workflow: None,
             };
             crate::launcher::resident_leader(
                 &request,

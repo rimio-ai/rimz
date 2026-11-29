@@ -110,6 +110,7 @@ pub fn launch_layout(
         starter: Starter::Human,
         automation: None,
         leader_run: None,
+        embedded_workflow: None,
     };
     match prepare_layout(request, interaction)? {
         Preparation::Prepared(prepared) => execute(*prepared, interaction),
