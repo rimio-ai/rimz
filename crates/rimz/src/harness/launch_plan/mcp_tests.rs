@@ -87,6 +87,8 @@ impl Room {
             ambient_env: &self.ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap()
     }
@@ -2803,6 +2805,8 @@ fn seat_added_rimz_message_is_settled_at_launch() {
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
     };
     let launch_skill_names = |plan: &LaunchPlan| {
@@ -3258,6 +3262,8 @@ fn seat_added_rimz_message_reads_trusted_project_env() {
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
     };
     let launch_skill_names = |plan: &LaunchPlan| {

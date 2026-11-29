@@ -27,6 +27,8 @@ pub(super) fn compile_seat(
         agent_shell: None,
         hibernate: false,
         recorded_system_prompt_digest: None,
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap()
 }

@@ -755,6 +755,10 @@ pub enum DiagEvent {
         paths: Vec<PathBuf>,
         error: String,
     },
+    HostRelayRefused {
+        command: String,
+        reason: String,
+    },
     RecoverySeatRefilled {
         agent_kind: AgentKind,
         agent_id: AgentSessionId,
@@ -893,9 +897,9 @@ impl DiagEvent {
                 ..
             } => DiagSeverity::Warn,
             Self::FrameAnomaly { .. } => DiagSeverity::Warn,
-            Self::RendererPanic { .. } | Self::ScopedBindRestoreFailed { .. } => {
-                DiagSeverity::Error
-            }
+            Self::RendererPanic { .. }
+            | Self::ScopedBindRestoreFailed { .. }
+            | Self::HostRelayRefused { .. } => DiagSeverity::Error,
             Self::GhostSessionBind { .. } => DiagSeverity::Error,
             Self::RendererExit {
                 cause: RendererExitCause::DegradedGaveUp,
@@ -1013,6 +1017,7 @@ impl DiagEvent {
             Self::ProviderStartupExit { .. } => "provider_startup_exit",
             Self::ScopedBindRestored { .. } => "scoped_bind_restored",
             Self::ScopedBindRestoreFailed { .. } => "scoped_bind_restore_failed",
+            Self::HostRelayRefused { .. } => "host_relay_refused",
             Self::PaneWinsizeRepaired { .. } => "pane_winsize_repaired",
             Self::SidebarViewRepaired { .. } => "sidebar_view_repaired",
             Self::SidebarViewRepairFailed { .. } => "sidebar_view_repair_failed",
@@ -1344,6 +1349,7 @@ impl DiagEvent {
                 paths,
                 ..
             } => format!("{}:{agent_kind}:{agent_name:?}:{paths:?}", self.kind_name()),
+            Self::HostRelayRefused { command, .. } => format!("{}:{command}", self.kind_name()),
             Self::PaneWinsizeRepaired { pane, .. } => format!("{}:{pane}", self.kind_name()),
             Self::SidebarViewRepaired {
                 view,
@@ -1485,6 +1491,9 @@ impl DiagEvent {
                     }
                     _ => format!("{agent}: protected binds restored for {paths}"),
                 }
+            }
+            Self::HostRelayRefused { command, reason } => {
+                format!("host launch relay refused `{command}`: {reason}")
             }
             Self::WorkflowRetry {
                 run,

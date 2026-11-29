@@ -215,6 +215,16 @@ fn launch_and_supervise(
             .map(|snapshot| std::sync::Arc::unwrap_or_clone(snapshot.agents))
             .map_err(|err| format!("{err:#}"))
     };
+    #[cfg(unix)]
+    let host_relay_path = rimz::StatePaths::for_project_root(&workspace.project_root)
+        .and_then(|state| rimz::RuntimePaths::for_state(&state))
+        .ok()
+        .map(|runtime| {
+            let _ = rimz::disk::paths::ensure_private_runtime_dir(&runtime.sock_dir);
+            runtime.host_relay_socket_path(&rimz::sandbox::relay::mint_relay_id())
+        });
+    #[cfg(not(unix))]
+    let host_relay_path: Option<PathBuf> = None;
     let prepared = rimz::harness::launch_plan::prepare_exec(
         envelope,
         &invocation.cwd,
@@ -237,6 +247,7 @@ fn launch_and_supervise(
                 rimz::room::other_live_agents_on(&login.key(), &launching).ok()
             })
         },
+        host_relay_path.as_deref(),
     );
     let diag = match rimz::StatePaths::for_project_root(&workspace.project_root) {
         Ok(state) => rimz::diag::DiagSink::under(
@@ -505,6 +516,31 @@ fn launch_and_supervise(
         &rimz::proc::rimz_exe(),
         bind_restore_sink(&diag, request),
     )?;
+    #[cfg(unix)]
+    let host_relay =
+        if let (Some(sandbox_plan), Some(relay_path)) = (plan.sandbox.as_ref(), host_relay_path) {
+            let caller_view = rimz::sandbox::CallerView {
+                temp_unit_dir: Some(sandbox_plan.tmp_dir().to_path_buf()),
+                host_bound_paths: sandbox_plan.plan.host_bound_paths(),
+            };
+            let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+                v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+                caller_view,
+                wrapper_temp_env: rimz::sandbox::relay::capture_wrapper_temp_env(),
+                wrapper_identity_env: rimz::harness::launch::exec_identity_env(request),
+                agent_handle: launch_identity
+                    .as_ref()
+                    .map(|identity| identity.name.clone())
+                    .or_else(|| request.identity.name.clone()),
+            };
+            let context_json = serde_json::to_string(&wrapper_ctx)
+                .context("encoding host launch relay context")?;
+            let listener = rimz::sandbox::relay::HostRelayListener::bind(relay_path)
+                .context("binding host launch relay socket")?;
+            Some((listener, context_json))
+        } else {
+            None
+        };
     let provider_terminal = ProviderTerminal::capture();
     let spawned_at = jiff::Timestamp::now();
     let child = command
@@ -599,6 +635,8 @@ fn launch_and_supervise(
         child,
         drainer_lease,
         bind_guard,
+        #[cfg(unix)]
+        host_relay,
         workspace,
     )?;
     settle_after_exit(

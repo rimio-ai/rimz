@@ -70,6 +70,16 @@ impl Tools {
         })
     }
 
+    /// Build a one-shot runner for a forwarded host MCP tool call with explicit
+    /// start directory and optional pinned room root.
+    fn with_roots(start_dir: PathBuf, pinned_room: Option<PathBuf>) -> Self {
+        Self {
+            start_dir,
+            pinned_room,
+            follower: None,
+        }
+    }
+
     fn follower(&self) -> Option<MutexGuard<'_, RoomBuildFollower>> {
         let follower = self.follower.as_ref()?;
         Some(
@@ -83,12 +93,51 @@ impl Tools {
     /// or the start directory, as its physical path, the one a command started
     /// there reads from `getcwd`.
     fn dir(&self, cwd: Option<&Path>) -> Result<PathBuf, Failure> {
-        let dir = cwd.map_or_else(|| self.start_dir.clone(), |cwd| self.start_dir.join(cwd));
+        let dir = match cwd {
+            Some(cwd) if crate::sandbox::is_forwarded() => {
+                let mapped = crate::sandbox::map_caller_path(cwd);
+                if mapped.is_absolute() {
+                    mapped
+                } else {
+                    self.start_dir.join(mapped)
+                }
+            }
+            Some(cwd) => self.start_dir.join(cwd),
+            None => self.start_dir.clone(),
+        };
         std::fs::canonicalize(&dir)
             .ok()
             .filter(|dir| dir.is_dir())
             .ok_or_else(|| Failure::new(format!("no directory {}", dir.display())))
     }
+}
+
+/// Run a single forwarded MCP tool call decoded from `input` JSON and return
+/// its serialized [`crate::sandbox::relay::McpAnswerWire`] JSON.
+pub fn run_one_shot(input: &str) -> Result<String, String> {
+    use crate::sandbox::relay::{McpAnswerWire, McpOneShotRequest};
+
+    let req: McpOneShotRequest =
+        serde_json::from_str(input).map_err(|err| format!("decoding MCP request: {err}"))?;
+    crate::sandbox::install_forwarded_session(crate::sandbox::ForwardedSession::without_verify(
+        req.caller_view,
+        req.view_cwd,
+    ));
+    let Some(tool) = crate::mcp::catalog::find_tool(&req.tool) else {
+        let wire = McpAnswerWire::from_answer(Answer::Failure(Failure::new(format!(
+            "unknown tool: {:?}",
+            req.tool
+        ))));
+        return serde_json::to_string(&wire).map_err(|err| err.to_string());
+    };
+    let answer = match tool.call(req.arguments) {
+        Ok(call) => {
+            let tools = Tools::with_roots(req.start_dir, req.pinned_room);
+            tools.run(call, &|| false)
+        }
+        Err(err) => Answer::Failure(Failure::new(format!("invalid arguments: {err}"))),
+    };
+    serde_json::to_string(&McpAnswerWire::from_answer(answer)).map_err(|err| err.to_string())
 }
 
 impl Runner for Tools {

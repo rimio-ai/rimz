@@ -26,6 +26,7 @@ const CHECK_INTERRUPT_GRACE: Duration = Duration::from_secs(1);
 const CHECK_OUTPUT_CAP: usize = 16 * 1024;
 pub(in crate::harness) const WAIT_TAIL_CAP: usize = 4 * 1024;
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckOutcome {
     passed: bool,
     timed_out: bool,

@@ -204,6 +204,8 @@ fn muse_managed_hook_passthrough_covers_host_and_sandbox_launch_environment() {
                 agent_shell: None,
                 hibernate: false,
                 recorded_system_prompt_digest: None,
+                host_mnt_ns: None,
+                host_relay: None,
             })
             .unwrap();
         let process = plan.process();

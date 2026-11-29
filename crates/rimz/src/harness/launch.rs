@@ -2597,7 +2597,7 @@ fn validate_exec_request(request: &ExecRequest) -> Result<(), ExecWireErr> {
 
 /// The RIMZ_* identity env for one invocation (kind, run id, identity fields).
 /// Callers merge trust env and adapter launch env around it.
-fn exec_identity_env(request: &ExecRequest) -> BTreeMap<String, String> {
+pub fn exec_identity_env(request: &ExecRequest) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     env.insert(
         crate::harness::launch::ENV_AGENT_KIND.to_owned(),

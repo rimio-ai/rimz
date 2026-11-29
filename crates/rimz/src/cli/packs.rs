@@ -195,7 +195,10 @@ pub(super) fn run(args: PacksArgs) -> Result<()> {
         PacksSubcmd::Install {
             source: InstallSource::Linked(source),
             yes: _,
-        } => installed = install(&home, &source, &mut receipt, &mut warnings)?,
+        } => {
+            let source = rimz::sandbox::map_caller_path(&source);
+            installed = install(&home, &source, &mut receipt, &mut warnings)?;
+        }
         PacksSubcmd::Install {
             source: InstallSource::Git(source),
             yes,

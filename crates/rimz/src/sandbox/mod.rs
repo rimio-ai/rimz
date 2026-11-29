@@ -11,13 +11,21 @@ use crate::ids::AgentKind;
 mod bind_guard;
 #[cfg(target_os = "linux")]
 mod linux;
+pub mod relay;
 mod rewrite;
 mod skills;
+mod view;
 
 #[cfg(target_os = "linux")]
 pub use bind_guard::run_bind_helper;
 pub use bind_guard::{BindGuard, BindGuardErr, BindRestore};
 pub use rewrite::PlannedCopy;
+pub use view::{
+    CallerView, ForwardedSession, HOST_MNT_NS_ENV, HOST_RELAY_ENV, VerifyOutcomeWire,
+    VerifyReplyWire, VerifyRequestWire, current_caller_view, current_mount_namespace,
+    in_mount_view, in_mount_view_with, install_forwarded_session, is_forwarded, map_caller_path,
+    process_in_mount_view, request_forwarded_verify,
+};
 
 const SANDBOX_TMP: &str = "/tmp";
 /// Where a scoped agent sees its temp unit: both host temp roots.
@@ -39,6 +47,18 @@ impl TmpView {
         }
     }
 
+    /// Construct a scoped view directly from a host temp-unit directory.
+    pub fn for_unit_dir(unit_dir: PathBuf) -> Self {
+        Self {
+            unit_dir,
+            sandboxed: true,
+        }
+    }
+
+    pub fn unit_dir(&self) -> &Path {
+        &self.unit_dir
+    }
+
     /// The host path behind a path the agent names.
     pub fn host_path(&self, agent: &Path) -> PathBuf {
         let agent = crate::utils::path::normalize_path_lexical(agent);
@@ -55,7 +75,7 @@ impl TmpView {
     }
 
     /// The path the agent sees for a host path.
-    pub(crate) fn agent_path(&self, host: &Path) -> PathBuf {
+    pub fn agent_path(&self, host: &Path) -> PathBuf {
         match host.strip_prefix(&self.unit_dir) {
             Ok(rest) if self.sandboxed => Path::new(SANDBOX_TMP).join(rest).components().collect(),
             _ => host.to_path_buf(),
@@ -148,6 +168,10 @@ pub struct SandboxInputs<'a> {
     /// account's history, link into.
     pub default_home: Option<PathBuf>,
     pub skills: SkillInputs<'a>,
+    /// The host wrapper's mount-namespace id (`RIMZ_HOST_MNT_NS`); absent for `explain`.
+    pub host_mnt_ns: Option<&'a str>,
+    /// The enclosing wrapper's per-launch host relay socket (`RIMZ_HOST_RELAY`); absent for `explain`.
+    pub host_relay: Option<&'a Path>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -172,6 +196,10 @@ pub struct SandboxPlan {
 impl SandboxPlan {
     pub fn guarded_entries(&self) -> &[PathBuf] {
         &self.guarded_entries
+    }
+
+    pub fn tmp_dir(&self) -> &Path {
+        &self.tmp_dir
     }
 }
 
@@ -477,6 +505,12 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
     required.extend(inputs.worktree.map(Path::to_path_buf));
     required.extend(inputs.add_dirs.iter().map(PathBuf::from));
     required.extend(inputs.default_home.clone());
+    if let Some(relay) = inputs.host_relay {
+        validate_path(relay)?;
+        if let Some(parent) = relay.parent() {
+            required.push(parent.to_path_buf());
+        }
+    }
     if let Some(home) = &inputs.provider_home
         && home.source.exists()
     {
@@ -638,6 +672,18 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
             serde_json::to_string(&plan.host_bound_paths())
                 .expect("identity bind targets were validated as absolute UTF-8 paths"),
         ),
+    );
+    pins.insert(
+        view::HOST_MNT_NS_ENV.into(),
+        inputs
+            .host_mnt_ns
+            .map_or(EnvPin::Unset, |ns| EnvPin::Set(ns.to_owned())),
+    );
+    pins.insert(
+        view::HOST_RELAY_ENV.into(),
+        inputs.host_relay.map_or(EnvPin::Unset, |path| {
+            EnvPin::Set(path.display().to_string())
+        }),
     );
     Ok(SandboxPlan {
         plan,
@@ -860,6 +906,8 @@ mod tests {
                 callable: None,
                 grant: None,
             },
+            host_mnt_ns: None,
+            host_relay: None,
         })
     }
 
@@ -900,6 +948,8 @@ mod tests {
                 callable: None,
                 grant: None,
             },
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let mounts = &shared.plan.mounts;
@@ -947,6 +997,8 @@ mod tests {
                 "HOME",
                 "RIMZ_AGENTS_HOME",
                 "RIMZ_HOME",
+                "RIMZ_HOST_MNT_NS",
+                "RIMZ_HOST_RELAY",
                 "RIMZ_SANDBOX_HOST_PATHS",
                 "RIMZ_TEMP_ROOT_KEYS",
                 "RIMZ_USER_TMPDIR",
@@ -962,6 +1014,8 @@ mod tests {
             ]
         );
         assert_eq!(plan.pins["TMPDIR"], EnvPin::Set("/tmp".to_owned()));
+        assert_eq!(plan.pins["RIMZ_HOST_MNT_NS"], EnvPin::Unset);
+        assert_eq!(plan.pins["RIMZ_HOST_RELAY"], EnvPin::Unset);
         assert_eq!(plan.pins["RIMZ_USER_TMPDIR"], EnvPin::Unset);
         assert_eq!(plan.pins["RIMZ_TEMP_ROOT_KEYS"], EnvPin::Unset);
     }

@@ -292,6 +292,8 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
         agent_shell: machine.agents.shell.as_deref(),
         hibernate: machine.agents.hibernate.enabled()
             && rimz::harness::hibernate::Admission::read(&runtime).available,
+        host_mnt_ns: None,
+        host_relay: None,
     })?;
     warnings.extend(plan.warnings.iter().map(ToString::to_string));
     let report = ExplainReport::new(

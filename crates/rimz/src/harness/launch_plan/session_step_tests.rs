@@ -230,6 +230,8 @@ fn the_step_is_inside_the_login_shell_scoped_view_and_hibernation_scope() {
                 agent_shell: Some(Path::new("/bin/sh")),
                 hibernate,
                 recorded_system_prompt_digest: None,
+                host_mnt_ns: None,
+                host_relay: None,
             })
             .unwrap();
             let argv = &plan.process().argv;

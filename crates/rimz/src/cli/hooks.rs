@@ -253,6 +253,9 @@ fn apply_command(store: &Store, frame: &HookIngress) -> Result<std::process::Com
     let log = rimz::disk::capped_log::open(store.paths(), &store.paths().hook_drainer_log())?;
     rimz::child_process::clear_env_preserving_coverage(&mut command);
     command.envs(&frame.env).current_dir(&frame.cwd).stderr(log);
+    if let Some(ns) = rimz::sandbox::current_mount_namespace() {
+        command.env(rimz::sandbox::HOST_MNT_NS_ENV, ns);
+    }
     #[cfg(feature = "testkit")]
     if let Some(socket) = std::env::var_os("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY") {
         command.env("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY", socket);
@@ -655,35 +658,14 @@ fn map_sandbox_paths(store: &Store, frame: &mut HookIngress) -> Result<()> {
             .get(rimz::config::Isolation::SCOPED_HOST_PATHS_ENV)
             .context("sandbox hook requires RIMZ_SANDBOX_HOST_PATHS")?,
     )?;
-    let host_path = |path: &Path| {
-        if rebound.iter().any(|root| path.starts_with(root)) {
-            path.to_path_buf()
-        } else {
-            view.host_path(path)
-        }
+    let caller_view = rimz::sandbox::CallerView {
+        temp_unit_dir: Some(view.unit_dir().to_path_buf()),
+        host_bound_paths: rebound,
     };
-    frame.cwd = host_path(&frame.cwd);
-    for (key, value) in &mut frame.env {
-        if key == "TMUX" {
-            continue;
-        }
-        if key == "PATH" {
-            *value =
-                std::env::join_paths(std::env::split_paths(value).map(|path| host_path(&path)))?
-                    .into_string()
-                    .map_err(|_| anyhow::anyhow!("captured PATH is not UTF-8"))?;
-        } else if matches!(key.as_str(), "CLAUDE_CONFIG_DIR" | "PI_AGENT_DIR") {
-            *value = value
-                .split(',')
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .map(|path| host_path(Path::new(path)).display().to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-        } else if Path::new(value).is_absolute() {
-            *value = host_path(Path::new(value)).display().to_string();
-        }
-    }
+    frame.cwd = caller_view.map_path(&frame.cwd);
+    caller_view
+        .map_env_map(&mut frame.env)
+        .map_err(|msg| anyhow::anyhow!(msg))?;
     let mut payload: Value = if frame.payload.trim().is_empty() {
         Value::Null
     } else {
@@ -707,7 +689,9 @@ fn map_sandbox_paths(store: &Store, frame: &mut HookIngress) -> Result<()> {
                 for value in values {
                     if let Some(path) = value.as_str().filter(|path| Path::new(path).is_absolute())
                     {
-                        *value = Value::String(host_path(Path::new(path)).display().to_string());
+                        *value = Value::String(
+                            caller_view.map_path(Path::new(path)).display().to_string(),
+                        );
                     }
                 }
             }

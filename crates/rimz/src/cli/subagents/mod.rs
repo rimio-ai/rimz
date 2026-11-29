@@ -391,11 +391,14 @@ fn launch_child(args: SubagentLaunchArgs, json: bool, globals: &GlobalFlags) -> 
 
 fn fanout_children(args: FanoutArgs, globals: &GlobalFlags) -> Result<()> {
     let (raw, source) = match args.file.as_deref() {
-        Some(path) => (
-            fs::read_to_string(path)
-                .with_context(|| format!("reading fanout tasks from `{}`", path.display()))?,
-            format!("`{}`", path.display()),
-        ),
+        Some(path) => {
+            let host = rimz::sandbox::map_caller_path(path);
+            (
+                fs::read_to_string(&host)
+                    .with_context(|| format!("reading fanout tasks from `{}`", path.display()))?,
+                format!("`{}`", path.display()),
+            )
+        }
         None => {
             let mut raw = String::new();
             std::io::stdin()

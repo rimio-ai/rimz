@@ -582,3 +582,49 @@ fn a_placed_row_names_its_worktree_and_the_linked_note_names_w() {
     );
     assert_eq!(note(true), "");
 }
+
+#[test]
+fn forwarded_default_root_resolves_caller_workspace_and_explicit_relative_maps_against_view_cwd() {
+    let caller_dir = tempfile::tempdir().unwrap();
+    let outside_dir = tempfile::tempdir().unwrap();
+    let sub_dir = outside_dir.path().join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+
+    std::env::set_current_dir(caller_dir.path()).unwrap();
+    rimz::sandbox::install_forwarded_session(rimz::sandbox::ForwardedSession::without_verify(
+        rimz::sandbox::CallerView {
+            temp_unit_dir: Some(outside_dir.path().to_path_buf()),
+            host_bound_paths: Vec::new(),
+        },
+        Some(PathBuf::from("/tmp")),
+    ));
+
+    let caller_root = caller_dir.path().canonicalize().unwrap();
+    let sub_root = sub_dir.canonicalize().unwrap();
+
+    let default_ws = resolve_add_workspace(&args(&["--cron", "0 * * * *", "--", "true"]))
+        .expect("default --root . must resolve through resolve_caller_workspace");
+    assert_eq!(
+        default_ws.project_root, caller_root,
+        "default --root . must resolve to the caller workspace, not view_cwd"
+    );
+
+    let project_ws =
+        resolve_add_workspace(&args(&["--project", "--cron", "0 * * * *", "--", "true"]))
+            .expect("--project with default --root . must match resolve_caller_workspace");
+    assert_eq!(project_ws.project_root, caller_root);
+
+    let explicit_ws = resolve_add_workspace(&args(&[
+        "--root",
+        "sub",
+        "--cron",
+        "0 * * * *",
+        "--",
+        "true",
+    ]))
+    .expect("explicit relative --root sub must resolve against view_cwd");
+    assert_eq!(
+        explicit_ws.project_root, sub_root,
+        "explicit relative --root sub must map against the caller's view_cwd"
+    );
+}

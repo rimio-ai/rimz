@@ -49,11 +49,13 @@ fn a_call_that_panics_answers_a_failure_and_the_next_call_succeeds() {
     assert_eq!(
         run_isolated(
             &runner,
+            "tasks",
+            json!({}),
             Call::Tasks(TasksArgs {
                 kind: None,
                 full: false
             }),
-            &|| false
+            &|| false,
         ),
         Answer::Failure(Failure::new("the call panicked: boom"))
     );
@@ -62,6 +64,8 @@ fn a_call_that_panics_answers_a_failure_and_the_next_call_succeeds() {
     assert_eq!(
         run_isolated(
             &runner,
+            "stop",
+            json!({"id": "shell:nightly"}),
             Call::Stop(StopArgs {
                 id: "shell:nightly".to_owned()
             }),

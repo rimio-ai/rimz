@@ -3743,6 +3743,8 @@ fn sandbox_apply_preserves_the_mount_plans_tmp_checkout_and_provider_home() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     let bound: Vec<_> = plan
@@ -3899,6 +3901,8 @@ fn sandbox_hook_nudges_the_host_and_maps_provider_paths_once() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     let EnvPin::Set(pin) = &plan.pins[rimz::config::Isolation::SCOPED_HOST_PATHS_ENV] else {

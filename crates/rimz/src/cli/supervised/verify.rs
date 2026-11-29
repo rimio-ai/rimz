@@ -15,6 +15,9 @@ use rimz::store::writer::DeliveryFailureDisposition;
 use super::pane;
 
 pub(super) fn run_verify(cwd: &Path, cmd: &str, cap: Duration) -> Result<CheckOutcome> {
+    if let Some(outcome) = rimz::sandbox::request_forwarded_verify(cwd, cmd, cap) {
+        return outcome.map_err(|err| anyhow::anyhow!(err));
+    }
     run_check(
         cwd,
         cmd,

@@ -43,6 +43,8 @@ fn long_cache_env(
         agent_shell: None,
         hibernate: false,
         recorded_system_prompt_digest: None,
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     let process = plan.process();
@@ -440,6 +442,8 @@ fn compile_isolated_request(
         agent_shell,
         hibernate: false,
         recorded_system_prompt_digest: baseline,
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap()
 }
@@ -490,6 +494,8 @@ fn named_launches_share_rewritten_skill_copies() {
             agent_shell: None,
             hibernate: false,
             recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         plan.sandbox
@@ -547,6 +553,8 @@ fn project_skill_plan(
         agent_shell: None,
         hibernate: false,
         recorded_system_prompt_digest: None,
+        host_mnt_ns: None,
+        host_relay: None,
     })
 }
 
@@ -834,6 +842,8 @@ fn scoped_empty_directory_does_not_inherit_ancestor_git_protection() {
             agent_shell: None,
             hibernate: false,
             recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let mounts = &plan.sandbox.unwrap().plan.mounts;
@@ -882,6 +892,8 @@ fn unreadable_checkout_metadata_refuses_only_scoped_launches() {
             agent_shell: None,
             hibernate: false,
             recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
         });
         if isolation == Isolation::Host {
             assert!(result.is_ok());
@@ -1135,6 +1147,8 @@ fn hibernation_scopes_ready_providers_outside_bwrap() {
                 ambient_env: &BTreeMap::new(),
                 agent_shell: None,
                 hibernate: enabled,
+                host_mnt_ns: None,
+                host_relay: None,
             })
             .unwrap();
             let argv = &plan.process().argv;
@@ -1228,6 +1242,8 @@ fn hibernation_leaves_qwen_reentry_outside_the_final_provider_scope() {
                 ambient_env: &env,
                 agent_shell: None,
                 hibernate: enabled,
+                host_mnt_ns: None,
+                host_relay: None,
             })
             .unwrap();
             match plan.stage {
@@ -1444,6 +1460,8 @@ fn model_alias_resolution_at_the_process_boundary() {
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         assert_eq!(
@@ -1578,6 +1596,8 @@ fn team_archive_grant_follows_a_childs_checkout_and_rejects_foreign_runs() {
             agent_shell: None,
             hibernate: false,
             recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let argv = &plan.process().provider_argv;
@@ -1712,6 +1732,8 @@ fn routine_permissions_cover_actions_children_and_isolations() {
                         ambient_env: &ambient,
                         agent_shell: None,
                         hibernate: false,
+                        host_mnt_ns: None,
+                        host_relay: None,
                     })
                     .unwrap();
                     if sandboxed {
@@ -1820,6 +1842,8 @@ fn sandbox_settings_artifact_is_written_only_on_apply() {
         ambient_env: &BTreeMap::new(),
         agent_shell: None,
         hibernate: false,
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     let args = &plan.process().provider_argv;
@@ -1922,6 +1946,8 @@ fn antigravity_carries_one_settings_sandbox_and_added_dir_flags_on_every_launch(
                         ambient_env: &ambient,
                         agent_shell: None,
                         hibernate: false,
+                        host_mnt_ns: None,
+                        host_relay: None,
                     })
                     .unwrap();
                     let case = format!("{kind} {action} {isolation:?} yolo={yolo}");
@@ -2042,6 +2068,8 @@ fn antigravity_pins_queue_mode_and_ask_mode_in_the_one_settings_document() {
                     ambient_env: &ambient,
                     agent_shell: None,
                     hibernate: false,
+                    host_mnt_ns: None,
+                    host_relay: None,
                 })
                 .unwrap();
                 let case = format!("{action} {mode:?} passthrough={user_settings}");
@@ -2144,6 +2172,8 @@ fn antigravity_bridges_a_trusted_primarys_worktree_into_the_one_settings_documen
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let argv = &plan.process().provider_argv;
@@ -2283,6 +2313,8 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
                                     ambient_env: &ambient,
                                     agent_shell: None,
                                     hibernate: false,
+                                    host_mnt_ns: None,
+                                    host_relay: None,
                                 })
                                 .unwrap();
                                 let case = format!(
@@ -2391,6 +2423,8 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
         ambient_env: &ambient,
         agent_shell: None,
         hibernate: false,
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     let argv = &plan.process().provider_argv;
@@ -2441,6 +2475,8 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .err()
         .expect("malformed passthrough permissions must fail launch")
@@ -2574,6 +2610,8 @@ fn antigravity_grants_common_git_dir_read_rule_across_launch_resume_restart_and_
                     ambient_env: &ambient,
                     agent_shell: None,
                     hibernate: false,
+                    host_mnt_ns: None,
+                    host_relay: None,
                 })
                 .unwrap();
                 let case = format!("{saved_label} {req_label} {isolation:?}");
@@ -2644,6 +2682,8 @@ fn antigravity_grants_common_git_dir_read_rule_across_launch_resume_restart_and_
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let argv = &plan.process().provider_argv;
@@ -2860,6 +2900,8 @@ fn antigravity_grants_common_git_dir_read_rule_for_every_checkout_shape_and_skip
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap_or_else(|err| panic!("{label}: launch must compile: {err}"));
         let argv = &plan.process().provider_argv;
@@ -2993,6 +3035,8 @@ fn antigravity_empty_directory_launch_adds_no_git_read_rule_under_enclosing_repo
                 ambient_env: &ambient,
                 agent_shell: None,
                 hibernate: false,
+                host_mnt_ns: None,
+                host_relay: None,
             })
             .unwrap();
             let argv = &plan.process().provider_argv;
@@ -3048,6 +3092,8 @@ fn allowed_tools_warn_on_unsupported_kind_without_changing_argv() {
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap()
     };
@@ -3125,6 +3171,8 @@ fn host_settings_are_private_artifacts_written_only_on_apply() {
         ambient_env: &BTreeMap::new(),
         agent_shell: None,
         hibernate: false,
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     let process = plan.process();
@@ -3360,6 +3408,8 @@ fn malformed_opencode_delegation_config_surfaces_as_a_launch_warning() {
             agent_shell: None,
             hibernate: false,
             recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         actual.push(
@@ -3407,6 +3457,8 @@ fn malformed_opencode_cli_config_warns_on_every_launch_after_delegation_config()
             agent_shell: None,
             hibernate: false,
             recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         actual.push(
@@ -3699,6 +3751,8 @@ fn opencode_file_prompt_reaches_launch_and_resume_as_an_artifact_without_prompt_
                 agent_shell: None,
                 hibernate: false,
                 recorded_system_prompt_digest: Some("previous"),
+                host_mnt_ns: None,
+                host_relay: None,
             });
             let outcome = match result {
                 Ok(plan) => {
@@ -3788,6 +3842,8 @@ fn prompt_environment_reaches_qwen_without_entering_argv() {
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         assert!(!root.exists(), "{kind} compilation must not write");
@@ -3914,6 +3970,8 @@ fn minimax_composed_prompt_rides_inline_beside_the_reminder_without_an_artifact(
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .map(|plan| {
             let process = plan.process();
@@ -4026,6 +4084,8 @@ fn env_reminder_compile_resolves_worktree_from_launch_cwd() {
                 ambient_env: &BTreeMap::new(),
                 agent_shell: None,
                 hibernate: false,
+                host_mnt_ns: None,
+                host_relay: None,
             })
             .unwrap();
             let reminder = &plan.process().reminder;
@@ -4079,6 +4139,8 @@ fn env_reminder_compile_uses_launch_cwd_and_effective_switch_for_children_too() 
                     ambient_env: &BTreeMap::new(),
                     agent_shell: None,
                     hibernate: false,
+                    host_mnt_ns: None,
+                    host_relay: None,
                 })
                 .unwrap();
                 assert_eq!(
@@ -4169,6 +4231,8 @@ fn runtime_env_compile_stamps_the_switch_and_moves_the_listing_out_of_the_remind
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let process = plan.process();
@@ -4262,6 +4326,8 @@ fn the_stamped_account_sets_the_provider_home_after_the_room_switches() {
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .expect("compile");
 
@@ -4308,6 +4374,8 @@ fn the_default_account_leaves_the_provider_home_to_the_provider() {
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .expect("compile");
 
@@ -4356,6 +4424,8 @@ fn default_launch_unsets_only_an_exported_declared_home() {
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         assert_eq!(
@@ -4426,6 +4496,8 @@ fn default_launch_keeps_a_trusted_project_home_over_an_exported_declared_one() {
         ambient_env: &ambient,
         agent_shell: None,
         hibernate: false,
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     assert!(!plan.process().unset.contains("CLAUDE_CONFIG_DIR"));
@@ -4471,6 +4543,8 @@ fn a_stamped_account_the_config_no_longer_declares_fails_the_launch() {
         ambient_env: &BTreeMap::new(),
         agent_shell: None,
         hibernate: false,
+        host_mnt_ns: None,
+        host_relay: None,
     });
 
     let error = match error {
@@ -4532,6 +4606,8 @@ fn the_scoped_view_binds_and_pins_the_stamped_account_home() {
             )]),
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .expect("compile cwd");
         assert_eq!(plan.cwd, cwd);
@@ -4568,6 +4644,8 @@ fn the_scoped_view_binds_and_pins_the_stamped_account_home() {
         ]),
         agent_shell: None,
         hibernate: false,
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .expect("compile");
 
@@ -4663,6 +4741,8 @@ fn a_launch_saves_the_user_tmpdir_it_replaces() {
             bwrap: None,
             agents: Ok(&[]),
             ambient_env: &ambient,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         assert_eq!(
@@ -4739,6 +4819,8 @@ fn a_provider_temp_root_follows_tmpdir() {
             bwrap: None,
             agents: Ok(&[]),
             ambient_env: &ambient,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let env = &plan.process().env;
@@ -4825,6 +4907,8 @@ fn a_launched_child_shares_its_parent_unit_across_restart() {
             bwrap: None,
             agents,
             ambient_env: &ambient,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap()
     };
@@ -5037,6 +5121,8 @@ fn a_shared_codex_account_points_its_databases_at_the_default_home_without_touch
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .expect("compile");
         assert_eq!(
@@ -5084,6 +5170,7 @@ fn prepare(
         effective,
         room_agents,
         |_, _| Ok(None),
+        None,
     )
 }
 
@@ -5124,6 +5211,7 @@ fn prepare_exec_routes_account_link_notices_and_preserves_maintenance_on_failure
             None,
             &|| Ok(Vec::new()),
             |_, login| crate::agents::account_links::reconcile(login, &ambient, &|| Some(0)),
+            None,
         );
         assert_eq!(
             prepared.link_warnings.len(),
@@ -5326,6 +5414,7 @@ fn exec_scope_requires_cached_admission_even_when_explicitly_enabled() {
             None,
             &|| Ok(Vec::new()),
             |_, _| Ok(None),
+            None,
         );
         let (plan, _) = prepared.outcome.unwrap();
         assert_eq!(
@@ -5675,6 +5764,8 @@ fn compile_with_ambient(
         agent_shell: None,
         hibernate: false,
         recorded_system_prompt_digest: None,
+        host_mnt_ns: None,
+        host_relay: None,
     })
 }
 
@@ -6110,6 +6201,8 @@ fn unchanged_profile_reads_model_reminder_directly_and_changed_kind_uses_recorde
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         plan.process()
@@ -6259,6 +6352,8 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
             agent_shell: None,
             hibernate: false,
             recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
         })
     };
 
@@ -6427,6 +6522,8 @@ fn prepare_exec_reconciles_shared_antigravity_and_refuses_placeholder_failure() 
             Ok(report)
         },
         &ambient,
+        None,
+        None,
     );
     assert!(
         default_dir.is_dir(),
@@ -6467,6 +6564,8 @@ fn prepare_exec_reconciles_shared_antigravity_and_refuses_placeholder_failure() 
         &|| Ok(Vec::new()),
         |_, login| crate::agents::account_links::reconcile(login, &ambient, &|| Some(0)),
         &ambient,
+        None,
+        None,
     );
     let sym_err = match symlinked.outcome {
         Ok(_) => panic!("symlinked default token destination must refuse launch"),
@@ -6501,6 +6600,8 @@ fn prepare_exec_reconciles_shared_antigravity_and_refuses_placeholder_failure() 
             ambient_env: &ambient,
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         }) {
             Ok(_) => panic!("symlinked default token must refuse host-isolation compile"),
             Err(err) => err.to_string(),
@@ -6541,6 +6642,8 @@ fn prepare_exec_reconciles_shared_antigravity_and_refuses_placeholder_failure() 
         &|| Ok(Vec::new()),
         |_, login| crate::agents::account_links::reconcile(login, &bad_ambient, &|| Some(0)),
         &bad_ambient,
+        None,
+        None,
     );
     let err = match failed.outcome {
         Ok(_) => panic!("placeholder failure must refuse launch"),

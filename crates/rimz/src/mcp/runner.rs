@@ -17,6 +17,18 @@ pub trait Runner: Send + Sync {
     /// reads it at each poll and returns.
     fn run(&self, call: Call, cancelled: &dyn Fn() -> bool) -> Answer;
 
+    /// Carry out `call` with its original tool name and JSON arguments as
+    /// received by the MCP server. Defaults to [`Self::run`].
+    fn run_call(
+        &self,
+        _tool: &str,
+        _raw_arguments: Value,
+        call: Call,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Answer {
+        self.run(call, cancelled)
+    }
+
     /// The binary of the build the server's room moved to, when a read due by
     /// `now` finds one other than the server's own; each move is reported once.
     /// A runner that follows no room reports none.
@@ -98,8 +110,30 @@ impl Failure {
 }
 
 impl From<anyhow::Error> for Failure {
-    /// The error with every cause after it, as the command printed it.
+    /// The error with every distinct cause after it, matching the CLI renderer.
     fn from(error: anyhow::Error) -> Self {
-        Self::new(format!("{error:#}"))
+        Self::new(crate::utils::distinct_error_messages(&error).join(": "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("listed skill 'issue' is marked user-only")]
+    struct Inner;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("profile 'host' cannot launch: {0}")]
+    struct Outer(#[source] Inner);
+
+    #[test]
+    fn failure_from_anyhow_does_not_repeat_embedded_source() {
+        let failure = Failure::from(anyhow::Error::new(Outer(Inner)));
+        assert_eq!(
+            failure.error,
+            "profile 'host' cannot launch: listed skill 'issue' is marked user-only"
+        );
     }
 }

@@ -1218,7 +1218,8 @@ path = "crates/rimz/src/child_process.rs"
 # Hook env rebuilds share clear_env_preserving_coverage (+1).
 # Hook drainer spawning requests its own weighted scope from every spawner (+1).
 # The MCP server reaps the children an earlier image of it left after following a build (+1).
-surface-budget = 31
+# Exec fd adoption moves here from sandbox::relay so harness, sandbox, and CLI share it (+1).
+surface-budget = 32
 
 [[module]]
 path = "crates/rimz/src/cli"
@@ -2807,7 +2808,8 @@ path = "crates/rimz/src/harness"
 # `fleet::run_reports_to_caller` answers whether an agent or team run reports back to its caller on every outcome for the MCP `join` deadline hint (+1).
 # `plan::EmbeddedAdmission` and `EmbeddedAdmission::check_word` gate workflow-embedded profile
 # names across launch doorways, explain, and molt (+2).
-surface-budget = 1426
+# `launch::exec_identity_env` and `launch_plan::prepare_exec_with_relay` share wrapper identity and host-relay wiring (+1 net).
+surface-budget = 1427
 
 [[verdict]]
 kind = "item"
@@ -4367,7 +4369,26 @@ reason = "The shared domain toggle persists machine intent for config and attend
 
 [[module]]
 path = "crates/rimz/src/sandbox"
-allowed-dependencies = ["agents", "blocker", "child_process", "config", "disk", "ids", "mux", "proc", "utils", "worktree"]
+allowed-dependencies = [
+    "agents",
+    "blocker",
+    "child_process",
+    "config",
+    "disk",
+    # Verify callbacks run `check_run::run_check` in the caller's view and carry `CheckOutcome`.
+    "harness::check_run",
+    # Host relay reads `ENV_AGENT_KIND` and `ENV_AGENT_NAME` for identity and refusals.
+    "harness::launch",
+    "ids",
+    # `forward_mcp` returns `mcp::{Answer, Failure}` verbatim over the host relay socket.
+    "mcp",
+    "mux",
+    "proc",
+    # `HostRelayListener::bind` validates socket path budget before binding.
+    "sock",
+    "utils",
+    "worktree",
+]
 # Protected Git configuration resolves the linked checkout's common directory.
 # Launch passes adapter-declared skill inputs separately from provider-home binds.
 # Static profile preflight shares typed provider identity across CLI entry points.
@@ -4378,7 +4399,9 @@ allowed-dependencies = ["agents", "blocker", "child_process", "config", "disk", 
 # Hook mapping consumes the launch mount plan's identity binds and captured pin (+2).
 # BindGuard, BindGuardErr, BindRestore, their launch/handoff methods, the helper,
 # and SandboxPlan::guarded_entries share live protected-bind repair (+8).
-surface-budget = 32
+# Mount-view detection, CallerView path mapping, ForwardedSession, and the host-relay
+# wire/listener/client API cross the sandbox/CLI/MCP seam (+52).
+surface-budget = 84
 
 [[module]]
 path = "crates/rimz/src/room"
@@ -5405,7 +5428,8 @@ path = "crates/rimz/src/utils.rs"
 # `tokens` and `env` join `path` and `time` as cross-domain helpers.
 # `parallel` shares the sidebar's bounded fan-out with worktree inspection (+1).
 # `filter` is the one --filter term grammar the agents and notes field tables share (+1).
-surface-budget = 8
+# `distinct_error_messages` deduplicates error chains shared by CLI rendering and MCP Failure (+1).
+surface-budget = 9
 
 [[module]]
 path = "crates/rimz/src/web"
@@ -5923,6 +5947,8 @@ allowed-dependencies = [
     "mux",
     "pane",
     "proc",
+    # `LaunchFocus::resolve` treats forwarded requests from a scoped view as keeping focus.
+    "sandbox",
     "harness::loop_task",
 ]
 # `check_launch_room` shares the pure pinned-room decision with the CLI launch entries.
@@ -6190,7 +6216,8 @@ allowed-dependencies = [
 # agent_temp_owner shares the launch ownership rule with the caller-supplied GC resolver (+1).
 # AgentTempOwners and its constructor/lookup share indexed batch ownership (+3).
 # LaunchPlan::state is gone with the headless executor; its slack stays.
-surface-budget = 18
+# `prepare_exec_with_relay` lets `agents exec` pin its per-launch host relay socket (+1).
+surface-budget = 19
 
 [[module]]
 path = "crates/rimz/src/harness/run.rs"

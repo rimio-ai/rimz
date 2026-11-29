@@ -269,7 +269,8 @@ fn resolve_add_workspace(args: &AddArgs) -> Result<rimz::ResolvedWorkspace> {
     let task_workspace = if args.root == Path::new(".") {
         resolve_caller_workspace()
     } else {
-        WorkspaceResolver::resolve(&args.root, None).map_err(Into::into)
+        let root = rimz::sandbox::map_caller_path(&args.root);
+        WorkspaceResolver::resolve(&root, None).map_err(Into::into)
     }
     .with_context(|| format!("resolving project root at {}", args.root.display()))?;
     if !args.project {

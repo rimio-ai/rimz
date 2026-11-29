@@ -325,6 +325,7 @@ fn call(id: Value, mut params: Value, server: &Arc<Server>) {
         Value::Null => json!({}),
         arguments => arguments,
     };
+    let raw_arguments = arguments.clone();
     let call = match tool.call(arguments) {
         Ok(call) => call,
         Err(err) => {
@@ -340,13 +341,20 @@ fn call(id: Value, mut params: Value, server: &Arc<Server>) {
     let Some(seq) = server.calls.begin(id.clone()) else {
         return;
     };
+    let tool_name = tool.name;
     let spawned = std::thread::Builder::new()
         .name("rimz-mcp-call".to_owned())
         .spawn({
             let (id, server) = (id.clone(), Arc::clone(server));
             move || {
                 let cancelled = || !server.calls.answerable(seq);
-                let answer = run_isolated(server.runner.as_ref(), call, &cancelled);
+                let answer = run_isolated(
+                    server.runner.as_ref(),
+                    tool_name,
+                    raw_arguments,
+                    call,
+                    &cancelled,
+                );
                 if server.calls.answerable(seq) {
                     server.send_result(&id, tool_result(answer));
                 }
@@ -364,16 +372,24 @@ fn call(id: Value, mut params: Value, server: &Arc<Server>) {
 
 /// The answer `runner` gives `call`, or a failure when it panics, so one
 /// call's panic leaves the server and every other call running.
-fn run_isolated(runner: &dyn Runner, call: Call, cancelled: &dyn Fn() -> bool) -> Answer {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runner.run(call, cancelled)))
-        .unwrap_or_else(|panic| {
-            let reason = panic
-                .downcast_ref::<&str>()
-                .map(|reason| (*reason).to_owned())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "no message".to_owned());
-            Answer::Failure(Failure::new(format!("the call panicked: {reason}")))
-        })
+fn run_isolated(
+    runner: &dyn Runner,
+    tool: &str,
+    raw_arguments: Value,
+    call: Call,
+    cancelled: &dyn Fn() -> bool,
+) -> Answer {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runner.run_call(tool, raw_arguments, call, cancelled)
+    }))
+    .unwrap_or_else(|panic| {
+        let reason = panic
+            .downcast_ref::<&str>()
+            .map(|reason| (*reason).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no message".to_owned());
+        Answer::Failure(Failure::new(format!("the call panicked: {reason}")))
+    })
 }
 
 /// The answer to a `guide` call for the guide `name`.
