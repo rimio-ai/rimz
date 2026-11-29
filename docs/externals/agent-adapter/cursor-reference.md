@@ -469,6 +469,8 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 | `isSubagent` | `true` when the store has `subagentInfo` |
 | `cwd` | optional workspace path |
 
+In bundle `2026.10.01-e373342` (`./src/state/chat-session-sidecar.ts` in `7000.index.js`), the CLI rewrites `meta.json` with `updatedAtMs` set to the write time whenever the store's `latestRootBlobId` or `name` metadata changes, using a fire-and-forget `writeFile` rather than temp-and-rename (so a concurrent reader can observe a torn file). Because pending tool calls live in the root blob and `latestRootBlobId` is its SHA-256, adding or removing a pending call produces a new root blob and restamps `updatedAtMs`, as does every later root-blob change.
+
 The session list skips entries with `isSubagent` and entries without a conversation. When `meta.json` is missing, the lister backfills it from `store.db`, so a child directory can gain a `meta.json` with `isSubagent: true` after any resume listing.
 
 ### Root conversation state
