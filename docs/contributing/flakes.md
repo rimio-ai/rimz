@@ -18,7 +18,7 @@ Quote a gate failure on a test you leave unfixed (a flake, another branch's fail
 1. Its name.
 2. Its `panicked at <file>:<line>:<col>` line.
 3. Its message, with the assertion's printed values verbatim, or the kept log's `path:line`.
-4. Its run time.
+4. Its run time as nextest prints it (`FAIL [  12.691s]`), named as the whole test's duration. Quote a command's own time inside the test only from a timer the test prints.
 
 Its log under `$TMPDIR` is gone before anyone investigates. The panic line alone can say which step of a multi-step test failed, and a paraphrase of the printed values drops the state that names the cause.
 
