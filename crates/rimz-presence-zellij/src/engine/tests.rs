@@ -535,6 +535,117 @@ fn guard_treats_floating_and_plugin_panes_as_work_panes() {
 }
 
 #[test]
+fn guard_blocks_move_left_when_sidebar_or_focused_rectangle_is_unknown() {
+    let host = FakeHost::default();
+    let cases = [
+        (
+            "sidebar pane_x missing",
+            (None, Some(30), Some(80), Some(40)),
+        ),
+        (
+            "sidebar pane_columns missing",
+            (Some(0), None, Some(80), Some(40)),
+        ),
+        (
+            "focused pane_x missing",
+            (Some(0), Some(30), None, Some(40)),
+        ),
+        (
+            "focused pane_columns missing",
+            (Some(0), Some(30), Some(80), None),
+        ),
+        ("both unknown", (None, None, None, None)),
+    ];
+    let mut results = Vec::new();
+    for (label, (sx, sc, fx, fc)) in cases {
+        let mut engine = guarded_engine(&host);
+        let sidebar = engine
+            .room
+            .panes
+            .get_mut(&PaneKey::from(ProjectedPaneId::Terminal(1)))
+            .unwrap()
+            .manifest
+            .as_mut()
+            .unwrap();
+        sidebar.pane_x = sx;
+        sidebar.pane_columns = sc;
+        let focused = engine
+            .room
+            .panes
+            .get_mut(&PaneKey::from(ProjectedPaneId::Terminal(3)))
+            .unwrap()
+            .manifest
+            .as_mut()
+            .unwrap();
+        focused.pane_x = fx;
+        focused.pane_columns = fc;
+        let blocked = engine
+            .on_guard_pipe(Some("MovePane Left"), Some(ProjectedPaneId::Terminal(3)))
+            .is_empty();
+        results.push((label, blocked));
+    }
+    assert_eq!(
+        results,
+        cases.map(|(label, _)| (label, true)).to_vec(),
+        "MovePane Left must block whenever either pane's rectangle is unknown",
+    );
+
+    // After a close in tab 0, surviving non-adjacent panes block MovePane Left
+    // until the next manifest refills rectangles; other directions and floating
+    // panes still run.
+    let mut engine = guarded_engine(&host);
+    let _ = engine.on_pane_closed(ProjectedPaneId::Terminal(2), 100, &host);
+    assert!(
+        engine
+            .on_guard_pipe(Some("MovePane Left"), Some(ProjectedPaneId::Terminal(3)))
+            .is_empty(),
+        "unknown rectangles after close must block MovePane Left",
+    );
+    assert_eq!(
+        engine.on_guard_pipe(Some("MovePane Right"), Some(ProjectedPaneId::Terminal(3))),
+        vec![Effect::MovePane(wire::Direction::Right)],
+    );
+    assert_eq!(
+        engine.on_guard_pipe(Some("MovePane Left"), Some(ProjectedPaneId::Terminal(4))),
+        vec![Effect::MovePane(wire::Direction::Left)],
+        "floating panes are unaffected by the tiled left-edge guard",
+    );
+    let refilled = tabs_by_index(vec![(
+        0,
+        vec![
+            PaneFields {
+                title: "rimz-sidebar".to_owned(),
+                pane_x: Some(0),
+                pane_columns: Some(30),
+                ..pane(1)
+            },
+            PaneFields {
+                pane_x: Some(30),
+                pane_columns: Some(50),
+                ..pane(2)
+            },
+            PaneFields {
+                pane_x: Some(80),
+                pane_columns: Some(40),
+                ..pane(3)
+            },
+        ],
+    )]);
+    let _ = engine.on_pane_manifest(raw_hash(&refilled), |_| refilled, 150, &host);
+    assert_eq!(
+        engine.on_guard_pipe(Some("MovePane Left"), Some(ProjectedPaneId::Terminal(3))),
+        vec![Effect::MovePane(wire::Direction::Left)],
+        "refilled rectangles restore normal MovePane Left decisions",
+    );
+    assert!(
+        engine
+            .on_guard_pipe(Some("MovePane Left"), Some(ProjectedPaneId::Terminal(2)))
+            .is_empty(),
+        "adjacent pane still blocks MovePane Left after refill",
+    );
+}
+
+#[test]
 fn guard_closes_nothing_it_cannot_place_but_still_splits_and_swaps() {
     let host = FakeHost::default();
     let mut engine = guarded_engine(&host);
@@ -1301,6 +1412,186 @@ fn pane_closed_signals_canonical_room_changes() {
 
     let effects = engine.on_pane_closed(ProjectedPaneId::Plugin(9), 40, &host);
     assert!(run_commands(&effects).is_empty());
+}
+
+#[test]
+fn closing_a_pane_clears_survivor_rectangles_in_that_tab_and_next_manifest_refills_them() {
+    let host = FakeHost::default();
+    let at = |id, tab, x, cols| PaneFields {
+        pane_x: Some(x),
+        pane_columns: Some(cols),
+        ..pane_in_tab(id, tab)
+    };
+    let floating = |id, tab, x, cols| PaneFields {
+        is_floating: true,
+        ..at(id, tab, x, cols)
+    };
+    let plugin = |id, tab, x, cols| PaneFields {
+        is_plugin: true,
+        ..at(id, tab, x, cols)
+    };
+    let initial = || {
+        tabs_by_index(vec![
+            (
+                0,
+                vec![
+                    at(1, 0, 0, 30),
+                    at(2, 0, 30, 50),
+                    at(3, 0, 80, 40),
+                    floating(4, 0, 10, 20),
+                    plugin(9, 0, 0, 120),
+                ],
+            ),
+            (
+                1,
+                vec![at(5, 1, 0, 30), at(6, 1, 30, 90), plugin(10, 1, 0, 120)],
+            ),
+        ])
+    };
+    let cases = [
+        ("tiled", ProjectedPaneId::Terminal(3)),
+        ("floating", ProjectedPaneId::Terminal(4)),
+        ("plugin", ProjectedPaneId::Plugin(9)),
+    ];
+    let mut cleared_results = Vec::new();
+    let mut refilled_results = Vec::new();
+    for (kind, closed) in cases {
+        let mut engine = Engine::new(0, config());
+        grant(&mut engine, 10, &host);
+        let before = initial();
+        let before_hash = raw_hash(&before);
+        seed_manifest(&mut engine, before.clone(), 20, &host);
+        let _ = engine.on_timer(20 + SETTLE_POKE_MS, &host);
+
+        let effects = engine.on_pane_closed(closed, 500, &host);
+        assert_eq!(reasons(&effects), vec!["panes-changed"], "{kind}");
+        let topology = topology_json(run_commands(&effects)[0]);
+        let panes = topology["panes"].as_array().unwrap();
+        let tab0: Vec<_> = panes
+            .iter()
+            .filter(|pane| pane["tab_position"] == 0)
+            .collect();
+        let tab1: Vec<_> = panes
+            .iter()
+            .filter(|pane| pane["tab_position"] == 1)
+            .collect();
+        assert_eq!(tab0.len(), 4, "{kind}: tab 0 must publish all 4 survivors");
+        assert_eq!(tab1.len(), 3, "{kind}: tab 1 must publish all 3 survivors");
+        let tab0_all_cleared = tab0
+            .iter()
+            .all(|pane| pane.get("pane_x").is_none() && pane.get("pane_columns").is_none());
+        let tab1_all_kept = tab1
+            .iter()
+            .all(|pane| pane.get("pane_x").is_some() && pane.get("pane_columns").is_some());
+        cleared_results.push((kind, tab0_all_cleared, tab1_all_kept));
+
+        // Even when the next manifest hashes identically to the pre-close one
+        // (same-shaped reuse), it must still refill every rectangle.
+        let _ = engine.on_pane_manifest(before_hash, |_| before.clone(), 520, &host);
+        let effects = engine.on_timer(500 + POKE_FLOOR_MS, &host);
+        assert_eq!(reasons(&effects), vec!["panes-changed"], "{kind} refill");
+        let topology = topology_json(run_commands(&effects)[0]);
+        let refilled_panes = topology["panes"].as_array().unwrap();
+        assert_eq!(
+            refilled_panes.len(),
+            8,
+            "{kind}: refill must publish all 8 panes across both tabs",
+        );
+        let all_complete = refilled_panes
+            .iter()
+            .all(|pane| pane.get("pane_x").is_some() && pane.get("pane_columns").is_some());
+        refilled_results.push((kind, all_complete));
+    }
+    assert_eq!(
+        cleared_results,
+        cases.map(|(kind, _)| (kind, true, true)).to_vec(),
+        "close publish must clear tab 0 rectangles and keep tab 1 rectangles",
+    );
+    assert_eq!(
+        refilled_results,
+        cases.map(|(kind, _)| (kind, true)).to_vec(),
+        "next manifest must refill rectangles even on an equal raw stable hash",
+    );
+}
+
+#[test]
+fn closing_a_manifestless_pane_clears_every_tabs_rectangles_and_same_hash_manifest_refills() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 10, &host);
+    let manifest = tabs_by_index(vec![
+        (0, vec![pane_in_tab(1, 0), pane_in_tab(2, 0)]),
+        (1, vec![pane_in_tab(3, 1), pane_in_tab(4, 1)]),
+    ]);
+    let manifest_hash = raw_hash(&manifest);
+    seed_manifest(&mut engine, manifest.clone(), 20, &host);
+    // A command event for an unseen pane retains a manifest-less PaneState.
+    let _ = engine.on_command_changed(
+        ProjectedPaneId::Terminal(99),
+        strings(&["zsh"]),
+        true,
+        50,
+        &host,
+    );
+    let _ = engine.on_timer(50 + SETTLE_POKE_MS, &host);
+
+    let effects = engine.on_pane_closed(ProjectedPaneId::Terminal(99), 500, &host);
+    assert_eq!(reasons(&effects), vec!["panes-changed"]);
+    let topology = topology_json(run_commands(&effects)[0]);
+    let panes = topology["panes"].as_array().unwrap();
+    assert_eq!(panes.len(), 4);
+    assert!(
+        panes
+            .iter()
+            .all(|pane| pane.get("pane_x").is_none() && pane.get("pane_columns").is_none()),
+        "closing a pane with no known tab must clear every tab's rectangles: {topology}",
+    );
+
+    let _ = engine.on_pane_manifest(manifest_hash, |_| manifest.clone(), 520, &host);
+    let effects = engine.on_timer(500 + POKE_FLOOR_MS, &host);
+    assert_eq!(reasons(&effects), vec!["panes-changed"]);
+    let topology = topology_json(run_commands(&effects)[0]);
+    assert!(
+        topology["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|pane| pane.get("pane_x").is_some() && pane.get("pane_columns").is_some()),
+        "same-hash manifest must refill every tab's rectangles: {topology}",
+    );
+}
+
+#[test]
+fn closing_an_unknown_pane_clears_nothing_and_publishes_nothing() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 10, &host);
+    seed_manifest(
+        &mut engine,
+        tabs_by_index(vec![
+            (0, vec![pane_in_tab(1, 0), pane_in_tab(2, 0)]),
+            (1, vec![pane_in_tab(3, 1)]),
+        ]),
+        20,
+        &host,
+    );
+    let _ = engine.on_timer(20 + SETTLE_POKE_MS, &host);
+
+    let effects = engine.on_pane_closed(ProjectedPaneId::Terminal(999), 500, &host);
+    assert!(
+        run_commands(&effects).is_empty(),
+        "unknown pane close must publish nothing: {effects:?}",
+    );
+    let dump = engine.on_dump_topology_pipe(510, &host);
+    let topology = topology_json(run_commands(&dump)[0]);
+    assert!(
+        topology["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|pane| pane.get("pane_x").is_some() && pane.get("pane_columns").is_some()),
+        "unknown pane close must clear no rectangles: {topology}",
+    );
 }
 
 #[test]
