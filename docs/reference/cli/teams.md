@@ -203,7 +203,7 @@ PR and CI facts come from the room's sidebar cache. `rimz teams list` and `show`
 
 ## Launch a team
 
-In both the bare and `launch` forms, `PROMPT` may start with `-`; a value that is itself one of the command's flags (`--isolation`, `--isolation=…`, `-h`, `--help`, etc.) needs `--` before it. A prompt starting with `-w` is refused, even after `--`, to avoid mistaking an attached worktree option for a prompt; use `-w NAME` with a space. A prompt of `--resume` or `--resume=…` is refused with `use --continue to reopen a cohort`, and one of `--from-pr` or `--from-pr=…` with ``check the pull request out with `rimz worktree new --from-pr <PR>`, then launch into its tree with `-w NAME` ``.
+In both the bare and `launch` forms, a positional `PROMPT` cannot start with `-`: put `--` after all flags before a prompt starting with `-`, as in `rimz teams forge -w feat -- "- review the diff"`. The retired `--resume` / `--resume=…` flag exits `2` with `use --continue to reopen a cohort`, and `--from-pr` / `--from-pr=…` exits `2` with ``check the pull request out with `rimz worktree new --from-pr <PR>`, then launch into its tree with `-w NAME` ``.
 
 ```sh
 rimz teams forge -w feat-rate-limits "add rate limiting"
@@ -375,7 +375,7 @@ The seats do not report their own turns, including turns the launcher opens with
 
 ## Record an entry on the board
 
-`rimz teams record [TEAM#LANE] <SECTION> [TEXT] [--file PATH] [--stdin]` appends one timestamped entry to `.rimz/team/blackboard.md`. SECTION is Goal, Decisions, or Result, case-insensitive. Supply exactly one of TEXT, `--file PATH`, or `--stdin`; files and stdin are read to EOF. Text loses carriage returns and surrounding whitespace, but keeps internal blank lines. TEXT may start with `-`; only a value that is itself one of the command's flags (`--file`, `--file=…`, `--stdin`, `-h`, `--help`) needs `--` before it, as in `rimz teams record Decisions -- --stdin`.
+`rimz teams record [TEAM#LANE] <SECTION> [TEXT] [--file PATH] [--stdin]` appends one timestamped entry to `.rimz/team/blackboard.md`. SECTION is Goal, Decisions, or Result, case-insensitive. Supply exactly one of TEXT, `--file PATH`, or `--stdin`; files and stdin are read to EOF. Text loses carriage returns and surrounding whitespace, but keeps internal blank lines. Put `--` after all flags before `TEXT` starting with `-`, as in `rimz teams record Decisions -- --stdin`.
 
 An address such as `forge#feat-rate-limits` selects the live cohort, or the stopped team holding that lane, just as `flip` does. Without it, the command uses `RIMZ_WORKTREE_PATH` when set, otherwise the nearest directory from the current one up to the Git toplevel whose `.rimz/team` link resolves, else the Git toplevel. No live cohort is required and there is no `--team` flag, but `.rimz/team` must already link a run: relaunch or resume the team to repair a missing or dangling link. `record` and `flip` never create a run. A member of the selected cohort records under its role; other callers record as `user`. A member of another cohort is refused. The linked manifest must name the writing team (or, for an unscoped human entry, an owning team). A foreign or unowned run refuses with its owner and link: stop the writing team, then resume it to relink its own run.
 
@@ -422,7 +422,7 @@ rimz teams flip Review "implementation committed; report in .rimz/team/implement
 rimz teams flip Done "reflection recorded in .rimz/team/reflect-notes.md; run complete"
 ```
 
-`rimz teams flip [TEAM#LANE] <STAGE> <NOTE> [--team NAME]` sets the board's stage, records the note in its progress ledger, and wakes the stage's owner. `NOTE` is required for every stage, `Done` included, and must not be blank. Write it as where the work stands; it is not an instruction to the owner. `NOTE` may start with `-`, as in `rimz teams flip Review "--no-tests: docs only"`; only a note that is itself one of the command's flags (`--team`, `--team=…`, `-h`, `--help`) needs `--` before it.
+`rimz teams flip [TEAM#LANE] <STAGE> <NOTE> [--team NAME]` sets the board's stage, records the note in its progress ledger, and wakes the stage's owner. `NOTE` is required for every stage, `Done` included, and must not be blank. Write it as where the work stands; it is not an instruction to the owner. Put `--` after all flags before a `NOTE` starting with `-`, as in `rimz teams flip Review -- "--no-tests: docs only"`.
 
 ### Which cohort a flip acts on
 

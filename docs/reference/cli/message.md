@@ -20,7 +20,7 @@ rimz message clear @claude-2#cli-docs
 
 ## Send a message
 
-A send takes one target and the text: `rimz message <TARGET> "<TEXT>"`. Flags may come before, between, or after them. Pass the text as one quoted argument. `TEXT` may start with `-`; only a value that is itself one of the command's flags (`--steer`, `--file`, `-h`, `--help`, etc.) needs `--` before it.
+A send takes one target and the text: `rimz message <TARGET> "<TEXT>"`. Flags may come before, between, or after them. Pass the text as one quoted argument. Put `--` after all flags before `TEXT` starting with `-`.
 
 Bare `rimz message` lists the current lane. Any send flag without a target is an invalid command line (exit 2), with the intended send form and a list hint. For inbox flags, use `rimz message list --json`, `rimz message list --all`, or `rimz message list --channel <NAME>`; on the send form `--all` and `--channel` mean fan-out and recipient scope, and `--json` is not a send flag. Bare words and message ids in place of a target also exit 2. `rimz message cancel` requires at least one message id and exits 2 without one.
 

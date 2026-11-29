@@ -17,7 +17,7 @@ From a user shell, an agent-only verb fails before it touches the room, and the 
 
 ## Launch one child
 
-In both the bare and `launch` forms, `PROMPT` may start with `-`; a value that is itself one of the command's flags (`--model`, `--model=…`, `-h`, `--help`, etc.) must instead come from `--prompt-file`, since `--` introduces provider passthrough arguments, not an escaped prompt.
+In both the bare and `launch` forms, a positional `PROMPT` cannot start with `-`: any unescaped leading `-` token is parsed as a flag and exits `2` when unknown. Pass a prompt starting with `-` through `--prompt <TEXT>` (or `--prompt=<TEXT>`) or `--prompt-file <PATH>`, since `--` introduces provider passthrough arguments, not an escaped prompt.
 
 ```sh
 rimz subagents claude "trace the authentication call path" --description "trace auth path"
@@ -43,11 +43,11 @@ rimz subagents wait "$first" "$second"
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `PROMPT` or `--prompt-file <PATH>` | required | The whole assignment. A relative path resolves from the shell's current directory. Trailing newlines in the file are dropped. A blank `PROMPT` or an empty file is refused. |
+| `PROMPT`, `--prompt <TEXT>`, or `--prompt-file <PATH>` | required | The whole assignment (pass exactly one). `--prompt <TEXT>` accepts text starting with `-`. A relative `--prompt-file` path resolves from the shell's current directory, and trailing newlines in the file are dropped. A blank prompt or an empty file is refused. |
 | `--cwd <DIR>` | parent's checkout | Working directory for the child; the room stays the caller's. Uses the same [path resolution as agent launches](./agents.md#channel-worktree-and-placement). |
 | `--add-dir <DIR>` | none | Repeatable additional working directory. Resolved like `--cwd`, canonicalized and deduplicated in flag order. Claude and Codex grant file access without loading its configuration. Antigravity passes it as agy's `--add-dir`, which loads the directory's configuration and runs its hooks, and warns; other kinds warn and launch without the grant. A Codex directory saved untrusted refuses. |
 | `--empty-dir` | off | Require a private empty working directory, whatever the profile says. With `--cwd X`, records X as the checkout and keeps its lane; X is not added unless `--add-dir X` is also passed. |
-| `--wait[=DURATION]` | return at launch | Print the petname, then join the child like `subagents wait <name>`: its report row once it has settled, else a still-running line and exit `75`. The join returns at once, so a duration has no effect. With a bare `--wait`, a prompt that parses as a duration is refused with a hint to write `--wait=5m`. |
+| `--wait[=DURATION]` | return at launch | Print the petname, then join the child like `subagents wait <name>`: its report row once it has settled, else a still-running line and exit `75`. The join returns at once, so a duration has no effect. With a bare `--wait`, a positional `PROMPT` that parses as a duration is refused with a hint to write `--wait=5m`; a `--prompt` value is taken as written. |
 | `--json` | off | With `--wait`, print a one-entry result map keyed by the child's petname instead of the petname and row. The full run record is under `run` in `rimz agents show <ref> --json`. Refused without `--wait`. |
 | `--timeout <DURATION>` | the profile's [`timeout:`](../definitions.md), then `[agents.subagents] timeout`, `30m` | Tell pending or running children to stop at this deadline; kill them `grace` later. Does not bound a terminal child lingering after settlement. Units `s`, `m`, `h`, `d`. |
 | `--warn <OFFSETS>` | `[agents.subagents] warn`, `10m,5m` | Comma-separated warning offsets before the deadline; `none` disables warnings. |

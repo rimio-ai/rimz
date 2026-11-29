@@ -253,7 +253,7 @@ Both loops need a blocking run, so both refuse `--bg`, `--stay`, and `--output-f
 
 Text output keeps stdout as the answer channel. A run that did not complete prints a stderr forensics block (`print_run_forensics`): the status and exit code, the failure reason (the launch error, launch-step refusal, or captured pane tail), the failed verify result, and the transcript path. A completed run with no extracted message prints a one-line stderr note instead.
 
-`--input-format` chooses the prompt source. `text` takes the positional prompt, followed by `--stdin` content inside `<stdin>` tags when both are given. `stream-json` reads `{"type":"user"}` messages from stdin until EOF and joins their text (`read_stream_json_prompt`). It refuses a positional prompt and `--stdin`.
+`--input-format` chooses the prompt source. `text` takes the launch prompt (`PROMPT` or `--prompt`), followed by `--stdin` content inside `<stdin>` tags when both are given. `stream-json` reads `{"type":"user"}` messages from stdin until EOF and joins their text (`read_stream_json_prompt`). It refuses `PROMPT`, `--prompt`, and `--stdin`.
 
 Streaming reads the provider's transcript at `record.transcript_path`. Both `--output-format stream-json` and `agents wait --stream` hold an `agents::transcript::TranscriptCursor`, which asks the adapter's `read_assistant_transcript_page` for assistant messages appended since its position. The cursor is keyed by path and session id, restarts when either changes, and rewinds when the source shrinks below it. A blocking caller streams from the wake loop's observer, while `agents wait --stream` polls every 500 ms instead (`stream_attached_run`). `agents wait --stream --json` emits the same NDJSON events, and plain `--stream` renders assistant text. The wake socket plays no part in streaming.
 
@@ -266,7 +266,7 @@ A run launches through the same layout resolution and finalization as an interac
 - The layout must resolve to exactly one agent cell and no other cells.
 - `--fresh` accepts a named worktree (`-w NAME`). `--json` is refused, and JSON output is `--output-format json`.
 
-Named-worktree entry uses the [shared launch check](../../reference/cli/agents.md#relaunch-into-a-named-worktree) before checkout resolution. An unattended existing-tree refusal exits `2` without a run record. Its fresh command keeps `-p`, the positional prompt, and the stdin mode, but never includes stdin content. Harness-owned loop and workflow runs skip this check.
+Named-worktree entry uses the [shared launch check](../../reference/cli/agents.md#relaunch-into-a-named-worktree) before checkout resolution. An unattended existing-tree refusal exits `2` without a run record. Its fresh command keeps `-p`, the launch prompt (with `--prompt` when it starts with `-`), and the stdin mode, but never includes stdin content. Harness-owned loop and workflow runs skip this check.
 
 The per-kind argv mappings live in the adapter pages indexed under [the agent layer](../README.md#the-agent-layer).
 
