@@ -3423,12 +3423,12 @@ fn project_display_stall_rung_takes_the_wait_release_clock() {
         ..AgentContext::new("droid", ts(2_900))
     });
 
-    let project_at = |agent: &AgentState, now: Timestamp| {
+    let project_at = |source: Option<&AgentState>, agent: &AgentState, now: Timestamp| {
         let mut status = agent.status;
         let mut phase = agent.phase;
         let (mut label, mut overlay, mut detail, mut extra, mut wait) = (None, None, None, 0, None);
         project_display(
-            Some(agent),
+            source,
             Some(agent),
             &mut status,
             &mut phase,
@@ -3453,8 +3453,10 @@ fn project_display_stall_rung_takes_the_wait_release_clock() {
     };
 
     for agent in [&perm_root, &released_root] {
-        assert_eq!(project_at(agent, ts(2_900)), AgentStatus::Running);
-        assert_eq!(project_at(agent, ts(4_699)), AgentStatus::Running);
-        assert_eq!(project_at(agent, ts(4_700)), AgentStatus::Failed);
+        for source in [Some(agent), None] {
+            assert_eq!(project_at(source, agent, ts(2_900)), AgentStatus::Running);
+            assert_eq!(project_at(source, agent, ts(4_699)), AgentStatus::Running);
+            assert_eq!(project_at(source, agent, ts(4_700)), AgentStatus::Failed);
+        }
     }
 }
