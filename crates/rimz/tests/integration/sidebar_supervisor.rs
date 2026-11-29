@@ -606,6 +606,19 @@ fn supervisor_sigterm_preserves_tty_modes_and_removes_runtime() {
             .is_none(),
         "an attached supervisor must hold its room"
     );
+    let runtime = env.runtime_paths();
+    let admit_own_session = || {
+        rimz::room::session::claim_listed_room(
+            &runtime,
+            rimz::ids::MuxName::Tmux,
+            "rimz-test",
+            Duration::ZERO,
+        )
+    };
+    assert!(
+        admit_own_session().unwrap().is_none(),
+        "a live supervisor must admit its own session with no heartbeat and no claim"
+    );
     assert!(
         !nix::sys::termios::tcgetattr(&pane.tty)
             .unwrap()
@@ -627,6 +640,18 @@ fn supervisor_sigterm_preserves_tty_modes_and_removes_runtime() {
             .is_some(),
         "supervisor exit must release its room"
     );
+    let rival = rimz::disk::lock::RoomLock::hold(&room_lock).unwrap();
+    let refusal = admit_own_session()
+        .err()
+        .expect("supervisor exit must release its session's supervisor lock")
+        .to_string();
+    assert!(
+        refusal.contains(
+            "already held by another running room (another multiplexer, or a renamed session)"
+        ),
+        "supervisor exit must refuse with held-room text, got: {refusal}"
+    );
+    drop(rival);
     pane.assert_runtime_removed();
     assert!(
         !nix::sys::termios::tcgetattr(&pane.tty)

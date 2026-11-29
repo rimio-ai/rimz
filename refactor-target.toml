@@ -8279,7 +8279,7 @@ reason = "Birth and binary CLI reset share lock admission and its refusal text."
 [[verdict]]
 kind = "item"
 key = "room::session::claim_listed_room"
-reason = "Birth and binary CLI reset admit a listed session only by its own heartbeat or an exclusive claim; each caller supplies its wait."
+reason = "Birth and binary CLI reset admit a listed session only by its own heartbeat, its own live sidebar supervisor's lock, or an exclusive claim; each caller supplies its wait."
 
 [[verdict]]
 kind = "item"

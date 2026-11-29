@@ -471,10 +471,10 @@ One mux session per project holds the room, and the room claim decides whether a
 | --- | --- |
 | Listing failed | Treated as live, with no claim |
 | Listed, with a fresh sidebar heartbeat for this backend and session name, of any build | Reattach with no claim |
-| Listed, with no heartbeat of its own | Take `recovery.lock` (`WorkspaceLock::acquire`, 30 s bound), then poll up to 2 s for that heartbeat or an exclusive claim, and refuse if neither appears |
+| Listed, with no heartbeat of its own | Take `recovery.lock` (`WorkspaceLock::acquire`, 30 s bound), then poll up to 2 s: that heartbeat or a held supervisor lock of this runtime domain, backend, and session admits with no claim, an exclusive claim admits with it, and refuse if none appears |
 | Absent | Take an exclusive claim within 2 s, and refuse on a live hold |
 
-The poll in `crates/rimz/src/room/session.rs::claim_listed_room` waits out a concurrent birth without admitting a rival room's heartbeat, since only a heartbeat naming this backend and session counts. Every refusal uses the shared text in `claim_room`.
+The poll in `crates/rimz/src/room/session.rs::claim_listed_room` waits out a concurrent birth without admitting a rival room's heartbeat, since only a heartbeat naming this backend and session counts. Every sidebar supervisor also holds `RuntimePaths::sidebar_supervisor_lock`, keyed by its runtime workspace root, backend, and session name, shared for its whole life and inside its room hold, so the poll admits a room whose own supervisor lives while its first heartbeat is pending or its host restarts. The poll reads that lock with `crates/rimz/src/disk/lease.rs::probe`, which creates nothing when absent and shares `locks/lease-gate.lock` with other probes and GC's free-lock removal. The first branch of `claim_birth`, which admits before `recovery.lock`, and birth's 6 s handoff wait read the heartbeat only, so a start still waits behind a birth in progress. Every refusal uses the shared text in `claim_room`.
 
 The admission travels with the room into `RoomContext::birth`:
 
@@ -484,11 +484,11 @@ The admission travels with the room into `RoomContext::birth`:
 - After the final health recovery, birth waits up to 6 s for a fresh sidebar heartbeat matching its backend and session name, so a recovery rebirth's sidebar gets the whole bound. Expiry logs a warning naming the session and continues, and a failed sidebar launch skips the wait.
 - The claim drops before birth returns, never across client attach.
 
-After birth, the room stays held while a sidebar pane or a live supervisor lives. Every pane supervisor takes a shared hold before attaching and keeps it across host retries until exit. Once neither lives, the room is unheld, but reattaching it must claim before relaunching a sidebar, so another room's hold refuses it. A host restarting under live supervisors can refuse an attach while its heartbeat is stale; the attach succeeds once the host writes again.
+After birth, the room stays held while a sidebar pane or a live supervisor lives. Every pane supervisor takes a shared hold before attaching and keeps it across host retries until exit. Once neither lives, the room is unheld, but reattaching it must claim before relaunching a sidebar, so another room's hold refuses it. An attach while the host restarts under live supervisors is admitted by their supervisor lock, whatever the heartbeat's age.
 
 Locks are CLOEXEC, so a birthing process cannot leave a hold in a mux server, and a supervisor re-exec drops and retakes its hold. Converting a lock between exclusive and shared releases and retakes the flock on Linux and macOS, which leaves a brief admission gap, as does a supervisor exec. Separate RimZ homes have separate locks.
 
-Reset and replacement admit more strictly. Reset admits with zero wait before it prompts or tears down, through `claim_listed_room` for a listed session and `claim_room` for an unlisted one (`cli/reset.rs`). It holds any claim through teardown and drops it before rebirth. Incompatible-room replacement (`crates/rimz/src/room/teardown.rs::IncompatibleRoom`) admits only by exclusive claim, with no heartbeat bypass: start, attach from the cwd, and reset take a zero-wait exclusive claim before any teardown, re-check the layout under it, and hold it until both roots are removed. Reset takes that claim in place of its generic admission, before prompting.
+Reset and replacement admit more strictly. Reset admits with zero wait before it prompts or tears down, through `claim_listed_room` for a listed session and `claim_room` for an unlisted one (`cli/reset.rs`). It holds any claim through teardown and drops it before rebirth. Incompatible-room replacement (`crates/rimz/src/room/teardown.rs::IncompatibleRoom`) admits only by exclusive claim, with no heartbeat or supervisor-lock bypass: start, attach from the cwd, and reset take a zero-wait exclusive claim before any teardown, re-check the layout under it, and hold it until both roots are removed. Reset takes that claim in place of its generic admission, before prompting.
 
 ### The pre-attach health gate
 

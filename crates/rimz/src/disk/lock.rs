@@ -65,7 +65,8 @@ impl RoomLock {
         }
     }
 
-    /// Hold the room shared while a pane-resident supervisor lives.
+    /// Hold a lock shared while a pane-resident supervisor lives: the room, or its
+    /// supervisor lock.
     pub fn hold(path: &Path) -> Result<Self> {
         let mut file = open_lock_file(path)?;
         acquire_file_with_timeout(&mut file, path, LOCK_TIMEOUT, File::try_lock_shared)?;
