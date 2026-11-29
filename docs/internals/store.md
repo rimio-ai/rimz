@@ -162,7 +162,8 @@ locks/*.lock                                  room, workspace, publish, subagent
                                               pr-state, diff-stats, budget.fleet, hook-drainer,
                                               hook-drainer-spawn, hook-ingress, lsp-usage, unread, sidecar locks,
                                               the per-session sidebar-host, sidebar-host-spawn,
-                                              and sidebar-reconcile locks, and <daemon log>.trim
+                                              and sidebar-reconcile locks, the per-domain-and-session
+                                              sidebar-supervisor lock, and <daemon log>.trim
                                               for each daemon log
 locks/pane-write/                             per-pane write locks
 workspace.json                                room record, layout: 2

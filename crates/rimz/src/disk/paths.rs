@@ -1165,6 +1165,16 @@ impl RuntimePaths {
         ))
     }
 
+    /// Held shared by each of a session's sidebar supervisors for its whole life, inside its
+    /// [`Self::room_lock`] hold. Keyed by this runtime workspace root, backend, and session name
+    /// so a supervisor in one runtime domain admits no caller in another.
+    pub(crate) fn sidebar_supervisor_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
+        self.lock_path(format!(
+            "sidebar-supervisor.{}.lock",
+            sidebar_supervisor_key(&self.root, mux, session_name)
+        ))
+    }
+
     /// Excludes sidebar reconciliation from liveness sampling through mutation.
     pub(crate) fn sidebar_reconcile_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
         self.lock_path(format!(
@@ -2233,6 +2243,16 @@ pub(super) fn previous_log(live: &Path) -> PathBuf {
 /// One room host per mux session: the key every host path of a session shares.
 fn sidebar_host_key(mux: MuxName, session_name: &str) -> String {
     let digest = Sha256::digest(format!("{mux}\0{session_name}"));
+    hex::encode(&digest[..6])
+}
+
+/// One sidebar supervisor lock per runtime workspace root and mux session.
+fn sidebar_supervisor_key(runtime_root: &Path, mux: MuxName, session_name: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(runtime_root.as_os_str().as_encoded_bytes());
+    hasher.update([0]);
+    hasher.update(format!("{mux}\0{session_name}").as_bytes());
+    let digest = hasher.finalize();
     hex::encode(&digest[..6])
 }
 

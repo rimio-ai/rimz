@@ -224,7 +224,22 @@ pub(super) fn has_sidebar(runtime: &RuntimePaths, mux: MuxName, session_name: &s
         .any(|heartbeat| heartbeat.mux == mux && heartbeat.session_name == session_name)
 }
 
-/// Admit a listed session by its own fresh heartbeat or an exclusive room claim.
+fn has_sidebar_supervisor(
+    runtime: &RuntimePaths,
+    mux: MuxName,
+    session_name: &str,
+) -> Result<bool> {
+    let path = runtime.sidebar_supervisor_lock(mux, session_name);
+    let state = crate::disk::lease::probe(&path)
+        .with_context(|| format!("probing sidebar supervisor lock `{}`", path.display()))?;
+    Ok(matches!(state, crate::disk::lease::LeaseState::Held(_)))
+}
+
+/// Admit a listed session by its own fresh heartbeat, its own live sidebar supervisor, or
+/// an exclusive room claim. A supervisor holds the room before its host's first heartbeat
+/// and through host restarts, and its supervisor lock names its runtime workspace root,
+/// backend, and session, so that lock admits this session in this runtime domain alone while
+/// no heartbeat is fresh.
 pub fn claim_listed_room(
     runtime: &RuntimePaths,
     mux: MuxName,
@@ -233,7 +248,9 @@ pub fn claim_listed_room(
 ) -> Result<Option<RoomLock>> {
     let deadline = Instant::now() + wait;
     loop {
-        if has_sidebar(runtime, mux, session_name) {
+        if has_sidebar(runtime, mux, session_name)
+            || has_sidebar_supervisor(runtime, mux, session_name)?
+        {
             return Ok(None);
         }
         if let Some(claim) = RoomLock::claim(&runtime.room_lock(), Duration::ZERO)? {
@@ -451,6 +468,89 @@ mod tests {
                 .map(|workspace| workspace.session_name.as_str())
                 .collect::<Vec<_>>(),
             ["rimz-stopped-new", "rimz-stopped-old"]
+        );
+    }
+
+    #[test]
+    fn listed_room_admits_only_its_own_live_supervisor_without_a_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+        let runtime = RuntimePaths::under(workspace, dir.path()).unwrap();
+        let _room = RoomLock::hold(&runtime.room_lock()).unwrap();
+        let held_text = claim_room(&runtime, "rimz-held", Duration::ZERO)
+            .err()
+            .expect("a shared hold must refuse a claim")
+            .to_string();
+        assert!(held_text.starts_with(
+            "This project's room `rimz-held` is already held by another running room"
+        ));
+        let own_lock = runtime.sidebar_supervisor_lock(MuxName::Tmux, "rimz-held");
+        let refusal = || {
+            claim_listed_room(&runtime, MuxName::Tmux, "rimz-held", Duration::ZERO)
+                .err()
+                .map(|err| err.to_string())
+        };
+        assert_eq!(refusal().as_deref(), Some(held_text.as_str()));
+        assert!(
+            !own_lock.exists(),
+            "probing a missing supervisor lock must not create it"
+        );
+        {
+            let _rival_mux =
+                RoomLock::hold(&runtime.sidebar_supervisor_lock(MuxName::Zellij, "rimz-held"))
+                    .unwrap();
+            let _rival_session =
+                RoomLock::hold(&runtime.sidebar_supervisor_lock(MuxName::Tmux, "rimz-renamed"))
+                    .unwrap();
+            assert_eq!(refusal().as_deref(), Some(held_text.as_str()));
+        }
+        let first = RoomLock::hold(&own_lock).unwrap();
+        let second = RoomLock::hold(&own_lock).unwrap();
+        assert!(
+            claim_listed_room(&runtime, MuxName::Tmux, "rimz-held", Duration::ZERO)
+                .unwrap()
+                .is_none(),
+            "two held own-session supervisor locks must admit with no claim"
+        );
+        drop(first);
+        assert!(
+            claim_listed_room(&runtime, MuxName::Tmux, "rimz-held", Duration::ZERO)
+                .unwrap()
+                .is_none(),
+            "dropping one of two own-session supervisor holds must still admit"
+        );
+        drop(second);
+        let after_drop = crate::disk::lease::assert_waits_for_gate(&own_lock, refusal);
+        assert_eq!(after_drop.as_deref(), Some(held_text.as_str()));
+    }
+
+    #[test]
+    fn listed_room_refuses_a_supervisor_lock_from_another_runtime_domain() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+        let state = StatePaths::under(workspace, &dir.path().join("state")).unwrap();
+        let runtime_a = RuntimePaths::for_state_under(&state, &dir.path().join("runtime-a"));
+        let runtime_b = RuntimePaths::for_state_under(&state, &dir.path().join("runtime-b"));
+        let _room = RoomLock::hold(&runtime_b.room_lock()).unwrap();
+        let _supervisor_b =
+            RoomLock::hold(&runtime_b.sidebar_supervisor_lock(MuxName::Tmux, "rimz-held")).unwrap();
+        let held_text = claim_room(&runtime_a, "rimz-held", Duration::ZERO)
+            .err()
+            .expect("a shared hold on the state room lock must refuse a claim")
+            .to_string();
+        assert!(
+            claim_listed_room(&runtime_b, MuxName::Tmux, "rimz-held", Duration::ZERO)
+                .unwrap()
+                .is_none(),
+            "the supervisor lock's own runtime domain must admit with no claim"
+        );
+        let refusal = claim_listed_room(&runtime_a, MuxName::Tmux, "rimz-held", Duration::ZERO)
+            .err()
+            .map(|err| err.to_string());
+        assert_eq!(
+            refusal.as_deref(),
+            Some(held_text.as_str()),
+            "a supervisor lock held under another runtime domain must not admit this domain"
         );
     }
 

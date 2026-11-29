@@ -161,6 +161,7 @@ impl RuntimePaths {
             self.lock_path("loop-instances.lock"),
             self.lock_path("message-sweep.lock"),
             self.lock_path("sidebar-launch.lock"),
+            self.sidebar_supervisor_lock(MuxName::Tmux, "session"),
             self.sidebar_reconcile_lock(MuxName::Tmux, "session"),
             self.lock_path("snapshot.lock"),
             self.lock_path("pr-state.lock"),
@@ -1519,6 +1520,33 @@ fn sidebar_host_paths_are_per_session_and_fit_the_socket_budget() {
     assert_ne!(
         runtime.sidebar_host_lock(MuxName::Tmux, session),
         runtime.sidebar_host_spawn_lock(MuxName::Tmux, session)
+    );
+}
+
+#[test]
+fn sidebar_supervisor_lock_keys_on_runtime_root_mux_and_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(Path::new("/src/supervisor-lock"));
+    let state = StatePaths::under(id, &dir.path().join("state")).unwrap();
+    let runtime_a = RuntimePaths::for_state_under(&state, &dir.path().join("runtime-a"));
+    let runtime_b = RuntimePaths::for_state_under(&state, &dir.path().join("runtime-b"));
+    let lock_a = runtime_a.sidebar_supervisor_lock(MuxName::Tmux, "rimz-room");
+    let lock_b = runtime_b.sidebar_supervisor_lock(MuxName::Tmux, "rimz-room");
+    assert_eq!(lock_a.parent(), Some(runtime_a.locks_dir.as_path()));
+    assert_eq!(lock_b.parent(), Some(runtime_a.locks_dir.as_path()));
+    assert_ne!(lock_a, lock_b);
+    assert_ne!(
+        lock_a,
+        runtime_a.sidebar_supervisor_lock(MuxName::Zellij, "rimz-room")
+    );
+    assert_ne!(
+        lock_a,
+        runtime_a.sidebar_supervisor_lock(MuxName::Tmux, "rimz-other")
+    );
+    assert_eq!(
+        lock_a,
+        RuntimePaths::for_state_under(&state, &dir.path().join("runtime-a"))
+            .sidebar_supervisor_lock(MuxName::Tmux, "rimz-room")
     );
 }
 

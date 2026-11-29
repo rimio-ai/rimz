@@ -140,6 +140,11 @@ pub fn run(config: SupervisorConfig) -> Result<()> {
     #[cfg(feature = "testkit")]
     thread::sleep(duration_override(TEST_HOLD_DELAY_MS_ENV, Duration::ZERO));
     let _room = crate::disk::lock::RoomLock::hold(&runtime.room_lock())?;
+    // Taken inside the room hold and dropped before it, so a held supervisor lock
+    // proves its holder holds the room.
+    let _supervisor = crate::disk::lock::RoomLock::hold(
+        &runtime.sidebar_supervisor_lock(config.mux, &config.session_name),
+    )?;
     if let Err(error) = crate::mux::backend_for(config.mux).close_pane_on_exit(&config.own_pane) {
         tracing::warn!(
             session = %config.session_name,
