@@ -564,6 +564,14 @@ fn status(
     json: bool,
     globals: &GlobalFlags,
 ) -> Result<()> {
+    // A CHECKOUT that does not exist revives nothing and fails in `checkout_entries`.
+    if let Ok(cwd) = std::fs::canonicalize(
+        path.clone()
+            .or_else(|| globals.root.clone())
+            .unwrap_or(std::env::current_dir()?),
+    ) {
+        invoke::QueryContext::revive_lost(&cwd)?;
+    }
     let (root, entries) = checkout_entries(path, server, false, globals)?;
     let Some(entry) = entries.first() else {
         return query_error(QueryErr::Unavailable {

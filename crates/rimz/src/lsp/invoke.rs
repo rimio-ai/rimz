@@ -22,6 +22,57 @@ pub struct QueryContext {
     dir: PathBuf,
 }
 
+/// The checkout `cwd` lies in, the registry, and the configuration a revive reads for it.
+struct Checkout {
+    root: PathBuf,
+    entries: Vec<registry::Entry>,
+    servers: BTreeMap<String, crate::config::LspServerConfig>,
+    workspace: crate::workspace::ResolvedWorkspace,
+    machine: crate::config::MachineConfig,
+    runtime: crate::RuntimePaths,
+}
+
+impl Checkout {
+    /// Resolve the checkout `cwd` lies in among `entries` and read its configuration.
+    fn resolve(
+        cwd: &Path,
+        root_override: Option<PathBuf>,
+        entries: Vec<registry::Entry>,
+    ) -> Result<Self> {
+        let workspace = crate::workspace::WorkspaceResolver::resolve(cwd, root_override)?;
+        let root = registry::enclosing_checkout(cwd, &entries)
+            .unwrap_or(&workspace.worktree_root)
+            .to_owned();
+        let machine = crate::config::MachineConfig::load()?;
+        let config = crate::config::effective::load(&machine, workspace.launch_repo_root())?;
+        let runtime = crate::RuntimePaths::for_project_root(&workspace.project_root)?;
+        Ok(Self {
+            root,
+            entries,
+            servers: config.lsp_servers,
+            workspace,
+            machine,
+            runtime,
+        })
+    }
+
+    /// Respawn a dormant broker for each lost row of this checkout whose server is still
+    /// configured ([`super::admission::revive`]), rereading the registry after one.
+    fn revive(mut self) -> Result<Self> {
+        if super::admission::revive(&super::admission::AdmissionRequest {
+            root: &self.root,
+            project: self.workspace.launch_repo_root(),
+            servers: &self.servers,
+            untrusted_servers: &[],
+            policy: &self.machine.lsp,
+            runtime: &self.runtime,
+        })? {
+            self.entries = registry::read_entries()?;
+        }
+        Ok(self)
+    }
+}
+
 /// A `server` no configured or registered language server is named.
 #[derive(Debug, thiserror::Error)]
 #[error("no language server named {server}; configured: {configured}")]
@@ -46,25 +97,14 @@ impl QueryContext {
         root_override: Option<PathBuf>,
         pinned_room: Option<PathBuf>,
     ) -> Result<Self> {
-        let mut entries = registry::read_entries()?;
         let cwd = std::fs::canonicalize(root_override.clone().unwrap_or_else(|| dir.to_owned()))?;
-        let workspace = crate::workspace::WorkspaceResolver::resolve(&cwd, root_override.clone())?;
-        let root = registry::enclosing_checkout(&cwd, &entries)
-            .unwrap_or(&workspace.worktree_root)
-            .to_owned();
-        let machine = crate::config::MachineConfig::load()?;
-        let config = crate::config::effective::load(&machine, workspace.launch_repo_root())?;
-        let runtime = crate::RuntimePaths::for_project_root(&workspace.project_root)?;
-        if super::admission::revive(&super::admission::AdmissionRequest {
-            root: &root,
-            project: workspace.launch_repo_root(),
-            servers: &config.lsp_servers,
-            untrusted_servers: &[],
-            policy: &machine.lsp,
-            runtime: &runtime,
-        })? {
-            entries = registry::read_entries()?;
-        }
+        let Checkout {
+            root,
+            entries,
+            servers,
+            workspace,
+            ..
+        } = Checkout::resolve(&cwd, root_override.clone(), registry::read_entries()?)?.revive()?;
         // The participant ladder departs from `resolve` only to follow a verified pane pin.
         let room = match root_override {
             None => pinned_room.unwrap_or(workspace.project_root),
@@ -74,11 +114,22 @@ impl QueryContext {
         Ok(Self {
             root,
             entries,
-            servers: config.lsp_servers,
+            servers,
             usage: room_usage(&room),
             folder,
             dir: dir.to_owned(),
         })
+    }
+
+    /// Respawn a dormant broker for each lost row of the checkout `cwd` lies in, the step
+    /// [`QueryContext::open`] takes, for `rimz lsp status`, which then reads the registry.
+    /// A configuration the checkout cannot read skips the step, as status's other configuration
+    /// reads are best-effort; a registry read or a broker spawn that fails is the error.
+    pub fn revive_lost(cwd: &Path) -> Result<()> {
+        let Ok(checkout) = Checkout::resolve(cwd, None, registry::read_entries()?) else {
+            return Ok(());
+        };
+        checkout.revive().map(drop)
     }
 
     /// Refuse a `server` that is neither configured nor registered for this checkout.

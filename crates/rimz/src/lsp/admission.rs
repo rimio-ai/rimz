@@ -786,9 +786,10 @@ pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Re
     Ok(result)
 }
 
-/// Respawn a dormant broker for each lost row at the checkout, so the query starts it through
-/// memory admission. Returns whether the caller's entries are stale.
-pub fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
+/// Respawn a dormant broker for each lost row at the checkout, so a query starts it through
+/// memory admission and `rimz lsp status` reports it dormant. Returns whether the caller's
+/// entries are stale.
+pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
     let root = std::fs::canonicalize(request.root)?;
     let lost: Vec<String> = registry::read_entries()?
         .into_iter()

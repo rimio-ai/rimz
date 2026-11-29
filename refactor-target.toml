@@ -145,7 +145,6 @@ path = "crates/rimz/src/lsp"
 # Doctor exposes the startup check entry, result, and outcome through broker::probe.
 # Pass 26a: internal helpers narrowed; ledger reopens after 30 scoped commits.
 # check::Mode carries `--fix [--hints]` from the CLI into check::run (+1).
-# admission::revive lets a query bring back a lost broker for its live lease holders (+1).
 # memory::Reading and for_entry share RSS, swap, and peak accounting (+2).
 # Headroom and its read/fits methods, Shortfall::headroom, QueryErr::server_error,
 # and missing_column share admission figures and query error behavior with the CLI (+6).
@@ -162,6 +161,7 @@ path = "crates/rimz/src/lsp"
 # lsp::invoke carries the query, check, and show verbs out of the CLI handler
 # so the MCP server can run them in-process.
 # invoke::Shown tells the MCP server which one-anchor show failed (+1).
+# QueryContext::revive_lost lets `rimz lsp status` take the query's revive step (+1).
 surface-budget = 122
 
 [[module]]
@@ -12330,11 +12330,6 @@ reason = "Keep initializationOptions and capabilities overrides after initialize
 kind = "item"
 key = "lsp::admission::RequiredDecision"
 reason = "Queue outcome remains distinct from policy and the memory fit predicate (pass 26a)."
-
-[[verdict]]
-kind = "item"
-key = "lsp::admission::revive"
-reason = "The query CLI revives a lost broker through admission's shared spawn path; registry cannot spawn."
 
 [[verdict]]
 kind = "item"
