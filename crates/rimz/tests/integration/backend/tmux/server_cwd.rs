@@ -139,7 +139,8 @@ fn probe_pane_cwd(server: &TmuxServer, project: &std::path::Path) -> String {
         "cwd-probe",
         "-c",
         project.to_str().expect("utf8 project"),
-        "sleep 120",
+        "sleep",
+        "120",
     ]);
     server.wait_for_pane_command("cwd-probe", "sleep");
     server.pane_current_path("cwd-probe")

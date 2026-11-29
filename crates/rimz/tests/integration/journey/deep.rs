@@ -823,14 +823,7 @@ fn tmux_self_close_setup(
     retain: bool,
 ) -> (String, String) {
     let fake_codex = fake_codex_bin(server_dir);
-    let codex_command = shlex::try_join([
-        "sh",
-        "-c",
-        "trap '' HUP TERM; exec \"$1\" 60",
-        "rimz-lingering-root",
-        fake_codex.to_str().expect("codex path"),
-    ])
-    .expect("quote lingering root command");
+    let project_root = env.project_root.display().to_string();
     tmux(
         socket,
         &[
@@ -843,8 +836,12 @@ fn tmux_self_close_setup(
             "-y",
             "40",
             "-c",
-            &env.project_root.display().to_string(),
-            &codex_command,
+            &project_root,
+            "sh",
+            "-c",
+            "trap '' HUP TERM; exec \"$1\" 60",
+            "rimz-lingering-root",
+            fake_codex.to_str().expect("codex path"),
         ],
     );
     if retain {

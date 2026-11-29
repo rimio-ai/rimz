@@ -72,7 +72,7 @@ fn presence_watch_filters_client_attaches_and_switches_by_session() {
         thread::sleep(Duration::from_millis(10));
     }
     // A subscription update fences notifications from the preceding attach.
-    server.tmux(&["respawn-pane", "-k", "-t", "watched:0", "sleep 120"]);
+    server.tmux(&["respawn-pane", "-k", "-t", "watched:0", "sleep", "120"]);
     recv_presence_line_until(&rx, Duration::from_secs(5), "other attach fence", |line| {
         assert!(
             !matches!(line, ControlLine::ClientSessionChanged { .. }),
@@ -272,7 +272,7 @@ fn presence_watch_streams_typed_lines_and_ends_with_the_server() {
     // `respawn-pane` drives a deterministic command-change subscription while
     // send-path coverage lives in
     // `headless_sends_work_with_no_client_and_presence_watch`.
-    server.tmux(&["respawn-pane", "-k", "-t", "presence:0", "sleep 30"]);
+    server.tmux(&["respawn-pane", "-k", "-t", "presence:0", "sleep", "30"]);
     recv_presence_line_until(
         &rx,
         Duration::from_secs(5),
