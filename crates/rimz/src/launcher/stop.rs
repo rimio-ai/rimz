@@ -233,6 +233,9 @@ pub struct StopTerms<'a> {
     pub run: Option<&'a RunRecord>,
     /// Re-checked after the first read: `false` stops nothing and returns `None`.
     pub still_due: Option<&'a dyn Fn() -> bool>,
+    /// Runs once the first read succeeds and `still_due` passes, just before anything cancels
+    /// or closes. An error stops nothing and returns `Err`.
+    pub before_stop: Option<&'a dyn Fn() -> Result<()>>,
     /// The first read, a hosting read the caller took with no work since, in place of the
     /// stop's own.
     pub read: Option<HostingRead>,
@@ -298,6 +301,9 @@ pub fn stop_resolved_with(
     };
     if terms.still_due.is_some_and(|still_due| !still_due()) {
         return Ok(None);
+    }
+    if let Some(before_stop) = terms.before_stop {
+        before_stop()?;
     }
     let run_cancelled = match terms.run.filter(|run| !run.status.is_terminal()) {
         Some(run) => {
