@@ -1368,7 +1368,7 @@ fn prepare_peer_prompt(
     Ok(run.map(|run| (peer.clone(), run)))
 }
 
-/// Queue the resume's positional prompt to its leader. A team's prompt names every member the
+/// Queue the resume's prompt to its leader. A team's prompt names every member the
 /// return brings back, so that it stands in for their stage re-wake.
 #[allow(clippy::too_many_arguments)]
 fn queue_resume_prompt(

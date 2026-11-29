@@ -29,7 +29,7 @@ The kind names the folder and the title names the file, both by the same slug ru
 
 A title whose slug a note in the same day folder already holds gets the next free suffix after the cut: `ship-notes.md`, then `ship-notes-2.md`, `ship-notes-3.md`. Two notes written at once under one title both land, each under its own name, and neither replaces the other.
 
-The title is free text and one shell word, so quote a title with spaces. Put `--` before the kind when the title could read as one of the command's flags: `rimz notes add -- diary '--fence or not'`.
+The title is free text and one shell word, so quote a title with spaces. Put `--` after all flags before the kind when the title starts with `-`: `rimz notes add -- diary '--fence or not'`.
 
 ## Add
 

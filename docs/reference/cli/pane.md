@@ -115,7 +115,7 @@ Section labels are `cockpit` (top lines and unread banner), `providers` (dashboa
 
 | Argument or flag | Meaning |
 | --- | --- |
-| `[TEXT]` | Literal text to type. May start with `-`; only a value that is itself one of the command's flags (`--enter`, `--key`, `--key=…`, `-h`, `--help`, etc.) needs `--` before it. |
+| `[TEXT]` | Literal text to type; put `--` after all flags before text starting with `-`. |
 | `--key <KEY>` | Press a named key from the table below. Repeat for several keys. An unknown name is a usage error (exit `2`) that lists the valid names. |
 | `--enter` | Press Enter last. |
 

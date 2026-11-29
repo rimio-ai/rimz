@@ -71,14 +71,14 @@ Two more flags, `--verify` and `--retries`, decide what counts as done and rerun
 
 ## Feed the prompt in
 
-The positional prompt is the base, and `--stdin` appends stdin to it, so build output, a diff, or a log becomes context without a temp file.
+The launch prompt (`PROMPT` or `--prompt`) is the base, and `--stdin` appends stdin to it, so build output, a diff, or a log becomes context without a temp file.
 
 ```sh
 cat build-error.txt | rimz agents claude -p --stdin 'explain the root cause'
 git diff --staged | rimz agents codex -p --stdin 'review this diff; reply SHIP or HOLD'
 ```
 
-`--stdin` reads to EOF. When both a prompt and stdin are present, RimZ puts the prompt first and wraps the stdin bytes in `<stdin>…</stdin>` so the agent reads them as attached material. For a fully programmatic feed, `--input-format stream-json` reads user messages from stdin until EOF. It names stdin as its prompt source, so it refuses both `--stdin` and a positional prompt alongside it.
+`--stdin` reads to EOF. When both a prompt and stdin are present, RimZ puts the prompt first and wraps the stdin bytes in `<stdin>…</stdin>` so the agent reads them as attached material. For a fully programmatic feed, `--input-format stream-json` reads user messages from stdin until EOF. It names stdin as its prompt source, so it refuses `--stdin`, `PROMPT`, and `--prompt` alongside it.
 
 For a long brief, redirect a file: `rimz agents codex -p --stdin < brief.md`. The complete launch prompt, including attached stdin and any instructions RimZ adds for the agent, must fit within 120 KiB (122,880 bytes). A larger prompt is refused before the run record is written, so keep the brief short and tell the agent to read the larger file itself.
 
