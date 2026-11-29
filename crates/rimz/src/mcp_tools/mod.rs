@@ -164,7 +164,7 @@ impl Runner for Tools {
         call: Call,
         cancelled: &dyn Fn() -> bool,
     ) -> Answer {
-        if crate::sandbox::process_in_mount_view() && is_forwarded_tool(tool) {
+        if crate::config::Isolation::process_in_mount_view() && is_forwarded_tool(tool) {
             let ignore_hangup = matches!(call, Call::SelfMolt(_));
             return crate::sandbox::relay::forward_mcp(
                 tool,

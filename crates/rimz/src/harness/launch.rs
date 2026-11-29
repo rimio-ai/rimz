@@ -335,6 +335,8 @@ pub enum AgentProcessCompileErr {
         "agent `{kind}` launch env key `{key}` is invalid; environment variable names must be non-empty, cannot contain `=`, and cannot start with `-`"
     )]
     InvalidEnvKey { kind: String, key: String },
+    #[error("{0}")]
+    InMountView(String),
 }
 
 type AgentProcessResult<T> = std::result::Result<T, AgentProcessCompileErr>;
@@ -1478,6 +1480,16 @@ fn compile_agent_process_in(
     extra_env: &BTreeMap<String, String>,
     reminders: &LaunchReminders,
 ) -> AgentProcessResult<CompiledAgentProcess> {
+    if crate::config::Isolation::process_in_mount_view() {
+        let command = std::env::args().take(3).collect::<Vec<_>>().join(" ");
+        return Err(AgentProcessCompileErr::InMountView(
+            crate::sandbox::relay::backstop_refusal(if command.is_empty() {
+                "rimz"
+            } else {
+                &command
+            }),
+        ));
+    }
     let kind = request.kind.as_str();
     let machine = crate::config::MachineConfig::load_lenient();
     machine
@@ -1638,13 +1650,12 @@ fn compile_agent_process_in(
             .transpose()
     };
     // A view needs the provider's skill root and its user-only marker, so a launch without
-    // either is left to the view plan's own refusal. Inside a scoped view the provider root
-    // is that view's, not the host's, so there the exec wrapper's compile decides.
+    // either is left to the view plan's own refusal. Launch compilation always runs on the host
+    // (the mount-view backstop refuses any unforwarded caller above), so scoped targets' listed
+    // skills are judged here before any tab opens.
     if host_runtime.is_none()
         && preflight.is_some()
         && adapter.manual_skill() != crate::agents::ManualSkill::Unsupported
-        && !crate::config::Isolation::ambient(&crate::agents::ambient_env())
-            .is_some_and(crate::config::Isolation::is_scoped)
         && let Some(listed) = listed.as_deref()
         && let Some(root) = adapter.skills_home(&skill_env)
         && let Some(project) =
@@ -2025,6 +2036,8 @@ fn spawn_env_names(
             "TMPDIR",
             "SCCACHE_CLIENT_SIDE",
             crate::config::Isolation::SCOPED_HOST_PATHS_ENV,
+            crate::config::Isolation::HOST_MNT_NS_ENV,
+            crate::sandbox::HOST_RELAY_ENV,
         ])
         .map(str::to_owned)
         .collect()

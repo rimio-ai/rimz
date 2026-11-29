@@ -394,7 +394,7 @@ pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
     if let Some(fd) = cli.host_relay_fd {
         install_forwarded_relay_fd(fd)?;
     } else if let Some(spec) = forward_spec(cli.subcommand.as_ref())
-        && rimz::sandbox::process_in_mount_view()
+        && rimz::config::Isolation::process_in_mount_view()
     {
         globals.color.write_global();
         if !spec.wants_stdin && spec.warn_ignored_stdin {

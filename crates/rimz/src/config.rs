@@ -956,7 +956,7 @@ impl MachineConfig {
         if host_only {
             self.fall_back_to_host_isolation(notices);
         }
-        let check = if !Isolation::ambient(env).is_some_and(Isolation::is_scoped) {
+        let check = if !Isolation::in_mount_view(env) {
             definitions::SkillCheck::Check {
                 env,
                 machine_isolation: self.agents.isolation,

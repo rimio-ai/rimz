@@ -342,7 +342,7 @@ fn launch(
                 .cwd
                 .as_deref()
                 .map(|cwd| {
-                    host_dir(tools, room, cwd)?
+                    host_dir(tools, cwd)?
                         .to_str()
                         .map(str::to_owned)
                         .ok_or_else(|| Failure::new("`arguments.cwd` is not valid UTF-8"))
@@ -451,7 +451,7 @@ fn launch(
             dir: shell
                 .cwd
                 .as_deref()
-                .map(|cwd| host_dir(tools, room, cwd))
+                .map(|cwd| host_dir(tools, cwd))
                 .transpose()?,
             timeout: Some(shell.timeout.as_deref().map_or_else(
                 || shell_task::default_timeout(machine),
@@ -471,12 +471,8 @@ fn launch(
 
 /// The host directory `cwd` names from the caller's, where a fire, which runs outside the
 /// caller's sandbox, finds it.
-fn host_dir(tools: &Tools, room: &Room, cwd: &Path) -> Result<PathBuf, Failure> {
-    let resolved = tools.dir(Some(cwd))?;
-    Ok(
-        crate::launcher::checkout::resolve_launch_cwd(Some(&resolved), room.store.paths())?
-            .unwrap_or(resolved),
-    )
+fn host_dir(tools: &Tools, cwd: &Path) -> Result<PathBuf, Failure> {
+    tools.dir(Some(cwd))
 }
 fn workflow_launch(worktree: Option<&str>, run: &WorkflowArgs) -> Result<Launch, Failure> {
     let name = run.value.as_str();

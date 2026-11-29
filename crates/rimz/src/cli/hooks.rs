@@ -253,8 +253,8 @@ fn apply_command(store: &Store, frame: &HookIngress) -> Result<std::process::Com
     let log = rimz::disk::capped_log::open(store.paths(), &store.paths().hook_drainer_log())?;
     rimz::child_process::clear_env_preserving_coverage(&mut command);
     command.envs(&frame.env).current_dir(&frame.cwd).stderr(log);
-    if let Some(ns) = rimz::sandbox::current_mount_namespace() {
-        command.env(rimz::sandbox::HOST_MNT_NS_ENV, ns);
+    if let Some(ns) = rimz::config::Isolation::current_mount_namespace() {
+        command.env(rimz::config::Isolation::HOST_MNT_NS_ENV, ns);
     }
     #[cfg(feature = "testkit")]
     if let Some(socket) = std::env::var_os("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY") {
@@ -1117,14 +1117,18 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         hook_pid: std::process::id(),
         env,
     };
-    let sandbox_connection = if rimz::config::Isolation::ambient(&frame.env)
-        .is_some_and(rimz::config::Isolation::is_scoped)
-    {
-        match frame
+    let unpinned_scoped = frame
+        .env
+        .get(rimz::config::Isolation::ENV)
+        .map(String::as_str)
+        == Some("scoped")
+        && !frame
             .env
-            .contains_key(rimz::config::Isolation::SCOPED_HOST_PATHS_ENV)
-            .then(|| hook_drain::Connection::connect(&store))
-        {
+            .contains_key(rimz::config::Isolation::SCOPED_HOST_PATHS_ENV);
+    let sandbox_connection = if rimz::config::Isolation::in_mount_view(&frame.env)
+        || unpinned_scoped
+    {
+        match (!unpinned_scoped).then(|| hook_drain::Connection::connect(&store)) {
             Some(Ok(connection)) => Some(connection),
             connection => {
                 if let Some(Err(error)) = connection {

@@ -563,6 +563,9 @@ pub fn nudge(store: &Store, through: u64) -> Result<(), HookDrainErr> {
 }
 
 fn spawn(store: &Store) -> Result<(), HookDrainErr> {
+    if crate::config::Isolation::process_in_mount_view() {
+        return Ok(());
+    }
     let runtime = store.runtime_paths();
     runtime.ensure_dirs()?;
     let Some(_spawning) = WorkspaceLock::try_acquire(&runtime.hook_drainer_spawn_lock())? else {
@@ -820,6 +823,13 @@ fn answer_clients(
 }
 
 pub fn run(store: &Store) -> Result<(), HookDrainErr> {
+    if crate::config::Isolation::process_in_mount_view() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "hook drainer cannot start inside a mount view; the host wrapper or room starts it",
+        )
+        .into());
+    }
     store.runtime_paths().ensure_dirs()?;
     let socket = store.runtime_paths().hook_drainer_socket_path();
     let until = Instant::now() + LOCK_WAIT;

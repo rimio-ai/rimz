@@ -10,83 +10,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::TmpView;
-use crate::config::Isolation;
 use crate::harness::check_run::CheckOutcome;
-
-/// Host wrapper or drainer mount-namespace id pinned beside `RIMZ_SANDBOX_HOST_PATHS`.
-///
-/// Fixed across builds: a client and wrapper can come from different RimZ binaries.
-pub const HOST_MNT_NS_ENV: &str = "RIMZ_HOST_MNT_NS";
 
 /// Per-launch host relay socket path pinned in a scoped mount view's environment.
 ///
 /// Fixed across builds: a client and wrapper can come from different RimZ binaries.
 pub const HOST_RELAY_ENV: &str = "RIMZ_HOST_RELAY";
-
-/// The current process's Linux mount-namespace identity (`<dev>:<ino>`), or `None` off Linux.
-pub fn current_mount_namespace() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-
-        let meta = std::fs::metadata("/proc/self/ns/mnt").ok()?;
-        Some(format!("{}:{}", meta.dev(), meta.ino()))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
-}
-
-/// Whether `env` describes a process whose filesystem is a RimZ mount view given
-/// `current_mnt_ns` (this process's own mount-namespace id).
-///
-/// True on Linux when `RIMZ_HOST_MNT_NS` differs from `current_mnt_ns`, or when
-/// `RIMZ_SANDBOX_HOST_PATHS` is set without a matching `RIMZ_HOST_MNT_NS` (legacy
-/// views started before `RIMZ_HOST_MNT_NS` existed). False off Linux.
-pub fn in_mount_view_with(env: &BTreeMap<String, String>, current_mnt_ns: Option<&str>) -> bool {
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (env, current_mnt_ns);
-        false
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(host_ns) = env.get(HOST_MNT_NS_ENV).filter(|v| !v.is_empty()) {
-            return match current_mnt_ns {
-                Some(current_ns) => host_ns != current_ns,
-                None => true,
-            };
-        }
-        env.contains_key(Isolation::SCOPED_HOST_PATHS_ENV)
-    }
-}
-
-/// Whether `env` describes a process inside a RimZ mount view on this host.
-pub fn in_mount_view(env: &BTreeMap<String, String>) -> bool {
-    let current = current_mount_namespace();
-    in_mount_view_with(env, current.as_deref())
-}
-
-/// Fast path for checking whether the current process itself runs inside a RimZ mount view.
-pub fn process_in_mount_view() -> bool {
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(host_ns) = std::env::var(HOST_MNT_NS_ENV)
-            && !host_ns.is_empty()
-        {
-            return match current_mount_namespace() {
-                Some(current) => host_ns != current,
-                None => true,
-            };
-        }
-        std::env::var_os(Isolation::SCOPED_HOST_PATHS_ENV).is_some()
-    }
-}
 
 /// Description of the calling agent's mount view, handed from the host wrapper to the
 /// host child once at request entry.
@@ -345,37 +274,6 @@ pub fn request_forwarded_verify(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn in_mount_view_requires_host_paths_and_differing_or_absent_namespace() {
-        let empty = BTreeMap::new();
-        assert!(!in_mount_view_with(&empty, Some("5:100")));
-
-        let isolation_only = BTreeMap::from([(Isolation::ENV.to_owned(), "scoped".to_owned())]);
-        assert!(!in_mount_view_with(&isolation_only, Some("5:100")));
-
-        let legacy_view =
-            BTreeMap::from([(Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned())]);
-        assert_eq!(
-            in_mount_view_with(&legacy_view, Some("5:100")),
-            cfg!(target_os = "linux")
-        );
-
-        let same_ns = BTreeMap::from([
-            (Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned()),
-            (HOST_MNT_NS_ENV.to_owned(), "5:100".to_owned()),
-        ]);
-        assert!(!in_mount_view_with(&same_ns, Some("5:100")));
-
-        let diff_ns = BTreeMap::from([
-            (Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned()),
-            (HOST_MNT_NS_ENV.to_owned(), "5:999".to_owned()),
-        ]);
-        assert_eq!(
-            in_mount_view_with(&diff_ns, Some("5:100")),
-            cfg!(target_os = "linux")
-        );
-    }
 
     #[test]
     fn caller_view_maps_tmp_and_preserves_host_bound_roots() {

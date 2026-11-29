@@ -64,48 +64,6 @@ pub(super) fn open_launch_store(workspace: &crate::ResolvedWorkspace) -> Result<
     Ok(store)
 }
 
-/// The host path behind an absolute path a calling agent names. A scoped
-/// caller names its temp unit as `/tmp`, while the launch reads the path
-/// outside that view; `paths` defaults to the room the caller is pinned to.
-pub fn caller_host_path(
-    absolute: &std::path::Path,
-    paths: Option<&crate::StatePaths>,
-) -> Result<std::path::PathBuf> {
-    if crate::sandbox::current_caller_view().is_some() {
-        return Ok(crate::sandbox::map_caller_path(absolute));
-    }
-    use crate::config::Isolation;
-    if !Isolation::ambient(&crate::agents::ambient_env()).is_some_and(Isolation::is_scoped) {
-        return Ok(absolute.to_path_buf());
-    }
-    let pinned;
-    let paths = match paths {
-        Some(paths) => paths,
-        None => {
-            let Some(root) = std::env::var(crate::workspace::ENV_WORKSPACE_ID)
-                .ok()
-                .zip(std::env::var_os(crate::workspace::ENV_PROJECT_ROOT))
-                .and_then(|(id, root)| {
-                    crate::workspace::verify_pin(&id, std::path::Path::new(&root))
-                })
-            else {
-                return Ok(absolute.to_path_buf());
-            };
-            pinned = crate::StatePaths::for_workspace(crate::ids::WorkspaceId::from_project_root(
-                &root,
-            ))?;
-            &pinned
-        }
-    };
-    let caller = crate::harness::ancestry::CallerIdentity::from_env();
-    let view = crate::sandbox::TmpView::current(
-        Isolation::Scoped,
-        caller.as_ref().and_then(|caller| caller.name.as_deref()),
-        paths,
-    );
-    Ok(view.host_path(absolute))
-}
-
 pub fn confirm_cross_repo_worktree(
     workspace: &crate::ResolvedWorkspace,
     interaction: &mut dyn Interaction,
@@ -177,17 +135,18 @@ pub fn anchor_caller_workspace(
     Ok(anchored)
 }
 
-pub fn resolve_launch_cwd(
-    path: Option<&std::path::Path>,
-    paths: &crate::StatePaths,
-) -> Result<Option<std::path::PathBuf>> {
+pub fn resolve_launch_cwd(path: Option<&std::path::Path>) -> Result<Option<std::path::PathBuf>> {
     let Some(path) = path else {
         return Ok(None);
     };
-    let absolute = std::env::current_dir()
-        .context("reading the caller cwd")?
-        .join(path);
-    let host = caller_host_path(&absolute, Some(paths))?;
+    let mapped = crate::sandbox::map_caller_path(path);
+    let host = if mapped.is_absolute() {
+        mapped
+    } else {
+        std::env::current_dir()
+            .context("reading the caller cwd")?
+            .join(mapped)
+    };
     if !host.is_dir() {
         anyhow::bail!(
             "--cwd `{}` is not a directory; create it first or pass an existing one",

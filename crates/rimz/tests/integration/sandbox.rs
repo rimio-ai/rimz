@@ -585,13 +585,26 @@ fn spawn_parked_drainer_wrapper(
     let state_index = argv.iter().position(|arg| arg == "--supervise").unwrap() + 1;
     let state: serde_json::Value =
         serde_json::from_reader(std::fs::File::open(&argv[state_index]).unwrap()).unwrap();
-    let inherited_fd = state["drainer_lease_fd"].as_i64().unwrap();
-    let fd_path = format!("/proc/{}/fd/{inherited_fd}", wrapper.id());
-    let inherited_socket = std::fs::read_link(&fd_path).unwrap();
+    assert!(
+        state["drainer_lease_fd"].as_i64().is_some(),
+        "park state must carry the inherited drainer lease fd"
+    );
+    let socket_targets = || -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(format!("/proc/{}/fd", wrapper.id()))
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .map(|target| target.to_string_lossy().into_owned())
+            .filter(|target| target.starts_with("socket:["))
+            .collect()
+    };
+    let before_sockets = socket_targets();
     release.unwrap().write_all(&[1]).unwrap();
-    // Successful handover closes the inherited socket after its own lease is answered.
+    // Successful handover closes the rendezvous socket and then, after its own lease is
+    // answered, the CLOEXEC-adopted inherited lease socket.
     wait_for_drainer("parked image never acquired its own drainer lease", || {
-        std::fs::read_link(&fd_path).ok().as_ref() != Some(&inherited_socket)
+        let now = socket_targets();
+        before_sockets.difference(&now).count() >= 2
     });
     wrapper
 }
@@ -776,8 +789,9 @@ fn child_cap_launch(parent_isolation: Isolation, explicit_host: bool) {
     );
     env.install_agent_hooks("claude");
     let store = env.store();
-    let maps_scoped_tmp = parent_isolation == Isolation::Scoped && !explicit_host;
-    // A scoped caller's `/tmp` maps to its own temp unit.
+    let maps_scoped_tmp =
+        cfg!(target_os = "linux") && parent_isolation == Isolation::Scoped && !explicit_host;
+    // A scoped caller's `/tmp` maps to its own temp unit through the host relay.
     let cwd = if maps_scoped_tmp {
         let dir = store.paths().temp_unit_dir(Some("parent")).join("clean");
         std::fs::create_dir_all(&dir).unwrap();
@@ -822,62 +836,141 @@ fn child_cap_launch(parent_isolation: Isolation, explicit_host: bool) {
         ]))
         .unwrap(),
     );
-    let shim = crate::common::write_failing_agent_shim(&env, "claude", 1);
     let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
     let presence = env.project_root.join("presence.wasm");
     std::fs::write(&presence, b"test-presence").unwrap();
-    let mut command = env.rimz();
-    command.args(["--mux", "zellij", "subagents", "sysadmin", "work"]);
-    if explicit_host {
-        command.args(["--isolation", "host"]);
-    } else if maps_scoped_tmp {
-        command.args(["--cwd", "/tmp/clean"]);
-    }
-    command
-        .env("RIMZ_ISOLATION", parent_isolation.to_string())
-        .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
-        .env(rimz::harness::launch::ENV_AGENT_ID, "parent-launch")
-        .env(rimz::harness::launch::ENV_AGENT_NAME, "parent")
-        .env("SHELL", shell)
-        .env("PATH", path_with_front(&shim))
-        .env(
-            "RIMZ_ZELLIJ_BIN",
-            crate::common::cargo_bin("zellij-trace", env!("CARGO_BIN_EXE_zellij-trace")),
-        )
-        .env("RIMZ_TEST_ZELLIJ_LOG", env.project_root.join("mux.log"))
-        .env("RIMZ_PRESENCE_PLUGIN", presence)
-        .env("ZELLIJ_PANE_ID", "2")
-        .env(
-            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
-            format!("{} [Created 1s ago]\n", workspace.session_name),
-        )
-        .env(
-            "RIMZ_TEST_ZELLIJ_LIST_PANES",
-            crate::common::room::MATERIALIZED_ROOM_PANES,
-        );
     let expect_refusal = parent_isolation == Isolation::Sandbox && explicit_host;
     let launched = std::sync::atomic::AtomicBool::new(false);
     let trace = env.project_root.join("mux.log");
-    let output = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            if expect_refusal {
-                return;
-            }
-            crate::common::room::bind_child_panes(
-                &store,
-                &trace,
-                &workspace.session_name,
-                &launched,
+    let (succeeded, stderr) = if cfg!(target_os = "linux") && parent_isolation == Isolation::Scoped
+    {
+        if !available() {
+            return;
+        }
+        enable(&env);
+        crate::common::trust_claude_project(&env, &env.project_root);
+        let shims = env.home_root.join("scoped-cap-shims");
+        let err_file = env.project_root.join("subagent.err");
+        let code_file = env.project_root.join("subagent.code");
+        let extra_flag = if explicit_host {
+            "--isolation host"
+        } else {
+            "--cwd /tmp/clean"
+        };
+        crate::common::write_path_shim(
+            &shims,
+            "claude",
+            &format!(
+                r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+"$RIMZ_TEST_BIN" --mux zellij subagents sysadmin work {extra_flag} 2> "$RIMZ_TEST_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_CODE"
+"#
+            ),
+        );
+        let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+        request.identity.launch_id = Some("parent-launch".into());
+        request.identity.name = Some("parent".into());
+        let mut command = env.rimz();
+        command
+            .args(exec_args(&env, &request))
+            .env("RIMZ_TEST_BIN", env.rimz_bin())
+            .env("RIMZ_TEST_ERR", &err_file)
+            .env("RIMZ_TEST_CODE", &code_file)
+            .env("SHELL", shell)
+            .env("PATH", path_with_front(&shims))
+            .env(
+                "RIMZ_ZELLIJ_BIN",
+                crate::common::cargo_bin("zellij-trace", env!("CARGO_BIN_EXE_zellij-trace")),
+            )
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.project_root.join("mux.log"))
+            .env("RIMZ_PRESENCE_PLUGIN", presence)
+            .env("ZELLIJ_PANE_ID", "2")
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_PANES",
+                crate::common::room::MATERIALIZED_ROOM_PANES,
             );
-        });
-        let output = command.bounded_output();
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        output
-    })
-    .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+        let wrapper_output = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                crate::common::room::bind_child_panes(
+                    &store,
+                    &trace,
+                    &workspace.session_name,
+                    &launched,
+                );
+            });
+            let output = command.bounded_output();
+            launched.store(true, std::sync::atomic::Ordering::Relaxed);
+            output
+        })
+        .unwrap();
+        assert!(
+            wrapper_output.status.success(),
+            "wrapper failed: {}",
+            String::from_utf8_lossy(&wrapper_output.stderr)
+        );
+        (
+            std::fs::read_to_string(&code_file).unwrap() == "0",
+            std::fs::read_to_string(&err_file).unwrap(),
+        )
+    } else {
+        let shim = crate::common::write_failing_agent_shim(&env, "claude", 1);
+        let mut command = env.rimz();
+        command.args(["--mux", "zellij", "subagents", "sysadmin", "work"]);
+        if explicit_host {
+            command.args(["--isolation", "host"]);
+        }
+        command
+            .env("RIMZ_ISOLATION", parent_isolation.to_string())
+            .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+            .env(rimz::harness::launch::ENV_AGENT_ID, "parent-launch")
+            .env(rimz::harness::launch::ENV_AGENT_NAME, "parent")
+            .env("SHELL", shell)
+            .env("PATH", path_with_front(&shim))
+            .env(
+                "RIMZ_ZELLIJ_BIN",
+                crate::common::cargo_bin("zellij-trace", env!("CARGO_BIN_EXE_zellij-trace")),
+            )
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.project_root.join("mux.log"))
+            .env("RIMZ_PRESENCE_PLUGIN", presence)
+            .env("ZELLIJ_PANE_ID", "2")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_PANES",
+                crate::common::room::MATERIALIZED_ROOM_PANES,
+            );
+        let output = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                if expect_refusal {
+                    return;
+                }
+                crate::common::room::bind_child_panes(
+                    &store,
+                    &trace,
+                    &workspace.session_name,
+                    &launched,
+                );
+            });
+            let output = command.bounded_output();
+            launched.store(true, std::sync::atomic::Ordering::Relaxed);
+            output
+        })
+        .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
     if expect_refusal {
-        assert!(!output.status.success(), "{stderr}");
+        assert!(!succeeded, "{stderr}");
         assert!(
             stderr.contains("sandbox parent")
                 && stderr.contains("--isolation host")
@@ -889,7 +982,7 @@ fn child_cap_launch(parent_isolation: Isolation, explicit_host: bool) {
         assert_eq!(events.len(), 1, "events={events:?}");
         return;
     }
-    assert!(output.status.success(), "{stderr}");
+    assert!(succeeded, "{stderr}");
     assert!(
         stderr.contains(
             "sysadmin runs in auto mode: its definition asks for yolo, and a subagent never runs looser than its parent"
@@ -6453,35 +6546,52 @@ fn sandboxed_caller_prompt_file_under_tmp_resolves_to_its_temp_unit() {
     }
     let env = Env::new();
     env.record(&env.project_root);
-    let unit = env.store().paths().temp_unit_dir(Some("scout"));
-    std::fs::create_dir_all(&unit).unwrap();
-    std::fs::write(unit.join("brief.md"), "Brief.\n").unwrap();
-    // The caller writes `/tmp/brief.md` in its view; the launch reads it on the host.
-    let output = env
-        .rimz()
-        .args([
-            "agents",
-            "explain",
-            "codex",
-            "--system-prompt-file",
-            "/tmp/brief.md",
-            "--json",
-        ])
-        .envs(rimz::workspace::pin_env(
-            &env.workspace_id,
-            &env.project_root,
-        ))
-        .env("RIMZ_ISOLATION", "scoped")
-        .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
-        .env(rimz::harness::launch::ENV_AGENT_NAME, "scout")
-        .bounded_output()
-        .unwrap();
+    enable(&env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+
+    let shims = env.home_root.join("caller-tmp-shims");
+    let out_file = env.project_root.join("explain.json");
+    let err_file = env.project_root.join("explain.err");
+    let code_file = env.project_root.join("explain.code");
+    // The caller writes `/tmp/brief.md` inside its view; the host relay maps it to its temp unit.
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+printf 'Brief.\n' > /tmp/brief.md
+"$RIMZ_TEST_BIN" agents explain codex --system-prompt-file /tmp/brief.md --json > "$RIMZ_TEST_OUT" 2> "$RIMZ_TEST_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_CODE"
+"#,
+    );
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.identity.name = Some("scout".into());
+    let mut command = env.rimz();
+    command
+        .args(exec_args(&env, &request))
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("RIMZ_TEST_OUT", &out_file)
+        .env("RIMZ_TEST_ERR", &err_file)
+        .env("RIMZ_TEST_CODE", &code_file)
+        .env("PATH", path_with_front(&shims))
+        .env("SHELL", write_fake_login_shell(&env, "caller-tmp-sh", &[]));
+    let output = command.bounded_output().unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&code_file).unwrap(),
+        "0",
+        "{}",
+        std::fs::read_to_string(&err_file).unwrap()
+    );
+    let unit = env.store().paths().temp_unit_dir(Some("scout"));
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
     assert_eq!(
         report["prompt"]["sources"][0]["path"],
         unit.join("brief.md")
@@ -6489,5 +6599,2778 @@ fn sandboxed_caller_prompt_file_under_tmp_resolves_to_its_temp_unit() {
             .unwrap()
             .to_str()
             .unwrap()
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn host_launch_zellij_env(env: &Env, command: &mut std::process::Command, shim_dir: &Path) {
+    let store = env.store();
+    let workspace = env.resolve_workspace(&env.project_root);
+    crate::common::room::seed_live_zellij_room(
+        store.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_value(serde_json::json!([
+            {"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},
+            {"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}
+        ]))
+        .unwrap(),
+    );
+    let shell = write_fake_login_shell(env, "rimz-host-launch-sh", &[]);
+    let presence = env.project_root.join("presence.wasm");
+    std::fs::write(&presence, b"test-presence").unwrap();
+    command
+        .env("SHELL", shell)
+        .env("PATH", path_with_front(shim_dir))
+        .env(
+            "RIMZ_ZELLIJ_BIN",
+            crate::common::cargo_bin("zellij-trace", env!("CARGO_BIN_EXE_zellij-trace")),
+        )
+        .env("RIMZ_TEST_ZELLIJ_LOG", env.project_root.join("mux.log"))
+        .env("RIMZ_PRESENCE_PLUGIN", presence)
+        .env("ZELLIJ_PANE_ID", "2")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_PANES",
+            crate::common::room::MATERIALIZED_ROOM_PANES,
+        );
+}
+
+#[cfg(target_os = "linux")]
+fn seed_bound_agent_row(env: &Env, launch_id: &str, name: &str) {
+    use rimz::agents::LaunchParams;
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let store = env.store();
+    let workspace = env.resolve_workspace(&env.project_root);
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            env.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: format!("{launch_id}-session").into(),
+                launch_id: Some(launch_id.into()),
+                agent_name: name.to_owned(),
+                agent_name_explicit: true,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: Some(rimz::ids::PaneId::from_parts(
+                    rimz::ids::MuxName::Zellij,
+                    "terminal_2",
+                )),
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+}
+
+/// Rule 5 bullet 1: a scoped caller whose view rewrote skill `issue` to user-only
+/// launches a host profile listing `issue`, both through the CLI and through MCP `agent`.
+#[test]
+#[cfg(target_os = "linux")]
+fn scoped_caller_launches_host_profile_listing_rewritten_skill_via_cli_and_mcp() {
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    enable(&env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    let claude_skills = env.home_root.join(".claude/skills");
+    for (skill, body) in [
+        (
+            "issue",
+            "---\nname: issue\ndescription: Host callable skill\n---\nIssue skill.\n",
+        ),
+        (
+            "other",
+            "---\nname: other\ndescription: Caller skill\n---\nOther skill.\n",
+        ),
+    ] {
+        let dir = claude_skills.join(skill);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "target-host",
+        "description: Host target\nagent: claude\nisolation: host\ntools: [Skill]\nskills: [issue]",
+        "Target.",
+    );
+    seed_bound_agent_row(&env, "caller-launch", "caller-agent");
+
+    let shims = env.home_root.join("host-launch-shims");
+    let cli_out = env.project_root.join("cli.out");
+    let cli_err = env.project_root.join("cli.err");
+    let cli_code = env.project_root.join("cli.code");
+    let mcp_out = env.project_root.join("mcp.out");
+    let mcp_err = env.project_root.join("mcp.err");
+    let view_skill = env.project_root.join("view-issue.md");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+cat "$HOME/.claude/skills/issue/SKILL.md" > "$RIMZ_TEST_VIEW_SKILL"
+"$RIMZ_TEST_BIN" --mux zellij agents target-host "work from cli" > "$RIMZ_TEST_CLI_OUT" 2> "$RIMZ_TEST_CLI_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_CLI_CODE"
+fifo="/tmp/mcp-in-$$.fifo"
+rm -f "$fifo"; mkfifo "$fifo"
+"$RIMZ_TEST_BIN" mcp serve < "$fifo" > "$RIMZ_TEST_MCP_OUT" 2> "$RIMZ_TEST_MCP_ERR" &
+srv=$!
+exec 3> "$fifo"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' >&3
+printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent","arguments":{"profile":"target-host","prompt":"work from mcp"}}}' >&3
+i=0
+while [ "$i" -lt 200 ]; do
+  grep -q '"id":2' "$RIMZ_TEST_MCP_OUT" 2>/dev/null && break
+  sleep 0.05
+  i=$((i + 1))
+done
+exec 3>&-
+wait "$srv"
+rm -f "$fifo"
+"#,
+    );
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.identity.launch_id = Some("caller-launch".into());
+    request.identity.name = Some("caller-agent".into());
+    request.skills = Some(vec!["other".parse().unwrap()]);
+    let mut command = env.rimz();
+    command
+        .args(exec_args(&env, &request))
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("RIMZ_TEST_VIEW_SKILL", &view_skill)
+        .env("RIMZ_TEST_CLI_OUT", &cli_out)
+        .env("RIMZ_TEST_CLI_ERR", &cli_err)
+        .env("RIMZ_TEST_CLI_CODE", &cli_code)
+        .env("RIMZ_TEST_MCP_OUT", &mcp_out)
+        .env("RIMZ_TEST_MCP_ERR", &mcp_err)
+        .env("RIMZ_MUX", "zellij");
+    host_launch_zellij_env(&env, &mut command, &shims);
+    let output = command.bounded_output().unwrap();
+    assert!(
+        output.status.success(),
+        "wrapper failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rewritten = std::fs::read_to_string(&view_skill).unwrap();
+    assert!(
+        rewritten.contains("disable-model-invocation: true"),
+        "precondition: caller view must rewrite unlisted skill `issue` to user-only, got:\n{rewritten}"
+    );
+    let code = std::fs::read_to_string(&cli_code).unwrap();
+    let err = std::fs::read_to_string(&cli_err).unwrap();
+    assert_eq!(code, "0", "CLI launch from scoped view refused: {err}");
+    let mcp_lines = std::fs::read_to_string(&mcp_out).unwrap();
+    let mcp_reply = mcp_lines
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|msg| msg["id"] == 2)
+        .unwrap_or_else(|| {
+            panic!(
+                "missing MCP tools/call response; stdout={mcp_lines} stderr={}",
+                std::fs::read_to_string(&mcp_err).unwrap_or_default()
+            )
+        });
+    assert!(
+        mcp_reply.get("error").is_none(),
+        "MCP agent launch returned JSON-RPC error: {mcp_reply}"
+    );
+    let result = mcp_reply["result"]
+        .as_object()
+        .unwrap_or_else(|| panic!("MCP agent launch missing result object: {mcp_reply}"));
+    assert_eq!(
+        result.get("isError").and_then(serde_json::Value::as_bool),
+        Some(false),
+        "MCP agent launch from scoped view refused: {mcp_reply}"
+    );
+    let structured = result
+        .get("structuredContent")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or_else(|| {
+            panic!("MCP agent launch missing structuredContent receipt: {mcp_reply}")
+        });
+    assert!(
+        structured
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| id.starts_with("agent:")),
+        "MCP agent launch receipt must name launched agent id: {mcp_reply}"
+    );
+    assert_eq!(
+        structured.get("status").and_then(serde_json::Value::as_str),
+        Some("running"),
+        "MCP agent launch receipt must report running status: {mcp_reply}"
+    );
+    let launches: Vec<_> = env
+        .read_events()
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event.kind(),
+                rimz::store::event::EventKind::AgentLaunch(payload)
+                    if payload.launch.profile.as_deref() == Some("target-host")
+            )
+        })
+        .collect();
+    assert_eq!(
+        launches.len(),
+        2,
+        "expected launch events for both CLI and MCP host launches, got {}",
+        launches.len()
+    );
+}
+
+/// Rule 5 bullet 2: a scoped caller launching a scoped target with a bad listed skill
+/// refuses before opening any tab or writing a launch event.
+#[test]
+#[cfg(target_os = "linux")]
+fn scoped_caller_refuses_scoped_target_with_bad_listed_skill_before_opening_tab() {
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    enable(&env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "bad-scoped",
+        "description: Bad scoped target\nagent: claude\nisolation: scoped\ntools: [Skill]\nskills: [no-such-skill]",
+        "Bad.",
+    );
+    seed_bound_agent_row(&env, "caller-launch", "caller-agent");
+
+    let shims = env.home_root.join("bad-scoped-shims");
+    let cli_err = env.project_root.join("cli.err");
+    let cli_code = env.project_root.join("cli.code");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+"$RIMZ_TEST_BIN" --mux zellij agents bad-scoped "work" 2> "$RIMZ_TEST_CLI_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_CLI_CODE"
+"#,
+    );
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.identity.launch_id = Some("caller-launch".into());
+    request.identity.name = Some("caller-agent".into());
+    let mut command = env.rimz();
+    command
+        .args(exec_args(&env, &request))
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("RIMZ_TEST_CLI_ERR", &cli_err)
+        .env("RIMZ_TEST_CLI_CODE", &cli_code);
+    host_launch_zellij_env(&env, &mut command, &shims);
+    let output = command.bounded_output().unwrap();
+    assert!(
+        output.status.success(),
+        "wrapper failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let code = std::fs::read_to_string(&cli_code).unwrap();
+    let err = std::fs::read_to_string(&cli_err).unwrap();
+    assert_ne!(
+        code, "0",
+        "bad scoped target must refuse before opening a tab"
+    );
+    assert!(
+        err.contains("no-such-skill"),
+        "refusal must name the missing skill: {err}"
+    );
+    let mux_log = std::fs::read_to_string(env.project_root.join("mux.log")).unwrap_or_default();
+    assert!(
+        !mux_log.contains("new-tab") && !mux_log.contains("new-pane"),
+        "refused launch must open no tab or pane:\n{mux_log}"
+    );
+    let events = env.read_events();
+    assert!(
+        !events.iter().any(|event| {
+            matches!(
+                event.kind(),
+                rimz::store::event::EventKind::AgentLaunch(payload)
+                    if payload.launch.profile.as_deref() == Some("bad-scoped")
+            )
+        }),
+        "refused launch must write no launch event"
+    );
+}
+
+/// Rule 5 bullet 3: in a view with no `RIMZ_HOST_RELAY`, and in one whose relay is gone,
+/// a forwarded command refuses with Contract 8's facts and writes no launch event.
+#[test]
+#[cfg(target_os = "linux")]
+fn in_view_missing_or_dead_relay_refuses_with_restart_fix_and_no_launch_event() {
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    enable(&env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    let shims = env.home_root.join("relay-refusal-shims");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        "if [ \"$1\" = --version ]; then echo 'claude 9.0.0'; exit 0; fi; exit 0",
+    );
+    let before_events = env.read_events().len();
+
+    // Case A: real bwrap view, RIMZ_SANDBOX_HOST_PATHS set, no RIMZ_HOST_RELAY (old pane).
+    // Uses a real launch command (`agents claude "work"`) that would write an `agent.launched`
+    // event if not refused.
+    let mut missing = std::process::Command::new("bwrap");
+    missing
+        .args(["--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--"])
+        .arg(env.rimz_bin())
+        .args(["--mux", "zellij", "agents", "claude", "work"])
+        .current_dir(&env.project_root)
+        .env("HOME", &env.home_root)
+        .env("RIMZ_HOME", env.rimz_home())
+        .env("RIMZ_AGENTS_HOME", env.rimz_home())
+        .env("XDG_RUNTIME_DIR", &env.runtime_root)
+        .envs(rimz::workspace::pin_env(
+            &env.workspace_id,
+            &env.project_root,
+        ))
+        .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+        .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+        .env(rimz::harness::launch::ENV_AGENT_NAME, "scout")
+        .env_remove("RIMZ_HOST_RELAY")
+        .env_remove("RIMZ_HOST_MNT_NS");
+    host_launch_zellij_env(&env, &mut missing, &shims);
+    let missing_out = missing.bounded_output().unwrap();
+    let missing_err = String::from_utf8_lossy(&missing_out.stderr);
+    assert!(
+        !missing_out.status.success(),
+        "missing RIMZ_HOST_RELAY in view must refuse; stdout={}",
+        String::from_utf8_lossy(&missing_out.stdout)
+    );
+    assert!(
+        missing_err.contains("rimz agents restart @scout") && missing_err.contains("room terminal"),
+        "missing relay refusal must carry handle and restart fix: {missing_err}"
+    );
+
+    // Case B: real bwrap view with a dead relay socket.
+    let dead_sock = env.runtime_paths().sock_dir.join("relay.dead00000001.sock");
+    std::fs::create_dir_all(dead_sock.parent().unwrap()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&dead_sock).unwrap());
+    let mut dead = std::process::Command::new("bwrap");
+    dead.args(["--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--"])
+        .arg(env.rimz_bin())
+        .args(["--mux", "zellij", "agents", "claude", "work"])
+        .current_dir(&env.project_root)
+        .env("HOME", &env.home_root)
+        .env("RIMZ_HOME", env.rimz_home())
+        .env("RIMZ_AGENTS_HOME", env.rimz_home())
+        .env("XDG_RUNTIME_DIR", &env.runtime_root)
+        .envs(rimz::workspace::pin_env(
+            &env.workspace_id,
+            &env.project_root,
+        ))
+        .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+        .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+        .env(rimz::harness::launch::ENV_AGENT_NAME, "scout")
+        .env("RIMZ_HOST_RELAY", &dead_sock)
+        .env_remove("RIMZ_HOST_MNT_NS");
+    host_launch_zellij_env(&env, &mut dead, &shims);
+    let dead_out = dead.bounded_output().unwrap();
+    let dead_err = String::from_utf8_lossy(&dead_out.stderr);
+    assert!(
+        !dead_out.status.success(),
+        "dead RIMZ_HOST_RELAY in view must refuse; stdout={}",
+        String::from_utf8_lossy(&dead_out.stdout)
+    );
+    assert!(
+        dead_err.contains("ended") && dead_err.contains("room terminal"),
+        "dead relay refusal must report ended owner and room terminal fix: {dead_err}"
+    );
+    assert_eq!(
+        env.read_events().len(),
+        before_events,
+        "refused launches must write no launch event"
+    );
+}
+
+/// Rule 5 bullet 4: on the host, `RIMZ_SANDBOX_HOST_PATHS` with a matching `RIMZ_HOST_MNT_NS`
+/// (a hook apply child's env) runs natively without forwarding or skipping host checks.
+#[test]
+#[cfg(target_os = "linux")]
+fn host_hook_apply_env_with_matching_mnt_ns_runs_natively() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "broken-skill",
+        "description: Broken\nagent: codex\ntools: [Skill]\nskills: [missing-host-skill]",
+        "Body.",
+    );
+    let meta = std::fs::metadata("/proc/self/ns/mnt").unwrap();
+    let own_ns = format!("{}:{}", meta.dev(), meta.ino());
+    let output = env
+        .rimz()
+        .args(["agents", "validate", "--json"])
+        .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+        .env("RIMZ_HOST_MNT_NS", &own_ns)
+        .env_remove("RIMZ_HOST_RELAY")
+        .bounded_output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("inside a scoped view"),
+        "host process with matching RIMZ_HOST_MNT_NS must not read as a view: {stderr}"
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|err| {
+        panic!("validate JSON failed: {err}\nstdout={stdout}\nstderr={stderr}")
+    });
+    let errors = report["errors"].as_array().unwrap();
+    assert!(
+        errors.iter().any(|e| {
+            e["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("missing-host-skill"))
+        }),
+        "host process with matching RIMZ_HOST_MNT_NS must run full host skill checks: {report}"
+    );
+}
+
+/// Rule 5 bullet 5: a subagent caller's prompt file under `/tmp` resolves to its parent's unit.
+#[test]
+#[cfg(target_os = "linux")]
+fn scoped_subagent_prompt_file_under_tmp_resolves_to_parents_unit() {
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    enable(&env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    seed_bound_agent_row(&env, "parent-launch", "parent-agent");
+
+    let shims = env.home_root.join("subagent-tmp-shims");
+    let out_file = env.project_root.join("explain.json");
+    let err_file = env.project_root.join("explain.err");
+    let code_file = env.project_root.join("explain.code");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+printf 'Subagent brief.\n' > /tmp/brief.md
+"$RIMZ_TEST_BIN" agents explain codex --system-prompt-file /tmp/brief.md --json > "$RIMZ_TEST_OUT" 2> "$RIMZ_TEST_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_CODE"
+"#,
+    );
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.subagent = true;
+    request.identity.launch_id = Some("child-launch".into());
+    request.identity.name = Some("child-worker".into());
+    request.identity.params.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    request.identity.params.parent_agent_id = Some("parent-launch".into());
+    let mut command = env.rimz();
+    command
+        .args(exec_args(&env, &request))
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("RIMZ_TEST_OUT", &out_file)
+        .env("RIMZ_TEST_ERR", &err_file)
+        .env("RIMZ_TEST_CODE", &code_file)
+        .env("PATH", path_with_front(&shims))
+        .env(
+            "SHELL",
+            write_fake_login_shell(&env, "subagent-tmp-sh", &[]),
+        );
+    let output = command.bounded_output().unwrap();
+    assert!(
+        output.status.success(),
+        "wrapper failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let code = std::fs::read_to_string(&code_file).unwrap();
+    let err = std::fs::read_to_string(&err_file).unwrap();
+    assert_eq!(code, "0", "subagent explain failed: {err}");
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
+    let parent_unit = env.store().paths().temp_unit_dir(Some("parent-agent"));
+    assert_eq!(
+        report["prompt"]["sources"][0]["path"],
+        parent_unit
+            .join("brief.md")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+}
+
+/// Rule 5 bullet 6: the relay socket and both pins survive the park re-exec, and the socket
+/// is unlinked when the wrapper exits.
+#[test]
+#[cfg(target_os = "linux")]
+fn relay_socket_and_pins_survive_park_reexec_and_unlink_on_exit() {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    enable(&env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+
+    let shims = env.home_root.join("park-relay-shims");
+    let pins_file = env.project_root.join("pins.txt");
+    let ready = env.project_root.join("ready");
+    let go = env.project_root.join("go");
+    let explain_code = env.project_root.join("explain.code");
+    let explain_err = env.project_root.join("explain.err");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+printf '%s\n%s\n' "${RIMZ_HOST_RELAY:-}" "${RIMZ_HOST_MNT_NS:-}" > "$RIMZ_TEST_PINS"
+printf ready > "$RIMZ_TEST_READY"
+while [ ! -f "$RIMZ_TEST_GO" ]; do /usr/bin/sleep 0.02; done
+"$RIMZ_TEST_BIN" agents explain codex --json > /dev/null 2> "$RIMZ_TEST_EXPLAIN_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_EXPLAIN_CODE"
+"#,
+    );
+
+    let barrier = env.runtime_paths().sock_dir.join("relay-park-handoff.sock");
+    std::fs::create_dir_all(barrier.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&barrier).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.identity.name = Some("park-relay".into());
+    let mut wrapper = env
+        .rimz()
+        .args(exec_args(&env, &request))
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("RIMZ_TEST_PINS", &pins_file)
+        .env("RIMZ_TEST_READY", &ready)
+        .env("RIMZ_TEST_GO", &go)
+        .env("RIMZ_TEST_EXPLAIN_CODE", &explain_code)
+        .env("RIMZ_TEST_EXPLAIN_ERR", &explain_err)
+        .env("RIMZ_TEST_DRAINER_LEASE_HANDOVER", &barrier)
+        .env("PATH", path_with_front(&shims))
+        .env("SHELL", write_fake_login_shell(&env, "park-relay-sh", &[]))
+        .spawn()
+        .unwrap();
+
+    // Wait for the parked image to reach the handover barrier (past re-exec).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut release = loop {
+        if let Ok((stream, _)) = listener.accept() {
+            break stream;
+        }
+        assert!(
+            wrapper.try_wait().unwrap().is_none(),
+            "wrapper exited before park handoff"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "parked image never reached handover barrier"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    release.write_all(&[1]).unwrap();
+    drop(release);
+
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "provider never became ready");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pins = std::fs::read_to_string(&pins_file).unwrap();
+    let mut lines = pins.lines();
+    let relay_path = PathBuf::from(lines.next().unwrap_or_default());
+    let host_ns = lines.next().unwrap_or_default().to_owned();
+    assert!(
+        !relay_path.as_os_str().is_empty() && relay_path.exists(),
+        "RIMZ_HOST_RELAY must point to a live relay socket after park: {pins:?}"
+    );
+    assert!(
+        !host_ns.is_empty(),
+        "RIMZ_HOST_MNT_NS must be pinned in the view: {pins:?}"
+    );
+
+    // Let the provider invoke a forwarded command through the parked wrapper's relay.
+    std::fs::write(&go, "go").unwrap();
+    assert!(wrapper.wait().unwrap().success());
+    let code = std::fs::read_to_string(&explain_code).unwrap();
+    let err = std::fs::read_to_string(&explain_err).unwrap();
+    assert_eq!(
+        code, "0",
+        "forwarded command through parked relay failed: {err}"
+    );
+    assert!(
+        !relay_path.exists(),
+        "relay socket must be unlinked after wrapper exits: {}",
+        relay_path.display()
+    );
+}
+
+/// Rule 5 bullet 7: a process inside a view never starts the hook drainer.
+#[test]
+#[cfg(target_os = "linux")]
+fn process_inside_view_never_starts_hook_drainer() {
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    let socket = env.runtime_paths().hook_drainer_socket_path();
+    assert!(!socket.exists());
+
+    // Seed a pending hook ingress frame and run `rimz gc` inside a real bwrap view.
+    let store = env.store();
+    let frame = rimz::store::ingress::HookIngress {
+        soft_compact_claim: None,
+        boot_id: rimz::proc::boot_id(),
+        schema_version: "1".to_owned(),
+        event_id: rimz::EventId::new(),
+        ts: jiff::Timestamp::now(),
+        source: AgentKind::new_unchecked("claude"),
+        event: Some("Stop".to_owned()),
+        payload: r#"{"session_id":"s1","hook_event_name":"Stop"}"#.to_owned(),
+        cwd: env.project_root.clone(),
+        hook_pid: std::process::id(),
+        env: BTreeMap::new(),
+    };
+    let lock =
+        rimz::disk::lock::SharedAppendLock::acquire(&store.paths().hook_ingress_lock).unwrap();
+    rimz::store::ingress::append(store.paths(), &frame, &lock).unwrap();
+    drop(lock);
+
+    // Run `rimz hooks drain --once` (which calls `hook_drain::drain_through` -> `spawn`)
+    // inside a real bwrap view; it must never start a drainer inside the view.
+    let _output = std::process::Command::new("bwrap")
+        .args(["--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--"])
+        .arg(env.rimz_bin())
+        .args(["hooks", "drain", "--once", "--project-root"])
+        .arg(&env.project_root)
+        .current_dir(&env.project_root)
+        .env("HOME", &env.home_root)
+        .env("RIMZ_HOME", env.rimz_home())
+        .env("RIMZ_AGENTS_HOME", env.rimz_home())
+        .env("XDG_RUNTIME_DIR", &env.runtime_root)
+        .envs(rimz::workspace::pin_env(
+            &env.workspace_id,
+            &env.project_root,
+        ))
+        .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+        .env("RIMZ_TEST_HOOK_DRAIN_IDLE_MS", "2000")
+        .env("RIMZ_TEST_HOOK_DRAIN_ONCE_WAIT_MS", "400")
+        .env_remove("RIMZ_HOST_MNT_NS")
+        .bounded_output()
+        .unwrap();
+    // Give any mistakenly spawned drainer a brief moment to bind its socket.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(
+        !socket.exists(),
+        "a process inside a view must never start the hook drainer"
+    );
+    assert!(
+        rimz::disk::lock::WorkspaceLock::try_acquire(&env.runtime_paths().hook_drainer_lock())
+            .unwrap()
+            .is_some(),
+        "hook drainer lock must remain free when nudged from inside a view"
+    );
+}
+
+/// Finding 1: EOF after `ServerHello::Ok` reports that the host command ended without an
+/// answer (CLI stderr + non-zero exit, MCP error), while EOF before `ServerHello` keeps
+/// the restart refusal.
+#[test]
+#[cfg(target_os = "linux")]
+fn host_relay_eof_after_hello_reports_ended_host_command() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::net::UnixListener;
+    use std::process::Stdio;
+
+    let env = Env::new();
+    let sock_dir = env.runtime_paths().sock_dir.clone();
+    std::fs::create_dir_all(&sock_dir).unwrap();
+
+    // Helper: bind a mock relay that reads ClientHello, optionally sends ServerHello::Ok,
+    // and then immediately closes the socket (simulating a host child killed mid-call).
+    let spawn_mock_relay =
+        |name: &str, send_hello: bool| -> (PathBuf, std::thread::JoinHandle<()>) {
+            let path = sock_dir.join(name);
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).unwrap();
+            let handle = std::thread::spawn(move || {
+                for _ in 0..2 {
+                    let Ok((stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    if send_hello {
+                        let mut writer = stream;
+                        let hello = rimz::sandbox::relay::ServerHello {
+                            v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+                            status: rimz::sandbox::relay::HelloStatus::Ok,
+                        };
+                        let _ = writeln!(writer, "{}", serde_json::to_string(&hello).unwrap());
+                        let _ = writer.flush();
+                    }
+                }
+            });
+            (path, handle)
+        };
+
+    let call_mcp = |relay_sock: &Path| -> serde_json::Value {
+        let mut mcp_child = env
+            .rimz()
+            .args(["mcp", "serve"])
+            .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+            .env("RIMZ_HOST_MNT_NS", "0:0")
+            .env("RIMZ_HOST_RELAY", relay_sock)
+            .env("RIMZ_AGENT_NAME", "scout")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = mcp_child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(mcp_child.stdout.take().unwrap());
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-03-26","capabilities":{{}},"clientInfo":{{"name":"test","version":"1"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"agent","arguments":{{"profile":"claude","prompt":"hi"}}}}}}"#
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+
+        let mut seen = Vec::new();
+        let resp = loop {
+            let mut line = String::new();
+            let n = stdout.read_line(&mut line).unwrap();
+            assert!(
+                n > 0,
+                "MCP server exited before answering id=2; saw {seen:?}"
+            );
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                if val.get("id") == Some(&serde_json::json!(2)) {
+                    break val;
+                }
+                seen.push(val);
+            }
+        };
+        drop(stdin);
+        let _ = mcp_child.wait();
+        resp
+    };
+
+    // Case A: EOF after ServerHello::Ok.
+    let (after_sock, after_thread) = spawn_mock_relay("mock-eof-after.sock", true);
+    let cli_out = env
+        .rimz()
+        .args(["agents", "explain", "claude"])
+        .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+        .env("RIMZ_HOST_MNT_NS", "0:0")
+        .env("RIMZ_HOST_RELAY", &after_sock)
+        .env("RIMZ_AGENT_NAME", "scout")
+        .bounded_output()
+        .unwrap();
+    assert!(
+        !cli_out.status.success(),
+        "CLI must exit non-zero on mid-call EOF"
+    );
+    let cli_err = String::from_utf8_lossy(&cli_out.stderr);
+    assert!(
+        cli_err.contains("ended without an answer"),
+        "CLI stderr must report ended host command on post-hello EOF, got: {cli_err:?}"
+    );
+    assert!(
+        !cli_err.contains("started before RimZ ran pane launches on the host"),
+        "post-hello EOF must not claim old pane: {cli_err:?}"
+    );
+
+    let call_resp = call_mcp(&after_sock);
+    let resp_text = call_resp.to_string();
+    assert!(
+        resp_text.contains("ended without an answer"),
+        "MCP post-hello EOF must report ended host command, got: {resp_text}"
+    );
+    assert!(
+        !resp_text.contains("started before RimZ ran pane launches on the host"),
+        "MCP post-hello EOF must not claim old pane, got: {resp_text}"
+    );
+    after_thread.join().unwrap();
+
+    // Case B: EOF before ServerHello keeps the restart refusal.
+    let (before_sock, before_thread) = spawn_mock_relay("mock-eof-before.sock", false);
+    let cli_before = env
+        .rimz()
+        .args(["agents", "explain", "claude"])
+        .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+        .env("RIMZ_HOST_MNT_NS", "0:0")
+        .env("RIMZ_HOST_RELAY", &before_sock)
+        .env("RIMZ_AGENT_NAME", "scout")
+        .bounded_output()
+        .unwrap();
+    assert!(!cli_before.status.success());
+    let cli_before_err = String::from_utf8_lossy(&cli_before.stderr);
+    assert!(
+        cli_before_err.contains("started before RimZ ran pane launches on the host"),
+        "pre-hello EOF must keep restart refusal, got: {cli_before_err:?}"
+    );
+
+    let before_resp = call_mcp(&before_sock);
+    assert!(
+        before_resp
+            .to_string()
+            .contains("started before RimZ ran pane launches on the host"),
+        "MCP pre-hello EOF must keep restart refusal, got: {before_resp}"
+    );
+    before_thread.join().unwrap();
+}
+
+/// Finding 2: `agents host-relay` must not send SIGHUP to the child's process group after
+/// the host command has already exited (neither in `serve_cli` nor in `serve_mcp`).
+#[test]
+#[cfg(target_os = "linux")]
+fn host_relay_does_not_sighup_process_group_after_command_exits() {
+    use std::ffi::OsString;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let env = Env::new();
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: None,
+            host_bound_paths: Vec::new(),
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+    let context_json = serde_json::to_string(&wrapper_ctx).unwrap();
+
+    for mode in ["cli", "mcp"] {
+        let shim_dir = env.home_root.join(format!("hup-shim-{mode}"));
+        let pid_file = env.project_root.join(format!("survivor-{mode}.pid"));
+        let hup_file = env.project_root.join(format!("survivor-{mode}.hup"));
+        let ready_file = env.project_root.join(format!("survivor-{mode}.ready"));
+        let body = if mode == "cli" {
+            r#"
+(
+  trap 'printf SIGHUP > "$RIMZ_TEST_HUP"; exit 0' HUP
+  if [ "${1:-}" = "--host-relay-fd" ] && [ -n "${2:-}" ]; then eval "exec $2>&-"; fi
+  printf ready > "$RIMZ_TEST_READY"
+  sleep 30
+) </dev/null >/dev/null 2>&1 &
+printf '%s' "$!" > "$RIMZ_TEST_PID"
+while [ ! -f "$RIMZ_TEST_READY" ]; do sleep 0.01; done
+exit 0
+"#
+        } else {
+            r#"
+(
+  trap 'printf SIGHUP > "$RIMZ_TEST_HUP"; exit 0' HUP
+  printf ready > "$RIMZ_TEST_READY"
+  sleep 30
+) </dev/null >/dev/null 2>&1 &
+printf '%s' "$!" > "$RIMZ_TEST_PID"
+while [ ! -f "$RIMZ_TEST_READY" ]; do sleep 0.01; done
+printf '{"kind":"text","text":"ok"}\n'
+exit 0
+"#
+        };
+        crate::common::write_path_shim(&shim_dir, "fake-rimz", body);
+        let fake_rimz = shim_dir.join("fake-rimz");
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let mut relay = env
+            .rimz()
+            .args([
+                "agents",
+                "host-relay",
+                "--version",
+                &rimz::sandbox::relay::WRAPPER_EDGE_VERSION.to_string(),
+                "--context",
+                &context_json,
+            ])
+            .env("RIMZ_BIN", &fake_rimz)
+            .stdin(Stdio::from(OwnedFd::from(server)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let client_env = vec![
+            (
+                OsString::from("PATH"),
+                std::env::var_os("PATH").unwrap_or_default(),
+            ),
+            (
+                OsString::from("RIMZ_TEST_PID"),
+                pid_file.as_os_str().to_owned(),
+            ),
+            (
+                OsString::from("RIMZ_TEST_HUP"),
+                hup_file.as_os_str().to_owned(),
+            ),
+            (
+                OsString::from("RIMZ_TEST_READY"),
+                ready_file.as_os_str().to_owned(),
+            ),
+        ];
+        let request = if mode == "cli" {
+            rimz::sandbox::relay::ClientRequest::Cli {
+                argv: vec![
+                    OsString::from("rimz"),
+                    OsString::from("agents"),
+                    OsString::from("validate"),
+                ],
+                cwd: env.project_root.clone(),
+                env: client_env,
+                ignore_hangup: false,
+            }
+        } else {
+            rimz::sandbox::relay::ClientRequest::Mcp {
+                tool: "message".to_owned(),
+                arguments: serde_json::json!({"to": "@nobody", "message": "hi"}),
+                start_dir: env.project_root.clone(),
+                pinned_room: None,
+                cwd: env.project_root.clone(),
+                env: client_env,
+                ignore_hangup: false,
+            }
+        };
+        let hello = rimz::sandbox::relay::ClientHello {
+            v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+            request,
+        };
+        writeln!(client, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+        client.flush().unwrap();
+
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let server_hello: rimz::sandbox::relay::ServerHello =
+            serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(server_hello.status, rimz::sandbox::relay::HelloStatus::Ok);
+
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).unwrap();
+            assert!(n > 0, "{mode}: relay closed before final frame");
+            let frame: rimz::sandbox::relay::ServerFrame =
+                serde_json::from_str(line.trim()).unwrap();
+            if matches!(
+                frame,
+                rimz::sandbox::relay::ServerFrame::Exit { .. }
+                    | rimz::sandbox::relay::ServerFrame::McpAnswer { .. }
+            ) {
+                break;
+            }
+        }
+        // Close the client socket on normal completion, as forward_cli/forward_mcp do.
+        drop(reader);
+        drop(client);
+        let status = relay.wait().unwrap();
+        assert!(status.success(), "{mode}: host-relay failed: {status}");
+
+        // Wait briefly so any stray SIGHUP from the reader thread has time to be handled.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while !hup_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let survivor_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let got_hup = hup_file.exists();
+        // Always clean up the survivor process before asserting.
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(survivor_pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        assert!(
+            !got_hup,
+            "{mode}: host-relay sent SIGHUP to process group after command exited"
+        );
+    }
+}
+
+/// Finding 3: `agents host-relay` enforces the closed Contract 6 forward table on the host
+/// side, refusing non-forwarded CLI commands and non-forwarded MCP tools without running them.
+#[test]
+#[cfg(target_os = "linux")]
+fn host_relay_refuses_non_forwarded_cli_and_mcp_requests() {
+    use std::ffi::OsString;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    let env = Env::new();
+    let canary_dir = env.home_root.join("closed-table-canary");
+    let canary_file = env.project_root.join("canary.ran");
+    crate::common::write_path_shim(
+        &canary_dir,
+        "fake-rimz",
+        "printf 'RAN %s\\n' \"$*\" >> \"$RIMZ_TEST_CANARY\"\nexit 0\n",
+    );
+    let fake_rimz = canary_dir.join("fake-rimz");
+
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: None,
+            host_bound_paths: Vec::new(),
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+    let context_json = serde_json::to_string(&wrapper_ctx).unwrap();
+
+    let send_hello =
+        |request: rimz::sandbox::relay::ClientRequest| -> Vec<rimz::sandbox::relay::ServerFrame> {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let mut relay = env
+                .rimz()
+                .args([
+                    "agents",
+                    "host-relay",
+                    "--version",
+                    &rimz::sandbox::relay::WRAPPER_EDGE_VERSION.to_string(),
+                    "--context",
+                    &context_json,
+                ])
+                .env("RIMZ_BIN", &fake_rimz)
+                .stdin(Stdio::from(OwnedFd::from(server)))
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+
+            let hello = rimz::sandbox::relay::ClientHello {
+                v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+                request,
+            };
+            writeln!(client, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+            client.flush().unwrap();
+
+            let mut reader = BufReader::new(client.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let server_hello: rimz::sandbox::relay::ServerHello =
+                serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(server_hello.status, rimz::sandbox::relay::HelloStatus::Ok);
+
+            let mut frames = Vec::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                frames.push(serde_json::from_str(line.trim()).unwrap());
+            }
+            drop(reader);
+            drop(client);
+            assert!(relay.wait().unwrap().success());
+            frames
+        };
+
+    let base_env = vec![(
+        OsString::from("RIMZ_TEST_CANARY"),
+        canary_file.as_os_str().to_owned(),
+    )];
+
+    // Non-forwarded CLI commands must be refused without executing the child.
+    for (argv, expected_name) in [
+        (vec!["rimz", "config", "set", "foo", "bar"], "config"),
+        (vec!["rimz", "worktree", "remove", "lane"], "worktree"),
+        (vec!["rimz", "ping"], "ping"),
+    ] {
+        let frames = send_hello(rimz::sandbox::relay::ClientRequest::Cli {
+            argv: argv.into_iter().map(OsString::from).collect(),
+            cwd: env.project_root.clone(),
+            env: base_env.clone(),
+            ignore_hangup: false,
+        });
+        let error_msg = frames.iter().find_map(|frame| match frame {
+            rimz::sandbox::relay::ServerFrame::Error { message } => Some(message.as_str()),
+            _ => None,
+        });
+        assert!(
+            error_msg
+                .is_some_and(|msg| msg.contains(expected_name) && msg.contains("not forwarded")),
+            "expected refusal naming `{expected_name}` for CLI request, got frames: {frames:?}"
+        );
+        assert!(
+            !canary_file.exists(),
+            "non-forwarded CLI command `{expected_name}` must never run on host"
+        );
+    }
+
+    // Non-forwarded MCP tools must be refused without executing the runner.
+    for tool in ["shell", "lsp", "notes"] {
+        let frames = send_hello(rimz::sandbox::relay::ClientRequest::Mcp {
+            tool: tool.to_owned(),
+            arguments: serde_json::json!({}),
+            start_dir: env.project_root.clone(),
+            pinned_room: None,
+            cwd: env.project_root.clone(),
+            env: base_env.clone(),
+            ignore_hangup: false,
+        });
+        let refusal = frames.iter().find_map(|frame| match frame {
+            rimz::sandbox::relay::ServerFrame::McpAnswer {
+                answer: rimz::sandbox::relay::McpAnswerWire::Failure { error, .. },
+            } => Some(error.as_str()),
+            rimz::sandbox::relay::ServerFrame::Error { message } => Some(message.as_str()),
+            _ => None,
+        });
+        assert!(
+            refusal.is_some_and(|msg| msg.contains(tool) && msg.contains("not forwarded")),
+            "expected refusal naming `{tool}` for MCP request, got frames: {frames:?}"
+        );
+        assert!(
+            !canary_file.exists(),
+            "non-forwarded MCP tool `{tool}` must never run on host"
+        );
+    }
+}
+
+/// B2: `agents host-relay` must unblock SIGHUP/SIGTERM/SIGINT inherited from a parked wrapper's
+/// accept thread so client `Interrupt` actually stops a running forwarded command.
+#[test]
+#[cfg(target_os = "linux")]
+fn host_relay_unblocks_cleanup_signals_so_client_sigint_stops_command() {
+    use std::ffi::OsString;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let shim_dir = env.home_root.join("sigint-shim");
+    crate::common::write_path_shim(
+        &shim_dir,
+        "fake-rimz",
+        "printf 'ready\\n'\nexec /usr/bin/sleep 30\n",
+    );
+    let fake_rimz = shim_dir.join("fake-rimz");
+
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: None,
+            host_bound_paths: Vec::new(),
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+    let context_json = serde_json::to_string(&wrapper_ctx).unwrap();
+    let (mut client, server) = UnixStream::pair().unwrap();
+
+    // Block SIGHUP/SIGTERM/SIGINT around spawn, reproducing the parked wrapper's accept thread.
+    let mut relay = {
+        let _mask = rimz::child_process::CleanupSignalMask::block().unwrap();
+        env.rimz()
+            .args([
+                "agents",
+                "host-relay",
+                "--version",
+                &rimz::sandbox::relay::WRAPPER_EDGE_VERSION.to_string(),
+                "--context",
+                &context_json,
+            ])
+            .env("RIMZ_BIN", &fake_rimz)
+            .stdin(Stdio::from(OwnedFd::from(server)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    let hello = rimz::sandbox::relay::ClientHello {
+        v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+        request: rimz::sandbox::relay::ClientRequest::Cli {
+            argv: vec![
+                OsString::from("rimz"),
+                OsString::from("agents"),
+                OsString::from("validate"),
+            ],
+            cwd: env.project_root.clone(),
+            env: vec![(
+                OsString::from("PATH"),
+                std::env::var_os("PATH").unwrap_or_default(),
+            )],
+            ignore_hangup: false,
+        },
+    };
+    writeln!(client, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+    client.flush().unwrap();
+
+    let read_stream = client.try_clone().unwrap();
+    read_stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = BufReader::new(read_stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let server_hello: rimz::sandbox::relay::ServerHello =
+        serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(server_hello.status, rimz::sandbox::relay::HelloStatus::Ok);
+
+    // Wait for child to print "ready" before interrupting.
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "relay closed before child became ready");
+        let frame: rimz::sandbox::relay::ServerFrame = serde_json::from_str(line.trim()).unwrap();
+        if let rimz::sandbox::relay::ServerFrame::Stdout { data } = frame
+            && String::from_utf8_lossy(&data).contains("ready")
+        {
+            break;
+        }
+    }
+
+    writeln!(
+        client,
+        "{}",
+        serde_json::to_string(&rimz::sandbox::relay::ClientFrame::Interrupt).unwrap()
+    )
+    .unwrap();
+    client.flush().unwrap();
+
+    let exit_code = loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                let _ = relay.kill();
+                let _ = relay.wait();
+                panic!("relay closed without sending Exit after Interrupt");
+            }
+            Ok(_) => {
+                let frame: rimz::sandbox::relay::ServerFrame =
+                    serde_json::from_str(line.trim()).unwrap();
+                if let rimz::sandbox::relay::ServerFrame::Exit { code } = frame {
+                    break code;
+                }
+            }
+            Err(err) => {
+                let _ = relay.kill();
+                let _ = relay.wait();
+                panic!("host command ignored client SIGINT (likely still blocked): {err}");
+            }
+        }
+    };
+    drop(reader);
+    drop(client);
+    assert!(relay.wait().unwrap().success());
+    assert_eq!(
+        exit_code,
+        128 + nix::sys::signal::Signal::SIGINT as i32,
+        "expected SIGINT exit code 130, got {exit_code}"
+    );
+}
+
+/// B3: Once the client disconnects on a hangup-immune command (`ignore_hangup: true`), `serve_cli`
+/// stops sending frames but keeps draining child stdout and stderr to EOF so the command finishes
+/// without EPIPE.
+#[test]
+#[cfg(target_os = "linux")]
+fn host_relay_hangup_immune_command_completes_after_client_disconnect() {
+    use std::ffi::OsString;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let shim_dir = env.home_root.join("epipe-shim");
+    let go_file = env.project_root.join("go");
+    let done_file = env.project_root.join("done");
+    crate::common::write_path_shim(
+        &shim_dir,
+        "fake-rimz",
+        r#"
+set -e
+printf 'started\n'
+while [ ! -f "$RIMZ_TEST_GO" ]; do /usr/bin/sleep 0.01; done
+# Write 256 KiB (> 64 KiB Linux pipe buffer) to both stdout and stderr.
+dd if=/dev/zero bs=4096 count=64 2>/dev/null | tr '\0' 'a'
+dd if=/dev/zero bs=4096 count=64 2>/dev/null | tr '\0' 'b' >&2
+printf 'ok' > "$RIMZ_TEST_DONE"
+"#,
+    );
+    let fake_rimz = shim_dir.join("fake-rimz");
+
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: None,
+            host_bound_paths: Vec::new(),
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+    let context_json = serde_json::to_string(&wrapper_ctx).unwrap();
+    let (mut client, server) = UnixStream::pair().unwrap();
+
+    let mut relay = env
+        .rimz()
+        .args([
+            "agents",
+            "host-relay",
+            "--version",
+            &rimz::sandbox::relay::WRAPPER_EDGE_VERSION.to_string(),
+            "--context",
+            &context_json,
+        ])
+        .env("RIMZ_BIN", &fake_rimz)
+        .stdin(Stdio::from(OwnedFd::from(server)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let hello = rimz::sandbox::relay::ClientHello {
+        v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+        request: rimz::sandbox::relay::ClientRequest::Cli {
+            argv: vec![
+                OsString::from("rimz"),
+                OsString::from("agents"),
+                OsString::from("restart"),
+                OsString::from("@dummy"),
+            ],
+            cwd: env.project_root.clone(),
+            env: vec![
+                (
+                    OsString::from("PATH"),
+                    std::env::var_os("PATH").unwrap_or_default(),
+                ),
+                (
+                    OsString::from("RIMZ_TEST_GO"),
+                    go_file.as_os_str().to_owned(),
+                ),
+                (
+                    OsString::from("RIMZ_TEST_DONE"),
+                    done_file.as_os_str().to_owned(),
+                ),
+            ],
+            ignore_hangup: true,
+        },
+    };
+    writeln!(client, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+    client.flush().unwrap();
+
+    let read_stream = client.try_clone().unwrap();
+    read_stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(read_stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let server_hello: rimz::sandbox::relay::ServerHello =
+        serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(server_hello.status, rimz::sandbox::relay::HelloStatus::Ok);
+
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "relay closed before started");
+        let frame: rimz::sandbox::relay::ServerFrame = serde_json::from_str(line.trim()).unwrap();
+        if let rimz::sandbox::relay::ServerFrame::Stdout { data } = frame
+            && String::from_utf8_lossy(&data).contains("started")
+        {
+            break;
+        }
+    }
+
+    // Disconnect client mid-run, simulating self-restart closing its own pane.
+    drop(reader);
+    drop(client);
+    std::fs::write(&go_file, "go").unwrap();
+
+    let status = relay.wait().unwrap();
+    assert!(status.success(), "host-relay failed: {status}");
+    assert_eq!(
+        std::fs::read_to_string(&done_file).ok().as_deref(),
+        Some("ok"),
+        "hangup-immune host command aborted (likely EPIPE) instead of completing"
+    );
+}
+
+/// B4 + D2: Forwarded host commands must inherit no extra socket fd beyond `--host-relay-fd`,
+/// and while `DrainerLease::handover` pauses before `acquire`, the parked wrapper's relay listener
+/// must already accept connections and spawn `agents host-relay` without leaking the inherited
+/// lease fd or any other wrapper socket.
+#[test]
+#[cfg(target_os = "linux")]
+fn host_relay_forwarded_command_inherits_no_extra_sockets_or_lease_fds() {
+    use std::ffi::OsString;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // Part 1: forwarded command spawned by `agents host-relay` sees only `--host-relay-fd` as a socket.
+    let env = Env::new();
+    let shim_dir = env.home_root.join("fd-audit-shim");
+    crate::common::write_path_shim(
+        &shim_dir,
+        "fake-rimz",
+        r#"
+host_fd=""
+if [ "${1:-}" = "--host-relay-fd" ]; then host_fd="$2"; fi
+printf 'HOST_FD=%s\n' "$host_fd"
+for entry in /proc/$$/fd/*; do
+  fd="${entry##*/}"
+  target="$(readlink "$entry" 2>/dev/null || true)"
+  case "$target" in
+    socket:*) printf 'SOCK=%s\n' "$fd" ;;
+  esac
+done
+"#,
+    );
+    let fake_rimz = shim_dir.join("fake-rimz");
+
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: None,
+            host_bound_paths: Vec::new(),
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+    let context_json = serde_json::to_string(&wrapper_ctx).unwrap();
+    let (mut client, server) = UnixStream::pair().unwrap();
+
+    let mut relay = env
+        .rimz()
+        .args([
+            "agents",
+            "host-relay",
+            "--version",
+            &rimz::sandbox::relay::WRAPPER_EDGE_VERSION.to_string(),
+            "--context",
+            &context_json,
+        ])
+        .env("RIMZ_BIN", &fake_rimz)
+        .stdin(Stdio::from(OwnedFd::from(server)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let hello = rimz::sandbox::relay::ClientHello {
+        v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+        request: rimz::sandbox::relay::ClientRequest::Cli {
+            argv: vec![
+                OsString::from("rimz"),
+                OsString::from("agents"),
+                OsString::from("validate"),
+            ],
+            cwd: env.project_root.clone(),
+            env: vec![(
+                OsString::from("PATH"),
+                std::env::var_os("PATH").unwrap_or_default(),
+            )],
+            ignore_hangup: false,
+        },
+    };
+    writeln!(client, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+    client.flush().unwrap();
+
+    let mut reader = BufReader::new(client.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let server_hello: rimz::sandbox::relay::ServerHello =
+        serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(server_hello.status, rimz::sandbox::relay::HelloStatus::Ok);
+
+    let mut stdout_text = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "relay closed before Exit");
+        let frame: rimz::sandbox::relay::ServerFrame = serde_json::from_str(line.trim()).unwrap();
+        match frame {
+            rimz::sandbox::relay::ServerFrame::Stdout { data } => {
+                stdout_text.push_str(&String::from_utf8_lossy(&data));
+            }
+            rimz::sandbox::relay::ServerFrame::Exit { code } => {
+                assert_eq!(code, 0, "fd audit shim failed: {stdout_text}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(reader);
+    drop(client);
+    assert!(relay.wait().unwrap().success());
+
+    let mut advertised_fd = None;
+    let mut socket_fds = Vec::new();
+    for out_line in stdout_text.lines() {
+        if let Some(fd) = out_line.strip_prefix("HOST_FD=") {
+            advertised_fd = Some(fd.to_owned());
+        } else if let Some(fd) = out_line.strip_prefix("SOCK=") {
+            socket_fds.push(fd.to_owned());
+        }
+    }
+    let advertised_fd = advertised_fd.expect("missing HOST_FD line");
+    assert_eq!(
+        socket_fds,
+        vec![advertised_fd],
+        "forwarded command inherited extra socket fd(s): {stdout_text}"
+    );
+
+    // Part 2: while DrainerLease::handover pauses at its barrier (still holding the inherited
+    // lease open), the relay listener must already accept connections and answer ServerHello, and
+    // the spawned `agents host-relay` child must inherit none of the wrapper's socket fds (no
+    // drainer lease fd, no listener fd, no bind-guard socket).
+    if !available() {
+        return;
+    }
+    let park_env = Env::new();
+    park_env.record(&park_env.project_root);
+    enable(&park_env);
+    park_env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&park_env, &park_env.project_root);
+
+    let shims = park_env.home_root.join("park-fd-shims");
+    let pins_file = park_env.project_root.join("pins.txt");
+    let ready = park_env.project_root.join("ready");
+    let go = park_env.project_root.join("go");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+printf '%s\n' "${RIMZ_HOST_RELAY:-}" > "$RIMZ_TEST_PINS"
+printf ready > "$RIMZ_TEST_READY"
+while [ ! -f "$RIMZ_TEST_GO" ]; do /usr/bin/sleep 0.02; done
+"#,
+    );
+
+    let barrier = park_env
+        .runtime_paths()
+        .sock_dir
+        .join("relay-lease-order.sock");
+    std::fs::create_dir_all(barrier.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&barrier).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.identity.name = Some("park-lease".into());
+    let mut wrapper = park_env
+        .rimz()
+        .args(exec_args(&park_env, &request))
+        .env("RIMZ_TEST_PINS", &pins_file)
+        .env("RIMZ_TEST_READY", &ready)
+        .env("RIMZ_TEST_GO", &go)
+        .env("RIMZ_TEST_DRAINER_LEASE_HANDOVER", &barrier)
+        .env("PATH", path_with_front(&shims))
+        .env(
+            "SHELL",
+            write_fake_login_shell(&park_env, "park-lease-sh", &[]),
+        )
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut release = loop {
+        if let Ok((stream, _)) = listener.accept() {
+            break stream;
+        }
+        assert!(wrapper.try_wait().unwrap().is_none());
+        assert!(
+            Instant::now() < deadline,
+            "never hit lease handover barrier"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "provider never wrote pins");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let relay_path = PathBuf::from(std::fs::read_to_string(&pins_file).unwrap().trim());
+
+    let read_socket_targets = |pid: u32| -> std::collections::BTreeSet<String> {
+        let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+            return std::collections::BTreeSet::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .map(|target| target.to_string_lossy().into_owned())
+            .filter(|target| target.starts_with("socket:["))
+            .collect()
+    };
+    let wrapper_sockets = read_socket_targets(wrapper.id());
+
+    // Connect while the parked wrapper is still paused inside DrainerLease::handover, before
+    // sending ClientHello so `agents host-relay` stays paused waiting to read it while we inspect
+    // `/proc/<pid>/fd`.
+    let mut probe = UnixStream::connect(&relay_path).unwrap();
+    let accept_deadline = Instant::now() + Duration::from_secs(3);
+    let host_relay_pid = loop {
+        let found = rimz::proc::children(wrapper.id()).into_iter().find(|&pid| {
+            rimz::proc::argv(pid)
+                .is_some_and(|argv| argv.windows(2).any(|pair| pair == ["agents", "host-relay"]))
+        });
+        if let Some(pid) = found {
+            break Some(pid);
+        }
+        if Instant::now() >= accept_deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    let mut relay_sockets = std::collections::BTreeSet::new();
+    let mut early_hello = None;
+    let mut early_exit = None;
+    let mut early_stderr = String::new();
+    if let Some(relay_pid) = host_relay_pid {
+        relay_sockets = read_socket_targets(relay_pid);
+        let probe_hello = rimz::sandbox::relay::ClientHello {
+            v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+            request: rimz::sandbox::relay::ClientRequest::Cli {
+                argv: vec![
+                    OsString::from("rimz"),
+                    OsString::from("agents"),
+                    OsString::from("validate"),
+                ],
+                cwd: park_env.project_root.clone(),
+                env: vec![
+                    (
+                        OsString::from("HOME"),
+                        park_env.home_root.as_os_str().to_owned(),
+                    ),
+                    (
+                        OsString::from("RIMZ_HOME"),
+                        park_env.rimz_home().as_os_str().to_owned(),
+                    ),
+                    (
+                        OsString::from("XDG_RUNTIME_DIR"),
+                        park_env.runtime_root.as_os_str().to_owned(),
+                    ),
+                    (
+                        OsString::from("PATH"),
+                        std::env::var_os("PATH").unwrap_or_default(),
+                    ),
+                ],
+                ignore_hangup: false,
+            },
+        };
+        writeln!(probe, "{}", serde_json::to_string(&probe_hello).unwrap()).unwrap();
+        writeln!(
+            probe,
+            "{}",
+            serde_json::to_string(&rimz::sandbox::relay::ClientFrame::StdinEof).unwrap()
+        )
+        .unwrap();
+        probe.flush().unwrap();
+
+        probe
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut probe_reader = BufReader::new(probe.try_clone().unwrap());
+        let mut line = String::new();
+        if matches!(probe_reader.read_line(&mut line), Ok(n) if n > 0) {
+            early_hello = Some(line.clone());
+            loop {
+                line.clear();
+                match probe_reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        match serde_json::from_str::<rimz::sandbox::relay::ServerFrame>(line.trim())
+                        {
+                            Ok(rimz::sandbox::relay::ServerFrame::Stderr { data }) => {
+                                early_stderr.push_str(&String::from_utf8_lossy(&data));
+                            }
+                            Ok(rimz::sandbox::relay::ServerFrame::Exit { code }) => {
+                                early_exit = Some(code);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Release the barrier and clean up before asserting so the wrapper never hangs.
+    drop(probe);
+    release.write_all(&[1]).unwrap();
+    drop(release);
+    std::fs::write(&go, "go").unwrap();
+    assert!(wrapper.wait().unwrap().success());
+
+    assert!(
+        !wrapper_sockets.is_empty(),
+        "wrapper must hold open sockets (drainer lease + relay listener) at handover barrier"
+    );
+    let relay_pid = host_relay_pid.expect(
+        "relay listener did not accept connection while DrainerLease::handover barrier was held",
+    );
+    assert!(
+        !relay_sockets.is_empty(),
+        "agents host-relay (pid {relay_pid}) had no open socket fds"
+    );
+    let leaked: Vec<_> = relay_sockets
+        .intersection(&wrapper_sockets)
+        .cloned()
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "agents host-relay (pid {relay_pid}) inherited wrapper socket fd(s) {leaked:?} while \
+         DrainerLease::handover held the inherited lease (relay={relay_sockets:?}, \
+         wrapper={wrapper_sockets:?})"
+    );
+    let hello_line = early_hello
+        .expect("client did not receive ServerHello while DrainerLease::handover barrier was held");
+    let server_hello: rimz::sandbox::relay::ServerHello =
+        serde_json::from_str(hello_line.trim()).unwrap();
+    assert_eq!(server_hello.status, rimz::sandbox::relay::HelloStatus::Ok);
+    assert_eq!(
+        early_exit,
+        Some(0),
+        "forwarded command did not finish while DrainerLease::handover barrier was held: \
+         stderr={early_stderr}"
+    );
+}
+
+/// A1: Both CLI and MCP classify a malformed or unknown-version `ServerHello` as the Contract 3
+/// restart refusal (`VersionMismatch`), not `invalid relay frame`.
+#[test]
+#[cfg(target_os = "linux")]
+fn host_relay_malformed_hello_refuses_with_restart_on_both_cli_and_mcp() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::net::UnixListener;
+    use std::process::Stdio;
+
+    let env = Env::new();
+    let sock_dir = env.runtime_paths().sock_dir.clone();
+    std::fs::create_dir_all(&sock_dir).unwrap();
+
+    for (label, bad_hello) in [
+        ("garbage", "not-json\n"),
+        (
+            "future-version",
+            "{\"v\":99,\"status\":{\"kind\":\"future_variant\"}}\n",
+        ),
+    ] {
+        let sock_path = sock_dir.join(format!("mock-bad-hello-{label}.sock"));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let reply = bad_hello.to_owned();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let _ = stream.write_all(reply.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let cli_out = env
+            .rimz()
+            .args(["agents", "explain", "claude"])
+            .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+            .env("RIMZ_HOST_MNT_NS", "0:0")
+            .env("RIMZ_HOST_RELAY", &sock_path)
+            .env("RIMZ_AGENT_NAME", "scout")
+            .bounded_output()
+            .unwrap();
+        assert!(!cli_out.status.success(), "{label}: CLI must refuse");
+        let cli_err = String::from_utf8_lossy(&cli_out.stderr);
+        assert!(
+            cli_err.contains("started before RimZ ran pane launches on the host")
+                && cli_err.contains("rimz agents restart @scout"),
+            "{label}: CLI must give restart refusal, got: {cli_err:?}"
+        );
+
+        let mut mcp_child = env
+            .rimz()
+            .args(["mcp", "serve"])
+            .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+            .env("RIMZ_HOST_MNT_NS", "0:0")
+            .env("RIMZ_HOST_RELAY", &sock_path)
+            .env("RIMZ_AGENT_NAME", "scout")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = mcp_child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(mcp_child.stdout.take().unwrap());
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-03-26","capabilities":{{}},"clientInfo":{{"name":"test","version":"1"}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"agent","arguments":{{"profile":"claude","prompt":"hi"}}}}}}"#
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+        let resp = loop {
+            let mut line = String::new();
+            let n = stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "{label}: MCP server exited without answering id=2");
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(line.trim())
+                && val.get("id") == Some(&serde_json::json!(2))
+            {
+                break val;
+            }
+        };
+        drop(stdin);
+        let _ = mcp_child.wait();
+        server.join().unwrap();
+
+        let resp_text = resp.to_string();
+        assert!(
+            resp_text.contains("started before RimZ ran pane launches on the host")
+                && resp_text.contains("rimz agents restart @scout"),
+            "{label}: MCP must give restart refusal (not invalid relay frame), got: {resp_text}"
+        );
+    }
+}
+
+/// A2: Client pumps stdin only when the forwarded command reads it (`while read ...; do rimz message ...`
+/// keeps its input), and host writes child stdin off the control thread so `Interrupt` is never
+/// blocked behind ignored stdin.
+#[test]
+#[cfg(target_os = "linux")]
+fn forward_cli_stdin_only_pumps_when_needed_and_host_writes_off_control_thread() {
+    use std::ffi::OsString;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    // Part 1: client inside a shell `while read` loop keeps stdin intact when command ignores stdin.
+    let env = Env::new();
+    let sock_dir = env.runtime_paths().sock_dir.clone();
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    let sock_path = sock_dir.join("mock-no-stdin.sock");
+    let _ = std::fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let saw_stdin_frame = Arc::new(Mutex::new(false));
+    let saw_flag = saw_stdin_frame.clone();
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let hello = rimz::sandbox::relay::ServerHello {
+                v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+                status: rimz::sandbox::relay::HelloStatus::Ok,
+            };
+            let _ = writeln!(stream, "{}", serde_json::to_string(&hello).unwrap());
+            let _ = stream.flush();
+            // Read the first client frame (must be StdinEof, not Stdin).
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) > 0
+                && matches!(
+                    serde_json::from_str::<rimz::sandbox::relay::ClientFrame>(line.trim()),
+                    Ok(rimz::sandbox::relay::ClientFrame::Stdin { .. })
+                )
+            {
+                *saw_flag.lock().unwrap() = true;
+            }
+            let _ = writeln!(
+                stream,
+                "{}",
+                serde_json::to_string(&rimz::sandbox::relay::ServerFrame::Exit { code: 0 })
+                    .unwrap()
+            );
+            let _ = stream.flush();
+        }
+    });
+
+    let mut sh = std::process::Command::new("/bin/sh");
+    sh.args([
+        "-c",
+        r#"while IFS= read -r item; do "$RIMZ_TEST_BIN" message @nobody "hi $item" >/dev/null 2>&1; printf '%s\n' "$item"; done"#,
+    ])
+    .env("RIMZ_TEST_BIN", env.rimz_bin())
+    .env("HOME", &env.home_root)
+    .env("RIMZ_HOME", env.rimz_home())
+    .env("XDG_RUNTIME_DIR", &env.runtime_root)
+    .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+    .env("RIMZ_HOST_MNT_NS", "0:0")
+    .env("RIMZ_HOST_RELAY", &sock_path)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut sh_child = sh.spawn().unwrap();
+    {
+        let mut stdin = sh_child.stdin.take().unwrap();
+        stdin.write_all(b"first\nsecond\nthird\n").unwrap();
+    }
+    let sh_out = sh_child.wait_with_output().unwrap();
+    // Connect once if fewer than 3 iterations ran so server thread doesn't hang.
+    let _ = UnixStream::connect(&sock_path);
+    let _ = UnixStream::connect(&sock_path);
+    let _ = server.join();
+    assert_eq!(
+        String::from_utf8_lossy(&sh_out.stdout),
+        "first\nsecond\nthird\n",
+        "forwarded `rimz message` drained shell loop's stdin; stderr={}",
+        String::from_utf8_lossy(&sh_out.stderr)
+    );
+    assert!(
+        !*saw_stdin_frame.lock().unwrap(),
+        "client must not send ClientFrame::Stdin when command does not read stdin"
+    );
+
+    // Part 2: host-relay writes child stdin off the control thread so >64 KiB of ignored stdin
+    // never blocks ClientFrame::Interrupt.
+    let shim_dir = env.home_root.join("stdin-deadlock-shim");
+    crate::common::write_path_shim(
+        &shim_dir,
+        "fake-rimz",
+        "printf 'ready\\n'\nexec /usr/bin/sleep 30\n",
+    );
+    let fake_rimz = shim_dir.join("fake-rimz");
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: None,
+            host_bound_paths: Vec::new(),
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+    let context_json = serde_json::to_string(&wrapper_ctx).unwrap();
+    let (mut client, server_end) = UnixStream::pair().unwrap();
+    let mut relay = env
+        .rimz()
+        .args([
+            "agents",
+            "host-relay",
+            "--version",
+            &rimz::sandbox::relay::WRAPPER_EDGE_VERSION.to_string(),
+            "--context",
+            &context_json,
+        ])
+        .env("RIMZ_BIN", &fake_rimz)
+        .stdin(Stdio::from(OwnedFd::from(server_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let hello = rimz::sandbox::relay::ClientHello {
+        v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+        request: rimz::sandbox::relay::ClientRequest::Cli {
+            argv: vec![
+                OsString::from("rimz"),
+                OsString::from("agents"),
+                OsString::from("validate"),
+            ],
+            cwd: env.project_root.clone(),
+            env: vec![(
+                OsString::from("PATH"),
+                std::env::var_os("PATH").unwrap_or_default(),
+            )],
+            ignore_hangup: false,
+        },
+    };
+    writeln!(client, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+    client.flush().unwrap();
+
+    let read_stream = client.try_clone().unwrap();
+    read_stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = BufReader::new(read_stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        if matches!(
+            serde_json::from_str::<rimz::sandbox::relay::ServerFrame>(line.trim()),
+            Ok(rimz::sandbox::relay::ServerFrame::Stdout { .. })
+        ) {
+            break;
+        }
+    }
+
+    // Flood 256 KiB (> 64 KiB pipe buffer) of Stdin frames to a child that never reads stdin,
+    // then send Interrupt.
+    let chunk = vec![b'x'; 16 * 1024];
+    for _ in 0..16 {
+        writeln!(
+            client,
+            "{}",
+            serde_json::to_string(&rimz::sandbox::relay::ClientFrame::Stdin {
+                data: chunk.clone(),
+            })
+            .unwrap()
+        )
+        .unwrap();
+    }
+    writeln!(
+        client,
+        "{}",
+        serde_json::to_string(&rimz::sandbox::relay::ClientFrame::Interrupt).unwrap()
+    )
+    .unwrap();
+    client.flush().unwrap();
+
+    let exited = loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break false,
+            Ok(_) => {
+                if matches!(
+                    serde_json::from_str::<rimz::sandbox::relay::ServerFrame>(line.trim()),
+                    Ok(rimz::sandbox::relay::ServerFrame::Exit { .. })
+                ) {
+                    break true;
+                }
+            }
+            Err(_) => break false,
+        }
+    };
+    if !exited {
+        let _ = relay.kill();
+    }
+    drop(reader);
+    drop(client);
+    let _ = relay.wait();
+    assert!(
+        exited,
+        "ClientFrame::Interrupt was blocked behind child stdin pipe writes"
+    );
+
+    // Part 3: when stdin is closed (`<&-`, producing POLLNVAL), `wants_stdin: true` sends
+    // `StdinEof` and exits cleanly instead of spinning in `pump_stdin_to_relay`.
+    let pollnval_sock = sock_dir.join("mock-pollnval.sock");
+    let _ = std::fs::remove_file(&pollnval_sock);
+    let pollnval_listener = UnixListener::bind(&pollnval_sock).unwrap();
+    let saw_eof = Arc::new(Mutex::new(false));
+    let saw_eof_flag = saw_eof.clone();
+    let pollnval_server = std::thread::spawn(move || {
+        let Ok((mut stream, _)) = pollnval_listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let hello = rimz::sandbox::relay::ServerHello {
+            v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+            status: rimz::sandbox::relay::HelloStatus::Ok,
+        };
+        let _ = writeln!(stream, "{}", serde_json::to_string(&hello).unwrap());
+        let _ = stream.flush();
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) > 0
+            && matches!(
+                serde_json::from_str::<rimz::sandbox::relay::ClientFrame>(line.trim()),
+                Ok(rimz::sandbox::relay::ClientFrame::StdinEof)
+            )
+        {
+            *saw_eof_flag.lock().unwrap() = true;
+        }
+        let _ = writeln!(
+            stream,
+            "{}",
+            serde_json::to_string(&rimz::sandbox::relay::ServerFrame::Exit { code: 0 }).unwrap()
+        );
+        let _ = stream.flush();
+    });
+    let closed_out = std::process::Command::new("/bin/sh")
+        .args(["-c", r#""$RIMZ_TEST_BIN" message @nobody --stdin <&-"#])
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("HOME", &env.home_root)
+        .env("RIMZ_HOME", env.rimz_home())
+        .env("XDG_RUNTIME_DIR", &env.runtime_root)
+        .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+        .env("RIMZ_HOST_MNT_NS", "0:0")
+        .env("RIMZ_HOST_RELAY", &pollnval_sock)
+        .bounded_output()
+        .unwrap();
+    pollnval_server.join().unwrap();
+    assert!(
+        closed_out.status.success(),
+        "closed-stdin (`<&-`) forwarded command failed: {}",
+        String::from_utf8_lossy(&closed_out.stderr)
+    );
+    assert!(
+        *saw_eof.lock().unwrap(),
+        "closed-stdin (`<&-`, POLLNVAL) must emit ClientFrame::StdinEof"
+    );
+
+    // Part 4 (D4): forwarded commands whose native handler warns on ignored piped stdin print
+    // that warning once from the in-view client without consuming the pipe, commands that do not
+    // warn stay silent, and a forwarded host child never emits a spurious second warning.
+    let warn_sock = sock_dir.join("mock-warn-stdin.sock");
+    let _ = std::fs::remove_file(&warn_sock);
+    let warn_listener = UnixListener::bind(&warn_sock).unwrap();
+    let warn_server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let Ok((mut stream, _)) = warn_listener.accept() else {
+                break;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let hello = rimz::sandbox::relay::ServerHello {
+                v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+                status: rimz::sandbox::relay::HelloStatus::Ok,
+            };
+            let _ = writeln!(stream, "{}", serde_json::to_string(&hello).unwrap());
+            let _ = stream.flush();
+            line.clear();
+            let _ = reader.read_line(&mut line);
+            let _ = writeln!(
+                stream,
+                "{}",
+                serde_json::to_string(&rimz::sandbox::relay::ServerFrame::Exit { code: 0 })
+                    .unwrap()
+            );
+            let _ = stream.flush();
+        }
+    });
+    const IGNORED_STDIN_WARNING: &str =
+        "rimz: stdin has data but --stdin was not passed; ignoring it";
+    for (argv, expect_warn) in [
+        (&["message", "@nobody", "hi"][..], true),
+        (&["agents", "claude", "-p", "hi"][..], true),
+        (&["agents", "validate"][..], false),
+    ] {
+        use std::io::Read as _;
+
+        let (read_end, write_end) = nix::unistd::pipe().unwrap();
+        let read_check = rustix::io::fcntl_dupfd_cloexec(&read_end, 0).unwrap();
+        nix::unistd::write(&write_end, b"ignored context\n").unwrap();
+        let child = std::process::Command::new(env.rimz_bin())
+            .args(argv)
+            .env("HOME", &env.home_root)
+            .env("RIMZ_HOME", env.rimz_home())
+            .env("XDG_RUNTIME_DIR", &env.runtime_root)
+            .env(Isolation::SCOPED_HOST_PATHS_ENV, "[]")
+            .env("RIMZ_HOST_MNT_NS", "0:0")
+            .env("RIMZ_HOST_RELAY", &warn_sock)
+            .stdin(Stdio::from(read_end))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        drop(write_end);
+        let mut remaining = String::new();
+        std::fs::File::from(read_check)
+            .read_to_string(&mut remaining)
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "forwarded {argv:?} failed: stderr={stderr}"
+        );
+        assert_eq!(
+            remaining, "ignored context\n",
+            "forwarded {argv:?} consumed piped stdin; stderr={stderr}"
+        );
+        let count = stderr.matches(IGNORED_STDIN_WARNING).count();
+        let expected = usize::from(expect_warn);
+        assert_eq!(
+            count, expected,
+            "forwarded {argv:?}: expected {expected} ignored-stdin warning(s), got {count}; \
+             stderr={stderr}"
+        );
+    }
+    warn_server.join().unwrap();
+
+    // Host side must never emit a spurious ignored-stdin warning when serving a forwarded
+    // command, even if the peer sends Stdin frames onto its pipe.
+    env.record(&env.project_root);
+    seed_bound_agent_row(&env, "warn-peer", "peer");
+    let host_out = run_host_relay_cli(
+        &env,
+        &wrapper_ctx,
+        vec![
+            OsString::from("rimz"),
+            OsString::from("--root"),
+            env.project_root.as_os_str().to_owned(),
+            OsString::from("message"),
+            OsString::from("@peer"),
+            OsString::from("hi"),
+        ],
+        env.project_root.clone(),
+        &[],
+        Some(b"buffered-on-host-pipe\n"),
+    );
+    assert!(
+        !host_out.stderr.contains(IGNORED_STDIN_WARNING),
+        "forwarded host child must not emit a spurious ignored-stdin warning; stderr={}",
+        host_out.stderr
+    );
+}
+
+/// A4: A relative caller path from view cwd `/tmp` pointing into a host-bound `/tmp/<project>`
+/// resolves to the host-bound directory (not the temp unit), and `message - --worktree`
+/// (the `send_selected` path) maps `--worktree` just as single-target `message --worktree` does.
+#[test]
+#[cfg(target_os = "linux")]
+fn host_relay_maps_relative_paths_against_view_cwd_and_filtered_message_worktree() {
+    use std::ffi::OsString;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let unit = env.store().paths().temp_unit_dir(Some("scout"));
+    std::fs::create_dir_all(&unit).unwrap();
+
+    // Create a host directory under `/tmp` that is identity-bound in the caller's view.
+    let host_project = tempfile::tempdir_in("/tmp").unwrap();
+    let project_name = host_project
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let note_file = host_project.path().join("note.md");
+    std::fs::write(&note_file, "Host-bound note.\n").unwrap();
+
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: Some(unit.clone()),
+            host_bound_paths: vec![
+                host_project.path().to_path_buf(),
+                env.home_root.clone(),
+                env.runtime_root.clone(),
+                env.project_root.clone(),
+            ],
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+    let context_json = serde_json::to_string(&wrapper_ctx).unwrap();
+
+    let run_relayed_cli = |argv: Vec<OsString>, cwd: PathBuf, stdin_bytes: Option<&[u8]>| {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let mut relay = env
+            .rimz()
+            .args([
+                "agents",
+                "host-relay",
+                "--version",
+                &rimz::sandbox::relay::WRAPPER_EDGE_VERSION.to_string(),
+                "--context",
+                &context_json,
+            ])
+            .stdin(Stdio::from(OwnedFd::from(server)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let hello = rimz::sandbox::relay::ClientHello {
+            v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+            request: rimz::sandbox::relay::ClientRequest::Cli {
+                argv,
+                cwd,
+                env: vec![
+                    (OsString::from("HOME"), env.home_root.as_os_str().to_owned()),
+                    (
+                        OsString::from("RIMZ_HOME"),
+                        env.rimz_home().as_os_str().to_owned(),
+                    ),
+                    (
+                        OsString::from("XDG_RUNTIME_DIR"),
+                        env.runtime_root.as_os_str().to_owned(),
+                    ),
+                    (
+                        OsString::from("PATH"),
+                        std::env::var_os("PATH").unwrap_or_default(),
+                    ),
+                ],
+                ignore_hangup: false,
+            },
+        };
+        writeln!(client, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+        if let Some(bytes) = stdin_bytes {
+            writeln!(
+                client,
+                "{}",
+                serde_json::to_string(&rimz::sandbox::relay::ClientFrame::Stdin {
+                    data: bytes.to_vec(),
+                })
+                .unwrap()
+            )
+            .unwrap();
+        }
+        writeln!(
+            client,
+            "{}",
+            serde_json::to_string(&rimz::sandbox::relay::ClientFrame::StdinEof).unwrap()
+        )
+        .unwrap();
+        client.flush().unwrap();
+
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let mut stdout_text = String::new();
+        let mut stderr_text = String::new();
+        let mut exit_code = -1;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            match serde_json::from_str::<rimz::sandbox::relay::ServerFrame>(line.trim()).unwrap() {
+                rimz::sandbox::relay::ServerFrame::Stdout { data } => {
+                    stdout_text.push_str(&String::from_utf8_lossy(&data));
+                }
+                rimz::sandbox::relay::ServerFrame::Stderr { data } => {
+                    stderr_text.push_str(&String::from_utf8_lossy(&data));
+                }
+                rimz::sandbox::relay::ServerFrame::Exit { code } => {
+                    exit_code = code;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        drop(reader);
+        drop(client);
+        assert!(relay.wait().unwrap().success());
+        (exit_code, stdout_text, stderr_text)
+    };
+
+    // Part 1: relative path from view cwd `/tmp` pointing into host-bound `/tmp/<project>`.
+    let rel_note = format!("{project_name}/note.md");
+    let (exit_code, stdout_text, stderr_text) = run_relayed_cli(
+        vec![
+            OsString::from("rimz"),
+            OsString::from("--root"),
+            env.project_root.as_os_str().to_owned(),
+            OsString::from("agents"),
+            OsString::from("explain"),
+            OsString::from("codex"),
+            OsString::from("--system-prompt-file"),
+            OsString::from(&rel_note),
+            OsString::from("--json"),
+        ],
+        PathBuf::from("/tmp"),
+        None,
+    );
+    assert_eq!(
+        exit_code, 0,
+        "relative path from view cwd `/tmp` into host-bound dir failed: {stderr_text}"
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout_text).unwrap();
+    assert_eq!(
+        report["prompt"]["sources"][0]["path"],
+        note_file.canonicalize().unwrap().to_str().unwrap()
+    );
+
+    // Part 2: `message - --worktree /tmp/wt` (taking `send_selected`) maps `--worktree`
+    // through the caller's view onto the temp unit's host path.
+    seed_bound_agent_row(&env, "peer-1", "peer");
+    let (_msg_exit, msg_out, msg_err) = run_relayed_cli(
+        vec![
+            OsString::from("rimz"),
+            OsString::from("--root"),
+            env.project_root.as_os_str().to_owned(),
+            OsString::from("message"),
+            OsString::from("-"),
+            OsString::from("--worktree"),
+            OsString::from("/tmp/wt"),
+            OsString::from("hello"),
+        ],
+        env.project_root.clone(),
+        Some(b"@peer\n"),
+    );
+    let expected_host_wt = unit.join("wt").display().to_string();
+    let combined = format!("{msg_out}\n{msg_err}");
+    assert!(
+        combined.contains(&expected_host_wt),
+        "expected `message - --worktree /tmp/wt` to map to `{expected_host_wt}`, got: {combined}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+struct HostRelayCliOutput {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+#[cfg(target_os = "linux")]
+fn run_host_relay_cli(
+    env: &Env,
+    context: &rimz::sandbox::relay::WrapperContext,
+    argv: Vec<std::ffi::OsString>,
+    cwd: PathBuf,
+    extra_env: &[(std::ffi::OsString, std::ffi::OsString)],
+    stdin_bytes: Option<&[u8]>,
+) -> HostRelayCliOutput {
+    use std::ffi::OsString;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    let context_json = serde_json::to_string(context).unwrap();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let mut relay = env
+        .rimz()
+        .args([
+            "agents",
+            "host-relay",
+            "--version",
+            &rimz::sandbox::relay::WRAPPER_EDGE_VERSION.to_string(),
+            "--context",
+            &context_json,
+        ])
+        .stdin(Stdio::from(OwnedFd::from(server)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut client_env = vec![
+        (OsString::from("HOME"), env.home_root.as_os_str().to_owned()),
+        (
+            OsString::from("RIMZ_HOME"),
+            env.rimz_home().as_os_str().to_owned(),
+        ),
+        (
+            OsString::from("XDG_RUNTIME_DIR"),
+            env.runtime_root.as_os_str().to_owned(),
+        ),
+        (
+            OsString::from("PATH"),
+            std::env::var_os("PATH").unwrap_or_default(),
+        ),
+    ];
+    client_env.extend(extra_env.iter().cloned());
+
+    let hello = rimz::sandbox::relay::ClientHello {
+        v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+        request: rimz::sandbox::relay::ClientRequest::Cli {
+            argv,
+            cwd,
+            env: client_env,
+            ignore_hangup: false,
+        },
+    };
+    writeln!(client, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+    if let Some(bytes) = stdin_bytes {
+        writeln!(
+            client,
+            "{}",
+            serde_json::to_string(&rimz::sandbox::relay::ClientFrame::Stdin {
+                data: bytes.to_vec(),
+            })
+            .unwrap()
+        )
+        .unwrap();
+    }
+    writeln!(
+        client,
+        "{}",
+        serde_json::to_string(&rimz::sandbox::relay::ClientFrame::StdinEof).unwrap()
+    )
+    .unwrap();
+    client.flush().unwrap();
+
+    let mut reader = BufReader::new(client.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let server_hello: rimz::sandbox::relay::ServerHello =
+        serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(server_hello.status, rimz::sandbox::relay::HelloStatus::Ok);
+
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut exit_code = -1;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        match serde_json::from_str::<rimz::sandbox::relay::ServerFrame>(line.trim()).unwrap() {
+            rimz::sandbox::relay::ServerFrame::Stdout { data } => {
+                stdout.push_str(&String::from_utf8_lossy(&data));
+            }
+            rimz::sandbox::relay::ServerFrame::Stderr { data } => {
+                stderr.push_str(&String::from_utf8_lossy(&data));
+            }
+            rimz::sandbox::relay::ServerFrame::Exit { code } => {
+                exit_code = code;
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(reader);
+    drop(client);
+    assert!(relay.wait().unwrap().success());
+    HostRelayCliOutput {
+        exit_code,
+        stdout,
+        stderr,
+    }
+}
+
+/// D1: A forwarded `rimz loop add` with the default `--root .` books under the calling agent's
+/// checkout even when its shell cwd lies outside that checkout (e.g. `/tmp` -> temp unit), while
+/// an explicit relative `--root sub` still maps against the caller's view cwd.
+#[test]
+#[cfg(target_os = "linux")]
+fn forwarded_loop_add_default_root_books_under_caller_checkout() {
+    use std::ffi::OsString;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    {
+        use rimz::agents::LaunchParams;
+        use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+        let workspace = env.resolve_workspace(&env.project_root);
+        let checkout = env.project_root.canonicalize().unwrap();
+        env.store()
+            .append_event(&EventEnvelope::agent_launched(
+                env.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "scout-loop-session".into(),
+                    launch_id: Some("scout-loop".into()),
+                    agent_name: "scout".to_owned(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        checkout: Some(checkout.display().to_string()),
+                        ..LaunchParams::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(rimz::ids::PaneId::from_parts(
+                        rimz::ids::MuxName::Zellij,
+                        "terminal_2",
+                    )),
+                    runtime_owner: None,
+                    worktree_path: Some(checkout.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+    }
+    let unit = env.store().paths().temp_unit_dir(Some("scout"));
+    let sub_dir = unit.join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: Some(unit.clone()),
+            host_bound_paths: vec![
+                env.home_root.clone(),
+                env.runtime_root.clone(),
+                env.project_root.clone(),
+            ],
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+    let caller_env = vec![
+        (
+            OsString::from(rimz::workspace::ENV_WORKSPACE_ID),
+            OsString::from(env.workspace_id.as_str()),
+        ),
+        (
+            OsString::from(rimz::workspace::ENV_PROJECT_ROOT),
+            env.project_root.as_os_str().to_owned(),
+        ),
+        (
+            OsString::from(rimz::harness::launch::ENV_AGENT_KIND),
+            OsString::from("claude"),
+        ),
+        (
+            OsString::from(rimz::harness::launch::ENV_AGENT_ID),
+            OsString::from("scout-loop"),
+        ),
+        (
+            OsString::from(rimz::harness::launch::ENV_AGENT_NAME),
+            OsString::from("scout"),
+        ),
+    ];
+    let run_relayed_loop = |argv: Vec<OsString>| {
+        run_host_relay_cli(
+            &env,
+            &wrapper_ctx,
+            argv,
+            PathBuf::from("/tmp"),
+            &caller_env,
+            None,
+        )
+    };
+
+    let checkout_root = env.project_root.canonicalize().unwrap();
+    let sub_root = sub_dir.canonicalize().unwrap();
+
+    // Default `--root .`: must book under the calling agent's checkout, not the temp unit cwd.
+    let default_out = run_relayed_loop(vec![
+        OsString::from("rimz"),
+        OsString::from("loop"),
+        OsString::from("add"),
+        OsString::from("d1-default"),
+        OsString::from("--cron"),
+        OsString::from("0 * * * *"),
+        OsString::from("--"),
+        OsString::from("true"),
+    ]);
+    assert_eq!(
+        default_out.exit_code, 0,
+        "forwarded `loop add` failed: stdout={} stderr={}",
+        default_out.stdout, default_out.stderr
+    );
+    assert!(
+        default_out.stdout.contains(&format!(
+            "live while a room for {} is open",
+            checkout_root.display()
+        )),
+        "default `--root .` did not book under caller checkout `{}`; stdout={} stderr={}",
+        checkout_root.display(),
+        default_out.stdout,
+        default_out.stderr
+    );
+
+    // `--project` with default `--root .`: comparison must measure against the caller workspace.
+    let proj_out = run_relayed_loop(vec![
+        OsString::from("rimz"),
+        OsString::from("loop"),
+        OsString::from("add"),
+        OsString::from("d1-project"),
+        OsString::from("--project"),
+        OsString::from("--cron"),
+        OsString::from("0 * * * *"),
+        OsString::from("--"),
+        OsString::from("true"),
+    ]);
+    assert_eq!(
+        proj_out.exit_code, 0,
+        "forwarded `loop add --project` failed: stdout={} stderr={}",
+        proj_out.stdout, proj_out.stderr
+    );
+
+    // Explicit relative `--root sub`: still maps against the caller's view cwd (`/tmp/sub` ->
+    // `<unit>/sub`).
+    let sub_out = run_relayed_loop(vec![
+        OsString::from("rimz"),
+        OsString::from("loop"),
+        OsString::from("add"),
+        OsString::from("d1-sub"),
+        OsString::from("--root"),
+        OsString::from("sub"),
+        OsString::from("--cron"),
+        OsString::from("0 * * * *"),
+        OsString::from("--"),
+        OsString::from("true"),
+    ]);
+    assert_eq!(
+        sub_out.exit_code, 0,
+        "forwarded `loop add --root sub` failed: stdout={} stderr={}",
+        sub_out.stdout, sub_out.stderr
+    );
+    assert!(
+        sub_out.stdout.contains(&format!(
+            "live while a room for {} is open",
+            sub_root.display()
+        )),
+        "explicit `--root sub` did not map against view cwd `{}`; stdout={} stderr={}",
+        sub_root.display(),
+        sub_out.stdout,
+        sub_out.stderr
     );
 }

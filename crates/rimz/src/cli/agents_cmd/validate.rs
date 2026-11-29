@@ -11,29 +11,18 @@ pub(super) fn run(json: bool) -> Result<()> {
     let home = rimz::disk::paths::agents_home();
     let machine = crate::cli::machine_config();
     let env = rimz::agents::ambient_env();
-    let in_sandbox = Isolation::ambient(&env).is_some_and(Isolation::is_scoped);
     let cwd = std::env::current_dir()?;
-    let check = if !in_sandbox {
-        SkillCheck::Check {
-            env: &env,
-            machine_isolation: machine.agents.isolation,
-            cwd: Some(&cwd),
-        }
-    } else {
-        SkillCheck::Skip
+    let check = SkillCheck::Check {
+        env: &env,
+        machine_isolation: machine.agents.isolation,
+        cwd: Some(&cwd),
     };
-    if in_sandbox {
-        writeln!(
-            render::err(),
-            "rimz: skill listings were not checked because this shell runs inside a scoped view; run `rimz agents validate` from a host shell"
-        )?;
-    }
     let mut loaded = load(&home, check, &machine);
     let chain = rimz::agents::skills::SkillChain::from_home(&home);
     loaded.errors.extend(capability_errors(
         &loaded,
         &machine,
-        disk_skills(&env, &chain, (!in_sandbox).then_some(cwd.as_path())),
+        disk_skills(&env, &chain, Some(cwd.as_path())),
     ));
     let mut warnings = warnings(&loaded, machine.agents.isolation);
     warnings.extend(native_tool_warnings(&loaded, &machine));

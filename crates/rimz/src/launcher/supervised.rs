@@ -163,11 +163,11 @@ fn prepare(
         Some((layout, _)) => layout.context.store.clone(),
         None => checkout::open_launch_store(&workspace)?,
     };
-    let cwd = checkout::resolve_launch_cwd(request.cwd.as_deref(), store.paths())?;
+    let cwd = checkout::resolve_launch_cwd(request.cwd.as_deref())?;
     let mut add_dirs = Vec::new();
     for dir in &request.add_dirs {
         // A supplied path always resolves to Some.
-        let dir = checkout::resolve_launch_cwd(Some(dir), store.paths())
+        let dir = checkout::resolve_launch_cwd(Some(dir))
             .context("resolving --add-dir")?
             .expect("an explicit directory resolves to a path")
             .display()

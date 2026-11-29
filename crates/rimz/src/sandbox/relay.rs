@@ -9,9 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::view::{
-    CallerView, HOST_MNT_NS_ENV, HOST_RELAY_ENV, VerifyOutcomeWire, VerifyRequestWire,
-};
+use super::view::{CallerView, HOST_RELAY_ENV, VerifyOutcomeWire, VerifyRequestWire};
 use crate::config::Isolation;
 use crate::mcp::{Answer, Failure};
 
@@ -276,7 +274,9 @@ pub fn build_host_env(
         .filter(|(key, _)| {
             !matches!(
                 key.to_str(),
-                Some(Isolation::SCOPED_HOST_PATHS_ENV | HOST_RELAY_ENV | HOST_MNT_NS_ENV)
+                Some(
+                    Isolation::SCOPED_HOST_PATHS_ENV | HOST_RELAY_ENV | Isolation::HOST_MNT_NS_ENV
+                )
             )
         })
         .cloned()
@@ -1094,7 +1094,10 @@ mod tests {
                 OsString::from(HOST_RELAY_ENV),
                 OsString::from("/run/sock/relay.1.sock"),
             ),
-            (OsString::from(HOST_MNT_NS_ENV), OsString::from("5:100")),
+            (
+                OsString::from(Isolation::HOST_MNT_NS_ENV),
+                OsString::from("5:100"),
+            ),
             (OsString::from("BRIEF"), OsString::from("/tmp/brief.md")),
             (OsString::from("SHARED"), OsString::from("/tmp/shared/x")),
         ];
@@ -1114,7 +1117,7 @@ mod tests {
         assert!(!built.contains_key("CLAUDE_CODE_TMPDIR"));
         assert!(!built.contains_key(Isolation::SCOPED_HOST_PATHS_ENV));
         assert!(!built.contains_key(HOST_RELAY_ENV));
-        assert!(!built.contains_key(HOST_MNT_NS_ENV));
+        assert!(!built.contains_key(Isolation::HOST_MNT_NS_ENV));
         assert_eq!(
             built.get("BRIEF").map(String::as_str),
             Some("/state/tmp/parent/brief.md")

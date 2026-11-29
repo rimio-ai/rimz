@@ -723,8 +723,14 @@ impl Isolation {
     /// The provider's isolation, stamped on every launch so a parent's value never leaks into a child.
     pub const ENV: &str = "RIMZ_ISOLATION";
 
-    /// The plan's host-bound paths, set only by `sandbox::plan` for the host drainer to map hook frames; presence marks a process as inside a scoped view.
+    /// The plan's host-bound paths, set by `sandbox::plan` so the host drainer
+    /// can map hook frames from a scoped view and a legacy view without
+    /// `RIMZ_HOST_MNT_NS` still reads as a mount view.
     pub const SCOPED_HOST_PATHS_ENV: &str = "RIMZ_SANDBOX_HOST_PATHS";
+
+    /// The wrapper's host mount namespace id (`<dev>:<ino>` of `/proc/self/ns/mnt`),
+    /// pinned inside every view the wrapper enters and stamped on host hook-apply children.
+    pub const HOST_MNT_NS_ENV: &str = "RIMZ_HOST_MNT_NS";
 
     /// The mount pin wins over the launch stamp: it marks a bubblewrap view, and its meaning has not changed across isolation renames.
     pub fn ambient(env: &BTreeMap<String, String>) -> Option<Isolation> {
@@ -732,6 +738,68 @@ impl Isolation {
             return Some(Self::Scoped);
         }
         env.get(Self::ENV)?.parse().ok()
+    }
+
+    /// Current Linux mount namespace identifier (`<dev>:<ino>` of `/proc/self/ns/mnt`).
+    /// Returns `None` on non-Linux hosts or if `/proc/self/ns/mnt` cannot be stat'd.
+    pub fn current_mount_namespace() -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata("/proc/self/ns/mnt").ok()?;
+            Some(format!("{}:{}", meta.dev(), meta.ino()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// Pure mount-view check against a caller-supplied environment map and current namespace id.
+    ///
+    /// True on Linux when `RIMZ_SANDBOX_HOST_PATHS` is present and `RIMZ_HOST_MNT_NS` is absent
+    /// or differs from `current_ns` (or `current_ns` cannot be read). False off Linux.
+    pub fn in_mount_view_with(env: &BTreeMap<String, String>, current_ns: Option<&str>) -> bool {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (env, current_ns);
+            false
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if !env.contains_key(Self::SCOPED_HOST_PATHS_ENV) {
+                return false;
+            }
+            match env
+                .get(Self::HOST_MNT_NS_ENV)
+                .map(String::as_str)
+                .filter(|value| !value.is_empty())
+            {
+                Some(host_ns) => current_ns.is_none_or(|ns| ns != host_ns),
+                None => true,
+            }
+        }
+    }
+
+    /// Whether a process with `env` is currently running inside a RimZ mount view.
+    pub fn in_mount_view(env: &BTreeMap<String, String>) -> bool {
+        if !env.contains_key(Self::SCOPED_HOST_PATHS_ENV) {
+            return false;
+        }
+        let current = Self::current_mount_namespace();
+        Self::in_mount_view_with(env, current.as_deref())
+    }
+
+    /// Fast-path check for the current process without materializing all environment variables.
+    pub fn process_in_mount_view() -> bool {
+        let mut env = BTreeMap::new();
+        if std::env::var_os(Self::SCOPED_HOST_PATHS_ENV).is_some() {
+            env.insert(Self::SCOPED_HOST_PATHS_ENV.to_owned(), String::new());
+        }
+        if let Ok(host_ns) = std::env::var(Self::HOST_MNT_NS_ENV) {
+            env.insert(Self::HOST_MNT_NS_ENV.to_owned(), host_ns);
+        }
+        Self::in_mount_view(&env)
     }
 }
 

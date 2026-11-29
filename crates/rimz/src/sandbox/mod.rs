@@ -21,10 +21,9 @@ pub use bind_guard::run_bind_helper;
 pub use bind_guard::{BindGuard, BindGuardErr, BindRestore};
 pub use rewrite::PlannedCopy;
 pub use view::{
-    CallerView, ForwardedSession, HOST_MNT_NS_ENV, HOST_RELAY_ENV, VerifyOutcomeWire,
-    VerifyReplyWire, VerifyRequestWire, current_caller_view, current_mount_namespace,
-    in_mount_view, in_mount_view_with, install_forwarded_session, is_forwarded, map_caller_path,
-    process_in_mount_view, request_forwarded_verify,
+    CallerView, ForwardedSession, HOST_RELAY_ENV, VerifyOutcomeWire, VerifyReplyWire,
+    VerifyRequestWire, current_caller_view, install_forwarded_session, is_forwarded,
+    map_caller_path, request_forwarded_verify,
 };
 
 const SANDBOX_TMP: &str = "/tmp";
@@ -136,6 +135,8 @@ pub enum SandboxErr {
     ManualSkillsUnsupported { kind: String },
     #[error("invalid profile skills: {0}")]
     Skills(#[from] crate::config::SkillListErr),
+    #[error("{0}")]
+    InMountView(String),
 }
 
 pub struct SkillInputs<'a> {
@@ -345,6 +346,12 @@ pub fn preflight_launch(
     skills_configured: bool,
     manual: ManualSkill,
 ) -> Result<Option<PathBuf>, SandboxErr> {
+    if Isolation::process_in_mount_view() {
+        let command = std::env::args().take(3).collect::<Vec<_>>().join(" ");
+        return Err(SandboxErr::InMountView(relay::backstop_refusal(
+            if command.is_empty() { "rimz" } else { &command },
+        )));
+    }
     if isolation.is_scoped() && skills_configured && manual == ManualSkill::Unsupported {
         return Err(SandboxErr::ManualSkillsUnsupported {
             kind: kind.to_string(),
@@ -674,7 +681,7 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
         ),
     );
     pins.insert(
-        view::HOST_MNT_NS_ENV.into(),
+        Isolation::HOST_MNT_NS_ENV.into(),
         inputs
             .host_mnt_ns
             .map_or(EnvPin::Unset, |ns| EnvPin::Set(ns.to_owned())),
