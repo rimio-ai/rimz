@@ -479,8 +479,9 @@ impl ZellijBackend {
     }
 
     /// Pin every Zellij command this backend runs to `dir` as the full XDG,
-    /// HOME, and TMPDIR surface, so a test's server, sessions, sockets,
-    /// permission grants, cache, and logs never touch the user's.
+    /// HOME, and TMPDIR surface, and pin `SHELL=/bin/sh` with `ENV` removed, so
+    /// a test's server, sessions, sockets, permission grants, cache, logs, and
+    /// default shell panes never touch the user's or inherit the host shell.
     #[cfg(any(test, feature = "testkit"))]
     pub fn with_runtime_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -561,7 +562,9 @@ impl ZellijBackend {
                 .env("XDG_CONFIG_HOME", dir.clone())
                 .env("XDG_CACHE_HOME", dir.clone())
                 .env("HOME", dir.clone())
-                .env("TMPDIR", dir);
+                .env("TMPDIR", dir)
+                .env("SHELL", "/bin/sh")
+                .env_remove("ENV");
         }
         #[cfg(test)]
         if let Some(dir) = &self.socket_dir {

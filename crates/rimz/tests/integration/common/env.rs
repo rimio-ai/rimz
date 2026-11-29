@@ -304,16 +304,12 @@ impl Env {
             .env("TMUX_TMPDIR", self.tmux_tmpdir())
             .env("TMPDIR", self.tmp_root())
             .env("HOME", &self.home_root)
-            .env("SHELL", "/bin/sh")
             .env("RIMZ_MESSAGE_INTERVAL_MS", "0")
             .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "50")
             .env("RIMZ_MESSAGE_COMMAND_SUBMIT_DELAY_MS", "0")
             // Room start probes browser access best-effort. Keep the suite off
             // the developer's real ttyd; web tests replace this with the trace fixture.
             .env("RIMZ_TTYD_BIN", self.home_root.join("missing-ttyd"))
-            .env_remove("ENV")
-            .env_remove("BASH_ENV")
-            .env_remove("ZDOTDIR")
             .env_remove("RUST_LOG")
             .env_remove("SSH_CONNECTION")
             .env_remove("SSH_TTY")
@@ -339,14 +335,10 @@ impl Env {
         cmd.env("TMUX_TMPDIR", self.tmux_tmpdir());
         cmd.env("TMPDIR", self.tmp_root());
         cmd.env("HOME", &self.home_root);
-        cmd.env("SHELL", "/bin/sh");
         cmd.env("RIMZ_MESSAGE_INTERVAL_MS", "0");
         cmd.env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "50");
         cmd.env("RIMZ_MESSAGE_COMMAND_SUBMIT_DELAY_MS", "0");
         cmd.env("RIMZ_TTYD_BIN", self.home_root.join("missing-ttyd"));
-        cmd.env_remove("ENV");
-        cmd.env_remove("BASH_ENV");
-        cmd.env_remove("ZDOTDIR");
         cmd.env_remove("RUST_LOG");
         cmd.env_remove("SSH_CONNECTION");
         cmd.env_remove("SSH_TTY");

@@ -161,7 +161,7 @@ fn open_sidebar_births_native_layout_and_template() {
     std::fs::write(
         &copilot,
         format!(
-            "#!/bin/sh\nprintf '%s\\n%s\\n' \"$COPILOT_OTEL_FILE_EXPORTER_PATH\" \"$OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT\" > '{}'\n",
+            "#!/bin/sh\nprintf '%s\\n%s\\n%s\\n%s\\nDONE\\n' \"$COPILOT_OTEL_FILE_EXPORTER_PATH\" \"$OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT\" \"$SHELL\" \"$1\" > '{}'\n",
             marker.display()
         ),
     )
@@ -210,16 +210,15 @@ fn open_sidebar_births_native_layout_and_template() {
     client.wait_until_focused(&work_pane, "birth work pane");
     client.assert_input_reaches(&work_pane, "birth work pane");
     backend
-        .send_keys(&work_pane, &name, copilot.to_string_lossy().as_ref())
+        .send_keys(&work_pane, &name, &format!("{} \"$0\"", copilot.display()))
         .expect("type direct copilot shim");
     backend
         .send_key(&work_pane, &name, rimz::pane::keys::NamedKey::Enter)
         .expect("run direct copilot shim");
-    let expected_marker = format!("{}\nfalse\n", runtime.copilot_otel_path().display());
     let marker_text = poll_until(
         Duration::from_secs(15),
         || std::fs::read_to_string(&marker).map_err(|err| err.to_string()),
-        |text| text == &expected_marker,
+        |text| text.ends_with("DONE\n"),
         "direct copilot shim marker",
     );
     let capture = backend
@@ -229,7 +228,22 @@ fn open_sidebar_births_native_layout_and_template() {
         marker.exists(),
         "direct copilot shim did not run; panes={panes:#?}; capture={capture:#?}",
     );
-    assert_eq!(marker_text, expected_marker, "direct copilot shim output",);
+    let lines: Vec<&str> = marker_text.lines().collect();
+    let expected_otel = runtime.copilot_otel_path().to_string_lossy().into_owned();
+    assert_eq!(
+        lines.get(..2),
+        Some(&[expected_otel.as_str(), "false"][..]),
+        "direct copilot shim output: {marker_text:?}",
+    );
+    assert_eq!(
+        lines.get(2).copied(),
+        Some("/bin/sh"),
+        "open_sidebar-born Zellij pane must have SHELL=/bin/sh: {marker_text:?}",
+    );
+    assert!(
+        matches!(lines.get(3).copied(), Some("/bin/sh" | "sh" | "-sh")),
+        "open_sidebar-born Zellij pane must run /bin/sh: {marker_text:?}",
+    );
 
     let template = new_tab_template_dump(xdg, &name);
     assert!(

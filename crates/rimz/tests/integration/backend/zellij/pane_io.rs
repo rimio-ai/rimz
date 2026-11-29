@@ -734,17 +734,21 @@ fn pane_send_and_capture_address_the_resolved_room_among_two_sessions() {
     };
     let id = here_pane.to_string();
 
-    let send = pane(&["send", "--enter", &id, "printf '%s_MARK\\n' TWO_ROOM"]);
+    let send = pane(&[
+        "send",
+        "--enter",
+        &id,
+        "printf 'PANE_SH=%s\\nPANE_0=%s\\n%s_MARK\\n' \"$SHELL\" \"$0\" TWO_ROOM",
+    ]);
     assert!(
         send.status.success(),
         "send: {}",
         String::from_utf8_lossy(&send.stderr)
     );
     // The command spells the mark split, so a mark on screen is always its
-    // output, even when a wrapped prompt joins the command and its output on
-    // one captured line.
+    // output, never the echoed command line.
     let ran = |text: &str| text.contains("TWO_ROOM_MARK");
-    poll_until(
+    let captured = poll_until(
         Duration::from_secs(10),
         || {
             backend
@@ -753,6 +757,18 @@ fn pane_send_and_capture_address_the_resolved_room_among_two_sessions() {
         },
         |capture| ran(&capture.raw_text),
         "mark delivered into the resolved room",
+    )
+    .raw_text;
+    assert!(
+        captured.contains("PANE_SH=/bin/sh"),
+        "namespace-born Zellij pane must have SHELL=/bin/sh:\n{captured}",
+    );
+    let pane_arg0 = captured
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("PANE_0="));
+    assert!(
+        matches!(pane_arg0, Some("/bin/sh" | "sh" | "-sh")),
+        "namespace-born Zellij pane must run /bin/sh (got {pane_arg0:?}):\n{captured}",
     );
     let other_text = backend
         .capture_pane(&other_pane, &other, None, false)

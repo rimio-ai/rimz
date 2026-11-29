@@ -20,10 +20,16 @@ const AMBIENT_SESSION_PREFIXES: [&str; 3] = ["RIMZ_", "ZELLIJ", "TMUX"];
 /// CI never sets it, so the suite is green there and red in a pane. Scrubbing
 /// it puts both on the plain detached-spawn path; `detect_host`'s systemd
 /// branch keeps its own unit coverage in `cli::loop_timer`.
+/// `ENV`, `BASH_ENV`, and `ZDOTDIR` point shells at host startup files; an
+/// interactive `/bin/sh` pane sources `ENV`, so dropping them keeps the pinned
+/// shell free of host profiles.
 /// Claude traffic switches likewise belong to the fixture: inheriting them
 /// disables remote control regardless of the test's configured settings.
-const AMBIENT_SESSION_KEYS: [&str; 4] = [
+const AMBIENT_SESSION_KEYS: [&str; 7] = [
     "BROWSER",
+    "ENV",
+    "BASH_ENV",
+    "ZDOTDIR",
     "INVOCATION_ID",
     "DISABLE_GROWTHBOOK",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -90,22 +96,23 @@ fn ambient_session_keys() -> impl Iterator<Item = String> {
         .chain(provider_home_keys().map(str::to_owned))
 }
 
-/// Drop every ambient RimZ/mux session variable from a child's environment, so
-/// a suite run from inside a live RimZ room behaves like a clean shell. Apply
-/// at builder construction: a test that *sets* one of these afterwards wins
-/// over the removal. Every builder that runs `rimz` or creates a mux server
-/// goes through this — a mux server captures the spawning environment and
-/// hands it to every pane it ever creates. Point `RIMZ_CODEX_BIN` at a missing
-/// path, so no fixture child starts the developer's installed codex; a test
-/// about codex behaviour sets it afterwards to the app-server stub or its own
-/// fake. Set `RIMZ_PRICING_OFFLINE=1` so pricing never fetches live lists; a test
-/// needing prices seeds its own cache, and one testing a real fetch sets the
-/// switch to `0` afterwards. Point `RIMZ_TEST_PRESSURE_ROOT` at a missing root,
-/// so no child reads the host's PSI; a pressure test supplies its fixture root
-/// afterwards. Under coverage, point child profile
-/// output at the null device: several fixtures intentionally SIGKILL long-lived
-/// child `rimz` processes, and a half-written `.profraw` poisons the merge even
-/// though the test process itself exited cleanly.
+/// Drop every ambient RimZ/mux session variable and shell startup file key
+/// (`ENV`, `BASH_ENV`, `ZDOTDIR`) from a child's environment, and pin
+/// `SHELL=/bin/sh`, so a suite run from inside a live RimZ room behaves like a
+/// clean shell on every host. Apply at builder construction: a test that *sets*
+/// one of these afterwards wins over the scrub. Every builder that runs `rimz`
+/// or creates a mux server goes through this — a mux server captures the
+/// spawning environment and hands it to every pane it ever creates. Point
+/// `RIMZ_CODEX_BIN` at a missing path, so no fixture child starts the
+/// developer's installed codex; a test about codex behaviour sets it afterwards
+/// to the app-server stub or its own fake. Set `RIMZ_PRICING_OFFLINE=1` so
+/// pricing never fetches live lists; a test needing prices seeds its own cache,
+/// and one testing a real fetch sets the switch to `0` afterwards. Point
+/// `RIMZ_TEST_PRESSURE_ROOT` at a missing root, so no child reads the host's
+/// PSI; a pressure test supplies its fixture root afterwards. Under coverage,
+/// point child profile output at the null device: several fixtures intentionally
+/// SIGKILL long-lived child `rimz` processes, and a half-written `.profraw`
+/// poisons the merge even though the test process itself exited cleanly.
 pub trait ScrubSessionEnvExt {
     fn scrub_session_env(&mut self) -> &mut Self;
 }
@@ -115,6 +122,7 @@ impl ScrubSessionEnvExt for Command {
         for key in ambient_session_keys() {
             self.env_remove(key);
         }
+        self.env("SHELL", "/bin/sh");
         self.env("RIMZ_CODEX_BIN", MISSING_CODEX_BIN);
         self.env("RIMZ_PRICING_OFFLINE", "1");
         self.env("RIMZ_TEST_PRESSURE_ROOT", MISSING_PRESSURE_ROOT);
@@ -128,6 +136,7 @@ impl ScrubSessionEnvExt for portable_pty::CommandBuilder {
         for key in ambient_session_keys() {
             self.env_remove(key);
         }
+        self.env("SHELL", "/bin/sh");
         self.env("RIMZ_CODEX_BIN", MISSING_CODEX_BIN);
         self.env("RIMZ_PRICING_OFFLINE", "1");
         self.env("RIMZ_TEST_PRESSURE_ROOT", MISSING_PRESSURE_ROOT);
@@ -310,12 +319,62 @@ fn lossy_tail(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn scrub_session_env_pins_shell_and_drops_shell_startup_env() {
+        let mut command = Command::new("sh");
+        command.scrub_session_env();
+        fn env_entry<'a>(cmd: &'a Command, key: &str) -> Option<Option<&'a std::ffi::OsStr>> {
+            cmd.get_envs()
+                .find_map(|(name, value)| (name == key).then_some(value))
+        }
+        assert_eq!(
+            env_entry(&command, "SHELL"),
+            Some(Some(std::ffi::OsStr::new("/bin/sh"))),
+            "Command scrub must pin SHELL=/bin/sh",
+        );
+        for key in ["ENV", "BASH_ENV", "ZDOTDIR"] {
+            assert_eq!(
+                env_entry(&command, key),
+                Some(None),
+                "Command scrub must remove {key}",
+            );
+        }
+        command.env("SHELL", "/custom/shell");
+        assert_eq!(
+            env_entry(&command, "SHELL"),
+            Some(Some(std::ffi::OsStr::new("/custom/shell"))),
+            "explicit SHELL after Command scrub must win",
+        );
+
+        let mut pty = portable_pty::CommandBuilder::new("sh");
+        pty.env("SHELL", "/ambient/bash");
+        pty.env("ENV", "/ambient/shrc");
+        pty.env("BASH_ENV", "/ambient/bashrc");
+        pty.env("ZDOTDIR", "/ambient/zsh");
+        pty.scrub_session_env();
+        assert_eq!(
+            pty.get_env("SHELL"),
+            Some(std::ffi::OsStr::new("/bin/sh")),
+            "PTY scrub must pin SHELL=/bin/sh",
+        );
+        for key in ["ENV", "BASH_ENV", "ZDOTDIR"] {
+            assert_eq!(pty.get_env(key), None, "PTY scrub must remove {key}");
+        }
+        pty.env("SHELL", "/custom/shell");
+        assert_eq!(
+            pty.get_env("SHELL"),
+            Some(std::ffi::OsStr::new("/custom/shell")),
+            "explicit SHELL after PTY scrub must win",
+        );
+    }
+
     /// `cargo xtask sandbox` cannot link the `rimz` crate, so it keeps its own
     /// copy of these keys; a new adapter home key must reach that list too.
+    #[cfg(target_os = "linux")]
     #[test]
     fn xtask_sandbox_scrubs_every_provider_home_key() {
         let sandbox = include_str!("../../../../../xtask/src/sandbox.rs");
@@ -331,6 +390,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn bounded_output_timeout_kills_reaps_and_keeps_both_output_streams() {
         let tempdir = tempfile::TempDir::new().expect("tempdir");

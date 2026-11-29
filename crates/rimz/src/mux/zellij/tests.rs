@@ -5325,6 +5325,15 @@ fn runtime_dir_pins_full_zellij_env_surface() {
     for key in keys {
         assert_eq!(pinned.env.get(key), Some(&runtime), "{key}");
     }
+    assert_eq!(
+        pinned.env.get("SHELL").map(String::as_str),
+        Some("/bin/sh"),
+        "with_runtime_dir must pin SHELL=/bin/sh",
+    );
+    assert!(
+        pinned.env_remove.contains("ENV"),
+        "with_runtime_dir must remove ENV",
+    );
     let default = ZellijBackend::default().cmd();
     for key in keys {
         assert!(
@@ -5332,6 +5341,14 @@ fn runtime_dir_pins_full_zellij_env_surface() {
             "production must inherit {key}"
         );
     }
+    assert!(
+        !default.env.contains_key("SHELL"),
+        "production must inherit SHELL",
+    );
+    assert!(
+        !default.env_remove.contains("ENV"),
+        "production must inherit ENV",
+    );
 }
 
 #[test]
