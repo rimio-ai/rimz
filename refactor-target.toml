@@ -2725,7 +2725,7 @@ path = "crates/rimz/src/harness"
 # `rimz workflow try` prints among the calls (+2).
 # The `shell` and `watch` blocks, their results, `On`, and the `Caller`, `Block`, and `parse`
 # they are read through, which the MCP tools take as their arguments (+9).
-# `call`: the `agent` and `team` call's spec, its reminder and record, `rimz submit` and its
+# `call`: the `agent` and `team` call's spec, its reminder and record, `submit` / `rimz submit` and its
 # refusals, the handed answer, the owed-answer notice, and the timeout claim and its failure;
 # `call_timeout`, the host pass and its helper request; `run::time_out_run`,
 # `time_out_idle_peer`, and `report_team_timeout`, the settlement the timeout helper writes; the
