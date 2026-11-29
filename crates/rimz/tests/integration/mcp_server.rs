@@ -8278,3 +8278,615 @@ fn submit_tool_stores_replaces_refuses_and_stays_scoped_to_caller() {
     );
     stranger.close();
 }
+
+/// Default `tasks` rows keep their shape while flagging trouble in `detail`, and `full: true` adds
+/// open steps for workflow runs and next fire, strikes, and recent runs for schedules. Missing or
+/// unreadable records fall back to the default row cleanly.
+#[test]
+fn tasks_default_rows_flag_trouble_and_full_adds_workflow_and_schedule_details() {
+    use rimz::agents::{
+        AgentContext, AgentTurnError, AskKind, LaunchParams, LifecycleSignal, TurnErrorClass,
+    };
+    use rimz::harness::schedule::arming::Arming;
+    use rimz::harness::schedule::run_log::{
+        CheckRecord, LoopRunMode, LoopRunRecord, LoopRunResult, QuietFires,
+    };
+    use rimz::harness::schedule::task_record::TaskRecords;
+    use rimz::ids::{AgentKind, AgentSessionId};
+    use rimz::store::run::{RunRecord, RunStatus};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+
+    let mark_asking = |session: &str, detail: &str| {
+        session_event(
+            &env,
+            session,
+            LifecycleSignal::AwaitingInput {
+                kind: AskKind::Question,
+                ask_id: Some(rimz::ids::AskId::new()),
+                detail: Some(detail.to_owned()),
+                extra_questions: 0,
+                native_key: None,
+            },
+            "Notification",
+        );
+    };
+
+    struct LiveChildren(Vec<Child>);
+    impl Drop for LiveChildren {
+        fn drop(&mut self) {
+            for child in &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    // Seed two agents attached to workflow steps: one running (first seat of a two-seat step) and
+    // one waiting on the user (second seat of that two-seat step and single seat of another).
+    let claude = AgentKind::new_unchecked("claude");
+    crate::common::wait::register_agent(
+        &env,
+        "runner-session",
+        "runner-launch",
+        "coder-runner",
+        LaunchParams::default(),
+    );
+    crate::common::wait::register_agent(
+        &env,
+        "hazel-session",
+        "hazel-launch",
+        "coder-hazel",
+        LaunchParams::default(),
+    );
+    mark_asking("hazel-session", "question in pane");
+
+    // Seed caller-owned agents (one waiting, one failed) and a team cohort with a waiting seat.
+    let mut children = LiveChildren(Vec::new());
+    children.0.push(live_seat(
+        &env,
+        "ask-agent",
+        3,
+        launched_by("launch-session"),
+    ));
+    mark_asking("ask-agent-session", "approve deploy");
+    children.0.push(live_seat(
+        &env,
+        "fail-agent",
+        4,
+        launched_by("launch-session"),
+    ));
+    session_event(
+        &env,
+        "fail-agent-session",
+        LifecycleSignal::TurnStarted { turn_id: None },
+        "UserPromptSubmit",
+    );
+    {
+        let snapshot = env.store().snapshot_cached().unwrap();
+        let row = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == "fail-agent-session")
+            .unwrap();
+        let at = row.last_activity + jiff::SignedDuration::from_secs(1);
+        let mut context = AgentContext::new("claude", at);
+        context.turn_error = Some(AgentTurnError {
+            model: None,
+            ended_turn: false,
+            class: TurnErrorClass::Failed,
+            at,
+            label: Some("provider error".to_owned()),
+            refill_at: None,
+        });
+        let record = rimz::agents::context::record::AgentContextRecord::new(
+            "claude",
+            "fail-agent-session",
+            context,
+        );
+        rimz::store::agent_context::write_record(&env.runtime_paths(), &record).unwrap();
+    }
+    children.0.push(live_seat(
+        &env,
+        "team-lead",
+        5,
+        LaunchParams {
+            team: Some("forge".into()),
+            role: Some("lead".into()),
+            channel: Some("trouble-team".into()),
+            ..launched_by("launch-session")
+        },
+    ));
+    children.0.push(live_seat(
+        &env,
+        "team-worker",
+        6,
+        LaunchParams {
+            team: Some("forge".into()),
+            role: Some("worker".into()),
+            channel: Some("trouble-team".into()),
+            ..launched_by("launch-session")
+        },
+    ));
+    mark_asking("team-worker-session", "pick approach");
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    let paths = env.store().paths().clone();
+    let mut runner_run = RunRecord::new(
+        workspace.workspace_id.clone(),
+        claude.clone(),
+        rimz::agents::PermissionMode::Auto,
+        "seat 1 work".into(),
+        env.project_root.clone(),
+    );
+    runner_run.launch_id = Some(AgentSessionId::from("runner-launch"));
+    runner_run.agent_id = Some(AgentSessionId::from("runner-session"));
+    runner_run.agent_name = Some("coder-runner".into());
+    runner_run.status = RunStatus::Running;
+    rimz::harness::run::create(&paths, &runner_run).unwrap();
+
+    let mut step_run = RunRecord::new(
+        workspace.workspace_id,
+        claude,
+        rimz::agents::PermissionMode::Auto,
+        "step work".into(),
+        env.project_root.clone(),
+    );
+    step_run.launch_id = Some(AgentSessionId::from("hazel-launch"));
+    step_run.agent_id = Some(AgentSessionId::from("hazel-session"));
+    step_run.agent_name = Some("coder-hazel".into());
+    step_run.status = RunStatus::Running;
+    rimz::harness::run::create(&paths, &step_run).unwrap();
+
+    let now = jiff::Timestamp::now();
+    let troubled_run = seed_started_run(
+        &env,
+        "launch-session",
+        json!({
+            "open": {
+                "1": {
+                    "number": 1, "block": "agent", "object": {"profile": "coder"},
+                    "digest": "d1", "summary": "wait for cap", "opened": now, "attempt": 1,
+                    "work": {"kind": "held", "since": now, "hold": {"by": "room", "reason": "at launch cap"}}
+                },
+                "2": {
+                    "number": 2, "block": "agent", "object": {"profile": "coder"},
+                    "digest": "d2", "summary": "ask user", "opened": now, "attempt": 1,
+                    "work": {"kind": "launch", "launches": [step_run.run_id], "handle": "@coder-hazel"}
+                }
+            }
+        }),
+    );
+    // Two-seat step with no `handle`: first seat is running, second seat is waiting on the user.
+    let two_seat_run = seed_started_run(
+        &env,
+        "launch-session",
+        json!({
+            "open": {
+                "1": {
+                    "number": 1, "block": "team", "object": {"team": "forge"},
+                    "digest": "d4", "summary": "team step", "opened": now, "attempt": 1,
+                    "work": {"kind": "launch", "launches": [runner_run.run_id, step_run.run_id]}
+                }
+            }
+        }),
+    );
+    let held_only_run = seed_started_run(
+        &env,
+        "launch-session",
+        json!({
+            "open": {
+                "1": {
+                    "number": 1, "block": "agent", "object": {"profile": "coder"},
+                    "digest": "d3", "summary": "queued behind cap", "opened": now, "attempt": 1,
+                    "work": {"kind": "held", "since": now, "hold": {"by": "room", "reason": "at launch cap"}}
+                }
+            }
+        }),
+    );
+    let plain_run = seed_started_run(&env, "launch-session", json!({}));
+
+    // Book schedules: failing (`nightly`), disabled by strikes (`tripped`), healthy with only
+    // exit-0 quiet fires (`healthy`), and failed-then-recovered (`recovered`).
+    for name in ["nightly", "tripped", "healthy", "recovered"] {
+        let output = crate::common::wait::agent_wait(&env)
+            .args(["loop", "add", name, "--cron", "0 * * * *", "--", "true"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+    }
+    let tasks_json = env.rimz_home().join("loops/tasks.json");
+    let task_records: TaskRecords =
+        serde_json::from_slice(&std::fs::read(&tasks_json).unwrap()).unwrap();
+    let id_of = |name: &str| {
+        task_records
+            .named_in(&env.project_root, name)
+            .unwrap_or_else(|| panic!("{name} record"))
+            .0
+            .clone()
+    };
+    let nightly_id = id_of("nightly");
+    let tripped_id = id_of("tripped");
+    let healthy_id = id_of("healthy");
+    let recovered_id = id_of("recovered");
+
+    let mut healthy_quiet = LoopRunRecord::new(
+        "healthy",
+        LoopRunResult::Completed,
+        LoopRunMode::Scheduled,
+        50,
+    );
+    healthy_quiet.task_id = Some(healthy_id.clone());
+    healthy_quiet.root = Some(env.project_root.clone());
+    healthy_quiet.at = now
+        .checked_sub(jiff::SignedDuration::from_secs(30))
+        .unwrap();
+
+    let mut recovered_quiet = LoopRunRecord::new(
+        "recovered",
+        LoopRunResult::Completed,
+        LoopRunMode::Scheduled,
+        55,
+    );
+    recovered_quiet.task_id = Some(recovered_id.clone());
+    recovered_quiet.root = Some(env.project_root.clone());
+    recovered_quiet.at = now
+        .checked_sub(jiff::SignedDuration::from_secs(15))
+        .unwrap();
+
+    let mut raw_records: Value =
+        serde_json::from_slice(&std::fs::read(&tasks_json).unwrap()).unwrap();
+    raw_records["tasks"][nightly_id.as_str()]["strikes"] = json!(2);
+    raw_records["tasks"][tripped_id.as_str()]["strikes"] = json!(3);
+    raw_records["tasks"][tripped_id.as_str()]["arming"] = serde_json::to_value(Arming {
+        enabled: false,
+        at: Some(now),
+        pause_until: None,
+        strikes: Some(3),
+    })
+    .unwrap();
+    raw_records["tasks"][healthy_id.as_str()]["quiet"] = serde_json::to_value(QuietFires {
+        count: 3,
+        streak: 3,
+        last: healthy_quiet,
+    })
+    .unwrap();
+    raw_records["tasks"][recovered_id.as_str()]["quiet"] = serde_json::to_value(QuietFires {
+        count: 2,
+        streak: 2,
+        last: recovered_quiet,
+    })
+    .unwrap();
+    rimz::disk::atomic::write_temp_then_rename(&tasks_json, &raw_records).unwrap();
+
+    // Stamp `nightly`'s last fire so its cron schedule computes a next fire time.
+    let fire_path = env.store().runtime_paths().lane_path("loop-fire.json");
+    std::fs::create_dir_all(fire_path.parent().unwrap()).unwrap();
+    let stamps = json!({
+        nightly_id.as_str(): now.checked_sub(jiff::SignedDuration::from_secs(10)).unwrap()
+    });
+    rimz::disk::atomic::write_temp_then_rename(&fire_path, &stamps).unwrap();
+
+    // Write loop run records: `nightly` has completed, timed-out check (bare `timeout`), and
+    // failed with error; `recovered` has an older failure before its quiet recovery.
+    let logs_path = crate::common::wait::loop_runs_path(&env);
+    std::fs::create_dir_all(logs_path.parent().unwrap()).unwrap();
+    let mut ok_rec = LoopRunRecord::new(
+        "nightly",
+        LoopRunResult::Completed,
+        LoopRunMode::Scheduled,
+        120,
+    );
+    ok_rec.task_id = Some(nightly_id.clone());
+    ok_rec.root = Some(env.project_root.clone());
+    ok_rec.at = now
+        .checked_sub(jiff::SignedDuration::from_secs(120))
+        .unwrap();
+    let mut timeout_rec = LoopRunRecord::new(
+        "nightly",
+        LoopRunResult::TimedOut,
+        LoopRunMode::Scheduled,
+        60_000,
+    );
+    timeout_rec.task_id = Some(nightly_id.clone());
+    timeout_rec.root = Some(env.project_root.clone());
+    timeout_rec.at = now
+        .checked_sub(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    timeout_rec.check = Some(CheckRecord {
+        code: None,
+        timed_out: true,
+        output: String::new(),
+        output_path: None,
+        duration_ms: Some(60_000),
+        agent: None,
+    });
+    let mut fail_rec =
+        LoopRunRecord::new("nightly", LoopRunResult::Failed, LoopRunMode::Scheduled, 45);
+    fail_rec.task_id = Some(nightly_id);
+    fail_rec.root = Some(env.project_root.clone());
+    fail_rec.at = now
+        .checked_sub(jiff::SignedDuration::from_secs(10))
+        .unwrap();
+    fail_rec.error = Some("exit status 1".to_owned());
+
+    let mut recovered_fail = LoopRunRecord::new(
+        "recovered",
+        LoopRunResult::Failed,
+        LoopRunMode::Scheduled,
+        40,
+    );
+    recovered_fail.task_id = Some(recovered_id);
+    recovered_fail.root = Some(env.project_root.clone());
+    recovered_fail.at = now
+        .checked_sub(jiff::SignedDuration::from_secs(90))
+        .unwrap();
+    recovered_fail.check = Some(CheckRecord {
+        code: Some(2),
+        timed_out: false,
+        output: String::new(),
+        output_path: None,
+        duration_ms: Some(40),
+        agent: None,
+    });
+
+    let log_lines = format!(
+        "{}\n{}\n{}\n{}\n",
+        serde_json::to_string(&ok_rec).unwrap(),
+        serde_json::to_string(&recovered_fail).unwrap(),
+        serde_json::to_string(&timeout_rec).unwrap(),
+        serde_json::to_string(&fail_rec).unwrap(),
+    );
+    std::fs::write(&logs_path, log_lines).unwrap();
+
+    let mut server = serve_live(&env, &[3, 4, 5, 6]);
+    server.initialize();
+
+    // Default `tasks`: no extra fields, but `detail` flags trouble on agents, teams, workflows,
+    // and schedules.
+    let (default_res, is_error) = server.answer(1, "tasks", json!({}));
+    assert!(!is_error, "{default_res}");
+    let rows = default_res["tasks"].as_array().unwrap();
+    for row in rows {
+        let obj = row.as_object().unwrap();
+        for extra in [
+            "open_steps",
+            "next_fire",
+            "strikes",
+            "strike_threshold",
+            "recent_runs",
+        ] {
+            assert!(
+                !obj.contains_key(extra),
+                "default row must not include {extra}: {row}"
+            );
+        }
+    }
+    fn find_row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
+        rows.iter()
+            .find(|row| row["id"] == json!(id))
+            .unwrap_or_else(|| panic!("missing {id} in {rows:?}"))
+    }
+    let waiting_row = find_row(rows, "agent:ask-agent");
+    assert_eq!(
+        waiting_row["detail"],
+        json!("waiting: approve deploy"),
+        "{waiting_row}"
+    );
+    let failed_row = find_row(rows, "agent:fail-agent");
+    assert_eq!(
+        failed_row["detail"],
+        json!("failed: provider error"),
+        "{failed_row}"
+    );
+    let team_row = find_row(rows, "team:forge#trouble-team");
+    assert_eq!(
+        team_row["detail"],
+        json!("waiting on @team-worker: pick approach"),
+        "{team_row}"
+    );
+
+    let troubled = find_row(rows, &format!("workflow:{troubled_run}"));
+    let troubled_detail = troubled["detail"].as_str().unwrap();
+    assert!(
+        troubled_detail.contains("@coder-hazel") && troubled_detail.contains("question in pane"),
+        "expected waiting detail on troubled workflow: {troubled}"
+    );
+    let two_seat = find_row(rows, &format!("workflow:{two_seat_run}"));
+    assert_eq!(
+        two_seat["detail"],
+        json!("waiting on @coder-hazel: question in pane (step 1)"),
+        "second seat waiting must be named with its ask: {two_seat}"
+    );
+    let held = find_row(rows, &format!("workflow:{held_only_run}"));
+    assert!(
+        held["detail"].as_str().unwrap().contains("at launch cap"),
+        "expected held detail: {held}"
+    );
+    let plain = find_row(rows, &format!("workflow:{plain_run}"));
+    assert_eq!(plain["detail"], json!("running"), "{plain}");
+
+    let nightly = find_row(rows, "schedule:nightly");
+    let nightly_detail = nightly["detail"].as_str().unwrap();
+    assert!(
+        nightly_detail.contains("failing") && nightly_detail.contains("2/3 strikes"),
+        "expected failing detail on nightly schedule: {nightly}"
+    );
+    let tripped = find_row(rows, "schedule:tripped");
+    assert_eq!(
+        tripped["detail"],
+        json!("disabled after 3 strikes"),
+        "{tripped}"
+    );
+
+    // `full: true`: workflow rows add `open_steps`, schedule rows add `next_fire`, `strikes`,
+    // `strike_threshold`, and `recent_runs` (including quiet exit-0 fires and shared exit words).
+    let (full_res, is_error) = server.answer(2, "tasks", json!({"full": true}));
+    assert!(!is_error, "{full_res}");
+    let full_rows = full_res["tasks"].as_array().unwrap();
+    let troubled_full = find_row(full_rows, &format!("workflow:{troubled_run}"));
+    let open_steps = troubled_full["open_steps"]
+        .as_array()
+        .expect("workflow open_steps");
+    assert_eq!(open_steps.len(), 2, "{troubled_full}");
+    assert_eq!(open_steps[0]["step"], json!(1));
+    assert_eq!(open_steps[0]["block"], json!("agent"));
+    assert_eq!(open_steps[0]["waits_on"], json!("the room: at launch cap"));
+    assert_eq!(open_steps[1]["step"], json!(2));
+    assert_eq!(open_steps[1]["waits_on"], json!("agent @coder-hazel"));
+    assert_eq!(open_steps[1]["waiting_on_user"], json!(true));
+
+    let nightly_full = find_row(full_rows, "schedule:nightly");
+    assert!(
+        nightly_full["next_fire"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("in ") || s == "due"),
+        "{nightly_full}"
+    );
+    assert_eq!(nightly_full["strikes"], json!(2), "{nightly_full}");
+    assert_eq!(nightly_full["strike_threshold"], json!(3), "{nightly_full}");
+    let recent = nightly_full["recent_runs"]
+        .as_array()
+        .expect("schedule recent_runs");
+    assert_eq!(recent.len(), 3, "{nightly_full}");
+    assert_eq!(recent[0]["result"], json!("failed"), "{recent:?}");
+    assert_eq!(recent[1]["result"], json!("timed out"), "{recent:?}");
+    assert_eq!(
+        recent[1]["detail"],
+        json!("timeout"),
+        "timeout must read bare `timeout`, not `exit timeout`: {recent:?}"
+    );
+    assert_eq!(recent[2]["result"], json!("completed"), "{recent:?}");
+
+    let healthy_full = find_row(full_rows, "schedule:healthy");
+    let healthy_runs = healthy_full["recent_runs"]
+        .as_array()
+        .expect("healthy schedule must report quiet exit-0 fires");
+    assert_eq!(healthy_runs.len(), 1, "{healthy_full}");
+    assert_eq!(healthy_runs[0]["result"], json!("completed"));
+    assert_eq!(
+        healthy_runs[0]["detail"],
+        json!("3 quiet fires · 3 in a row"),
+        "{healthy_runs:?}"
+    );
+
+    let recovered_full = find_row(full_rows, "schedule:recovered");
+    let recovered_runs = recovered_full["recent_runs"]
+        .as_array()
+        .expect("recovered schedule recent_runs");
+    assert_eq!(recovered_runs.len(), 2, "{recovered_full}");
+    assert_eq!(recovered_runs[0]["result"], json!("completed"));
+    assert_eq!(
+        recovered_runs[0]["detail"],
+        json!("2 quiet fires · 2 in a row"),
+        "quiet recovery must appear newest: {recovered_runs:?}"
+    );
+    assert_eq!(recovered_runs[1]["result"], json!("failed"));
+    assert_eq!(recovered_runs[1]["detail"], json!("exit 2"));
+
+    // Filtering by `kind` skips non-matching rows before enrichment and returns only that kind.
+    let (only_agents, is_error) = server.answer(3, "tasks", json!({"kind": "agent", "full": true}));
+    assert!(!is_error, "{only_agents}");
+    let agent_rows = only_agents["tasks"].as_array().unwrap();
+    assert!(!agent_rows.is_empty(), "{only_agents}");
+    assert!(
+        agent_rows.iter().all(|row| row["kind"] == json!("agent")),
+        "{only_agents}"
+    );
+
+    server.close();
+    drop(children);
+}
+
+/// A condition-triggered schedule's `next_fire` in `tasks` (`full: true`) observes the room the
+/// same way `rimz loop show` does: when the condition is met it reports `"due"`, and when unmet
+/// it omits `next_fire`.
+#[test]
+fn tasks_full_condition_schedule_next_fire_matches_loop_show() {
+    let env = schedule_room();
+    let board = env.project_root.join(".rimz/team/blackboard.md");
+    std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+    std::fs::write(&board, "Stage: Plan\n").unwrap();
+
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+    let (booked, is_error) = server.answer(
+        1,
+        "schedule",
+        json!({
+            "name": "on-done",
+            "trigger": "when",
+            "value": "team.stage=Done",
+            "tool": "shell",
+            "arguments": {"command": "true"}
+        }),
+    );
+    assert!(!is_error, "{booked}");
+
+    // One tick arms the condition task while `Stage: Plan` holds it waiting.
+    let tick = env
+        .rimz()
+        .args(["loop", "tick"])
+        .output()
+        .expect("loop tick");
+    assert!(tick.status.success(), "{tick:?}");
+
+    // Flip the board so the armed condition is met: `rimz loop show` reports `due`.
+    std::fs::write(&board, "Stage: Done\n").unwrap();
+    let show = env
+        .rimz()
+        .args(["loop", "show", "on-done"])
+        .output()
+        .expect("run rimz loop show");
+    assert!(show.status.success(), "{show:?}");
+    let show_text = String::from_utf8_lossy(&show.stdout);
+    assert!(
+        show_text.contains(" · due"),
+        "expected loop show headline to report due:\n{show_text}"
+    );
+
+    let (full, is_error) = server.answer(2, "tasks", json!({"full": true}));
+    assert!(!is_error, "{full}");
+    let row = full["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!("schedule:on-done"))
+        .unwrap_or_else(|| panic!("missing schedule:on-done in {full}"));
+    assert_eq!(
+        row["next_fire"],
+        json!("due"),
+        "tasks full must match loop show for a met condition schedule: {row}"
+    );
+
+    // Flipping the board off `Done` makes both report waiting / no `next_fire`.
+    std::fs::write(&board, "Stage: Plan\n").unwrap();
+    let show_waiting = env
+        .rimz()
+        .args(["loop", "show", "on-done"])
+        .output()
+        .expect("run rimz loop show");
+    assert!(show_waiting.status.success(), "{show_waiting:?}");
+    let show_waiting_text = String::from_utf8_lossy(&show_waiting.stdout);
+    assert!(
+        show_waiting_text.contains(" · waiting"),
+        "expected loop show headline to report waiting:\n{show_waiting_text}"
+    );
+
+    let (full_waiting, is_error) = server.answer(3, "tasks", json!({"full": true}));
+    assert!(!is_error, "{full_waiting}");
+    let row_waiting = full_waiting["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!("schedule:on-done"))
+        .unwrap_or_else(|| panic!("missing schedule:on-done in {full_waiting}"));
+    assert!(
+        row_waiting.get("next_fire").is_none(),
+        "unmet condition schedule should omit next_fire: {row_waiting}"
+    );
+
+    server.close();
+}

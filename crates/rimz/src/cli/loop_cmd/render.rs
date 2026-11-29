@@ -2464,14 +2464,12 @@ fn write_quiet_block(
     let mut last = quiet.last.clone();
     last.run_id = None;
     let status = run_status(&last);
-    let plural = if quiet.count == 1 { "" } else { "s" };
     write!(
         out,
-        "{} · {} · {} quiet fire{plural} · {} in a row · {}",
+        "{} · {} · {} · {}",
         ui::paint(status.style, &format!("{} {}", status.glyph, status.label)),
         ui::rel_age(last.at, now),
-        quiet.count,
-        quiet.streak,
+        quiet.summary(),
         fire_cause(&last)
     )?;
     if let Some(exit) = run_report::detail_exit_segment(&last) {
@@ -3166,7 +3164,7 @@ pub(super) fn run_status(record: &LoopRunRecord) -> RunStatusDisplay {
         (_, result) => match result {
             LoopRunResult::Failed => {
                 let mut label = record.result.label().to_owned();
-                if let Some(exit) = failure_exit_label(record) {
+                if let Some(exit) = record.exit_detail() {
                     label.push_str(" (");
                     label.push_str(&exit);
                     label.push(')');
@@ -3257,13 +3255,6 @@ pub(super) fn check_skip_display(record: &LoopRunRecord) -> (&'static str, ansty
 
 fn check_skipped_label(record: &LoopRunRecord) -> &'static str {
     CheckSkipOutcome::of(record).label()
-}
-
-fn failure_exit_label(record: &LoopRunRecord) -> Option<String> {
-    record_exit(record).map(|exit| match exit.as_str() {
-        "timeout" | "signal" => exit,
-        code => format!("exit {code}"),
-    })
 }
 
 #[derive(Clone, Copy)]

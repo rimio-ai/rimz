@@ -337,6 +337,15 @@ impl QuietFires {
         });
         if failed_since { 0 } else { self.streak }
     }
+
+    /// Count and streak wording shared by `rimz loop logs` and MCP `tasks`.
+    pub fn summary(&self) -> String {
+        let plural = if self.count == 1 { "" } else { "s" };
+        format!(
+            "{} quiet fire{plural} · {} in a row",
+            self.count, self.streak
+        )
+    }
 }
 
 impl LoopRunRecord {
@@ -1239,6 +1248,19 @@ impl LoopRunRecord {
         }
         ProcessExit::of(self).map(|exit| match exit {
             ProcessExit::Code(code) => code.to_string(),
+            ProcessExit::Timeout => "timeout".to_owned(),
+            ProcessExit::Signal => "signal".to_owned(),
+        })
+    }
+
+    /// The fire's exit as a short phrase shared by `rimz loop show`/`logs` and MCP `tasks`: a
+    /// watch verdict bare, `timeout` or `signal` bare, and a numeric process code as `exit <code>`.
+    pub fn exit_detail(&self) -> Option<String> {
+        if let Some(verdict) = &self.watch {
+            return Some(verdict.label());
+        }
+        ProcessExit::of(self).map(|exit| match exit {
+            ProcessExit::Code(code) => format!("exit {code}"),
             ProcessExit::Timeout => "timeout".to_owned(),
             ProcessExit::Signal => "signal".to_owned(),
         })

@@ -1,7 +1,7 @@
 //! `tasks`: what the caller started, from the list `rimz agents show` prints under `started`,
 //! flattened to one row per thing a stop or join takes, each by its id.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,19 +13,47 @@ use super::Tools;
 use super::owned::Owners;
 use super::room::Room;
 use super::start::TaskKind;
-use crate::agents::AgentState;
+use crate::agents::{AgentState, AgentStatus};
+use crate::config::MachineConfig;
 use crate::harness::idle_stop::started::{RowKey, RowKind, StartedRow};
+use crate::harness::schedule::attention::{self, ReadContext, TaskReading};
 use crate::harness::schedule::catalog::TaskCatalog;
+use crate::harness::schedule::run_log::{self, LoopRunRecord};
+use crate::harness::schedule::strikes;
+use crate::harness::schedule::task_record::{self, TaskRecords};
 use crate::launcher::context::resolve_me;
 use crate::mcp::catalog::TasksArgs;
 use crate::mcp::{Answer, Failure};
+use crate::store::workflow_run::{Hold, OpenStep, StepAgents, Work, waits_on_user};
 
 /// The longest `about` a row carries, in characters, before it is cut.
 const ABOUT_MAX: usize = 80;
 
+/// How many recent runs `full: true` attaches to a schedule row, newest first.
+const RECENT_RUNS_MAX: usize = 5;
+
 #[derive(Serialize)]
 struct Tasks {
     tasks: Vec<Task>,
+}
+
+#[derive(Serialize)]
+struct OpenStepRow {
+    step: u64,
+    block: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<String>,
+    waits_on: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_on_user: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct RecentRunRow {
+    at: String,
+    result: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -39,16 +67,37 @@ struct Task {
     #[serde(skip_serializing_if = "Option::is_none")]
     about: Option<String>,
     detail: String,
+    #[serde(flatten)]
+    full: FullFields,
+}
+
+#[derive(Default, Serialize)]
+struct FullFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_steps: Option<Vec<OpenStepRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_fire: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strikes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strike_threshold: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recent_runs: Option<Vec<RecentRunRow>>,
 }
 
 /// What a row's lookups read.
 struct Sources<'a> {
     owners: Owners<'a>,
+    snapshot_agents: &'a [AgentState],
     agents: Vec<&'a AgentState>,
     runs: crate::store::run::RunListing,
+    root: &'a Path,
     state: &'a crate::StatePaths,
     catalog: TaskCatalog,
+    schedule_readings: BTreeMap<String, TaskReading>,
+    task_records: TaskRecords,
     now: Timestamp,
+    full: bool,
 }
 
 pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> {
@@ -62,27 +111,76 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
     let started = super::control::started(&room, agent)?;
     let audit = room.store.audit_rows().map_err(anyhow::Error::from)?;
     let runs = crate::harness::run::listing(room.store.paths()).map_err(anyhow::Error::from)?;
-    let sources = Sources {
-        owners: Owners::new(agent, &snapshot.agents, &audit, room.store.paths()),
-        agents: snapshot.agents.iter().chain(audit.iter()).collect(),
-        runs,
-        state: room.store.paths(),
-        catalog: TaskCatalog::load_room_lenient(&room.workspace.project_root, room.store.paths()),
-        now: Timestamp::now(),
-    };
     let groups = [
         ("holds", &started.holding),
         ("closes", &started.closing),
         ("outlives", &started.outliving),
     ];
+    let has_schedules = wanted.is_none_or(|kind| kind == TaskKind::Schedule)
+        && groups.iter().any(|(_, rows)| {
+            rows.iter()
+                .any(|row| matches!(row.key, Some(RowKey::Task(_))))
+        });
+    let catalog = TaskCatalog::load_room_lenient(&room.workspace.project_root, room.store.paths());
+    let now = Timestamp::now();
+    let (schedule_readings, task_records) = if has_schedules {
+        let zone = MachineConfig::load_lenient().time_zone();
+        let now_zoned = now.to_zoned_datetime(zone);
+        let stats = run_log::stats(
+            &crate::disk::paths::logs_dir(),
+            &now_zoned,
+            Some(&room.workspace.project_root),
+        );
+        let readings = attention::read_catalog(
+            &catalog,
+            &room.workspace.project_root,
+            room.store.paths(),
+            room.store.runtime_paths(),
+            ReadContext {
+                open: true,
+                stats: &stats,
+                now: &now_zoned,
+            },
+        );
+        let records = if args.full {
+            task_record::load().unwrap_or_default()
+        } else {
+            TaskRecords::default()
+        };
+        (readings, records)
+    } else {
+        (BTreeMap::new(), TaskRecords::default())
+    };
+    // Keep the live snapshot row (with its attached context sidecar) ahead of any audit copy so
+    // `launch_row` and `team_cohorts` never select a context-stripped audit duplicate.
+    let agents: Vec<&AgentState> = snapshot
+        .agents
+        .iter()
+        .chain(audit.iter().filter(|row| {
+            crate::store::snapshot::find_agent(&snapshot.agents, &row.kind, &row.agent_id).is_none()
+        }))
+        .collect();
+    let sources = Sources {
+        owners: Owners::new(agent, &snapshot.agents, &audit, room.store.paths()),
+        snapshot_agents: &snapshot.agents,
+        agents,
+        runs,
+        root: &room.workspace.project_root,
+        state: room.store.paths(),
+        catalog,
+        schedule_readings,
+        task_records,
+        now,
+        full: args.full,
+    };
     let mut seen = HashSet::new();
     let mut tasks = Vec::new();
     for (on_your_stop, rows) in groups {
         for row in rows {
-            let Some((kind, task)) = sources.task(row, on_your_stop) else {
+            let Some(task) = sources.task(row, on_your_stop, wanted) else {
                 continue;
             };
-            if wanted.is_some_and(|wanted| wanted != kind) || !seen.insert(task.id.clone()) {
+            if !seen.insert(task.id.clone()) {
                 continue;
             }
             tasks.push(task);
@@ -92,17 +190,26 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
 }
 
 impl Sources<'_> {
-    /// The row a list row names by its key, with its kind; none for a row a stop or join does
-    /// not take.
-    fn task(&self, row: &StartedRow, on_your_stop: &'static str) -> Option<(TaskKind, Task)> {
-        let (kind, name, status, about, started) = match row.key.as_ref()? {
+    /// The row a list row names by its key when it matches `wanted`; none for a row a stop or
+    /// join does not take, or one excluded by `wanted` before any enrichment reads run.
+    fn task(
+        &self,
+        row: &StartedRow,
+        on_your_stop: &'static str,
+        wanted: Option<TaskKind>,
+    ) -> Option<Task> {
+        let mut full = FullFields::default();
+        let (kind, name, status, about, started, detail) = match row.key.as_ref()? {
             RowKey::Agent { kind, launch } => {
-                let agent = crate::address::launch_row(self.agents.iter().copied(), kind, launch)?;
                 let task_kind = if row.kind == RowKind::Subagent {
                     TaskKind::Subagent
                 } else {
                     TaskKind::Agent
                 };
+                if wanted.is_some_and(|wanted| wanted != task_kind) {
+                    return None;
+                }
+                let agent = crate::address::launch_row(self.agents.iter().copied(), kind, launch)?;
                 let terminal_child_run = task_kind == TaskKind::Subagent
                     && self
                         .runs
@@ -120,28 +227,47 @@ impl Sources<'_> {
                     .as_deref()
                     .or(agent.first_prompt.as_deref());
                 let name = super::owned::agent_name(self.agents.iter().copied(), agent);
+                let detail = self.agent_detail(agent, &row.status);
                 (
                     task_kind,
                     name,
                     status,
                     about.and_then(one_line),
                     agent.registered_at,
+                    detail,
                 )
             }
             RowKey::Team(instance) => {
-                let goal = crate::address::team_cohorts(self.agents.iter().copied())
+                if wanted.is_some_and(|wanted| wanted != TaskKind::Team) {
+                    return None;
+                }
+                let cohort = crate::address::team_cohorts(self.agents.iter().copied())
                     .into_iter()
-                    .find(|cohort| &cohort.instance == instance)
-                    .and_then(|cohort| {
-                        cohort.members.iter().find_map(|member| {
-                            let checkout = member.worktree_path.as_deref()?;
-                            crate::harness::scratch::board_section(Path::new(checkout), "Goal")
-                        })
-                    });
+                    .find(|cohort| &cohort.instance == instance);
+                let goal = cohort.as_ref().and_then(|cohort| {
+                    cohort.members.iter().find_map(|member| {
+                        let checkout = member.worktree_path.as_deref()?;
+                        crate::harness::scratch::board_section(Path::new(checkout), "Goal")
+                    })
+                });
+                let detail = cohort
+                    .as_ref()
+                    .and_then(|cohort| self.team_trouble(&cohort.members))
+                    .unwrap_or_else(|| row.status.clone());
                 let about = goal.as_deref().and_then(one_line);
-                (TaskKind::Team, instance.to_string(), "running", about, None)
+                (
+                    TaskKind::Team,
+                    instance.to_string(),
+                    "running",
+                    about,
+                    None,
+                    detail,
+                )
             }
             RowKey::Workflow(id) => {
+                if wanted.is_some_and(|wanted| wanted != TaskKind::Workflow) {
+                    return None;
+                }
                 let record = crate::ids::WorkflowRunId::parse(id).ok().and_then(|run| {
                     crate::store::workflow_run::load(&self.state.workflow_run(&run)).ok()?
                 });
@@ -151,23 +277,72 @@ impl Sources<'_> {
                     "running"
                 };
                 let created = record.as_ref().map(|record| record.created_at);
-                (TaskKind::Workflow, id.clone(), status, None, created)
+                let step_agents = StepAgents::new(&self.runs, self.snapshot_agents);
+                let detail = record
+                    .as_ref()
+                    .and_then(|record| self.workflow_trouble(record, &step_agents))
+                    .unwrap_or_else(|| row.status.clone());
+                if self.full
+                    && let Some(record) = &record
+                    && !record.open.is_empty()
+                {
+                    full.open_steps = Some(
+                        record
+                            .open
+                            .values()
+                            .map(|step| OpenStepRow {
+                                step: step.number,
+                                block: step.block.clone(),
+                                summary: one_line(&step.summary),
+                                waits_on: step.work.waits_on(),
+                                waiting_on_user: step_waiting_on_user(step, &step_agents)
+                                    .then_some(true),
+                            })
+                            .collect(),
+                    );
+                }
+                (
+                    TaskKind::Workflow,
+                    id.clone(),
+                    status,
+                    None,
+                    created,
+                    detail,
+                )
             }
             RowKey::Task(name) => {
+                if wanted.is_some_and(|wanted| wanted != TaskKind::Schedule) {
+                    return None;
+                }
                 let status = if row.status == "disabled" {
                     "disabled"
                 } else {
                     "running"
                 };
+                let detail = self
+                    .schedule_readings
+                    .get(name)
+                    .and_then(|reading| {
+                        reading.attention.as_ref().map(|(_, reason)| reason.clone())
+                    })
+                    .unwrap_or_else(|| row.status.clone());
+                if self.full {
+                    full = self.schedule_full(name);
+                }
                 (
                     TaskKind::Schedule,
                     name.clone(),
                     status,
                     self.label(name),
                     None,
+                    detail,
                 )
             }
             RowKey::Wait(name) => {
+                if wanted.is_some_and(|wanted| !matches!(wanted, TaskKind::Shell | TaskKind::Watch))
+                {
+                    return None;
+                }
                 // The started list holds every wait that wakes the caller; a stop or join takes
                 // only one it armed, by the rule `owned::resolve` applies.
                 let entry = self.catalog.visible().get(name).map(|task| task.entry());
@@ -181,21 +356,152 @@ impl Sources<'_> {
                     Some(crate::harness::schedule::wait::WaitKind::Shell) => TaskKind::Shell,
                     _ => TaskKind::Watch,
                 };
-                (kind, name.clone(), "running", self.label(name), row.since)
+                if wanted.is_some_and(|wanted| wanted != kind) {
+                    return None;
+                }
+                (
+                    kind,
+                    name.clone(),
+                    "running",
+                    self.label(name),
+                    row.since,
+                    row.status.clone(),
+                )
             }
         };
-        Some((
-            kind,
-            Task {
-                id: kind.id(&name),
-                kind: kind.as_str(),
-                status,
-                on_your_stop,
-                age: started.map(|started| self.age(started)),
-                about,
-                detail: row.status.clone(),
+        Some(Task {
+            id: kind.id(&name),
+            kind: kind.as_str(),
+            status,
+            on_your_stop,
+            age: started.map(|started| self.age(started)),
+            about,
+            detail,
+            full,
+        })
+    }
+
+    fn agent_detail(&self, agent: &AgentState, fallback: &str) -> String {
+        if fallback == "ended" {
+            return fallback.to_owned();
+        }
+        match agent.effective_status(self.now) {
+            AgentStatus::Waiting => match ask_phrase(agent, self.now) {
+                Some(ask) => format!("waiting: {ask}"),
+                None => fallback.to_owned(),
             },
-        ))
+            AgentStatus::Failed => match agent.displayed_turn_error(self.now) {
+                Some((class, _)) => format!("failed: {}", class.words()),
+                None => fallback.to_owned(),
+            },
+            _ => fallback.to_owned(),
+        }
+    }
+
+    fn team_trouble(&self, members: &[&AgentState]) -> Option<String> {
+        if let Some(member) = members
+            .iter()
+            .copied()
+            .find(|m| m.ended_at.is_none() && m.effective_status(self.now) == AgentStatus::Waiting)
+        {
+            let who = super::owned::agent_name(self.agents.iter().copied(), member);
+            return Some(match ask_phrase(member, self.now) {
+                Some(ask) => format!("waiting on @{who}: {ask}"),
+                None => format!("waiting on @{who}"),
+            });
+        }
+        if let Some(member) = members
+            .iter()
+            .copied()
+            .find(|m| m.ended_at.is_none() && m.effective_status(self.now) == AgentStatus::Failed)
+        {
+            let who = super::owned::agent_name(self.agents.iter().copied(), member);
+            return Some(match member.displayed_turn_error(self.now) {
+                Some((class, _)) => format!("@{who} failed: {}", class.words()),
+                None => format!("@{who} failed"),
+            });
+        }
+        None
+    }
+
+    fn workflow_trouble(
+        &self,
+        record: &crate::store::workflow_run::Record,
+        step_agents: &StepAgents<'_>,
+    ) -> Option<String> {
+        if record.ended.is_some() {
+            return None;
+        }
+        if let Some(step_num) = waits_on_user(record, step_agents) {
+            let step = record.open.get(&step_num);
+            let waiting = step.and_then(|step| match &step.work {
+                Work::Launch { launches, handle } => {
+                    let agent = launches
+                        .iter()
+                        .filter(|launch| step_agents.asking(launch))
+                        .find_map(|launch| step_agents.agent(launch));
+                    let who = agent
+                        .map(|agent| {
+                            format!(
+                                "@{}",
+                                super::owned::agent_name(self.agents.iter().copied(), agent)
+                            )
+                        })
+                        .or_else(|| handle.clone());
+                    Some((who, agent))
+                }
+                _ => None,
+            });
+            return Some(match waiting {
+                Some((Some(who), agent)) => {
+                    match agent.and_then(|agent| ask_phrase(agent, self.now)) {
+                        Some(ask) => format!("waiting on {who}: {ask} (step {step_num})"),
+                        None => format!("waiting on {who} (step {step_num})"),
+                    }
+                }
+                _ => format!("waiting on user (step {step_num})"),
+            });
+        }
+        for step in record.open.values() {
+            if let Work::Held { hold, .. } = &step.work {
+                return Some(match hold {
+                    Hold::Room { reason, .. } => format!("held: {reason}"),
+                    Hold::Parallel => "held on parallel cap".to_owned(),
+                });
+            }
+        }
+        None
+    }
+
+    fn schedule_full(&self, name: &str) -> FullFields {
+        let Some(task) = self.catalog.visible().get(name) else {
+            return FullFields::default();
+        };
+        let key = task.key_for_root(name, self.root);
+        let bound = self.task_records.live(&key);
+        let id = bound.map(|(id, _)| id);
+        let next_fire = self
+            .schedule_readings
+            .get(name)
+            .and_then(|reading| reading.next_fire.clone());
+        let strike_threshold = strikes::threshold(task.entry());
+        let strikes = bound
+            .map(|(_, record)| record.strikes)
+            .or_else(|| strike_threshold.map(|_| 0));
+        let history = run_log::task_history(
+            &crate::disk::paths::logs_dir(),
+            id,
+            Some(self.root),
+            task.entry().wait_meta.as_ref().map(|meta| meta.armed_at),
+        );
+        let runs = recent_runs(&history, self.now);
+        FullFields {
+            open_steps: None,
+            next_fire,
+            strikes,
+            strike_threshold,
+            recent_runs: (!runs.is_empty()).then_some(runs),
+        }
     }
 
     fn label(&self, name: &str) -> Option<String> {
@@ -211,6 +517,69 @@ impl Sources<'_> {
     }
 }
 
+/// Recent runs of a schedule, newest first, up to [`RECENT_RUNS_MAX`]: logged fires merged with
+/// the quiet block (`history.quiet`) at its last fire's time, matching `rimz loop logs`.
+fn recent_runs(history: &run_log::TaskHistory, now: Timestamp) -> Vec<RecentRunRow> {
+    let mut entries: Vec<(Timestamp, RecentRunRow)> = history
+        .fires
+        .iter()
+        .rev()
+        .take(RECENT_RUNS_MAX)
+        .map(|record| {
+            (
+                record.at,
+                RecentRunRow {
+                    at: crate::theme::fmt::rel_age(record.at, now),
+                    result: record.result.label().to_owned(),
+                    detail: run_detail(record),
+                },
+            )
+        })
+        .collect();
+    if let Some(quiet) = &history.quiet {
+        let pos = entries
+            .iter()
+            .position(|(at, _)| *at <= quiet.last.at)
+            .unwrap_or(entries.len());
+        entries.insert(
+            pos,
+            (
+                quiet.last.at,
+                RecentRunRow {
+                    at: crate::theme::fmt::rel_age(quiet.last.at, now),
+                    result: quiet.last.result.label().to_owned(),
+                    detail: Some(quiet.summary()),
+                },
+            ),
+        );
+        entries.truncate(RECENT_RUNS_MAX);
+    }
+    entries.into_iter().map(|(_, row)| row).collect()
+}
+
+fn ask_phrase(agent: &AgentState, now: Timestamp) -> Option<String> {
+    let ask = agent.attention_ask(now)?;
+    ask.detail
+        .as_deref()
+        .and_then(one_line)
+        .or_else(|| Some(ask.kind.short_label().to_owned()))
+}
+
+fn step_waiting_on_user(step: &OpenStep, step_agents: &StepAgents<'_>) -> bool {
+    match &step.work {
+        Work::Launch { launches, .. } => launches.iter().any(|launch| step_agents.asking(launch)),
+        _ => false,
+    }
+}
+
+fn run_detail(record: &LoopRunRecord) -> Option<String> {
+    record
+        .error
+        .as_deref()
+        .and_then(one_line)
+        .or_else(|| record.exit_detail())
+}
+
 /// The first line of `text` with words, cut at [`ABOUT_MAX`] characters.
 fn one_line(text: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
@@ -219,4 +588,97 @@ fn one_line(text: &str) -> Option<String> {
     }
     let cut: String = line.chars().take(ABOUT_MAX - 1).collect();
     Some(format!("{}…", cut.trim_end()))
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::*;
+    use crate::harness::schedule::run_log::{
+        CheckRecord, LoopRunMode, LoopRunResult, QuietFires, TaskHistory,
+    };
+
+    #[test]
+    fn run_detail_shares_cli_exit_wording_for_timeout_signal_and_exit_code() {
+        let make = |code, timed_out| {
+            let mut rec = LoopRunRecord::new("t", LoopRunResult::Failed, LoopRunMode::Scheduled, 5);
+            rec.check = Some(CheckRecord {
+                code,
+                timed_out,
+                output: String::new(),
+                output_path: None,
+                duration_ms: Some(5),
+                agent: None,
+            });
+            rec
+        };
+        assert_eq!(run_detail(&make(None, true)).as_deref(), Some("timeout"));
+        assert_eq!(run_detail(&make(None, false)).as_deref(), Some("signal"));
+        assert_eq!(run_detail(&make(Some(2), false)).as_deref(), Some("exit 2"));
+    }
+
+    #[test]
+    fn recent_runs_merges_quiet_block_by_last_fire_time_within_cap() {
+        let now = Timestamp::now();
+        let at = |secs_ago: i64| {
+            now.checked_sub(SignedDuration::from_secs(secs_ago))
+                .unwrap()
+        };
+        let fire = |secs_ago: i64, code: i32| {
+            let mut rec = LoopRunRecord::new("t", LoopRunResult::Failed, LoopRunMode::Scheduled, 1);
+            rec.at = at(secs_ago);
+            rec.check = Some(CheckRecord {
+                code: Some(code),
+                timed_out: false,
+                output: String::new(),
+                output_path: None,
+                duration_ms: Some(1),
+                agent: None,
+            });
+            rec
+        };
+        let mut quiet_last =
+            LoopRunRecord::new("t", LoopRunResult::Completed, LoopRunMode::Scheduled, 1);
+        quiet_last.at = at(100);
+        let quiet = QuietFires {
+            count: 1,
+            streak: 1,
+            last: quiet_last,
+        };
+
+        // Five fires newer than the quiet block push the quiet block past `RECENT_RUNS_MAX`.
+        let five_newer = TaskHistory {
+            fires: vec![
+                fire(50, 5),
+                fire(40, 4),
+                fire(30, 3),
+                fire(20, 2),
+                fire(10, 1),
+            ],
+            quiet: Some(quiet.clone()),
+            ..TaskHistory::default()
+        };
+        let rows = recent_runs(&five_newer, now);
+        assert_eq!(rows.len(), RECENT_RUNS_MAX);
+        assert!(
+            rows.iter().all(|row| row.result == "failed"),
+            "five newer fires must displace older quiet block: {:?}",
+            rows.iter()
+                .map(|r| (&r.result, &r.detail))
+                .collect::<Vec<_>>()
+        );
+
+        // One newer fire and one older fire: quiet sits between them with singular wording.
+        let between = TaskHistory {
+            fires: vec![fire(200, 2), fire(50, 1)],
+            quiet: Some(quiet),
+            ..TaskHistory::default()
+        };
+        let rows = recent_runs(&between, now);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].detail.as_deref(), Some("exit 1"));
+        assert_eq!(rows[1].detail.as_deref(), Some("1 quiet fire · 1 in a row"));
+        assert_eq!(rows[2].detail.as_deref(), Some("exit 2"));
+    }
 }

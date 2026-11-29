@@ -11,9 +11,7 @@ use jiff::Timestamp;
 use rimz::disk::paths;
 use rimz::ids::WorkflowRunId;
 use rimz::launcher::workflow_start::{self, StartBy, StartRequest};
-use rimz::store::workflow_run::{
-    self as records, Ending, Hold, Origin, Record, Settled, Starter, Work,
-};
+use rimz::store::workflow_run::{self as records, Ending, Origin, Record, Settled, Starter};
 use rimz::utils::time::format_local_timestamp;
 use serde_json::{Value, json};
 
@@ -403,30 +401,6 @@ fn preview(value: &Value) -> String {
     }
 }
 
-/// What an open step waits on, in a phrase.
-fn waits_on(work: &Work) -> String {
-    match work {
-        Work::Due => "its start".into(),
-        Work::Held {
-            hold: Hold::Parallel,
-            ..
-        } => "the run's parallel cap".into(),
-        Work::Held {
-            hold: Hold::Room { reason, .. },
-            ..
-        } => format!("the room: {reason}"),
-        Work::Starting { .. } => "a start in progress".into(),
-        Work::Command { .. } => "its command".into(),
-        Work::Launch {
-            handle: Some(handle),
-            ..
-        } => format!("agent {handle}"),
-        Work::Launch { launches, .. } => format!("launch {}", launches.join(", ")),
-        Work::Watch => "its watch".into(),
-        Work::Workflow { .. } => "the called workflow".into(),
-    }
-}
-
 fn show(id: &WorkflowRunId, json: bool) -> Result<()> {
     let (state, record) = locate(id)?;
     let answers = records::answers(&state.workflow_run(id), &record)?;
@@ -492,7 +466,7 @@ fn show(id: &WorkflowRunId, json: bool) -> Result<()> {
             step.number,
             step.block,
             format_local_timestamp(step.opened),
-            waits_on(&step.work)
+            step.work.waits_on()
         )?;
     }
     match record.ended.as_ref().map(|ended| &ended.ending) {
