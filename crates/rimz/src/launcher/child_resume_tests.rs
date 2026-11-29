@@ -786,12 +786,30 @@ fn reopen_child_opens_in_parent_zone_without_queuing_message_and_keeps_run_and_l
     assert_eq!(run.keep, fixture.run.keep);
 }
 
+#[derive(Default)]
+struct CaptureNotices(Vec<String>);
+
+impl crate::launcher::Interaction for CaptureNotices {
+    fn cross_repo(&mut self, _workspace: &ResolvedWorkspace) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn unmanaged_checkout(&mut self, _name: &str, _cwd: &std::path::Path) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn notice(&mut self, notice: crate::launcher::Notice<'_>) -> Result<()> {
+        if let Some(line) = notice.line() {
+            self.0.push(line);
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn reopen_child_caps_mode_and_isolation_from_parent_record_not_ambient_env() {
-    let mut fixture = ReopenFixture::new(
-        Some(crate::agents::PermissionMode::Auto),
-        Some(crate::config::Isolation::Sandbox),
-    );
+    use crate::config::Isolation::{Host, Sandbox, Scoped};
+    let mut fixture = ReopenFixture::new(Some(crate::agents::PermissionMode::Auto), Some(Sandbox));
     let backend = crate::launcher::test_backend::Backend {
         listed: Some(vec![fixture.live_parent_pane()]),
         split_ok: true,
@@ -818,25 +836,30 @@ fn reopen_child_caps_mode_and_isolation_from_parent_record_not_ambient_env() {
     assert!(backend.splits.lock().unwrap().is_empty());
 
     fixture.child.mode = Some(crate::agents::PermissionMode::Auto);
-    fixture.child.isolation = Some(crate::config::Isolation::Host);
-    let err = reopen_child_with(
-        &fixture.workspace,
-        &fixture.store,
-        &fixture.child,
-        false,
-        crate::config::MachineConfig::default(),
-        &fixture.ambient(),
-        &backend,
-        std::time::Duration::from_millis(50),
-        &mut crate::launcher::Unattended,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        err.contains("isolation") || err.contains("sandbox"),
-        "expected parent isolation cap refusal, got: {err}"
-    );
+    for child_isolation in [Host, Scoped] {
+        fixture.child.isolation = Some(child_isolation);
+        let err = reopen_child_with(
+            &fixture.workspace,
+            &fixture.store,
+            &fixture.child,
+            false,
+            crate::config::MachineConfig::default(),
+            &fixture.ambient(),
+            &backend,
+            std::time::Duration::from_millis(50),
+            &mut crate::launcher::Unattended,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("sandbox parent")
+                && err.contains(&format!("--isolation {child_isolation}"))
+                && !err.contains("a subagent never runs looser than its parent"),
+            "expected sandbox parent isolation cap refusal for {child_isolation}, got: {err}"
+        );
+    }
     fixture.child.isolation = None;
+    let mut notices = CaptureNotices::default();
     let err = reopen_child_with(
         &fixture.workspace,
         &fixture.store,
@@ -846,15 +869,92 @@ fn reopen_child_caps_mode_and_isolation_from_parent_record_not_ambient_env() {
         &fixture.ambient(),
         &backend,
         std::time::Duration::from_millis(50),
-        &mut crate::launcher::Unattended,
+        &mut notices,
     )
     .unwrap_err()
     .to_string();
+    assert!(
+        notices.0.iter().any(|line| {
+            line.contains("runs sandbox: machine policy asks for host isolation")
+                && !line.contains("a subagent never runs looser than its parent")
+        }),
+        "expected sandbox clamp notice, got: {:?}",
+        notices.0
+    );
     assert!(
         err.contains("supervised resume refused"),
         "agent-called reopen must run unattended folder-trust preflight, got: {err}"
     );
     assert!(backend.splits.lock().unwrap().is_empty());
+
+    // A scoped parent imposes no isolation cap at reopen or parent-message resume.
+    let mut scoped_fixture =
+        ReopenFixture::new(Some(crate::agents::PermissionMode::Auto), Some(Scoped));
+    let audit = scoped_fixture
+        .store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap();
+    let parent = crate::address::launched_parent(&audit.agents, &scoped_fixture.child)
+        .unwrap()
+        .clone();
+    for (child_isolation, expected_capped) in [(Some(Host), Some(Host)), (None, None)] {
+        scoped_fixture.child.isolation = child_isolation;
+        let mut notices = CaptureNotices::default();
+        let prepared = prepare_child_resume(
+            &scoped_fixture.workspace,
+            &scoped_fixture.store,
+            &scoped_fixture.child,
+            &parent,
+            Some(Scoped),
+            None,
+            std::sync::Arc::new(crate::config::MachineConfig::default()),
+            &scoped_fixture.ambient(),
+            &mut notices,
+        )
+        .unwrap_or_else(|err| {
+            panic!("scoped parent must allow child isolation {child_isolation:?}: {err:#}")
+        });
+        assert_eq!(prepared.capped_isolation, expected_capped);
+        assert_eq!(prepared.request.identity.params.isolation, expected_capped);
+        assert!(
+            notices.0.iter().all(|line| !line.contains("isolation")),
+            "scoped parent must emit no isolation clamp notice, got: {:?}",
+            notices.0
+        );
+    }
+
+    // Under a sandbox parent, a default host child clamps to sandbox on prepare_child_resume.
+    let audit = fixture
+        .store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap();
+    let sandbox_parent = crate::address::launched_parent(&audit.agents, &fixture.child)
+        .unwrap()
+        .clone();
+    fixture.child.isolation = None;
+    let mut notices = CaptureNotices::default();
+    let prepared = prepare_child_resume(
+        &fixture.workspace,
+        &fixture.store,
+        &fixture.child,
+        &sandbox_parent,
+        Some(Sandbox),
+        None,
+        std::sync::Arc::new(crate::config::MachineConfig::default()),
+        &fixture.ambient(),
+        &mut notices,
+    )
+    .expect("sandbox parent clamps default host child without refusal");
+    assert_eq!(prepared.capped_isolation, Some(Sandbox));
+    assert_eq!(prepared.request.identity.params.isolation, Some(Sandbox));
+    assert!(
+        notices.0.iter().any(|line| {
+            line.contains("runs sandbox: machine policy asks for host isolation")
+                && !line.contains("a subagent never runs looser than its parent")
+        }),
+        "expected sandbox clamp notice, got: {:?}",
+        notices.0
+    );
 }
 
 #[test]

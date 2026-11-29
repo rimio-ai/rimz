@@ -1709,16 +1709,16 @@ fn child_isolation_cap_respects_parent_and_request_source() {
                     let result =
                         cap_child_isolation(parent, child_override, child_default, machine);
                     let resolved = child_override.or(child_default).unwrap_or(machine);
-                    let rank = |level| levels.iter().position(|&value| value == level).unwrap();
-                    let looser = parent.is_some_and(|parent| rank(resolved) < rank(parent));
-                    if looser && child_override.is_some() {
+                    let capped_by_parent = parent == Some(Sandbox) && resolved != Sandbox;
+                    if capped_by_parent && child_override.is_some() {
                         let error = result.unwrap_err().to_string();
+                        assert!(error.contains("sandbox parent"), "{error}");
                         assert!(
-                            error.contains(&format!("{} parent", parent.unwrap())),
+                            error.contains(&format!("--isolation {resolved}")),
                             "{error}"
                         );
                         assert!(
-                            error.contains(&format!("--isolation {resolved}")),
+                            !error.contains("a subagent never runs looser than its parent"),
                             "{error}"
                         );
                         continue;
@@ -1726,13 +1726,21 @@ fn child_isolation_cap_respects_parent_and_request_source() {
                     let capped = result.unwrap();
                     assert_eq!(
                         capped.isolation,
-                        if looser { parent } else { child_override },
+                        if capped_by_parent {
+                            Some(Sandbox)
+                        } else {
+                            child_override
+                        },
                         "parent={parent:?}, override={child_override:?}, default={child_default:?}, machine={machine:?}"
                     );
-                    assert_eq!(capped.clamped.is_some(), looser);
+                    assert_eq!(
+                        capped.clamped.is_some(),
+                        capped_by_parent,
+                        "parent={parent:?}, override={child_override:?}, default={child_default:?}, machine={machine:?}"
+                    );
                     if let Some(source) = capped.clamped {
                         let notice = source.to_string();
-                        assert!(notice.contains(&parent.unwrap().to_string()), "{notice}");
+                        assert!(notice.contains("sandbox"), "{notice}");
                         assert!(notice.contains(&resolved.to_string()), "{notice}");
                         assert!(
                             notice.contains(if child_default.is_some() {
@@ -6717,38 +6725,95 @@ fn an_agent_calls_run_refuses_a_command_or_a_team_seat_in_the_tools_terms() {
 
 #[test]
 fn supervised_subagent_is_capped_at_its_sandboxed_parent() {
+    use crate::config::Isolation::{Host, Sandbox, Scoped};
     let dir = tempfile::tempdir().expect("temp dir");
     let mut machine = MachineConfig::default();
     machine.subagents.profiles.0.insert(
         "worker".to_owned(),
         Profile {
-            isolation: Some(crate::config::Isolation::Host),
+            isolation: Some(Host),
             ..configured_profile("claude", None, None, None, None, None)
         },
     );
     let mut request = supervised_request("worker", "work");
     request.subagent = true;
     let caller = crate::agents::AgentState::stub("claude", "parent", AgentStatus::Running);
+
     let (planned, _warnings) = SupervisedPlan {
         request: &request,
         caller: Some(&caller),
         lane: None,
-        parent_isolation: Some(crate::config::Isolation::Scoped),
+        parent_isolation: Some(Sandbox),
         machine: &machine,
     }
     .run(dir.path());
-    let launch = planned.expect("capped subagent");
+    let launch = planned.expect("sandbox-capped subagent");
     assert_eq!(
         launch.clamped,
         Some(ClampSource::ProfileDefault {
-            requested: crate::config::Isolation::Host,
-            parent: crate::config::Isolation::Scoped
+            requested: Host,
+            parent: Sandbox
         })
     );
-    assert_eq!(
-        planned_cell(&launch).launch.isolation,
-        Some(crate::config::Isolation::Scoped)
+    assert_eq!(planned_cell(&launch).launch.isolation, Some(Sandbox));
+
+    let mut explicit = request.clone();
+    explicit.isolation = Some(Host);
+    let (refused, _) = SupervisedPlan {
+        request: &explicit,
+        caller: Some(&caller),
+        lane: None,
+        parent_isolation: Some(Sandbox),
+        machine: &machine,
+    }
+    .run(dir.path());
+    let err = refused
+        .expect_err("sandbox parent refuses explicit host child")
+        .to_string();
+    assert!(
+        err.contains("sandbox parent") && err.contains("--isolation host"),
+        "{err}"
     );
+
+    // A scoped parent neither clamps nor refuses a host child, and leaves no override recorded.
+    let (planned, _) = SupervisedPlan {
+        request: &request,
+        caller: Some(&caller),
+        lane: None,
+        parent_isolation: Some(Scoped),
+        machine: &machine,
+    }
+    .run(dir.path());
+    let launch = planned.expect("scoped parent allows host-default subagent");
+    assert_eq!(launch.clamped, None);
+    assert_eq!(planned_cell(&launch).launch.isolation, None);
+
+    let (planned, _) = SupervisedPlan {
+        request: &explicit,
+        caller: Some(&caller),
+        lane: None,
+        parent_isolation: Some(Scoped),
+        machine: &machine,
+    }
+    .run(dir.path());
+    let launch = planned.expect("scoped parent allows explicit host subagent");
+    assert_eq!(launch.clamped, None);
+    assert_eq!(planned_cell(&launch).launch.isolation, Some(Host));
+
+    // Recorded-override inheritance from a scoped parent still applies when the child passes none.
+    let mut recorded_scoped_caller = caller;
+    recorded_scoped_caller.isolation = Some(Scoped);
+    let (planned, _) = SupervisedPlan {
+        request: &request,
+        caller: Some(&recorded_scoped_caller),
+        lane: None,
+        parent_isolation: Some(Scoped),
+        machine: &machine,
+    }
+    .run(dir.path());
+    let launch = planned.expect("recorded override still inherits");
+    assert_eq!(launch.clamped, None);
+    assert_eq!(planned_cell(&launch).launch.isolation, Some(Scoped));
 }
 
 #[test]
@@ -6767,6 +6832,13 @@ fn sandbox_parent_caps_a_no_switch_child_without_refusal() {
     }
     .run(dir.path());
     let launch = planned.expect("sandbox child plan");
+    assert_eq!(
+        launch.clamped,
+        Some(ClampSource::MachinePolicy {
+            requested: crate::config::Isolation::Host,
+            parent: crate::config::Isolation::Sandbox,
+        })
+    );
     let cell = planned_cell(&launch);
     assert_eq!(cell.kind.as_str(), "pi");
     assert_eq!(
@@ -6974,7 +7046,7 @@ fn supervised_permission_cap_keeps_passthrough_vectors_but_records_unknown() {
 
 #[test]
 fn supervised_yolo_sandbox_note_only_offers_a_possible_host_override() {
-    use crate::config::Isolation::{Host, Scoped};
+    use crate::config::Isolation::{Host, Sandbox, Scoped};
     let dir = tempfile::tempdir().unwrap();
     let mut machine = MachineConfig::default();
     machine.agents.isolation = Scoped;
@@ -6983,32 +7055,39 @@ fn supervised_yolo_sandbox_note_only_offers_a_possible_host_override() {
     request.permission_mode = Some(PermissionMode::Yolo);
     let mut caller = crate::agents::AgentState::stub("claude", "parent", AgentStatus::Running);
     caller.mode = Some(PermissionMode::Yolo);
-    for (parent_isolation, child_isolation, expected) in [
+    let cases = [
         (Some(Host), None, true),
         (None, None, true),
-        (Some(Scoped), None, false),
+        (Some(Scoped), None, true),
         (Some(Host), Some(Host), false),
-    ] {
-        request.isolation = child_isolation;
-        let (planned, _) = SupervisedPlan {
-            request: &request,
-            caller: Some(&caller),
-            lane: None,
-            parent_isolation,
-            machine: &machine,
-        }
-        .run(dir.path());
-        let launch = planned.unwrap();
-        assert_eq!(launch.yolo_sandbox, expected);
-        assert_eq!(
-            planned_cell(&launch).launch.mode,
-            Some(PermissionMode::Yolo)
-        );
-        assert_eq!(
-            planned_cell(&launch).args,
-            ["--dangerously-bypass-approvals-and-sandbox"]
-        );
-    }
+        (Some(Scoped), Some(Host), false),
+        (Some(Sandbox), None, false),
+    ];
+    let actual: Vec<_> = cases
+        .into_iter()
+        .map(|(parent_isolation, child_isolation, _)| {
+            request.isolation = child_isolation;
+            let (planned, _) = SupervisedPlan {
+                request: &request,
+                caller: Some(&caller),
+                lane: None,
+                parent_isolation,
+                machine: &machine,
+            }
+            .run(dir.path());
+            let launch = planned.unwrap();
+            assert_eq!(
+                planned_cell(&launch).launch.mode,
+                Some(PermissionMode::Yolo)
+            );
+            assert_eq!(
+                planned_cell(&launch).args,
+                ["--dangerously-bypass-approvals-and-sandbox"]
+            );
+            (parent_isolation, child_isolation, launch.yolo_sandbox)
+        })
+        .collect();
+    assert_eq!(actual, cases);
 }
 
 #[test]

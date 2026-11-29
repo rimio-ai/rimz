@@ -263,7 +263,7 @@ impl Notice<'_> {
                 crate::utils::time::format_duration_compact(wait.remaining)
             ),
             Self::IsolationClamp { profile, source } => format!(
-                "rimz: {profile} {source}, and a subagent never runs looser than its parent"
+                "rimz: {profile} {source}, and a subagent of a sandbox parent stays in sandbox"
             ),
             Self::PermissionClamp { profile, clamp } => format!(
                 "rimz: {profile} runs in {} mode: {} asks for {}, and a subagent never runs looser than its parent",
