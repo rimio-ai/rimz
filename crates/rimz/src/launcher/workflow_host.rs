@@ -66,6 +66,7 @@ fn seats(
         &machine.agents.commands,
         Some(spec),
         &crate::config::Selection::new(&machine.tiers).agent(agent.as_deref()),
+        crate::harness::plan::EmbeddedAdmission::None,
     )?;
     let seats = resolved
         .layout

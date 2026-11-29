@@ -298,6 +298,12 @@ fn roster(
     let mut owners = BTreeMap::new();
     let mut roles = Vec::new();
     for role in &fm.roles {
+        super::refuse_embedded_reference(path, &role.agent)?;
+        if let Some(subagents) = role.subagents.as_deref() {
+            for entry in subagents {
+                super::refuse_embedded_reference(path, frontmatter::added(entry))?;
+            }
+        }
         let handle = role.role.as_deref().unwrap_or(&role.agent);
         if !handles.insert(handle) {
             return Err(fail(format!("declares role handle '{handle}' twice")));
@@ -359,6 +365,13 @@ fn roster(
         return Err(fail(format!(
             "seats Implement and Review on '{owner}'; the producer of a stage never referees it"
         )));
+    }
+    if let Some(layout) = fm.layout.as_deref() {
+        for cell in layout.split([',', '+', '/']) {
+            for token in cell.split([':', '#']) {
+                super::refuse_embedded_reference(path, token)?;
+            }
+        }
     }
     let consensus = fm.consensus.clone().unwrap_or_default();
     let pieces = traits::consensus(
@@ -559,6 +572,7 @@ impl SeatLoader<'_> {
                 Definition {
                     path: path.to_owned(),
                     pack: None,
+                    workflow: None,
                     body: definition.body.clone(),
                     frontmatter: fm,
                     extras: super::TomlExtras::default(),

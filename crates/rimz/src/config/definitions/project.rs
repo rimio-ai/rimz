@@ -109,19 +109,25 @@ fn check_row_preconditions(
             ),
         ));
     }
+    super::refuse_embedded_reference(path, name)?;
     check_definition_name(path, name, Some(&TeamsConfig::default()))?;
-    if let Some(subagents) = profile.subagents.as_deref()
-        && let Some(entry) = subagents
+    super::refuse_embedded_reference(path, &profile.agent)?;
+    if let Some(subagents) = profile.subagents.as_deref() {
+        for entry in subagents {
+            super::refuse_embedded_reference(path, frontmatter::added(entry))?;
+        }
+        if let Some(entry) = subagents
             .iter()
             .find(|entry| entry.trim_start().starts_with('+'))
-    {
-        return Err(DefinitionErr::new(
-            path,
-            format!(
-                "allows subagent `{entry}`: `+` entries add to an inherited list in Markdown \
-                 definitions only; list the bare name"
-            ),
-        ));
+        {
+            return Err(DefinitionErr::new(
+                path,
+                format!(
+                    "allows subagent `{entry}`: `+` entries add to an inherited list in Markdown \
+                     definitions only; list the bare name"
+                ),
+            ));
+        }
     }
     frontmatter::description(path, profile.description.as_deref())?;
     Ok(())
@@ -152,6 +158,7 @@ fn build_namespace(
             Definition {
                 path: path.to_owned(),
                 pack: None,
+                workflow: None,
                 body: String::new(),
                 frontmatter,
                 extras,

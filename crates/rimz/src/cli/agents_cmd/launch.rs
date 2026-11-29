@@ -77,6 +77,7 @@ pub(super) fn launch_layout(
             lane.as_ref(),
             launch.name.is_some(),
             Some((ctx.store.runtime_paths(), ctx.store.paths())),
+            rimz::harness::plan::EmbeddedAdmission::None,
         )
         .inspect_err(|err| {
             if let Some(err) = err.downcast_ref::<rimz::harness::plan::LaunchFinalizeError>() {

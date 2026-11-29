@@ -137,6 +137,18 @@ impl InstalledWorkflows {
         }
     }
 
+    /// Each active workflow's `(name, dir)` that won claim resolution (home or one pack;
+    /// excluded, overridden, and conflicting pack workflows are omitted).
+    pub(crate) fn active(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.resolved
+            .iter()
+            .filter_map(|(name, claim)| match claim {
+                ClaimResolution::Home(path) => Some((name.as_str(), path.as_path())),
+                ClaimResolution::Pack(claim) => Some((name.as_str(), claim.path.as_path())),
+                ClaimResolution::Conflict { .. } => None,
+            })
+    }
+
     /// Each pack's workflow items with their fates, and each pack whose `workflows/` could not
     /// be read. An item that holds its name is read through `check` and is `Failed`, on one
     /// line, when refused; an excluded, overridden, or conflicting one is not read.

@@ -82,7 +82,8 @@ use agents::{AgentsConfig, SubagentProfilesConfig};
 pub use agents::{
     CommandsConfig, DONE_STAGE, FlipCompact, HibernateConfig, HibernateScheduleErr, Isolation,
     LaunchPlacement, Profile, ProfilesConfig, PromptSource, RoleBinding, Schedule, SubagentsConfig,
-    Team, TeamSignalBinding, TeamsConfig,
+    Team, TeamSignalBinding, TeamsConfig, display_profile_name, qualify_embedded_profile,
+    split_embedded_profile, workflow_claims_profile,
 };
 use animation::validate_glyph_cells;
 pub(crate) use animation::{
@@ -512,6 +513,11 @@ pub enum DefinitionOrigin {
         #[serde(skip_serializing_if = "Option::is_none")]
         inherits: Option<String>,
     },
+    Workflow {
+        workflow: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inherits: Option<String>,
+    },
     Project,
 }
 
@@ -532,6 +538,16 @@ impl DefinitionOrigin {
                 inherits,
             },
             None => Self::Mine { inherits },
+        }
+    }
+
+    fn for_workflow(workflow: &str, parent: Option<&str>) -> Self {
+        let inherits = parent
+            .filter(|parent| parent.contains(':'))
+            .map(str::to_owned);
+        Self::Workflow {
+            workflow: workflow.to_owned(),
+            inherits,
         }
     }
 }
@@ -1085,7 +1101,7 @@ impl MachineConfig {
     }
 
     /// Unowned definition-set failures (a namespace collision, an unreadable home tree)
-    /// refuse every launch. Pack-scoped diagnostics do not fail the set.
+    /// refuse every launch. Pack- and workflow-scoped diagnostics do not fail the set.
     fn unattributed_definition_failure(&self) -> Option<String> {
         let owned: std::collections::BTreeSet<&PathBuf> =
             self.notices.failed_definitions.values().flatten().collect();
@@ -1094,8 +1110,11 @@ impl MachineConfig {
             .definition_errors
             .iter()
             .filter(|notice| {
-                notice.cause != definitions::DefinitionCause::PackProblem
-                    && !owned.contains(&notice.path)
+                !matches!(
+                    notice.cause,
+                    definitions::DefinitionCause::PackProblem
+                        | definitions::DefinitionCause::WorkflowProblem
+                ) && !owned.contains(&notice.path)
             })
             .map(|notice| format!("{}: {}", notice.path.display(), notice.message))
             .collect();

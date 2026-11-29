@@ -707,6 +707,7 @@ fn restart_posture_keeps_a_team_role_childs_agent_profile() {
         &machine.agents.commands,
         Some("forge.reviewer"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .unwrap();
     let cell = resolved.layout.agent_cells().next().unwrap();

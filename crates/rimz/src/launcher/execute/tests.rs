@@ -472,7 +472,11 @@ fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
                 automation: None,
                 leader_run: None,
             };
-            crate::launcher::resident_leader(&request, &leader)
+            crate::launcher::resident_leader(
+                &request,
+                &leader,
+                crate::harness::plan::EmbeddedAdmission::None,
+            )
         }));
     }
     assert_eq!(resident, [[true, false]; 2]);

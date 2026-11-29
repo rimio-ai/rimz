@@ -254,13 +254,19 @@ pub(super) fn profile_summary(
 
 pub(super) fn origin_label(origin: &DefinitionOrigin) -> String {
     let (label, inherits) = match origin {
-        DefinitionOrigin::Mine { inherits } => ("mine", inherits),
-        DefinitionOrigin::Pack { pack, inherits } => (pack.as_str(), inherits),
+        DefinitionOrigin::Mine { inherits } => (std::borrow::Cow::Borrowed("mine"), inherits),
+        DefinitionOrigin::Pack { pack, inherits } => {
+            (std::borrow::Cow::Borrowed(pack.as_str()), inherits)
+        }
+        DefinitionOrigin::Workflow { workflow, inherits } => (
+            std::borrow::Cow::Owned(format!("workflow:{workflow}")),
+            inherits,
+        ),
         DefinitionOrigin::Project => return "project".to_owned(),
     };
     match inherits.as_deref().and_then(|key| key.split_once(':')) {
         Some((pack, _)) => format!("{label} → {pack}"),
-        None => label.to_owned(),
+        None => label.into_owned(),
     }
 }
 

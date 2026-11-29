@@ -2305,6 +2305,7 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
             &machine.agents.commands,
             Some("claude"),
             &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .map(|resolved| {
             (
@@ -2468,5 +2469,55 @@ fn model_inherit_child_replays_recorded_model_without_parent() {
             crate::agents::PresetField::Model
         ),
         [] as [String; 0]
+    );
+}
+
+#[test]
+fn embedded_stored_profile_relaunch_resolves_embedded_row_over_shared_namesake() {
+    let root = tempfile::tempdir().unwrap();
+    for (rel, body) in [
+        (
+            "agents/claude.md",
+            "---\ndescription: Claude base\n---\nBase.",
+        ),
+        (
+            "agents/triager.md",
+            "---\ndescription: Shared triager\nagent: claude\neffort: low\ntools: [Read]\n---\nShared.",
+        ),
+        ("workflows/land/workflow.js", ""),
+        (
+            "workflows/land/agents/triager.md",
+            "---\ndescription: Embedded triager\nagent: claude\neffort: high\ntools: [Read, Bash]\n---\nEmbedded.",
+        ),
+    ] {
+        let path = root.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    let launch =
+        crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
+    let posture = resolve_posture(
+        PostureRequest {
+            record: None,
+            profile: Some("land~triager"),
+            kind: &AgentKind::new_unchecked("claude"),
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &launch.profiles,
+        None,
+    );
+    assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+    assert_eq!(posture.launch.effort.as_deref(), Some("high"));
+    assert_eq!(
+        posture
+            .launch
+            .tools
+            .as_deref()
+            .map(|tools| tools.iter().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["Read", "Bash"])
     );
 }

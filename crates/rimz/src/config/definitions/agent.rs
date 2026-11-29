@@ -773,29 +773,37 @@ pub(super) fn resolve_namespace(mut resolver: Resolver<'_>, loaded: &mut LoadedD
         if resolver.resolve(name).is_none() {
             let paths = loaded.failed.entry(name.clone()).or_default();
             paths.insert(resolver.tree.definitions[name].path.clone());
-            let mut dependency = name.as_str();
+            let mut dependency = name.clone();
             let mut in_foreign = false;
             let mut seen = BTreeSet::new();
             // Failed qualified ancestors have no launchable name to own their diagnostics.
-            while seen.insert((in_foreign, dependency)) {
+            while seen.insert((in_foreign, dependency.clone())) {
                 let definition = if in_foreign {
-                    &resolver.foreign.definitions[dependency]
+                    &resolver.foreign.definitions[&dependency]
                 } else {
-                    &resolver.tree.definitions[dependency]
+                    &resolver.tree.definitions[&dependency]
                 };
                 if dependency.contains(':') {
                     paths.insert(definition.path.clone());
                 }
-                let Some(parent) = definition.frontmatter.agent.as_deref() else {
+                let Some(raw_parent) = definition.frontmatter.agent.as_deref() else {
                     break;
                 };
-                if !in_foreign && matches!(resolver.resolved.get(parent), Some(None)) {
+                let parent = if in_foreign {
+                    resolver.foreign_resolver.as_ref().map_or_else(
+                        || raw_parent.to_owned(),
+                        |foreign| foreign.resolve_parent_key(&dependency, raw_parent),
+                    )
+                } else {
+                    resolver.resolve_parent_key(&dependency, raw_parent)
+                };
+                if !in_foreign && matches!(resolver.resolved.get(&parent), Some(None)) {
                     dependency = parent;
                 } else if resolver.namespace == "subagents"
                     && resolver
                         .foreign_resolver
                         .as_ref()
-                        .is_some_and(|foreign| matches!(foreign.resolved.get(parent), Some(None)))
+                        .is_some_and(|foreign| matches!(foreign.resolved.get(&parent), Some(None)))
                 {
                     in_foreign = true;
                     dependency = parent;
@@ -839,14 +847,21 @@ pub(super) fn resolve_namespace(mut resolver: Resolver<'_>, loaded: &mut LoadedD
         }
         if let Some(resolved) = resolved {
             let definition = &resolver.tree.definitions[&name];
+            let origin = match definition.workflow.as_deref() {
+                Some(workflow) => super::DefinitionOrigin::for_workflow(
+                    workflow,
+                    definition.frontmatter.agent.as_deref(),
+                ),
+                None => super::DefinitionOrigin::new(
+                    definition.pack.as_ref(),
+                    definition.frontmatter.agent.as_deref(),
+                ),
+            };
             loaded.insert(
                 resolver.namespace,
                 &name,
                 &definition.path,
-                &super::DefinitionOrigin::new(
-                    definition.pack.as_ref(),
-                    definition.frontmatter.agent.as_deref(),
-                ),
+                &origin,
                 resolved.profile,
             );
         }
@@ -1120,12 +1135,70 @@ impl Resolver<'_> {
             .resolve(name)
     }
 
+    /// The key a definition named `name` resolves `raw_parent` to. An embedded definition
+    /// `<workflow>~<bare>` checks `<workflow>~<raw_parent>` first in the searchable trees
+    /// (unless `raw_parent == bare`, which inherits the shared namesake, or `raw_parent` is a
+    /// provider runtime or pack-qualified `pack:name`), falling back to shared `raw_parent`.
+    fn resolve_parent_key(&self, name: &str, raw_parent: &str) -> String {
+        let Some((workflow, bare)) = crate::config::split_embedded_profile(name) else {
+            return raw_parent.to_owned();
+        };
+        if raw_parent.is_empty()
+            || raw_parent == bare
+            || raw_parent.contains(':')
+            || agents::find_runtime(raw_parent).is_some()
+        {
+            return raw_parent.to_owned();
+        }
+        let candidate = format!("{workflow}~{raw_parent}");
+        let in_own = self.tree.problems.contains_key(&candidate)
+            || self.tree.definitions.contains_key(&candidate)
+            || self.tree.failed.contains(&candidate);
+        let in_foreign = self.namespace == "subagents"
+            && (self.foreign.problems.contains_key(&candidate)
+                || self.foreign.definitions.contains_key(&candidate)
+                || self.foreign.failed.contains(&candidate));
+        if in_own || in_foreign {
+            candidate
+        } else {
+            raw_parent.to_owned()
+        }
+    }
+
     fn materialize(&mut self, name: &str) -> Result<Resolved, DefinitionErr> {
         let definition = &self.tree.definitions[name];
         let path = &definition.path;
         let mut fm = definition.frontmatter.clone();
         if self.skip_subagents {
             fm.subagents = None;
+        }
+        if let Some(workflow) = definition.workflow.as_deref()
+            && let Some(subagents) = self.scope.context.subagents.as_deref()
+            && let Some(listed) = fm.subagents.as_mut()
+        {
+            for entry in listed.iter_mut() {
+                let trimmed = entry.trim();
+                let (plus, bare) = match trimmed.strip_prefix('+') {
+                    Some(rest) => (true, rest.trim()),
+                    None => (false, trimmed),
+                };
+                if !bare.is_empty() && !bare.contains('~') && !bare.contains(':') {
+                    let candidate = format!("{workflow}~{bare}");
+                    if subagents.defined.contains(&candidate)
+                        || subagents.failed.contains(&candidate)
+                        || subagents.problems.contains_key(&candidate)
+                        || self.tree.definitions.contains_key(&candidate)
+                        || self.tree.failed.contains(&candidate)
+                        || self.tree.problems.contains_key(&candidate)
+                    {
+                        *entry = if plus {
+                            format!("+{candidate}")
+                        } else {
+                            candidate
+                        };
+                    }
+                }
+            }
         }
         if let Some(raw) = definition.extras.args.as_deref()
             && shlex::split(raw).is_none()
@@ -1188,7 +1261,7 @@ impl Resolver<'_> {
             model: fm.model.clone(),
             family: model_kind.or(own_kind).map(str::to_owned),
         };
-        let parent_name = fm
+        let raw_parent = fm
             .agent
             .clone()
             .or_else(|| {
@@ -1211,6 +1284,7 @@ impl Resolver<'_> {
                     ),
                 )
             })?;
+        let parent_name = self.resolve_parent_key(name, &raw_parent);
         let mut writers = if self.seat.is_some() {
             self.seat_writers.clone()
         } else {
@@ -1316,9 +1390,14 @@ impl Resolver<'_> {
                 profile
             } else {
                 self.tree.lookup(&parent_name, path)?;
-                let hint = if self.foreign.definitions.contains_key(&parent_name)
+                let in_wrong_tree = self.foreign.definitions.contains_key(&parent_name)
                     || self.foreign.failed.contains(&parent_name)
-                {
+                    || crate::config::split_embedded_profile(name).is_some_and(|(wf, _)| {
+                        let candidate = format!("{wf}~{parent_name}");
+                        self.foreign.definitions.contains_key(&candidate)
+                            || self.foreign.failed.contains(&candidate)
+                    });
+                let hint = if in_wrong_tree {
                     format!("; rimz resolves `agent:` within {}", self.namespace)
                 } else {
                     String::new()
@@ -1495,32 +1574,36 @@ impl Resolver<'_> {
     }
 
     /// The definition along `name`'s `agent:` chain whose own frontmatter sets `effort:`.
-    fn effort_source<'n>(&'n self, mut name: &'n str) -> &'n str {
+    fn effort_source(&self, name: &str) -> String {
+        let mut current = name.to_owned();
         let mut tree = self.tree;
         loop {
-            let definition = match tree.definitions.get(name) {
+            let definition = match tree.definitions.get(&current) {
                 Some(definition) => definition,
                 None if self.namespace == "subagents"
                     && std::ptr::eq(tree, self.tree)
-                    && self.foreign.definitions.contains_key(name) =>
+                    && self.foreign.definitions.contains_key(&current) =>
                 {
                     tree = self.foreign;
-                    &self.foreign.definitions[name]
+                    &self.foreign.definitions[&current]
                 }
-                None => return name,
+                None => return current,
             };
             let own = &definition.frontmatter;
             match own.agent.as_deref() {
-                Some(parent)
-                    if own.effort.is_none()
-                        && (tree.definitions.contains_key(parent)
-                            || (self.namespace == "subagents"
-                                && std::ptr::eq(tree, self.tree)
-                                && self.foreign.definitions.contains_key(parent))) =>
-                {
-                    name = parent;
+                Some(raw_parent) if own.effort.is_none() => {
+                    let parent = self.resolve_parent_key(&current, raw_parent);
+                    if tree.definitions.contains_key(&parent)
+                        || (self.namespace == "subagents"
+                            && std::ptr::eq(tree, self.tree)
+                            && self.foreign.definitions.contains_key(&parent))
+                    {
+                        current = parent;
+                    } else {
+                        return current;
+                    }
                 }
-                _ => return name,
+                _ => return current,
             }
         }
     }

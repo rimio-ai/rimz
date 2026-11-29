@@ -455,3 +455,95 @@ fn kindless_inheriting_subagent_widening_is_reported_and_unchanged_is_skipped() 
         "widening capabilities on a kindless inheriting row must mark tools widened: {general:?}"
     );
 }
+
+#[test]
+fn review_of_staged_pack_lists_embedded_workflow_profiles() {
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let staged = tempfile::tempdir().unwrap();
+    definition(home.path(), "claude", "");
+    for root in [source.path(), staged.path()] {
+        write(
+            root,
+            "rimz-packs.toml",
+            "[[pack]]\nname = 'crew'\ndescription = 'Crew'\npath = '.'\n",
+        );
+    }
+    write(staged.path(), "workflows/ship/workflow.js", "");
+    write(
+        staged.path(),
+        "workflows/ship/agents/triager.md",
+        "---\ndescription: Triager\nagent: claude\nmode: auto\ntools: [Read]\n---\nTriage.",
+    );
+    write(
+        staged.path(),
+        "workflows/ship/subagents/helper.md",
+        "---\ndescription: Helper\nagent: claude\ntools: [Read]\n---\nHelp.",
+    );
+    crate::packs::install(home.path(), source.path()).unwrap();
+    let before = crate::packs::resolve(home.path());
+    let mut after = before.clone();
+    after.packs[0].root = staged.path().to_owned();
+    let machine = super::super::super::MachineConfig::default();
+    let review = compare(
+        home.path(),
+        super::super::SkillCheck::Skip,
+        &machine,
+        &before,
+        &after,
+    );
+    let names: Vec<_> = review
+        .profiles
+        .iter()
+        .map(|profile| profile.name.as_str())
+        .collect();
+    assert_eq!(names, ["ship~helper", "ship~triager"]);
+
+    // A broken embedded definition folds into the workflow item's fate and pack problems.
+    write(
+        staged.path(),
+        "workflows/ship/workflow.js",
+        "export const meta = { name: 'ship', description: 'Ship it' }\nreturn 1\n",
+    );
+    write(
+        staged.path(),
+        "workflows/ship/agents/broken.md",
+        "---\ndescription: Broken\nagent: nonexistent_parent\n---\nBroken.",
+    );
+    let review = compare(
+        home.path(),
+        super::super::SkillCheck::Skip,
+        &machine,
+        &before,
+        &after,
+    );
+    let pack = &review.inventory.packs[0];
+    let ship = pack
+        .items
+        .iter()
+        .find(|item| item.kind == crate::packs::ItemType::Workflows && item.name == "ship")
+        .expect("ship workflow item");
+    assert!(
+        matches!(
+            &ship.fate,
+            crate::packs::ItemFate::Failed { message }
+                if message.contains("agents/broken.md") && message.contains("nonexistent_parent")
+        ),
+        "expected workflow item to carry embedded definition failure: {:?}",
+        ship.fate
+    );
+    assert_eq!(
+        pack.counts.get(&crate::packs::ItemType::Workflows),
+        Some(&0),
+        "{:?}",
+        pack.counts
+    );
+    assert!(
+        pack.problems.iter().any(|problem| {
+            problem.path.ends_with("workflows/ship/agents/broken.md")
+                && problem.message.contains("nonexistent_parent")
+        }),
+        "expected broken embedded file in pack problems: {:?}",
+        pack.problems
+    );
+}

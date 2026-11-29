@@ -727,12 +727,88 @@ pub fn check_child_permission_mode(
     Err(ChildPermissionErr::Resume { child, parent })
 }
 
+/// Which workflow-embedded profile names (`<workflow>~<name>`) a launch doorway admits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmbeddedAdmission<'a> {
+    /// No embedded name is admitted.
+    #[default]
+    None,
+    /// Only names embedded in this workflow (`<workflow>~<name>`).
+    Workflow(&'a str),
+    /// Any stored embedded name.
+    Any,
+}
+
+impl EmbeddedAdmission<'_> {
+    fn admits(self, workflow: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Workflow(allowed) => allowed == workflow,
+            Self::Any => true,
+        }
+    }
+
+    /// Refuses `word` if it carries `~` outside what this admission value allows.
+    pub(crate) fn check_word(self, word: &str) -> std::result::Result<(), String> {
+        let word = word.trim();
+        if !word.contains('~') {
+            return Ok(());
+        }
+        let base = crate::harness::spec::fast_suffix_base(word).unwrap_or(word);
+        if let Some((workflow, _)) = crate::config::split_embedded_profile(base) {
+            if self.admits(workflow) {
+                return Ok(());
+            }
+            return Err(format!(
+                "`{word}` is an embedded profile of workflow `{workflow}`; only workflow \
+                 `{workflow}`'s own launches can use it"
+            ));
+        }
+        if matches!(self, Self::Any) {
+            return Ok(());
+        }
+        Err(format!(
+            "`{word}` uses `~`, which is reserved for workflow-embedded profiles"
+        ))
+    }
+
+    /// Refuses any word in `spec` that carries `~` outside what this admission value allows.
+    fn check_spec(self, spec: &str) -> std::result::Result<(), String> {
+        let spec = spec.trim();
+        if !spec.contains('~') {
+            return Ok(());
+        }
+        for cell in spec.split([',', '+', '/']) {
+            for token in cell.split([':', '#']) {
+                self.check_word(token)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_launch(
+        self,
+        spec: Option<&str>,
+        agent_override: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        if let Some(spec) = spec {
+            self.check_spec(spec)?;
+        }
+        if let Some(agent) = agent_override {
+            self.check_word(agent)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveLaunchError {
     #[error(transparent)]
     Layout(#[from] crate::harness::spec::LayoutErr),
     #[error(transparent)]
     Effective(#[from] crate::config::effective::EffectiveConfigErr),
+    #[error("{0}")]
+    Embedded(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -885,12 +961,14 @@ pub fn check_subagent_profile_spec(
     launch: &crate::config::effective::LaunchAgents,
     commands: &crate::config::CommandsConfig,
     spec: Option<&str>,
+    embedded: EmbeddedAdmission<'_>,
 ) -> Result<()> {
     const TAKES: &str =
         "--subagent-profile takes one profile name defined under [subagents.profiles]";
     let Some(spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
         bail!("{TAKES}; name one (`rimz subagents profiles` lists them)");
     };
+    embedded.check_spec(spec).map_err(anyhow::Error::msg)?;
     if launch
         .subagent_profiles
         .0
@@ -916,9 +994,10 @@ pub fn check_subagent_profile_spec(
         "is an [agents.commands] entry"
     } else if crate::harness::spec::is_cell_word(spec, &launch.subagent_profiles, commands) {
         "is a built-in cell or a kind or profile variant, not a profile name"
-    } else if !spec
-        .chars()
-        .all(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_'))
+    } else if crate::config::split_embedded_profile(spec).is_none()
+        && !spec
+            .chars()
+            .all(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_'))
     {
         "is not a single profile name"
     } else {
@@ -934,8 +1013,12 @@ pub fn resolve_launch(
     commands: &crate::config::CommandsConfig,
     spec: Option<&str>,
     selection: &crate::config::Selection,
+    embedded: EmbeddedAdmission<'_>,
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
     let agent_override = selection.agent_name();
+    embedded
+        .check_launch(spec, agent_override)
+        .map_err(ResolveLaunchError::Embedded)?;
     launch.block_set_failure()?;
     if let Some(raw) = spec.map(str::trim).filter(|raw| !raw.is_empty())
         && !commands.0.contains_key(raw)
@@ -1175,6 +1258,7 @@ pub fn plan_supervised_launch(
     effective: crate::config::effective::LaunchAgents,
     login: impl Fn(&AgentKind) -> crate::store::writer::LaunchLogin,
     warnings: &mut Vec<LaunchFinalizeWarning>,
+    embedded: EmbeddedAdmission<'_>,
 ) -> Result<SupervisedLaunch> {
     let scope = if request.subagent || request.subagent_profile {
         crate::config::effective::ProfileScope::Subagents
@@ -1183,7 +1267,7 @@ pub fn plan_supervised_launch(
     };
     let commands = &machine_config.agents.commands;
     if request.subagent_profile {
-        check_subagent_profile_spec(&effective, commands, Some(&request.spec))?;
+        check_subagent_profile_spec(&effective, commands, Some(&request.spec), embedded)?;
     }
     let mut spec = Cow::Borrowed(request.spec.as_str());
     let mut inferred_lane = None;
@@ -1247,7 +1331,14 @@ pub fn plan_supervised_launch(
         selection =
             selection.availability(move |kind, model| availability.unavailable(kind, model));
     }
-    let mut resolved = resolve_launch(&effective, scope, commands, Some(&spec), &selection)?;
+    let mut resolved = resolve_launch(
+        &effective,
+        scope,
+        commands,
+        Some(&spec),
+        &selection,
+        embedded,
+    )?;
     reject_prompt_that_looks_like_spec(
         Some(&spec),
         Some(&request.prompt),

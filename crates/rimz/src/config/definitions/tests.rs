@@ -2829,6 +2829,7 @@ fn missing_trees_and_documentation_are_not_definitions() {
         "traits/AGENTS.md",
         "traits/CLAUDE.md",
         "traits/README.md",
+        "workflows",
     ]
     .into_iter()
     .map(|path| root.path().join(path))
@@ -2900,7 +2901,7 @@ fn bases_are_emitted_in_both_namespaces_with_sources() {
         );
         assert!(tool_args(&loaded, kind).is_empty());
     }
-    assert_eq!(source_paths(root.path()).len(), 7);
+    assert_eq!(source_paths(root.path()).len(), 8);
 }
 
 #[test]
@@ -8210,6 +8211,7 @@ fn resolve_synthetic_rows(
             Definition {
                 path: path(name),
                 pack: None,
+                workflow: None,
                 body: String::new(),
                 frontmatter,
                 extras,
@@ -9686,6 +9688,226 @@ fn model_inherit_loads_in_subagents_only_and_flows_along_chains() {
 }
 
 #[test]
+fn embedded_definitions_inherit_shared_own_name_and_sibling_and_qualify_own_subagents() {
+    let root = fixture();
+    definition(
+        root.path(),
+        "subagents/shared_child.md",
+        "agent: claude\ntools: [Read]",
+        "Shared child.",
+    );
+    definition(
+        root.path(),
+        "subagents/only_shared.md",
+        "agent: claude\ntools: [Read]",
+        "Only shared.",
+    );
+    definition(
+        root.path(),
+        "agents/shared_parent.md",
+        "agent: claude\ntools: [Read]\nsubagents: [shared_child]",
+        "Shared parent.",
+    );
+    definition(
+        root.path(),
+        "agents/reviewer.md",
+        "agent: claude\ntools: [Read]\neffort: low",
+        "Shared reviewer.",
+    );
+    definition(
+        root.path(),
+        "agents/helper.md",
+        "agent: claude\ntools: [Read]\neffort: low",
+        "Shared helper.",
+    );
+
+    write(root.path(), "workflows/land/workflow.js", "");
+    definition(
+        root.path(),
+        "workflows/land/subagents/child.md",
+        "agent: claude\ntools: [Read]",
+        "Embedded child.",
+    );
+    definition(
+        root.path(),
+        "workflows/land/subagents/shared_child.md",
+        "agent: claude\ntools: [Read]",
+        "Embedded namesake child.",
+    );
+    definition(
+        root.path(),
+        "workflows/land/agents/helper.md",
+        "agent: claude\ntools: [Read]\neffort: high",
+        "Embedded helper.",
+    );
+    // Own-name parent inherits shared `reviewer` (effort: low).
+    definition(
+        root.path(),
+        "workflows/land/agents/reviewer.md",
+        "agent: reviewer",
+        "Embedded reviewer.",
+    );
+    // Sibling embedded parent `helper` wins over shared `helper` (effort: high).
+    definition(
+        root.path(),
+        "workflows/land/agents/worker.md",
+        "agent: helper\nsubagents: [child, only_shared]",
+        "Embedded worker.",
+    );
+    // Inherited `subagents:` from shared parent stays shared even though workflow embeds `shared_child`.
+    definition(
+        root.path(),
+        "workflows/land/agents/heir.md",
+        "agent: shared_parent",
+        "Embedded heir.",
+    );
+    // `+child` qualifies the added entry while keeping inherited `shared_child` shared.
+    definition(
+        root.path(),
+        "workflows/land/agents/plus_heir.md",
+        "agent: shared_parent\nsubagents: [+child]",
+        "Embedded plus heir.",
+    );
+
+    let loaded = clean(root.path());
+    assert!(loaded.errors.is_empty(), "{:#?}", loaded.errors);
+    assert_eq!(
+        loaded.agent_profiles.0["land~reviewer"].effort.as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        loaded.agent_profiles.0["land~worker"].effort.as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        loaded.agent_profiles.0["land~worker"].subagents.as_deref(),
+        Some(&["land~child".to_owned(), "only_shared".to_owned()][..])
+    );
+    assert_eq!(
+        loaded.agent_profiles.0["land~heir"].subagents.as_deref(),
+        Some(&["shared_child".to_owned()][..])
+    );
+    assert_eq!(
+        loaded.agent_profiles.0["land~plus_heir"]
+            .subagents
+            .as_deref(),
+        Some(&["shared_child".to_owned(), "land~child".to_owned()][..])
+    );
+    assert!(loaded.subagent_profiles.0.contains_key("land~child"));
+    assert!(loaded.subagent_profiles.0.contains_key("land~shared_child"));
+    let origin = loaded
+        .sources
+        .profile_origin(ProfileScope::Agents, "land~worker")
+        .expect("embedded origin");
+    assert_eq!(
+        origin,
+        &DefinitionOrigin::Workflow {
+            workflow: "land".to_owned(),
+            inherits: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(origin).unwrap(),
+        serde_json::json!({"origin": "workflow", "workflow": "land"})
+    );
+}
+
+#[test]
+fn embedded_definition_failure_is_isolated_and_rejects_bad_names_and_duplicates() {
+    let root = fixture();
+    definition(
+        root.path(),
+        "agents/broken.md",
+        "agent: claude\ntools: [Read]",
+        "Healthy shared namesake.",
+    );
+    definition(
+        root.path(),
+        "agents/dup.md",
+        "agent: claude\ntools: [Read]",
+        "Healthy shared dup.",
+    );
+    write(root.path(), "workflows/land/workflow.js", "");
+    // Broken embedded file alongside healthy shared namesake.
+    definition(
+        root.path(),
+        "workflows/land/agents/broken.md",
+        "agent: nosuch",
+        "Broken embedded.",
+    );
+    // Cross-tree duplicate inside one workflow.
+    definition(
+        root.path(),
+        "workflows/land/agents/dup.md",
+        "agent: claude\ntools: [Read]",
+        "Agent dup.",
+    );
+    definition(
+        root.path(),
+        "workflows/land/subagents/dup.md",
+        "agent: claude\ntools: [Read]",
+        "Subagent dup.",
+    );
+    // Kind, alias, variant, and reserved names refused like pack definitions.
+    for bad in ["claude", "agy", "opencode-mini", "term"] {
+        definition(
+            root.path(),
+            &format!("workflows/land/agents/{bad}.md"),
+            "agent: claude\ntools: [Read]",
+            "Bad name.",
+        );
+    }
+    // Odd workflow folder name fails its embedded files, naming the folder and rename.
+    write(root.path(), "workflows/bad.name/workflow.js", "");
+    definition(
+        root.path(),
+        "workflows/bad.name/agents/worker.md",
+        "agent: claude\ntools: [Read]",
+        "Odd folder.",
+    );
+
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    // No set-wide failure: shared namesakes and unrelated profiles load cleanly.
+    assert!(
+        machine.unattributed_definition_failure().is_none(),
+        "{:?}",
+        machine.unattributed_definition_failure()
+    );
+    assert!(machine.agents.profiles.0.contains_key("broken"));
+    assert!(machine.agents.profiles.0.contains_key("dup"));
+    assert!(machine.agents.profiles.0.contains_key("claude"));
+    for key in [
+        "land~broken",
+        "land~dup",
+        "land~claude",
+        "land~agy",
+        "land~opencode-mini",
+        "land~term",
+    ] {
+        assert!(!machine.agents.profiles.0.contains_key(key), "{key}");
+        assert!(!machine.subagents.profiles.0.contains_key(key), "{key}");
+        assert!(
+            machine.definition_failure_for(key).is_some(),
+            "missing failure detail for {key}"
+        );
+    }
+    let odd_path = root.path().join("workflows/bad.name/agents/worker.md");
+    let odd_err = machine
+        .notices
+        .definition_errors
+        .iter()
+        .find(|error| error.path == odd_path)
+        .expect("odd workflow folder error");
+    assert!(
+        odd_err.message.contains("bad.name") && odd_err.message.contains("rename"),
+        "{}",
+        odd_err.message
+    );
+}
+
+#[test]
 fn definition_source_writes_engine_and_build_clears_stale_inherit_model() {
     let root = fixture();
     write(
@@ -9743,5 +9965,247 @@ fn definition_source_writes_engine_and_build_clears_stale_inherit_model() {
     assert!(
         !built.definition.as_ref().unwrap().inherits_model(),
         "retained definition must not carry a stale inherit_model marker from base"
+    );
+}
+
+#[test]
+fn written_tilde_reference_is_refused_in_definitions_and_teams() {
+    let root = fixture();
+    definition(
+        root.path(),
+        "agents/lead.md",
+        "agent: claude\ntools: [Read]",
+        "Lead.",
+    );
+    write(root.path(), "workflows/land/workflow.js", "");
+    definition(
+        root.path(),
+        "workflows/land/agents/triager.md",
+        "agent: claude\ntools: [Read]",
+        "Triager.",
+    );
+    definition(
+        root.path(),
+        "workflows/land/subagents/helper.md",
+        "agent: claude\ntools: [Read]",
+        "Helper.",
+    );
+    // 1. Definition `agent:` (shared and embedded).
+    definition(
+        root.path(),
+        "agents/bad_parent.md",
+        "agent: land~triager\ntools: [Read]",
+        "Bad parent.",
+    );
+    definition(
+        root.path(),
+        "workflows/land/agents/bad_self_parent.md",
+        "agent: land~triager\ntools: [Read]",
+        "Bad self parent.",
+    );
+    // 2. Definition `subagents:` (plain and `+`).
+    definition(
+        root.path(),
+        "agents/bad_sub.md",
+        "agent: claude\ntools: [Read]\nsubagents: [land~helper]",
+        "Bad sub.",
+    );
+    definition(
+        root.path(),
+        "agents/bad_plus_sub.md",
+        "agent: claude\ntools: [Read]\nsubagents: [+land~helper]",
+        "Bad plus sub.",
+    );
+    // 3. Team `roles:` and `layout:`.
+    write(
+        root.path(),
+        "teams/bad_role.md",
+        "---\nleader: lead\nstages: [Work]\nroles:\n  - agent: land~triager\n    role: lead\n    owns: [Work]\n---\nBody.",
+    );
+    write(
+        root.path(),
+        "teams/bad_layout.md",
+        "---\nleader: lead\nstages: [Work]\nlayout: lead, land~triager\nroles:\n  - agent: lead\n    role: lead\n    owns: [Work]\n---\nBody.",
+    );
+
+    let loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        None,
+    );
+    assert!(loaded.agent_profiles.0.contains_key("land~triager"));
+    assert!(loaded.subagent_profiles.0.contains_key("land~helper"));
+    for (rel, needle) in [
+        ("agents/bad_parent.md", "land~triager"),
+        ("workflows/land/agents/bad_self_parent.md", "land~triager"),
+        ("agents/bad_sub.md", "land~helper"),
+        ("agents/bad_plus_sub.md", "land~helper"),
+        ("teams/bad_role.md", "land~triager"),
+        ("teams/bad_layout.md", "land~triager"),
+    ] {
+        let path = root.path().join(rel);
+        let error = loaded
+            .errors
+            .iter()
+            .find(|error| error.path == path)
+            .unwrap_or_else(|| panic!("expected refusal for {rel}; errors: {:#?}", loaded.errors));
+        assert!(
+            error.message.contains(needle) && error.message.contains("cannot be referenced"),
+            "{rel}: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn embedded_pack_workflow_exclusions_overrides_and_conflicts_contribute_no_row() {
+    let root = fixture();
+    let source = tempfile::tempdir().unwrap();
+    write(
+        source.path(),
+        "rimz-packs.toml",
+        "[[pack]]\nname = 'crew'\ndescription = 'Crew'\npath = 'crew'\n\
+         [[pack]]\nname = 'tools'\ndescription = 'Tools'\npath = 'tools'\n",
+    );
+    for (rel, fields) in [
+        ("crew/workflows/ship/workflow.js", ""),
+        ("crew/workflows/mine/workflow.js", ""),
+        ("crew/workflows/dropped/workflow.js", ""),
+        ("crew/workflows/both/workflow.js", ""),
+        ("tools/workflows/both/workflow.js", ""),
+    ] {
+        write(source.path(), rel, fields);
+    }
+    for rel in [
+        "crew/workflows/ship/agents/triager.md",
+        "crew/workflows/mine/agents/pack_only.md",
+        "crew/workflows/dropped/agents/excluded_row.md",
+        "crew/workflows/both/agents/conflict_crew.md",
+        "tools/workflows/both/agents/conflict_tools.md",
+    ] {
+        definition(
+            source.path(),
+            rel,
+            "agent: claude\ntools: [Read]",
+            "Pack embedded.",
+        );
+    }
+    // Home overrides `mine` with its own embedded definition.
+    write(root.path(), "workflows/mine/workflow.js", "");
+    definition(
+        root.path(),
+        "workflows/mine/agents/home_only.md",
+        "agent: claude\ntools: [Read]",
+        "Home embedded.",
+    );
+
+    crate::packs::install(root.path(), source.path()).unwrap();
+    crate::packs::exclude(
+        root.path(),
+        &"crew".parse().unwrap(),
+        &crate::packs::ExclusionTarget::Item(crate::packs::ItemKey {
+            kind: crate::packs::ItemType::Workflows,
+            name: "dropped".into(),
+        }),
+    )
+    .unwrap();
+
+    let loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        None,
+    );
+    assert!(loaded.agent_profiles.0.contains_key("ship~triager"));
+    assert!(loaded.agent_profiles.0.contains_key("mine~home_only"));
+    for absent in [
+        "mine~pack_only",
+        "dropped~excluded_row",
+        "both~conflict_crew",
+        "both~conflict_tools",
+    ] {
+        assert!(!loaded.agent_profiles.0.contains_key(absent), "{absent}");
+    }
+}
+
+#[test]
+fn embedded_workflow_definition_changes_source_paths_and_config_stamp() {
+    let root = fixture();
+    write(root.path(), "workflows/land/workflow.js", "");
+    let before_paths = source_paths(root.path());
+    let before_stamp =
+        crate::config::ConfigStamp::from_inputs(&root.path().join("config.toml"), root.path());
+
+    definition(
+        root.path(),
+        "workflows/land/agents/triager.md",
+        "agent: claude\ntools: [Read]",
+        "Triager.",
+    );
+    let after_paths = source_paths(root.path());
+    let after_stamp =
+        crate::config::ConfigStamp::from_inputs(&root.path().join("config.toml"), root.path());
+    let file = root.path().join("workflows/land/agents/triager.md");
+    assert!(!before_paths.contains(&file));
+    assert!(after_paths.contains(&file));
+    assert_ne!(before_stamp, after_stamp);
+}
+
+#[test]
+fn embedded_written_subagents_list_claims_workflow_agent_tree_names_over_shared_subagents() {
+    let root = fixture();
+    definition(
+        root.path(),
+        "subagents/reviewer.md",
+        "agent: claude\ntools: [Read]",
+        "Shared reviewer subagent.",
+    );
+    write(root.path(), "workflows/land/workflow.js", "");
+    definition(
+        root.path(),
+        "workflows/land/agents/reviewer.md",
+        "agent: claude\ntools: [Read]",
+        "Embedded agent reviewer.",
+    );
+    definition(
+        root.path(),
+        "workflows/land/agents/triager.md",
+        "agent: claude\ntools: [Read]\nsubagents: [reviewer]",
+        "Triager listing an agent-tree name as a subagent.",
+    );
+
+    let loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        None,
+    );
+    assert!(
+        !loaded.agent_profiles.0.contains_key("land~triager"),
+        "triager must fail when `reviewer` resolves to workflow agent-tree `land~reviewer`"
+    );
+    assert!(loaded.failed.contains_key("land~triager"));
+    let triager_path = root.path().join("workflows/land/agents/triager.md");
+    let err = loaded
+        .errors
+        .iter()
+        .find(|error| error.path == triager_path)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected error for triager.md; errors: {:#?}",
+                loaded.errors
+            )
+        });
+    assert!(
+        err.message.contains("land~reviewer"),
+        "expected error naming `land~reviewer`: {}",
+        err.message
     );
 }

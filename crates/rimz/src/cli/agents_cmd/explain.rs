@@ -126,6 +126,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
                 &effective,
                 &machine.agents.commands,
                 Some(&args.target),
+                rimz::harness::plan::EmbeddedAdmission::Any,
             )?;
             ProfileScope::Subagents
         } else {
@@ -144,6 +145,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             channel.as_deref().filter(|_| !args.subagent_profile),
             false,
             Some((&runtime, &state)),
+            rimz::harness::plan::EmbeddedAdmission::Any,
         )?;
         warnings.extend(finalized.warnings.iter().map(ToString::to_string));
         let resolved = finalized.resolved;
