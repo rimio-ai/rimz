@@ -149,11 +149,12 @@ The name filters in `.config/nextest.toml` set a test's profile, and neither its
 Each xtask invocation builds a sandbox for the suite before it starts a test process:
 
 - It replaces HOME and every XDG root with disposable directories, and gives tmux and Zellij private server namespaces.
+- It writes `~/.tmux.conf` with `set -g default-shell /bin/sh` under its disposable HOME, so tmux servers born in-process run default panes on `/bin/sh` rather than the host or passwd shell. Manual sandboxes (`cargo xtask sandbox`) leave `~/.tmux.conf` unwritten and keep the caller's shell.
 - It mirrors its RimZ and XDG roots into `RIMZ_UNIT_TEST_RIMZ_HOME`, `RIMZ_UNIT_TEST_XDG_CONFIG_HOME`, `RIMZ_UNIT_TEST_XDG_DATA_HOME`, `RIMZ_UNIT_TEST_XDG_CACHE_HOME`, `RIMZ_UNIT_TEST_XDG_STATE_HOME`, and `RIMZ_UNIT_TEST_XDG_RUNTIME_DIR`. Library unit tests read only these keys and ignore the production root keys. With none set, a unit test uses per-process temp roots.
 - It points `RIMZ_CODEX_BIN` at a path it never creates, so a test process and every session it births in-process read codex as not installed.
 - It exports `RIMZ_PRICING_OFFLINE=1`, which keeps in-process spending walks off live pricing lists. A test that needs prices seeds its own fixture cache.
 - It points `RIMZ_TEST_PRESSURE_ROOT` at a missing directory, so no test reads the host's PSI. A pressure test supplies its own fixture root.
-- It drops `NO_COLOR` and the ambient room session keys (`RIMZ_*` except build and test inputs, `TMUX*`, `ZELLIJ*`, and provider homes), and keeps the keys the sandbox sets.
+- It drops `NO_COLOR`, the shell startup keys (`ENV`, `BASH_ENV`, and `ZDOTDIR`), and the ambient room session keys (`RIMZ_*` except build and test inputs, `TMUX*`, `ZELLIJ*`, and provider homes), keeping the keys the sandbox sets and leaving `SHELL` untouched.
 - It removes git's repository-local variables (those `git rev-parse --local-env-vars` lists) from test processes and loop tests. This keeps fixture git inside its fixtures under `git rebase --exec` in a linked worktree.
 - It pins `CARGO_HOME` and `RUSTUP_HOME` to their host values before it replaces HOME, or to the host HOME's `.cargo` and `.rustup` when they are unset, so cargo and rustup keep the host toolchain.
 
