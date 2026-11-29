@@ -169,6 +169,27 @@ fn only_a_test_sandbox_exports_unit_test_roots_and_its_runs_keep_them() {
 }
 
 #[test]
+fn only_a_test_sandbox_pins_tmux_default_shell_in_home() {
+    let workspace = TempDir::new().unwrap();
+    let sandbox = HostSandbox::for_tests(workspace.path()).unwrap();
+    let tmux_conf = sandbox.env["HOME"].join(".tmux.conf");
+    assert_eq!(
+        std::fs::read_to_string(&tmux_conf).ok().as_deref(),
+        Some("set -g default-shell /bin/sh\n"),
+        "test sandbox must pin tmux default-shell in {}",
+        tmux_conf.display(),
+    );
+
+    let manual = HostSandbox::for_manual_command().unwrap();
+    let manual_tmux_conf = manual.env["HOME"].join(".tmux.conf");
+    assert!(
+        !manual_tmux_conf.exists(),
+        "manual sandbox must not write {}",
+        manual_tmux_conf.display(),
+    );
+}
+
+#[test]
 fn skip_records_group_distinct_tests_by_reason() {
     let records = "\
 journey::sandbox::b\tAF_UNIX bind is forbidden in this sandbox
@@ -303,7 +324,9 @@ fn session_key_covers_identity_and_mux_routing() {
     for key in ["RIMZ_WORKSPACE_ID", "TMUX", "TMUX_TMPDIR", "ZELLIJ_PANE_ID"] {
         assert!(session_key(OsStr::new(key)), "{key}");
     }
-    assert!(!session_key(OsStr::new("PATH")));
+    for key in ["PATH", "SHELL", "ENV", "BASH_ENV", "ZDOTDIR"] {
+        assert!(!session_key(OsStr::new(key)), "{key}");
+    }
 }
 
 #[test]
@@ -323,6 +346,10 @@ fn test_env_drops_room_session_keys_but_keeps_sandbox_and_build_inputs() {
         "CODEX_HOME",
         "CLAUDE_CONFIG_DIR",
         "PI_CODING_AGENT_SESSION_DIR",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "SHELL",
         "PATH",
     ]
     .map(std::ffi::OsString::from);
@@ -337,6 +364,9 @@ fn test_env_drops_room_session_keys_but_keeps_sandbox_and_build_inputs() {
             "CODEX_HOME",
             "CLAUDE_CONFIG_DIR",
             "PI_CODING_AGENT_SESSION_DIR",
+            "ENV",
+            "BASH_ENV",
+            "ZDOTDIR",
         ]
     );
 }

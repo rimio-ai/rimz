@@ -2248,7 +2248,7 @@ fn cohort_resume_selects_closed_profile_parent_over_live_child_and_dead_placehol
         command
             .current_dir(&worktree)
             .env("PATH", path_with_front(&agent_bin))
-            .env("SHELL", "/definitely/not/a/shell")
+            .env("RIMZ_USER_SHELL", "/definitely/not/a/shell")
             .env("RIMZ_TEST_AGENT_ARGV", &argv_path)
             .env("RIMZ_TEST_AGENT_READY", &ready)
             .args(["--mux", "tmux", "agents", "astra", "--continue"])
@@ -2464,7 +2464,7 @@ fn fresh_cohort_relaunch_preserves_dirty_checkout_and_does_not_duplicate_live_ag
         let mut command = env.rimz();
         command
             .env("PATH", path_with_front(&agent_bin))
-            .env("SHELL", "/definitely/not/a/shell")
+            .env("RIMZ_USER_SHELL", "/definitely/not/a/shell")
             .env("RIMZ_TEST_RIMZ_BIN", env.rimz_bin())
             .args(["--mux", "tmux", "agents", "claude,claude", "-w", "fresh"]);
         command
@@ -2863,7 +2863,7 @@ fn existing_managed_cross_repo_clean_worktree_enters_after_consent() {
         .args(["--mux", "tmux", "agents", "claude", "-w", "demo"])
         .env("PATH", path_with_front(&agent_bin))
         .env(
-            "SHELL",
+            "RIMZ_USER_SHELL",
             crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]),
         );
     let server = TmuxServer::in_runtime_root(&env.runtime_root);
@@ -2957,7 +2957,7 @@ fn supervised_existing_enters_existing_worktree() {
         ])
         .env("PATH", path_with_front(&bin))
         .env(
-            "SHELL",
+            "RIMZ_USER_SHELL",
             crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]),
         );
     let server = TmuxServer::in_runtime_root(&env.runtime_root);
@@ -3025,7 +3025,7 @@ fn managed_worktree_prompt(dirty: bool, answer: &str, success: bool, held: bool)
         .args(["--mux", "tmux", "agents", "claude", "-w", "demo"])
         .env("PATH", path_with_front(&agent_bin))
         .env(
-            "SHELL",
+            "RIMZ_USER_SHELL",
             crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]),
         );
     let server = TmuxServer::in_runtime_root(&env.runtime_root);
@@ -3210,7 +3210,7 @@ fn existing_unmanaged_worktree_launch(doorway: &str, spec: &str) {
         let mut command = env.rimz();
         command
             .env("PATH", path_with_front(&agent_bin))
-            .env("SHELL", "/definitely/not/a/shell")
+            .env("RIMZ_USER_SHELL", "/definitely/not/a/shell")
             .args(["--mux", "tmux", doorway, spec, "-w", "existing"]);
         command
     };

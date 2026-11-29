@@ -97,6 +97,11 @@ impl HostSandbox {
     pub(crate) fn for_tests(workspace_root: &Path) -> Result<Self> {
         let git_local_env = git_local_env()?;
         let mut sandbox = Self::new()?;
+        std::fs::write(
+            sandbox.env["HOME"].join(".tmux.conf"),
+            "set -g default-shell /bin/sh\n",
+        )
+        .context("writing sandbox tmux config")?;
         sandbox.trust_workspace_for_git(workspace_root, &git_local_env)?;
         sandbox.git_local_env = Some(git_local_env);
         let skip_log = sandbox.root.join("skipped-tests");
@@ -208,14 +213,16 @@ impl HostSandbox {
             .collect()
     }
 
-    /// Keys a test run drops from the inherited environment: `NO_COLOR`, plus
-    /// every ambient room session key (see [`session_key`]) and git's
-    /// repository-local variables. This keeps fixture git out of the caller's
-    /// repository under `git rebase --exec`, and keeps in-process tests off the
-    /// supervised branch selected by an ambient `RIMZ_RUN_ID` or identity pin.
-    /// Keys the sandbox sets itself, build-script inputs, and test overrides
-    /// survive: removals apply after the sandbox env, and dropping a build
-    /// input would change the binary.
+    /// Keys a test run drops from the inherited environment: `NO_COLOR`, every
+    /// ambient room session key (see [`session_key`]), shell startup file keys
+    /// (`ENV`, `BASH_ENV`, `ZDOTDIR`), and git's repository-local variables.
+    /// This keeps fixture git out of the caller's repository under
+    /// `git rebase --exec`, keeps in-process tests off the supervised branch
+    /// selected by an ambient `RIMZ_RUN_ID` or identity pin, and stops
+    /// in-process mux panes from sourcing host shell startup files. Keys the
+    /// sandbox sets itself, build-script inputs, and test overrides survive:
+    /// removals apply after the sandbox env, and dropping a build input would
+    /// change the binary.
     pub(crate) fn removed_test_env(&self) -> Result<Vec<String>> {
         let local = match &self.git_local_env {
             Some(local) => local.clone(),
@@ -612,6 +619,11 @@ const BUILD_INPUT_ENV: [&str; 4] = [
 /// room session: the park budget and the live web tier's Chromium override.
 const TEST_INPUT_ENV: [&str; 2] = ["RIMZ_TEST_PARK_BUDGET_MIB", "RIMZ_TEST_BROWSER"];
 
+/// Shell startup overrides a test run drops so in-process mux servers and their
+/// `/bin/sh` login panes never source the host's shell profiles. Kept outside
+/// [`session_key`] so a manual sandbox preserves the caller's startup files.
+const SHELL_STARTUP_ENV: [&str; 3] = ["ENV", "BASH_ENV", "ZDOTDIR"];
+
 pub(crate) fn git_local_env() -> Result<Vec<String>> {
     let output = Command::new("git")
         .args(["rev-parse", "--local-env-vars"])
@@ -640,7 +652,11 @@ fn test_removed_env(
     removed.extend(
         ambient
             .filter_map(|key| key.into_string().ok())
-            .filter(|key| session_key(OsStr::new(key)) || git_local_env.contains(key))
+            .filter(|key| {
+                session_key(OsStr::new(key))
+                    || SHELL_STARTUP_ENV.contains(&key.as_str())
+                    || git_local_env.contains(key)
+            })
             .filter(|key| {
                 !sandbox.contains_key(key.as_str())
                     && !BUILD_INPUT_ENV.contains(&key.as_str())
