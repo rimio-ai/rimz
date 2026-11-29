@@ -322,6 +322,51 @@ fn tab_view_width_needs_a_sibling_extent() {
         "the first sidebar pane cannot prove the tab viewport",
     );
     assert_eq!(tab_view_cols(&panes, 0), Some(320));
+
+    let mut without_rects = panes;
+    for pane in &mut without_rects {
+        pane.pane_x = None;
+        pane.pane_columns = None;
+    }
+    assert_eq!(
+        tab_view_cols(&without_rects, 0),
+        None,
+        "a tab whose panes carry no rectangles proves no width",
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::RuntimePaths::under(
+        crate::ids::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    runtime.ensure_dirs().unwrap();
+    let stamp = crate::utils::time::unix_now_ms();
+    let cache = PaneTopologyCache {
+        session_name: "rimz-test".to_owned(),
+        produced_at_ms: stamp,
+        writer: None,
+        focused_pane: None,
+        clients_withheld: false,
+        clients: Some(serde_json::from_value(one_width_client()).unwrap()),
+        panes: without_rects,
+    };
+    crate::mux::zellij::pane_topology::write_pane_topology_cache(&runtime, &cache).unwrap();
+    let mut memo = WidthMemo::default();
+    let err = memo
+        .step(
+            &runtime,
+            "rimz-test",
+            &PaneId::from_parts(MuxName::Zellij, "terminal_1"),
+            stamp,
+            Some(stamp),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("tab 0 has no tiled topology width"),
+        "unexpected error for tab without rectangles: {err}",
+    );
 }
 
 #[test]

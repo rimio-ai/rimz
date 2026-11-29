@@ -1283,11 +1283,19 @@ impl LoopState {
             SidebarEvent::PanesChanged => Some(StructuralChange::Topology),
             _ => None,
         };
+        let panes_observed_at_ms = envelope.panes_observed_at_ms;
         if let Some(change) = structural {
-            let observed_at_ms = envelope.panes_observed_at_ms.unwrap_or(sent_at_ms);
+            let observed_at_ms = panes_observed_at_ms.unwrap_or(sent_at_ms);
             let measured = terminal.size().ok().map(|size| size.width);
             self.pane.width_control.note_structural(
                 change,
+                observed_at_ms,
+                measured,
+                &self.pane.diag,
+            );
+        } else if let Some(observed_at_ms) = panes_observed_at_ms {
+            let measured = terminal.size().ok().map(|size| size.width);
+            self.pane.width_control.note_topology_observation(
                 observed_at_ms,
                 measured,
                 &self.pane.diag,

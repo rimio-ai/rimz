@@ -380,6 +380,8 @@ pub(super) struct WidthController {
     siblings_stable_since_ms: Option<u64>,
     /// Latest roster or topology observation, guarding resize classification.
     structural_at_ms: Option<u64>,
+    /// A Zellij roster change whose width proof failed; paid once by the first later proof.
+    pending_roster_proof: bool,
     fullscreen_observed_at_ms: Option<u64>,
     idle_retry_deadline: Option<Instant>,
     baseline_probe_deadline: Option<Instant>,
@@ -417,6 +419,7 @@ impl WidthController {
             last_siblings: None,
             siblings_stable_since_ms: None,
             structural_at_ms: None,
+            pending_roster_proof: false,
             fullscreen_observed_at_ms: None,
             idle_retry_deadline: None,
             baseline_probe_deadline,
@@ -716,6 +719,27 @@ impl WidthController {
         }
     }
 
+    /// Record a topology-stamped non-structural wake (such as Zellij
+    /// `FocusChanged` or `CommandChanged`) as proof evidence for an owed
+    /// Zellij roster change. Does nothing when nothing is owed, leaving
+    /// `structural_at_ms` and drag classification untouched.
+    pub(super) fn note_topology_observation(
+        &mut self,
+        observed_at_ms: u64,
+        measured_cols: Option<u16>,
+        diag: &DiagSink,
+    ) -> bool {
+        if !self.pending_roster_proof {
+            return false;
+        }
+        self.note_structural(
+            StructuralChange::Topology,
+            observed_at_ms,
+            measured_cols,
+            diag,
+        )
+    }
+
     pub(super) fn note_structural(
         &mut self,
         change: StructuralChange,
@@ -723,25 +747,38 @@ impl WidthController {
         measured_cols: Option<u16>,
         diag: &DiagSink,
     ) -> bool {
-        self.structural_at_ms = Some(
-            self.structural_at_ms
-                .map_or(at_ms, |previous| previous.max(at_ms)),
-        );
-        if change == StructuralChange::Topology && self.baseline_probe_deadline.is_none() {
+        let latest_structural_ms = self
+            .structural_at_ms
+            .map_or(at_ms, |previous| previous.max(at_ms));
+        self.structural_at_ms = Some(latest_structural_ms);
+        if change == StructuralChange::Topology
+            && self.baseline_probe_deadline.is_none()
+            && !self.pending_roster_proof
+        {
             return true;
         }
-        if self.refresh_target(Some(at_ms), true).is_none() {
+        let floor = if self.pending_roster_proof {
+            latest_structural_ms
+        } else {
+            at_ms
+        };
+        if self.refresh_target(Some(floor), true).is_none() {
             if self.pane.is_some() {
+                if self.mux == MuxName::Zellij && change == StructuralChange::Roster {
+                    self.pending_roster_proof = true;
+                }
                 self.baseline_probe_deadline = Some(Instant::now() + FEEDBACK_TIMEOUT);
             }
             return false;
         }
         self.baseline_probe_deadline = None;
+        let owed = std::mem::take(&mut self.pending_roster_proof);
+        let roster = change == StructuralChange::Roster || owed;
         if let Some(cols) = measured_cols
             && self.convergence.needs_adjustment(cols)
-            && (change == StructuralChange::Roster || self.classification_deadline.is_none())
+            && (roster || self.classification_deadline.is_none())
         {
-            if change == StructuralChange::Roster {
+            if roster {
                 self.convergence.rearm();
             }
             self.observe(cols, SidebarWidthControlTrigger::Structural, diag);
@@ -905,6 +942,9 @@ impl WidthController {
             .structural_at_ms
             .map_or(self.started_at_ms, |at_ms| at_ms.max(self.started_at_ms));
         if self.refresh_target(Some(floor), true).is_some() {
+            if std::mem::take(&mut self.pending_roster_proof) {
+                self.convergence.rearm();
+            }
             self.observe(measured_cols, SidebarWidthControlTrigger::Backstop, diag);
             return true;
         }
@@ -955,6 +995,7 @@ impl WidthController {
         }
         self.classification_deadline = None;
         self.classification_resize_at_ms = None;
+        self.pending_roster_proof = false;
         let base_cols = self
             .convergence
             .target()

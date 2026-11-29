@@ -1636,6 +1636,132 @@ fn stamped_topology_event_proves_pending_width_before_the_next_wait() {
 }
 
 #[test]
+fn stamped_focus_event_pays_owed_roster_proof_and_ignores_unstamped_or_unowed() {
+    let mut rig = zellij_width_rig(crate::utils::time::unix_now_ms());
+    let t0 = crate::utils::time::unix_now_ms().saturating_add(10);
+    rig.terminal = Terminal::new(PaneBackend::captured(50, 24)).unwrap();
+    write_zellij_width_topology(&rig, 50, 200, t0);
+    rig.state
+        .pane
+        .width_control
+        .backstop(Some(50), Some(2), Some(t0), &rig.state.pane.diag);
+    assert_eq!(rig.state.pane.width_control.max_legit_cols(), 50);
+    assert!(width_nudge_triggers(&rig).is_empty());
+
+    // Close publish omits rectangles: PaneClosed fails its proof and owes a
+    // roster re-arm without stepping.
+    let close_at_ms = t0 + 10;
+    let empty_rect_topology = serde_json::from_value(serde_json::json!({
+        "session_name": "rimz-test",
+        "produced_at_ms": close_at_ms,
+        "clients_withheld": true,
+        "panes": [
+            {"id": 1, "stable_tab_id": 0, "tab_position": 0, "tab_viewed": true,
+             "title": "rimz-sidebar"},
+            {"id": 2, "stable_tab_id": 0, "tab_position": 0, "tab_viewed": true,
+             "title": "work"}
+        ]
+    }))
+    .unwrap();
+    crate::mux::zellij::pane_topology::write_pane_topology_cache(
+        &rig.runtime,
+        &empty_rect_topology,
+    )
+    .unwrap();
+    let close_envelope = width_event(
+        &rig,
+        SidebarEvent::PaneClosed {
+            pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_3"),
+        },
+        close_at_ms,
+    );
+    rig.state.on_event(&mut rig.terminal, close_envelope);
+    assert!(width_nudge_triggers(&rig).is_empty());
+
+    // Resize feedback arms drag classification while widened to 83 cols.
+    rig.terminal = Terminal::new(PaneBackend::captured(83, 24)).unwrap();
+    rig.state.pane.width_control.observe(
+        83,
+        crate::diag::record::SidebarWidthControlTrigger::ResizeFeedback,
+        &rig.state.pane.diag,
+    );
+    assert!(width_nudge_triggers(&rig).is_empty());
+
+    // Complete rectangles land, but an unstamped FocusChanged (such as tmux)
+    // must never pay the owed roster proof.
+    let refill_at_ms = close_at_ms + 100;
+    write_zellij_width_topology(&rig, 83, 200, refill_at_ms);
+    let unstamped_focus = SidebarEventEnvelope::new(
+        rig.ws.clone(),
+        Some("rimz-test".to_owned()),
+        refill_at_ms + 5,
+        SidebarEvent::FocusChanged {
+            focused: vec![PaneId::from_parts(MuxName::Zellij, "terminal_2")],
+            unfocused: Vec::new(),
+        },
+    );
+    assert_eq!(unstamped_focus.panes_observed_at_ms, None);
+    rig.state.on_event(&mut rig.terminal, unstamped_focus);
+    assert!(
+        width_nudge_triggers(&rig).is_empty(),
+        "an unstamped FocusChanged must not pay an owed roster proof",
+    );
+
+    // A topology-stamped FocusChanged pays the debt and steps immediately.
+    let stamped_focus = width_event(
+        &rig,
+        SidebarEvent::FocusChanged {
+            focused: vec![PaneId::from_parts(MuxName::Zellij, "terminal_2")],
+            unfocused: Vec::new(),
+        },
+        refill_at_ms,
+    );
+    rig.state.on_event(&mut rig.terminal, stamped_focus);
+    assert_eq!(
+        width_nudge_triggers(&rig),
+        vec![crate::diag::record::SidebarWidthControlTrigger::Structural],
+        "a topology-stamped FocusChanged must pay the owed roster proof at once",
+    );
+
+    // With nothing owed, a stamped FocusChanged leaves width control untouched
+    // and preserves a pending drag classification.
+    rig.state.pane.width_control.observe(
+        50,
+        crate::diag::record::SidebarWidthControlTrigger::ResizeFeedback,
+        &rig.state.pane.diag,
+    );
+    rig.terminal = Terminal::new(PaneBackend::captured(83, 24)).unwrap();
+    rig.state.pane.width_control.observe(
+        83,
+        crate::diag::record::SidebarWidthControlTrigger::ResizeFeedback,
+        &rig.state.pane.diag,
+    );
+    let classification_deadline = rig.state.pane.width_control.feedback_deadline();
+    assert!(classification_deadline.is_some());
+    let later_ms = refill_at_ms + 100;
+    write_zellij_width_topology(&rig, 83, 200, later_ms);
+    let later_focus = width_event(
+        &rig,
+        SidebarEvent::FocusChanged {
+            focused: vec![PaneId::from_parts(MuxName::Zellij, "terminal_2")],
+            unfocused: Vec::new(),
+        },
+        later_ms,
+    );
+    rig.state.on_event(&mut rig.terminal, later_focus);
+    assert_eq!(
+        width_nudge_triggers(&rig).len(),
+        1,
+        "a stamped FocusChanged with nothing owed must not issue a step",
+    );
+    assert_eq!(
+        rig.state.pane.width_control.feedback_deadline(),
+        classification_deadline,
+        "a stamped FocusChanged with nothing owed must preserve classification",
+    );
+}
+
+#[test]
 fn withheld_structural_event_uses_the_hosts_last_client_sample() {
     use crate::mux::zellij::pane_topology;
     let observed_at_ms = crate::utils::time::unix_now_ms();
