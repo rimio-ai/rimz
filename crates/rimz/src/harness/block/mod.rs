@@ -217,7 +217,7 @@ fn drop_field_null(field: &mut Value) {
 /// Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
 /// in its caller's checkout. A script's call resolves when a staying agent's session has closed,
 /// a rest's included, or when a `stay: false` agent's turn has ended. A script's call with a
-/// `worktree` starts fresh there whatever `fresh` it passes.
+/// `worktree` enters that worktree as it is, whatever `existing` it passes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
@@ -237,11 +237,11 @@ pub struct Agent {
     /// branches as its team does. For a pull request, name the tree `rimz worktree new --from-pr`
     /// made.
     pub worktree: Option<String>,
-    /// `worktree` only: start a new session in a closed worktree that holds work (uncommitted
+    /// `worktree` only: start a new session in an existing worktree that holds work (uncommitted
     /// files, or commits neither the trunk, its upstream, nor its pull request head has), which
     /// is otherwise refused.
     #[serde(default)]
-    pub fresh: bool,
+    pub existing: bool,
     /// Existing directory to work in.
     pub cwd: Option<PathBuf>,
     /// `true` or `"true"` (the default): the agent stays in the room after its first turn until
@@ -370,7 +370,8 @@ pub(crate) struct AgentResult {
 }
 
 /// Launches a configured team on a brief, which goes to its leader; the call resolves the first
-/// time the team's board is done.
+/// time the team's board is done. A script's call enters that `worktree` as it is, whatever
+/// `existing` it passes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Team {
@@ -383,6 +384,11 @@ pub struct Team {
     /// `HEAD` with no origin). For a pull request, name the tree `rimz worktree new --from-pr`
     /// made.
     pub worktree: String,
+    /// Start new sessions in an existing worktree that holds work (uncommitted files, or commits
+    /// neither the trunk, its upstream, nor its pull request head has), which is otherwise
+    /// refused.
+    #[serde(default)]
+    pub existing: bool,
     /// Label each seat carries in the sidebar, a few words; `tasks` shows the team's goal.
     pub description: Option<String>,
     /// Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): its
@@ -681,8 +687,8 @@ impl Block for Agent {
         if self.worktree.is_some() && self.cwd.is_some() {
             return Some("give at most one of `worktree` and `cwd`".to_owned());
         }
-        if self.fresh && self.worktree.is_none() {
-            return Some("`fresh` needs `worktree`".to_owned());
+        if self.existing && self.worktree.is_none() {
+            return Some("`existing` needs `worktree`".to_owned());
         }
         blank_worktree(self.worktree.as_deref())
             .or_else(|| {

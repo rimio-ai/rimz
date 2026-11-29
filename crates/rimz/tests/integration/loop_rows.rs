@@ -256,6 +256,7 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
             "[tasks.old-machine]\nroot = {root:?}\ncron = '0 * * * *'\nagent = 'codex'\nprompt = 'fix'\n\
              [tasks.every-machine]\nroot = {root:?}\nevery = '1h'\ntimeout = '1m'\nargs = ['true']\n\
              [tasks.signal-machine]\nroot = {root:?}\nsignal = 'ci.failed'\nrepeat = true\ntimeout = '1m'\nargs = ['true']\n\
+             [tasks.fresh-machine]\nroot = {root:?}\ncron = '0 * * * *'\nkind = 'agent'\ntarget = 'worker'\nworktree = 'demo'\nargs = ['--fresh', 'go']\n\
              [tasks.good]\nroot = {root:?}\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['touch', {fired:?}]\n",
             root = env.project_root,
             fired = fired.display().to_string()
@@ -267,6 +268,7 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
         "[tasks.old-project]\ncron = '0 * * * *'\ncheck = 'true'\n\
          [tasks.every-project]\nevery = '1h'\ntimeout = '1m'\nargs = ['true']\n\
          [tasks.signal-project]\nsignal = 'ci.failed'\nrepeat = true\ntimeout = '1m'\nargs = ['true']\n\
+         [tasks.fresh-project]\ncron = '0 * * * *'\nkind = 'team'\ntarget = 'forge'\nworktree = 'demo'\nargs = ['--fresh', 'ship']\n\
          [tasks.shared]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
     )
     .unwrap();
@@ -274,6 +276,14 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
     let instances = loop_instances_path(&env);
     std::fs::create_dir_all(instances.parent().unwrap()).unwrap();
     let old_instance = json!({"root": env.project_root, "every": "1h", "stay": true});
+    let fresh_instance = json!({
+        "root": env.project_root,
+        "cron": "0 * * * *",
+        "kind": "agent",
+        "target": "worker",
+        "worktree": "demo",
+        "args": ["--fresh", "go"],
+    });
     let shell = |trigger: &str, value: &str| json!({"root": env.project_root, trigger: value, "timeout": "1m", "args": ["true"]});
     std::fs::write(
         &instances,
@@ -281,6 +291,7 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
             "old-instance": old_instance,
             "every-instance": shell("every", "1h"),
             "signal-instance": shell("signal", "ci.failed"),
+            "fresh-instance": fresh_instance,
         }))
         .unwrap(),
     )
@@ -314,6 +325,10 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
                 "a task no longer fires on `signal`: fire on a state with `when`, or have a \
                  workflow `subscribe` to the signal",
             ),
+            (
+                "fresh",
+                "`args` carries `--fresh`; use `--existing` instead",
+            ),
         ] {
             let name = format!("{trigger}-{store}");
             assert!(
@@ -334,7 +349,14 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
         ) && headline.contains("delete the task and re-add it with `rimz loop add`"),
         "{shown}"
     );
-    for output in [&text, &shown] {
+    let shown_fresh = loop_ok(&env, &["loop", "show", "fresh-machine"]);
+    let fresh_headline = shown_fresh.lines().next().unwrap_or_default();
+    assert_eq!(
+        fresh_headline,
+        "fresh-machine · one-off · invalid: loop task `fresh-machine` is not a row this RimZ takes (`args` carries `--fresh`; use `--existing` instead); delete the task and re-add it with `rimz loop add` · invalid",
+        "{shown_fresh}"
+    );
+    for output in [&text, &shown, &shown_fresh] {
         assert!(
             !output.contains("firing time") && !output.contains("invalid trigger"),
             "no trigger fix for a refused row: {output}"
@@ -369,7 +391,11 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
             && rows["signal-machine"]
                 .get("signal")
                 .and_then(toml::Value::as_str)
-                == Some("ci.failed"),
+                == Some("ci.failed")
+            && rows["fresh-machine"]
+                .get("args")
+                .and_then(toml::Value::as_array)
+                .is_some_and(|args| args.first().and_then(toml::Value::as_str) == Some("--fresh")),
         "{rows:?}"
     );
     assert_eq!(
@@ -384,6 +410,7 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
     assert_eq!(kept["old-instance"], old_instance);
     assert_eq!(kept["every-instance"], shell("every", "1h"));
     assert_eq!(kept["signal-instance"], shell("signal", "ci.failed"));
+    assert_eq!(kept["fresh-instance"], fresh_instance);
 }
 
 #[test]

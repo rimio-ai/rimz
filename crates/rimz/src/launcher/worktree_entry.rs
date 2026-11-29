@@ -1,11 +1,18 @@
-//! Managed-worktree entry consent and recreation shared by launch front ends.
+//! Managed-worktree entry refusal and protection facts shared by launch front ends.
 
-use super::{ClosedCohort, CohortChoice, Interaction, Notice, shell_command};
+use super::{Interaction, Notice, shell_command};
 use crate::harness::worktree_entry::WorktreeEntry;
 use crate::theme::fmt::rel_age;
 use crate::worktree::{LandedVerdict, WorktreeMarker};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::path::Path;
+
+/// A launch refused to enter an existing managed worktree holding work without `--existing`.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct EntryRefusal {
+    pub(crate) message: String,
+}
 
 #[derive(Clone, Copy)]
 pub enum PrintInput {
@@ -14,17 +21,57 @@ pub enum PrintInput {
     StreamJson,
 }
 
-pub(super) fn inspect(
-    store: &crate::Store,
-    path: &Path,
-    marker: &WorktreeMarker,
-) -> Result<WorktreeEntry> {
+pub(super) enum RefusalCommands<'a> {
+    /// No resume command; use `command` when supplied, else build the `--existing` spelling.
+    ExistingOnly { command: Option<&'a str> },
+    /// Build both the cohort resume command (targeting `channel` when recorded) and `--existing`.
+    Cohort { channel: Option<&'a str> },
+}
+
+fn inspect(store: &crate::Store, path: &Path, marker: &WorktreeMarker) -> Result<WorktreeEntry> {
     let audit = store.runtime_projection(crate::RuntimeScope::Audit)?;
     Ok(crate::harness::worktree_entry::read(
         path,
         marker,
         &audit.agents,
     )?)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn enter_marked(
+    store: &crate::Store,
+    path: &Path,
+    marker: &WorktreeMarker,
+    name: &str,
+    spec: &str,
+    team: Option<&str>,
+    prompt: Option<&str>,
+    existing: bool,
+    subagent_profile: bool,
+    refusal: RefusalCommands<'_>,
+    interaction: &mut dyn Interaction,
+) -> Result<()> {
+    let subject = cohort_subject(spec, team);
+    if existing {
+        return launch_fresh(name, &subject, interaction);
+    }
+    let facts = inspect(store, path, marker)?;
+    if !holds_work(&facts, marker, path) {
+        return launch_fresh(name, &subject, interaction);
+    }
+    let (resume, command) = match refusal {
+        RefusalCommands::ExistingOnly {
+            command: Some(command),
+        } => (None, command.to_owned()),
+        RefusalCommands::ExistingOnly { command: None } => (
+            None,
+            relaunch_commands(name, spec, team, None, prompt, None, subagent_profile).1,
+        ),
+        RefusalCommands::Cohort { channel } => {
+            relaunch_commands(name, spec, team, channel, prompt, None, subagent_profile)
+        }
+    };
+    refuse(name, &facts, resume.as_deref(), &command)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -36,8 +83,8 @@ pub(super) fn check(
     spec: &str,
     team: Option<&str>,
     prompt: Option<&str>,
-    fresh: bool,
-    fresh_command: Option<&str>,
+    existing: bool,
+    existing_command: Option<&str>,
     subagent_profile: bool,
     interaction: &mut dyn Interaction,
 ) -> Result<()> {
@@ -54,42 +101,34 @@ pub(super) fn check(
     if crate::harness::worktree_entry::occupied(&path, repo_root, &alive)? {
         return Ok(());
     }
-    let subject = cohort_subject(spec, team);
-    if fresh {
-        return launch_fresh(name, &subject, interaction);
-    }
-    let facts = inspect(store, &path, &marker)?;
-    if !holds_work(&facts, &marker, &path) {
-        return launch_fresh(name, &subject, interaction);
-    }
-    let (_, command) = relaunch_commands(name, spec, team, None, prompt, None, subagent_profile);
-    let choice = interaction.closed_cohort(ClosedCohort {
+    enter_marked(
+        store,
+        &path,
+        &marker,
         name,
-        subject: &subject,
-        facts: &facts,
-        resume_command: None,
-        fresh_command: fresh_command.unwrap_or(&command),
-    })?;
-    match choice {
-        // A tree holding work is never removable, so the offer carries no remove.
-        CohortChoice::Recreate | CohortChoice::Fresh | CohortChoice::Resume => {
-            launch_fresh(name, &subject, interaction)
-        }
-        CohortChoice::Cancel => canceled(None, fresh_command.unwrap_or(&command)),
-    }
+        spec,
+        team,
+        prompt,
+        existing,
+        subagent_profile,
+        RefusalCommands::ExistingOnly {
+            command: existing_command,
+        },
+        interaction,
+    )
 }
 
-/// Whether the checkout at `path` holds work a launch must not enter unasked: uncommitted
-/// files, or a HEAD that neither the landed comparison (its base branch or the trunk), nor its
-/// branch's upstream, nor the PR head the tree was checked out at contains. A landed verdict Git
-/// could not reach counts as not landed.
+/// Whether the checkout at `path` holds work a launch must not enter without `--existing`:
+/// uncommitted files, or a HEAD that neither the landed comparison (its base branch or the
+/// trunk), nor its branch's upstream, nor the PR head the tree was checked out at contains. A
+/// landed verdict Git could not reach counts as not landed.
 fn holds_work(facts: &WorktreeEntry, marker: &WorktreeMarker, path: &Path) -> bool {
     facts.status.dirty()
         || (facts.status.landed != LandedVerdict::Landed
             && !crate::worktree::head_is_published(path, marker))
 }
 
-pub fn facts_block(name: &str, facts: &WorktreeEntry) -> String {
+fn facts_block(name: &str, facts: &WorktreeEntry) -> String {
     let now = jiff::Timestamp::now();
     let activity = facts
         .last_activity
@@ -116,105 +155,16 @@ pub fn facts_block(name: &str, facts: &WorktreeEntry) -> String {
 }
 
 pub(super) fn cohort_subject(spec_display: &str, team: Option<&str>) -> String {
-    match team {
+    match team.filter(|team| crate::harness::plan::names_team(spec_display, Some(team))) {
         Some(team) => format!("team `{team}`"),
         None => format!("`{spec_display}`"),
     }
 }
 
-pub(super) fn launch_fresh(
-    name: &str,
-    subject: &str,
-    interaction: &mut dyn Interaction,
-) -> Result<()> {
+fn launch_fresh(name: &str, subject: &str, interaction: &mut dyn Interaction) -> Result<()> {
     interaction.notice(Notice::Reconcile(&format!(
         "launching {subject} fresh in worktree `{name}`"
     )))
-}
-
-pub(super) fn canceled<T>(resume_command: Option<&str>, fresh_command: &str) -> Result<T> {
-    let resume = resume_command
-        .map(|command| format!("resume with `{command}` or "))
-        .unwrap_or_default();
-    bail!("canceled; nothing launched; {resume}launch fresh with `{fresh_command}`")
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn remove(
-    workspace: &crate::ResolvedWorkspace,
-    config: &crate::config::MachineConfig,
-    root: Option<&Path>,
-    mux: Option<crate::ids::MuxName>,
-    store: &crate::Store,
-    name: &str,
-    path: &Path,
-    subject: &str,
-    interaction: &mut dyn Interaction,
-) -> Result<()> {
-    // Read holders from both this room and the room of the repository that owns the tree.
-    let protections = explicit_removal_protections(
-        &[&workspace.project_root, workspace.launch_repo_root()],
-        root,
-        mux,
-    );
-    let memo = crate::worktree::LandedMemo::load(path);
-    let result = crate::worktree::remove(
-        workspace.launch_repo_root(),
-        &config.agents.worktree,
-        name,
-        path,
-        false,
-        &protections,
-        &memo,
-    );
-    memo.save();
-    let removed = match result {
-        Err(crate::worktree::WorktreeErr::Missing { .. }) => {
-            interaction.notice(Notice::Reconcile(&format!(
-                "worktree `{name}` was already removed; recreating {subject}"
-            )))?;
-            return Ok(());
-        }
-        Err(crate::worktree::WorktreeErr::InUse { .. }) => {
-            let holders = protections.holders(path);
-            let fix = if holders.workflow_runs.is_empty() {
-                String::new()
-            } else {
-                let commands = holders
-                    .workflow_runs
-                    .iter()
-                    .map(|run| format!("`rimz workflow cancel {}`", run.id))
-                    .collect::<Vec<_>>()
-                    .join(" and ");
-                format!(
-                    "; cancel with {commands}, or remove with \
-                     `rimz worktree remove {name} --force` before relaunching"
-                )
-            };
-            bail!(
-                "worktree `{name}` is in use by {holders}; nothing removed; nothing launched{fix}"
-            );
-        }
-        result => result?,
-    };
-    let retirement = crate::worktree::retire_removal(
-        store,
-        &removed,
-        "worktree recreated",
-        &workspace.session_name,
-    );
-    let session_retirement = retirement
-        .session_retirement
-        .context("retiring sessions for recreated worktree");
-    let message_archival = retirement
-        .message_archival
-        .context("archiving messages for recreated worktree channel");
-    session_retirement?;
-    message_archival?;
-    interaction.notice(Notice::Reconcile(&format!(
-        "removed worktree `{name}`; recreating {subject}"
-    )))?;
-    Ok(())
 }
 
 pub fn relaunch_commands(
@@ -226,11 +176,12 @@ pub fn relaunch_commands(
     print_input: Option<PrintInput>,
     subagent_profile: bool,
 ) -> (Option<String>, String) {
-    let target = team.map(|team| format!("{team}#{name}"));
-    let resume_target = team
+    let whole_team = team.filter(|team| crate::harness::plan::names_team(spec_display, Some(team)));
+    let target = whole_team.map(|team| format!("{team}#{name}"));
+    let resume_target = whole_team
         .zip(channel)
         .map(|(team, channel)| format!("{team}#{channel}"));
-    let (mut resume, mut fresh) = match target.as_deref() {
+    let (mut resume, mut existing) = match target.as_deref() {
         Some(target) => (
             vec![
                 "rimz",
@@ -238,70 +189,62 @@ pub fn relaunch_commands(
                 "resume",
                 resume_target.as_deref().unwrap_or(target),
             ],
-            vec!["rimz", "teams", target, "--fresh"],
+            vec!["rimz", "teams", target, "--existing"],
         ),
         None => {
-            let mut fresh = vec!["rimz", "agents", spec_display];
+            let mut existing = vec!["rimz", "agents", spec_display];
             if subagent_profile {
-                fresh.push("--subagent-profile");
+                existing.push("--subagent-profile");
             }
             if print_input.is_some() {
-                fresh.push("-p");
+                existing.push("-p");
             }
-            fresh.extend(["-w", name, "--fresh"]);
+            existing.extend(["-w", name, "--existing"]);
             match print_input {
-                Some(PrintInput::Stdin) => fresh.push("--stdin"),
-                Some(PrintInput::StreamJson) => fresh.extend(["--input-format", "stream-json"]),
+                Some(PrintInput::Stdin) => existing.push("--stdin"),
+                Some(PrintInput::StreamJson) => existing.extend(["--input-format", "stream-json"]),
                 _ => {}
             }
             (
                 vec!["rimz", "agents", spec_display, "-w", name, "--continue"],
-                fresh,
+                existing,
             )
         }
     };
     if let Some(prompt) = prompt {
         if prompt.starts_with('-') {
-            let escape = if team.is_some() { "--" } else { "--prompt" };
+            let escape = if whole_team.is_some() {
+                "--"
+            } else {
+                "--prompt"
+            };
             resume.push(escape);
-            fresh.push(escape);
+            existing.push(escape);
         }
         resume.push(prompt);
-        fresh.push(prompt);
+        existing.push(prompt);
     }
     // A cohort resume restores from `[agents.profiles]`, so a subagent profile has none.
     (
         (!subagent_profile).then(|| shell_command(resume)),
-        shell_command(fresh),
+        shell_command(existing),
     )
 }
 
-pub(super) fn refuse<T>(offer: &ClosedCohort<'_>) -> Result<T> {
-    let ClosedCohort {
-        name,
-        subject,
-        facts,
-        resume_command,
-        fresh_command,
-    } = offer;
-    let state = if facts.removable {
-        "is clean and landed"
-    } else {
-        "has work in progress"
-    };
+fn refuse<T>(
+    name: &str,
+    facts: &WorktreeEntry,
+    resume_command: Option<&str>,
+    existing_command: &str,
+) -> Result<T> {
     let resume = resume_command
         .map(|command| format!("resume with `{command}`, or "))
         .unwrap_or_default();
-    let remove = if facts.removable {
-        let command = shell_command(["rimz", "worktree", "remove", name]);
-        format!("recreate {subject} with `{command}` then relaunch, ")
-    } else {
-        String::new()
-    };
-    bail!(
-        "worktree `{name}` {state}; {remove}{resume}launch fresh with `{fresh_command}`\n{}",
+    let message = format!(
+        "worktree `{name}` has work in progress; {resume}launch fresh with `{existing_command}`\n{}",
         facts_block(name, facts)
-    )
+    );
+    Err(EntryRefusal { message }.into())
 }
 
 fn alive_snapshot(
@@ -400,4 +343,286 @@ pub fn runtime_protections(
         }
     }
     crate::worktree::protection_set_from_runtime(&panes, &agents, own_pane.as_ref(), occupancy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::WorktreeStatus;
+
+    #[test]
+    fn refuse_names_work_in_progress_facts_and_relaunch_commands() {
+        let now = jiff::Timestamp::now();
+        let entry =
+            |changed_files, landed, target: Option<&str>, ahead, last_activity| WorktreeEntry {
+                created_at: now,
+                status: WorktreeStatus {
+                    changed_files,
+                    landed,
+                    target: target.map(str::to_owned),
+                    ahead,
+                },
+                last_activity,
+            };
+        let dirty = refuse::<()>(
+            "demo",
+            &entry(2, LandedVerdict::Landed, Some("main"), Some(0), None),
+            None,
+            "rimz agents claude -w demo --existing",
+        )
+        .unwrap_err();
+        let unlanded = refuse::<()>(
+            "demo",
+            &entry(0, LandedVerdict::Unlanded, Some("main"), Some(3), Some(now)),
+            Some("rimz teams resume 'forge#demo'"),
+            "rimz teams 'forge#demo' --existing",
+        )
+        .unwrap_err();
+        let unknown = refuse::<()>(
+            "demo",
+            &entry(0, LandedVerdict::Unknown, None, None, None),
+            None,
+            "rimz agents claude -w demo --existing",
+        )
+        .unwrap_err();
+        assert!(dirty.downcast_ref::<EntryRefusal>().is_some());
+        assert!(unlanded.downcast_ref::<EntryRefusal>().is_some());
+        assert!(unknown.downcast_ref::<EntryRefusal>().is_some());
+        let (dirty, unlanded, unknown) =
+            (dirty.to_string(), unlanded.to_string(), unknown.to_string());
+        assert!(
+            dirty.starts_with(
+                "worktree `demo` has work in progress; launch fresh with `rimz agents claude -w demo --existing`\n"
+            ) && dirty.contains("2 uncommitted file(s); landed on main")
+                && !dirty.contains("worktree remove")
+                && !dirty.contains("clean and landed"),
+            "{dirty}"
+        );
+        assert!(
+            unlanded.starts_with(
+                "worktree `demo` has work in progress; resume with `rimz teams resume 'forge#demo'`, or launch fresh with `rimz teams 'forge#demo' --existing`\n"
+            ) && unlanded.contains("0 uncommitted file(s); not landed (3 commits ahead of main)")
+                && !unlanded.contains("worktree remove"),
+            "{unlanded}"
+        );
+        assert!(
+            unknown.contains("0 uncommitted file(s); landed: unknown"),
+            "{unknown}"
+        );
+    }
+
+    #[test]
+    fn relaunch_commands_cover_teams_and_inline_specs() {
+        assert_eq!(
+            relaunch_commands(
+                "topic",
+                "forge",
+                Some("forge"),
+                Some("topic"),
+                None,
+                None,
+                false
+            ),
+            (
+                Some("rimz teams resume 'forge#topic'".to_owned()),
+                "rimz teams 'forge#topic' --existing".to_owned(),
+            )
+        );
+        assert_eq!(
+            relaunch_commands("topic", "claude,codex", None, None, None, None, false),
+            (
+                Some("rimz agents 'claude,codex' -w topic --continue".to_owned()),
+                "rimz agents 'claude,codex' -w topic --existing".to_owned(),
+            )
+        );
+    }
+
+    #[test]
+    fn a_subagent_profile_launch_is_offered_no_resume_and_keeps_its_flag() {
+        let print = relaunch_commands(
+            "topic",
+            "scout",
+            None,
+            None,
+            Some("go"),
+            Some(PrintInput::Text),
+            true,
+        );
+        assert_eq!(
+            print,
+            (
+                None,
+                "rimz agents scout --subagent-profile -p -w topic --existing go".to_owned(),
+            )
+        );
+        let (resume, existing) = relaunch_commands("topic", "scout", None, None, None, None, true);
+        assert_eq!(resume, None);
+        assert_eq!(
+            existing,
+            "rimz agents scout --subagent-profile -w topic --existing"
+        );
+    }
+
+    #[test]
+    fn team_relaunch_commands_resume_the_recorded_lane_and_existing_worktree() {
+        assert_eq!(
+            relaunch_commands(
+                "review",
+                "forge",
+                Some("forge"),
+                Some("triage"),
+                None,
+                None,
+                false
+            ),
+            (
+                Some("rimz teams resume 'forge#triage'".to_owned()),
+                "rimz teams 'forge#review' --existing".to_owned(),
+            )
+        );
+    }
+
+    #[test]
+    fn relaunch_commands_preserve_prompt_as_one_argument() {
+        for (spec, team, prompt, expected_escape) in [
+            ("forge", Some("forge"), "review 'this' and $(that)", None),
+            ("claude,codex", None, "review 'this' and $(that)", None),
+            ("forge", Some("forge"), "--existing", Some("--")),
+            ("claude,codex", None, "--existing", Some("--prompt")),
+            (
+                "claude,codex",
+                None,
+                "- Review the changes",
+                Some("--prompt"),
+            ),
+            (
+                "forge.reviewer",
+                Some("forge"),
+                "--existing",
+                Some("--prompt"),
+            ),
+            (
+                "forge.reviewer",
+                Some("forge"),
+                "- Review the changes",
+                Some("--prompt"),
+            ),
+        ] {
+            let (resume, existing) = relaunch_commands(
+                "topic",
+                spec,
+                team,
+                Some("triage"),
+                Some(prompt),
+                None,
+                false,
+            );
+            for command in [resume.expect("an unflagged launch has a resume"), existing] {
+                let words = shlex::split(&command).unwrap();
+                assert_eq!(words.last().map(String::as_str), Some(prompt));
+                if let Some(escape) = expected_escape {
+                    assert_eq!(words[words.len() - 2], escape, "{command}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn print_existing_commands_keep_prompt_as_one_argument_and_preserve_stdin_mode() {
+        let prompt = "review 'this' and $(that)";
+        let observed = [
+            (PrintInput::Text, Some(prompt)),
+            (PrintInput::Stdin, Some(prompt)),
+            (PrintInput::StreamJson, None),
+        ]
+        .map(|(input, prompt)| {
+            shlex::split(
+                &relaunch_commands("demo", "claude", None, None, prompt, Some(input), false).1,
+            )
+            .unwrap()
+        });
+        let base = ["rimz", "agents", "claude", "-p", "-w", "demo", "--existing"];
+        let expected = [
+            vec![prompt],
+            vec!["--stdin", prompt],
+            vec!["--input-format", "stream-json"],
+        ]
+        .map(|flags| {
+            base.into_iter()
+                .chain(flags)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(observed, expected);
+    }
+
+    #[test]
+    fn seat_spec_relaunch_commands_and_subject_rerun_the_seat_not_the_whole_team() {
+        assert_eq!(
+            relaunch_commands(
+                "demo",
+                "forge.reviewer",
+                Some("forge"),
+                Some("demo"),
+                None,
+                None,
+                false
+            ),
+            (
+                Some("rimz agents forge.reviewer -w demo --continue".to_owned()),
+                "rimz agents forge.reviewer -w demo --existing".to_owned(),
+            )
+        );
+        assert_eq!(
+            relaunch_commands(
+                "demo",
+                "forge.reviewer",
+                Some("forge"),
+                Some("triage"),
+                Some("check diff"),
+                None,
+                false
+            ),
+            (
+                Some("rimz agents forge.reviewer -w demo --continue 'check diff'".to_owned()),
+                "rimz agents forge.reviewer -w demo --existing 'check diff'".to_owned(),
+            )
+        );
+        assert_eq!(
+            relaunch_commands(
+                "demo",
+                "forge.reviewer",
+                Some("forge"),
+                None,
+                Some("ship"),
+                Some(PrintInput::Text),
+                false
+            ),
+            (
+                Some("rimz agents forge.reviewer -w demo --continue ship".to_owned()),
+                "rimz agents forge.reviewer -p -w demo --existing ship".to_owned(),
+            )
+        );
+        assert_eq!(
+            relaunch_commands(
+                "demo",
+                "forge#demo",
+                Some("forge"),
+                Some("triage"),
+                None,
+                None,
+                false
+            ),
+            (
+                Some("rimz teams resume 'forge#triage'".to_owned()),
+                "rimz teams 'forge#demo' --existing".to_owned(),
+            )
+        );
+        assert_eq!(
+            cohort_subject("forge.reviewer", Some("forge")),
+            "`forge.reviewer`"
+        );
+        assert_eq!(cohort_subject("forge", Some("forge")), "team `forge`");
+        assert_eq!(cohort_subject("forge#demo", Some("forge")), "team `forge`");
+    }
 }

@@ -137,7 +137,15 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "value": "0 * * * *",
             "worktree": "fix",
             "tool": "agent",
-            "arguments": {"profile": "worker", "prompt": "go", "fresh": true},
+            "arguments": {"profile": "worker", "prompt": "go", "existing": true},
+        }),
+        json!({
+            "name": "n",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "worktree": "fix",
+            "tool": "team",
+            "arguments": {"team": "forge", "prompt": "go", "existing": true},
         }),
         json!({
             "name": "n",
@@ -342,9 +350,14 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "arguments.team",
         ),
         (
-            "agent fresh without worktree",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "fresh": true}}),
-            "`arguments` (with top-level `worktree`): `fresh` needs `worktree`",
+            "agent existing without worktree",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "existing": true}}),
+            "`arguments` (with top-level `worktree`): `existing` needs `worktree`",
+        ),
+        (
+            "agent removed fresh field",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "fresh": true}}),
+            "`arguments`: unknown field `fresh`",
         ),
         (
             "agent worktree with cwd",
@@ -946,7 +959,11 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ("agent", json!({"profile": "coder", "prompt": "\n"})),
         (
             "agent",
-            json!({"profile": "coder", "prompt": "p", "fresh": true}),
+            json!({"profile": "coder", "prompt": "p", "existing": true}),
+        ),
+        (
+            "agent",
+            json!({"profile": "coder", "prompt": "p", "worktree": "a", "fresh": true}),
         ),
         (
             "agent",

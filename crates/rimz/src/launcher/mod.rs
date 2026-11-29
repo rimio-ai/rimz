@@ -119,7 +119,7 @@ pub struct CohortRequest {
     pub channel: Option<String>,
     pub description: Option<String>,
     pub budget: Option<BudgetSpec>,
-    pub fresh: bool,
+    pub existing: bool,
     pub bg: bool,
     pub new_tab: bool,
 }
@@ -312,37 +312,15 @@ fn fallback_shell_path(path: &Path, home: Option<&Path>) -> String {
     shell_command([path.to_string_lossy().as_ref()])
 }
 
-pub struct ClosedCohort<'a> {
-    pub name: &'a str,
-    pub subject: &'a str,
-    pub facts: &'a crate::harness::worktree_entry::WorktreeEntry,
-    pub resume_command: Option<&'a str>,
-    pub fresh_command: &'a str,
-}
-
-impl ClosedCohort<'_> {
-    pub fn refuse<T>(&self) -> Result<T> {
-        worktree_entry::refuse(self)
-    }
-}
-
-pub enum CohortChoice {
-    Resume,
-    Fresh,
-    Recreate,
-    Cancel,
-}
-
 pub trait Interaction {
     fn cross_repo(&mut self, workspace: &crate::ResolvedWorkspace) -> anyhow::Result<bool>;
     fn unmanaged_checkout(&mut self, name: &str, cwd: &std::path::Path) -> anyhow::Result<bool>;
-    fn closed_cohort(&mut self, cohort: ClosedCohort<'_>) -> anyhow::Result<CohortChoice>;
     fn notice(&mut self, notice: Notice<'_>) -> anyhow::Result<()>;
 }
 
-/// Answers launch decisions with no terminal to ask: a cross-repo launch, an unmanaged
-/// checkout, and a closed cohort refuse, and every notice is dropped. A caller whose notices
-/// must reach someone passes its own `Interaction`.
+/// Answers launch decisions with no terminal to ask: a cross-repo launch and an unmanaged
+/// checkout refuse, and every notice is dropped. A caller whose notices must reach someone
+/// passes its own `Interaction`.
 pub struct Unattended;
 
 impl Interaction for Unattended {
@@ -365,9 +343,6 @@ impl Interaction for Unattended {
         anyhow::bail!(
             "worktree `{name}` is not RimZ-managed; rerun in a terminal to confirm entering it"
         )
-    }
-    fn closed_cohort(&mut self, cohort: ClosedCohort<'_>) -> anyhow::Result<CohortChoice> {
-        cohort.refuse()
     }
     fn notice(&mut self, _notice: Notice<'_>) -> anyhow::Result<()> {
         Ok(())
@@ -399,15 +374,12 @@ const LAUNCH_PLACEMENT_ERRORS: PlacementErrors = PlacementErrors {
 struct PreparedLayout {
     request: LayoutRequest,
     effective: crate::config::effective::LaunchAgents,
-    snapshot: Option<crate::store::snapshot::SidebarSnapshot>,
     projection: crate::store::runtime::RuntimeProjection,
     layout: LayoutSpec,
     teams: crate::config::TeamsConfig,
     team_name: Option<String>,
     inferred_lane: Option<LaneName>,
-    default_lane: Option<LaneName>,
     caller_lane: Option<crate::harness::lanes::CallerLane>,
-    matching_overrides: LaunchOverrides,
     explicit_worktree_name: Option<String>,
     ancestry: Option<LaunchAncestry>,
     focus: LaunchFocus,
@@ -819,15 +791,12 @@ pub fn prepare_layout(
         state: PreparedState::Layout(Box::new(PreparedLayout {
             request: args,
             effective,
-            snapshot,
             projection,
             layout,
             teams,
             team_name,
             inferred_lane,
-            default_lane,
             caller_lane,
-            matching_overrides,
             explicit_worktree_name,
             ancestry,
             focus,
@@ -884,15 +853,12 @@ fn settle_layout(
     let PreparedLayout {
         request: args,
         effective,
-        snapshot,
         projection,
         layout,
         teams,
         team_name,
         inferred_lane,
-        default_lane,
         caller_lane,
-        matching_overrides,
         explicit_worktree_name,
         ancestry,
         focus,
@@ -951,13 +917,6 @@ fn settle_layout(
         .prompt
         .as_deref()
         .filter(|prompt| !prompt.trim().is_empty());
-    let lane = args
-        .launch
-        .cohort
-        .channel
-        .as_deref()
-        .map(LaneName::dashed)
-        .or(default_lane);
     let (room, entry) = match args.entry {
         RoomEntry::Live => (
             RoomContext::live_tab(workspace, machine_config.clone(), ctx.mux)?,
@@ -1077,9 +1036,6 @@ fn settle_layout(
         let spec_display = args.launch.spec.as_deref().unwrap_or("<spec>");
         match reconcile::reconcile_cohort_launch(
             workspace,
-            &machine_config,
-            ctx.root.as_deref(),
-            ctx.mux,
             backend,
             store,
             &name,
@@ -1089,7 +1045,7 @@ fn settle_layout(
             &cells,
             receipt_leader_index,
             prompt,
-            args.launch.cohort.fresh,
+            args.launch.cohort.existing,
             focus,
             loop_task.is_some(),
             args.launch.subagent_profile,
@@ -1106,50 +1062,6 @@ fn settle_layout(
                     prompt_delivered: true,
                 }));
             }
-            reconcile::Reconciled::Resume(path) => {
-                refuse_call_without_fresh_seat(
-                    &args.launch,
-                    &format!("the launch resumes the cohort at `{}`", path.display()),
-                )?;
-                validate_resume_inputs(&args.launch.overrides, ResumeEntrance::Reconcile)?;
-                let layout = resolve_finalized_layout(
-                    snapshot.as_ref(),
-                    &machine_config,
-                    &effective,
-                    crate::config::effective::ProfileScope::Agents,
-                    args.launch.spec.as_deref(),
-                    None,
-                    &matching_overrides,
-                    args.launch.cohort.budget,
-                    args.launch.max_turns,
-                    lane.as_ref(),
-                    false,
-                    Some((store.runtime_paths(), store.paths())),
-                )?
-                .resolved
-                .layout;
-                return launch_resume_layout(
-                    &args,
-                    &machine_config,
-                    &teams,
-                    &effective,
-                    layout,
-                    team_name,
-                    single_cell,
-                    ResumeScope::Worktree(path),
-                    ancestry.as_ref(),
-                    focus,
-                    checked_folder_trust,
-                    noticed_hook_trust,
-                    reported_warnings,
-                    interaction,
-                )
-                .map(|()| {
-                    SettledLayout::Handled(LaunchOutcome::Existing {
-                        prompt_delivered: carries_prompt(&args.launch),
-                    })
-                });
-            }
             reconcile::Reconciled::Absent => check_entry = true,
             reconcile::Reconciled::Continue => {}
         }
@@ -1157,6 +1069,7 @@ fn settle_layout(
 
     if check_entry
         && loop_task.is_none()
+        && args.launch.loop_fire.is_none()
         && args.launch.selection == Selection::Fresh
         && let Some(name) = explicit_worktree_name.as_deref()
     {
@@ -1168,7 +1081,7 @@ fn settle_layout(
             args.launch.spec.as_deref().unwrap_or("<spec>"),
             team_name.as_deref(),
             prompt,
-            args.launch.cohort.fresh,
+            args.launch.cohort.existing,
             None,
             args.launch.subagent_profile,
             interaction,
@@ -1256,51 +1169,32 @@ fn settle_layout(
     })))
 }
 
-pub enum ResumeEntrance {
-    Flag,
-    Reconcile,
-}
-
 enum ResumeScope {
     Room,
     Worktree(PathBuf),
     Lane(String),
 }
 
-pub fn validate_resume_inputs(overrides: &LaunchOverrides, entrance: ResumeEntrance) -> Result<()> {
+pub fn validate_resume_inputs(overrides: &LaunchOverrides) -> Result<()> {
     if overrides.login.is_some() {
-        let alternative = match entrance {
-            ResumeEntrance::Flag => "",
-            ResumeEntrance::Reconcile => ", or choose fresh instead of resume",
-        };
+        bail!("resume reopens sessions on the room's account; rerun without --account");
+    }
+    if overrides.preset.system_prompt_file.is_some() {
         bail!(
-            "resume reopens sessions on the room's account; rerun without --account{alternative}"
+            "resume takes system-prompt files from the current profile; update the profile or launch fresh instead of passing `--system-prompt-file`"
         );
     }
-    let (input, message) = if overrides.preset.system_prompt_file.is_some() {
-        (
-            "--system-prompt-file",
-            "resume takes system-prompt files from the current profile; update the profile or launch fresh instead of passing `--system-prompt-file`",
-        )
-    } else if !overrides.preset.append_system_prompt_files.is_empty() {
-        (
-            "--append-system-prompt-file",
-            "resume takes system-prompt files from the current profile; update the profile or launch fresh instead of passing `--append-system-prompt-file`",
-        )
-    } else if !overrides.passthrough.is_empty() {
-        (
-            "passthrough arguments",
-            "resume does not accept passthrough arguments after `--`; put supported settings in the profile or launch fresh",
-        )
-    } else {
-        return Ok(());
-    };
-    match entrance {
-        ResumeEntrance::Flag => bail!("{message}"),
-        ResumeEntrance::Reconcile => {
-            bail!("{message}; rerun without {input}, or choose fresh instead of resume")
-        }
+    if !overrides.preset.append_system_prompt_files.is_empty() {
+        bail!(
+            "resume takes system-prompt files from the current profile; update the profile or launch fresh instead of passing `--append-system-prompt-file`"
+        );
     }
+    if !overrides.passthrough.is_empty() {
+        bail!(
+            "resume does not accept passthrough arguments after `--`; put supported settings in the profile or launch fresh"
+        );
+    }
+    Ok(())
 }
 
 fn team_hold_guidance(hold: &crate::harness::resume::TeamHold) -> (String, String, String) {

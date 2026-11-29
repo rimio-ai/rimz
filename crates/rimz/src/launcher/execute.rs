@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub struct SupervisedContext {
     pub root: Option<PathBuf>,
-    pub worktree_fresh_command: Option<String>,
+    pub worktree_existing_command: Option<String>,
     pub machine: Arc<crate::config::MachineConfig>,
     pub mux: Option<crate::ids::MuxName>,
     pub recovery: crate::room::AttendedRecovery,

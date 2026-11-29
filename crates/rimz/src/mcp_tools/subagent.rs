@@ -47,7 +47,7 @@ pub(super) fn launch(tools: &Tools, args: &SubagentArgs) -> Result<Answer, Failu
         .transpose()?;
     let context = SupervisedContext {
         root: Some(room.workspace.project_root.clone()),
-        worktree_fresh_command: None,
+        worktree_existing_command: None,
         machine: crate::config::MachineConfig::load_lenient(),
         mux: None,
         recovery: crate::room::AttendedRecovery::RequireExplicitReset,

@@ -297,9 +297,11 @@ pub struct RefusedRow {
 }
 
 /// Decodes a stored row, or keeps it as stored in `refused`: a row with a removed trigger
-/// (`every`), or with `signal` or `match` outside a team binding's shape. `rimz gc` never reaps
-/// a refused row (`TaskCatalog::reap_catalog_deliveries` skips it), so a refusal must not cover
-/// a shape gc reaps as a row without an action, such as a team binding row without `wait`.
+/// (`every`), with `signal` or `match` outside a team binding's shape, or an agent or team launch
+/// row whose `args` carry the removed `--fresh` flag before `--` (leaving a hand-written `agents
+/// resume` row alone). `rimz gc` never reaps a refused row (`TaskCatalog::reap_catalog_deliveries`
+/// skips it), so a refusal must not cover a shape gc reaps as a row without an action, such as a
+/// team binding row without `wait`.
 impl<'de> Deserialize<'de> for TaskEntry {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = serde_json::Value::deserialize(deserializer)?;
@@ -316,6 +318,9 @@ impl<'de> Deserialize<'de> for TaskEntry {
             if unbound_signal {
                 return Err(SIGNAL_REMOVED.to_owned());
             }
+            if launch_args_carry_fresh(&entry) {
+                return Err(FRESH_ARG_REMOVED.to_owned());
+            }
             Ok(entry)
         });
         Ok(decoded.unwrap_or_else(|detail| {
@@ -331,6 +336,38 @@ impl<'de> Deserialize<'de> for TaskEntry {
             }
         }))
     }
+}
+
+/// Why an agent or team launch row carrying the removed `--fresh` flag in `args` is refused.
+const FRESH_ARG_REMOVED: &str = "`args` carries `--fresh`; use `--existing` instead";
+
+/// Whether `entry` is an agent or team launch row whose `args` carry `--fresh` or `--fresh=...`
+/// before any `--` terminator (skipping the value of `--prompt`, which accepts hyphen-led text on
+/// agent launches). Leaves `agents resume` alone, where `--fresh` stays a valid flag.
+fn launch_args_carry_fresh(entry: &TaskEntry) -> bool {
+    let Some(kind) = entry.launch_kind() else {
+        return false;
+    };
+    if !matches!(kind, LaunchKind::Agent | LaunchKind::Team) {
+        return false;
+    }
+    if kind == LaunchKind::Agent && entry.target.as_deref() == Some("resume") {
+        return false;
+    }
+    let mut args = entry.args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if kind == LaunchKind::Agent && arg == "--prompt" {
+            let _ = args.next();
+            continue;
+        }
+        if arg == "--fresh" || arg.starts_with("--fresh=") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Why a row with `signal` or `match` outside a team binding's shape is refused.

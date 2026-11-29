@@ -3217,17 +3217,12 @@ surface-budget = 217
 [[verdict]]
 kind = "item"
 key = "launcher::worktree_entry"
-reason = "The shared launcher owns managed-checkout entry consent and protected recreation."
+reason = "The shared launcher owns managed-checkout entry refusal and runtime protection facts."
 
 [[verdict]]
 kind = "item"
 key = "launcher::worktree_entry::PrintInput"
 reason = "Supervised retry guidance preserves positional prompt and input mode without recording stdin."
-
-[[verdict]]
-kind = "item"
-key = "launcher::worktree_entry::facts_block"
-reason = "Attended and unattended entry offers render the same recorded checkout facts."
 
 [[verdict]]
 kind = "item"
@@ -3237,12 +3232,12 @@ reason = "Layout and supervised entry refusals share safe relaunch command rende
 [[verdict]]
 kind = "item"
 key = "launcher::worktree_entry::explicit_removal_protections"
-reason = "Launcher recreation and explicit CLI removal share freshly gathered runtime holders."
+reason = "Explicit CLI worktree removal gathers live panes, agents, and unfinished workflow runs."
 
 [[verdict]]
 kind = "item"
 key = "launcher::worktree_entry::runtime_protections"
-reason = "CLI cleanup and launch recreation share best-effort runtime occupancy collection."
+reason = "CLI cleanup shares best-effort runtime occupancy collection."
 
 [[verdict]]
 kind = "item"
@@ -3401,16 +3396,6 @@ reason = "One launch interaction preserves typed notices and the existing unatte
 
 [[verdict]]
 kind = "item"
-key = "launcher::ClosedCohort"
-reason = "One launch interaction preserves typed notices and the existing unattended decisions."
-
-[[verdict]]
-kind = "item"
-key = "launcher::CohortChoice"
-reason = "One launch interaction preserves typed notices and the existing unattended decisions."
-
-[[verdict]]
-kind = "item"
 key = "launcher::Unattended"
 reason = "One launch interaction preserves typed notices and the existing unattended decisions."
 
@@ -3471,13 +3456,8 @@ reason = "Layout and supervised callers share host-path translation and cwd vali
 
 [[verdict]]
 kind = "item"
-key = "launcher::ResumeEntrance"
-reason = "CLI resume and cohort reconciliation share override admission and its guidance."
-
-[[verdict]]
-kind = "item"
 key = "launcher::validate_resume_inputs"
-reason = "CLI resume and cohort reconciliation share override admission and its guidance."
+reason = "CLI cohort resume validates unsupported launch overrides."
 
 [[verdict]]
 kind = "item"
@@ -5549,9 +5529,8 @@ surface-budget = 10
 
 [[module]]
 path = "crates/rimz/src/cli/agents_cmd/launch.rs"
-# Only the agents entry adapter and resume-input adapter remain (-4).
-# ResumeEntrance is re-exported for the existing CLI resume-input tests (+1).
-surface-budget = 3
+# Only the agents entry adapter and resume-input adapter remain.
+surface-budget = 2
 
 [[module]]
 path = "crates/rimz/src/cli/transcript"

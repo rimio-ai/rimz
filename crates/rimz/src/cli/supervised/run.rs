@@ -372,7 +372,7 @@ pub(in crate::cli) fn run_supervised(
     };
     let context = rimz::launcher::SupervisedContext {
         root: globals.root.clone(),
-        worktree_fresh_command: presentation.worktree_fresh_command.clone(),
+        worktree_existing_command: presentation.worktree_existing_command.clone(),
         machine: crate::cli::machine_config(),
         mux: globals.mux,
         recovery: if std::io::stdin().is_terminal() {

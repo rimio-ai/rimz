@@ -259,9 +259,20 @@ pub(crate) struct CohortLaunchArgs {
         conflicts_with_all = ["channel", "description", "budget"]
     )]
     pub(crate) continue_cohort: bool,
-    /// Launch new sessions in a named worktree without asking to enter it or resume a closed cohort.
+    /// Launch new sessions in a named worktree even when it holds uncommitted or unlanded work.
     #[arg(long, conflicts_with = "continue_cohort")]
-    pub(crate) fresh: bool,
+    pub(crate) existing: bool,
+    /// Retired; use `--existing` to enter a worktree that holds work.
+    #[arg(
+        long = "fresh",
+        hide = true,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_parser = clap::builder::UnknownArgumentValueParser::suggest(
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        )
+    )]
+    pub(crate) fresh: Option<String>,
     /// Cap each member's spend for the session (`5`) or local day (`20/day`).
     #[arg(long, value_name = "AMOUNT[/day]")]
     pub(crate) budget: Option<rimz::harness::budget::BudgetSpec>,
@@ -277,8 +288,8 @@ pub(crate) struct CohortLaunchArgs {
 }
 
 impl CohortLaunchArgs {
-    fn validate_fresh_worktree(&self) -> Result<()> {
-        rimz::launcher::require_named_worktree(self.fresh, self.worktree.as_deref())
+    fn validate_existing_worktree(&self) -> Result<()> {
+        rimz::launcher::require_named_worktree(self.existing, self.worktree.as_deref())
     }
 }
 
@@ -448,13 +459,13 @@ pub(crate) struct AgentLaunchArgs {
         value_parser = clap::builder::NonEmptyStringValueParser::new(),
         conflicts_with_all = [
             "continue_cohort", "prompt", "prompt_flag", "channel", "description", "budget",
-            "worktree", "fresh", "detach", "cwd", "name", "print", "account",
+            "worktree", "existing", "detach", "cwd", "name", "print", "account",
             "system_prompt_file", "append_system_prompt_files", "passthrough"
         ]
     )]
     pub(crate) resume: Option<Option<String>>,
     /// Working directory for the launched agent; the room stays the caller's.
-    #[arg(long, value_name = "DIR", conflicts_with_all = ["worktree", "continue_cohort", "fresh"])]
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["worktree", "continue_cohort", "existing"])]
     pub(crate) cwd: Option<PathBuf>,
     /// Cut a worktree this launch creates from the remote default branch, as team launches do.
     #[arg(
@@ -1622,7 +1633,7 @@ fn into_supervised_request(
     rimz::harness::run::SupervisedRunRequest,
     supervised::SupervisedPresentation,
 )> {
-    args.launch.cohort.validate_fresh_worktree()?;
+    args.launch.cohort.validate_existing_worktree()?;
     if args.json && args.launch.print {
         bail!("on `-p`, choose output with `--output-format json` (`--json` is for `list`)");
     }
@@ -1640,14 +1651,14 @@ fn into_supervised_request(
     let output_format = args.launch.output_format.unwrap_or_default();
     validate_supervised_output(&args, output_format)?;
     let prompt = resolve_print_prompt(&args, args.launch.input_format.unwrap_or_default())?;
-    let worktree_fresh_command = args
+    let worktree_existing_command = args
         .launch
         .cohort
         .worktree
         .as_deref()
         .filter(|name| !name.is_empty())
         .map(|name| {
-            use crate::cli::worktree_entry::{PrintInput, relaunch_commands};
+            use rimz::launcher::worktree_entry::{PrintInput, relaunch_commands};
             let input = match args.launch.input_format.unwrap_or_default() {
                 InputFormat::StreamJson => PrintInput::StreamJson,
                 InputFormat::Text if args.launch.stdin => PrintInput::Stdin,
@@ -1704,7 +1715,7 @@ fn into_supervised_request(
     request.description = args.launch.cohort.description;
     request.worktree = args.launch.cohort.worktree;
     request.from_trunk = args.launch.from_trunk;
-    request.fresh = args.launch.cohort.fresh;
+    request.existing = args.launch.cohort.existing;
     request.cwd = args.launch.cwd;
     request.add_dirs = args.launch.add_dirs;
     request.empty_dir = args.launch.empty_dir;
@@ -1740,7 +1751,7 @@ fn into_supervised_request(
         supervised::SupervisedPresentation {
             output_format,
             stream_text: false,
-            worktree_fresh_command,
+            worktree_existing_command,
         },
     ))
 }

@@ -3,13 +3,9 @@
 use super::*;
 use crate::cli::launch_interaction::{CliInteraction, LayoutReceipt};
 use crate::cli::{machine_config, render};
-pub(super) use rimz::launcher::ResumeEntrance;
 
-pub(super) fn validate_resume_inputs(
-    args: &AgentLaunchArgs,
-    entrance: ResumeEntrance,
-) -> Result<()> {
-    rimz::launcher::validate_resume_inputs(&typed_overrides(&args.overrides)?, entrance)
+pub(super) fn validate_resume_inputs(args: &AgentLaunchArgs) -> Result<()> {
+    rimz::launcher::validate_resume_inputs(&typed_overrides(&args.overrides)?)
 }
 
 pub(super) fn launch_layout(
@@ -19,7 +15,7 @@ pub(super) fn launch_layout(
     fire: Option<rimz::harness::loop_task::FireEnv>,
 ) -> Result<()> {
     if args.launch.cohort.continue_cohort {
-        validate_resume_inputs(&args.launch, ResumeEntrance::Flag)?;
+        validate_resume_inputs(&args.launch)?;
     }
     let machine_config = machine_config();
     let room = rimz::launcher::LayoutRoom::enter(rimz::launcher::LayoutEntry {
@@ -27,7 +23,7 @@ pub(super) fn launch_layout(
         mux: globals.mux,
         machine: machine_config.clone(),
         worktree: args.launch.cohort.worktree.as_deref(),
-        fresh: args.launch.cohort.fresh,
+        existing: args.launch.cohort.existing,
         cwd: args.launch.cwd.as_deref(),
         under_fire: fire.is_some(),
         caller_repo: false,
@@ -121,7 +117,7 @@ pub(super) fn launch_layout(
             channel: launch.cohort.channel,
             description: launch.cohort.description,
             budget: launch.cohort.budget,
-            fresh: launch.cohort.fresh,
+            existing: launch.cohort.existing,
             bg: launch.cohort.bg,
             new_tab: launch.cohort.new_tab,
         },

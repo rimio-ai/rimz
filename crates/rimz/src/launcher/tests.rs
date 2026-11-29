@@ -59,65 +59,6 @@ fn a_refused_launch_discards_only_a_generated_tree() {
 }
 
 #[test]
-fn worktree_recreation_refuses_an_unfinished_workflow_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    init_repo(&repo);
-    let config = crate::config::MachineConfig::default();
-    let created = crate::worktree::create(
-        &repo,
-        &config.agents.worktree,
-        Some("held"),
-        None,
-        None,
-        false,
-        crate::worktree::LaunchBase::Configured,
-    )
-    .unwrap();
-    let workspace = crate::workspace::WorkspaceResolver::resolve(&repo, None).unwrap();
-    let state = crate::StatePaths::for_project_root(&repo).unwrap();
-    let store = crate::Store::open(
-        state.clone(),
-        crate::RuntimePaths::for_state(&state).unwrap(),
-    )
-    .unwrap();
-    crate::workspace::record::write(
-        &state,
-        &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
-    )
-    .unwrap();
-    let run = crate::store::workflow_run::Record::sample(
-        crate::ids::WorkflowRunId::new(),
-        &created.marker.worktree_path,
-    );
-    let paths = state.workflow_run(&run.id);
-    std::fs::create_dir_all(&paths.home).unwrap();
-    std::fs::write(&paths.record, serde_json::to_vec(&run).unwrap()).unwrap();
-    let result = worktree_entry::remove(
-        &workspace,
-        &config,
-        None,
-        None,
-        &store,
-        "held",
-        &created.marker.worktree_path,
-        "team",
-        &mut Unattended,
-    );
-    let error = result
-        .expect_err("a run must prevent recreation")
-        .to_string();
-    assert!(
-        error.contains(&format!(
-            "is in use by workflow run {}; nothing removed; nothing launched",
-            run.id
-        )),
-        "{error}"
-    );
-    assert!(created.marker.worktree_path.exists());
-}
-
-#[test]
 fn explicit_account_keeps_the_tier_provider_and_stamps_every_agent_cell() {
     let root = tempfile::tempdir().unwrap();
     let state = crate::StatePaths::for_project_root(root.path()).unwrap();
@@ -259,28 +200,15 @@ fn explicit_account_refuses_mixed_providers_but_stamps_one_provider() {
 }
 
 #[test]
-fn explicit_account_refuses_both_cohort_resume_entrances() {
+fn explicit_account_refuses_cohort_resume() {
     let overrides = LaunchOverrides {
         login: Some("rimio".parse().unwrap()),
         ..Default::default()
     };
-    let refusals = [ResumeEntrance::Flag, ResumeEntrance::Reconcile].map(|entrance| {
-        validate_resume_inputs(&overrides, entrance)
-            .err()
-            .map(|error| error.to_string())
-    });
+    let error = validate_resume_inputs(&overrides).expect_err("account override must refuse");
     assert_eq!(
-        refusals,
-        [
-            Some("resume reopens sessions on the room's account; rerun without --account".into()),
-            Some(
-                concat!(
-                    "resume reopens sessions on the room's account; rerun without --account, ",
-                    "or choose fresh instead of resume"
-                )
-                .into()
-            ),
-        ]
+        error.to_string(),
+        "resume reopens sessions on the room's account; rerun without --account"
     );
 }
 
@@ -1083,7 +1011,7 @@ fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
         description: None,
         worktree: None,
         from_trunk: false,
-        fresh: false,
+        existing: false,
         cwd: None,
         add_dirs: Vec::new(),
         empty_dir: false,
@@ -1189,9 +1117,6 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         }
         fn unmanaged_checkout(&mut self, _: &str, _: &std::path::Path) -> anyhow::Result<bool> {
             Ok(true)
-        }
-        fn closed_cohort(&mut self, _: ClosedCohort<'_>) -> anyhow::Result<CohortChoice> {
-            Ok(CohortChoice::Fresh)
         }
         fn notice(&mut self, _: Notice<'_>) -> anyhow::Result<()> {
             Ok(())
@@ -2745,9 +2670,6 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
         }
         fn unmanaged_checkout(&mut self, _: &str, _: &std::path::Path) -> anyhow::Result<bool> {
             Ok(true)
-        }
-        fn closed_cohort(&mut self, _: ClosedCohort<'_>) -> anyhow::Result<CohortChoice> {
-            Ok(CohortChoice::Fresh)
         }
         fn notice(&mut self, _: Notice<'_>) -> anyhow::Result<()> {
             Ok(())

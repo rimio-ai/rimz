@@ -1,22 +1,16 @@
 //! What a launch tool keeps of a launch's interaction: `Unattended`'s refusals, and the text of
 //! each notice for the answer.
 
-use crate::launcher::{ClosedCohort, CohortChoice, Interaction, Notice, Unattended};
+use crate::launcher::{Interaction, Notice, Unattended};
 use crate::mcp::Failure;
 
 /// `Unattended`'s refusals, keeping the text of each notice for the answer.
 #[derive(Default)]
 pub(super) struct CollectedNotices {
     lines: Vec<String>,
-    closed_cohort: Option<String>,
 }
 
 impl CollectedNotices {
-    /// The worktree whose closed cohort this launch refused to enter.
-    pub(super) fn closed_cohort(&self) -> Option<&str> {
-        self.closed_cohort.as_deref()
-    }
-
     pub(super) fn into_lines(self) -> Vec<String> {
         self.lines
     }
@@ -36,10 +30,6 @@ impl Interaction for CollectedNotices {
         anyhow::bail!(
             "worktree `{name}` is not RimZ-managed, and a tool call cannot confirm entering it"
         )
-    }
-    fn closed_cohort(&mut self, cohort: ClosedCohort<'_>) -> anyhow::Result<CohortChoice> {
-        self.closed_cohort = Some(cohort.name.to_owned());
-        Unattended.closed_cohort(cohort)
     }
     fn notice(&mut self, notice: Notice<'_>) -> anyhow::Result<()> {
         self.lines.extend(notice.line());

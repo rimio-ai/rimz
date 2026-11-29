@@ -1,6 +1,5 @@
 ---
 source: crates/rimz/src/harness/block/tests.rs
-assertion_line: 715
 expression: typescript()
 ---
 // The globals of a RimZ workflow script, printed by `rimz workflow types`.
@@ -87,7 +86,7 @@ interface CasesResult {
  * Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
  * in its caller's checkout. A script's call resolves when a staying agent's session has closed,
  * a rest's included, or when a `stay: false` agent's turn has ended. A script's call with a
- * `worktree` starts fresh there whatever `fresh` it passes.
+ * `worktree` enters that worktree as it is, whatever `existing` it passes.
  */
 declare function agent(block: Agent & { schema: object }): Promise<any>;
 declare function agent(block: Agent): Promise<AgentResult>;
@@ -107,11 +106,11 @@ interface Agent {
   /** Label for `tasks` and the sidebar, 3 to 5 words. */
   description?: string;
   /**
-   * `worktree` only: start a new session in a closed worktree that holds work (uncommitted
+   * `worktree` only: start a new session in an existing worktree that holds work (uncommitted
    * files, or commits neither the trunk, its upstream, nor its pull request head has), which
    * is otherwise refused.
    */
-  fresh?: boolean;
+  existing?: boolean;
   /** Distinct handle when the channel already holds this profile's, the caller's own included. */
   name?: string;
   /**
@@ -151,7 +150,8 @@ interface AgentResult {
 
 /**
  * Launches a configured team on a brief, which goes to its leader; the call resolves the first
- * time the team's board is done.
+ * time the team's board is done. A script's call enters that `worktree` as it is, whatever
+ * `existing` it passes.
  */
 declare function team(block: Team): Promise<TeamResult>;
 
@@ -169,6 +169,12 @@ interface Team {
   worktree: string;
   /** Label each seat carries in the sidebar, a few words; `tasks` shows the team's goal. */
   description?: string;
+  /**
+   * Start new sessions in an existing worktree that holds work (uncommitted files, or commits
+   * neither the trunk, its upstream, nor its pull request head has), which is otherwise
+   * refused.
+   */
+  existing?: boolean;
   /**
    * Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): its
    * report, and a script's call, read timed out. None by default.

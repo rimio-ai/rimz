@@ -2491,10 +2491,10 @@ fn fresh_cohort_relaunch_preserves_dirty_checkout_and_does_not_duplicate_live_ag
         .backend
         .ensure_session(&options)
         .expect("ensure room");
-    let run_launch = |fresh: bool, success: bool| {
+    let run_launch = |existing: bool, success: bool| {
         let mut command = launch_command();
-        if fresh {
-            command.arg("--fresh");
+        if existing {
+            command.arg("--existing");
         }
         let output = command
             .stdin(std::process::Stdio::null())
@@ -2655,27 +2655,26 @@ fn fresh_cohort_relaunch_preserves_dirty_checkout_and_does_not_duplicate_live_ag
         "{hint}"
     );
     assert!(
-        hint.contains("rimz agents 'claude,claude' -w fresh --fresh"),
+        hint.contains("rimz agents 'claude,claude' -w fresh --existing"),
         "{hint}"
     );
     assert_eq!(agents().len(), closed.len(), "hint must not launch agents");
     assert_eq!(server.window_names(&workspace.session_name), windows);
 
-    for answer in ["c\n", "n\n"] {
-        let canceled = run_prompt(answer, false);
-        assert!(
-            canceled.contains("(resume/fresh/cancel) [resume]"),
-            "{canceled}"
-        );
-        assert!(
-            canceled.contains("canceled; nothing launched"),
-            "{canceled}"
-        );
-        assert_eq!(agents().len(), closed.len());
-        assert_eq!(server.window_names(&workspace.session_name), windows);
-    }
+    // At a terminal, a closed cohort in a tree holding work refuses the same way without asking.
+    let tty_refusal = run_prompt("", false);
+    assert!(
+        tty_refusal.contains("has work in progress")
+            && tty_refusal.contains("rimz agents 'claude,claude' -w fresh --continue")
+            && tty_refusal.contains("rimz agents 'claude,claude' -w fresh --existing")
+            && !tty_refusal.contains("(resume/fresh/cancel)")
+            && !tty_refusal.contains("canceled; nothing launched"),
+        "{tty_refusal}"
+    );
+    assert_eq!(agents().len(), closed.len());
+    assert_eq!(server.window_names(&workspace.session_name), windows);
 
-    let fresh = run_prompt("f\n", true);
+    let fresh = run_launch(true, true);
     assert!(fresh.contains("fresh in worktree `fresh`"), "{fresh}");
     let relaunched = wait_for_launch(4);
     let live: Vec<_> = relaunched
@@ -2779,18 +2778,14 @@ fn fresh_cohort_relaunch_preserves_dirty_checkout_and_does_not_duplicate_live_ag
     )
     .expect("restore clean checkout");
     std::fs::remove_file(worktree.join("board.md")).expect("remove test scratch");
-    let canceled = run_prompt("\n", false);
+    // A closed cohort in a clean landed tree enters without asking and without `--existing`.
+    let fresh = run_prompt("", true);
     assert!(
-        canceled.contains("(remove/fresh/cancel) [cancel]"),
-        "{canceled}"
+        fresh.contains("fresh in worktree `fresh`")
+            && !fresh.contains("(remove/fresh/cancel)")
+            && !fresh.contains("canceled; nothing launched"),
+        "{fresh}"
     );
-    assert!(
-        canceled.contains("canceled; nothing launched"),
-        "{canceled}"
-    );
-    assert_eq!(agents().len(), 6);
-    let fresh = run_prompt("f\n", true);
-    assert!(fresh.contains("fresh in worktree `fresh`"), "{fresh}");
     assert_eq!(wait_for_launch(8).len(), 8);
     assert_eq!(
         std::fs::metadata(&worktree)
@@ -2810,18 +2805,10 @@ fn agents_existing_unmanaged_worktree_requires_consent_and_preserves_checkout() 
 }
 
 #[test]
-fn existing_managed_dirty_worktree_enter_launches_fresh() {
+fn existing_managed_dirty_worktree_refuses_at_terminal_without_prompting() {
     require_tmux!();
     if !git_missing() {
-        managed_worktree_prompt(true, "\n", true, false);
-    }
-}
-
-#[test]
-fn existing_managed_dirty_worktree_cancel_launches_nothing() {
-    require_tmux!();
-    if !git_missing() {
-        managed_worktree_prompt(true, "c\n", false, false);
+        managed_worktree_prompt(true, "", false, false);
     }
 }
 
@@ -2930,7 +2917,7 @@ fn existing_managed_cross_repo_clean_worktree_enters_after_consent() {
 }
 
 #[test]
-fn supervised_fresh_enters_existing_worktree() {
+fn supervised_existing_enters_existing_worktree() {
     require_tmux!();
     if git_missing() {
         return;
@@ -2962,7 +2949,7 @@ fn supervised_fresh_enters_existing_worktree() {
             "-p",
             "-w",
             "demo",
-            "--fresh",
+            "--existing",
             "--output-format",
             "json",
             "--timeout",
@@ -3080,12 +3067,12 @@ fn managed_worktree_prompt(dirty: bool, answer: &str, success: bool, held: bool)
     let rows = env.store().snapshot_cached().unwrap().agents;
     assert!(
         status == Some(success)
-            && output.contains("(fresh/cancel) [fresh]") == dirty
+            && !output.contains("(fresh/cancel)")
             && !output.contains("(remove/fresh/cancel)")
             && output.contains(if success {
                 "launching `claude` fresh in worktree `demo`"
             } else {
-                "canceled; nothing launched"
+                "worktree `demo` has work in progress; launch fresh with `rimz agents claude -w demo --existing`"
             })
             && marker.created_at == created_at
             && rows.is_empty() != success,

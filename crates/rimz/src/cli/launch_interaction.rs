@@ -3,7 +3,7 @@
 use super::{render, report_unknown_config_keys};
 use anyhow::Result;
 use rimz::launcher::OpenedLayout as LaunchedLayout;
-use rimz::launcher::{self, ClosedCohort, CohortChoice, Interaction, Notice};
+use rimz::launcher::{self, Interaction, Notice};
 use rimz::store::writer::AgentLaunchIdentity;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -27,16 +27,6 @@ impl Interaction for CliInteraction {
             "Worktree `{name}` at {} is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?",
             cwd.display()
         ))
-    }
-    fn closed_cohort(&mut self, cohort: ClosedCohort<'_>) -> Result<CohortChoice> {
-        use super::worktree_entry::{self, Choice};
-        Ok(
-            match worktree_entry::offer(&cohort, std::io::stdin().is_terminal())? {
-                Choice::Fresh => CohortChoice::Fresh,
-                Choice::Remove => CohortChoice::Recreate,
-                Choice::Resume => CohortChoice::Resume,
-            },
-        )
     }
     fn notice(&mut self, notice: Notice<'_>) -> Result<()> {
         match notice {

@@ -6,7 +6,7 @@ Take the profile the user named. Otherwise `rimz agents profiles` lists every la
 
 ## Worktree conventions
 
-Name a worktree after the task, like `fix-tokens` or `auth-retry`; its channel is `#<name>`. Passing `fresh` on a closed worktree is how a reviewer lands on work another agent left.
+Name a worktree after the task, like `fix-tokens` or `auth-retry`; its channel is `#<name>`. Passing `existing` on an existing worktree is how a reviewer lands on work another agent left.
 
 ## The brief
 

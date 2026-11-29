@@ -32,7 +32,7 @@ struct Launch {
     agent: Option<String>,
     worktree: Option<String>,
     cwd: Option<PathBuf>,
-    fresh: bool,
+    existing: bool,
     teams_scene: bool,
     call: CallSpec,
 }
@@ -75,7 +75,7 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         request.report_to = ReportTo::Launcher;
         request.cwd = cwd;
         request.worktree.clone_from(&args.worktree);
-        request.fresh = args.fresh;
+        request.existing = args.existing;
         request.name.clone_from(&args.name);
         request.description.clone_from(&args.description);
         request.agent = agent;
@@ -93,7 +93,7 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
             agent,
             worktree: args.worktree.clone(),
             cwd,
-            fresh: args.fresh,
+            existing: args.existing,
             teams_scene: false,
             call,
         },
@@ -128,7 +128,7 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
             agent: None,
             worktree: Some(args.worktree.clone()),
             cwd: None,
-            fresh: false,
+            existing: args.existing,
             teams_scene: true,
             call: CallSpec {
                 stay: Stay::UntilStopped,
@@ -156,7 +156,7 @@ fn launch_worker(
 ) -> Result<Answer, Failure> {
     let context = SupervisedContext {
         root: Some(room.workspace.project_root.clone()),
-        worktree_fresh_command: None,
+        worktree_existing_command: None,
         machine,
         mux: None,
         recovery: crate::room::AttendedRecovery::RequireExplicitReset,
@@ -164,7 +164,6 @@ fn launch_worker(
     };
     let mut notices = CollectedNotices::default();
     let outcome = crate::launcher::launch_background(request, context, &mut notices);
-    let closed = notices.closed_cohort().map(str::to_owned);
     let warnings = notices.into_lines();
     let failure = match outcome {
         Ok(BackgroundLaunchOutcome::Launched(child)) => {
@@ -178,7 +177,7 @@ fn launch_worker(
             "the launch was declined or found an open launch of the same name; nothing launched",
         )
         .with_hint("call `tasks` to see what you have running"),
-        Err(err) => with_closed_cohort_hint(Failure::from(err), closed.as_deref(), TaskKind::Agent),
+        Err(err) => with_worktree_entry_hint(err, TaskKind::Agent),
     };
     Err(with_warnings(failure, warnings))
 }
@@ -262,7 +261,6 @@ fn open(
         TaskKind::Agent
     };
     let outcome = enter_and_launch(room, machine, launch, &mut notices);
-    let closed = notices.closed_cohort().map(str::to_owned);
     let warnings = notices.into_lines();
     let failure = match outcome {
         Ok(LaunchOutcome::Opened(opened)) => return Ok((opened, warnings)),
@@ -280,21 +278,24 @@ fn open(
             prompt_delivered: false,
         }) => Failure::new("a cohort is already live in this worktree; nothing launched")
             .with_hint("call `tasks` to see what you have running"),
-        Err(err) => with_closed_cohort_hint(Failure::from(err), closed.as_deref(), tool),
+        Err(err) => with_worktree_entry_hint(err, tool),
     };
     Err(with_warnings(failure, warnings))
 }
 
-/// The way past a refused closed cohort, in the called tool's terms: the library's text names
-/// the command's `--fresh`, which `team` has no argument for, and its resume command when one
-/// exists.
-fn with_closed_cohort_hint(failure: Failure, closed: Option<&str>, tool: TaskKind) -> Failure {
-    if closed.is_none() {
+/// The way past a refused existing worktree, in the called tool's terms: the library's text
+/// names the command's `--existing`, and its resume command when one exists.
+fn with_worktree_entry_hint(err: anyhow::Error, tool: TaskKind) -> Failure {
+    let entry_refusal = err
+        .downcast_ref::<crate::launcher::worktree_entry::EntryRefusal>()
+        .is_some();
+    let failure = Failure::from(err);
+    if !entry_refusal {
         return failure;
     }
     failure.with_hint(match tool {
-        TaskKind::Team => "name another `worktree`",
-        _ => "set `fresh` to start a new session in this worktree",
+        TaskKind::Team => "set `existing` to start new sessions in this worktree",
+        _ => "set `existing` to start a new session in this worktree",
     })
 }
 
@@ -309,7 +310,7 @@ fn enter_and_launch(
         mux: None,
         machine,
         worktree: launch.worktree.as_deref(),
-        fresh: launch.fresh,
+        existing: launch.existing,
         cwd: launch.cwd.as_deref(),
         under_fire: false,
         caller_repo: true,
@@ -322,7 +323,7 @@ fn enter_and_launch(
         cohort: CohortRequest {
             worktree: launch.worktree,
             description: launch.description,
-            fresh: launch.fresh,
+            existing: launch.existing,
             bg: true,
             new_tab: true,
             ..CohortRequest::default()
@@ -378,22 +379,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_refused_closed_cohort_gets_a_hint_in_the_called_tools_terms() {
-        let hint = |error: &str, closed, tool| {
-            with_closed_cohort_hint(Failure::new(error), closed, tool).hint
+    fn only_a_worktree_entry_refusal_gets_a_hint_in_the_called_tools_terms() {
+        let entry_refusal = || {
+            anyhow::Error::from(crate::launcher::worktree_entry::EntryRefusal {
+                message: "worktree `pr-1` has work in progress".to_owned(),
+            })
         };
-        let closed = "worktree `pr-1` is closed";
         assert_eq!(
-            hint(closed, Some("pr-1"), TaskKind::Agent),
-            Some("set `fresh` to start a new session in this worktree".to_owned()),
+            with_worktree_entry_hint(entry_refusal(), TaskKind::Agent).hint,
+            Some("set `existing` to start a new session in this worktree".to_owned()),
         );
         assert_eq!(
-            hint(closed, Some("pr-1"), TaskKind::Team),
-            Some("name another `worktree`".to_owned()),
+            with_worktree_entry_hint(entry_refusal(), TaskKind::Team).hint,
+            Some("set `existing` to start new sessions in this worktree".to_owned()),
         );
-        let names_the_flag = "cannot relaunch 'demo' fresh; or resume without --fresh";
+        let names_the_flag = "cannot relaunch 'demo' fresh; or resume without --existing";
         for tool in [TaskKind::Agent, TaskKind::Team] {
-            assert_eq!(hint(names_the_flag, None, tool), None);
+            assert_eq!(
+                with_worktree_entry_hint(anyhow::anyhow!("{names_the_flag}"), tool).hint,
+                None
+            );
         }
     }
 

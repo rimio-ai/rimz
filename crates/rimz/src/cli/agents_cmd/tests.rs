@@ -111,7 +111,7 @@ fn cohort_resume_refuses_a_launch_account() {
         AgentsHarness::try_parse_from(["agents", "claude", "--continue", "--account", "rimio"]);
     assert!(parsed.is_ok(), "{parsed:?}");
     let args = parsed.unwrap().args;
-    let error = validate_resume_inputs(&args.launch, ResumeEntrance::Flag).unwrap_err();
+    let error = validate_resume_inputs(&args.launch).unwrap_err();
     assert_eq!(
         error.to_string(),
         "resume reopens sessions on the room's account; rerun without --account"
@@ -154,7 +154,7 @@ fn provider_resume_rejects_launch_inputs() {
         vec!["prompt"],
         vec!["-w", "topic"],
         vec!["--continue"],
-        vec!["--fresh"],
+        vec!["--existing"],
         vec!["--detach"],
         vec!["--cwd", "/repo"],
         vec!["-n", "coder"],
@@ -1231,7 +1231,7 @@ mod parse {
         ]))
         .unwrap();
         assert_eq!(request.cwd.as_deref(), Some(Path::new("/tmp/clean")));
-        for flag in ["--worktree=demo", "--continue", "--fresh"] {
+        for flag in ["--worktree=demo", "--continue", "--existing"] {
             let error =
                 AgentsHarness::try_parse_from(["rimz", "claude", "--cwd", "/tmp/clean", flag])
                     .unwrap_err();
@@ -1312,6 +1312,27 @@ mod parse {
                 "{argv:?}: {error}"
             );
         }
+        for argv in [
+            &["rimz", "claude", "--fresh"][..],
+            &["rimz", "claude", "--fresh=1"],
+            &["rimz", "claude", "fix-auth", "--fresh"],
+            &["rimz", "claude", "--fresh", "fix-auth"],
+            &["rimz", "claude", "-w", "demo", "--fresh", "fix-auth"],
+            &["rimz", "launch", "claude", "--fresh"],
+            &["rimz", "launch", "claude", "fix-auth", "--fresh=x"],
+        ] {
+            let error = AgentsHarness::try_parse_from(argv)
+                .expect_err("retired --fresh must fail with UnknownArgument");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}: {error}"
+            );
+            assert!(
+                error.to_string().contains("--existing"),
+                "{argv:?}: {error}"
+            );
+        }
 
         let resume = parse_agents(&["rimz", "forge", "--continue"]);
         let scoped = parse_agents(&[
@@ -1362,46 +1383,29 @@ mod parse {
                     _ => &args.launch,
                 };
                 assert!(launch.cohort.continue_cohort);
-                validate_resume_inputs(launch, ResumeEntrance::Flag).unwrap();
-                validate_resume_inputs(launch, ResumeEntrance::Reconcile).unwrap();
+                validate_resume_inputs(launch).unwrap();
             }
         }
-        for (input, override_args, message) in [
+        for (override_args, message) in [
             (
-                "--system-prompt-file",
                 vec!["--system-prompt-file", "base.md"],
                 "resume takes system-prompt files from the current profile; update the profile or launch fresh instead of passing `--system-prompt-file`",
             ),
             (
-                "--append-system-prompt-file",
                 vec!["--append-system-prompt-file", "fragment.md"],
                 "resume takes system-prompt files from the current profile; update the profile or launch fresh instead of passing `--append-system-prompt-file`",
             ),
             (
-                "passthrough arguments",
                 vec!["--", "--foo"],
                 "resume does not accept passthrough arguments after `--`; put supported settings in the profile or launch fresh",
             ),
         ] {
-            for resume in [Some("--continue"), None] {
-                let mut argv = vec!["rimz", "claude"];
-                argv.extend(resume);
-                argv.extend_from_slice(&override_args);
-                let args = parse_agents(&argv);
-                let (entrance, expected) = if resume.is_some() {
-                    (ResumeEntrance::Flag, message.to_owned())
-                } else {
-                    (
-                        ResumeEntrance::Reconcile,
-                        format!(
-                            "{message}; rerun without {input}, or choose fresh instead of resume"
-                        ),
-                    )
-                };
-                let error = validate_resume_inputs(&args.launch, entrance)
-                    .expect_err("resume refuses this input");
-                assert_eq!(error.to_string(), expected);
-            }
+            let mut argv = vec!["rimz", "claude", "--continue"];
+            argv.extend_from_slice(&override_args);
+            let args = parse_agents(&argv);
+            let error =
+                validate_resume_inputs(&args.launch).expect_err("resume refuses this input");
+            assert_eq!(error.to_string(), message);
         }
         assert_clap_error(
             &["rimz", "claude", "--ask", "--yolo"],
@@ -1418,22 +1422,24 @@ mod parse {
     }
 
     #[test]
-    fn fresh_launch_parses_and_conflicts_with_resume() {
+    fn existing_launch_parses_and_conflicts_with_resume() {
         for argv in [
-            vec!["rimz", "forge", "--fresh"],
-            vec!["rimz", "forge", "--worktree=topic", "--fresh"],
+            vec!["rimz", "forge", "--existing"],
+            vec!["rimz", "forge", "--worktree=topic", "--existing"],
         ] {
-            assert!(parse_agents(&argv).launch.cohort.fresh);
+            assert!(parse_agents(&argv).launch.cohort.existing);
         }
         assert_clap_error(
-            &["rimz", "forge", "-w", "topic", "--fresh", "--continue"],
+            &["rimz", "forge", "-w", "topic", "--existing", "--continue"],
             clap::error::ErrorKind::ArgumentConflict,
         );
-        let supervised = parse_agents(&["rimz", "claude", "ship", "-w", "topic", "--fresh", "-p"]);
-        let accepted = into_supervised_request(supervised).is_ok_and(|(request, _)| request.fresh);
+        let supervised =
+            parse_agents(&["rimz", "claude", "ship", "-w", "topic", "--existing", "-p"]);
+        let accepted =
+            into_supervised_request(supervised).is_ok_and(|(request, _)| request.existing);
         let refusals = [
-            vec!["rimz", "claude", "ship", "--fresh", "-p"],
-            vec!["rimz", "claude", "ship", "--worktree=", "--fresh", "-p"],
+            vec!["rimz", "claude", "ship", "--existing", "-p"],
+            vec!["rimz", "claude", "ship", "--worktree=", "--existing", "-p"],
         ]
         .map(|argv| {
             into_supervised_request(parse_agents(&argv))
@@ -1444,7 +1450,7 @@ mod parse {
             (accepted, refusals),
             (
                 true,
-                ["--fresh needs a named worktree (-w NAME)"; 2]
+                ["--existing needs a named worktree (-w NAME)"; 2]
                     .map(|message| Some(message.to_owned()))
             )
         );
@@ -1969,7 +1975,7 @@ mod parse {
             (&["rimz", "--", "term"], "rimz agents list"),
             (&["rimz", "--model", "opus"], "rimz agents list"),
             (&["rimz", "--tier", "senior"], "rimz agents list"),
-            (&["rimz", "--fresh"], "rimz agents list"),
+            (&["rimz", "--existing"], "rimz agents list"),
             (&["rimz", "--isolation", "scoped"], "rimz agents list"),
             (&["rimz", "-p", "--max-turns", "3"], "rimz agents list"),
             (&["rimz", "--detach"], "rimz agents list"),
