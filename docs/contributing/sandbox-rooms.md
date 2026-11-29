@@ -138,6 +138,8 @@ Other agent states take a hand-fed hook through `a hooks feed --source claude`:
 - To show another provider's card, copy the stub to `$ROOT/home/bin/<kind>` and make its `--version` print a version that provider's adapter accepts. Then run `rz hooks install <kind>`, launch it with `rz agents launch <kind> --isolation host -w probe`, and feed it through the handle `rz agents` lists.
 - Session-death recovery needs a SessionStart for every agent. A room of provisional sessions publishes an empty live roster, so the next `rimz start` has nothing to recover.
 
+To call an MCP tool as the agent, pipe JSON-RPC lines (`initialize`, `notifications/initialized`, then one `tools/call` per call) into `a mcp serve` and hold stdin open until the answers print, as in `(cat calls.jsonl; sleep 6) | a mcp serve`. The server stops at end of input, and a call still running then prints no answer. Without `--only` it serves every capability's tools, so it does not show what a launch withholds from a seat.
+
 Closing a stub's pane ends its row, and its handle then matches no agent.
 
 ## Set up the room for a check
