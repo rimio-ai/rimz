@@ -412,6 +412,18 @@ pub(super) fn register_loop_notices() {
     );
 }
 
+impl LoopArgs {
+    /// Whether this command forwards to the host wrapper when run inside a mount view.
+    pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
+        match self.command {
+            LoopSubcmd::Add(_) | LoopSubcmd::Fire(_) => Some(super::ForwardSpec::standard()),
+            LoopSubcmd::Run(_) => Some(super::ForwardSpec::detached("loop run")),
+            LoopSubcmd::Tick => Some(super::ForwardSpec::detached("loop tick")),
+            _ => None,
+        }
+    }
+}
+
 pub fn run(args: LoopArgs, globals: &GlobalFlags) -> Result<()> {
     match args.command {
         LoopSubcmd::CheckExec { command, argv } => {

@@ -172,6 +172,14 @@ fn editor_command(
     Ok(Some(words))
 }
 
+impl PacksArgs {
+    /// Whether this command forwards to the host wrapper when run inside a mount view.
+    pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
+        // Every `packs` subcommand loads the inventory through `skill_check`.
+        Some(super::ForwardSpec::standard())
+    }
+}
+
 pub(super) fn run(args: PacksArgs) -> Result<()> {
     let home = paths::agents_home();
     let mut receipt = Vec::new();

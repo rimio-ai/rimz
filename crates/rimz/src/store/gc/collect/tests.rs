@@ -116,6 +116,29 @@ fn runtime_classes_preserve_lanes_and_probe_unlistened_sockets() {
 }
 
 #[test]
+fn gc_sweeps_dead_host_relay_socket_and_keeps_live_one() {
+    let temp = tempdir().unwrap();
+    let rt = RuntimePaths::under(WorkspaceId::from_project_root(temp.path()), temp.path()).unwrap();
+    rt.ensure_dirs().unwrap();
+    let dead = rt.host_relay_socket_path("deadbeef0001");
+    drop(std::os::unix::net::UnixListener::bind(&dead).unwrap());
+    age_socket(&dead);
+    let live = rt.host_relay_socket_path("cafebabe0002");
+    let _listener = std::os::unix::net::UnixListener::bind(&live).unwrap();
+    age_socket(&live);
+    let mut report = GcReport::default();
+    collect_runtime_classes(
+        &rt.root,
+        Duration::from_secs(3600),
+        &mut Sweep::new(false),
+        &mut report,
+    )
+    .unwrap();
+    assert!(!dead.exists(), "dead host relay socket must be swept by gc");
+    assert!(live.exists(), "listening host relay socket must survive gc");
+}
+
+#[test]
 fn lock_sweep_keeps_held_files_and_previews_unheld_files() {
     let temp = tempdir().unwrap();
     let paths =

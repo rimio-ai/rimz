@@ -120,6 +120,11 @@ fn buffered_stdin_bytes(fd: std::os::fd::BorrowedFd<'_>) -> Option<u64> {
 pub(crate) fn warn_ignored_stdin() {
     use std::io::IsTerminal as _;
 
+    // Forwarded CLI commands warn on the in-view client before forwarding;
+    // the host child must not emit a second or spurious warning on its relay pipe.
+    if rimz::sandbox::is_forwarded() {
+        return;
+    }
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         return;

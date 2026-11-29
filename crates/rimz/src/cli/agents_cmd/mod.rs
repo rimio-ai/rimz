@@ -627,6 +627,45 @@ impl AgentsArgs {
         }
     }
 
+    /// Whether this command forwards to the host wrapper when run inside a mount view.
+    pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
+        let launch_spec = |launch: &AgentLaunchArgs| {
+            let wants_stdin = launch.stdin || launch.input_format == Some(InputFormat::StreamJson);
+            let is_launch_target = launch.spec.as_deref().is_some_and(|spec| {
+                !spec.trim().is_empty()
+                    && top_level_spec_route(spec.trim()) == TopLevelSpecRoute::Launch
+            });
+            let one_task = launch.print || launch.stay == Some(rimz::harness::block::Stay::TurnEnd);
+            super::ForwardSpec {
+                wants_stdin,
+                warn_ignored_stdin: !wants_stdin && is_launch_target && one_task,
+                ..super::ForwardSpec::standard()
+            }
+        };
+        match &self.command {
+            Some(AgentsSubcmd::Launch(launch)) => Some(launch_spec(launch)),
+            Some(AgentsSubcmd::Restart { reference, .. }) => Some(super::ForwardSpec {
+                ignore_hangup: true,
+                wants_stdin: reference.as_deref() == Some("-"),
+                ..super::ForwardSpec::standard()
+            }),
+            Some(AgentsSubcmd::Molt(args)) => Some(super::ForwardSpec {
+                ignore_hangup: true,
+                wants_stdin: args.stdin,
+                ..super::ForwardSpec::standard()
+            }),
+            Some(
+                AgentsSubcmd::Fork(_)
+                | AgentsSubcmd::Resume { .. }
+                | AgentsSubcmd::Explain(_)
+                | AgentsSubcmd::Validate { .. },
+            ) => Some(super::ForwardSpec::standard()),
+            Some(_) => None,
+            None if self.is_launch() => Some(launch_spec(&self.launch)),
+            None => None,
+        }
+    }
+
     /// The low-cardinality command label and, for a session-scoped helper, its
     /// session id and agent kind — for the Sentry command scope.
     pub(crate) fn scope(&self) -> (&'static str, Option<&str>, Option<&str>) {
