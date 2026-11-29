@@ -870,7 +870,7 @@ pub enum LayoutErr {
     )]
     RoleOnCommandCell { cell: String, role: String },
     #[error(
-        "invalid command name `{name}`; commands cannot be empty or contain whitespace, `,`, `+`, or `/`"
+        "invalid command name `{name}`; commands cannot be empty or contain whitespace, `,`, `+`, `/`, or `~`"
     )]
     InvalidCommandName { name: String },
     #[error("command name `{name}` is reserved for `rimz agents`")]
@@ -3327,7 +3327,7 @@ fn validate_command_names(commands: &CommandsConfig) -> Result<()> {
         if name.is_empty()
             || name
                 .chars()
-                .any(|ch| ch.is_whitespace() || ch == ',' || ch == '+' || ch == '/')
+                .any(|ch| ch.is_whitespace() || matches!(ch, ',' | '+' | '/' | '~'))
         {
             return Err(LayoutErr::InvalidCommandName { name: name.clone() });
         }

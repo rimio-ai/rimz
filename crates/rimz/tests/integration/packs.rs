@@ -327,6 +327,7 @@ fn assert_kind_launches(env: &Env, kind: &str) {
         &machine.agents.commands,
         Some("peer"),
         &rimz::config::Selection::default(),
+        rimz::harness::plan::EmbeddedAdmission::None,
     )
     .expect("the built-in peer team can still launch both kinds");
     assert_eq!(peer.layout.agent_cells().count(), 2);

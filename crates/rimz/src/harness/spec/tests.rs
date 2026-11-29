@@ -3002,6 +3002,12 @@ fn config_names_reject_grammar_clashes() {
         })
     );
     assert_eq!(
+        parse_layout_spec("term", &no_profiles(), &commands([("ops~log", "nvim")])),
+        Err(LayoutErr::InvalidCommandName {
+            name: "ops~log".to_owned(),
+        })
+    );
+    assert_eq!(
         parse_layout_spec(
             "claude",
             &profiles([("term", profile("claude"))]),

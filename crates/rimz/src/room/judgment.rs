@@ -340,6 +340,7 @@ fn definition_summary(
     let mut dependent = BTreeSet::new();
     let mut invalid = BTreeSet::new();
     let mut pack_problems = BTreeSet::new();
+    let mut workflow_problems = BTreeSet::new();
     for error in errors {
         match &error.cause {
             DefinitionCause::MissingSkill { skill, roots } => {
@@ -356,6 +357,13 @@ fn definition_summary(
             DefinitionCause::PackProblem => {
                 pack_problems.insert(format!(
                     "pack problem at {}: {}; unrelated launches remain available",
+                    crate::packs::one_line(&home_relative_path_to(home, &error.path)),
+                    crate::packs::one_line(&error.message)
+                ));
+            }
+            DefinitionCause::WorkflowProblem => {
+                workflow_problems.insert(format!(
+                    "workflow problem at {}: {}; unrelated launches remain available",
                     crate::packs::one_line(&home_relative_path_to(home, &error.path)),
                     crate::packs::one_line(&error.message)
                 ));
@@ -388,6 +396,7 @@ fn definition_summary(
         lines.push("launches that select them are refused until the files are fixed; `rimz agents validate` lists every error".to_owned());
     }
     lines.extend(pack_problems);
+    lines.extend(workflow_problems);
     lines
 }
 

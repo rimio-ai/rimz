@@ -2301,6 +2301,7 @@ fn finalized_smart_compact_warnings(
         &machine.agents.commands,
         Some(spec),
         &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
     )
     .unwrap();
     if let Some(window) = native_window {
@@ -2420,6 +2421,7 @@ fn finalized_smart_compact_warns_only_for_explicit_skipping_seats() {
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
         )
         .unwrap();
         let actual: Vec<String> = finalize_launch_layout(
@@ -2579,6 +2581,7 @@ fn failed_definitions_refuse_only_the_requested_launch() {
             &machine.agents.commands,
             Some(name),
             &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
         )
         .unwrap_err();
         assert_eq!(
@@ -2592,6 +2595,7 @@ fn failed_definitions_refuse_only_the_requested_launch() {
         &machine.agents.commands,
         None,
         &crate::config::Selection::default().agent(Some("broken")),
+        EmbeddedAdmission::None,
     )
     .unwrap_err();
     assert_eq!(
@@ -2669,6 +2673,7 @@ fn failed_kind_base_refuses_bare_mini_runtime() {
             &machine.agents.commands,
             Some("opencode-mini"),
             &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
         )
         .err()
         .map(|error| error.to_string())
@@ -2709,6 +2714,7 @@ fn failed_kind_bases_refuse_bare_cells_and_overrides() {
                     &machine.agents.commands,
                     spec,
                     &crate::config::Selection::default().agent(agent_override),
+                    EmbeddedAdmission::None,
                 )
                 .err()
                 .map(|error| error.to_string()),
@@ -2722,6 +2728,7 @@ fn failed_kind_bases_refuse_bare_cells_and_overrides() {
             &machine.agents.commands,
             Some("good"),
             &crate::config::Selection::default().agent(Some("amp")),
+            EmbeddedAdmission::None,
         )
         .err()
         .map(|error| error.to_string()),
@@ -2734,6 +2741,7 @@ fn failed_kind_bases_refuse_bare_cells_and_overrides() {
             &machine.agents.commands,
             Some("legacy"),
             &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
         )
         .unwrap_err()
         .to_string(),
@@ -2816,6 +2824,7 @@ roles = [{role = 'worker', profile = 'good-codex'}]
             &machine.agents.commands,
             spec,
             &crate::config::Selection::default().agent(agent_override),
+            EmbeddedAdmission::None,
         )
         .unwrap_err()
         .to_string();
@@ -2836,6 +2845,7 @@ roles = [{role = 'worker', profile = 'good-codex'}]
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
         )
         .unwrap();
     }
@@ -2874,6 +2884,7 @@ roles = [{role = 'worker', profile = 'good-codex'}]
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
         )
         .unwrap_err()
         .to_string();
@@ -2894,6 +2905,7 @@ roles = [{role = 'worker', profile = 'good-codex'}]
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
         )
         .unwrap_err()
         .to_string();
@@ -2949,6 +2961,7 @@ fn declared_team_layers_report_failed_kind_bases_at_each_launch_doorway() {
                     &Default::default(),
                     Some(spec),
                     &crate::config::Selection::default().agent(agent_override),
+                    EmbeddedAdmission::None,
                 )
                 .err()
                 .map(|err| err.to_string()),
@@ -2962,6 +2975,7 @@ fn declared_team_layers_report_failed_kind_bases_at_each_launch_doorway() {
             &Default::default(),
             Some("other.lead"),
             &crate::config::Selection::default().agent(Some("child-override")),
+            EmbeddedAdmission::None,
         )
         .err()
         .map(|err| err.to_string()),
@@ -3033,6 +3047,7 @@ fn resolve_launch(
         commands,
         spec,
         &crate::config::Selection::default().agent(agent_override),
+        EmbeddedAdmission::None,
     )
 }
 
@@ -3060,6 +3075,7 @@ fn profile_scope_selects_the_doorway_namespace_and_kind_shadowing() {
         &machine.agents.commands,
         Some("shared"),
         &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
     )
     .expect("agent profile");
     assert_eq!(
@@ -3083,6 +3099,7 @@ fn profile_scope_selects_the_doorway_namespace_and_kind_shadowing() {
         &machine.agents.commands,
         Some("shared"),
         &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
     )
     .expect("subagent profile");
     assert_eq!(
@@ -3102,6 +3119,7 @@ fn profile_scope_selects_the_doorway_namespace_and_kind_shadowing() {
         &machine.agents.commands,
         Some("claude"),
         &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
     )
     .expect("subagent kind shadow");
     assert_eq!(
@@ -3136,6 +3154,7 @@ fn profile_scope_reports_profiles_configured_for_the_other_doorway() {
         &machine.agents.commands,
         Some("main-only"),
         &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
     )
     .expect_err("agent profile must not launch as subagent");
     assert!(matches!(
@@ -3158,6 +3177,7 @@ fn profile_scope_reports_profiles_configured_for_the_other_doorway() {
         &machine.agents.commands,
         Some("child-only"),
         &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
     )
     .expect_err("subagent profile must not launch as agent");
     assert!(matches!(
@@ -3209,8 +3229,13 @@ fn subagent_profile_flag_takes_exactly_one_subagent_profile() {
         .insert("lint".to_owned(), "cargo clippy".to_owned());
     let launch = effective_launch(&machine, dir.path());
     let check = |spec| {
-        check_subagent_profile_spec(&launch, &machine.agents.commands, spec)
-            .map_err(|err| err.to_string())
+        check_subagent_profile_spec(
+            &launch,
+            &machine.agents.commands,
+            spec,
+            EmbeddedAdmission::None,
+        )
+        .map_err(|err| err.to_string())
     };
 
     for spec in ["scout", " both ", "never-defined"] {
@@ -3328,6 +3353,7 @@ fn subagent_doorway_keeps_team_roles_on_agent_profiles() {
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::default(),
+            EmbeddedAdmission::None,
         )
         .expect("team role resolves through the subagents doorway");
         let cell = resolved.layout.agent_cells().next().expect("agent cell");
@@ -5940,6 +5966,7 @@ impl SupervisedPlan<'_> {
             effective_launch(self.machine, &workspace.project_root),
             |_| crate::store::writer::LaunchLogin::RoomDefault,
             &mut warnings,
+            EmbeddedAdmission::None,
         );
         (planned, warnings)
     }
@@ -6347,6 +6374,7 @@ fn supervised_account_pin_keeps_the_provider_while_unpinned_falls_back() {
                 effective_launch(&machine, root.path()),
                 |_| LaunchLogin::Pinned("rimio".parse().unwrap()),
                 &mut Vec::new(),
+                EmbeddedAdmission::None,
             )
             .unwrap();
             let cell = planned_cell(&launch);
@@ -7771,6 +7799,7 @@ fn model_inherit_tiered_agent_override_refuses_cross_kind_fallback() {
         &machine.agents.commands,
         Some("general"),
         &selection,
+        EmbeddedAdmission::None,
     )
     .expect_err("tiered --agent fallback to another kind must refuse on an inheriting child")
     .to_string();
@@ -7778,4 +7807,257 @@ fn model_inherit_tiered_agent_override_refuses_cross_kind_fallback() {
         err.contains("codex") && err.contains("claude") && err.contains("--model"),
         "{err}"
     );
+}
+
+#[test]
+fn resolve_launch_embedded_admission_controls_spec_and_agent_override() {
+    let root = tempfile::tempdir().unwrap();
+    for (rel, body) in [
+        (
+            "agents/claude.md",
+            "---\ndescription: Claude base\n---\nBase.",
+        ),
+        ("workflows/land/workflow.js", ""),
+        (
+            "workflows/land/agents/x.md",
+            "---\ndescription: Land X\nagent: claude\ntools: [Read]\n---\nLand.",
+        ),
+        (
+            "workflows/land/subagents/helper.md",
+            "---\ndescription: Land helper\nagent: claude\ntools: [Read]\n---\nHelp.",
+        ),
+        ("workflows/other/workflow.js", ""),
+        (
+            "workflows/other/agents/x.md",
+            "---\ndescription: Other X\nagent: claude\ntools: [Read]\n---\nOther.",
+        ),
+        (
+            "workflows/other/subagents/helper.md",
+            "---\ndescription: Other helper\nagent: claude\ntools: [Read]\n---\nHelp.",
+        ),
+    ] {
+        let path = root.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    let launch =
+        crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
+    let commands = &machine.agents.commands;
+    let selection = crate::config::Selection::default();
+
+    // `None` refuses `land~x` as spec, in multi-cell spec, and as `--agent`.
+    for (spec, agent) in [
+        (Some("land~x"), None),
+        (Some("claude, land~x"), None),
+        (Some("claude"), Some("land~x")),
+    ] {
+        let err = super::resolve_launch(
+            &launch,
+            crate::config::effective::ProfileScope::Agents,
+            commands,
+            spec,
+            &selection.clone().agent(agent),
+            EmbeddedAdmission::None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("land~x") && err.contains("land") && err.contains("only"),
+            "spec={spec:?} agent={agent:?}: {err}"
+        );
+    }
+
+    // `Workflow("land")` admits `land~x`, `land~x-fast`, and `--agent land~x`, and refuses `other~x`.
+    assert!(
+        super::resolve_launch(
+            &launch,
+            crate::config::effective::ProfileScope::Agents,
+            commands,
+            Some("land~x"),
+            &selection,
+            EmbeddedAdmission::Workflow("land"),
+        )
+        .is_ok()
+    );
+    assert!(
+        super::resolve_launch(
+            &launch,
+            crate::config::effective::ProfileScope::Agents,
+            commands,
+            Some("land~x-fast"),
+            &selection,
+            EmbeddedAdmission::Workflow("land"),
+        )
+        .is_ok()
+    );
+    assert!(
+        super::resolve_launch(
+            &launch,
+            crate::config::effective::ProfileScope::Agents,
+            commands,
+            Some("claude"),
+            &selection.clone().agent(Some("land~x")),
+            EmbeddedAdmission::Workflow("land"),
+        )
+        .is_ok()
+    );
+    let err = super::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        commands,
+        Some("other~x"),
+        &selection,
+        EmbeddedAdmission::Workflow("land"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("other~x") && err.contains("other") && err.contains("only"),
+        "{err}"
+    );
+
+    // `Any` admits both `land~x` and `other~x`.
+    for spec in ["land~x", "other~x"] {
+        assert!(
+            super::resolve_launch(
+                &launch,
+                crate::config::effective::ProfileScope::Agents,
+                commands,
+                Some(spec),
+                &selection,
+                EmbeddedAdmission::Any,
+            )
+            .is_ok(),
+            "{spec}"
+        );
+    }
+
+    // `check_subagent_profile_spec` enforces the same admission values.
+    let err = check_subagent_profile_spec(
+        &launch,
+        commands,
+        Some("land~helper"),
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("land~helper") && err.contains("land"), "{err}");
+    assert!(
+        check_subagent_profile_spec(
+            &launch,
+            commands,
+            Some("land~helper"),
+            EmbeddedAdmission::Workflow("land"),
+        )
+        .is_ok()
+    );
+    assert!(
+        check_subagent_profile_spec(
+            &launch,
+            commands,
+            Some("other~helper"),
+            EmbeddedAdmission::Workflow("land"),
+        )
+        .is_err()
+    );
+    assert!(
+        check_subagent_profile_spec(
+            &launch,
+            commands,
+            Some("other~helper"),
+            EmbeddedAdmission::Any,
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn stray_file_or_unreadable_workflow_tree_never_blocks_shared_launches() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/planner.md"),
+        "---\ndescription: Shared planner\nagent: claude\n---\nPlan.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.path().join("workflows/foo")).unwrap();
+    std::fs::write(home.path().join("workflows/foo/workflow.js"), "").unwrap();
+    // A regular file named `agents` inside a workflow folder reads as no tree.
+    std::fs::write(home.path().join("workflows/foo/agents"), "notes").unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "stray regular file should read as no tree: {:?}",
+        machine.notices.definition_errors
+    );
+    let launch = effective_launch(&machine, project.path());
+    resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
+        .expect("stray workflows/foo/agents file must not block shared launch");
+
+    #[cfg(unix)]
+    if !nix::unistd::getuid().is_root() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let blocked = home.path().join("workflows/bar/agents");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::write(home.path().join("workflows/bar/workflow.js"), "").unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let machine =
+            MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let err = machine
+            .notices
+            .definition_errors
+            .iter()
+            .find(|error| error.path == blocked)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected read error for {}; errors: {:?}",
+                    blocked.display(),
+                    machine.notices.definition_errors
+                )
+            });
+        assert_ne!(
+            err.cause,
+            crate::config::definitions::DefinitionCause::PackProblem,
+            "home workflow error must not be tagged PackProblem"
+        );
+        let launch = effective_launch(&machine, project.path());
+        resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
+            .expect("unreadable workflow agents/ dir must not block shared launch");
+
+        let workflows_dir = home.path().join("workflows");
+        std::fs::set_permissions(&workflows_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let machine =
+            MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+        std::fs::set_permissions(&workflows_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let err = machine
+            .notices
+            .definition_errors
+            .iter()
+            .find(|error| error.path == workflows_dir)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected read error for {}; errors: {:?}",
+                    workflows_dir.display(),
+                    machine.notices.definition_errors
+                )
+            });
+        assert_ne!(
+            err.cause,
+            crate::config::definitions::DefinitionCause::PackProblem,
+            "home workflows/ dir error must not be tagged PackProblem"
+        );
+        let launch = effective_launch(&machine, project.path());
+        resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
+            .expect("unreadable home workflows/ dir must not block shared launch");
+    }
 }

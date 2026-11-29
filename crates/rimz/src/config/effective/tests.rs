@@ -31,6 +31,7 @@ fn launch_under(
         &CommandsConfig::default(),
         Some(spec),
         &selection,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
 }
 
@@ -224,6 +225,7 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
         &commands,
         Some("logs"),
         &crate::config::Selection::new(&machine.tiers).tier(Some(senior)),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .map(|_| ())
     .unwrap_err();
@@ -3139,6 +3141,7 @@ fn assert_row_refused(
         &machine.agents.commands,
         Some(name),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect_err(&format!("{table}.{name} must refuse"));
     let text = err.to_string();
@@ -3323,6 +3326,7 @@ subagents = ["+codex"]
         &machine.agents.commands,
         Some("ok"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("passing sibling launches");
 
@@ -3501,6 +3505,7 @@ subagents = ["+codex"]
         &m3.agents.commands,
         Some("a"),
         &crate::config::Selection::new(&m3.tiers),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("a row on the built-in claude base launches");
 
@@ -3799,6 +3804,7 @@ roles = [{ role = "lead", profile = "toml_same" }]
             &machine.agents.commands,
             Some(spec_a),
             &crate::config::Selection::default().agent(ov_a),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap();
         let b = crate::harness::plan::resolve_launch(
@@ -3807,6 +3813,7 @@ roles = [{ role = "lead", profile = "toml_same" }]
             &machine.agents.commands,
             Some(spec_b),
             &crate::config::Selection::default().agent(ov_b),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap();
         let ca = a.layout.agent_cells().next().unwrap();
@@ -3863,6 +3870,7 @@ roles = [{ role = "lead", profile = "bad" }]
         &machine.agents.commands,
         Some("good"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("good profile launches");
     crate::harness::plan::resolve_launch(
@@ -3871,6 +3879,7 @@ roles = [{ role = "lead", profile = "bad" }]
         &machine.agents.commands,
         Some("good_team"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("unrelated team launches");
 
@@ -3886,6 +3895,7 @@ roles = [{ role = "lead", profile = "bad" }]
             &machine.agents.commands,
             spec,
             &crate::config::Selection::default().agent(agent_ov),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .expect_err(&format!("spec={spec:?} ov={agent_ov:?} must refuse"));
         let text = err.to_string();
@@ -3936,6 +3946,7 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
             &machine.agents.commands,
             spec,
             &crate::config::Selection::default().agent(ov),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .expect_err(&format!("spec={spec:?} ov={ov:?} must refuse"));
         assert!(err.to_string().contains("[profiles.claude]"), "{err}");
@@ -3947,6 +3958,7 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
         &machine.agents.commands,
         Some("md_child"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("machine definition on claude stays unaffected");
 }
@@ -3980,6 +3992,7 @@ append-system-prompt-files = ["c-app.md"]
         &machine.agents.commands,
         Some("child"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .unwrap();
     let cell = same.layout.agent_cells().next().unwrap();
@@ -4008,6 +4021,7 @@ append-system-prompt-files = ["c-app.md"]
         &machine.agents.commands,
         Some("child"),
         &crate::config::Selection::default().agent(Some("codex")),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .unwrap();
     let switched_cell = switched.layout.agent_cells().next().unwrap();
@@ -4391,6 +4405,7 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::default(),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .expect_err(&format!("{spec} must refuse instead of falling through"));
         let msg = err.to_string();
@@ -4409,6 +4424,7 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         &commands,
         Some("git"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("[agents.commands] git must still win over failed project [profiles.git]");
     assert!(
@@ -4423,6 +4439,7 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         &commands,
         Some("sh"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("[agents.commands] sh must still win over the failed machine team sh");
 }
@@ -4455,6 +4472,7 @@ fn failed_project_row_in_team_layout_variant_fails_only_that_team() {
         &machine.agents.commands,
         Some("ok"),
         &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("healthy row ok must still launch");
 
@@ -4466,6 +4484,7 @@ fn failed_project_row_in_team_layout_variant_fails_only_that_team() {
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::default(),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .expect_err(&format!("{spec} must fail with work's detail"));
         let msg = err.to_string();
@@ -4784,6 +4803,7 @@ fn machine_definition_under_project_override_validates_project_subagents_and_iso
         &machine.agents.commands,
         Some("l"),
         &crate::config::Selection::default().agent(Some("x")),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("machine l under project --agent x listing project subagent kid must succeed");
     let cell = resolved.layout.agent_cells().next().unwrap();
@@ -4824,6 +4844,7 @@ fn machine_definition_under_project_override_validates_project_subagents_and_iso
         &machine.agents.commands,
         Some("l"),
         &crate::config::Selection::default().agent(Some("m")),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("machine l under machine --agent m must succeed");
     assert_eq!(
@@ -4910,6 +4931,7 @@ fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_override_and
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::default().agent(ov),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap_or_else(|e| panic!("resolve {spec} ov={ov:?}: {e}"));
         let cell = resolved.layout.agent_cells().next().unwrap();
@@ -5084,6 +5106,7 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
             commands,
             Some(spec),
             &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .map(drop)
         .map_err(|err| err.to_string())
@@ -5188,6 +5211,7 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
         commands,
         Some("shd"),
         &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .map(drop)
     .map_err(|err| err.to_string());
@@ -5267,8 +5291,10 @@ fn load_definitions_in_project(
 ) -> (MachineConfig, LaunchAgents) {
     seed_definition_home(home);
     for (file, fields) in files {
+        let path = home.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
-            home.join(file),
+            path,
             format!("---\ndescription: {file}\n{fields}\n---\nBody.\n"),
         )
         .unwrap();
@@ -5293,6 +5319,7 @@ fn launch_first_line(
         &machine.agents.commands,
         Some(spec),
         &selection,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .map(drop)
     .map_err(|err| {
@@ -5431,6 +5458,7 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
             &machine.agents.commands,
             Some("claude"),
             &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .map(drop)
         .map_err(|err| {
@@ -5449,6 +5477,7 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
         &launch,
         &machine.agents.commands,
         Some("ax"),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .map_err(|err| {
         err.to_string()
@@ -5474,6 +5503,7 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
             &launch,
             &machine.agents.commands,
             Some("sx"),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .map_err(|err| err
             .to_string()
@@ -5526,6 +5556,7 @@ fn a_subagents_alias_entry_fails_with_the_failed_row_of_its_kind() {
             &machine.agents.commands,
             Some(spec),
             &crate::config::Selection::new(&machine.tiers),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .map(drop)
         .map_err(|err| err.to_string())
@@ -5772,4 +5803,140 @@ fn block_failed_launch_refuses_failed_kind_base_for_kindless_inheriting_subagent
         .expect_err("failed claude base must refuse kindless inheriting --agent override on claude")
         .to_string();
     assert!(via_override.contains("claude.md"), "{via_override}");
+}
+
+#[test]
+fn embedded_name_helpers_split_display_and_qualify() {
+    assert_eq!(
+        crate::config::split_embedded_profile("land~triager"),
+        Some(("land", "triager"))
+    );
+    assert_eq!(
+        crate::config::split_embedded_profile("land~triager-fast"),
+        Some(("land", "triager-fast"))
+    );
+    for invalid in [
+        "triager",
+        "~triager",
+        "land~",
+        "a~b~c",
+        "bad.wf~triager",
+        "land~bad.name",
+    ] {
+        assert_eq!(
+            crate::config::split_embedded_profile(invalid),
+            None,
+            "{invalid}"
+        );
+    }
+    assert_eq!(
+        crate::config::display_profile_name("land~triager"),
+        "triager"
+    );
+    assert_eq!(crate::config::display_profile_name("triager"), "triager");
+    assert_eq!(
+        crate::config::display_profile_name("crew.reviewer"),
+        "crew.reviewer"
+    );
+
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("workflows/land")).unwrap();
+    std::fs::write(home.path().join("workflows/land/workflow.js"), "").unwrap();
+    let (_, launch) = load_definitions_in_project(
+        home.path(),
+        project.path(),
+        &[
+            ("agents/shared.md", "agent: claude"),
+            ("workflows/land/agents/triager.md", "agent: claude"),
+            ("workflows/land/agents/broken.md", "agent: nosuch"),
+            ("workflows/land/subagents/helper.md", "agent: claude"),
+        ],
+        "\"opus\"",
+        "",
+    );
+    let mut commands = crate::config::CommandsConfig::default();
+    commands
+        .0
+        .insert("triager:cmd".to_owned(), "echo hi".to_owned());
+    let mut launch = launch;
+    let pack_row = launch.profiles.0["shared"].clone();
+    launch
+        .profiles
+        .0
+        .insert("triager:pack".to_owned(), pack_row);
+    let q = |word: &str| {
+        crate::config::qualify_embedded_profile(word, "land", &launch, &commands).into_owned()
+    };
+    // Claimed healthy, claimed failed, claimed in the other tree, `-fast` on claimed bases,
+    // unclaimed, already qualified, another workflow's stored name, inline `:role` on claimed
+    // bases, and configured `:` cell words (commands and pack-qualified profiles) left intact.
+    assert_eq!(q("triager"), "land~triager");
+    assert_eq!(q("broken"), "land~broken");
+    assert_eq!(q("helper"), "land~helper");
+    assert_eq!(q("triager-fast"), "land~triager-fast");
+    assert_eq!(q("broken-fast"), "land~broken-fast");
+    assert_eq!(q("shared"), "shared");
+    assert_eq!(q("shared-fast"), "shared-fast");
+    assert_eq!(q("land~triager"), "land~triager");
+    assert_eq!(q("land~triager-fast"), "land~triager-fast");
+    assert_eq!(q("other~triager"), "other~triager");
+    assert_eq!(q("triager:critic"), "land~triager:critic");
+    assert_eq!(q("triager-fast:critic"), "land~triager-fast:critic");
+    assert_eq!(q("broken:critic"), "land~broken:critic");
+    assert_eq!(q("shared:critic"), "shared:critic");
+    assert_eq!(q("pack:name"), "pack:name");
+    assert_eq!(q("triager:cmd"), "triager:cmd");
+    assert_eq!(q("triager:pack"), "triager:pack");
+    assert_eq!(q("triager:pack-fast"), "triager:pack-fast");
+}
+
+#[test]
+fn project_toml_refuses_written_tilde_references() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("workflows/land")).unwrap();
+    std::fs::write(home.path().join("workflows/land/workflow.js"), "").unwrap();
+    let (_, launch) = load_definitions_in_project(
+        home.path(),
+        project.path(),
+        &[
+            ("workflows/land/agents/triager.md", "agent: claude"),
+            ("workflows/land/subagents/helper.md", "agent: claude"),
+        ],
+        "\"opus\"",
+        concat!(
+            "[profiles.bad_parent]\n",
+            "description = \"Bad parent\"\n",
+            "agent = \"land~triager\"\n",
+            "[profiles.bad_sub]\n",
+            "description = \"Bad sub\"\n",
+            "agent = \"claude\"\n",
+            "subagents = [\"land~helper\"]\n",
+            "[profiles.\"land~own\"]\n",
+            "description = \"Bad row name\"\n",
+            "agent = \"claude\"\n",
+            "[subagents.profiles.bad_child]\n",
+            "description = \"Bad child\"\n",
+            "agent = \"land~triager\"\n",
+        ),
+    );
+    let config_path = project.path().join(".rimz/config.toml");
+    let path_str = config_path.display().to_string();
+    for (row, needle) in [
+        ("bad_parent", "land~triager"),
+        ("bad_sub", "land~helper"),
+        ("land~own", "land~own"),
+        ("bad_child", "land~triager"),
+    ] {
+        let detail = launch
+            .definition_failure_for(row)
+            .unwrap_or_else(|| panic!("expected refusal for project row {row}"));
+        assert!(
+            detail.contains(&path_str)
+                && detail.contains(needle)
+                && detail.contains("cannot be referenced"),
+            "{row}: {detail}"
+        );
+    }
 }

@@ -1360,7 +1360,30 @@ upward-dependencies = [
 # warning (+2).
 # INHERIT_MODEL (and config re-export), engine::ParentEngine, Selection::{parent, parent_engine},
 # and DefinitionSource::inherits_model carry `model: inherit` across definitions, harness, and CLI (+5).
-surface-budget = 365
+# Workflow-embedded profile name helpers (`split_embedded_profile`, `display_profile_name`,
+# `workflow_claims_profile`, `qualify_embedded_profile`) share stored-name parsing, bare display,
+# claim checks, and launch qualification across config, harness, launcher, CLI, and sidebar (+4).
+surface-budget = 369
+
+[[verdict]]
+kind = "item"
+key = "config::split_embedded_profile"
+reason = "One stored-name splitter for workflow-embedded `<workflow>~<name>` profiles across config, harness, launcher, CLI, and sidebar."
+
+[[verdict]]
+kind = "item"
+key = "config::display_profile_name"
+reason = "One bare display-name projection for workflow-embedded profiles, importable from config by the sidebar and CLI."
+
+[[verdict]]
+kind = "item"
+key = "config::workflow_claims_profile"
+reason = "One claim rule checking whether a workflow claims a bare name in either profile table or as a failed definition, shared by qualification, subagent catalog hiding, and validate."
+
+[[verdict]]
+kind = "item"
+key = "config::qualify_embedded_profile"
+reason = "One qualification rule resolving bare profile names against a workflow's embedded rows and failed definitions."
 
 [[verdict]]
 kind = "item"
@@ -1889,7 +1912,14 @@ allowed-dependencies = ["disk", "proc", "utils"]
 # InstalledWorkflows and require_script: the one lookup of an
 # installed workflow and its table-format refusal, for the start, the loop runner, and the
 # inventory (+2).
-surface-budget = 57
+# InstalledWorkflows::active yields every home or pack workflow that won claim resolution so
+# definition loading scans only active workflows' embedded trees (+1).
+surface-budget = 58
+
+[[verdict]]
+kind = "item"
+key = "packs::InstalledWorkflows::active"
+reason = "Definition loading iterates active workflows through claim resolution so excluded, overridden, and conflicting pack workflows contribute no embedded profiles."
 
 [[verdict]]
 kind = "item"
@@ -2770,7 +2800,9 @@ path = "crates/rimz/src/harness"
 # `schedule::TaskTiming::next_fire_text` shares next-fire relative wording between CLI and MCP `tasks` (+1).
 # `schedule::run_log::{QuietFires::summary, LoopRunRecord::exit_detail}` share quiet-fire and exit wording between CLI and MCP `tasks` (+2).
 # `fleet::run_reports_to_caller` answers whether an agent or team run reports back to its caller on every outcome for the MCP `join` deadline hint (+1).
-surface-budget = 1424
+# `plan::EmbeddedAdmission` and `EmbeddedAdmission::check_word` gate workflow-embedded profile
+# names across launch doorways, explain, and molt (+2).
+surface-budget = 1426
 
 [[verdict]]
 kind = "item"
@@ -5942,7 +5974,19 @@ allowed-dependencies = [
 # settle_effort_arg also settles a relaunch posture rendered from a profile (+1).
 # check_subagent_profile_spec gives the launcher, the -p planner, explain, and loop add one
 # --subagent-profile refusal (+1).
-surface-budget = 59
+# EmbeddedAdmission and EmbeddedAdmission::check_word gate workflow-embedded profile names at
+# resolve_launch, check_subagent_profile_spec, explain, and molt (+2).
+surface-budget = 61
+
+[[verdict]]
+kind = "item"
+key = "harness::plan::EmbeddedAdmission"
+reason = "Every launch doorway explicitly declares whether workflow-embedded `<workflow>~<name>` profiles are admitted."
+
+[[verdict]]
+kind = "item"
+key = "harness::plan::EmbeddedAdmission::check_word"
+reason = "Molt re-enters its own stored profile under Any while refusing embedded target aliases through the same word check."
 
 [[verdict]]
 kind = "item"

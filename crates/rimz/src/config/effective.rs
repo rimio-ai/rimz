@@ -289,7 +289,8 @@ pub fn load_with_roots(
             });
         }
         let base = profile.agent.as_str();
-        if crate::agents::find_runtime(base).is_none()
+        if !base.contains('~')
+            && crate::agents::find_runtime(base).is_none()
             && !repo.profiles.0.contains_key(base)
             && is_machine_profile(base)
         {
@@ -313,6 +314,7 @@ pub fn load_with_roots(
         }
         let base = profile.agent.as_str();
         if !base.is_empty()
+            && !base.contains('~')
             && crate::agents::find_runtime(base).is_none()
             && !repo.subagent_profiles.0.contains_key(base)
             && !repo.profiles.0.contains_key(base)
@@ -591,6 +593,13 @@ impl LaunchAgents {
             .or_else(|| self.subagent_profiles.failed_rows().get(name))
             .or_else(|| self.failed_definitions.get(name))
             .cloned()
+    }
+
+    /// Whether any table or machine load failure claims `name`.
+    pub(in crate::config) fn has_definition_failure(&self, name: &str) -> bool {
+        self.failed_definitions.contains_key(name)
+            || self.profiles.failed_rows().contains_key(name)
+            || self.subagent_profiles.failed_rows().contains_key(name)
     }
 
     /// Ordered failure messages for trusted project definition rows that did not load.

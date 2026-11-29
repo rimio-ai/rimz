@@ -1527,6 +1527,7 @@ pub(super) fn check_loop_launch(
             &effective,
             &machine_config.agents.commands,
             launch.spec.as_deref(),
+            rimz::harness::plan::EmbeddedAdmission::None,
         )?;
         rimz::config::effective::ProfileScope::Subagents
     } else {

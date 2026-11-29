@@ -136,6 +136,7 @@ fn explicit_account_keeps_the_tier_provider_and_stamps_every_agent_cell() {
             None,
             false,
             Some((&runtime, &state)),
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap();
         let cells = finalized.resolved.layout.agent_cells().collect::<Vec<_>>();
@@ -179,6 +180,7 @@ fn explicit_account_refuses_mixed_providers_but_stamps_one_provider() {
             None,
             false,
             None,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
     };
     let reason = resolve("claude,codex+term").unwrap_err().to_string();
@@ -1289,6 +1291,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("reviewer --agent sol");
     let direct = resolve::resolve_finalized_layout(
@@ -1304,6 +1307,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("reviewer_direct_sol");
     let flag_cell = via_flag.resolved.layout.agent_cells().next().unwrap();
@@ -1347,6 +1351,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("advisor --subagent-profile --agent astra");
     let sub_cell = sub_flag.resolved.layout.agent_cells().next().unwrap();
@@ -1377,6 +1382,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("finder --subagent-profile --model neon");
     let finder_cell = finder_neon.resolved.layout.agent_cells().next().unwrap();
@@ -1398,6 +1404,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         &machine.agents.commands,
         Some("tiered"),
         &fallback,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("tier fallback under astra");
     let fb_cell = resolved_fb.layout.agent_cells().next().unwrap();
@@ -1497,6 +1504,7 @@ fn bare_kind_with_markdown_override_and_routing_keeps_override_lines_and_tuning_
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("claude --agent mdp --tier senior");
     let cell = bare_tier.resolved.layout.agent_cells().next().unwrap();
@@ -1550,6 +1558,7 @@ fn bare_kind_with_markdown_override_and_routing_keeps_override_lines_and_tuning_
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("claude --agent mdp --model astra");
     let bare_model_cell = bare_model.resolved.layout.agent_cells().next().unwrap();
@@ -1599,6 +1608,7 @@ fn bare_kind_with_markdown_override_and_routing_keeps_override_lines_and_tuning_
             None,
             true,
             None,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .expect(label);
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -1634,6 +1644,7 @@ fn bare_kind_with_markdown_override_and_routing_keeps_override_lines_and_tuning_
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("tl --agent mdp");
     let tl_cell = tl_under_mdp.resolved.layout.agent_cells().next().unwrap();
@@ -1661,6 +1672,7 @@ fn bare_kind_with_markdown_override_and_routing_keeps_override_lines_and_tuning_
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("lead --agent tk");
     let tk_cell = lead_under_tk.resolved.layout.agent_cells().next().unwrap();
@@ -1692,6 +1704,7 @@ fn bare_kind_with_markdown_override_and_routing_keeps_override_lines_and_tuning_
         None,
         true,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("tsub --subagent-profile --agent mdp");
     let tsub_cell = tsub_under_mdp.resolved.layout.agent_cells().next().unwrap();
@@ -1751,6 +1764,7 @@ fn bare_kind_with_markdown_override_and_routing_keeps_override_lines_and_tuning_
             None,
             false,
             None,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .expect(label);
         let cells: Vec<_> = finalized.resolved.layout.agent_cells().collect();
@@ -1953,6 +1967,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
             None,
             false,
             None,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap_or_else(|err| panic!("{spec} --agent codex: {err}"));
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -1980,6 +1995,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
         None,
         false,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("toml_squad_native --agent codex");
     let f1_native_cell = f1_native.resolved.layout.agent_cells().next().unwrap();
@@ -2026,6 +2042,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
         None,
         false,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("toml_squad --agent codex over a base model");
     let f1_based_cell = f1_based.resolved.layout.agent_cells().next().unwrap();
@@ -2055,6 +2072,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
             None,
             false,
             None,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap_or_else(|err| panic!("{spec} --agent {agent_override}: {err}"));
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -2139,6 +2157,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
             None,
             false,
             None,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap_or_else(|err| panic!("{label}: {err}"));
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -2175,6 +2194,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
                 effective.clone(),
                 |_| crate::store::writer::LaunchLogin::RoomDefault,
                 &mut Vec::new(),
+                crate::harness::plan::EmbeddedAdmission::None,
             )
             .unwrap_or_else(|err| panic!("supervised {label}: {err}"));
             let sup_cell = planned.layout.agent_cells().next().unwrap();
@@ -2265,6 +2285,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
             None,
             false,
             None,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap_or_else(|err| panic!("{spec} --agent tiered_anc --model sol: {err}"));
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -2292,6 +2313,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
         None,
         false,
         None,
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect("claude --agent opencode-mini --tier junior");
     let f8_cell = f8_match.resolved.layout.agent_cells().next().unwrap();
@@ -2568,6 +2590,7 @@ roles = [{ role = "lead", profile = "toml_l", model = "sonnet" }]
             None,
             false,
             None,
+            crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap_or_else(|err| panic!("fresh {label}: {err}"));
         let cell = finalized.resolved.layout.agent_cells().next().unwrap();

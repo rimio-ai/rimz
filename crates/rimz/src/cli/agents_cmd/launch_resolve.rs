@@ -48,6 +48,7 @@ pub(super) fn resolve_finalized_layout(
     lane: Option<&rimz::ids::LaneName>,
     enforce_name_cardinality: bool,
     room: Option<(&rimz::RuntimePaths, &rimz::StatePaths)>,
+    embedded: rimz::harness::plan::EmbeddedAdmission<'_>,
 ) -> Result<FinalizedLaunch> {
     rimz::launcher::resolve::resolve_finalized_layout(
         snapshot,
@@ -62,6 +63,7 @@ pub(super) fn resolve_finalized_layout(
         lane,
         enforce_name_cardinality,
         room,
+        embedded,
     )
 }
 

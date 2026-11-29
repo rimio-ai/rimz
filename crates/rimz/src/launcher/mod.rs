@@ -434,11 +434,13 @@ pub fn prepare_layout(
     interaction: &mut dyn Interaction,
 ) -> Result<Preparation> {
     // A team keeps its leader's run but launches as a staying loop task's team does.
-    if !request
-        .leader_run
-        .as_ref()
-        .is_some_and(|leader| resident_leader(&request, leader))
-        && let Some(leader) = request.leader_run.take()
+    if !request.leader_run.as_ref().is_some_and(|leader| {
+        resident_leader(
+            &request,
+            leader,
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+    }) && let Some(leader) = request.leader_run.take()
     {
         return supervised::prepare_run_layout(request, leader, interaction);
     }
@@ -508,6 +510,7 @@ pub fn prepare_layout(
             &effective,
             &machine_config.agents.commands,
             args.launch.spec.as_deref(),
+            crate::harness::plan::EmbeddedAdmission::None,
         )?;
     }
     let mut reported_warnings = Vec::new();
@@ -550,6 +553,7 @@ pub fn prepare_layout(
         args.launch.qualifying_lane(lane.as_ref()),
         args.launch.name.is_some(),
         Some((store.runtime_paths(), store.paths())),
+        crate::harness::plan::EmbeddedAdmission::None,
     )
     .inspect_err(|err| {
         if let Some(err) = err.downcast_ref::<crate::harness::plan::LaunchFinalizeError>() {
@@ -816,7 +820,11 @@ pub fn prepare_layout(
 
 /// A workflow step whose leader's run lasts the session launches through the layout path,
 /// keeping its leader's run, when it names a team.
-fn resident_leader(request: &LayoutRequest, leader: &LeaderRun) -> bool {
+fn resident_leader(
+    request: &LayoutRequest,
+    leader: &LeaderRun,
+    embedded: crate::harness::plan::EmbeddedAdmission<'_>,
+) -> bool {
     if leader.lifecycle != crate::store::run::RunLifecycle::Session
         || leader.workflow_step.is_none()
     {
@@ -835,6 +843,7 @@ fn resident_leader(request: &LayoutRequest, leader: &LeaderRun) -> bool {
         &request.context.machine.agents.commands,
         request.launch.spec.as_deref(),
         &crate::config::Selection::new(&request.context.machine.tiers),
+        embedded,
     )
     .is_ok_and(|resolved| resolved.team_name.is_some())
 }

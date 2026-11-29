@@ -110,10 +110,45 @@ impl PackInventory {
                 problems.push(problem);
             }
         }
+        let mut workflow_embedded_failures = BTreeSet::new();
         match packs::InstalledWorkflows::from_packs(home, resolved) {
             Ok(installed) => {
                 let (workflows, unread) = installed.into_pack_items(script_loads);
-                for workflow in workflows {
+                for mut workflow in workflows {
+                    if workflow.fate == ItemFate::Loads {
+                        let embedded_errors: Vec<_> = loaded
+                            .errors
+                            .iter()
+                            .filter(|error| error.path.starts_with(&workflow.path))
+                            .collect();
+                        if !embedded_errors.is_empty() {
+                            let summary = embedded_errors
+                                .iter()
+                                .map(|error| {
+                                    let rel = error
+                                        .path
+                                        .strip_prefix(&workflow.path)
+                                        .unwrap_or(&error.path);
+                                    format!("{}: {}", rel.display(), error.message)
+                                })
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            workflow.fate = ItemFate::Failed {
+                                message: packs::one_line(&summary),
+                            };
+                            workflow_embedded_failures.insert(workflow.path.clone());
+                            let entry = pack_problems.entry(workflow.pack.clone()).or_default();
+                            for error in embedded_errors {
+                                let problem = Problem {
+                                    path: error.path.clone(),
+                                    message: error.message.clone(),
+                                };
+                                if !entry.contains(&problem) {
+                                    entry.push(problem);
+                                }
+                            }
+                        }
+                    }
                     items
                         .entry(workflow.pack.clone())
                         .or_default()
@@ -165,7 +200,10 @@ impl PackInventory {
                     })
                     .collect();
                 for item in &items {
-                    if item.kind == ItemType::Skills && matches!(item.fate, ItemFate::Failed { .. })
+                    if (item.kind == ItemType::Skills
+                        || (item.kind == ItemType::Workflows
+                            && workflow_embedded_failures.contains(&item.path)))
+                        && matches!(item.fate, ItemFate::Failed { .. })
                     {
                         continue;
                     }

@@ -602,6 +602,98 @@ impl ProfilesConfig {
     }
 }
 
+/// Non-empty, and only ASCII alphanumerics, `_`, and `-`.
+pub(in crate::config) fn is_safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Splits a workflow-embedded stored profile name `<workflow>~<name>` into its workflow and bare
+/// profile name when both halves pass the definition name rule.
+pub fn split_embedded_profile(name: &str) -> Option<(&str, &str)> {
+    let (workflow, bare) = name.split_once('~')?;
+    (is_safe_name(workflow) && is_safe_name(bare)).then_some((workflow, bare))
+}
+
+/// The bare display form of any profile name: strips `<workflow>~` from an embedded stored name
+/// and leaves every other name unchanged.
+pub fn display_profile_name(name: &str) -> &str {
+    split_embedded_profile(name).map_or(name, |(_, bare)| bare)
+}
+
+/// Whether `workflow` claims bare name `bare`: a healthy row in `profiles` or
+/// `subagent_profiles`, or a failed-definition record for `<workflow>~<bare>`.
+pub fn workflow_claims_profile(
+    workflow: &str,
+    bare: &str,
+    profiles: &ProfilesConfig,
+    subagent_profiles: &ProfilesConfig,
+    has_failed: impl Fn(&str) -> bool,
+) -> bool {
+    if !is_safe_name(workflow) || !is_safe_name(bare) {
+        return false;
+    }
+    let key = format!("{workflow}~{bare}");
+    profiles.0.contains_key(&key) || subagent_profiles.0.contains_key(&key) || has_failed(&key)
+}
+
+/// Qualifies `word` into `<workflow>~<word>` (keeping a `-fast` suffix and any inline `:role`
+/// when its cell base is claimed) when `workflow` claims it as a healthy row or failed-definition
+/// record in either profile table. A word that already names a configured command or profile
+/// (such as a `pack:name` entry) stays intact, matching inline-role splitting.
+pub fn qualify_embedded_profile<'a>(
+    word: &'a str,
+    workflow: &str,
+    launch: &super::effective::LaunchAgents,
+    commands: &CommandsConfig,
+) -> std::borrow::Cow<'a, str> {
+    let trimmed = word.trim();
+    if trimmed.is_empty() || trimmed.contains('~') || !is_safe_name(workflow) {
+        return std::borrow::Cow::Borrowed(word);
+    }
+    let claims = |bare: &str| {
+        workflow_claims_profile(
+            workflow,
+            bare,
+            &launch.profiles,
+            &launch.subagent_profiles,
+            |key| launch.has_definition_failure(key),
+        )
+    };
+    let qualify_cell = |cell: &str| -> Option<String> {
+        if claims(cell) {
+            return Some(format!("{workflow}~{cell}"));
+        }
+        cell.strip_suffix("-fast")
+            .filter(|base| !base.is_empty() && claims(base))
+            .map(|base| format!("{workflow}~{base}-fast"))
+    };
+    if let Some(qualified) = qualify_cell(trimmed) {
+        return std::borrow::Cow::Owned(qualified);
+    }
+    let known_cell = |raw: &str| {
+        commands.0.contains_key(raw)
+            || launch.profiles.0.contains_key(raw)
+            || launch.subagent_profiles.0.contains_key(raw)
+            || launch.has_definition_failure(raw)
+            || raw.strip_suffix("-fast").is_some_and(|base| {
+                !base.is_empty()
+                    && (launch.profiles.0.contains_key(base)
+                        || launch.subagent_profiles.0.contains_key(base)
+                        || launch.has_definition_failure(base))
+            })
+    };
+    if !known_cell(trimmed)
+        && let Some((cell, role)) = trimmed.split_once(':')
+        && let Some(qualified) = qualify_cell(cell)
+    {
+        return std::borrow::Cow::Owned(format!("{qualified}:{role}"));
+    }
+    std::borrow::Cow::Borrowed(word)
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Isolation {

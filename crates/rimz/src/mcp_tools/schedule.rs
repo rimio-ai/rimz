@@ -301,6 +301,7 @@ fn launch(
                 lane.as_ref(),
                 false,
                 None,
+                crate::harness::plan::EmbeddedAdmission::None,
             )?;
             let cells: Vec<&Cell> = finalized
                 .resolved

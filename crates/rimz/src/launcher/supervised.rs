@@ -253,6 +253,7 @@ fn prepare(
             lane.as_ref(),
             args.launch.name.is_some(),
             Some((store.runtime_paths(), store.paths())),
+            crate::harness::plan::EmbeddedAdmission::None,
         )?;
         for warning in &finalized.warnings {
             interaction.notice(Notice::LaunchWarning(warning))?;
@@ -300,6 +301,7 @@ fn prepare(
             effective,
             |kind| launch_login(request, plan_caller, kind),
             &mut warnings,
+            crate::harness::plan::EmbeddedAdmission::None,
         );
         let printed = warnings
             .iter()

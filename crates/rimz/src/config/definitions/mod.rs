@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use super::agents::is_safe_name;
 use super::{
     AgentSpecSources, CommandsConfig, DefinitionOrigin, Profile, ProfileSource, ProfilesConfig,
     TeamsConfig,
@@ -303,6 +304,8 @@ pub enum DefinitionCause {
     DependsOnFailed { name: String, subagent: bool },
     /// A pack-scoped diagnostic that does not refuse unrelated launches.
     PackProblem,
+    /// A workflow-tree diagnostic that does not refuse unrelated launches.
+    WorkflowProblem,
     /// The message describes a failure that has no more specific grouping.
     Invalid,
 }
@@ -451,6 +454,7 @@ pub(super) struct TomlExtras {
 struct Definition {
     path: PathBuf,
     pack: Option<PackName>,
+    workflow: Option<String>,
     body: String,
     frontmatter: AgentFrontmatter,
     extras: TomlExtras,
@@ -533,6 +537,21 @@ pub(super) fn source_paths(agents_home: &Path) -> Vec<PathBuf> {
         paths.extend(files(agents_home, name).unwrap_or_default());
         paths.push(agents_home.join(name));
     }
+    let workflows_dir = crate::disk::paths::workflows_dir_under(agents_home);
+    if let Ok(entries) = std::fs::read_dir(&workflows_dir) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for sub in ["agents", "subagents"] {
+                paths.extend(files(&dir, sub).unwrap_or_default());
+                paths.push(dir.join(sub));
+            }
+            paths.push(dir);
+        }
+    }
+    paths.push(workflows_dir);
     paths.sort();
     paths
 }
@@ -590,6 +609,19 @@ impl SubagentCheck {
     /// Refuses the `unknown` names a `subagents` list in `source` gives, with where each can be
     /// defined.
     fn unknown_err(&self, source: &Path, unknown: &[&String]) -> DefinitionErr {
+        if let [one] = unknown
+            && let Some((workflow, bare)) = super::split_embedded_profile(one)
+        {
+            return DefinitionErr::new(
+                source,
+                format!(
+                    "allows `{one}`, which is not a subagent profile (workflow `{workflow}` \
+                     declares `{bare}` under `agents/`, not `subagents/`); define it under \
+                     `subagents/{bare}.md` or remove `{bare}` from the `subagents` list that \
+                     names it"
+                ),
+            );
+        }
         let (pronoun, name) = match unknown {
             [one] => ("it", one.as_str()),
             _ => ("each", "<name>"),
@@ -684,6 +716,7 @@ impl BaseLoad<'_> {
         let fm: AgentFrontmatter = frontmatter::parse(path, yaml)?;
         fm.check_plus()
             .map_err(|message| DefinitionErr::new(path, message))?;
+        refuse_embedded_frontmatter(path, &fm)?;
         if fm.tier.is_some() {
             return Err(DefinitionErr::new(
                 path,
@@ -738,6 +771,7 @@ impl BaseLoad<'_> {
                 Definition {
                     path: path.to_owned(),
                     pack: pack.cloned(),
+                    workflow: None,
                     body: body.trim().to_owned(),
                     frontmatter: fm.clone(),
                     extras: TomlExtras::default(),
@@ -875,12 +909,32 @@ impl Failed<'_> {
     }
 }
 
-/// Non-empty, and only ASCII alphanumerics, `_`, and `-`.
-fn is_safe_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+/// Refuses a written reference carrying `~` (the separator reserved for workflow-embedded
+/// definitions), before internal qualification runs.
+pub(super) fn refuse_embedded_reference(path: &Path, name: &str) -> Result<(), DefinitionErr> {
+    let name = name.trim();
+    if name.contains('~') {
+        return Err(DefinitionErr::new(
+            path,
+            format!(
+                "references `{name}`, an embedded workflow definition; embedded definitions \
+                 cannot be referenced"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_embedded_frontmatter(path: &Path, fm: &AgentFrontmatter) -> Result<(), DefinitionErr> {
+    if let Some(agent) = fm.agent.as_deref() {
+        refuse_embedded_reference(path, agent)?;
+    }
+    if let Some(subagents) = fm.subagents.as_deref() {
+        for entry in subagents {
+            refuse_embedded_reference(path, frontmatter::added(entry))?;
+        }
+    }
+    Ok(())
 }
 
 /// Shared name check for ordinary definitions (Markdown and project TOML): safe identifier,
@@ -915,6 +969,135 @@ fn check_definition_name(
         .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
     }
     Ok(())
+}
+
+fn load_embedded_workflows(
+    agents_home: &Path,
+    packs: &ResolvedPacks,
+    catalog: &SkillCatalog,
+    agents: &mut Namespace,
+    subagents: &mut Namespace,
+    names: &mut BTreeMap<String, PathBuf>,
+    loaded: &mut LoadedDefinitions,
+) {
+    let workflows_dir = crate::disk::paths::workflows_dir_under(agents_home);
+    let workflows = match crate::packs::InstalledWorkflows::from_packs(agents_home, packs) {
+        Ok(workflows) => workflows,
+        Err(error) => {
+            loaded.errors.push(
+                DefinitionErr::new(&workflows_dir, error.to_string())
+                    .with_cause(DefinitionCause::WorkflowProblem),
+            );
+            return;
+        }
+    };
+    let validate_teams = super::AgentsConfig::default().teams;
+    for (workflow, dir) in workflows.active() {
+        let cause = if dir.starts_with(&workflows_dir) {
+            DefinitionCause::WorkflowProblem
+        } else {
+            DefinitionCause::PackProblem
+        };
+        let bad_workflow = !is_safe_name(workflow);
+        for (namespace, tree) in [("agents", &mut *agents), ("subagents", &mut *subagents)] {
+            let tree_dir = dir.join(namespace);
+            match std::fs::metadata(&tree_dir) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    loaded.errors.push(
+                        DefinitionErr::new(&tree_dir, error.to_string()).with_cause(cause.clone()),
+                    );
+                    continue;
+                }
+            }
+            let paths = match files(dir, namespace) {
+                Ok(paths) => paths,
+                Err(error) => {
+                    loaded.errors.push(error.with_cause(cause.clone()));
+                    continue;
+                }
+            };
+            for path in paths {
+                let stem = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                #[derive(serde::Deserialize)]
+                struct FrontmatterName {
+                    name: Option<String>,
+                }
+                let bare_name = catalog
+                    .read_text(&path)
+                    .ok()
+                    .and_then(|text| {
+                        let (yaml, _) = frontmatter::split(&path, &text).ok()?;
+                        serde_saphyr::from_str::<FrontmatterName>(yaml).ok()?.name
+                    })
+                    .unwrap_or(stem);
+                let stored_key = format!("{workflow}~{bare_name}");
+                let result = (|| {
+                    if bad_workflow {
+                        return Err(DefinitionErr::new(
+                            &path,
+                            format!(
+                                "workflow folder name {workflow:?} cannot hold embedded \
+                                 definitions; rename the workflow directory to use only ASCII \
+                                 letters, digits, `_`, and `-`"
+                            ),
+                        ));
+                    }
+                    check_definition_name(&path, &bare_name, Some(&validate_teams))?;
+                    if let Some(previous) = names.get(&stored_key) {
+                        tree.failed.insert(stored_key.clone());
+                        loaded
+                            .failed
+                            .entry(stored_key.clone())
+                            .or_default()
+                            .insert(previous.clone());
+                        return Err(DefinitionErr::new(
+                            &path,
+                            format!(
+                                "definition '{bare_name}' in workflow '{workflow}' is declared \
+                                 by both {} and {}",
+                                previous.display(),
+                                path.display()
+                            ),
+                        ));
+                    }
+                    names.insert(stored_key.clone(), path.clone());
+                    let text = catalog
+                        .read_text(&path)
+                        .map_err(|error| DefinitionErr::new(&path, error.to_string()))?;
+                    let (yaml, body) = frontmatter::split(&path, &text)?;
+                    let fm: AgentFrontmatter = frontmatter::parse(&path, yaml)?;
+                    fm.check_plus()
+                        .map_err(|message| DefinitionErr::new(&path, message))?;
+                    frontmatter::description(&path, fm.description.as_deref())?;
+                    refuse_embedded_frontmatter(&path, &fm)?;
+                    tree.definitions.insert(
+                        stored_key.clone(),
+                        Definition {
+                            path: path.clone(),
+                            pack: None,
+                            workflow: Some(workflow.to_owned()),
+                            body: body.trim().to_owned(),
+                            frontmatter: fm,
+                            extras: TomlExtras::default(),
+                        },
+                    );
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    tree.failed.insert(stored_key.clone());
+                    loaded.failed.entry(stored_key).or_default().insert(path);
+                    loaded.errors.push(error);
+                }
+            }
+        }
+    }
 }
 
 /// `commands` are the `[agents.commands]` names a `subagents:` list may also allow.
@@ -1156,9 +1339,11 @@ fn load_resolved(
                 fm.check_plus()
                     .map_err(|message| DefinitionErr::new(path, message))?;
                 frontmatter::description(path, fm.description.as_deref())?;
+                refuse_embedded_frontmatter(path, &fm)?;
                 let definition = Definition {
                     path: path.clone(),
                     pack: item.pack.clone(),
+                    workflow: None,
                     body: body.trim().to_owned(),
                     frontmatter: fm,
                     extras: TomlExtras::default(),
@@ -1178,6 +1363,15 @@ fn load_resolved(
             }
         }
     }
+    load_embedded_workflows(
+        agents_home,
+        packs,
+        &catalog,
+        &mut agents,
+        &mut subagents,
+        &mut names,
+        &mut loaded,
+    );
     // A recorded pack that failed to resolve, or to list its `agents/`, may ship a kind base.
     let broken_pack = packs.problems.first().cloned().or_else(|| {
         loaded

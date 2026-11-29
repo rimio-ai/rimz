@@ -10,7 +10,8 @@ use crate::config::{
 };
 use crate::harness::budget::BudgetSpec;
 use crate::harness::plan::{
-    LaunchFinalizeOptions, LaunchFinalizeWarning, PermissionModeChoice, ResolvedLaunch,
+    EmbeddedAdmission, LaunchFinalizeOptions, LaunchFinalizeWarning, PermissionModeChoice,
+    ResolvedLaunch,
 };
 use crate::harness::spec::{Cell, LayoutSpec};
 use crate::ids::LaneName;
@@ -45,6 +46,7 @@ pub fn resolve_finalized_layout(
     lane: Option<&LaneName>,
     enforce_name_cardinality: bool,
     room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
+    embedded: EmbeddedAdmission<'_>,
 ) -> Result<FinalizedLaunch> {
     let mut selection = selection_of(machine_config, overrides);
     if let Some((runtime, state)) = room.filter(|_| overrides.login.is_none()) {
@@ -70,6 +72,7 @@ pub fn resolve_finalized_layout(
         lane,
         enforce_name_cardinality,
         &selection,
+        embedded,
     )
 }
 
@@ -126,6 +129,7 @@ pub fn routable_kinds(
             lane,
             enforce_name_cardinality,
             &selection,
+            EmbeddedAdmission::None,
         )?;
         let found = kinds.len();
         for kind in finalized.resolved.layout.agent_kinds() {
@@ -156,6 +160,7 @@ fn resolve_routed(
     lane: Option<&LaneName>,
     enforce_name_cardinality: bool,
     selection: &crate::config::Selection,
+    embedded: EmbeddedAdmission<'_>,
 ) -> Result<FinalizedLaunch> {
     // A bare role in a team's lane names that team's role, not a global profile.
     let mut qualified_spec = None;
@@ -183,6 +188,7 @@ fn resolve_routed(
         &machine_config.agents.commands,
         spec,
         selection,
+        embedded,
     )?;
     let preset = validate_resolved_launch_inputs(
         spec,

@@ -573,6 +573,9 @@ fn replacement_posture(
             .clone()
             .unwrap_or_else(|| agent.kind.to_string()),
     };
+    crate::harness::plan::EmbeddedAdmission::None
+        .check_word(alias)
+        .map_err(|message| MoltErr::other(anyhow::Error::msg(message)))?;
     let finalized = resolve::resolve_finalized_layout(
         None,
         machine,
@@ -590,6 +593,7 @@ fn replacement_posture(
         None,
         true,
         room,
+        crate::harness::plan::EmbeddedAdmission::Any,
     )?;
     for warning in &finalized.warnings {
         report(warning.to_string())?;

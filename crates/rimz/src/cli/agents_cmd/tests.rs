@@ -2271,6 +2271,7 @@ mod launch_options {
             &machine.agents.commands,
             Some("codex"),
             &rimz::config::Selection::default().agent(Some("ghost")),
+            rimz::harness::plan::EmbeddedAdmission::None,
         )
         .expect_err("unknown");
         let message = err.to_string();
@@ -2302,6 +2303,7 @@ mod launch_options {
             None,
             args.launch.name.is_some(),
             None,
+            rimz::harness::plan::EmbeddedAdmission::None,
         )?;
         Ok((finalized.resolved, finalized.preset))
     }
@@ -2373,6 +2375,7 @@ mod launch_options {
                     .as_ref(),
                 false,
                 None,
+                rimz::harness::plan::EmbeddedAdmission::None,
             )
             .expect("finalized layout");
             let cell = finalized.resolved.layout.agent_cells().next().unwrap();
@@ -2560,6 +2563,7 @@ mod launch_options {
             &machine.agents.commands,
             args.launch.spec.as_deref(),
             &rimz::config::Selection::default(),
+            rimz::harness::plan::EmbeddedAdmission::None,
         )
         .expect("resolve warning-capable layout");
 
@@ -2576,6 +2580,7 @@ mod launch_options {
             None,
             args.launch.name.is_some(),
             None,
+            rimz::harness::plan::EmbeddedAdmission::None,
         )
         .expect_err("name cardinality wins");
         assert_eq!(
