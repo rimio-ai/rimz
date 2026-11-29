@@ -198,6 +198,7 @@ These rules hold for any change that stamps, compares, or waits on a time. The r
 - A state a polling consumer reads stays published for at least one of that consumer's read intervals (its backstop tick plus one pass); a design that withdraws such a state names that interval beside the rule that withdraws it.
 - A state that changes with time alone reaches a reader sleeping on a stored retry time only if that time is computed from the change's instant.
 - A change that moves a record's deadline lists every consumer that enforces it (`rimz lsp refs` on the field, plus any caller that keeps its own clock from a `--timeout` flag) and every input the new value is computed from: a message unpark once rearmed a run's `deadline_at` while the foreground waiter still timed the run out by its own clock.
+- A change that bounds a reader by a window relative to now finds the tests that write its records with fixed timestamps and makes each one now-relative, or gives the reader an explicit floor.
 - Work placed between a decision and the action it gates makes the decision stale, so read it again after the work.
 - A cached answer reused while a key is unchanged keys its reuse on every input the answer reads, configuration included.
 
@@ -232,7 +233,8 @@ Each kind of test has its own rules.
 - The crate has one integration binary at `crates/rimz/tests/integration/main.rs`. Each suite is a module (`mod hooks;`), and related suites group under a subdirectory module (`mod backend;` over `backend/tmux/` and `backend/zellij/`).
 - The tests use real subprocesses, real temp directories under `tempfile::TempDir`, and real store files.
 - Spawn `rimz` through the `Env` harness in `crates/rimz/tests/integration/common/`, which builds a `std::process::Command` on the built binary.
-- Suite layout and local rules are in the [suite contract](../../crates/rimz/tests/integration/AGENTS.md).
+- A new suite lands where its tier says, not beside a similar-looking file: `store/` durability and CAS, `backend/` live-mux parity and the real-browser web suite (`backend/web/`), `examples/` the RimZ-authored in-process scripts under their real interpreter (the Pi extension, the OpenCode plugin), `journey/` rendered user flows, `performance/` bounded resource use.
+- Local rules are in the [suite contract](../../crates/rimz/tests/integration/AGENTS.md).
 
 ### Performance gates
 
@@ -273,7 +275,10 @@ Use `proptest` for parsers (TOML override values, agent payloads, framing), seri
 - A test of a timing floor or rate limit queues the inputs it means to merge before the worker can wake (sent from inside the cycle, or held behind a barrier) instead of racing a sleep against the floor; it asserts a delay's lower bound against the floor and its upper bound against the floor plus generous slack.
 - A table test that must be shown red first collects every case's result and asserts the whole vector in one `assert_eq!`, so one failing run shows each case.
 - A table test whose cases write durable state (a queued message, a store row) gives each case a fresh fixture: a case that runs on an earlier case's state can pass for that state's reason, not its own.
-- A test that asserts on a value it captured from a run (an error string, a child's output, a pid parsed from either) prints that value in the assertion's message: a flake under load fails once, in a log nobody can rerun, and a bare `assert!(error.contains(..))` or `.expect(..)` leaves its cause to inference. The [integration suite contract](../../crates/rimz/tests/integration/AGENTS.md) applies the same rule to event counts.
+- A test that asserts on a value it captured from a run (an error string, a child's output, a pid parsed from either) prints that value in the assertion's message: a flake under load fails once, in a log nobody can rerun, and a bare `assert!(error.contains(..))` or `.expect(..)` leaves its cause to inference. An assertion on an event count prints the events on failure: a CI failure that names no writer cannot be traced afterwards.
+- A test of a refusal or error message asserts the full reason text after the fixed prefix, plus the absence of any wrong-cause wording a shared error type could supply; a substring match passes a message that names the wrong cause.
+- A test of a message that promises a later effect (stays pending, will retry, runs later) asserts the persisted state that delivers the effect, not the wording alone.
+- A negative substring assertion over command output uses a fixture name no output word can contain (`skip-bare`, not `one`).
 - A test or bench that scans `/proc/<pid>/task` skips a task that exited mid-scan on ESRCH as well as on `NotFound`: a task gone after `read_dir` lists it reads as ENOENT, but one gone after its file opens fails the read with ESRCH, which matches no stable `io::ErrorKind`, so the check reads `raw_os_error()`.
 - A test stamps lifecycle events it reads back through `Store::snapshot()` near now, and other store fixtures at a fixed epoch: the snapshot reaps pidless rows idle past three hours.
 - A view or projection test that sets two or more related fold-written fields by hand (turn clocks, ping stamps, a prior-turn carry) names the fold test that produces that shape, or adds one: a shape the fold never writes proves nothing about the rule.
