@@ -264,9 +264,9 @@ A run launches through the same layout resolution and finalization as an interac
 - An unset permission mode defaults to `auto`, and a profile or virtual cell keeps its declared mode. Explicit `--ask` or `--yolo` replaces either declaration, and the two flags conflict. For a subagent with a caller, the planner caps this choice against the caller's recorded mode before finalization (unrecorded is auto), refusing an explicit higher mode and lowering a higher default. Peers, loops, workflows, and caller-less launches are not capped. `rimz subagents` exposes only `--yolo`, not `--ask`.
 - `--max-turns` renders through the adapter's turn-limit argv, and an adapter without one refuses it at finalization.
 - The layout must resolve to exactly one agent cell and no other cells.
-- `--fresh` accepts a named worktree (`-w NAME`). `--json` is refused, and JSON output is `--output-format json`.
+- `--existing` accepts a named worktree (`-w NAME`). `--json` is refused, and JSON output is `--output-format json`.
 
-Named-worktree entry uses the [shared launch check](../../reference/cli/agents.md#relaunch-into-a-named-worktree) before checkout resolution. An unattended existing-tree refusal exits `2` without a run record. Its fresh command keeps `-p`, the launch prompt (with `--prompt` when it starts with `-`), and the stdin mode, but never includes stdin content. Harness-owned loop and workflow runs skip this check.
+Named-worktree entry uses the [shared launch check](../../reference/cli/agents.md#relaunch-into-a-named-worktree) before checkout resolution. An existing-tree refusal exits `2` without a run record. Its relaunch command keeps `-p`, the launch prompt (with `--prompt` when it starts with `-`), and the stdin mode, and passes `--existing`, never including stdin content. Harness-owned loop and workflow runs skip this check.
 
 The per-kind argv mappings live in the adapter pages indexed under [the agent layer](../README.md#the-agent-layer).
 

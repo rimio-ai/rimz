@@ -55,9 +55,8 @@ Agent and cohort path matches stay lexical, after `normalize_path_lexical`. Remo
 | [`worktree/exclude.rs`](../../../crates/rimz/src/worktree/exclude.rs) | `info/exclude` registration for linked directories and team scratch patterns. |
 | [`cli/worktree.rs`](../../../crates/rimz/src/cli/worktree.rs) | The `rimz worktree` commands and the hidden `cleanup` helper. |
 | [`cli/worktree_protection.rs`](../../../crates/rimz/src/cli/worktree_protection.rs) | Gathering pane, agent, loop-task, team-board, and workflow-run facts for each removal caller. Explicit removal and merge delegate to the launcher builders below. |
-| [`launcher/worktree_entry.rs`](../../../crates/rimz/src/launcher/worktree_entry.rs) | The named-worktree entry check, the cohort's protected `remove` answer, and the room-spanning protection builders (`runtime_protections`, `occupancy_protections`, `explicit_removal_protections`). |
+| [`launcher/worktree_entry.rs`](../../../crates/rimz/src/launcher/worktree_entry.rs) | The named-worktree entry check, `EntryRefusal`, relaunch command formatting, and the room-spanning protection builders (`runtime_protections`, `occupancy_protections`, `explicit_removal_protections`). |
 | [`harness/worktree_entry.rs`](../../../crates/rimz/src/harness/worktree_entry.rs) | The facts behind the entry check: occupancy, Git state, and last recorded activity. |
-| [`cli/worktree_entry.rs`](../../../crates/rimz/src/cli/worktree_entry.rs) | The terminal closed-cohort offers. |
 | [`launcher/checkout.rs`](../../../crates/rimz/src/launcher/checkout.rs) | Launch-checkout settlement: `resolve_launch_checkout` (unmarked-checkout entry, the `worktree.created` signal), and the `confirm_cross_repo_worktree` decision. |
 | [`cli/launch_interaction.rs`](../../../crates/rimz/src/cli/launch_interaction.rs) | Terminal checkout decisions and notices. The cross-repository prompt it presents (`confirm_cross_repo_worktree_with`) remains in `cli/mod.rs`. |
 | [`cli/gc.rs`](../../../crates/rimz/src/cli/gc.rs) | The worktree area of the aggregate `rimz gc` report. |
@@ -112,9 +111,9 @@ A launch that names an existing marked tree reuses it, subject to the CLI's [nam
 
 `rimz worktree new` refuses a name that live agents hold as a named lane (`crates/rimz/src/harness/lanes.rs::admit_worktree_name`), and refuses `main`, the project checkout's lane (`worktree::admit_fresh_name`, which `worktree::resolve_fresh_worktree` also calls at creation), while no tree of that name exists. An existing tree skips both admissions and goes to creation, which names it under `--from-pr` when it records the PR or holds the PR's branch, and otherwise refuses it as existing. A launch, and the palette's launch name step, apply the same admission when the tree does not exist yet (`admit_launch_worktree_name` in `harness/lanes.rs`), as do `rimz workflow run -w` and a shell loop fire's `worktree`, so a `main` request is refused before any launch work. After a fresh creation, `new` archives any messages left in that channel with the reason `channel recreated`.
 
-`crates/rimz/src/launcher/worktree_entry.rs::check` is the entry check. It reads the marker and returns for a missing, unmarked, or occupied tree. It then prints the `--fresh` notice, and only after that inspects Git, so an occupied tree or a `--fresh` launch pays no Git status. A tree that holds no work by `crates/rimz/src/launcher/worktree_entry.rs::holds_work` (no uncommitted files, and a `HEAD` landed on the comparison branch, or contained in its branch's upstream or in the marker's `pr_head`, through `crates/rimz/src/worktree.rs::head_is_published`; a landed verdict Git cannot settle counts as not landed) prints the same notice and is entered. Only a tree with work reaches the offer, and such a tree is never removable, so the offer carries no remove. It runs after cross-repository consent and before checkout resolution, from layout `launcher::settle_layout` and supervised `prepare_supervised`. Single agents enter it directly, and cohorts enter only from `Absent`. Harness-owned runs, explicit resumes, and generated names skip it. The launcher owns entry checks and protected removal, and the CLI presents the closed-cohort offers described [below](#removing-a-worktree).
+`crates/rimz/src/launcher/worktree_entry.rs::check` is the entry check. It reads the marker and returns for a missing, unmarked, or occupied tree, then delegates to `crates/rimz/src/launcher/worktree_entry.rs::enter_marked` (which `reconcile_cohort_launch`'s `Closed` arm also calls). `enter_marked` prints the fresh-launch notice for `--existing`, and only after that inspects Git, so an occupied tree or an `--existing` launch pays no Git status. A tree that holds no work by `crates/rimz/src/launcher/worktree_entry.rs::holds_work` (no uncommitted files, and a `HEAD` landed on the comparison branch, or contained in its branch's upstream or in the marker's `pr_head`, through `crates/rimz/src/worktree.rs::head_is_published`; a landed verdict Git cannot settle counts as not landed) prints the same notice and is entered. Only a tree with work refuses, via `crates/rimz/src/launcher/worktree_entry.rs::refuse`, with its facts and `--existing` command (and resume command for a closed cohort). `check` runs after cross-repository consent and before checkout resolution, from `crates/rimz/src/launcher/mod.rs::settle_layout` and `crates/rimz/src/launcher/supervised.rs::prepare`. Single agents enter it directly, and cohorts enter only from `Absent`. Loop fires (including a team fire whose cohort reads `Absent`, while a team or multi-agent fire into its own closed cohort still meets `enter_marked`), harness-owned runs, explicit resumes, and generated names skip `check`.
 
-The facts behind the check come from the harness. `crates/rimz/src/harness/worktree_entry.rs::occupied` applies `harness::takeover::read` to cached alive snapshot rows. `crates/rimz/src/harness/worktree_entry.rs::read` takes a marked tree and owns the landed memo load and save, Git inspection with `WorktreeState::removable`, and the newest Audit activity at or under the tree, ended agents included. Both lexical and physical checkout paths match.
+The facts behind the check come from the harness. `crates/rimz/src/harness/worktree_entry.rs::occupied` applies `harness::takeover::read` to cached alive snapshot rows. `crates/rimz/src/harness/worktree_entry.rs::read` takes a marked tree and owns the landed memo load and save, Git inspection, and the newest Audit activity at or under the tree, ended agents included. Both lexical and physical checkout paths match.
 
 ### Which repository a launch uses
 
@@ -193,7 +192,7 @@ Excluded files do not show in `git status --porcelain`, so a landed tree holding
 
 A failed `created` hook rolls the tree back with a forced removal. A tree that created its branch goes through `remove_marked_worktree(force = true)`, which also deletes the branch. A tree that checked out an existing local branch goes through `remove_checkout` alone, which keeps the branch. Either way the rollback fires `removed` to undo partial setup, and the call returns `WorktreeErr::CreatedHook`. That error carries the hook failure and the rollback outcome (`tree removed`, or `rollback failed: <error>`), followed by the config key to fix.
 
-So a fresh tree with a configured `created` hook stays marked only when the hook succeeded, with two exceptions. A failed rollback can leave a marked tree, such as a locked one, and `crates/rimz/src/worktree/tests.rs::failed_created_hook_reports_rollback_failure` pins that case. SIGINT or SIGTERM interrupting RimZ during the hook leaves a marked tree with no rollback. The marker stores no hook state, and a later named launch can reuse such a tree after confirmation or `--fresh` without rerunning the hook, so remove it before retrying. A tree that existed before a hook was configured is never initialized retroactively.
+So a fresh tree with a configured `created` hook stays marked only when the hook succeeded, with two exceptions. A failed rollback can leave a marked tree, such as a locked one, and `crates/rimz/src/worktree/tests.rs::failed_created_hook_reports_rollback_failure` pins that case. SIGINT or SIGTERM interrupting RimZ during the hook leaves a marked tree with no rollback. The marker stores no hook state, and a later named launch can reuse such a tree with or without `--existing` without rerunning the hook, so remove it before retrying. A tree that existed before a hook was configured is never initialized retroactively.
 
 A failed `removed` hook only emits `tracing::warn!` and does not change the removal result. Detached wrapper cleanup has null stdio and garbage collection can run unattended, so this teardown is best-effort and nobody may see the warning.
 
@@ -207,7 +206,7 @@ The hook events share their names with two [loop signals](../../reference/cli/ev
 | Caller | Entry | Notes |
 | --- | --- | --- |
 | `rimz worktree new` | `crates/rimz/src/cli/worktree.rs::new_worktree` calls `create` or `create_from_pr` | No launch. The PR path can name an existing tree instead of creating one. |
-| Agent layouts and teams | `crates/rimz/src/launcher/mod.rs::settle_layout`, through the launcher's `checkout::resolve_launch_checkout` to the domain resolver | Cohort reconciliation can remove a landed tree before this path recreates it. |
+| Agent layouts and teams | `crates/rimz/src/launcher/mod.rs::settle_layout`, through the launcher's `checkout::resolve_launch_checkout` to the domain resolver | A tree that already exists is entered as it is, once the [entry check](#reusing-a-tree) admits the launch. Nothing on this path removes one. |
 | Supervised `-p` runs, scheduled loop launches included | `crates/rimz/src/launcher/supervised.rs::prepare_supervised`, through the same resolver | See below. |
 
 A `created` hook failure on a supervised run comes before the launch batch and the run record, so no pane or launch row exists. The loop caller routes that error through `crates/rimz/src/cli/loop_cmd/run.rs::record_task_error` to `TaskFire::finish_error`, which records `LoopRunResult::Errored` with the error text.
@@ -309,18 +308,17 @@ The CLI gathers pane cwds from the mux and agent rows from the store, and `prote
 
 Paths are normalized lexically (`.` and `..` folded) before comparison, so `/repo/../repo-worktrees/demo` matches `/repo-worktrees/demo`. Every pin is also compared with the candidate's canonical spelling when it exists, and a missing candidate matches lexically only ([two spellings](#two-spellings-of-a-trees-path)).
 
-Callers differ in occupancy, the own-pane exemption, and which facts they require. `cli/worktree_protection.rs` fixes them per caller. Explicit removal and merge build theirs through `crates/rimz/src/launcher/worktree_entry.rs::explicit_removal_protections` and `crates/rimz/src/launcher/worktree_entry.rs::occupancy_protections`, which resolve the room of each root once per workspace id, so a cohort relaunch's `remove` answer gathers the same facts:
+Callers differ in occupancy, the own-pane exemption, and which facts they require. `cli/worktree_protection.rs` fixes them per caller. Explicit removal and merge build theirs through `crates/rimz/src/launcher/worktree_entry.rs::explicit_removal_protections` and `crates/rimz/src/launcher/worktree_entry.rs::occupancy_protections`, which resolve the room of each root once per workspace id:
 
 | Caller | Occupancy | Own pane exempt | Loop tasks | Team boards | Workflow runs | Missing facts |
 | --- | --- | --- | --- | --- | --- | --- |
-| `worktree remove`, a launch's `remove` answer (`for_explicit_removal`, over the room of each root it is given: on a cross-repository launch, the launch's room and the tree owner's) | `ProvenLive` | Yes | Ignored | Ignored | Best-effort, every room | An unreadable roster, mux, or run source protects nothing. Readable runs still hold. |
+| `worktree remove` (`for_explicit_removal`) | `ProvenLive` | Yes | Ignored | Ignored | Best-effort, every room | An unreadable roster, mux, or run source protects nothing. Readable runs still hold. |
 | `worktree merge` (`for_merge`) | `ProvenLive` | Yes | Ignored | Ignored | Not gathered | Roster and mux best-effort. Merge leaves the checkout in place and can run inside its own workflow. |
 | Wrapper cleanup, `worktree cleanup PATH`, supervised retry (`for_wrapper_cleanup`) | `Unproven` | Yes | Required | Read at PATH | Required, every room | Roster and mux best-effort. A task-source or run-source failure keeps the tree. No tree enumeration. |
 | `worktree list` (`for_listing`) | `Unproven` | No | Best-effort | Read at every owned tree | Best-effort, every room | An unreadable source contributes no holders of its kind. Readable runs still hold. |
 | `worktree sweep`, `rimz gc` (`for_automatic_gc`) | `Unproven` | No | Required | Read at every owned tree | Required, every room | A roster, task-source, run-source, or owned-tree listing failure fails the gather. `gc` skips its worktree area, and `worktree sweep` exits 1 under its protection-facts context. |
-| Cohort relaunch (`ProtectionSet::default()`) | n/a | n/a | Not gathered | Not gathered | Not gathered | No facts gathered until a `remove` answer. |
 
-Listing and automatic sweeping enumerate owned checkouts with `worktree::discover_owned` to gather their board pins, and the domain inspection then enumerates again. A board read failure protects only that tree. The worktree domain takes pins only and never reads boards or run records. Explicit removal, merge, and relaunch leave boards to the user's decision.
+Listing and automatic sweeping enumerate owned checkouts with `worktree::discover_owned` to gather their board pins, and the domain inspection then enumerates again. A board read failure protects only that tree. The worktree domain takes pins only and never reads boards or run records. Explicit removal and merge leave boards to the user's decision.
 
 Unattended reclamation uses `Unproven`, so an agent RimZ cannot prove dead still holds its tree. For runtime occupancy, a person naming one tree has already decided, so `ProvenLive` lets only a running process or an open pane hold it, and a stale session record left by a crash never blocks the command that would retire it. Workflow pins hold independently of runtime occupancy.
 
@@ -330,19 +328,19 @@ Unattended reclamation uses `Unproven`, so an agent RimZ cannot prove dead still
 
 `ProtectionSet::holders` names agent handles (using the full roster as peers), counts protected panes with no agent, and lists deduplicated loop-task names, team names, and workflow runs. All pins are `InUse`, rendered as `loop task NAME`, `team NAME`, then `workflow run ID`. JSON carries `workflow_runs` after `teams`, an array of `{id}` objects, `[]` when none. Runs deduplicate by id. One holder reached through several paths counts once.
 
-| Verdict | `worktree remove` | Wrapper cleanup | `sweep` and `gc` | Cohort relaunch |
-| --- | --- | --- | --- | --- |
-| Removable | Remove the tree and delete the branch | Remove, note it on stderr | Remove, count the bytes | Offer `remove / fresh / cancel`, default cancel |
-| `Dirty` | Refuse. `--force` removes | Prompt `keep / remove / shell` at a terminal, keep otherwise | Keep: "uncommitted changes" | Offer `resume / fresh / cancel`, default resume |
-| `Unlanded` | Refuse with commit count, target, and merge hint. `--force` removes | Same as `Dirty` | Keep: "unlanded work" | Same as `Dirty` |
-| `Unknown` | Refuse with the unproven-work fix. `--force` removes | Same as `Dirty` | Keep: "unknown" | Same as `Dirty` |
-| `InUse` | Refuse, naming the holder. `--force` warns and removes | Skip silently | Keep: "in use" | Not reached |
+| Verdict | `worktree remove` | Wrapper cleanup | `sweep` and `gc` |
+| --- | --- | --- | --- |
+| Removable | Remove the tree and delete the branch | Remove, note it on stderr | Remove, count the bytes |
+| `Dirty` | Refuse. `--force` removes | Prompt `keep / remove / shell` at a terminal, keep otherwise | Keep: "uncommitted changes" |
+| `Unlanded` | Refuse with commit count, target, and merge hint. `--force` removes | Same as `Dirty` | Keep: "unlanded work" |
+| `Unknown` | Refuse with the unproven-work fix. `--force` removes | Same as `Dirty` | Keep: "unknown" |
+| `InUse` | Refuse, naming the holder. `--force` warns and removes | Skip silently | Keep: "in use" |
 
 The domain owns every refusal. `worktree::remove` returns `WorktreeErr::InUse`, `Dirty`, `Unlanded`, or `Unproven` for the first reason, and `--force` skips the refusal. An unlanded tree with no ahead count or target refuses as `Unproven`. The CLI renders holders from the same protection set. `sweep` groups kept trees by their first reason and shows the others, and `gc` lists every reason and holder. Both serialize the domain sweep records, with a `reasons` array per tree.
 
 Sweep reads one protection snapshot before it removes any candidate. A task booked, a board reopened, or a workflow run started during the pass can still lose its tree, the same window an arriving agent has. Wrapper cleanup reads boards and runs after its 300 ms roster grace.
 
-Cohort relaunch chooses between its offers by Git state, because it has already established that the cohort's panes are closed. A live cohort instead receives its prompt, or is focused without one. The `remove` answer then gathers the same explicit-removal protections as `rimz worktree remove`, after the prompt, so another live agent, an open pane, or an unfinished workflow run refuses removal with `in use` and `nothing removed; nothing launched`. A holding run's fix names `rimz workflow cancel <run-id>`, or explicit `rimz worktree remove NAME --force` before relaunching. A successful removal retires sessions and archives channel messages before the tree is recreated. The offers, `--fresh`, and what each choice does are [fleet.md § Cohort relaunch reconciliation](./fleet.md#cohort-relaunch-reconciliation). Only the `remove` choice enters the removal path below.
+Cohort relaunch reconciliation never removes worktrees; a closed cohort enters directly when the tree holds no work and refuses otherwise with resume and `--existing` commands ([fleet.md § Cohort relaunch reconciliation](./fleet.md#cohort-relaunch-reconciliation)).
 
 ### Branch deletion and retirement
 
@@ -361,7 +359,7 @@ After the domain call, the caller runs `retire_removal`, which has three effects
 
 | Caller | On a retirement error |
 | --- | --- |
-| `worktree remove`, cohort reconciliation | Fail the command |
+| `worktree remove` | Fail the command |
 | Wrapper cleanup | Debug-log both, and debug-log a store that does not open |
 | `sweep`, `gc` | Warn on session retirement, report an archival failure per tree |
 
@@ -369,14 +367,13 @@ Attribution resolves lane lifetimes from the checkout at read time (`worktree::l
 
 ## Who triggers removal
 
-Five callers reach the removal sequence, besides the `created` hook rollback in `finish_worktree`:
+Four callers reach the removal sequence, besides the `created` hook rollback in `finish_worktree`:
 
 | Caller | Entry | What it does |
 | --- | --- | --- |
 | `rimz worktree remove <name>` | `crates/rimz/src/cli/worktree.rs::remove_worktree` | Builds the path from the configured directory, assesses it with explicit-removal facts, and removes it through `worktree::remove`. |
 | `rimz worktree sweep`, `rimz gc` | `crates/rimz/src/worktree.rs::sweep_owned` | The one sweep implementation (below). |
 | The exec wrapper | `cli/agents_cmd/exec.rs` | Reclaims a tree an agent was launched into with `--worktree-path` (below). |
-| Cohort relaunch | `crates/rimz/src/launcher/worktree_entry.rs::remove` | A team or multi-agent layout launched with `-w <name>` into an existing tree ([the assessment](#the-assessment)). |
 | Supervised retry cleanup | `cli/supervised/run.rs` | Defers wrapper cleanup while retries remain, then calls `crates/rimz/src/cli/worktree.rs::cleanup_worktree` after the run settles. That helper loads machine config and reaches `remove_marked_worktree` through `remove_for_cleanup`, so retry teardown runs the same hooks as wrapper cleanup. |
 
 `sweep_owned` discovers every marked tree in the repository from `git worktree list --porcelain`, assesses each, removes the removable ones, retires their sessions and messages, and runs `git worktree prune` when it removed anything. A per-tree failure is recorded and the sweep continues. `--dry-run` reports the same accounting, bytes included, without acting. `sweep` flows removed names in one block, and `gc` prints each tree with every reason and its holders or branch fate. `gc` skips its worktree area with a reason when the directory is not a repository, no store exists, the agent roster cannot be read, a loop-task source cannot be read (`loop_tasks_unavailable`), any room's workflow runs directory cannot be listed or holds a run record that cannot be read (`workflow_runs_unavailable`), or listing fails. Task and workflow skip text names the unreadable path.
