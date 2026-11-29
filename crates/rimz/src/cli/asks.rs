@@ -246,23 +246,19 @@ fn withdraw(target: Option<&str>, globals: &GlobalFlags) -> Result<()> {
     let ctx = raised_context(globals, target, "withdraw")?;
     let snapshot = ctx.cached_snapshot()?;
     let agent = live_raised_target(&ctx, &snapshot, target)?;
-    let ask = raised::withdraw(ctx.store.paths(), &agent.kind, &agent.agent_id, None)?
-        .ok_or_else(|| anyhow::anyhow!("agent has no raised ask"))?;
     let caller = rimz::launcher::context::resolve_caller(&ctx.store)?;
-    let mut params = serde_json::json!({"ask_id": ask.ask_id});
-    if caller.is_some() {
-        params["actor"] = serde_json::json!(
-            rimz::launcher::context::sender_for(caller.as_ref(), ctx.channel(), false).render()
-        );
-    }
-    raised::audit(
+    let actor = caller.as_ref().map(|_| {
+        rimz::launcher::context::sender_for(caller.as_ref(), ctx.channel(), false).render()
+    });
+    let ask = raised::withdraw_audited(
         &ctx.store,
         &ctx.workspace.session_name,
-        "ask.withdrawn",
         &agent.kind,
         &agent.agent_id,
-        params,
-    )?;
+        None,
+        actor.as_deref(),
+    )?
+    .ok_or_else(|| anyhow::anyhow!("agent has no raised ask"))?;
     let peers = rimz::address::addressable_agents(&snapshot);
     render::finish(writeln!(
         render::out(),

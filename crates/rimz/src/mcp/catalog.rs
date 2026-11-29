@@ -196,8 +196,9 @@ pub enum Call {
 pub struct Tool {
     pub name: &'static str,
     /// The group the tool belongs to; `None` for a tool of no group: `guide`,
-    /// served beside any group that has a guide, and `tasks`, `join`, and
-    /// `stop`, served beside any group that starts things.
+    /// served beside any group that has a guide, `tasks` and `join`, served
+    /// beside any group that starts things, and `stop`, served beside any
+    /// group that starts things or `rimz-ask`.
     pub capability: Option<Capability>,
     /// What the tool is for, which the instructions' first line groups the
     /// served tools by.
@@ -460,6 +461,7 @@ pub static TOOLS: [Tool; 21] = [
             "shell cancel",
             "watch cancel",
             "workflow cancel",
+            "asks withdraw",
         ],
         verbs: &[],
         schema: schema::<StopArgs>,
@@ -606,17 +608,19 @@ impl Purpose {
 pub const GUIDE: &str = "guide";
 
 /// The tools of `only`'s capabilities, in table order, with `guide` when one
-/// of them has a guide and `tasks`, `join`, and `stop` when one of them
-/// starts things; empty means all.
+/// of them has a guide, `tasks` and `join` when one of them starts things, and
+/// `stop` when one of them starts things or is `rimz-ask`; empty means all.
 pub fn tools_for(only: &[Capability]) -> impl Iterator<Item = &'static Tool> {
     let groups = served_groups(only);
     let guided = groups
         .iter()
         .any(|group| super::wording::has_guides(*group));
     let starting = groups.iter().any(|group| group.starts_things());
+    let asks = groups.contains(&Capability::Ask);
     TOOLS.iter().filter(move |tool| match tool.capability {
         Some(capability) => groups.contains(&capability),
         None if tool.name == GUIDE => guided,
+        None if tool.name == "stop" => starting || asks,
         None => starting,
     })
 }
@@ -1099,7 +1103,7 @@ impl ToolArgs for JoinArgs {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StopArgs {
-    /// The id `tasks` or a start answered, as `subagent:warm-haven`.
+    /// The id `tasks`, a start, or `ask` answered, as `subagent:warm-haven` or `ask:0123abcd`.
     pub id: String,
 }
 

@@ -2486,7 +2486,11 @@ fn ask_arms_with_the_brief_and_a_clean_end_opens_it_with_the_final_reply() {
     assert_ne!(first["id"], second["id"]);
     let asks = raised::read(env.store().paths()).asks;
     assert_eq!(asks.len(), 1, "the second call replaces the first");
-    assert_eq!(json!(asks[0].value.ask_id.shown()), second["id"]);
+    let expected_id = format!(
+        "ask:{}",
+        asks[0].value.ask_id.shown().strip_prefix("ask_").unwrap()
+    );
+    assert_eq!(json!(expected_id), second["id"]);
     assert_eq!(asks[0].value.state, RaisedAskState::Armed);
     assert_eq!(asks[0].value.raised_by.as_deref(), Some("@planner#main"));
     feed(
@@ -2498,7 +2502,13 @@ fn ask_arms_with_the_brief_and_a_clean_end_opens_it_with_the_final_reply() {
         .raised_ask
         .as_ref()
         .expect("a clean end opens the armed ask");
-    assert_eq!(json!(ask.ask_id.shown()), second["id"]);
+    assert_eq!(
+        json!(format!(
+            "ask:{}",
+            ask.ask_id.shown().strip_prefix("ask_").unwrap()
+        )),
+        second["id"]
+    );
     assert_eq!(ask.state, RaisedAskState::Open);
     assert_eq!(
         ask.text.as_deref(),
@@ -2567,6 +2577,298 @@ fn ask_refuses_a_launched_subagent() {
             .iter()
             .any(|event| event.method == "ask.raised"),
         "a refused ask writes nothing"
+    );
+}
+
+/// `rimz-ask` is served with `stop` (and neither `tasks` nor `join` nor the started sentence);
+/// `stop` withdraws the caller's own armed or open ask, answers `ended` when answered, replaced,
+/// or absent (including from a launched subagent), refuses another agent's ask or a malformed id,
+/// fails when persistence/audit fails, `join` refuses any ask id, and `tasks` lists none.
+#[test]
+fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
+    use rimz::store::raised;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+    let workspace = env.resolve_workspace(&env.project_root);
+    // Register a second peer agent and a launched subagent in the same room.
+    crate::common::wait::register_agent(
+        &env,
+        "peer-session",
+        "peer-launch",
+        "reviewer",
+        rimz::agents::LaunchParams::default(),
+    );
+    crate::common::wait::register_agent(
+        &env,
+        "child-session",
+        "child-launch",
+        "helper",
+        rimz::agents::LaunchParams {
+            parent_agent_id: Some("launch-session".into()),
+            launch_depth: Some(1),
+            ..rimz::agents::LaunchParams::default()
+        },
+    );
+    let feed = |event: &str, extra: Value| {
+        let mut payload = json!({"hook_event_name": event, "session_id": "provider-session"});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let output = env.run_hook("claude", &payload.to_string());
+        assert!(output.status.success(), "{output:?}");
+    };
+
+    // `--only rimz-ask` serves `ask` and `stop` only, with no started sentence.
+    let mut ask_only = serve(&env, &["--only", "rimz-ask"]);
+    let init = ask_only.initialize();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.starts_with("RimZ tools to ask the user.\n"),
+        "{instructions}"
+    );
+    assert!(
+        !instructions.contains("use `tasks`, `join`, and `stop`"),
+        "{instructions}"
+    );
+    let tools = ask_only.request(1, "tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["ask", "stop"]);
+    drop(ask_only);
+
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+
+    // Armed ask: `tasks` ignores it, `join` refuses it with a next-prompt hint, and `stop`
+    // withdraws it and audits `ask.withdrawn`; a later clean Stop opens nothing.
+    let (armed, is_error) = server.answer(1, "ask", json!({"brief": "Ship now?"}));
+    assert!(!is_error, "{armed}");
+    let armed_id = armed["id"].as_str().unwrap().to_owned();
+    assert!(armed_id.starts_with("ask:"), "{armed_id}");
+    assert_eq!(armed_id.len(), 12, "{armed_id}");
+
+    let (listed, is_error) = server.answer(2, "tasks", json!({}));
+    assert!(!is_error, "{listed}");
+    assert_eq!(task_ids(&listed), vec!["subagent:helper"], "{listed}");
+
+    let (join_err, is_error) = server.answer(3, "join", json!({"id": armed_id}));
+    assert!(is_error, "{join_err}");
+    assert!(
+        join_err["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains("next prompt")),
+        "{join_err}"
+    );
+
+    let (stopped, is_error) = server.answer(4, "stop", json!({"id": armed_id}));
+    assert!(!is_error, "{stopped}");
+    assert_eq!(stopped, json!({"id": armed_id, "status": "stopped"}));
+    assert!(raised::read(env.store().paths()).asks.is_empty());
+    feed("Stop", json!({"last_assistant_message": "Never mind."}));
+    assert!(raised::read(env.store().paths()).asks.is_empty());
+    let withdrawn_events: Vec<_> = env
+        .read_events()
+        .into_iter()
+        .filter(|event| event.method == "ask.withdrawn")
+        .collect();
+    assert_eq!(withdrawn_events.len(), 1, "{withdrawn_events:?}");
+    let params: Value = serde_json::from_str(withdrawn_events[0].params.get()).unwrap();
+    assert_eq!(params["actor"], json!("@planner#main"));
+
+    // Open ask: `stop` withdraws it cleanly.
+    let (open_ask, is_error) = server.answer(5, "ask", json!({"brief": "Proceed?"}));
+    assert!(!is_error, "{open_ask}");
+    let open_id = open_ask["id"].as_str().unwrap().to_owned();
+    feed(
+        "Stop",
+        json!({"last_assistant_message": "Should I proceed?"}),
+    );
+    let open_asks = raised::read(env.store().paths()).asks;
+    assert_eq!(open_asks.len(), 1);
+    assert_eq!(
+        open_asks[0].value.state,
+        rimz::agents::state::RaisedAskState::Open
+    );
+    let (listed, is_error) = server.answer(6, "tasks", json!({}));
+    assert!(!is_error, "{listed}");
+    assert_eq!(task_ids(&listed), vec!["subagent:helper"], "{listed}");
+    let (stopped, is_error) = server.answer(7, "stop", json!({"id": open_id}));
+    assert!(!is_error, "{stopped}");
+    assert_eq!(stopped, json!({"id": open_id, "status": "stopped"}));
+    assert!(raised::read(env.store().paths()).asks.is_empty());
+
+    // Answered ask (user replied): `stop` answers `ended` and writes no extra `ask.withdrawn`.
+    let (answered, is_error) = server.answer(8, "ask", json!({"brief": "Use option A?"}));
+    assert!(!is_error, "{answered}");
+    let answered_id = answered["id"].as_str().unwrap().to_owned();
+    feed("Stop", json!({"last_assistant_message": "Option A or B?"}));
+    feed("UserPromptSubmit", json!({"prompt": "Option A"}));
+    let before_count = env
+        .read_events()
+        .into_iter()
+        .filter(|event| event.method == "ask.withdrawn")
+        .count();
+    let (ended, is_error) = server.answer(9, "stop", json!({"id": answered_id}));
+    assert!(!is_error, "{ended}");
+    assert_eq!(ended, json!({"id": answered_id, "status": "ended"}));
+
+    // Replaced ask: stopping the first id answers `ended` and leaves the second intact.
+    let (first, _) = server.answer(10, "ask", json!({"brief": "First?"}));
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    let (second, _) = server.answer(11, "ask", json!({"brief": "Second?"}));
+    let second_id = second["id"].as_str().unwrap().to_owned();
+    let (ended, is_error) = server.answer(12, "stop", json!({"id": first_id}));
+    assert!(!is_error, "{ended}");
+    assert_eq!(ended, json!({"id": first_id, "status": "ended"}));
+    assert_eq!(raised::read(env.store().paths()).asks.len(), 1);
+    assert_eq!(
+        format!(
+            "ask:{}",
+            raised::read(env.store().paths()).asks[0]
+                .value
+                .ask_id
+                .shown()
+                .strip_prefix("ask_")
+                .unwrap()
+        ),
+        second_id
+    );
+
+    // Another agent's raised ask: refused with an ask-specific error and hint, nothing withdrawn.
+    let snapshot = env.store().snapshot_cached().unwrap();
+    let peer = snapshot
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "peer-session")
+        .unwrap();
+    let peer_ask = raised::prepare_raise(
+        env.store().paths(),
+        peer,
+        false,
+        Some("Peer question?".into()),
+        None,
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+    let peer_ask_id =
+        raised::raise_audited(&env.store(), &workspace.session_name, peer_ask).unwrap();
+    let peer_id = format!("ask:{}", peer_ask_id.shown().strip_prefix("ask_").unwrap());
+    let (refused, is_error) = server.answer(13, "stop", json!({"id": peer_id}));
+    assert!(is_error, "{refused}");
+    assert_eq!(
+        refused["error"],
+        json!(format!("{peer_id} was asked by another agent")),
+        "{refused}"
+    );
+    assert_eq!(
+        refused["hint"],
+        json!("stop withdraws only your own ask, by the id `ask` answered"),
+        "{refused}"
+    );
+    assert!(
+        raised::read(env.store().paths())
+            .asks
+            .iter()
+            .any(|ask| ask.value.ask_id == peer_ask_id),
+        "peer's ask must stay intact"
+    );
+
+    // `join` refuses every `ask:` id (another agent's, absent, or malformed) with the same
+    // next-prompt hint.
+    for (req_id, ask_ref) in [
+        (16, peer_id.as_str()),
+        (17, "ask:0123abcd"),
+        (18, "ask:bad!"),
+    ] {
+        let (join_err, is_error) = server.answer(req_id, "join", json!({"id": ask_ref}));
+        assert!(is_error, "{ask_ref}: {join_err}");
+        assert_eq!(
+            join_err["error"],
+            json!("cannot join an ask"),
+            "{ask_ref}: {join_err}"
+        );
+        assert!(
+            join_err["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("next prompt")),
+            "{ask_ref}: {join_err}"
+        );
+    }
+
+    // Malformed ask id: refused without leaking the internal `ask_` token format, nothing
+    // withdrawn.
+    for bad in ["ask:bad!", "ask:ask_0123abcd"] {
+        let (err, is_error) = server.answer(14, "stop", json!({"id": bad}));
+        assert!(is_error, "{bad}: {err}");
+        assert_eq!(
+            err["error"],
+            json!(format!("invalid ask id `{bad}`")),
+            "{bad}: {err}"
+        );
+        assert_eq!(
+            err["hint"],
+            json!("an ask id is `ask:` and the 8 characters `ask` returned"),
+            "{bad}: {err}"
+        );
+    }
+
+    // No extra `ask.withdrawn` events were written by ended/refused/malformed calls.
+    let after_count = env
+        .read_events()
+        .into_iter()
+        .filter(|event| event.method == "ask.withdrawn")
+        .count();
+    assert_eq!(after_count, before_count);
+
+    // Launched subagent caller: no ask of its own exists, so an absent ask id answers `ended`.
+    let mut child_cmd = env.rimz();
+    child_cmd
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", "child-session")
+        .env("RIMZ_LAUNCH_ID", "child-launch")
+        .env("RIMZ_AGENT_NAME", "helper")
+        .args(["mcp", "serve"]);
+    let mut child_server = McpServer::spawn(child_cmd);
+    child_server.initialize();
+    let (child_ended, is_error) = child_server.answer(1, "stop", json!({"id": "ask:0123abcd"}));
+    assert!(!is_error, "{child_ended}");
+    assert_eq!(
+        child_ended,
+        json!({"id": "ask:0123abcd", "status": "ended"})
+    );
+    drop(child_server);
+
+    // When the audit write fails, `stop` fails after withdrawing and never reports `stopped`.
+    if nix::unistd::getuid().is_root() {
+        return; // Root bypasses the read-only bit, so the fixture cannot make the append fail.
+    }
+    let events_log = env.store().paths().events_log.clone();
+    let mut perms = std::fs::metadata(&events_log).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&events_log, perms).unwrap();
+    let (audit_err, is_error) = server.answer(15, "stop", json!({"id": second_id}));
+    assert!(is_error, "audit failure must fail stop: {audit_err}");
+    assert_ne!(audit_err["status"], json!("stopped"), "{audit_err}");
+    assert!(
+        !audit_err["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("reading agent snapshot"),
+        "failure must come from the audit write, not an earlier snapshot read: {audit_err}"
+    );
+    assert!(
+        !raised::read(env.store().paths())
+            .asks
+            .iter()
+            .any(|ask| ask.agent_id.as_str() == "provider-session"),
+        "caller's ask must have been withdrawn before the audit write failed: {audit_err}"
     );
 }
 
@@ -4077,10 +4379,10 @@ fn tasks_join_and_stop_act_on_a_wait_by_its_id() {
     assert_eq!(
         failure,
         json!({
-            "error": "`toolu_01ABC` is no id of a thing RimZ started",
-            "hint": "an id is a kind (subagent, agent, team, workflow, schedule, shell, or \
-                     watch), a colon, and a name, as `tasks` lists it; end a task or subagent your \
-                     provider started with your provider's own tool",
+            "error": "`toolu_01ABC` is no RimZ task or ask id",
+            "hint": "an id is a kind (subagent, agent, team, workflow, schedule, shell, watch, \
+                     or ask), a colon, and a name, as `tasks` or `ask` gives it; end a task or \
+                     subagent your provider started with your provider's own tool",
         })
     );
     let (failure, is_error) = server.answer(11, "stop", json!({"id": "watch:../x"}));

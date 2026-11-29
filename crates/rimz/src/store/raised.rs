@@ -258,6 +258,29 @@ pub fn withdraw(
     })
 }
 
+/// Withdraw a raised ask matching `(kind, agent_id)` (and `ask_id` when given), then append its
+/// `ask.withdrawn` event, naming `actor` when present; returns the withdrawn ask, or `None` when
+/// none matched.
+#[must_use = "durability barrier; check the result"]
+pub fn withdraw_audited(
+    store: &super::Store,
+    session_name: &str,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    ask_id: Option<&AskId>,
+    actor: Option<&str>,
+) -> Result<Option<RaisedAsk>, RaisedErr> {
+    let Some(ask) = withdraw(store.paths(), kind, agent_id, ask_id)? else {
+        return Ok(None);
+    };
+    let mut params = serde_json::json!({"ask_id": ask.ask_id});
+    if let Some(actor) = actor {
+        params["actor"] = serde_json::json!(actor);
+    }
+    audit(store, session_name, "ask.withdrawn", kind, agent_id, params)?;
+    Ok(Some(ask))
+}
+
 #[must_use = "durability barrier; check the result"]
 pub fn set_alert(paths: &StatePaths, alert: Entry<CardAlert>) -> Result<(), RaisedErr> {
     update(paths, |record| {

@@ -94,12 +94,22 @@ enum Interrupt {
     Queued,
 }
 
+fn refuse_ask() -> Failure {
+    Failure::new("cannot join an ask").with_hint(
+        "end your turn to wait for the user's reply, which arrives as your next prompt; \
+         use `stop` with this id to withdraw the ask",
+    )
+}
+
 pub(super) fn join(
     tools: &Tools,
     args: &JoinArgs,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Answer, Failure> {
     let (kind, name) = TaskKind::parse(&args.id)?;
+    if kind == TaskKind::Ask {
+        return Err(refuse_ask());
+    }
     let id = args.id.as_str();
     let timeout = match args.timeout.as_deref() {
         None => TIMEOUT_DEFAULT,
@@ -213,6 +223,7 @@ pub(super) fn join(
             }
         }
         Named::Workflow { id: run, .. } => join_workflow(&room, id, &run, timeout, &mut interrupt)?,
+        Named::Ask(_) => return Err(refuse_ask()),
     };
     Ok(Answer::data(&joined))
 }

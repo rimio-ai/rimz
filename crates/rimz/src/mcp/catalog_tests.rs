@@ -526,6 +526,22 @@ fn capability_names_round_trip_and_become_only_arguments() {
     assert!(Capability::Subagents.starts_things());
     assert_eq!(names(&[Capability::Message]), ["message"]);
     assert!(!Capability::Message.starts_things());
+    assert_eq!(names(&[Capability::Ask]), ["ask", "stop"]);
+    assert!(!Capability::Ask.starts_things());
+    assert!(
+        tool("stop")
+            .commands()
+            .iter()
+            .any(|command| command == "rimz asks withdraw")
+    );
+    let tasks_kinds =
+        &tool("tasks").listing(&Wording::built_in())["inputSchema"]["properties"]["kind"]["enum"];
+    assert_eq!(
+        tasks_kinds,
+        &json!([
+            "subagent", "agent", "team", "workflow", "schedule", "shell", "watch"
+        ])
+    );
     assert_eq!(
         names(&[Capability::Agents]),
         ["agent", "tasks", "join", "stop", "guide"]

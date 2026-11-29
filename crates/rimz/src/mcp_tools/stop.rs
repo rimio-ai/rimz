@@ -1,7 +1,8 @@
-//! `stop`: end one thing the caller started, by its id, through the library function the
-//! command of the same job calls: the tree stop of `rimz agents stop`, `rimz subagents stop`, and
-//! `rimz teams stop`, the cancel of `rimz shell cancel`, `rimz watch cancel` and
-//! `rimz workflow cancel`, and a schedule's removal that lets each run it started finish.
+//! `stop`: end one thing the caller started, or withdraw the caller's own raised ask, by its id,
+//! through the library function the command of the same job calls: the tree stop of
+//! `rimz agents stop`, `rimz subagents stop`, and `rimz teams stop`, the cancel of
+//! `rimz shell cancel`, `rimz watch cancel` and `rimz workflow cancel`, a schedule's removal that
+//! lets each run it started finish, and `rimz asks withdraw` for the caller's own ask.
 
 use std::str::FromStr;
 
@@ -15,7 +16,7 @@ use crate::harness::schedule::arm::TaskName;
 use crate::harness::schedule::catalog::TaskCatalog;
 use crate::harness::schedule::launches::Launch;
 use crate::harness::schedule::wait::{self, CancelTarget, WaitKind};
-use crate::launcher::context::resolve_me;
+use crate::launcher::context::{current_channel, resolve_caller, resolve_me, sender_for};
 use crate::launcher::stop::{TreeStop, stop_resolved, stop_subagents};
 use crate::mcp::catalog::StopArgs;
 use crate::mcp::{Answer, Failure};
@@ -135,6 +136,31 @@ pub(super) fn stop(tools: &Tools, args: &StopArgs) -> Result<Answer, Failure> {
                 }
                 Err(err) => return Err(err.into()),
             }
+        }
+        Named::Ask(None) => Stopped::new(id, "ended"),
+        Named::Ask(Some(ask_id)) => {
+            let resolved_caller = resolve_caller(&room.store)?;
+            let channel = current_channel(&room.workspace, Some(&room.store));
+            let actor = resolved_caller
+                .as_ref()
+                .map(|_| sender_for(resolved_caller.as_ref(), channel.as_deref(), false).render());
+            let withdrawn = crate::store::raised::withdraw_audited(
+                &room.store,
+                &room.workspace.session_name,
+                &caller.kind,
+                &caller.agent_id,
+                Some(&ask_id),
+                actor.as_deref(),
+            )
+            .map_err(anyhow::Error::from)?;
+            Stopped::new(
+                id,
+                if withdrawn.is_some() {
+                    "stopped"
+                } else {
+                    "ended"
+                },
+            )
         }
     };
     for notice in notices {

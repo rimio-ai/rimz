@@ -13,7 +13,7 @@ use crate::agents::{AgentState, LaunchedBy};
 use crate::config::{TaskEntry, TaskTarget};
 use crate::harness::schedule::arm::TaskName;
 use crate::harness::schedule::catalog::TaskCatalog;
-use crate::ids::{AgentKind, AgentSessionId, TeamInstanceId, WorkflowRunId};
+use crate::ids::{AgentKind, AgentSessionId, AskId, TeamInstanceId, WorkflowRunId};
 use crate::mcp::Failure;
 use crate::store::runtime::AuditRows;
 use crate::store::workflow_run::{Record, Starter};
@@ -202,6 +202,9 @@ pub(super) enum Named<'a> {
     Wait {
         target: Option<&'a AgentState>,
     },
+    /// The caller's own raised ask, or `None` when none with this id is held (replaced or never
+    /// raised); an answered ask is pruned by `withdraw_audited`, which answers `ended`.
+    Ask(Option<AskId>),
     /// A wait, schedule, or team with no live record: one that ended leaves none, so it cannot
     /// be told from a name that never existed.
     Gone,
@@ -337,6 +340,22 @@ pub(super) fn resolve<'a>(
                 _ => Err(unknown()),
             }
         }
+        TaskKind::Ask => {
+            let token = super::start::parse_ask_name(name, &id)?;
+            let record = crate::store::raised::read(owners.state);
+            let Some(ask_id) = token.newest(record.asks.iter().map(|ask| &ask.value.ask_id)) else {
+                return Ok(Named::Ask(None));
+            };
+            let own = record.asks.iter().any(|ask| {
+                ask.value.ask_id == *ask_id
+                    && ask.kind == owners.caller.kind
+                    && ask.agent_id == owners.caller.agent_id
+            });
+            if !own {
+                return Err(refused_ask(&id));
+            }
+            Ok(Named::Ask(Some(ask_id.clone())))
+        }
     }
 }
 
@@ -351,6 +370,12 @@ pub(super) fn refused(id: &str) -> Failure {
         "stop and join act on what you started, or what an agent you started started; \
          `tasks` lists it",
     )
+}
+
+/// The refusal of an ask another agent raised.
+fn refused_ask(id: &str) -> Failure {
+    Failure::new(format!("{id} was asked by another agent"))
+        .with_hint("stop withdraws only your own ask, by the id `ask` answered")
 }
 
 /// The hint of a thing with no live record.
