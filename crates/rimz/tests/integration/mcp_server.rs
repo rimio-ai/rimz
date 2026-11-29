@@ -9181,3 +9181,296 @@ fn unknown_agent_and_team_names_suggest_closest_and_list_valid_choices() {
 
     server.close();
 }
+
+#[test]
+fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
+    use crate::common::room::{MATERIALIZED_ROOM_PANES, bind_child_panes, seed_live_zellij_room};
+    use rimz::agents::LaunchParams;
+    use rimz::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let env = Env::new();
+    env.install_agent_hooks("codex");
+    crate::common::trust_codex_preflight_hooks(&env);
+    crate::common::trust_codex_project(&env, &env.project_root);
+    env.install_agent_hooks("qwen");
+    let agent_bin = crate::common::write_failing_agent_shim(&env, "codex", 1);
+    crate::common::write_failing_agent_shim(&env, "qwen", 1);
+    let shell = crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]);
+
+    let write_home = |rel: &str, body: &str| {
+        let path = env.rimz_home().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    };
+    write_home(
+        "subagents/helper.md",
+        "---\ndescription: Shared helper\nagent: qwen\n---\nShared helper.",
+    );
+    write_home(
+        "subagents/reviewer.md",
+        "---\ndescription: Shared reviewer\nagent: qwen\n---\nShared reviewer.",
+    );
+    write_home(
+        "subagents/broken.md",
+        "---\ndescription: Shared broken namesake\nagent: qwen\n---\nHealthy shared.",
+    );
+    write_home(
+        "workflows/land/workflow.js",
+        "export const meta = { name: 'land' }\nexport default async function () {}\n",
+    );
+    write_home(
+        "workflows/land/agents/triager.md",
+        "---\ndescription: Land triager\nagent: claude\nsubagents: [helper]\n---\nTriager.",
+    );
+    write_home(
+        "workflows/land/agents/open_triager.md",
+        "---\ndescription: Open triager\nagent: claude\n---\nOpen.",
+    );
+    write_home(
+        "workflows/land/agents/reviewer.md",
+        "---\ndescription: Land agent reviewer\nagent: codex\n---\nAgent reviewer.",
+    );
+    write_home(
+        "workflows/land/subagents/helper.md",
+        "---\ndescription: Land helper\nagent: codex\n---\nLand helper.",
+    );
+    write_home(
+        "workflows/land/subagents/broken.md",
+        "---\ndescription: Broken embedded child\nagent: nonexistent_parent\n---\nBroken.",
+    );
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    let store = env.store();
+    store.record_workspace(&workspace).expect("record room");
+    let seed =
+        |launch: &str, name: &str, pane: &str, profile: Option<&str>, agent: Option<&str>| {
+            store
+                .append_event(&EventEnvelope::agent_launched(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    &AgentKind::new_unchecked("claude"),
+                    AgentLaunchPayload {
+                        system_prompt_digest: None,
+                        agent_id: AgentSessionId::from(format!("{name}-session")),
+                        launch_id: Some(AgentSessionId::from(launch)),
+                        agent_name: name.to_owned(),
+                        agent_name_explicit: true,
+                        launch: LaunchParams {
+                            profile: profile.map(str::to_owned),
+                            record: agent.map(|agent| {
+                                Box::new(rimz::agents::LaunchRecord {
+                                    agent: Some(agent.to_owned()),
+                                    ..rimz::agents::LaunchRecord::default()
+                                })
+                            }),
+                            ..LaunchParams::default()
+                        },
+                        state: AgentLaunchState::Bound,
+                        run_id: None,
+                        pane_id: Some(PaneId::from_parts(MuxName::Zellij, pane)),
+                        runtime_owner: None,
+                        worktree_path: Some(env.project_root.display().to_string()),
+                        worktree_branch: None,
+                        prompt: None,
+                        description: None,
+                    },
+                ))
+                .expect("seed caller");
+        };
+    seed(
+        "embedded-launch",
+        "triager",
+        "terminal_2",
+        Some("land~triager"),
+        None,
+    );
+    seed(
+        "embedded-open-launch",
+        "open-triager",
+        "terminal_2",
+        Some("land~open_triager"),
+        None,
+    );
+    seed(
+        "embedded-override-launch",
+        "override-triager",
+        "terminal_2",
+        Some("claude"),
+        Some("land~triager"),
+    );
+    seed("shared-launch", "outsider", "terminal_2", None, None);
+    seed_live_zellij_room(
+        store.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(MATERIALIZED_ROOM_PANES).unwrap(),
+    );
+    let presence = env.project_root.join("presence.wasm");
+    std::fs::write(&presence, b"test-presence").expect("write presence fixture");
+    let trace = env.project_root.join("launch-trace.log");
+    let serve = |launch: &str| {
+        let mut command = env.rimz();
+        command
+            .current_dir(&env.project_root)
+            .args(["mcp", "serve", "--launch-env"])
+            .env("RIMZ_MCP_SERVE", "rimz-subagents")
+            .env("RIMZ_MCP_CWD", &env.project_root)
+            .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+            .env(rimz::harness::launch::ENV_AGENT_ID, launch)
+            .env("SHELL", &shell)
+            .env("PATH", crate::common::path_with_front(&agent_bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_PRESENCE_PLUGIN", &presence)
+            .env("ZELLIJ_PANE_ID", "2")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", MATERIALIZED_ROOM_PANES);
+        let mut server = McpServer::spawn(command);
+        server.initialize();
+        server
+    };
+
+    // 1. Embedded caller's bare request passes its allowlist and launches the stored embedded name.
+    let mut embedded = serve("embedded-launch");
+    let launched = std::sync::atomic::AtomicBool::new(false);
+    let (answer, is_error) = std::thread::scope(|scope| {
+        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
+        let answered = embedded.answer(
+            1,
+            "subagent",
+            json!({"profile": "helper", "prompt": "audit land"}),
+        );
+        launched.store(true, std::sync::atomic::Ordering::Relaxed);
+        answered
+    });
+    assert!(!is_error, "{answer}");
+    let embedded_child_name = answer["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("subagent:")
+        .unwrap()
+        .to_owned();
+    embedded.close();
+
+    let agents = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents;
+    let embedded_child = agents
+        .iter()
+        .find(|agent| agent.name.as_deref() == Some(embedded_child_name.as_str()))
+        .expect("embedded child row");
+    assert_eq!(embedded_child.profile.as_deref(), Some("land~helper"));
+    assert_eq!(embedded_child.kind.as_str(), "codex");
+
+    // 2. Embedded caller naming a broken embedded subagent fails with its detail rather than
+    // launching the healthy shared namesake; and naming a workflow agent-tree profile refuses
+    // naming `land~reviewer` instead of launching shared subagent `reviewer`.
+    let mut embedded_open = serve("embedded-open-launch");
+    let (answer, is_error) = embedded_open.answer(
+        1,
+        "subagent",
+        json!({"profile": "broken", "prompt": "should fail"}),
+    );
+    assert!(is_error, "{answer}");
+    let err = answer["error"].as_str().unwrap();
+    assert!(
+        err.contains("broken.md") && err.contains("nonexistent_parent"),
+        "expected broken embedded child detail: {err}"
+    );
+    let (answer, is_error) = embedded_open.answer(
+        2,
+        "subagent",
+        json!({"profile": "reviewer", "prompt": "cross-tree claim"}),
+    );
+    assert!(is_error, "{answer}");
+    let err = answer["error"].as_str().unwrap();
+    assert!(
+        err.contains("land~reviewer"),
+        "expected cross-tree refusal naming `land~reviewer`: {err}"
+    );
+    embedded_open.close();
+
+    // 2b. Caller whose embedded identity is its recorded `--agent` (`profile: claude`,
+    // `agent: land~triager`) sees and launches `land~helper`.
+    let mut embedded_override = serve("embedded-override-launch");
+    let launched = std::sync::atomic::AtomicBool::new(false);
+    let (answer, is_error) = std::thread::scope(|scope| {
+        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
+        let answered = embedded_override.answer(
+            1,
+            "subagent",
+            json!({"profile": "helper", "prompt": "from override caller"}),
+        );
+        launched.store(true, std::sync::atomic::Ordering::Relaxed);
+        answered
+    });
+    assert!(!is_error, "{answer}");
+    let override_child_name = answer["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("subagent:")
+        .unwrap()
+        .to_owned();
+    embedded_override.close();
+
+    let agents = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents;
+    let override_child = agents
+        .iter()
+        .find(|agent| agent.name.as_deref() == Some(override_child_name.as_str()))
+        .expect("override caller child row");
+    assert_eq!(override_child.profile.as_deref(), Some("land~helper"));
+    assert_eq!(override_child.kind.as_str(), "codex");
+
+    // 3. Outsider with no allowlist is refused the stored embedded name and gets the shared row
+    // for the bare name.
+    let mut outsider = serve("shared-launch");
+    let (refused, is_error) = outsider.answer(
+        1,
+        "subagent",
+        json!({"profile": "land~helper", "prompt": "no access"}),
+    );
+    assert!(is_error, "{refused}");
+    let err = refused["error"].as_str().unwrap();
+    assert!(
+        err.contains("land~helper") && err.contains("land"),
+        "expected embedded refusal for outsider: {err}"
+    );
+
+    let launched = std::sync::atomic::AtomicBool::new(false);
+    let (answer, is_error) = std::thread::scope(|scope| {
+        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
+        let answered = outsider.answer(
+            2,
+            "subagent",
+            json!({"profile": "helper", "prompt": "shared helper"}),
+        );
+        launched.store(true, std::sync::atomic::Ordering::Relaxed);
+        answered
+    });
+    assert!(!is_error, "{answer}");
+    let shared_child_name = answer["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("subagent:")
+        .unwrap()
+        .to_owned();
+    outsider.close();
+
+    let agents = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents;
+    let shared_child = agents
+        .iter()
+        .find(|agent| agent.name.as_deref() == Some(shared_child_name.as_str()))
+        .expect("shared child row");
+    assert_eq!(shared_child.profile.as_deref(), Some("helper"));
+    assert_eq!(shared_child.kind.as_str(), "qwen");
+}

@@ -135,20 +135,21 @@ fn subagent_report(
     profiles: &rimz::config::ProfilesConfig,
     sources: &rimz::config::AgentSpecSources,
 ) -> AgentProfileReport {
+    let lookup = profile.key.as_str();
     let (source, path, origin) = match profile.source {
         SubagentProfileSource::Profile => (
             "profile",
             sources
-                .profile(ProfileScope::Subagents, &profile.name)
+                .profile(ProfileScope::Subagents, lookup)
                 .map(PathBuf::from),
             sources
-                .profile_origin(ProfileScope::Subagents, &profile.name)
+                .profile_origin(ProfileScope::Subagents, lookup)
                 .cloned()
                 .unwrap_or_default(),
         ),
         SubagentProfileSource::Command => (
             "command",
-            sources.command(&profile.name).map(PathBuf::from),
+            sources.command(lookup).map(PathBuf::from),
             DefinitionOrigin::default(),
         ),
     };
@@ -158,13 +159,13 @@ fn subagent_report(
         .map(|agent| provider_brand_kind(agent, profiles).to_owned());
     let tier = profiles
         .0
-        .get(&profile.name)
+        .get(lookup)
         .and_then(|profile| profile.model_tier.as_ref());
-    let (_, fast) = rimz::harness::spec::listed_tuning(&profile.name, profiles);
+    let (_, fast) = rimz::harness::spec::listed_tuning(lookup, profiles);
     AgentProfileReport {
         allowed_tools: profiles
             .0
-            .get(&profile.name)
+            .get(lookup)
             .and_then(|profile| profile.allowed_tools.clone())
             .unwrap_or_default(),
         tier: tier.map(|tier| tier.tier),
@@ -622,6 +623,7 @@ mod tests {
                 &Default::default(),
                 &profiles,
                 &commands,
+                |_| false,
             );
             for (reports, listing) in [
                 (
@@ -790,5 +792,74 @@ mod tests {
             mcps: None,
             args: None,
         }
+    }
+
+    #[test]
+    fn subagent_reports_read_embedded_path_origin_and_tuning_under_bare_name() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |rel: &str, body: &str| {
+            let path = home.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write(
+            "subagents/helper.md",
+            "---\ndescription: Shared helper\nagent: claude\ntools: [Read]\n---\nShared.",
+        );
+        write(
+            "workflows/land/workflow.js",
+            "export const meta = { name: 'land' }\nexport default async function () {}\n",
+        );
+        write(
+            "workflows/land/agents/triager.md",
+            "---\ndescription: Triager\nagent: claude\nsubagents: [helper]\n---\nTriager.",
+        );
+        write(
+            "workflows/land/subagents/helper.md",
+            "---\ndescription: Land helper\nagent: codex\neffort: high\nfast: true\nallowed-tools: [Read]\n---\nLand helper.",
+        );
+        let commands = rimz::config::CommandsConfig::default();
+        let loaded = rimz::config::definitions::load(
+            home.path(),
+            rimz::config::definitions::SkillCheck::Skip,
+            &commands,
+            &home.path().join("config.toml"),
+            &rimz::config::tiers::TierConfig::default(),
+            Some(rimz::config::AutoCompactDefault::BuiltIn),
+        );
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let catalog = rimz::harness::subagent_policy::catalog(
+            Some("land~triager"),
+            None,
+            Some("claude"),
+            ProfileScope::Agents,
+            &loaded.agent_profiles,
+            &loaded.subagent_profiles,
+            &commands,
+            |key| loaded.failed.contains_key(key),
+        );
+        let reports = subagent_reports(catalog, &loaded.subagent_profiles, &loaded.sources);
+        let [report] = reports.as_slice() else {
+            panic!("expected one report, got {reports:?}");
+        };
+        assert_eq!(report.name, "helper");
+        assert_eq!(
+            report.origin,
+            DefinitionOrigin::Workflow {
+                workflow: "land".to_owned(),
+                inherits: None,
+            }
+        );
+        assert!(
+            report
+                .path
+                .as_ref()
+                .is_some_and(|path| path.ends_with("workflows/land/subagents/helper.md")),
+            "{:?}",
+            report.path
+        );
+        assert!(report.fast);
+        assert_eq!(report.effort.as_deref(), Some("high"));
+        assert_eq!(report.allowed_tools, vec!["Read".parse().unwrap()]);
     }
 }

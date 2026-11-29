@@ -14,6 +14,9 @@ pub enum SubagentProfileSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubagentProfile {
     pub name: String,
+    /// Table key in `subagent_profiles` / `AgentSpecSources`: `<workflow>~<name>` for an embedded
+    /// subagent, equal to `name` otherwise.
+    pub key: String,
     pub source: SubagentProfileSource,
     pub agent: Option<String>,
     pub model: Option<String>,
@@ -34,6 +37,10 @@ pub enum SubagentCatalog {
 
 /// Kind bases serve both namespaces. Their variants are listed beside them, or when explicitly
 /// allowed; a home with neither profiles nor commands otherwise lists nothing.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "caller identity, tables, and failure lookup come from separate config views"
+)]
 pub fn catalog(
     caller_profile: Option<&str>,
     caller_agent: Option<&str>,
@@ -42,6 +49,7 @@ pub fn catalog(
     profiles: &ProfilesConfig,
     subagent_profiles: &ProfilesConfig,
     commands: &CommandsConfig,
+    has_failed: impl Fn(&str) -> bool,
 ) -> SubagentCatalog {
     let allowed = allowed_specs(
         caller_profile,
@@ -55,30 +63,66 @@ pub fn catalog(
         return SubagentCatalog::NoneAllowed;
     }
 
-    let mut specs = subagent_profiles
-        .0
-        .iter()
-        .map(|(name, profile)| SubagentProfile {
-            name: name.clone(),
-            source: SubagentProfileSource::Profile,
-            agent: (!profile.agent.is_empty()).then(|| profile.agent.clone()),
-            model: profile.model.clone().or_else(|| {
-                profile
-                    .inherit_model
-                    .then(|| crate::config::INHERIT_MODEL.to_owned())
-            }),
-            effort: crate::harness::spec::listed_tuning(name, subagent_profiles).0,
-            description: profile.description.clone(),
+    let caller_workflow = caller_profile
+        .and_then(crate::config::split_embedded_profile)
+        .or_else(|| caller_agent.and_then(crate::config::split_embedded_profile))
+        .map(|(workflow, _)| workflow);
+    let claimed = |bare: &str| {
+        caller_workflow.is_some_and(|workflow| {
+            crate::config::workflow_claims_profile(
+                workflow,
+                bare,
+                profiles,
+                subagent_profiles,
+                &has_failed,
+            )
         })
-        .collect::<Vec<_>>();
-    specs.extend(commands.0.keys().map(|name| SubagentProfile {
-        name: name.clone(),
-        source: SubagentProfileSource::Command,
-        agent: None,
-        model: None,
-        effort: None,
-        description: None,
-    }));
+    };
+    let row = |name: &str, key: &str, profile: &crate::config::Profile| SubagentProfile {
+        name: name.to_owned(),
+        key: key.to_owned(),
+        source: SubagentProfileSource::Profile,
+        agent: (!profile.agent.is_empty()).then(|| profile.agent.clone()),
+        model: profile.model.clone().or_else(|| {
+            profile
+                .inherit_model
+                .then(|| crate::config::INHERIT_MODEL.to_owned())
+        }),
+        effort: crate::harness::spec::listed_tuning(key, subagent_profiles).0,
+        description: profile.description.clone(),
+    };
+    // Shared rows whose bare name the caller's workflow claims in either tree (or as a failed
+    // definition) stay hidden; only the workflow's healthy embedded subagent rows take their place.
+    let mut visible = std::collections::BTreeMap::new();
+    for (key, profile) in subagent_profiles.nameable() {
+        if claimed(key) {
+            continue;
+        }
+        visible.insert(key.clone(), row(key, key, profile));
+    }
+    for (key, profile) in &subagent_profiles.0 {
+        if let Some((owner, bare)) = crate::config::split_embedded_profile(key)
+            && caller_workflow == Some(owner)
+        {
+            visible.insert(bare.to_owned(), row(bare, key, profile));
+        }
+    }
+    let mut specs: Vec<SubagentProfile> = visible.into_values().collect();
+    specs.extend(
+        commands
+            .0
+            .keys()
+            .filter(|name| !claimed(name))
+            .map(|name| SubagentProfile {
+                name: name.clone(),
+                key: name.clone(),
+                source: SubagentProfileSource::Command,
+                agent: None,
+                model: None,
+                effort: None,
+                description: None,
+            }),
+    );
     for runtime in crate::agents::runtime_names().filter_map(crate::agents::find_runtime) {
         if runtime.variant.is_none() || specs.iter().any(|spec| spec.name == runtime.name()) {
             continue;
@@ -93,6 +137,7 @@ pub fn catalog(
         }
         specs.push(SubagentProfile {
             name: runtime.name().to_owned(),
+            key: runtime.name().to_owned(),
             source: SubagentProfileSource::Profile,
             agent: Some(runtime.kind().to_owned()),
             model: base.and_then(|base| base.model.clone()),
@@ -106,7 +151,7 @@ pub fn catalog(
         specs.retain(|spec| {
             allowed
                 .iter()
-                .any(|name| name == &spec.name || subagent_profiles.key(name) == spec.name)
+                .any(|name| name == &spec.key || subagent_profiles.key(name) == spec.key)
         });
     }
     if specs.is_empty() {

@@ -1547,6 +1547,7 @@ fn reminders(
         &effective.profiles,
         &effective.subagent_profiles,
         commands,
+        |key| effective.definition_failure_for(key).is_some(),
     ));
     let mut warnings = Vec::new();
     let team = request.identity.params.team.as_deref().and_then(|name| {

@@ -1019,6 +1019,7 @@ fn list_profiles(json: bool, path: bool, globals: &GlobalFlags) -> Result<()> {
         &effective.profiles,
         &effective.subagent_profiles,
         &config.agents.commands,
+        |key| effective.definition_failure_for(key).is_some(),
     );
     let reports = crate::cli::profile_report::subagent_reports(
         catalog,

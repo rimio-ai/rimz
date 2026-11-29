@@ -8916,6 +8916,7 @@ fn the_built_in_base_adds_no_row_and_leaves_bare_kind_launches_native() {
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
         &CommandsConfig::default(),
+        |key| loaded.failed.contains_key(key),
     );
     assert!(
         matches!(

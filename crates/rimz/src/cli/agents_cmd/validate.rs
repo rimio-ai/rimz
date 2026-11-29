@@ -650,6 +650,7 @@ fn capability_errors(
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
         &machine.agents.commands,
+        |key| loaded.failed.contains_key(key),
     );
     let mut errors = Vec::new();
     for (row, profile) in own_rows(loaded) {
@@ -776,13 +777,34 @@ fn capability_errors(
                     &loaded.agent_profiles,
                     &loaded.subagent_profiles,
                     &machine.agents.commands,
+                    |key| loaded.failed.contains_key(key),
                 )
             });
             for name in subagent_names {
+                let claimed_by_workflow = rimz::config::split_embedded_profile(&row.name)
+                    .is_some_and(|(workflow, _)| {
+                        rimz::config::workflow_claims_profile(
+                            workflow,
+                            &name,
+                            &loaded.agent_profiles,
+                            &loaded.subagent_profiles,
+                            |key| loaded.failed.contains_key(key),
+                        )
+                    });
+                let known_in_scope = if claimed_by_workflow {
+                    rimz::config::split_embedded_profile(&row.name).is_some_and(|(workflow, _)| {
+                        loaded
+                            .subagent_profiles
+                            .0
+                            .contains_key(&format!("{workflow}~{name}"))
+                    })
+                } else {
+                    catalog_contains(&full_catalog, &loaded.subagent_profiles, &name)
+                };
                 let message = if let Some(catalog) = profile_catalog.as_ref() {
                     if catalog_contains(catalog, &loaded.subagent_profiles, &name) {
                         continue;
-                    } else if catalog_contains(&full_catalog, &loaded.subagent_profiles, &name) {
+                    } else if known_in_scope {
                         format!(
                             "profile {}: subagent({name}) names `{name}`, which this profile \
                              cannot reach: its subagents leave out {name}",
