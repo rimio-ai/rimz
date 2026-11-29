@@ -1,4 +1,7 @@
 //! Room birth, health recovery, and reset transitions.
+//!
+//! A birth step whose failure leaves state every reader still accepts, such as the team-notes
+//! layout migration, warns and continues; it never refuses birth.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
