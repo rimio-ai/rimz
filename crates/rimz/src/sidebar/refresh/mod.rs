@@ -115,7 +115,6 @@ pub struct ProducerRefreshState {
     /// tick meter once.
     pass_spawns: BTreeMap<String, u64>,
     bookings: bookings::BookingsState,
-    launched: launched::LaunchedState,
 }
 
 impl ProducerRefreshState {
@@ -555,7 +554,6 @@ pub(super) fn refresh_heavy_lanes(
             runtime,
             config,
             seated.then_some(teams),
-            &mut state.launched,
         )
     });
     let pr_cache = steps.step("pr_states", || produce_pr_states(base, runtime, state));

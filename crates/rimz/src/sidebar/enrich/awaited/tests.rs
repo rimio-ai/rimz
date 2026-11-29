@@ -246,12 +246,21 @@ fn an_awaited_agent_the_card_launched_lists_only_under_launched() {
         ..root_agent("claude", "solo-new", None)
     };
     let seat = root_agent("claude", "seat", None);
+    let earlier = AgentState {
+        launch_id: Some("earlier-launch".into()),
+        ..root_agent("claude", "earlier-peer", None)
+    };
     let stranger = root_agent("codex", "stranger", None);
     let mut launcher_row = row(&launcher, 0);
     if let Some(card) = launcher_row.as_agent_mut() {
-        card.launched = ["solo-launch", "seat"]
-            .into_iter()
-            .map(|launch| crate::store::snapshot::SidebarLaunched {
+        card.launched = [
+            ("solo-launch", false),
+            ("seat", false),
+            ("earlier-launch", true),
+        ]
+        .into_iter()
+        .map(
+            |(launch, prior_turn)| crate::store::snapshot::SidebarLaunched {
                 starts: crate::store::snapshot::BookingStarts::Profile("coder".to_owned()),
                 lane: None,
                 description: None,
@@ -259,14 +268,19 @@ fn an_awaited_agent_the_card_launched_lists_only_under_launched() {
                 at: now(),
                 live: None,
                 starting: false,
-                ended_at: None,
+                finished_at: None,
+                prior_turn,
+                verdict: None,
+                reopen_session: None,
                 pr: crate::store::snapshot::BookingPr::Unread,
                 team: None,
-            })
-            .collect();
+            },
+        )
+        .collect();
         card.pending_waits = vec![
             wait("@solo", Some(&successor), None),
             wait("@seat", Some(&seat), None),
+            wait("@earlier", Some(&earlier), Some("completed")),
             wait("@stranger", Some(&stranger), None),
         ];
     }
@@ -274,11 +288,12 @@ fn an_awaited_agent_the_card_launched_lists_only_under_launched() {
         launcher_row,
         row(&successor, 1),
         row(&seat, 2),
-        row(&stranger, 3),
+        row(&earlier, 3),
+        row(&stranger, 4),
     ];
     let mut snapshot = SidebarSnapshot::build_with_agents(
         WorkspaceId::from_project_root(Path::new("/w")),
-        vec![launcher, successor, seat, stranger],
+        vec![launcher, successor, seat, earlier, stranger],
         now(),
     );
     snapshot.worktree_groups = vec![worktree_group(Path::new("/w"), rows)].into();
@@ -289,6 +304,9 @@ fn an_awaited_agent_the_card_launched_lists_only_under_launched() {
             .iter()
             .map(|awaited| awaited.pane.clone())
             .collect::<Vec<_>>(),
-        [Some(PaneId::from_parts(MuxName::Zellij, "terminal_3"))]
+        [
+            Some(PaneId::from_parts(MuxName::Zellij, "terminal_3")),
+            Some(PaneId::from_parts(MuxName::Zellij, "terminal_4")),
+        ]
     );
 }

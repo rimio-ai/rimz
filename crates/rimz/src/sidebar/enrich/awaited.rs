@@ -1,8 +1,8 @@
 //! The awaited-agents fold: every `Subagent` wait on a card whose awaited row has no
-//! entry among the card's current children or its launched entries becomes one entry of
-//! `AgentCard::awaited`, carrying the awaited row's display state and pane from this fold's
-//! rows, and, when a row answers, its record's profile and named lane and its card's
-//! activity text.
+//! entry among the card's current children or its current-round launched entries becomes
+//! one entry of `AgentCard::awaited`, carrying the awaited row's display state and pane
+//! from this fold's rows, and, when a row answers, its record's profile and named lane and
+//! its card's activity text.
 //! Reads only; an awaited agent reaches no status, attention, count or sort.
 
 use std::collections::HashMap;
@@ -65,10 +65,10 @@ pub(super) fn attach(snapshot: &mut SidebarSnapshot) {
 }
 
 /// The card's `Subagent` waits whose target is neither a current child nor a row of one of
-/// its launched entries (the launch the target's row belongs to, else the target's own id),
-/// one per target in wait order. A wait recorded without its target yields nothing. A peer
-/// can carry a settled turn still owing its report beside the next open one, both naming its
-/// row: the open run's wait stands for the agent.
+/// its current-round launched entries (the launch the target's row belongs to, else the
+/// target's own id), one per target in wait order. A wait recorded without its target
+/// yields nothing. A peer can carry a settled turn still owing its report beside the next
+/// open one, both naming its row: the open run's wait stands for the agent.
 fn awaited(
     snapshot: &SidebarSnapshot,
     rows: &HashMap<(&str, &str), RowAt>,
@@ -98,7 +98,7 @@ fn awaited(
         if card
             .launched
             .iter()
-            .any(|entry| entry.launches.iter().any(|id| id == launch.as_str()))
+            .any(|entry| !entry.prior_turn && entry.launches.iter().any(|id| id == launch.as_str()))
         {
             continue;
         }

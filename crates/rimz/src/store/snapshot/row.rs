@@ -798,6 +798,16 @@ pub struct SidebarBooking {
     pub description: Option<String>,
 }
 
+/// The recorded verdict of a closed launched entry: `Success` for a solo agent's
+/// success (or idle kept verdict) or a team whose board read `Done`, `Failed` for a
+/// solo agent's failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchedVerdict {
+    Success,
+    Failed,
+}
+
 /// One launch the card's agent made directly, for the card it sits on: a solo peer, or every
 /// seat of a team. It reads no harness type, so the renderer draws it without adding a rule.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -817,13 +827,29 @@ pub struct SidebarLaunched {
     /// finished unless it is `starting`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<BookingLive>,
-    /// The launch lane read a row of it alive, its row is still in the fold, and no card
-    /// holds it yet: the entry is in flight and reads `starting`.
+    /// The launch lane read a row of it alive with no row yet begun, its row is still in the
+    /// fold, and no card holds it yet: the entry is in flight and reads `starting`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub starting: bool,
-    /// The end of its last seat; read only when `live` is `None`.
+    /// When the entry finished: the latest rest instant of its rows (with its board at
+    /// `Done` for a team), or its end when it closed without resting, pane open or closed;
+    /// `None` while working or starting, or when closed with no published finish yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ended_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
+    /// Finished before the launching card's latest user turn (`user_turn_started_at`).
+    /// Always `false` when `finished_at` is `None` (working, starting, or closed without a
+    /// published finish yet) or when the launcher has no turn start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prior_turn: bool,
+    /// A closed entry's recorded verdict; `None` while live or starting, or when its launch
+    /// holder holds neither success nor failure (or a closed team's board is not `Done`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<LaunchedVerdict>,
+    /// The session id `rimz agents resume` reopens; present exactly when the entry is a
+    /// closed, resumable solo agent whose recorded working directory existed when the
+    /// launched lane last read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopen_session: Option<AgentSessionId>,
     /// The pull request of the branch its tree runs on.
     pub pr: BookingPr,
     /// A team entry's cohort, the instance a `Team` wait on it names.
@@ -832,8 +858,10 @@ pub struct SidebarLaunched {
 }
 
 impl SidebarLaunched {
+    /// Finished once nothing it launched is alive (and it is not starting), or once
+    /// everything alive of it is at rest (carrying its rest instant in `finished_at`).
     pub fn is_finished(&self) -> bool {
-        self.live.is_none() && !self.starting
+        (self.live.is_none() && !self.starting) || self.finished_at.is_some()
     }
 
     /// The pane a click on the entry focuses: its live launch's.

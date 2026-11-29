@@ -112,7 +112,7 @@ fn launched_entry(ctx: &RowCtx<'_>, launched: &SidebarLaunched, focused: bool) -
         ),
         (None, _) => text(launched.description.as_deref()),
     };
-    let clock = runtime_since(ctx, launched.at, live.is_some(), launched.ended_at);
+    let clock = runtime_since(ctx, launched.at, live.is_some(), launched.finished_at);
     Entry {
         focused,
         lead,
@@ -148,7 +148,7 @@ fn ended_line(
     let text = if launched.starting {
         ellipsize("starting", budget)
     } else {
-        ended_text(ctx, launched.ended_at, launched.pr, budget)
+        ended_text(ctx, launched.finished_at, launched.pr, budget)
     };
     left.push(Span::styled(text, theme.muted()));
     pin_right(left, clock.into_iter().collect(), width)
