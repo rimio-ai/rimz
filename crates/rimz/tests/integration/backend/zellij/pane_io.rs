@@ -460,8 +460,6 @@ fn paste_text_encodes_newlines_and_delivers_exact_pty_bytes() {
 
     let room = LiveZellijSession::new("paste");
     let xdg = room.path();
-    std::fs::write(xdg.join(".zshrc"), "# hermetic test shell\n")
-        .expect("write test shell profile");
     let _client = AttachedClient::create_and_attach(&room, 80, 24);
     let backend = ZellijBackend::with_runtime_dir(xdg);
     let panes = wait_for_pane_count(xdg, room.name(), 1);
@@ -683,8 +681,6 @@ fn pane_send_and_capture_address_the_resolved_room_among_two_sessions() {
     let other = env.resolve_workspace(&other_root).session_name;
     let room = LiveZellijSession::from_namespace(crate::common::ZellijNamespace::new(), &here);
     let xdg = room.path();
-    std::fs::write(xdg.join(".zshrc"), "# hermetic test shell\n")
-        .expect("write test shell profile");
     room.create_background();
     let created = room
         .command()
@@ -1221,8 +1217,6 @@ fn pane_send_and_capture_refuse_a_suppressed_pane_until_it_returns() {
         return;
     }
     let xdg = room.path();
-    std::fs::write(xdg.join(".zshrc"), "# hermetic test shell\n")
-        .expect("write test shell profile");
     room.create_background();
     let shell = wait_for_pane_count(xdg, &here, 1)[0].pane_id.clone();
     let screen = || {

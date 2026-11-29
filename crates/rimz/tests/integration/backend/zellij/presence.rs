@@ -32,7 +32,6 @@ fn assert_detached_writer_handoff(reuse_client: bool) {
         presence_wasm_artifact()
     };
     seed_presence_permissions(room.path(), &wasm);
-    std::fs::write(room.path().join(".zshrc"), "").unwrap();
     let cwd = TempDir::new().unwrap();
     let binary = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
     let mut opts = sidebar_opts(room.name(), cwd.path(), binary, 160);
@@ -1824,7 +1823,6 @@ fn rimz_keymap_clears_bindings_and_keeps_modes_per_client() {
     .unwrap();
     let wasm = presence_wasm_artifact();
     seed_presence_permissions(room.path(), &wasm);
-    std::fs::write(room.path().join(".zshrc"), "").unwrap();
     let real_rimz = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
     let log = room.path().join("keys.log");
     let shim = write_poke_shim(room.path(), &log, &real_rimz, &room.path().join("exec.log"));
@@ -2144,7 +2142,6 @@ fn zellij_keymap_holds_pane_mode_across_motions_and_exits_to_normal() {
     .unwrap();
     let wasm = presence_wasm_artifact();
     seed_presence_permissions(room.path(), &wasm);
-    std::fs::write(room.path().join(".zshrc"), "").unwrap();
     let real_rimz = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
     let mut opts = sidebar_opts(room.name(), room.path(), real_rimz.clone(), 120);
     opts.workspace_id = WorkspaceId::from_project_root(room.path());

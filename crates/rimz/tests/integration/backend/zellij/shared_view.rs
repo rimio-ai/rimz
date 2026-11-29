@@ -66,7 +66,6 @@ fn bottom_view(client: &mut AttachedClient) -> SidebarView {
 fn hidden_sidebar_mirrors_a_new_card_before_native_switch() {
     require_zellij!();
     let room = LiveZellijSession::new("hidden-mirror");
-    std::fs::write(room.path().join(".zshrc"), "").unwrap();
     let cwd = tempfile::tempdir().unwrap();
     let binary = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
     let mut opts = sidebar_opts(room.name(), cwd.path(), binary, 160);
@@ -150,7 +149,6 @@ fn hidden_sidebar_mirrors_a_new_card_before_native_switch() {
 fn two_clients_split_join_and_carry_the_sidebar_view() {
     require_zellij!();
     let room = LiveZellijSession::new("shared-view");
-    std::fs::write(room.path().join(".zshrc"), "").unwrap();
     std::fs::write(
         room.path().join("config.toml"),
         "[sidebar]\nafk_after_secs = 20\n",

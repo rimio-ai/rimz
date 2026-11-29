@@ -623,7 +623,6 @@ impl LiveZellijWebFixture {
         env.record(&env.project_root);
         let workspace = env.resolve_workspace(&env.project_root);
         let namespace = ZellijNamespace::new();
-        std::fs::write(namespace.path().join(".zshrc"), "").expect("disable zsh first-run menu");
         let output = namespace
             .command()
             .args([

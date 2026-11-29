@@ -146,7 +146,6 @@ fn open_sidebar_births_native_layout_and_template() {
 
     let room = LiveZellijSession::new("sidebar");
     let xdg = room.path();
-    std::fs::write(xdg.join(".zshrc"), "").expect("disable zsh first-run menu");
     let name = room.name().to_owned();
     let cwd = TempDir::new().expect("cwd tempdir");
 
@@ -294,7 +293,6 @@ fn status_bar_off_births_barless_template_and_rimz_tabs() {
     let room = LiveZellijSession::new("barless");
     let xdg = room.path();
     let name = room.name();
-    std::fs::write(xdg.join(".zshrc"), "").expect("disable zsh first-run menu");
     let cwd = TempDir::new().expect("cwd tempdir");
     let (_stub_dir, stub) = sidebar_stub_alive_for(600);
     let mut opts = sidebar_opts(name, cwd.path(), stub, 120);

@@ -12,7 +12,6 @@ fn attached_terminal_title_ignores_shell_osc_title() {
 
     let room = LiveZellijSession::new("native-title");
     let cwd = TempDir::new().expect("cwd tempdir");
-    std::fs::write(room.path().join(".zshrc"), "").expect("disable zsh first-run menu");
     let (_stub_dir, stub) = sidebar_stub_alive_for(600);
     let opts = sidebar_opts(room.name(), cwd.path(), stub, 120);
     publish_room_bin(room.path(), &opts);
