@@ -2769,7 +2769,8 @@ path = "crates/rimz/src/harness"
 # `run::held_step_run` is the one reading of the step a relaunch carries, for restart, molt, and resume (+1).
 # `schedule::TaskTiming::next_fire_text` shares next-fire relative wording between CLI and MCP `tasks` (+1).
 # `schedule::run_log::{QuietFires::summary, LoopRunRecord::exit_detail}` share quiet-fire and exit wording between CLI and MCP `tasks` (+2).
-surface-budget = 1423
+# `fleet::run_reports_to_caller` answers whether an agent or team run reports back to its caller on every outcome for the MCP `join` deadline hint (+1).
+surface-budget = 1424
 
 [[verdict]]
 kind = "item"

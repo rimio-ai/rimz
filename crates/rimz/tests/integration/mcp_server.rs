@@ -5187,7 +5187,14 @@ fn join_answers_running_at_its_deadline_then_a_finished_subagents_result() {
     let (joined, is_error) =
         server.answer(1, "join", json!({"id": "subagent:otter", "timeout": "1s"}));
     assert!(!is_error, "{joined}");
-    assert_eq!(joined, json!({"id": "subagent:otter", "status": "running"}));
+    assert_eq!(
+        joined,
+        json!({
+            "id": "subagent:otter",
+            "status": "running",
+            "hint": "a message will reach you when it ends; you can keep working or end your turn instead of joining again",
+        })
+    );
     assert!(
         began.elapsed() >= Duration::from_secs(1),
         "{:?}",
@@ -5310,7 +5317,14 @@ fn stop_ends_every_seat_of_a_team_the_caller_launched() {
     assert_eq!(task_ids(&listed), [id], "{listed}");
     let (joined, is_error) = server.answer(11, "join", json!({"id": id, "timeout": "1s"}));
     assert!(!is_error, "{joined}");
-    assert_eq!(joined, json!({"id": id, "status": "running"}));
+    assert_eq!(
+        joined,
+        json!({
+            "id": id,
+            "status": "running",
+            "hint": "no message is guaranteed to reach you when it ends; check `tasks` or `join` again later",
+        })
+    );
     let board = env.project_root.join(".rimz/team/blackboard.md");
     std::fs::create_dir_all(board.parent().unwrap()).unwrap();
     std::fs::write(&board, "# Work\nStage: Done\n\n## Result\nshipped\n").unwrap();
@@ -5544,7 +5558,14 @@ fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
     let began = Instant::now();
     let (joined, is_error) = server.answer(2, "join", json!({"id": id, "timeout": "1s"}));
     assert!(!is_error, "{joined}");
-    assert_eq!(joined, json!({"id": id, "status": "running"}));
+    assert_eq!(
+        joined,
+        json!({
+            "id": id,
+            "status": "running",
+            "hint": "a message will reach you when it ends; you can keep working or end your turn instead of joining again",
+        })
+    );
     assert!(
         began.elapsed() < Duration::from_secs(10),
         "{:?}",
@@ -5657,7 +5678,14 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     assert_eq!(task_ids(&listed), [id.as_str()], "{listed}");
     let (joined, is_error) = server.answer(3, "join", json!({"id": id, "timeout": "1s"}));
     assert!(!is_error, "{joined}");
-    assert_eq!(joined, json!({"id": id, "status": "running"}));
+    assert_eq!(
+        joined,
+        json!({
+            "id": id,
+            "status": "running",
+            "hint": "a message will reach you when it ends; you can keep working or end your turn instead of joining again",
+        })
+    );
     let (stopped, is_error) = server.answer(4, "stop", json!({"id": id}));
     assert!(!is_error, "{stopped}");
     assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
@@ -8889,4 +8917,147 @@ fn tasks_full_condition_schedule_next_fire_matches_loop_show() {
     );
 
     server.close();
+}
+
+/// A `join` that returns `running` at its deadline carries one of two truthful hints: promising a
+/// message only when one is certain to reach the caller however the item ends, and otherwise
+/// promising none and pointing at `tasks` or `join` later.
+#[cfg(unix)]
+#[test]
+fn join_deadline_hint_reflects_whether_a_message_will_reach_the_caller() {
+    use rimz::ids::{AgentKind, AgentSessionId};
+    use rimz::store::run::{ReportTo, RunRecord, RunStatus, TeamRun};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+
+    // 1. Subagent with an open reporting run -> message certain.
+    let sub = live_seat(&env, "sub-kid", 3, child_of_caller());
+    let _sub_run = seed_subagent_run(&env, "sub-kid");
+
+    // 2. Agent with an open reporting run -> message certain.
+    let rep_agent = live_seat(&env, "rep-agent", 4, launched_by("launch-session"));
+    let mut agent_run = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "agent work".into(),
+        env.project_root.clone(),
+    );
+    agent_run.launch_id = Some(AgentSessionId::from("launch-rep-agent"));
+    agent_run.agent_id = Some(AgentSessionId::from("rep-agent-session"));
+    agent_run.agent_name = Some("rep-agent".into());
+    agent_run.status = RunStatus::Running;
+    agent_run.report_to = ReportTo::Launcher;
+    rimz::harness::run::create(env.store().paths(), &agent_run).unwrap();
+
+    // 3. Agent without a reporting run -> no message guaranteed.
+    let bare_agent = live_seat(&env, "bare-agent", 5, launched_by("launch-session"));
+
+    // 4. Team with an open reporting team run -> message certain.
+    let rep_team = live_seat(
+        &env,
+        "team-lead",
+        6,
+        rimz::agents::LaunchParams {
+            team: Some("forge".into()),
+            role: Some("lead".into()),
+            channel: Some("rep-team".into()),
+            ..launched_by("launch-session")
+        },
+    );
+    let mut team_run = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "team work".into(),
+        env.project_root.clone(),
+    );
+    team_run.launch_id = Some(AgentSessionId::from("launch-team-lead"));
+    team_run.agent_id = Some(AgentSessionId::from("team-lead-session"));
+    team_run.agent_name = Some("team-lead".into());
+    team_run.status = RunStatus::Running;
+    team_run.report_to = ReportTo::Launcher;
+    team_run.team = Some(TeamRun {
+        launch_id: AgentSessionId::from("team-lead-session"),
+        instance: "forge#rep-team".parse().unwrap(),
+    });
+    rimz::harness::run::create(env.store().paths(), &team_run).unwrap();
+
+    // 5. Team without a team run -> no message guaranteed.
+    let bare_team = live_seat(
+        &env,
+        "bare-lead",
+        7,
+        rimz::agents::LaunchParams {
+            team: Some("forge".into()),
+            role: Some("lead".into()),
+            channel: Some("bare-team".into()),
+            ..launched_by("launch-session")
+        },
+    );
+
+    // 6 & 7. Workflows: owed (detach: false) vs detached (detach: true).
+    let wf_owed = seed_started_run(&env, "launch-session", json!({}));
+    let wf_detached = seed_started_run(
+        &env,
+        "launch-session",
+        json!({
+            "report": false,
+            "starter": {"by": "agent", "kind": "claude", "launch": "launch-session", "detach": true}
+        }),
+    );
+
+    let mut server = serve_live(&env, &[3, 4, 5, 6, 7]);
+    server.initialize();
+
+    // 8 & 9. Shells armed through `shell`: default `on` (any) vs `on: "fail"`.
+    let (sh_any, is_error) = server.answer(100, "shell", json!({"command": "sleep 30"}));
+    assert!(!is_error, "{sh_any}");
+    let sh_any_id = sh_any["id"].as_str().unwrap().to_owned();
+    let (sh_fail, is_error) =
+        server.answer(101, "shell", json!({"command": "sleep 30", "on": "fail"}));
+    assert!(!is_error, "{sh_fail}");
+    let sh_fail_id = sh_fail["id"].as_str().unwrap().to_owned();
+
+    let mut seq = 1;
+    let mut check = |id: &str, expects_report: bool| {
+        let (joined, is_error) = server.answer(seq, "join", json!({"id": id, "timeout": "1s"}));
+        seq += 1;
+        assert!(!is_error, "{id}: {joined}");
+        assert_eq!(joined["status"], json!("running"), "{id}: {joined}");
+        let hint = joined["hint"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id} missing deadline hint: {joined}"));
+        if expects_report {
+            assert!(
+                hint.contains("message") && hint.contains("keep working"),
+                "{id} expected will-report hint, got: {hint}"
+            );
+        } else {
+            assert!(
+                hint.contains("no message") && hint.contains("tasks") && hint.contains("join"),
+                "{id} expected no-report hint, got: {hint}"
+            );
+        }
+    };
+
+    check("subagent:sub-kid", true);
+    check("agent:rep-agent", true);
+    check("agent:bare-agent", false);
+    check("team:forge#rep-team", true);
+    check("team:forge#bare-team", false);
+    check(&format!("workflow:{wf_owed}"), true);
+    check(&format!("workflow:{wf_detached}"), false);
+    check(&sh_any_id, true);
+    check(&sh_fail_id, false);
+
+    let _ = server.answer(102, "stop", json!({"id": sh_any_id}));
+    let _ = server.answer(103, "stop", json!({"id": sh_fail_id}));
+    server.close();
+    for mut seat in [sub, rep_agent, bare_agent, rep_team, bare_team] {
+        seat.kill().ok();
+        seat.wait().ok();
+    }
 }

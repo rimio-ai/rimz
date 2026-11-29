@@ -48,6 +48,20 @@ pub fn reports_to(agent: &AgentState, candidate: &AgentState) -> bool {
     })
 }
 
+/// Whether `run`'s settled report is guaranteed to reach `caller` however `row` ends: the run
+/// reports to its launcher (not detached), `row` reports to `caller`, and every outcome reaches
+/// that recipient.
+pub(crate) fn run_reports_to_caller(
+    run: &RunRecord,
+    row: &AgentState,
+    caller: &AgentState,
+) -> bool {
+    FleetRuns::reports_to_launcher(run)
+        && reports_to(row, caller)
+        && reports_outcome(row, crate::store::run::RunStatus::Completed)
+        && reports_outcome(row, crate::store::run::RunStatus::Failed)
+}
+
 /// [`crate::address::launched_fleet`] on [`reports_to`]: what `launcher` launched, plus
 /// what its bookings' fires launched.
 pub fn reporting_fleet<'a>(
