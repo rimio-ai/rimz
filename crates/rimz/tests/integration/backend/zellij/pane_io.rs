@@ -826,8 +826,6 @@ fn pane_split_and_detach_name_the_room_among_two_sessions() {
     let other = env.resolve_workspace(&other_root).session_name;
     let room = LiveZellijSession::from_namespace(crate::common::ZellijNamespace::new(), &here);
     let xdg = room.path();
-    std::fs::write(xdg.join(".zshrc"), "# hermetic test shell\n")
-        .expect("write test shell profile");
     room.create_background();
     let created = room
         .command()
@@ -930,8 +928,6 @@ fn pane_capture_reads_a_held_pane_that_pane_list_omits() {
     );
     let room = LiveZellijSession::from_namespace(crate::common::ZellijNamespace::new(), &here);
     let xdg = room.path();
-    std::fs::write(xdg.join(".zshrc"), "# hermetic test shell\n")
-        .expect("write test shell profile");
     room.create_background();
     let opened = room
         .command()
