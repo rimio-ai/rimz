@@ -112,6 +112,15 @@ impl Tools {
     }
 }
 
+/// Whether `tool` belongs to the closed Contract 6 set of MCP tools forwarded
+/// across `RIMZ_HOST_RELAY`.
+pub fn is_forwarded_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "agent" | "team" | "subagent" | "workflow" | "schedule" | "message" | "self_molt"
+    )
+}
+
 /// Run a single forwarded MCP tool call decoded from `input` JSON and return
 /// its serialized [`crate::sandbox::relay::McpAnswerWire`] JSON.
 pub fn run_one_shot(input: &str) -> Result<String, String> {
@@ -119,6 +128,13 @@ pub fn run_one_shot(input: &str) -> Result<String, String> {
 
     let req: McpOneShotRequest =
         serde_json::from_str(input).map_err(|err| format!("decoding MCP request: {err}"))?;
+    if !is_forwarded_tool(&req.tool) {
+        let wire = McpAnswerWire::from_answer(Answer::Failure(Failure::new(format!(
+            "MCP tool `{}` is not forwarded by the host launch relay",
+            req.tool
+        ))));
+        return serde_json::to_string(&wire).map_err(|err| err.to_string());
+    }
     crate::sandbox::install_forwarded_session(crate::sandbox::ForwardedSession::without_verify(
         req.caller_view,
         req.view_cwd,
@@ -141,6 +157,28 @@ pub fn run_one_shot(input: &str) -> Result<String, String> {
 }
 
 impl Runner for Tools {
+    fn run_call(
+        &self,
+        tool: &str,
+        raw_arguments: serde_json::Value,
+        call: Call,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Answer {
+        if crate::sandbox::process_in_mount_view() && is_forwarded_tool(tool) {
+            let ignore_hangup = matches!(call, Call::SelfMolt(_));
+            return crate::sandbox::relay::forward_mcp(
+                tool,
+                raw_arguments,
+                &self.start_dir,
+                self.pinned_room.as_deref(),
+                ignore_hangup,
+                cancelled,
+            )
+            .unwrap_or_else(Answer::Failure);
+        }
+        self.run(call, cancelled)
+    }
+
     fn run(&self, call: Call, cancelled: &dyn Fn() -> bool) -> Answer {
         let answered = match call {
             Call::Lsp(args) => lsp::run(self, &args),
@@ -215,5 +253,61 @@ pub fn restore_parent_env() {
             },
         );
         tracing::warn!(%err, "rimz mcp serve: restarting under the parent's environment; calls run with the server's own");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::CallerView;
+    use crate::sandbox::relay::{McpAnswerWire, McpOneShotRequest};
+
+    #[test]
+    fn forwarded_tools_match_catalog_set() {
+        let forwarded: Vec<&str> = crate::mcp::catalog::TOOLS
+            .iter()
+            .filter(|tool| is_forwarded_tool(tool.name))
+            .map(|tool| tool.name)
+            .collect();
+        assert_eq!(
+            forwarded,
+            vec![
+                "subagent",
+                "agent",
+                "team",
+                "workflow",
+                "schedule",
+                "message",
+                "self_molt",
+            ]
+        );
+    }
+
+    #[test]
+    fn run_one_shot_refuses_non_forwarded_tool() {
+        for tool in ["shell", "lsp", "notes", "stop"] {
+            let req = McpOneShotRequest {
+                tool: tool.to_owned(),
+                arguments: serde_json::json!({}),
+                start_dir: PathBuf::from("."),
+                pinned_room: None,
+                caller_view: CallerView {
+                    temp_unit_dir: None,
+                    host_bound_paths: Vec::new(),
+                },
+                view_cwd: None,
+            };
+            let raw = run_one_shot(&serde_json::to_string(&req).unwrap()).unwrap();
+            let answer: McpAnswerWire = serde_json::from_str(&raw).unwrap();
+            match answer {
+                McpAnswerWire::Failure { error, .. } => {
+                    assert!(
+                        error.contains(tool) && error.contains("not forwarded"),
+                        "expected refusal naming `{tool}`, got: {error:?}"
+                    );
+                }
+                other => panic!("expected failure for non-forwarded tool `{tool}`, got: {other:?}"),
+            }
+        }
     }
 }

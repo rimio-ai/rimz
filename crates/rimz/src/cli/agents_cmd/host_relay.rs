@@ -558,6 +558,24 @@ fn serve_mcp(
 ) -> Result<()> {
     use std::os::unix::process::CommandExt as _;
 
+    if !rimz::mcp_tools::is_forwarded_tool(&tool) {
+        let _ = send_frame(
+            &writer,
+            &ServerFrame::McpAnswer {
+                answer: McpAnswerWire::Failure {
+                    error: format!("MCP tool `{tool}` is not forwarded by the host launch relay"),
+                    hint: None,
+                    extra: serde_json::Map::new(),
+                },
+            },
+        );
+        if let Ok(guard) = writer.lock() {
+            let _ = guard.shutdown(std::net::Shutdown::Both);
+        }
+        return Ok(());
+    }
+    let ignore_hangup = ignore_hangup && tool == "self_molt";
+
     let host_env = build_host_env(&env, context);
     let host_cwd = context.caller_view.map_path(&cwd);
     let host_start_dir = context.caller_view.map_path(&start_dir);
