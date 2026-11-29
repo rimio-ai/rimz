@@ -58,7 +58,6 @@ fn keys_room(name: &str) -> KeysRoom {
     let room = LiveZellijSession::new(name);
     let wasm = presence_wasm_artifact();
     seed_presence_permissions(room.path(), &wasm);
-    std::fs::write(room.path().join(".zshrc"), "").unwrap();
     let cwd = TempDir::new().expect("cwd");
     let cwd_path = cwd.path().canonicalize().unwrap();
     let real_rimz = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));

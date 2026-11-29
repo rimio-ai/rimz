@@ -28,7 +28,6 @@ fn check_frames(baseline: bool, frames: Option<bool>, reapply: bool) {
         format!("show_startup_tips false\nshow_release_notes false\npane_frames {baseline}\n"),
     )
     .expect("write baseline config");
-    std::fs::write(room.path().join(".zshrc"), "").expect("disable first-run menu");
     let (_stub_dir, stub) = sidebar_stub_alive_for(600);
     let mut opts = sidebar_opts(room.name(), room.path(), stub, 120);
     // Birth forks the session server from this spawn, and Zellij resolves its
