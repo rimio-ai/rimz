@@ -202,6 +202,42 @@ fn prepare(
     // The room pin keeps the store and effective config on the same project root.
     let workspace = checkout::anchor_caller_workspace(workspace, caller, context.root.as_deref())?;
     let caller_lane = super::context::caller_lane(&workspace.project_root, caller, harness_owned);
+    let caller_workflow = request
+        .subagent
+        .then(|| {
+            caller
+                .and_then(|caller| {
+                    caller
+                        .profile
+                        .as_deref()
+                        .and_then(crate::config::split_embedded_profile)
+                        .or_else(|| {
+                            caller
+                                .record
+                                .as_ref()
+                                .and_then(|record| record.agent.as_deref())
+                                .and_then(crate::config::split_embedded_profile)
+                        })
+                })
+                .map(|(workflow, _)| workflow.to_owned())
+        })
+        .flatten();
+    let qualified_request = caller_workflow.as_deref().map(|workflow| {
+        let qualify = |word: &str| {
+            crate::config::qualify_embedded_profile(
+                word,
+                workflow,
+                &effective,
+                &machine_config.agents.commands,
+            )
+            .into_owned()
+        };
+        let mut next = request.clone();
+        next.spec = qualify(&request.spec);
+        next.agent = request.agent.as_deref().map(qualify);
+        next
+    });
+    let request = qualified_request.as_ref().unwrap_or(request);
     check_supervised_subagent_allowed(
         request,
         caller,
@@ -295,6 +331,10 @@ fn prepare(
             .map(|caller| hydrate_subagent_parent(&store, caller))
             .transpose()?;
         let plan_caller = hydrated_caller.as_ref().or(caller);
+        let embedded = caller_workflow.as_deref().map_or(
+            crate::harness::plan::EmbeddedAdmission::None,
+            crate::harness::plan::EmbeddedAdmission::Workflow,
+        );
         let planned = crate::harness::plan::plan_supervised_launch(
             request,
             plan_caller,
@@ -305,7 +345,7 @@ fn prepare(
             effective,
             |kind| launch_login(request, plan_caller, kind),
             &mut warnings,
-            crate::harness::plan::EmbeddedAdmission::None,
+            embedded,
         );
         let printed = warnings
             .iter()

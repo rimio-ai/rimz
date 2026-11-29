@@ -194,6 +194,7 @@ fn mini_catalog_and_allowlist_keep_literal_runtime_names() {
         &profiles,
         &children,
         &CommandsConfig::default(),
+        |_| false,
     );
     assert!(matches!(listed, SubagentCatalog::Available(specs)
                 if specs.len() == 1 && specs[0].name == "opencode-mini"
@@ -221,6 +222,7 @@ fn alias_allowlists_name_their_kinds_base() {
                 &profiles,
                 &children,
                 &CommandsConfig::default(),
+                |_| false,
             );
             assert!(
                 matches!(&listed, SubagentCatalog::Available(specs)
@@ -244,6 +246,7 @@ fn alias_allowlists_name_their_kinds_base() {
         &profiles,
         &ProfilesConfig::default(),
         &commands,
+        |_| false,
     );
     assert!(
         matches!(&listed, SubagentCatalog::Available(specs)
@@ -312,6 +315,7 @@ fn catalog_combines_profiles_and_commands() {
         &profiles,
         &subagent_profiles,
         &commands,
+        |_| false,
     ) else {
         panic!("unrestricted catalog is available");
     };
@@ -341,6 +345,7 @@ fn catalog_filters_by_literal_name_and_distinguishes_disabled() {
         &profiles,
         &ProfilesConfig::default(),
         &commands,
+        |_| false,
     ) else {
         panic!("non-empty allowlist is available");
     };
@@ -362,7 +367,8 @@ fn catalog_filters_by_literal_name_and_distinguishes_disabled() {
                 ProfileScope::Agents,
                 &profiles,
                 &ProfilesConfig::default(),
-                &commands
+                &commands,
+                |_| false,
             ),
             SubagentCatalog::NoneAllowed
         );
@@ -381,6 +387,7 @@ fn catalog_without_profiles_or_commands_is_disabled() {
             &profiles,
             &ProfilesConfig::default(),
             &CommandsConfig::default(),
+            |_| false,
         ),
         SubagentCatalog::Disabled
     );
@@ -402,6 +409,7 @@ fn catalog_with_no_matching_allowed_specs_is_disabled() {
             &profiles,
             &ProfilesConfig::default(),
             &commands,
+            |_| false,
         ),
         SubagentCatalog::Disabled
     );
@@ -412,6 +420,7 @@ fn reminder_renders_available_specs_and_disabled_policy() {
     let available = SubagentCatalog::Available(vec![
         SubagentProfile {
             name: "explorer".to_owned(),
+            key: "explorer".to_owned(),
             source: SubagentProfileSource::Profile,
             agent: Some("claude".to_owned()),
             model: Some("sonnet".to_owned()),
@@ -420,6 +429,7 @@ fn reminder_renders_available_specs_and_disabled_policy() {
         },
         SubagentProfile {
             name: "lint".to_owned(),
+            key: "lint".to_owned(),
             source: SubagentProfileSource::Command,
             agent: None,
             model: None,
@@ -498,4 +508,233 @@ fn unchanged_profile_reads_subagents_directly_without_parent_or_kind_base_walk()
     };
     assert_eq!(check("child"), None);
     assert_eq!(check("parent"), Some(vec!["advisor".to_owned()]));
+}
+
+#[test]
+fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_other_callers() {
+    let home = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &str| {
+        let path = home.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    };
+    write(
+        "subagents/helper.md",
+        "---\ndescription: Shared helper\nagent: claude\neffort: low\ntools: [Read]\n---\nShared.",
+    );
+    write(
+        "subagents/scout.md",
+        "---\ndescription: Shared scout\nagent: claude\ntools: [Read]\n---\nScout.",
+    );
+    write(
+        "agents/parent_with_helper.md",
+        "---\ndescription: Shared parent\nagent: claude\nsubagents: [helper, scout]\n---\nParent.",
+    );
+    write(
+        "workflows/land/workflow.js",
+        "export const meta = { name: 'land' }\nexport default async function () {}\n",
+    );
+    write(
+        "workflows/land/subagents/helper.md",
+        "---\ndescription: Land helper\nagent: codex\neffort: high\nfast: true\ntools: [Read]\n---\nLand helper.",
+    );
+    write(
+        "workflows/land/agents/triager.md",
+        "---\ndescription: Land triager\nagent: claude\nsubagents: [helper, scout]\n---\nTriager.",
+    );
+    write(
+        "workflows/land/agents/open_triager.md",
+        "---\ndescription: Open triager\nagent: claude\n---\nOpen.",
+    );
+    write(
+        "workflows/land/agents/inherited_triager.md",
+        "---\ndescription: Inherited triager\nagent: parent_with_helper\n---\nInherited.",
+    );
+    write(
+        "workflows/other/workflow.js",
+        "export const meta = { name: 'other' }\nexport default async function () {}\n",
+    );
+    write(
+        "workflows/other/subagents/secret.md",
+        "---\ndescription: Other secret\nagent: claude\ntools: [Read]\n---\nSecret.",
+    );
+    write(
+        "workflows/other/agents/worker.md",
+        "---\ndescription: Other worker\nagent: claude\n---\nWorker.",
+    );
+    let loaded = crate::config::definitions::load(
+        home.path(),
+        crate::config::definitions::SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &home.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        Some(crate::config::AutoCompactDefault::BuiltIn),
+    );
+    assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
+    let commands = CommandsConfig::default();
+    let entries = |caller: Option<&str>| {
+        let SubagentCatalog::Available(specs) = catalog(
+            caller,
+            None,
+            Some("claude"),
+            ProfileScope::Agents,
+            &loaded.agent_profiles,
+            &loaded.subagent_profiles,
+            &commands,
+            |key| loaded.failed.contains_key(key),
+        ) else {
+            panic!("expected available catalog for {caller:?}");
+        };
+        specs
+    };
+
+    let triager = entries(Some("land~triager"));
+    let helper = triager
+        .iter()
+        .find(|spec| spec.name == "helper")
+        .expect("land~triager sees bare helper");
+    assert_eq!(helper.key, "land~helper");
+    assert_eq!(helper.agent.as_deref(), Some("codex"));
+    assert_eq!(helper.effort.as_deref(), Some("high"));
+    assert_eq!(helper.description.as_deref(), Some("Land helper"));
+    let names: Vec<&str> = triager.iter().map(|spec| spec.name.as_str()).collect();
+    assert_eq!(names, ["helper", "scout"]);
+
+    let open = entries(Some("land~open_triager"));
+    let open_keys: Vec<(&str, &str)> = open
+        .iter()
+        .map(|spec| (spec.name.as_str(), spec.key.as_str()))
+        .collect();
+    assert_eq!(open_keys, [("helper", "land~helper"), ("scout", "scout")]);
+
+    let inherited = entries(Some("land~inherited_triager"));
+    let inherited_keys: Vec<(&str, &str)> = inherited
+        .iter()
+        .map(|spec| (spec.name.as_str(), spec.key.as_str()))
+        .collect();
+    assert_eq!(inherited_keys, [("scout", "scout")]);
+
+    let outsider = entries(None);
+    let outsider_keys: Vec<(&str, &str)> = outsider
+        .iter()
+        .map(|spec| (spec.name.as_str(), spec.key.as_str()))
+        .collect();
+    assert_eq!(outsider_keys, [("helper", "helper"), ("scout", "scout")]);
+
+    let other = entries(Some("other~worker"));
+    let other_keys: Vec<(&str, &str)> = other
+        .iter()
+        .map(|spec| (spec.name.as_str(), spec.key.as_str()))
+        .collect();
+    assert_eq!(
+        other_keys,
+        [
+            ("helper", "helper"),
+            ("scout", "scout"),
+            ("secret", "other~secret")
+        ]
+    );
+
+    // B5: a caller whose workflow comes from its recorded `--agent` sees its workflow's subagents.
+    let SubagentCatalog::Available(override_specs) = catalog(
+        Some("claude"),
+        Some("land~triager"),
+        Some("claude"),
+        ProfileScope::Agents,
+        &loaded.agent_profiles,
+        &loaded.subagent_profiles,
+        &commands,
+        |key| loaded.failed.contains_key(key),
+    ) else {
+        panic!("expected available catalog for claude with --agent land~triager");
+    };
+    let override_keys: Vec<(&str, &str)> = override_specs
+        .iter()
+        .map(|spec| (spec.name.as_str(), spec.key.as_str()))
+        .collect();
+    assert_eq!(
+        override_keys,
+        [("helper", "land~helper"), ("scout", "scout")]
+    );
+}
+
+#[test]
+fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_broken_file() {
+    let home = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &str| {
+        let path = home.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    };
+    write(
+        "subagents/reviewer.md",
+        "---\ndescription: Shared reviewer\nagent: claude\ntools: [Read]\n---\nShared reviewer.",
+    );
+    write(
+        "subagents/helper.md",
+        "---\ndescription: Shared helper\nagent: claude\ntools: [Read]\n---\nShared helper.",
+    );
+    write(
+        "subagents/scout.md",
+        "---\ndescription: Shared scout\nagent: claude\ntools: [Read]\n---\nShared scout.",
+    );
+    write(
+        "workflows/land/workflow.js",
+        "export const meta = { name: 'land' }\nexport default async function () {}\n",
+    );
+    write(
+        "workflows/land/agents/open_triager.md",
+        "---\ndescription: Open triager\nagent: claude\n---\nOpen.",
+    );
+    write(
+        "workflows/land/agents/reviewer.md",
+        "---\ndescription: Land agent reviewer\nagent: claude\n---\nAgent reviewer.",
+    );
+    write(
+        "workflows/land/subagents/helper.md",
+        "---\ndescription: Broken land helper\nagent: nonexistent_parent\n---\nBroken.",
+    );
+    let loaded = crate::config::definitions::load(
+        home.path(),
+        crate::config::definitions::SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &home.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        Some(crate::config::AutoCompactDefault::BuiltIn),
+    );
+    assert!(loaded.failed.contains_key("land~helper"));
+    let commands = CommandsConfig::default();
+
+    let SubagentCatalog::Available(land_specs) = catalog(
+        Some("land~open_triager"),
+        None,
+        Some("claude"),
+        ProfileScope::Agents,
+        &loaded.agent_profiles,
+        &loaded.subagent_profiles,
+        &commands,
+        |key| loaded.failed.contains_key(key),
+    ) else {
+        panic!("expected available catalog for land~open_triager");
+    };
+    let land_names: Vec<&str> = land_specs.iter().map(|spec| spec.name.as_str()).collect();
+    assert_eq!(land_names, ["scout"]);
+
+    let SubagentCatalog::Available(outsider_specs) = catalog(
+        None,
+        None,
+        Some("claude"),
+        ProfileScope::Agents,
+        &loaded.agent_profiles,
+        &loaded.subagent_profiles,
+        &commands,
+        |key| loaded.failed.contains_key(key),
+    ) else {
+        panic!("expected available catalog for outsider");
+    };
+    let outsider_names: Vec<&str> = outsider_specs
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    assert_eq!(outsider_names, ["helper", "reviewer", "scout"]);
 }

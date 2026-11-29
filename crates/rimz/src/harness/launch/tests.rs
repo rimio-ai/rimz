@@ -1252,6 +1252,7 @@ fn native_delegation_matches_catalog_and_skills_on_every_action() {
 
     let available = SubagentCatalog::Available(vec![SubagentProfile {
         name: "explorer".into(),
+        key: "explorer".into(),
         source: SubagentProfileSource::Profile,
         agent: Some("claude".into()),
         model: None,
@@ -1972,6 +1973,7 @@ fn process_compiler_appends_available_catalog_only_to_peer_launches() {
     let catalog = crate::harness::subagent_policy::SubagentCatalog::Available(vec![
         crate::harness::subagent_policy::SubagentProfile {
             name: "explorer".to_owned(),
+            key: "explorer".to_owned(),
             source: crate::harness::subagent_policy::SubagentProfileSource::Profile,
             agent: Some("claude".to_owned()),
             model: Some("sonnet".to_owned()),
@@ -2130,6 +2132,7 @@ fn process_compiler_joins_catalog_and_team_context_in_one_occurrence() {
     let catalog = crate::harness::subagent_policy::SubagentCatalog::Available(vec![
         crate::harness::subagent_policy::SubagentProfile {
             name: "explorer".to_owned(),
+            key: "explorer".to_owned(),
             source: crate::harness::subagent_policy::SubagentProfileSource::Profile,
             agent: Some("claude".to_owned()),
             model: None,
@@ -3142,6 +3145,7 @@ fn opencode_delegation_uses_composed_config_over_inherited_config() {
     let project = tempfile::tempdir().unwrap();
     let catalog = SubagentCatalog::Available(vec![SubagentProfile {
         name: "explorer".into(),
+        key: "explorer".into(),
         source: SubagentProfileSource::Profile,
         agent: Some("opencode".into()),
         model: None,
@@ -5105,6 +5109,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
         rimz_skills: ["rimz-ask".to_owned(), "rimz-subagents".to_owned()].into(),
         subagent_catalog: Some(SubagentCatalog::Available(vec![SubagentProfile {
             name: "explorer".into(),
+            key: "explorer".into(),
             source: SubagentProfileSource::Profile,
             agent: Some("claude".into()),
             model: None,

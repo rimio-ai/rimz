@@ -6182,6 +6182,7 @@ fn agent_tool_definition_ignores_lower_subagents_lists_across_all_readers() {
             &machine.agents.profiles,
             &machine.subagents.profiles,
             &machine.agents.commands,
+            |_| false,
         );
         assert!(
             matches!(cat, crate::harness::subagent_policy::SubagentCatalog::Available(ref items) if items.iter().any(|p| p.name == "helper")),

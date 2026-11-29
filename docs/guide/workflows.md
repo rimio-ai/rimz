@@ -78,17 +78,18 @@ A run that ended keeps its home under `owned/workflow-runs/` until [`rimz gc`](.
 
 An installed workflow (`~/.rimz/workflows/<name>/` or a pack's `workflows/<name>/`) can ship private Markdown definitions in its own `agents/` and `subagents/` folders so a workflow's specialized roles do not crowd your machine profile list or collide with your own profile names ([workflow-embedded definitions](../reference/definitions.md#workflow-embedded-definitions)).
 
-For example, a workflow at `~/.rimz/workflows/triage/` can define `~/.rimz/workflows/triage/agents/triager.md`:
+For example, a workflow at `~/.rimz/workflows/triage/` can define `~/.rimz/workflows/triage/agents/triager.md` and `~/.rimz/workflows/triage/subagents/lookup.md`:
 
 ```markdown
 ---
 description: Classify incoming issues for the triage workflow
 agent: reviewer
+subagents: [lookup]
 ---
-Classify each issue and return the label as JSON.
+Use subagent(lookup) to gather context, then return the label as JSON.
 ```
 
-In `triage/workflow.js`, the root script calls `agent({ profile: 'triager', prompt: '...' })`. RimZ resolves `triager` against `triage`'s embedded definitions first, then falls back to your shared machine profiles (and an embedded definition whose `agent:` names its own file stem inherits the shared profile of that name). Embedded definitions are read live from the installed folder at launch and on relaunch.
+In `triage/workflow.js`, the root script calls `agent({ profile: 'triager', prompt: '...' })`. RimZ resolves `triager` against `triage`'s embedded definitions first, then falls back to your shared machine profiles (and an embedded definition whose `agent:` names its own file stem inherits the shared profile of that name). When `triager` runs, its subagent catalog and `subagent` tool resolve `lookup` in `triage` first under its bare name, while callers outside `triage` (including peers launched through `agent`, or a shared profile the script launches) see only shared subagents. Embedded definitions are read live from the installed folder at launch and on relaunch.
 
 Embedded definitions apply only to root-body `agent` calls of an installed workflow started by name:
 

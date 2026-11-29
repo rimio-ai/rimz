@@ -93,6 +93,7 @@ fn added_directories_render_without_the_environment_switch_and_escape_paths() {
 fn missing_skill_tool_omits_skill_sections_but_keeps_child_body() {
     let available = SubagentCatalog::Available(vec![subagent_policy::SubagentProfile {
         name: "explorer".into(),
+        key: "explorer".into(),
         source: subagent_policy::SubagentProfileSource::Profile,
         agent: Some("claude".into()),
         model: None,
@@ -221,6 +222,7 @@ fn lsp_bullet_names_the_mcp_tool_when_live_and_the_skill_when_only_it_is_callabl
 fn a_served_subagent_tool_keeps_the_subagents_policy_and_a_child_is_not_served_it() {
     let catalog = SubagentCatalog::Available(vec![subagent_policy::SubagentProfile {
         name: "explorer".into(),
+        key: "explorer".into(),
         source: subagent_policy::SubagentProfileSource::Profile,
         agent: None,
         model: None,
@@ -402,6 +404,7 @@ fn sandbox_full_catalog_rendering() {
         subagent_catalog: Some(SubagentCatalog::Available(vec![
             subagent_policy::SubagentProfile {
                 name: "explorer".to_owned(),
+                key: "explorer".to_owned(),
                 source: subagent_policy::SubagentProfileSource::Profile,
                 agent: None,
                 model: None,

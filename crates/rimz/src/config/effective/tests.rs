@@ -3708,6 +3708,7 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
             &launch.profiles,
             &launch.subagent_profiles,
             &machine.agents.commands,
+            |key| launch.definition_failure_for(key).is_some(),
         ),
         crate::harness::subagent_policy::SubagentCatalog::NoneAllowed
     );

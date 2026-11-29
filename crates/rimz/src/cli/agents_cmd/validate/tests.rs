@@ -1554,3 +1554,64 @@ fn kindless_inheriting_subagent_validates_rimz_references_and_omits_json_kind() 
         missing.message
     );
 }
+
+#[test]
+fn embedded_agent_body_accepts_own_workflow_bare_subagent_reference() {
+    let root = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &str| {
+        let path = root.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    };
+    write(
+        "subagents/scout.md",
+        "---\ndescription: Shared scout\nagent: claude\ntools: [Read]\n---\nScout.",
+    );
+    write(
+        "agents/outsider.md",
+        "---\ndescription: Outsider\nagent: claude\ntools: [Bash, Skill]\n---\nUse subagent(helper).",
+    );
+    write(
+        "workflows/land/workflow.js",
+        "export const meta = { name: 'land' }\nexport default async function () {}\n",
+    );
+    write(
+        "workflows/land/subagents/helper.md",
+        "---\ndescription: Land helper\nagent: claude\ntools: [Read]\n---\nHelper.",
+    );
+    write(
+        "workflows/land/agents/triager.md",
+        "---\ndescription: Triager\nagent: claude\ntools: [Bash, Skill]\nsubagents: [helper]\n---\nUse subagent(helper).",
+    );
+    write(
+        "workflows/land/agents/narrow.md",
+        "---\ndescription: Narrow\nagent: claude\ntools: [Bash, Skill]\nsubagents: [scout]\n---\nUse subagent(helper).",
+    );
+    write(
+        "workflows/other/workflow.js",
+        "export const meta = { name: 'other' }\nexport default async function () {}\n",
+    );
+    write(
+        "workflows/other/agents/worker.md",
+        "---\ndescription: Worker\nagent: claude\ntools: [Bash, Skill]\n---\nUse subagent(helper).",
+    );
+    let machine = rimz::config::MachineConfig::default();
+    let loaded = load(root.path(), SkillCheck::Skip, &machine);
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let mut messages: Vec<_> = capability_errors(&loaded, &machine, |_, _| None)
+        .into_iter()
+        .map(|error| {
+            let file = error.path.strip_prefix(root.path()).unwrap().to_owned();
+            format!("{}: {}", file.display(), error.message)
+        })
+        .collect();
+    messages.sort();
+    assert_eq!(
+        messages,
+        [
+            "agents/outsider.md: profile outsider: subagent(helper) names `helper`, which is not a configured subagent profile",
+            "workflows/land/agents/narrow.md: profile land~narrow: subagent(helper) names `helper`, which this profile cannot reach: its subagents leave out helper",
+            "workflows/other/agents/worker.md: profile other~worker: subagent(helper) names `helper`, which is not a configured subagent profile",
+        ]
+    );
+}
