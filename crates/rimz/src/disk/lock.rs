@@ -2,6 +2,10 @@
 //!
 //! Resolutions and pushes take this lock briefly so that snapshot rebuilds
 //! and per-file state or cache RMW sequences cannot interleave.
+//!
+//! To learn whether another process holds a lock file, probe it with
+//! `crate::disk::lease::probe`: it shares its directory gate with GC's free-lock
+//! removal, whose momentary exclusive try a bare try-lock reads as a holder.
 
 use std::fs::{File, OpenOptions};
 use std::io;
