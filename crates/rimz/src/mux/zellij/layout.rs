@@ -56,9 +56,10 @@ fn status_bar_kdl(mode: MuxStatusBar) -> &'static str {
 }
 
 /// The left `rimz sidebar serve` pane every Zellij view carries, as a KDL `pane`
-/// block. `cwd` is spelled only when the pane can't inherit the session's
-/// `--default-cwd` — the `new-tab --layout` path ([`render_background_view_layout`]).
-/// Birth layouts set `--default-cwd` and pass `None`.
+/// block. `cwd` is spelled only when the pane can't inherit the server's working
+/// directory — the `new-tab --layout` path ([`render_background_view_layout`]).
+/// Birth layouts pass `None`: the birth command is spawned in the room's
+/// directory, and a detached birth drops `--default-cwd`.
 fn sidebar_pane_kdl(
     opts: &SidebarPaneOptions,
     cwd: Option<&Path>,
@@ -107,8 +108,9 @@ fn sidebar_pane_kdl(
 /// split above the compact-bar unless `status_bar` is off. Zellij's
 /// `auto_layout=false` plus `stacked_resize=true` leaves no-direction pane
 /// opens and closes on the focused-pane native split path instead of a root
-/// swap layout. All panes inherit the session's `--default-cwd` except the
-/// daemon hosts and resumed agents, which carry their own worktree cwd.
+/// swap layout. All panes inherit the server's working directory, the one the
+/// birth command is spawned in, except the daemon hosts and resumed agents,
+/// which carry their own worktree cwd.
 ///
 /// Zellij 0.45 defaults `stacked_pane_list` on, which marks collapsed stack
 /// members suppressed and gives every member the stack's full geometry. RimZ
