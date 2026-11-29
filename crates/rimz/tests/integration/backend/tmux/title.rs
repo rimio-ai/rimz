@@ -418,14 +418,20 @@ fn attached_terminal_title_ignores_shell_osc_title() {
         .next()
         .expect("work shell")
         .pane_id;
+    assert_eq!(
+        server.display(work_pane.raw(), "#{default-shell}"),
+        "/bin/sh",
+        "in-process tmux server must use /bin/sh as default-shell",
+    );
     let client = AttachedTmuxClient::attach(&server.socket, session, 120, 40);
 
     client.watch_output(b"TITLE_DONE");
     server
         .backend
         .send_keys(
-            &work_pane, ANY_SESSION,
-            r#"printf '\033]2;marvin@evil:~/leak\007'; printf '\124\111\124\114\105\137\104\117\116\105\012'"#,
+            &work_pane,
+            ANY_SESSION,
+            r#"printf '\033]2;marvin@evil:~/leak\007'; printf 'PANE_SH=%s PANE_0=%s \124\111\124\114\105\137\104\117\116\105\012' "$SHELL" "$0""#,
         )
         .expect("type title payload");
     server
@@ -437,6 +443,21 @@ fn attached_terminal_title_ignores_shell_osc_title() {
         &work_pane,
         "TITLE_DONE",
         Duration::from_secs(10),
+    );
+    let result_line = capture
+        .lines()
+        .find(|line| line.contains("TITLE_DONE"))
+        .unwrap_or_else(|| panic!("missing TITLE_DONE output line:\n{capture}"));
+    assert!(
+        result_line.contains("PANE_SH=/bin/sh "),
+        "in-process tmux pane must have SHELL=/bin/sh:\n{capture}",
+    );
+    let pane_arg0 = result_line
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("PANE_0="));
+    assert!(
+        matches!(pane_arg0, Some("/bin/sh" | "sh" | "-sh")),
+        "in-process tmux pane must run /bin/sh (got {pane_arg0:?}):\n{capture}",
     );
 
     let deadline = Instant::now() + Duration::from_secs(5);
