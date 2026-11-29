@@ -67,7 +67,7 @@ rimz loop add sweep --agent claude --cron '0 2 * * *' -- -p --timeout 1h "Scan t
 rimz loop add review-team --team recon --cron '0 9 * * 1-5' -- "Review yesterday's merges and propose focused follow-up." -w
 ```
 
-A team whose lane already holds a closed cohort needs `--continue` or `--fresh` among its arguments, as `rimz teams launch` does from a shell.
+A team whose lane already holds a closed cohort in a worktree with work in progress needs `--continue` or `--existing` among its arguments, as `rimz teams launch` does from a shell.
 
 To try one before its time, run `rimz loop fire sweep` ([See what a task did](#see-what-a-task-did) covers what it prints).
 
