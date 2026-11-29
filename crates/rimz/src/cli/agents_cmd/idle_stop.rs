@@ -64,14 +64,19 @@ pub fn run_idle_stop(request: IdleStopHelperRequest, globals: &GlobalFlags) -> R
     // A stop that closes the agent's pane retires the session, and with it the
     // request; one that leaves the pane open leaves the request armed for the
     // producer's next ask. The stop's own hosting read is a mux call, so the
-    // request is read again after it, before anything closes.
+    // request is read again after it, and session runs settle only once that
+    // re-check passes, just before anything closes.
     let still_due = || pending().as_ref() == Some(&stop);
-    for run_id in &sessions {
-        rimz::harness::run::settle_session_exit(&ctx.store, run_id, None, || None)?;
-    }
+    let settle_sessions = || -> Result<()> {
+        for run_id in &sessions {
+            rimz::harness::run::settle_session_exit(&ctx.store, run_id, None, || None)?;
+        }
+        Ok(())
+    };
     let terms = StopTerms {
         run: None,
         still_due: Some(&still_due),
+        before_stop: Some(&settle_sessions),
         read: None,
         tab: TabClose::Never,
     };

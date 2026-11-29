@@ -7223,6 +7223,171 @@ exec "$RIMZ_TEST_TRACE" "$@"
     process.wait().unwrap();
 }
 
+/// An idle stop withdrawn during the stop's hosting read leaves a staying
+/// session run open; once an unwithdrawn stop passes that check, the session
+/// run settles completed rather than canceled.
+#[test]
+fn idle_stop_withdrawn_during_the_hosting_read_leaves_session_run_open() {
+    use rimz::harness::idle_stop::IdleStopHelperRequest;
+    use rimz::store::run::{RunLifecycle, RunRecord, RunStatus};
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    let pane_id = PaneId::from_parts(MuxName::Zellij, TRACE_PANE);
+    let mut process = dummy_agent_process();
+    let owner = agent_owner("provider-session", &process);
+    for (event, signal) in [
+        ("SessionStart", LifecycleSignal::Registered),
+        (
+            "UserPromptSubmit",
+            LifecycleSignal::TurnStarted { turn_id: None },
+        ),
+        (
+            "Stop",
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+        ),
+    ] {
+        append_lifecycle(
+            &env,
+            "claude",
+            event,
+            "provider-session",
+            signal,
+            |observation| {
+                observation.pane_id = Some(pane_id.clone());
+                observation.runtime_owner = Some(owner.clone());
+            },
+        );
+    }
+    let store = env.store();
+    let kind = AgentKind::new_unchecked("claude");
+    let mut run = RunRecord::new(
+        env.workspace_id.clone(),
+        kind.clone(),
+        rimz::agents::PermissionMode::Auto,
+        "stay".to_owned(),
+        env.project_root.clone(),
+    );
+    run.lifecycle = RunLifecycle::Session;
+    run.agent_id = Some("provider-session".into());
+    run.status = RunStatus::Running;
+    rimz::harness::run::create(store.paths(), &run).expect("create session run");
+
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let mut pane = agent_pane(&env, "claude");
+    pane.session_name = session.clone();
+    let fixture = env.write_pane_fixture(std::slice::from_ref(&pane));
+    let frame = rimz::sidebar::frame::assemble_frame(
+        vec![pane],
+        rimz::utils::time::unix_now_ms(),
+        session.clone(),
+    );
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &store.runtime_paths().pane_frame_path(),
+        &frame,
+    )
+    .unwrap();
+    let arm = || {
+        run_success(
+            traced_rimz(&env, "withdraw-session-trace.log")
+                .env("RIMZ_TEST_PANE_LIST", &fixture)
+                .args(["agents", "stop", "@claude", "--when-idle", "0s"]),
+            "arm the idle stop",
+        );
+    };
+    arm();
+    assert_eq!(rimz::store::idle_stop::read(store.paths()).len(), 1);
+    let request = IdleStopHelperRequest {
+        workspace_id: env.workspace_id.clone(),
+        kind: kind.clone(),
+        agent_id: "provider-session".into(),
+        pane_id: pane_id.clone(),
+        label: "@claude".into(),
+    };
+    // Withdraw the request while the stop reads the room's pane listing.
+    let shim = crate::common::write_path_shim(
+        &env.home_root.join("withdraw-session-on-read"),
+        "zellij",
+        r#"case "$*" in
+    *list-panes*)
+        if [ ! -e "$RIMZ_TEST_WITHDRAWN" ]; then
+            : > "$RIMZ_TEST_WITHDRAWN"
+            "$RIMZ_TEST_RIMZ" agents stop @claude --when-idle off >/dev/null || exit "$?"
+        fi;;
+esac
+exec "$RIMZ_TEST_TRACE" "$@"
+"#,
+    );
+    let helper = env
+        .rimz()
+        .env("RIMZ_ZELLIJ_BIN", shim)
+        .env("RIMZ_TEST_TRACE", zellij_trace_shim())
+        .env(
+            "RIMZ_TEST_ZELLIJ_LOG",
+            env.project_root.join("withdraw-session-trace.log"),
+        )
+        .env("RIMZ_TEST_RIMZ", env.rimz().get_program())
+        .env("RIMZ_TEST_WITHDRAWN", env.home_root.join("withdrawn"))
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{session} [Created 1s ago]\n"),
+        )
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_PANES",
+            r#"[{"id":3,"is_plugin":false,"tab_id":1,"title":"sh"}]"#,
+        )
+        .args(rimz::child_process::agent_helper_argv(
+            "idle-stop",
+            &request,
+        ))
+        .output()
+        .unwrap();
+    assert!(helper.status.success(), "{helper:?}");
+    assert!(
+        env.home_root.join("withdrawn").exists(),
+        "the stop read the room"
+    );
+    assert!(rimz::store::idle_stop::read(store.paths()).is_empty());
+    assert_eq!(
+        rimz::harness::run::load(store.paths(), &run.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Running,
+        "a withdrawn idle stop must leave the staying session run open"
+    );
+    assert!(process.try_wait().unwrap().is_none(), "it is still running");
+
+    // Re-arm and run without withdrawing: the stop settles the session run at
+    // rest (`Completed`) before closing the pane.
+    arm();
+    run_success(
+        traced_rimz(&env, "withdraw-session-complete.log")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{session} [Created 1s ago]\n"),
+            )
+            .env("RIMZ_TEST_PANE_LIST", &fixture)
+            .args(rimz::child_process::agent_helper_argv(
+                "idle-stop",
+                &request,
+            )),
+        "idle stop completes session run",
+    );
+    assert_eq!(
+        rimz::harness::run::load(store.paths(), &run.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Completed,
+        "an unwithdrawn idle stop settles the staying session run at rest"
+    );
+    let _ = process.kill();
+    let _ = process.wait();
+}
+
 /// An orphan whose run pane stays open is not stamped ended: the repair
 /// fails and the next sweep finds it again.
 #[test]
