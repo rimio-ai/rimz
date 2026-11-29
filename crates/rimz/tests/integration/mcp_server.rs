@@ -7314,8 +7314,8 @@ fn each_fire_of_a_booking_messages_its_booker_while_it_lives() {
         let reported = reports().len();
         env.rimz().args(["loop", "run", name]).output().unwrap();
         let row = wait_for_loop_report_after(&env, name, before);
-        // The process that lands the row queues the message after it.
-        crate::common::wait::wait_for_loop_runs_to_exit(&env, name);
+        let run = row.run_id.as_deref().expect("a run report names its run");
+        crate::common::wait::wait_for_workflow_run_to_exit(&env, run);
         (row.result, reports().split_off(reported))
     };
 
