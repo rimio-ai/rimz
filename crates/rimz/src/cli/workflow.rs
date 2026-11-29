@@ -614,24 +614,52 @@ fn report(readings: &[Reading], json: bool, stop: i32) -> Result<()> {
 }
 
 /// The script a target names: an installed name's, a directory's `workflow.js`, or a file.
-fn script_of(target: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
-    let dir = match workflow_start::resolve_target(target)? {
-        Origin::Name(name) => workflow_start::installed_dir(&name)?
+fn script_of(origin: &Origin, target: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+    let dir = match origin {
+        Origin::Name(name) => workflow_start::installed_dir(name)?
             .ok_or_else(|| anyhow!("{}", workflow_start::not_deployed(target)))?,
-        Origin::Path(path) if path.is_dir() => path,
-        Origin::Path(path) => return Ok((path, None)),
+        Origin::Path(path) if path.is_dir() => path.clone(),
+        Origin::Path(path) => return Ok((path.clone(), None)),
         Origin::Script(_) => unreachable!("a start's target is never script text"),
     };
     Ok((dir.join("workflow.js"), Some(dir)))
 }
 
-/// `validate`: the script loads, its `meta` first, with no import and no other export.
+/// `validate`: the script loads, its `meta` first, with no import and no other export; an
+/// installed workflow's embedded definitions load (and an unsafe folder name holds none), and a
+/// directory named by path holds none.
 fn validate(target: &Path) -> Result<()> {
-    let (script, dir) = script_of(target)?;
+    let origin = workflow_start::resolve_target(target)?;
+    let (script, dir) = script_of(&origin, target)?;
+    if let (Origin::Path(_), Some(dir)) = (&origin, &dir) {
+        workflow_start::refuse_embedded_trees(dir, None)?;
+    }
     let text = std::fs::read_to_string(&script)
         .with_context(|| format!("reading {}", script.display()))?;
     let meta = rimz::harness::workflow_script::loads("workflow.js", &text, dir.as_deref())
         .map_err(|reason| anyhow!("{}: {reason}", script.display()))?;
+    if let (Origin::Name(name), Some(dir)) = (&origin, &dir) {
+        let machine = crate::cli::machine_config();
+        let mut covered = std::collections::BTreeSet::new();
+        let mut failures = Vec::new();
+        for (key, paths) in &machine.notices.failed_definitions {
+            if paths.iter().any(|path| path.starts_with(dir))
+                && let Some(detail) = machine.definition_failure_for(key)
+            {
+                covered.extend(paths.iter().cloned());
+                failures.push(detail);
+            }
+        }
+        for error in &machine.notices.definition_errors {
+            if error.path.starts_with(dir) && !covered.contains(&error.path) {
+                failures.push(format!("{}: {}", error.path.display(), error.message));
+            }
+        }
+        if !failures.is_empty() {
+            bail!("{}", failures.join("\n"));
+        }
+        workflow_start::refuse_embedded_trees(dir, Some(name))?;
+    }
     writeln!(render::out(), "{}: {}", meta.name, meta.description)?;
     Ok(())
 }

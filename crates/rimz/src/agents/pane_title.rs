@@ -52,7 +52,7 @@ impl<'a> From<&'a AgentState> for Seat<'a> {
 
 /// The profile, else the provider kind, without instance or ancestry context.
 pub fn short_label<'a>(profile: Option<&'a str>, kind: &'a AgentKind) -> &'a str {
-    profile.unwrap_or_else(|| kind.as_str())
+    profile.map_or_else(|| kind.as_str(), crate::config::display_profile_name)
 }
 
 /// Compose a pane's identity, following at most four parent links.

@@ -274,6 +274,14 @@ fn opencode_meter_separates_the_published_size_from_both_scales() {
 }
 
 #[test]
+fn card_handle_shows_an_embedded_profile_by_its_bare_name() {
+    let mut agent = AgentState::stub("claude", "session", AgentStatus::Idle);
+    agent.profile = Some("land~triager".to_owned());
+    let card = AgentCard::from_agent(&agent, row_time());
+    assert_eq!(card.handle.as_deref(), Some("triager"));
+}
+
+#[test]
 fn card_fast_projects_live_precedence_and_omits_standard() {
     let mut agent = AgentState::stub("codex", "session", AgentStatus::Idle);
     agent.record = Some(Box::new(crate::agents::LaunchRecord {

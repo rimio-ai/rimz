@@ -136,10 +136,15 @@ impl ConfigEditor {
         .map_err(|source| ConfigEditErr::Load {
             source: Box::new(source),
         })?;
-        let config = MachineConfig::load_from(self.files.core_path(), self.files.agents_home())
+        let mut config = MachineConfig::load_from(self.files.core_path(), self.files.agents_home())
             .map_err(|source| ConfigEditErr::Load {
                 source: Box::new(source),
             })?;
+        for profiles in [&mut config.agents.profiles, &mut config.subagents.profiles] {
+            profiles
+                .0
+                .retain(|name, _| super::split_embedded_profile(name).is_none());
+        }
         let root =
             toml::Value::try_from(&config).map_err(|source| ConfigEditErr::Serialize { source })?;
         let Some(key) = key else {

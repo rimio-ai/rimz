@@ -597,6 +597,17 @@ fn agent_header_pairs_a_differing_name_with_the_handle() {
     );
 }
 
+#[test]
+fn agent_header_shows_bare_name_for_embedded_profile_while_json_keeps_stored_name() {
+    let mut agent = entry();
+    agent.profile = Some("land~triager".into());
+    let text = strip(|w| render_agent_section(w, &agent));
+    assert!(text.contains(" · triager"), "{text}");
+    assert!(!text.contains("land~triager"), "{text}");
+    let json = serde_json::to_value(&agent).unwrap();
+    assert_eq!(json["profile"], "land~triager");
+}
+
 fn started_row(kind: RowKind, name: &str, status: &str, command: Option<&str>) -> StartedRow {
     StartedRow {
         kind,

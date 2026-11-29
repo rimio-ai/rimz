@@ -272,10 +272,17 @@ fn fresh_lane_refusal_explains_each_failed_team() {
 
 #[test]
 fn fresh_lane_refuses_when_no_team_can_be_restored() {
-    let agents = [AgentState {
-        lane: Some(checkout_lane("/lane")),
-        ..agent("opencode", "flat", "/lane", 1)
-    }];
+    let agents = [
+        AgentState {
+            lane: Some(checkout_lane("/lane")),
+            ..agent("opencode", "flat", "/lane", 1)
+        },
+        AgentState {
+            lane: Some(checkout_lane("/lane")),
+            profile: Some("land~triager".to_owned()),
+            ..agent("claude", "embedded", "/lane", 2)
+        },
+    ];
     let error = LaneCase::new(LaneResumeSelector::Current, &agents)
         .current_root("/lane")
         .fresh()
@@ -287,6 +294,7 @@ fn fresh_lane_refuses_when_no_team_can_be_restored() {
         "{error}"
     );
     assert!(error.contains("rimz agents opencode -w lane"), "{error}");
+    assert!(!error.contains("triager"), "{error}");
 }
 
 #[test]

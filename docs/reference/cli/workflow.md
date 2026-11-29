@@ -24,7 +24,7 @@ A run is `running` until it ends `done` (the script returned), `failed` (the scr
 
 `run` and `validate` take `<NAME|DIR>`:
 
-- A single path component is a name: the directory of that name under `~/.rimz/workflows/`, else the `workflows/<name>/` an installed pack ships. The home copy wins by name; an excluded pack copy is skipped, and two packs that ship the name refuse with the conflict. A name nothing claims refuses with `<name>: no workflow of that name in <home> or an installed pack`. The winning folder may hold [workflow-embedded definitions](../definitions.md#workflow-embedded-definitions) under `agents/` and `subagents/`.
+- A single path component is a name: the directory of that name under `~/.rimz/workflows/`, else the `workflows/<name>/` an installed pack ships. The home copy wins by name; an excluded pack copy is skipped, and two packs that ship the name refuse with the conflict. A name nothing claims refuses with `<name>: no workflow of that name in <home> or an installed pack`. A folder whose name uses only ASCII letters, digits, `_`, and `-` may hold [workflow-embedded definitions](../definitions.md#workflow-embedded-definitions) under `agents/` and `subagents/`; an installed folder outside that set that holds `agents/` or `subagents/` refuses at seal (start, `resume`, or `validate`) with a rename error.
 - Anything else is a directory, read as its `workflow.js`, or one script file. A run records the absolute path. A directory started by path that holds `agents/` or `subagents/` refuses at seal (start or `resume`) with `<dir> holds embedded definition tree(s) ...; install this folder under <home> or in a pack and start it by name`.
 - A directory that holds `workflow.toml` and no `workflow.js` refuses with `<dir>/workflow.toml is a table-format workflow, a format RimZ no longer runs; write its steps as a script in <dir>/workflow.js (`rimz workflow types` prints the globals a script calls)`. A directory with both runs `workflow.js`.
 
@@ -48,7 +48,7 @@ A start needs an existing room (`rimz start` creates one). Before it writes anyt
 - a start from an agent, or from a loop task, of anything but an installed workflow by name: `<target>: an agent starts only a workflow in <home> or an installed pack, by its name; run this directory from your own shell, or move it there or install its pack` (`a loop task` for a task);
 - a start from an agent past the depth limit ([starters and depth](#starters-and-depth));
 - a RimZ home the detached engine cannot write: it opens the home-wide start lock, `~/.rimz/loops/throttle.lock`, for write without taking it, and exits 1 with `nothing was started` and the cause when the open fails. A read-only home, for example inside a provider's command sandbox, adds `this command cannot write the RimZ home` and the [sandbox remedy](./shell.md#inside-a-providers-command-sandbox). `cancel` and `resume` check the same lock (`nothing was canceled`, `nothing was resumed`).
-- a path directory that holds `agents/` or `subagents/`: `<dir> holds embedded definition tree(s) ...; install this folder under <home> or in a pack and start it by name` (a nested `workflow` call into any directory holding `agents/` or `subagents/` fails its call `invalid` with `embedded definitions work only when the workflow is started directly`);
+- a path directory that holds `agents/` or `subagents/`: `<dir> holds embedded definition tree(s) ...; install this folder under <home> or in a pack and start it by name` (an unsafe installed folder name holding `agents/` or `subagents/` refuses with a rename error, and a nested `workflow` call into any directory holding `agents/` or `subagents/` fails its call `invalid` with `embedded definitions work only when the workflow is started directly`);
 - a script that does not load, with its reason, leaving no run home.
 
 Then it creates the run and advances it in this process as far as it goes before it prints:
@@ -151,7 +151,7 @@ It prints one line per run: `<run> (<workflow>): done → <result>`, `failed: <r
 
 ## `workflow validate`
 
-`rimz workflow validate <NAME|DIR>` checks that the [target](#targets)'s script loads (its `meta` first, no import, no other export) and prints `<name>: <description>`. A script that does not load exits 1 with `<path>: <reason>`.
+`rimz workflow validate <NAME|DIR>` checks that the [target](#targets)'s script loads (its `meta` first, no import, no other export) and prints `<name>: <description>`. A script that does not load exits 1 with `<path>: <reason>`. For an installed name it also checks the workflow's [embedded definitions](../definitions.md#workflow-embedded-definitions): any failing definition, unreadable embedded tree, or unsafe folder name holding `agents/` or `subagents/` exits 1 with `<path>: <error>`, the detail `rimz agents validate` prints (or the seal rename refusal when the tree holds no files). A directory named by path that holds `agents/` or `subagents/` exits 1 with the refusal a start by that path meets.
 
 ## `workflow types`
 

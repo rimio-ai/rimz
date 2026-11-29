@@ -808,3 +808,32 @@ fn seal_refuses_embedded_trees_on_path_start_and_nested_call() {
         "unexpected nested path refusal: {rel_reason}"
     );
 }
+
+#[test]
+fn seal_refuses_unsafe_installed_workflow_name_with_embedded_trees() {
+    let h = Harness::new();
+    let unsafe_with_trees = h.workflow("pr.land", "return 'ok'");
+    std::fs::create_dir_all(unsafe_with_trees.join("agents")).unwrap();
+    h.fake.install("pr.land", &unsafe_with_trees);
+    let err = create(
+        &h.state,
+        &h.room,
+        h.input(Origin::Name("pr.land".to_owned())),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains(&unsafe_with_trees.display().to_string())
+            && err.contains("agents/")
+            && err.contains("pr.land")
+            && err.contains("rename"),
+        "expected unsafe-name rename refusal on start: {err}"
+    );
+
+    let unsafe_plain = h.workflow("pr.plain", "return 'ok'");
+    h.fake.install("pr.plain", &unsafe_plain);
+    let h2 = Harness::new();
+    h2.fake.install("pr.plain", &unsafe_plain);
+    h2.start(Origin::Name("pr.plain".to_owned()));
+    assert_eq!(h2.done(), json!("ok"));
+}

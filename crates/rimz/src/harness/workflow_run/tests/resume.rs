@@ -404,3 +404,24 @@ fn a_resume_refuses_a_path_workflow_that_gained_embedded_trees() {
         "expected seal refusal on path resume: {err}"
     );
 }
+
+#[test]
+fn a_resume_refuses_an_unsafe_installed_workflow_that_gained_embedded_trees() {
+    let h = Harness::new();
+    let dir = h.workflow("pr.land", "throw new Error('once')");
+    h.fake.install("pr.land", &dir);
+    h.start(Origin::Name("pr.land".to_owned()));
+    h.failed();
+    std::fs::create_dir_all(dir.join("subagents")).unwrap();
+    let err = format!(
+        "{:#}",
+        resume(&h.state, &h.room, &h.id, None, None).unwrap_err()
+    );
+    assert!(
+        err.contains(&dir.display().to_string())
+            && err.contains("subagents/")
+            && err.contains("pr.land")
+            && err.contains("rename"),
+        "expected unsafe-name rename refusal on resume: {err}"
+    );
+}

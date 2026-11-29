@@ -512,6 +512,14 @@ impl Profile {
 }
 
 impl ProfilesConfig {
+    /// The rows a person can name: every row but a workflow-embedded one, which only its
+    /// workflow's own launches reach. Listings, completions, and suggestions read these.
+    pub fn nameable(&self) -> impl Iterator<Item = (&String, &Profile)> {
+        self.0
+            .iter()
+            .filter(|(name, _)| split_embedded_profile(name).is_none())
+    }
+
     /// The row a launch word or an `agent:` value names: the word itself, or for an alias with
     /// no row of its own (`agy`, `mcode`), its kind, which keys the kind's base.
     pub(crate) fn key<'a>(&self, word: &'a str) -> &'a str {

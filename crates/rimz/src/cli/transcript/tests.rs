@@ -3308,3 +3308,26 @@ fn child_entries_require_child_focus() {
         &identities,
     ));
 }
+
+#[test]
+fn matching_identities_matches_embedded_profile_by_bare_name_and_stored_name() {
+    let key = agent_key_for("codex", "sess-embedded");
+    let identities = HashMap::from([(
+        key.clone(),
+        Identity {
+            base_handle: "@swift-oak".to_owned(),
+            channel: None,
+            name: Some("swift-oak".to_owned()),
+            profile: Some("land~triager".to_owned()),
+            role: None,
+            last_at: ts("2026-06-01T00:00:00Z"),
+            rich: true,
+            child: false,
+        },
+    )]);
+    for selector in ["triager", "@triager", "land~triager"] {
+        let matched = matching_identities(selector, None, &identities);
+        assert_eq!(matched.len(), 1, "{selector}");
+        assert_eq!(matched[0].0, &key, "{selector}");
+    }
+}

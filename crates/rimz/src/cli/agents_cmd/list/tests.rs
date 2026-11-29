@@ -167,6 +167,27 @@ fn card_projection_list_tokens_are_window_occupancy_and_age_is_idle() {
 }
 
 #[test]
+fn list_row_shows_an_embedded_profile_bare_and_json_keeps_it_stored() {
+    let mut report = entry(AgentStatus::Idle);
+    report.profile = Some("land~triager".to_owned());
+    let mut table = render::Table::new(["PROFILE"]);
+    table.row([agent_row(
+        &report,
+        jiff::Timestamp::UNIX_EPOCH,
+        &theme_glyphs(&ThemeConfig::default()),
+    )
+    .remove(2)]);
+    let mut out = anstream::StripStream::new(Vec::new());
+    table.render(&mut out).unwrap();
+    let text = String::from_utf8(out.into_inner()).unwrap();
+    assert_eq!(text.lines().last().unwrap().trim(), "triager", "{text}");
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["profile"],
+        "land~triager"
+    );
+}
+
+#[test]
 fn fast_model_cell_uses_the_resolved_glyph_without_marking_missing_models() {
     for theme in [
         ThemeConfig::default(),

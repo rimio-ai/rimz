@@ -2585,6 +2585,20 @@ fn closed_cohort_specs_dedupe_repeat_identities() {
 }
 
 #[test]
+fn closed_cohort_specs_leave_embedded_profiles_out() {
+    let embedded = AgentState {
+        profile: Some("land~triager".to_owned()),
+        ..agent("claude", "embedded", "/code/forge", 1)
+    };
+    let shared = AgentState {
+        profile: Some("planner".to_owned()),
+        ..agent("claude", "shared", "/code/forge", 2)
+    };
+
+    assert_eq!(closed_cohort_specs(&[embedded, shared], dead), ["planner"]);
+}
+
+#[test]
 fn cohort_refuses_live_and_unmatched_specs() {
     // The pet name is what proves the live-member label format.
     let live_planner = AgentState {

@@ -65,7 +65,11 @@ pub(super) fn awaited_entry_lines(
         entry.who = agent_who(
             theme,
             Span::styled(
-                agent.profile.clone().unwrap_or_else(|| "agent".to_owned()),
+                agent
+                    .profile
+                    .as_deref()
+                    .map_or("agent", crate::config::display_profile_name)
+                    .to_owned(),
                 theme.styled(Component::EntryAgentName, Modifier::empty()),
             ),
             agent.lane.as_deref(),

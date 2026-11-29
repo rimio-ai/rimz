@@ -236,6 +236,162 @@ fn validate_names_a_script_that_loads_and_refuses_one_that_does_not() {
 }
 
 #[test]
+fn embedded_definitions_stay_out_of_listings_and_validate_reports_a_broken_one() {
+    let env = room();
+    install(&env, "land", "return 1");
+    fs::create_dir_all(env.rimz_home().join("agents")).unwrap();
+    fs::write(
+        env.rimz_home().join("agents/planner.md"),
+        "---\ndescription: Planner\nagent: claude\n---\nPlanner.",
+    )
+    .unwrap();
+    let land = env.rimz_home().join("workflows/land");
+    fs::create_dir_all(land.join("agents")).unwrap();
+    fs::write(
+        land.join("agents/triager.md"),
+        "---\ndescription: Land triager\nagent: claude\n---\nTriager.",
+    )
+    .unwrap();
+    let broken = land.join("agents/broken.md");
+    fs::write(
+        &broken,
+        "---\ndescription: Broken\nagent: nonexistent_parent\n---\nBroken.",
+    )
+    .unwrap();
+
+    let profiles = command(&env, &["agents", "profiles", "--json"]);
+    assert!(profiles.status.success(), "{}", text(&profiles));
+    let listed = String::from_utf8_lossy(&profiles.stdout);
+    assert!(
+        listed.contains("planner") && !listed.contains("land~"),
+        "{listed}"
+    );
+
+    let explain = command(&env, &["agents", "explain", "land~triager"]);
+    assert!(
+        explain.status.success() && text(&explain).contains("land~triager"),
+        "{}",
+        text(&explain)
+    );
+
+    let agents = command(&env, &["agents", "validate"]);
+    assert!(
+        text(&agents).contains(&broken.display().to_string()),
+        "{}",
+        text(&agents)
+    );
+
+    let workflow = command(&env, &["workflow", "validate", "land"]);
+    let said = text(&workflow);
+    assert!(
+        !workflow.status.success() && said.contains(&broken.display().to_string()),
+        "{said}"
+    );
+    assert!(!said.contains("triager.md"), "{said}");
+
+    let local = env.project_root.join("flows/local");
+    fs::create_dir_all(local.join("agents")).unwrap();
+    fs::write(
+        local.join("workflow.js"),
+        "export const meta = { name: 'local', description: 'a fixture' }\nreturn 1\n",
+    )
+    .unwrap();
+    let by_path = command(&env, &["workflow", "validate", &local.to_string_lossy()]);
+    let said = text(&by_path);
+    assert!(
+        !by_path.status.success()
+            && said.contains(&format!(
+                "{} holds embedded definition tree `agents/`; install this folder under {} or in a \
+                 pack and start it by name",
+                local.display(),
+                env.rimz_home().join("workflows").display()
+            )),
+        "{said}"
+    );
+
+    // B1: unsafe file stem (`agents/bad.name.md`) and unsafe workflow folder name (`pr.land`)
+    // both fail `rimz workflow validate` by path under the workflow folder.
+    let bad_stem = land.join("agents/bad.name.md");
+    fs::write(
+        &bad_stem,
+        "---\ndescription: Bad stem\nagent: claude\n---\nBad stem.",
+    )
+    .unwrap();
+    let land_bad_stem = command(&env, &["workflow", "validate", "land"]);
+    let said = text(&land_bad_stem);
+    assert!(
+        !land_bad_stem.status.success() && said.contains(&bad_stem.display().to_string()),
+        "{said}"
+    );
+
+    install(&env, "pr.land", "return 1");
+    let unsafe_file = env.rimz_home().join("workflows/pr.land/agents/triager.md");
+    fs::create_dir_all(unsafe_file.parent().unwrap()).unwrap();
+    fs::write(
+        &unsafe_file,
+        "---\ndescription: Unsafe workflow triager\nagent: claude\n---\nTriager.",
+    )
+    .unwrap();
+    let unsafe_validate = command(&env, &["workflow", "validate", "pr.land"]);
+    let said = text(&unsafe_validate);
+    assert!(
+        !unsafe_validate.status.success()
+            && said.contains(&unsafe_file.display().to_string())
+            && said.contains("rename"),
+        "{said}"
+    );
+
+    // B2: an unreadable embedded tree reaches both `agents validate` and `workflow validate`.
+    #[cfg(unix)]
+    if !nix::unistd::getuid().is_root() {
+        use std::os::unix::fs::PermissionsExt;
+
+        install(&env, "locked", "return 1");
+        let locked_agents = env.rimz_home().join("workflows/locked/agents");
+        fs::create_dir_all(&locked_agents).unwrap();
+        fs::set_permissions(&locked_agents, fs::Permissions::from_mode(0o000)).unwrap();
+        let agents_val = command(&env, &["agents", "validate"]);
+        let workflow_val = command(&env, &["workflow", "validate", "locked"]);
+        fs::set_permissions(&locked_agents, fs::Permissions::from_mode(0o700)).unwrap();
+        let agents_said = text(&agents_val);
+        let workflow_said = text(&workflow_val);
+        assert!(
+            !agents_val.status.success()
+                && agents_said.contains(&locked_agents.display().to_string()),
+            "{agents_said}"
+        );
+        assert!(
+            !workflow_val.status.success()
+                && workflow_said.contains(&locked_agents.display().to_string()),
+            "{workflow_said}"
+        );
+    }
+}
+
+#[test]
+fn root_shell_schedule_books_even_when_project_agent_config_fails_to_load() {
+    let env = room();
+    install(
+        &env,
+        "sched",
+        "await schedule({ name: 'later', trigger: 'at', value: '5m', tool: 'shell', arguments: { command: 'echo hi' } })\nreturn 'booked'",
+    );
+    // A project config that fails `config::effective::load` (`EffectiveConfigErr::ProjectTiers`).
+    let project_cfg = env.project_root.join(".rimz/config.toml");
+    fs::create_dir_all(project_cfg.parent().unwrap()).unwrap();
+    fs::write(&project_cfg, "[tiers]\nfast = ['claude']\n").unwrap();
+
+    let id = start(&env, "sched");
+    let (code, waited) = wait(&env, &id, "60s");
+    let shown = show(&env, &id);
+    assert_eq!(code, Some(0), "{waited}{shown:#}");
+    assert_eq!(
+        shown["record"]["ended"]["ending"]["result"], "booked",
+        "{shown:#}"
+    );
+}
+
+#[test]
 fn an_unknown_run_id_is_refused_by_name() {
     let env = room();
     let id = "wf_0190b8172c0070008000000000000009";

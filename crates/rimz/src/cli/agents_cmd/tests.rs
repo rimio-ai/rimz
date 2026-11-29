@@ -3259,8 +3259,13 @@ mod automation {
 
     #[test]
     fn create_on_miss_launches_kinds_and_agent_profiles_but_not_commands() {
-        let profiles = planner_profiles();
+        let mut profiles = planner_profiles();
+        profiles.0.insert(
+            "land~triager".to_owned(),
+            toml::from_str("agent = 'claude'").unwrap(),
+        );
 
+        assert!(!is_launchable_type("land~triager", &profiles));
         assert!(is_launchable_type("codex", &profiles));
         assert!(is_launchable_type("planner", &profiles));
         assert!(!is_launchable_type("vim", &profiles));

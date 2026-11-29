@@ -2006,7 +2006,8 @@ fn create_launch_args(
 /// staff a channel — so `--create` refuses it, the same as a pet name or
 /// ordinal that must already exist.
 fn is_launchable_type(selector: &str, profiles: &rimz::config::ProfilesConfig) -> bool {
-    rimz::agents::find_definition(selector).is_some() || profiles.0.contains_key(selector)
+    rimz::agents::find_definition(selector).is_some()
+        || profiles.nameable().any(|(name, _)| name == selector)
 }
 
 #[cfg(test)]

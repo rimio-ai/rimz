@@ -85,6 +85,9 @@ pub fn hook_trust_fix(
 }
 
 fn standalone_profile(profile: &str) -> Option<String> {
+    if super::split_embedded_profile(profile).is_some() {
+        return None;
+    }
     let Some((team, role)) = profile.split_once('.') else {
         return Some(profile.to_owned());
     };

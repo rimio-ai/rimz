@@ -781,7 +781,11 @@ fn model_fragment(params: &LaunchParams) -> Option<String> {
 
 /// The standalone model line for a launch with no team paragraph to carry the fragment.
 fn model_line(params: &LaunchParams, name: Option<&str>, fragment: &str) -> String {
-    match params.role.as_deref().or(params.profile.as_deref()) {
+    let profile = params
+        .profile
+        .as_deref()
+        .map(crate::config::display_profile_name);
+    match params.role.as_deref().or(profile) {
         Some(handle) => format!(
             "You are {}, running {fragment}.",
             escape_reminder_text(&crate::address::handle_with_name(

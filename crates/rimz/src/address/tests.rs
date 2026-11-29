@@ -1378,6 +1378,31 @@ fn profile_resolves_as_a_profile_handle_and_renders_first() {
 }
 
 #[test]
+fn embedded_profile_handle_is_bare_and_round_trips() {
+    let mut snapshot = empty_snapshot();
+    let mut triager = agent("claude", "session-triager", Some("auth"), "terminal_1");
+    triager.profile = Some("land~triager".to_owned());
+    triager.kind_ordinal = Some(1);
+    let mut planner = agent("claude", "session-planner", Some("auth"), "terminal_2");
+    planner.profile = Some("planner".to_owned());
+    planner.kind_ordinal = Some(2);
+    snapshot.agents = vec![triager, planner].into();
+    let peers: Vec<&AgentState> = snapshot.agents.iter().collect();
+
+    let handle = agent_handle(peers[0], &peers, true);
+    assert_eq!(handle, "@triager#auth");
+    assert_eq!(
+        resolve_one(&snapshot, &handle, None, &context(None))
+            .unwrap()
+            .agent_id
+            .as_str(),
+        "session-triager"
+    );
+    let offline = peers[0].clone();
+    assert_eq!(agent_handle(&offline, &[], true), "@triager#auth");
+}
+
+#[test]
 fn explicit_name_renders_and_round_trips_before_profile() {
     let mut snapshot = empty_snapshot();
     let mut named = agent("claude", "session-writer", Some("auth"), "terminal_1");

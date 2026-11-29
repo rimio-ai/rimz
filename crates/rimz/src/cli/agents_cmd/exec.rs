@@ -1147,6 +1147,18 @@ fn exit_hint(
 ) -> String {
     let kind = request.kind.as_str();
     let relaunch = relaunch_command(request);
+    let relaunch_advice = match request
+        .identity
+        .params
+        .profile
+        .as_deref()
+        .and_then(rimz::config::split_embedded_profile)
+    {
+        Some((workflow, profile)) => {
+            format!("profile `{profile}` launches only from workflow `{workflow}`")
+        }
+        None => format!("relaunch with `{relaunch}`"),
+    };
     let resume = || {
         if request.identity.params.team.is_some() && request.identity.params.role.is_some() {
             format!("{relaunch} --continue")
@@ -1164,16 +1176,16 @@ fn exit_hint(
         let rerun = if resumable {
             format!("fix it, then resume with `{}`", resume())
         } else {
-            format!("relaunch with `{relaunch}`")
+            relaunch_advice
         };
         format!("rimz: agent `{kind}` launch was refused; see the reason above; {rerun}\r\n")
     } else if startup_failure {
-        format!("rimz: agent `{kind}` failed to start ({status}); relaunch with `{relaunch}`\r\n")
+        format!("rimz: agent `{kind}` failed to start ({status}); {relaunch_advice}\r\n")
     } else if resumable {
         let resume = resume();
         format!("rimz: agent `{kind}` exited ({status}); resume with `{resume}`\r\n")
     } else {
-        format!("rimz: agent `{kind}` exited ({status}); relaunch with `{relaunch}`\r\n")
+        format!("rimz: agent `{kind}` exited ({status}); {relaunch_advice}\r\n")
     }
 }
 
