@@ -335,7 +335,9 @@ impl Wording {
     /// The server's instructions for a launch serving `groups`: a first
     /// line naming the served tools by purpose, then the sentence of each
     /// group, in group order, a line each, then a line for `tasks`/`join`/`stop`
-    /// when served and one for `guide` when served, then the shared text.
+    /// when a served group starts things (a launch served `rimz-ask` alone gets
+    /// `stop` with no such line) and one for `guide` when served, then the shared
+    /// text.
     pub fn instructions(&self, groups: &[Capability]) -> String {
         let mut sentences: Vec<&str> = Capability::ALL
             .into_iter()
@@ -605,11 +607,13 @@ fn guide_names(groups: &[Capability]) -> Vec<String> {
 /// The instructions' first line for a launch serving `groups`: a short intro saying what the
 /// served tools are for, which the group sentences after it name.
 fn first_line(groups: &[Capability]) -> String {
+    let starting = groups.iter().any(|group| group.starts_things());
     let mut purposes: Vec<Purpose> = if groups.is_empty() {
         Vec::new()
     } else {
         super::catalog::tools_for(groups)
             .map(|tool| tool.purpose)
+            .filter(|purpose| starting || *purpose != Purpose::Started)
             .collect()
     };
     purposes.sort();

@@ -330,3 +330,67 @@ fn prepare_raise_refuses_a_subagents_self_raise_and_allows_an_outside_raise() {
     assert_eq!(outside.value.state, RaisedAskState::Open);
     assert_eq!(outside.value.brief.as_deref(), Some("Review?"));
 }
+
+#[test]
+fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let runtime =
+        crate::disk::paths::RuntimePaths::under(paths.workspace_id.clone(), dir.path()).unwrap();
+    let store = crate::Store::open(paths, runtime).unwrap();
+    let first = ask("a", RaisedAskState::Open);
+    let ask_id = first.value.ask_id.clone();
+    raise(store.paths(), first.clone()).unwrap();
+
+    // Non-matching ask_id withdraws nothing and writes no audit event.
+    let other_id = AskId::new();
+    let none = withdraw_audited(
+        &store,
+        "test",
+        &first.kind,
+        &first.agent_id,
+        Some(&other_id),
+        Some("@planner#main"),
+    )
+    .unwrap();
+    assert!(none.is_none());
+    assert_eq!(read(store.paths()).asks.len(), 1);
+    assert!(store.read_events().unwrap().is_empty());
+
+    // Matching ask_id withdraws the ask and appends `ask.withdrawn` with `ask_id` and `actor`.
+    let removed = withdraw_audited(
+        &store,
+        "test",
+        &first.kind,
+        &first.agent_id,
+        Some(&ask_id),
+        Some("@planner#main"),
+    )
+    .unwrap()
+    .expect("matching ask is withdrawn");
+    assert_eq!(removed.ask_id, ask_id);
+    assert!(read(store.paths()).asks.is_empty());
+    let events = store.read_events().unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].method, "ask.withdrawn");
+    let params: serde_json::Value = serde_json::from_str(events[0].params.get()).unwrap();
+    assert_eq!(params["ask_id"], serde_json::json!(ask_id));
+    assert_eq!(params["actor"], serde_json::json!("@planner#main"));
+
+    // An audit failure surfaces as an error rather than reporting success.
+    let second = ask("a", RaisedAskState::Armed);
+    let second_id = second.value.ask_id.clone();
+    raise(store.paths(), second.clone()).unwrap();
+    std::fs::remove_file(&store.paths().events_log).unwrap();
+    std::fs::create_dir(&store.paths().events_log).unwrap();
+    let err = withdraw_audited(
+        &store,
+        "test",
+        &second.kind,
+        &second.agent_id,
+        Some(&second_id),
+        Some("@planner#main"),
+    )
+    .unwrap_err();
+    assert!(matches!(err, RaisedErr::Audit(_)), "{err:?}");
+}

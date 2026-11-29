@@ -98,6 +98,13 @@ fn the_instructions_name_only_the_served_groups_in_group_order() {
         )
     );
     assert_eq!(
+        wording.instructions(&[Capability::Ask]),
+        format!(
+            "RimZ tools to ask the user.\n{}\n{shared}",
+            sentence(Capability::Ask)
+        )
+    );
+    assert_eq!(
         wording.instructions(&[Capability::Shell]),
         format!(
             "RimZ tools to wait outside your turn and track what you started.\n{}\n{started}\n\

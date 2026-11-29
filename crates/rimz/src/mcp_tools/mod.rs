@@ -7,8 +7,8 @@
 //! caches (the loop config's `LOOP_MEMO`, the machine config's `LOAD_MEMO`)
 //! invalidates it, and a claim stamped with this process's pid reads as live
 //! until the server exits. `tasks`, `join`, and `stop` act on what the agent
-//! started, by an id `start` defines, and only on what `owned` traces back to
-//! the caller.
+//! started, and `stop` also withdraws the caller's own raised ask, by an id
+//! `start` defines and only on what `owned` traces back to the caller.
 
 mod ask;
 mod blackboard;

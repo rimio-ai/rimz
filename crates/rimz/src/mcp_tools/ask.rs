@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use super::Tools;
 use super::room::Room;
+use super::start;
 use crate::launcher::context::{current_channel, resolve_caller, resolve_me, sender_for};
 use crate::mcp::catalog::AskArgs;
 use crate::mcp::{Answer, Failure};
@@ -37,7 +38,7 @@ pub(super) fn arm(tools: &Tools, args: &AskArgs) -> Result<Answer, Failure> {
     let id = raised::raise_audited(&room.store, &room.workspace.session_name, ask)
         .map_err(anyhow::Error::from)?;
     Ok(Answer::data(&Armed {
-        id: id.shown(),
+        id: start::ask_id(&id),
         status: "armed",
     }))
 }

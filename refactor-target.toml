@@ -4949,7 +4949,8 @@ path = "crates/rimz/src/store"
 # user-wait readings the loop views, owed reports, the sidebar, and worktree protection share,
 # less the old sidebar node types (+9 net).
 # `workflow_run::Record::holds` is the one reading of a held step, for the engine sweep and relaunches (+1).
-surface-budget = 653
+# `raised::withdraw_audited` withdraws a raised ask and appends its `ask.withdrawn` audit event for both `rimz asks withdraw` and the MCP `stop` tool (+1).
+surface-budget = 654
 
 [[verdict]]
 kind = "item"
@@ -6825,6 +6826,11 @@ reason = "The CLI replaces a session's ask under the same lock that guards human
 kind = "item"
 key = "store::raised::withdraw"
 reason = "Withdraw and answer share ask-id-checked removal so a replacing raise survives."
+
+[[verdict]]
+kind = "item"
+key = "store::raised::withdraw_audited"
+reason = "CLI withdraw and MCP stop share ask-id-checked removal and `ask.withdrawn` auditing so the audit params keep one shape."
 
 [[verdict]]
 kind = "item"
