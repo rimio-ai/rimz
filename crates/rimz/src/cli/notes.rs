@@ -24,7 +24,6 @@ enum NotesSubcmd {
         /// The note's kind, which names its folder (handoff, reflection, ...).
         kind: String,
         /// The note's title, which names its file.
-        #[arg(allow_hyphen_values = true)]
         title: String,
         /// Read the body from this file instead of stdin.
         #[arg(long, value_name = "PATH")]

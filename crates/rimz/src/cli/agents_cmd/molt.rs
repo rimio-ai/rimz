@@ -7,7 +7,7 @@ use rimz::launcher::molt::{MoltErr, MoltSource};
 #[derive(Debug, Args)]
 pub(super) struct MoltArgs {
     /// Context and instructions for the fresh session.
-    #[arg(value_name = "NOTE", allow_hyphen_values = true)]
+    #[arg(value_name = "NOTE")]
     note: Option<String>,
     /// Read the note from stdin; an inline instruction goes first.
     #[arg(long)]

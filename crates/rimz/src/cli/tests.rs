@@ -649,3 +649,395 @@ fn every_launch_option_timeout_takes_the_tools_cap() {
         }
     }
 }
+
+#[test]
+fn free_text_positionals_refuse_unknown_flags_and_accept_plain_text_and_escapes() {
+    use clap::error::ErrorKind;
+
+    struct Case {
+        name: &'static str,
+        /// Tokens before the free-text slot (`rimz` omitted).
+        prefix: &'static [&'static str],
+        /// Optional known flag pair to test both before and after plain text.
+        flag: &'static [&'static str],
+        /// Whether `--` escapes the free-text slot (false on passthrough launches).
+        double_dash_escapes: bool,
+    }
+
+    let cases = [
+        Case {
+            name: "agents bare",
+            prefix: &["agents", "claude"],
+            flag: &["--model", "opus"],
+            double_dash_escapes: false,
+        },
+        Case {
+            name: "agents launch",
+            prefix: &["agents", "launch", "claude"],
+            flag: &["--model", "opus"],
+            double_dash_escapes: false,
+        },
+        Case {
+            name: "subagents bare",
+            prefix: &["subagents", "claude"],
+            flag: &["--model", "opus"],
+            double_dash_escapes: false,
+        },
+        Case {
+            name: "subagents launch",
+            prefix: &["subagents", "launch", "claude"],
+            flag: &["--model", "opus"],
+            double_dash_escapes: false,
+        },
+        Case {
+            name: "teams bare",
+            prefix: &["teams", "forge"],
+            flag: &["--isolation", "host"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "teams launch",
+            prefix: &["teams", "launch", "forge"],
+            flag: &["--isolation", "host"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "teams resume",
+            prefix: &["teams", "resume", "forge"],
+            flag: &["--bg"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "agents compact",
+            prefix: &["agents", "compact", "@coder"],
+            flag: &["--no-continue"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "agents mark plain",
+            prefix: &["agents", "mark", "@coder", "alert"],
+            flag: &["--worktree", "feat"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "agents mark --filter",
+            prefix: &["agents", "mark", "--filter", "kind=claude", "alert"],
+            flag: &["--all"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "agents molt",
+            prefix: &["agents", "molt"],
+            flag: &["--agent", "claude"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "teams flip plain",
+            prefix: &["teams", "flip", "Review"],
+            flag: &["--team", "forge"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "teams flip addressed",
+            prefix: &["teams", "flip", "forge#feat", "Review"],
+            flag: &[],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "teams record plain",
+            prefix: &["teams", "record", "Decisions"],
+            flag: &[],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "teams record addressed",
+            prefix: &["teams", "record", "forge#feat", "Decisions"],
+            flag: &[],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "message plain",
+            prefix: &["message", "@coder"],
+            flag: &["--steer"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "message --filter",
+            prefix: &["message", "--filter", "kind=claude"],
+            flag: &["--all"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "pane send",
+            prefix: &["pane", "send", "@coder"],
+            flag: &["--enter"],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "asks raise self",
+            prefix: &["asks", "raise"],
+            flag: &[],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "asks raise targeted",
+            prefix: &["asks", "raise", "@coder"],
+            flag: &[],
+            double_dash_escapes: true,
+        },
+        Case {
+            name: "notes add",
+            prefix: &["notes", "add", "handoff"],
+            flag: &["--fence"],
+            double_dash_escapes: true,
+        },
+    ];
+
+    let mut failures = Vec::new();
+    for case in cases {
+        // 1. Unknown or mistyped flags in the free-text slot fail with UnknownArgument.
+        for bad in ["--neon", "-x", "- Review"] {
+            let mut argv = vec!["rimz"];
+            argv.extend_from_slice(case.prefix);
+            argv.push(bad);
+            match Cli::try_parse_from(&argv) {
+                Err(err) if err.kind() == ErrorKind::UnknownArgument => {}
+                other => failures.push(format!(
+                    "{} ({argv:?}): expected UnknownArgument, got {other:?}",
+                    case.name
+                )),
+            }
+        }
+        // 2. Non-hyphen text parses cleanly, with known flags before and after.
+        let mut plain = vec!["rimz"];
+        plain.extend_from_slice(case.prefix);
+        plain.push("plain text");
+        if let Err(err) = Cli::try_parse_from(&plain) {
+            failures.push(format!("{} plain ({plain:?}): {err}", case.name));
+        }
+        if !case.flag.is_empty() {
+            let mut before = vec!["rimz"];
+            before.extend_from_slice(case.prefix);
+            before.extend_from_slice(case.flag);
+            before.push("plain text");
+            if let Err(err) = Cli::try_parse_from(&before) {
+                failures.push(format!("{} flag-before ({before:?}): {err}", case.name));
+            }
+            let mut after = vec!["rimz"];
+            after.extend_from_slice(case.prefix);
+            after.push("plain text");
+            after.extend_from_slice(case.flag);
+            if let Err(err) = Cli::try_parse_from(&after) {
+                failures.push(format!("{} flag-after ({after:?}): {err}", case.name));
+            }
+        }
+        // 3. On non-passthrough commands, `--` escapes hyphen-led text into the slot.
+        if case.double_dash_escapes {
+            for escaped in ["--neon", "-x", "- Review", "--help"] {
+                let mut argv = vec!["rimz"];
+                argv.extend_from_slice(case.prefix);
+                argv.extend_from_slice(case.flag);
+                argv.push("--");
+                argv.push(escaped);
+                if let Err(err) = Cli::try_parse_from(&argv) {
+                    failures.push(format!("{} escaped ({argv:?}): {err}", case.name));
+                }
+            }
+        }
+    }
+
+    // `rimz submit` keeps `allow_hyphen_values = true` for negative JSON numbers.
+    for value in ["-1", "-1e-3"] {
+        if let Err(err) = Cli::try_parse_from(["rimz", "submit", value]) {
+            failures.push(format!("submit {value}: {err}"));
+        }
+    }
+
+    assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn passthrough_launches_replace_the_stock_double_dash_tip_with_prompt() {
+    use clap::error::ErrorKind;
+
+    const EXPECTED_TIP: &str = "to pass a prompt starting with '-', use '--prompt <TEXT>' ('--' passes what follows to the provider)";
+
+    let mut failures = Vec::new();
+
+    for prefix in [
+        &["rimz", "agents", "claude"][..],
+        &["rimz", "agents", "launch", "claude"],
+        &["rimz", "subagents", "claude"],
+        &["rimz", "subagents", "launch", "claude"],
+        &["rimz", "--color", "never", "agents", "claude"],
+        &["rimz", "agents", "--color", "never", "launch", "claude"],
+    ] {
+        for bad in ["--neon", "-x", "- Review"] {
+            let mut argv = prefix.to_vec();
+            argv.push(bad);
+            match try_parse_cli_from(&argv) {
+                Err(err) if err.kind() == ErrorKind::UnknownArgument => {
+                    let rendered = err.to_string();
+                    if !rendered.contains(EXPECTED_TIP)
+                        || rendered.contains("as a value, use '-- ")
+                        || rendered.contains("--prompt=")
+                    {
+                        failures.push(format!("{argv:?}: unexpected tip:\n{rendered}"));
+                    }
+                }
+                other => {
+                    failures.push(format!("{argv:?}: expected UnknownArgument, got {other:?}"))
+                }
+            }
+        }
+        // A typo keeps clap's `similar argument` suggestion alongside the `--prompt` tip.
+        let mut typo = prefix.to_vec();
+        typo.push("--mdeol");
+        match try_parse_cli_from(&typo) {
+            Err(err) if err.kind() == ErrorKind::UnknownArgument => {
+                let rendered = err.to_string();
+                if !rendered.contains("--model")
+                    || !rendered.contains(EXPECTED_TIP)
+                    || rendered.contains("as a value, use '-- ")
+                {
+                    failures.push(format!("{typo:?}: unexpected typo tip:\n{rendered}"));
+                }
+            }
+            other => failures.push(format!("{typo:?}: expected UnknownArgument, got {other:?}")),
+        }
+    }
+
+    // `loop_launch::check` uses the same parser path and carries the rewritten tip.
+    let dir = tempfile::tempdir().unwrap();
+    let place = loop_launch::LoopLaunchPlace {
+        project_root: dir.path(),
+        each_worktree: false,
+        worktree: None,
+    };
+    let tail = vec!["--neon".to_owned()];
+    match loop_launch::check(
+        rimz::config::LaunchKind::Agent,
+        Some("claude"),
+        &tail,
+        &place,
+    ) {
+        Err(err) => {
+            let rendered = err.to_string();
+            if !rendered.contains(EXPECTED_TIP) || rendered.contains("as a value, use '-- ") {
+                failures.push(format!("loop_launch::check unexpected error:\n{rendered}"));
+            }
+        }
+        Ok(ok) => failures.push(format!("loop_launch::check accepted --neon: {ok:?}")),
+    }
+
+    // Retired flags keep their exact replacement text and never receive the `--prompt` tip.
+    for (argv, expected) in [
+        (
+            &["rimz", "agents", "claude", "--from-pr=42"][..],
+            "rimz worktree new --from-pr <PR>",
+        ),
+        (
+            &["rimz", "agents", "claude", "--from-pr", "42"],
+            "rimz worktree new --from-pr <PR>",
+        ),
+        (
+            &["rimz", "agents", "claude", "--from-pr"],
+            "rimz worktree new --from-pr <PR>",
+        ),
+        (
+            &["rimz", "agents", "launch", "claude", "--from-pr=42"],
+            "rimz worktree new --from-pr <PR>",
+        ),
+        (
+            &["rimz", "teams", "forge", "--from-pr=42"],
+            "rimz worktree new --from-pr <PR>",
+        ),
+        (
+            &["rimz", "teams", "launch", "forge", "--from-pr", "42"],
+            "rimz worktree new --from-pr <PR>",
+        ),
+        (
+            &["rimz", "teams", "forge", "--resume"],
+            "use --continue to reopen a cohort",
+        ),
+        (
+            &["rimz", "teams", "forge", "--resume=sess-1"],
+            "use --continue to reopen a cohort",
+        ),
+        (
+            &["rimz", "teams", "launch", "forge", "--resume"],
+            "use --continue to reopen a cohort",
+        ),
+    ] {
+        match try_parse_cli_from(argv) {
+            Err(err) if err.kind() == ErrorKind::UnknownArgument => {
+                let rendered = err.to_string();
+                if !rendered.contains(expected) || rendered.contains(EXPECTED_TIP) {
+                    failures.push(format!(
+                        "{argv:?}: unexpected retired-flag error:\n{rendered}"
+                    ));
+                }
+            }
+            other => failures.push(format!("{argv:?}: expected UnknownArgument, got {other:?}")),
+        }
+    }
+    for (kind, target) in [
+        (rimz::config::LaunchKind::Agent, "claude"),
+        (rimz::config::LaunchKind::Team, "forge"),
+    ] {
+        for tail in [
+            vec!["--from-pr=42".to_owned()],
+            vec!["--from-pr".to_owned(), "42".to_owned()],
+        ] {
+            match loop_launch::check(kind, Some(target), &tail, &place) {
+                Err(err) if err.to_string().contains("rimz worktree new --from-pr <PR>") => {}
+                other => failures.push(format!(
+                    "loop_launch retired {kind:?} {tail:?}: got {other:?}"
+                )),
+            }
+        }
+    }
+
+    // Real `rimz agents --resume` stays untouched.
+    for argv in [
+        &["rimz", "agents", "claude", "--resume", "sess-1"][..],
+        &["rimz", "agents", "claude", "--resume"],
+    ] {
+        if let Err(err) = try_parse_cli_from(argv) {
+            failures.push(format!("{argv:?} should still parse: {err}"));
+        }
+    }
+
+    // Commands without passthrough (including `agents explain`, whose `--prompt` is a bool,
+    // and `shell`, which has `last = true` but no `--prompt`) keep clap's stock tip.
+    for (argv, expect_double_dash_tip) in [
+        (&["rimz", "teams", "forge", "--neon"][..], true),
+        (&["rimz", "teams", "launch", "forge", "--neon"], true),
+        (&["rimz", "message", "@coder", "--neon"], true),
+        (&["rimz", "agents", "compact", "@coder", "--neon"], true),
+        (&["rimz", "agents", "explain", "claude", "--neon"], true),
+        (&["rimz", "agents", "explain", "--prompt", "--neon"], true),
+        (&["rimz", "agents", "list", "--neon"], true),
+        (&["rimz", "subagents", "list", "--neon"], false),
+        (&["rimz", "shell", "--neon"], true),
+    ] {
+        match try_parse_cli_from(argv) {
+            Err(err) if err.kind() == ErrorKind::UnknownArgument => {
+                let rendered = err.to_string();
+                if rendered.contains(EXPECTED_TIP) {
+                    failures.push(format!(
+                        "{argv:?}: non-passthrough should not mention --prompt:\n{rendered}"
+                    ));
+                }
+                if expect_double_dash_tip && !rendered.contains("as a value, use '-- --neon'") {
+                    failures.push(format!(
+                        "{argv:?}: expected stock '-- --neon' tip:\n{rendered}"
+                    ));
+                }
+            }
+            other => failures.push(format!("{argv:?}: expected UnknownArgument, got {other:?}")),
+        }
+    }
+
+    assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
+}

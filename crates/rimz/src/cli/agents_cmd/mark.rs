@@ -14,12 +14,11 @@ pub(super) struct MarkArgs {
     /// The mark to apply: read, unread, or alert; with `--filter`, the alert text.
     #[arg(
         value_name = "MARK",
-        allow_hyphen_values = true,
         add = clap_complete::ArgValueCandidates::new(mark_candidates)
     )]
     mark: Option<String>,
     /// Alert text, required for `alert`.
-    #[arg(value_name = "TEXT", allow_hyphen_values = true)]
+    #[arg(value_name = "TEXT")]
     text: Option<String>,
     #[arg(long)]
     worktree: Option<String>,

@@ -213,36 +213,6 @@ pub struct AgentsArgs {
     json: bool,
 }
 
-const COHORT_PROMPT_SHORTS: &[char] = &['w'];
-const AGENT_PROMPT_SHORTS: &[char] = &['w', 'n'];
-
-pub(super) fn parse_cohort_prompt(value: &str) -> Result<String, String> {
-    parse_launch_prompt(value, COHORT_PROMPT_SHORTS)
-}
-
-fn parse_agent_prompt(value: &str) -> Result<String, String> {
-    parse_launch_prompt(value, AGENT_PROMPT_SHORTS)
-}
-
-fn parse_launch_prompt(value: &str, shorts: &[char]) -> Result<String, String> {
-    if value == "--resume" || value.starts_with("--resume=") {
-        return Err("use --continue to reopen a cohort".to_owned());
-    }
-    if value == "--from-pr" || value.starts_with("--from-pr=") {
-        return Err(
-            "check the pull request out with `rimz worktree new --from-pr <PR>`, then launch into its tree with `-w NAME`".to_owned(),
-        );
-    }
-    if let Some(short) = value.strip_prefix('-').and_then(|rest| rest.chars().next())
-        && shorts.contains(&short)
-    {
-        return Err(format!(
-            "prompt starts with -{short}; write -{short} NAME with a space"
-        ));
-    }
-    Ok(value.to_owned())
-}
-
 #[derive(Debug, Default, PartialEq, Args)]
 pub(crate) struct CohortLaunchArgs {
     /// Seed launched cards' descriptions until agents name their own sessions.
@@ -263,6 +233,18 @@ pub(crate) struct CohortLaunchArgs {
         add = clap_complete::ArgValueCandidates::new(crate::cli::complete::worktrees)
     )]
     pub(crate) worktree: Option<String>,
+    /// Retired; check the PR out with `rimz worktree new --from-pr <PR>`, then launch with `-w`.
+    #[arg(
+        long = "from-pr",
+        value_name = "PR",
+        hide = true,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_parser = clap::builder::UnknownArgumentValueParser::suggest(
+            "check the pull request out with `rimz worktree new --from-pr <PR>`, then launch into its tree with `-w NAME`",
+        )
+    )]
+    pub(crate) from_pr: Option<String>,
     /// Launch into the named channel.
     #[arg(
         long,
@@ -411,14 +393,12 @@ impl SessionResumeOverrides {
 mod prompt_arg {
     use clap::Args;
 
-    use super::parse_agent_prompt;
-
     #[derive(Debug, Default, Args)]
     pub(crate) struct AgentPromptArgs {
         /// Prompt delivered to the layout's leader agent (a team's declared `leader`;
         /// otherwise the first agent cell).
         /// On resume, queued as a user message after reopening.
-        #[arg(value_name = "PROMPT", allow_hyphen_values = true, value_parser = parse_agent_prompt)]
+        #[arg(value_name = "PROMPT")]
         prompt: Option<String>,
         /// Prompt delivered to the layout's leader agent; accepts text starting with `-`.
         #[arg(
@@ -915,7 +895,6 @@ enum AgentsSubcmd {
         #[arg(add = clap_complete::ArgValueCandidates::new(crate::cli::complete::agent_refs))]
         reference: String,
         /// Replace the configured compaction brief; an empty string sends the bare command.
-        #[arg(allow_hyphen_values = true)]
         instruction: Option<String>,
         /// Send no continue after compacting yourself mid-turn.
         #[arg(long)]

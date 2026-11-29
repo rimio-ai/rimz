@@ -58,7 +58,6 @@ pub struct MessageArgs {
     target: Option<String>,
     /// The message, as one quoted argument. Omit it and pass `--stdin` or
     /// `--file` to deliver external contents verbatim.
-    #[arg(allow_hyphen_values = true)]
     text: Option<String>,
     /// Which turn outcomes release a parked message: `done` (the default) after a turn that
     /// succeeded or went idle, `any` after a failed turn too.
@@ -720,24 +719,36 @@ mod tests {
     }
 
     #[test]
-    fn send_accepts_hyphen_text_and_flags() {
-        for text in ["--dry-run first", "-x", "-"] {
+    fn send_refuses_unescaped_hyphen_text_and_accepts_double_dash_escape() {
+        for text in ["--dry-run first", "-x"] {
             for argv in [
                 ["rimz", "@coder", "--steer", text],
                 ["rimz", "@coder", text, "--steer"],
             ] {
-                let args = Harness::try_parse_from(argv).expect("parse message").args;
-                assert!(args.command.is_none());
-                assert_eq!(args.target.as_deref(), Some("@coder"));
-                assert_eq!(args.text.as_deref(), Some(text));
-                assert!(args.steer);
+                let err = Harness::try_parse_from(argv).expect_err("hyphen text needs --");
+                assert_eq!(
+                    err.kind(),
+                    clap::error::ErrorKind::UnknownArgument,
+                    "{argv:?}"
+                );
             }
         }
-        for text in ["--steer", "-h", "--help"] {
-            let args = Harness::try_parse_from(["rimz", "@coder", "--", text])
+        for argv in [
+            ["rimz", "@coder", "--steer", "plain text"],
+            ["rimz", "@coder", "plain text", "--steer"],
+        ] {
+            let args = Harness::try_parse_from(argv).expect("parse message").args;
+            assert!(args.command.is_none());
+            assert_eq!(args.target.as_deref(), Some("@coder"));
+            assert_eq!(args.text.as_deref(), Some("plain text"));
+            assert!(args.steer);
+        }
+        for text in ["--dry-run first", "-x", "--steer", "-h", "--help"] {
+            let args = Harness::try_parse_from(["rimz", "@coder", "--steer", "--", text])
                 .unwrap()
                 .args;
             assert_eq!(args.text.as_deref(), Some(text));
+            assert!(args.steer);
         }
         let args = Harness::try_parse_from(["rimz", "list", "--json"])
             .unwrap()

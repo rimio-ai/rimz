@@ -448,67 +448,7 @@ fn parse_agents(argv: &[&str]) -> AgentsArgs {
 }
 
 #[test]
-fn prompt_guards_cover_value_taking_shorts() {
-    let mut command = crate::cli::Cli::command();
-    command.build();
-    for (path, guarded) in [
-        (vec!["agents"], AGENT_PROMPT_SHORTS),
-        (vec!["agents", "launch"], AGENT_PROMPT_SHORTS),
-        (vec!["teams"], COHORT_PROMPT_SHORTS),
-        (vec!["teams", "launch"], COHORT_PROMPT_SHORTS),
-        (vec!["subagents"], &[][..]),
-        (vec!["subagents", "launch"], &[][..]),
-        (vec!["message"], &[][..]),
-        (vec!["pane", "send"], &[][..]),
-    ] {
-        let mut launch = &command;
-        for name in &path {
-            launch = launch.find_subcommand(name).expect("launch command");
-        }
-        let shorts: BTreeSet<_> = launch
-            .get_arguments()
-            .filter(|arg| arg.get_action().takes_values())
-            .flat_map(|arg| arg.get_short_and_visible_aliases().unwrap_or_default())
-            .collect();
-        assert_eq!(shorts, guarded.iter().copied().collect(), "{path:?}");
-    }
-}
-
-#[test]
-fn launch_rejects_attached_short_prompt() {
-    for prefix in [vec!["rimz", "claude"], vec!["rimz", "launch", "claude"]] {
-        for (short, value) in [("-w", "feat"), ("-n", "bob")] {
-            for prompt in [format!("{short}{value}"), format!("{short}={value}")] {
-                let mut argv = prefix.clone();
-                argv.push(&prompt);
-                let error = AgentsHarness::try_parse_from(argv).expect_err("reject attached short");
-                assert!(
-                    error
-                        .to_string()
-                        .contains(&format!("write {short} NAME with a space")),
-                    "{error}"
-                );
-            }
-            let mut argv = prefix.clone();
-            argv.extend([short, value]);
-            let args = parse_agents(&argv);
-            let launch = match args.command {
-                Some(AgentsSubcmd::Launch(launch)) => *launch,
-                None => args.launch,
-                _ => panic!("launch"),
-            };
-            let actual = if short == "-w" {
-                launch.cohort.worktree
-            } else {
-                launch.name
-            };
-            assert_eq!(actual.as_deref(), Some(value));
-        }
-    }
-}
-
-#[test]
-fn compact_accepts_hyphen_instruction_and_flags() {
+fn compact_refuses_unescaped_hyphen_instruction_and_accepts_double_dash_escape() {
     for instruction in ["--keep failing test names", "-x", "-"] {
         for argv in [
             vec![
@@ -530,22 +470,25 @@ fn compact_accepts_hyphen_instruction_and_flags() {
                 "never",
             ],
         ] {
-            let cli = crate::cli::Cli::try_parse_from(argv).expect("parse compact instruction");
-            let Some(crate::cli::Subcmd::Agents(args)) = cli.subcommand else {
-                panic!("agents")
-            };
-            let Some(AgentsSubcmd::Compact {
-                reference,
-                instruction: actual,
-                no_continue,
-                hard,
-            }) = args.command
-            else {
-                panic!("compact")
-            };
-            assert_eq!(reference, "@coder");
-            assert_eq!(actual.as_deref(), Some(instruction));
-            assert!(!no_continue && !hard);
+            if instruction == "-" {
+                // Lone `-` is not a flag and still parses as plain text.
+                let cli = crate::cli::Cli::try_parse_from(argv).expect("parse lone dash");
+                let Some(crate::cli::Subcmd::Agents(args)) = cli.subcommand else {
+                    panic!("agents")
+                };
+                let Some(AgentsSubcmd::Compact {
+                    instruction: actual,
+                    ..
+                }) = args.command
+                else {
+                    panic!("compact")
+                };
+                assert_eq!(actual.as_deref(), Some("-"));
+            } else {
+                let err = crate::cli::Cli::try_parse_from(argv)
+                    .expect_err("hyphen instruction requires --");
+                assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+            }
         }
     }
     let conflict = crate::cli::Cli::try_parse_from([
@@ -572,7 +515,7 @@ fn compact_accepts_hyphen_instruction_and_flags() {
         (instruction.as_deref(), no_continue),
         (Some("keep the plan"), true)
     );
-    for instruction in ["-h", "--help", "--color"] {
+    for instruction in ["--keep failing test names", "-x", "-h", "--help", "--color"] {
         let args = parse_agents(&["rimz", "compact", "@coder", "--", instruction]);
         let Some(AgentsSubcmd::Compact {
             instruction: actual,
@@ -759,18 +702,35 @@ fn prompt_flag_carries_hyphen_text_and_respects_conflicts() {
 }
 
 #[test]
-fn launch_accepts_hyphen_prompt_and_flags() {
-    for prompt in ["--dry-run first", "-x", "-"] {
+fn launch_refuses_unescaped_hyphen_prompt_and_keeps_passthrough() {
+    for prompt in ["--dry-run first", "-x"] {
         for argv in [
             vec!["rimz", "claude", "--model", "opus", prompt],
             vec!["rimz", "claude", prompt, "--model", "opus"],
         ] {
-            let args = parse_agents(&argv);
-            assert_eq!(args.launch.spec.as_deref(), Some("claude"));
-            assert_eq!(args.launch.prompt(), Some(prompt));
-            assert_eq!(args.launch.overrides.model.as_deref(), Some("opus"));
+            let err =
+                AgentsHarness::try_parse_from(&argv).expect_err("hyphen prompt needs --prompt");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
         }
     }
+    for argv in [
+        vec!["rimz", "claude", "--model", "opus", "plain prompt"],
+        vec!["rimz", "claude", "plain prompt", "--model", "opus"],
+    ] {
+        let args = parse_agents(&argv);
+        assert_eq!(args.launch.spec.as_deref(), Some("claude"));
+        assert_eq!(args.launch.prompt(), Some("plain prompt"));
+        assert_eq!(args.launch.overrides.model.as_deref(), Some("opus"));
+    }
+    // Without `allow_hyphen_values`, clap parses attached short options as those flags.
+    let attached = parse_agents(&["rimz", "claude", "-wfeat", "-nbob"]);
+    assert_eq!(attached.launch.cohort.worktree.as_deref(), Some("feat"));
+    assert_eq!(attached.launch.name.as_deref(), Some("bob"));
+    assert!(attached.launch.prompt().is_none());
     for prompt in ["--model", "-h", "--help"] {
         let args = parse_agents(&["rimz", "claude", "--", prompt]);
         assert!(args.launch.prompt().is_none());
@@ -1326,31 +1286,32 @@ mod parse {
             ),
             (Some(2), Some("true"), Some(4), Some("swift-otter"),)
         );
-        assert_clap_error(
+        for argv in [
             &[
                 "rimz",
                 "claude",
                 "fix-auth",
                 "--from-pr",
                 "https://gitlab.com/org/repo/-/merge_requests/12",
-            ],
-            clap::error::ErrorKind::UnknownArgument,
-        );
-        // The prompt positional takes `--from-pr=42` whole, so its parser names the checkout;
-        // the spaced form leaves the number over.
-        let error = AgentsHarness::try_parse_from(["rimz", "claude", "--from-pr=42"])
-            .expect_err("a launch names a local tree");
-        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
-        assert!(
-            error
-                .to_string()
-                .contains("rimz worktree new --from-pr <PR>"),
-            "{error}"
-        );
-        assert_clap_error(
+            ][..],
+            &["rimz", "claude", "--from-pr=42"],
             &["rimz", "claude", "--from-pr", "42"],
-            clap::error::ErrorKind::UnknownArgument,
-        );
+            &["rimz", "claude", "--from-pr"],
+        ] {
+            let error =
+                AgentsHarness::try_parse_from(argv).expect_err("a launch names a local tree");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("rimz worktree new --from-pr <PR>"),
+                "{argv:?}: {error}"
+            );
+        }
 
         let resume = parse_agents(&["rimz", "forge", "--continue"]);
         let scoped = parse_agents(&[

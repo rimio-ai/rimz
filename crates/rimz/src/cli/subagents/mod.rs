@@ -185,7 +185,7 @@ struct SubagentLaunchArgs {
     )]
     profile: Option<String>,
     /// Complete task prompt supplied by the parent agent.
-    #[arg(value_name = "PROMPT", allow_hyphen_values = true)]
+    #[arg(value_name = "PROMPT")]
     prompt: Option<String>,
     /// Complete task prompt supplied by the parent agent; accepts text starting with `-`.
     #[arg(

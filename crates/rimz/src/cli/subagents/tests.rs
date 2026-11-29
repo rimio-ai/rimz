@@ -211,9 +211,9 @@ fn prompt_flag_carries_hyphen_text_and_respects_conflicts() {
 }
 
 #[test]
-fn launch_accepts_hyphen_prompt_and_flags() {
+fn launch_refuses_unescaped_hyphen_prompt_and_keeps_passthrough() {
     for verb in [false, true] {
-        for prompt in ["--dry-run first", "-x", "-"] {
+        for prompt in ["--dry-run first", "-x"] {
             for tail in [
                 vec!["claude", "--model", "opus", prompt],
                 vec!["claude", prompt, "--model", "opus"],
@@ -223,19 +223,35 @@ fn launch_accepts_hyphen_prompt_and_flags() {
                     argv.push("launch");
                 }
                 argv.extend(tail);
-                let args = parse(&argv);
-                let launch = if verb {
-                    let Some(SubagentsSubcmd::Launch(args)) = args.command else {
-                        panic!("launch verb");
-                    };
-                    args.launch
-                } else {
-                    args.launch
-                };
-                assert_eq!(launch.profile.as_deref(), Some("claude"));
-                assert_eq!(launch.prompt.as_deref(), Some(prompt));
-                assert_eq!(launch.model.as_deref(), Some("opus"));
+                let err = Harness::try_parse_from(&argv).expect_err("hyphen prompt requires flag");
+                assert_eq!(
+                    err.kind(),
+                    clap::error::ErrorKind::UnknownArgument,
+                    "{argv:?}"
+                );
             }
+        }
+        for tail in [
+            vec!["claude", "--model", "opus", "plain prompt"],
+            vec!["claude", "plain prompt", "--model", "opus"],
+        ] {
+            let mut argv = vec!["rimz"];
+            if verb {
+                argv.push("launch");
+            }
+            argv.extend(tail);
+            let args = parse(&argv);
+            let launch = if verb {
+                let Some(SubagentsSubcmd::Launch(args)) = args.command else {
+                    panic!("launch verb");
+                };
+                args.launch
+            } else {
+                args.launch
+            };
+            assert_eq!(launch.profile.as_deref(), Some("claude"));
+            assert_eq!(launch.prompt.as_deref(), Some("plain prompt"));
+            assert_eq!(launch.model.as_deref(), Some("opus"));
         }
     }
     for prompt in ["--model", "-h", "--help"] {

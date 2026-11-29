@@ -77,8 +77,7 @@ enum PaneSubcmd {
         /// Press a named key; repeat for several, pressed in the order given.
         #[arg(long, value_parser = parse_key)]
         key: Vec<NamedKey>,
-        /// Literal text to type. May start with `-`; use `--` to escape a command flag, including `-h`/`--help`.
-        #[arg(allow_hyphen_values = true)]
+        /// Literal text to type; use `--` before text starting with `-`.
         text: Option<String>,
     },
     /// Jump to a pane.
