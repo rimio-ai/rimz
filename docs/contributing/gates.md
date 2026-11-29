@@ -49,6 +49,7 @@ Escalate when the change touches the matching surface:
 - `cargo xtask externals` when a `Cargo.toml` dependency changes, optional and feature-gated ones included.
 - `cargo xtask perf` for the benches and their regression ceilings.
 - `cargo xtask ci` for the checks and the full suite.
+- A manual dispatch of the whole workflow on the branch (`gh workflow run ci.yml --ref <branch>`, then `gh run watch <id> --exit-status`) when the change touches live fixtures, the session-env scrub, the test sandbox, or other shared test infrastructure: a pull request's CI runs no test tier ([GitHub suites](./build-and-ci.md#github-suites)), so without it the merge queue is the first run on the CI image.
 
 After a change to the presence plugin, run `cargo xtask plugin-refresh` before a live Zellij verification. The `backend::zellij::presence::` tests that load `presence_wasm_artifact` read the vendored `crates/rimz/presence/rimz-presence-zellij.wasm`. `cargo xtask build-plugin` compiles the plugin and leaves that file as it is.
 
