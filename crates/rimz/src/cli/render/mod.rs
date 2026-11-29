@@ -162,11 +162,29 @@ fn write_report(w: &mut impl Write, error: &anyhow::Error) -> std::io::Result<()
     write_report_with_args(w, error, &invocation_args())
 }
 
+pub(crate) fn strip_host_relay_flag(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--host-relay-fd" {
+            let _ = iter.next();
+            continue;
+        }
+        if arg.starts_with("--host-relay-fd=") {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
+}
+
 fn invocation_args() -> Vec<String> {
-    std::env::args_os()
-        .map(|arg| arg.into_string())
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap_or_default()
+    strip_host_relay_flag(
+        std::env::args_os()
+            .map(|arg| arg.into_string())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default(),
+    )
 }
 
 fn write_report_with_args(
@@ -495,16 +513,7 @@ fn rewrite_channel_flags(argv: &mut [String], channel: &str) -> Option<bool> {
 /// An error's messages outermost first, each trimmed, without any source the
 /// message kept before it already contains.
 fn distinct_messages(error: &anyhow::Error) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-    for cause in error.chain() {
-        let message = cause.to_string();
-        let message = message.trim();
-        if kept.last().is_some_and(|last| last.contains(message)) {
-            continue;
-        }
-        kept.push(message.to_owned());
-    }
-    kept
+    rimz::utils::distinct_error_messages(error)
 }
 
 /// The error chain as plain text for a durable record: what `report` prints,

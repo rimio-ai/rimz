@@ -96,7 +96,9 @@ pub fn apply_in_place_downgrade(
     focus: LaunchFocus,
     allow_in_place: bool,
 ) -> Placement {
-    if placement == Placement::SamePane && (!focus.takes_focus() || !allow_in_place) {
+    if placement == Placement::SamePane
+        && (!focus.takes_focus() || !allow_in_place || crate::sandbox::is_forwarded())
+    {
         Placement::NewPane
     } else {
         placement

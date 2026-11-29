@@ -14,10 +14,15 @@ pub enum LaunchFocus {
 }
 
 impl LaunchFocus {
-    /// A background launch, one an agent makes, and one a loop fire makes keep the user's focus:
-    /// automation never moves it.
+    /// A background launch, one an agent makes, one forwarded from an agent's
+    /// mount view, and one a loop fire makes keep the user's focus: automation
+    /// never moves it.
     pub fn resolve(background: bool, caller: Option<&CallerIdentity>) -> Self {
-        if background || caller.is_some() || crate::harness::loop_task::read_fire_env().is_some() {
+        if background
+            || caller.is_some()
+            || crate::sandbox::is_forwarded()
+            || crate::harness::loop_task::read_fire_env().is_some()
+        {
             Self::Keep
         } else {
             Self::Take

@@ -54,6 +54,8 @@ struct ParkState {
     drainer_lease_fd: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bind_guard: Option<BindGuardHandoff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_relay: Option<HostRelayHandoff>,
     workspace: rimz::ResolvedWorkspace,
 }
 
@@ -62,6 +64,14 @@ struct BindGuardHandoff {
     fd: i32,
     entries: Vec<PathBuf>,
     helper: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HostRelayHandoff {
+    fd: i32,
+    path: PathBuf,
+    helper: PathBuf,
+    context_json: String,
 }
 
 impl ParkState {
@@ -263,6 +273,7 @@ impl ParkState {
             isolation: startup.isolation,
             drainer_lease_fd: None,
             bind_guard: None,
+            host_relay: None,
             workspace: workspace.clone(),
         }
     }
@@ -295,6 +306,7 @@ pub(super) fn park(
     child: Child,
     drainer_lease: Option<rimz::harness::hook_drain::DrainerLease>,
     bind_guard: Option<rimz::sandbox::BindGuard>,
+    #[cfg(unix)] host_relay: Option<(rimz::sandbox::relay::HostRelayListener, String)>,
     workspace: &rimz::ResolvedWorkspace,
 ) -> Result<ParkExit> {
     #[cfg(unix)]
@@ -307,6 +319,7 @@ pub(super) fn park(
         use std::os::unix::process::CommandExt as _;
         let mut state = state;
         let mut bind_guard = bind_guard;
+        let mut host_relay = host_relay;
         let handoff = (|| -> Result<()> {
             state.drainer_lease_fd = drainer_lease
                 .as_ref()
@@ -317,6 +330,15 @@ pub(super) fn park(
                     fd: guard.prepare_handoff()?,
                     entries: guarded_entries.to_vec(),
                     helper: rimz::proc::rimz_exe(),
+                });
+            }
+            if let Some((listener, context_json)) = host_relay.as_mut() {
+                let (fd, path) = listener.prepare_handoff()?;
+                state.host_relay = Some(HostRelayHandoff {
+                    fd,
+                    path,
+                    helper: rimz::proc::rimz_exe(),
+                    context_json: context_json.clone(),
                 });
             }
             rimz::disk::atomic::write_temp_then_rename_cache(path, &state)
@@ -335,8 +357,12 @@ pub(super) fn park(
                 .exec();
             Err(error).with_context(|| format!("entering park image from {}", path.display()))
         })();
+        if let Some((listener, _)) = host_relay.as_mut() {
+            listener.cancel_handoff();
+        }
         drop(drainer_lease);
         drop(bind_guard);
+        drop(host_relay);
         if let Err(error) = handoff {
             let _ = writeln!(crate::cli::render::err(), "rimz: {error:#}");
         }
@@ -414,6 +440,9 @@ pub(super) fn fail_handoff(path: &Path, error: &anyhow::Error) {
         let paths = rimz::StatePaths::for_project_root(&state.workspace.project_root)?;
         let path = handoff_path(path, &paths)?;
         fail_run(&state.request, &state.workspace.project_root, error);
+        if let Some(relay) = state.host_relay {
+            let _ = std::fs::remove_file(relay.path);
+        }
         let _ = std::fs::remove_file(path);
         Ok(())
     };
@@ -471,8 +500,9 @@ pub(super) fn terminate_retained() -> ExitStatus {
     use std::os::unix::process::ExitStatusExt as _;
     for pid in rimz::proc::children(std::process::id()) {
         if rimz::proc::argv(pid).is_some_and(|argv| {
-            argv.windows(2)
-                .any(|args| args == ["agents", "supervise-duty"])
+            argv.windows(2).any(|args| {
+                args == ["agents", "supervise-duty"] || args == ["agents", "host-relay"]
+            })
         }) {
             continue;
         }
@@ -534,13 +564,34 @@ fn run_loop(
         )?,
         None => None,
     };
-    if let Some(guard) = &bind_guard {
-        guard.point(state.provider_pid);
-    }
-    let mut drainer_lease =
-        rimz::harness::hook_drain::DrainerLease::handover(state.drainer_lease_fd.take(), || {
-            drainer_lease(workspace, state.isolation)
-        })?;
+    #[cfg(unix)]
+    let mut host_relay = None;
+    #[cfg(unix)]
+    let host_relay_handoff = match state.host_relay.take() {
+        Some(handoff) => {
+            let listener =
+                rimz::sandbox::relay::HostRelayListener::handover(handoff.fd, handoff.path)?;
+            Some((listener, handoff.helper, handoff.context_json))
+        }
+        None => None,
+    };
+    let mut drainer_lease = rimz::harness::hook_drain::DrainerLease::handover(
+        state.drainer_lease_fd.take(),
+        || {
+            if let Some(guard) = &bind_guard {
+                guard.point(state.provider_pid);
+            }
+            #[cfg(unix)]
+            if let Some((mut listener, helper, context_json)) = host_relay_handoff {
+                listener.start(helper, context_json)?;
+                host_relay = Some(listener);
+            }
+            Ok(())
+        },
+        || drainer_lease(workspace, state.isolation),
+    )?;
+    #[cfg(unix)]
+    let _host_relay = host_relay;
     let run_paths = state.request.run_id.as_ref().map(|run_id| RunPaths {
         run_id: run_id.clone(),
         paths: paths.clone(),

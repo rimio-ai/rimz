@@ -95,9 +95,11 @@ pub(crate) fn select_targets(ctx: &Ctx, verb: &str, flags: TargetFlags<'_>) -> R
         writeln!(render::err(), "{miss}")?;
         return Ok(Targets::Done);
     }
-    let argv = std::env::args_os()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
+    let argv = render::strip_host_relay_flag(
+        std::env::args_os()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect(),
+    );
     require_consent(&selected, flags.all, verb, &argv)?;
     #[cfg(feature = "testkit")]
     rimz::testkit::rendezvous("RIMZ_TEST_SELECT_AFTER_SELECTION");

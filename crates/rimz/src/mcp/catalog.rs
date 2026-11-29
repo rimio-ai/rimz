@@ -625,6 +625,11 @@ impl Purpose {
 /// resolved at its start.
 pub const GUIDE: &str = "guide";
 
+/// Look up any catalog tool by its wire name.
+pub fn find_tool(name: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|tool| tool.name == name)
+}
+
 /// The tools of `only`'s capabilities, in table order, with `guide` when one
 /// of them has a guide, `tasks` and `join` when one of them starts things, and
 /// `stop` when one of them starts things or is `rimz-ask`; empty means all.

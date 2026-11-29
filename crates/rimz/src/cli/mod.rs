@@ -259,6 +259,7 @@ fn try_hot_cli(args: Vec<OsString>) -> Option<(String, Cli)> {
             attach: AttachFlags::default(),
             no_resume: false,
             refresh_ms: None,
+            host_relay_fd: None,
             subcommand: Some(subcommand),
         },
     ))
@@ -390,6 +391,9 @@ pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
         }
     };
     let mut globals = cli.global;
+    if let Some(fd) = cli.host_relay_fd {
+        install_forwarded_relay_fd(fd)?;
+    }
     globals.normalize()?;
     globals.color.write_global();
     rimz::observability::set_command_scope(scope_facts(
@@ -480,7 +484,7 @@ where
     while let Some(arg) = args.next() {
         if matches!(
             arg.to_str(),
-            Some("--mux" | "--root" | "--color" | "--refresh-ms")
+            Some("--mux" | "--root" | "--color" | "--refresh-ms" | "--host-relay-fd")
         ) {
             let _ = args.next();
             continue;
@@ -490,6 +494,7 @@ where
                 || arg.starts_with("--root=")
                 || arg.starts_with("--color=")
                 || arg.starts_with("--refresh-ms=")
+                || arg.starts_with("--host-relay-fd=")
         }) {
             continue;
         }
@@ -731,6 +736,11 @@ pub(super) struct Cli {
     #[arg(long)]
     refresh_ms: Option<u16>,
 
+    /// Private socket fd carrying `ForwardedInit` and verify callbacks from
+    /// `agents host-relay`. Hidden and stripped from rendered command hints.
+    #[arg(long, hide = true)]
+    host_relay_fd: Option<i32>,
+
     #[command(subcommand)]
     subcommand: Option<Subcmd>,
 }
@@ -776,6 +786,46 @@ impl GlobalFlags {
         } else if self.tmux {
             self.mux = Some(MuxName::Tmux);
         }
+        if let Some(root) = &mut self.root {
+            *root = rimz::sandbox::map_caller_path(root);
+        }
+        Ok(())
+    }
+}
+
+fn install_forwarded_relay_fd(fd: i32) -> Result<()> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        anyhow::bail!("host relay forwarding is unavailable on this platform");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::{BufRead as _, BufReader};
+        use std::os::unix::net::UnixStream;
+
+        let owned = rimz::child_process::adopt_inherited_fd(fd)
+            .inspect_err(|_| {
+                let _ = nix::unistd::close(fd);
+            })
+            .context("adopting forwarded host-relay session fd")?;
+        let stream = UnixStream::from(owned);
+        let mut reader = BufReader::new(
+            stream
+                .try_clone()
+                .context("cloning forwarded host-relay session stream")?,
+        );
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .context("reading forwarded host-relay session init")?;
+        let init: rimz::sandbox::relay::ForwardedInit = serde_json::from_str(line.trim())
+            .context("decoding forwarded host-relay session init")?;
+        rimz::sandbox::install_forwarded_session(rimz::sandbox::ForwardedSession::with_verify(
+            init.caller_view,
+            init.view_cwd,
+            stream,
+        ));
         Ok(())
     }
 }
@@ -1029,7 +1079,8 @@ pub(super) fn json_object_arg(
     let (text, source) = if raw.trim_start().starts_with('{') {
         (raw.to_owned(), String::new())
     } else {
-        let text = std::fs::read_to_string(raw)
+        let host = rimz::sandbox::map_caller_path(std::path::Path::new(raw));
+        let text = std::fs::read_to_string(&host)
             .map_err(|error| UsageError::new(format!("{flag} `{raw}` cannot be read: {error}")))?;
         (text, format!(" `{raw}`"))
     };

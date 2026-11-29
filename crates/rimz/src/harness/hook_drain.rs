@@ -457,18 +457,32 @@ impl DrainerLease {
         Ok(self.connection.stream.as_raw_fd())
     }
 
-    /// Acquire the parked image's answered lease before closing its inherited lease fd.
+    /// Re-arm close-on-exec on the inherited lease fd, run `after_cloexec` before waiting on
+    /// lease acquisition, then acquire the parked image's answered lease before closing it.
     pub fn handover<E>(
         inherited: Option<RawFd>,
+        after_cloexec: impl FnOnce() -> Result<(), E>,
         acquire: impl FnOnce() -> Result<Option<Self>, E>,
     ) -> Result<Option<Self>, E> {
+        Self::handover_with(
+            inherited,
+            crate::child_process::adopt_inherited_fd,
+            after_cloexec,
+            acquire,
+        )
+    }
+
+    fn handover_with<E>(
+        inherited: Option<RawFd>,
+        adopt: impl FnOnce(RawFd) -> io::Result<std::os::fd::OwnedFd>,
+        after_cloexec: impl FnOnce() -> Result<(), E>,
+        acquire: impl FnOnce() -> Result<Option<Self>, E>,
+    ) -> Result<Option<Self>, E> {
+        let _inherited = inherited.map(|fd| InheritedLeaseFd::adopt_with(fd, adopt));
+        after_cloexec()?;
         #[cfg(feature = "testkit")]
         crate::testkit::rendezvous("RIMZ_TEST_DRAINER_LEASE_HANDOVER");
-        let lease = acquire();
-        if let Some(fd) = inherited {
-            let _ = nix::unistd::close(fd);
-        }
-        lease
+        acquire()
     }
 
     pub fn refresh(&mut self) -> Result<LeaseRefresh, HookDrainErr> {
@@ -478,6 +492,38 @@ impl DrainerLease {
                 *self = Self::acquire(&self.store, SOCKET_WAIT)?;
                 Ok(LeaseRefresh::Reconnected)
             }
+        }
+    }
+}
+
+enum InheritedLeaseFd {
+    Adopted { _fd: std::os::fd::OwnedFd },
+    Raw(RawFd),
+}
+
+impl InheritedLeaseFd {
+    fn adopt_with(
+        fd: RawFd,
+        adopt: impl FnOnce(RawFd) -> io::Result<std::os::fd::OwnedFd>,
+    ) -> Self {
+        match adopt(fd) {
+            Ok(_fd) => Self::Adopted { _fd },
+            Err(error) => {
+                tracing::debug!(
+                    fd,
+                    %error,
+                    "could not mark inherited drainer lease close-on-exec; holding raw fd until handover completes"
+                );
+                Self::Raw(fd)
+            }
+        }
+    }
+}
+
+impl Drop for InheritedLeaseFd {
+    fn drop(&mut self) {
+        if let Self::Raw(fd) = *self {
+            let _ = nix::unistd::close(fd);
         }
     }
 }
@@ -1816,5 +1862,38 @@ mod tests {
         };
         let (_dir, store, _) = fixture(1);
         assert_eq!(Drainer::new(&store).receipt(&request, None).applied, 0);
+    }
+
+    #[test]
+    fn handover_keeps_raw_lease_open_through_acquire_when_adoption_fails() {
+        use std::os::fd::IntoRawFd as _;
+
+        let open = |s: &UnixStream| matches!((&*s).read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+        let fail = |_| Err(io::Error::other("simulated EMFILE"));
+        let (peer, lease) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let ok: Result<Option<DrainerLease>, ()> = DrainerLease::handover_with(
+            Some(lease.into_raw_fd()),
+            fail,
+            || {
+                assert!(open(&peer), "raw lease closed before after_cloexec");
+                Ok(())
+            },
+            || {
+                assert!(open(&peer), "raw lease closed before acquire");
+                Ok(None)
+            },
+        );
+        assert!(ok.is_ok() && (&peer).read(&mut [0]).unwrap() == 0);
+
+        let (peer, lease) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let err = DrainerLease::handover_with(
+            Some(lease.into_raw_fd()),
+            fail,
+            || Err("after_cloexec"),
+            || unreachable!(),
+        );
+        assert!(err.err() == Some("after_cloexec") && (&peer).read(&mut [0]).unwrap() == 0);
     }
 }

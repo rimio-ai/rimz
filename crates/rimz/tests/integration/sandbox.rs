@@ -1254,6 +1254,8 @@ fn ssh_config_plan(env: &Env, source: &Path) -> SandboxPlan {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap()
 }
@@ -1680,6 +1682,8 @@ fn antigravity_shared_login_file_binds_overlay_default_home_under_tmp() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -1771,6 +1775,8 @@ fn sandbox_shared_antigravity_account_directory_under_tmp_stays_reachable() {
                 callable: None,
                 grant: None,
             },
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let argv = rimz::sandbox::bwrap_argv(Path::new("/usr/bin/bwrap"), &plan.plan, home, &[]);
@@ -1824,6 +1830,8 @@ fn sandbox_shared_antigravity_file_bind_entry_kinds() {
                 callable: None,
                 grant: None,
             },
+            host_mnt_ns: None,
+            host_relay: None,
         })
     };
 
@@ -1931,6 +1939,8 @@ fn sandbox_shared_antigravity_missing_default_token_leaves_owner_writable_file()
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -2069,6 +2079,8 @@ fn skill_prepare(
         provider_home_env_keys: &[],
         default_home: None,
         skills,
+        host_mnt_ns: None,
+        host_relay: None,
     })?;
     rimz::sandbox::apply(&plan)?;
     Ok(plan)
@@ -2228,6 +2240,8 @@ fn sandbox_guarded_entries_follow_protected_identity_binds() {
             callable: Some(&[]),
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     };
     let plan = rimz::sandbox::plan(&inputs).unwrap();
     let mut planned_paths: Vec<_> = entries
@@ -2324,6 +2338,8 @@ fn vanishing_entries_plan(env: &Env) -> SandboxPlan {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -2524,6 +2540,8 @@ fn sandbox_guard_restores_replaced_entries_in_a_running_view() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -2787,6 +2805,8 @@ fn sandbox_guard_restores_a_replaced_entry_while_the_view_is_stopped() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -3157,6 +3177,8 @@ fn scoped_protects_startup_git_and_project_configuration_in_linked_checkouts() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     };
     let plan = rimz::sandbox::plan(&inputs).unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -3245,6 +3267,8 @@ fn scoped_protection_keeps_provider_homes_writable() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     };
     for contains_home in [false, true] {
         if contains_home {
@@ -3373,6 +3397,8 @@ fn scoped_protects_separate_git_directory() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -3570,6 +3596,8 @@ fn sandbox_unusable_unlisted_skill_is_omitted_with_warning() {
             callable: Some(&["listed".parse().unwrap()]),
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     assert!(!state.paths().skills_dir.exists());
@@ -3980,6 +4008,8 @@ fn scoped_child_skill_view_withholds_only_delegation_without_a_profile_list() {
                 agent_shell: None,
                 hibernate: false,
                 recorded_system_prompt_digest: None,
+                host_mnt_ns: None,
+                host_relay: None,
             })
             .unwrap();
         rimz::harness::launch_plan::apply(&plan).unwrap();
@@ -4102,6 +4132,8 @@ fn scoped_view_hides_each_skill_whose_mcp_tools_the_launch_registers() {
                     agent_shell: None,
                     hibernate: false,
                     recorded_system_prompt_digest: None,
+                    host_mnt_ns: None,
+                    host_relay: None,
                 })
                 .unwrap();
             let argv = &plan.process().argv;
@@ -4526,6 +4558,8 @@ fn sandbox_prepare_preserves_symlinked_skill_sources() {
             callable: Some(&callable),
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     };
     let plan = rimz::sandbox::plan(&inputs).unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -4807,6 +4841,8 @@ fn sandbox_prepare_rebinds_tmp_rooted_runtime() {
             callable: None,
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     };
     let plan = rimz::sandbox::plan(&inputs).unwrap();
     rimz::sandbox::apply(&plan).unwrap();
@@ -6113,6 +6149,8 @@ fn sandbox_skill_root_symlink_keeps_its_manual_view() {
             callable: Some(&["visible".parse().unwrap()]),
             grant: None,
         },
+        host_mnt_ns: None,
+        host_relay: None,
     })
     .unwrap();
     rimz::sandbox::apply(&plan).unwrap();

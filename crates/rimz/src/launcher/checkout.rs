@@ -71,6 +71,9 @@ pub fn caller_host_path(
     absolute: &std::path::Path,
     paths: Option<&crate::StatePaths>,
 ) -> Result<std::path::PathBuf> {
+    if crate::sandbox::current_caller_view().is_some() {
+        return Ok(crate::sandbox::map_caller_path(absolute));
+    }
     use crate::config::Isolation;
     if !Isolation::ambient(&crate::agents::ambient_env()).is_some_and(Isolation::is_scoped) {
         return Ok(absolute.to_path_buf());

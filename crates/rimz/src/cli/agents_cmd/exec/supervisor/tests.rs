@@ -108,6 +108,7 @@ fn unsupported_park_state_names_the_file_and_refuses() {
         isolation: rimz::config::Isolation::Host,
         drainer_lease_fd: None,
         bind_guard: None,
+        host_relay: None,
         workspace: super::super::tests::test_workspace(dir.path()),
     };
     rimz::disk::atomic::write_temp_then_rename_cache(&path, &state).unwrap();
@@ -561,6 +562,7 @@ fn park_errors_before_supervision_fail_the_run_and_end_the_provider() {
             isolation: rimz::config::Isolation::Host,
             drainer_lease_fd: None,
             bind_guard: None,
+            host_relay: None,
             workspace: workspace.clone(),
         };
         let path = paths.park_state_file(Some("test"), None, std::process::id());

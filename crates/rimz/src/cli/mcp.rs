@@ -49,6 +49,9 @@ enum McpSubcmd {
         #[arg(long)]
         json: bool,
     },
+    /// Hidden one-shot host runner invoked by `agents host-relay` for forwarded MCP calls.
+    #[command(hide = true)]
+    RunOne,
 }
 
 /// What `serve` prints instead of serving when a person runs it at a terminal.
@@ -132,6 +135,18 @@ pub fn run(args: McpArgs) -> Result<()> {
                 render_tools(&tools, &wording, &mut render::out())
             };
             render::finish(rendered)
+        }
+        McpSubcmd::RunOne => {
+            use std::io::Read as _;
+
+            let mut input = String::new();
+            std::io::stdin()
+                .lock()
+                .read_to_string(&mut input)
+                .context("reading forwarded MCP tool request")?;
+            let output =
+                rimz::mcp_tools::run_one_shot(&input).map_err(|err| anyhow::anyhow!("{err}"))?;
+            render::finish(writeln!(render::out(), "{output}"))
         }
     }
 }

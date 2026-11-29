@@ -1485,6 +1485,7 @@ fn classify_diagnostic(
         | DiagEvent::SubagentPaneBindTimeout { .. }
         | DiagEvent::ProviderStartupExit { .. }
         | DiagEvent::ScopedBindRestoreFailed { .. }
+        | DiagEvent::HostRelayRefused { .. }
         | DiagEvent::SidebarViewRepairFailed { .. }
         | DiagEvent::PaneCacheDivergence { .. }
         | DiagEvent::PresenceRosterStale { .. }

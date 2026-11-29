@@ -1157,6 +1157,12 @@ impl RuntimePaths {
         ))
     }
 
+    /// Host-relay socket owned by one `rimz agents exec` wrapper outside its
+    /// scoped mount view.
+    pub fn host_relay_socket_path(&self, id: &str) -> PathBuf {
+        self.sock_dir.join(format!("relay.{id}.sock"))
+    }
+
     /// Held by a session's room host for its whole life: one host per session.
     pub(crate) fn sidebar_host_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
         self.lock_path(format!(

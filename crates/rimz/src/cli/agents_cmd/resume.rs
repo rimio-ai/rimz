@@ -540,6 +540,14 @@ pub(super) fn resume_lane(
         &rimz::config::MachineConfig::load_lenient(),
     )?;
     let catalog = rimz::agents::LoginCatalog::room_view(&machine_config.accounts).0;
+    let scope = scope.map(|raw| {
+        let path = Path::new(&raw);
+        if path.is_absolute() {
+            rimz::sandbox::map_caller_path(path).display().to_string()
+        } else {
+            raw
+        }
+    });
     let selector = lane_selector(scope, workspace.worktree_root == workspace.project_root);
     let scoped = matches!(selector, LaneResumeSelector::Scope(_));
     let action = match plan_lane_resume(

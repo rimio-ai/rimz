@@ -557,6 +557,8 @@ mod tests {
                     callable: Some(&listed),
                     grant: None,
                 },
+                host_mnt_ns: None,
+                host_relay: None,
             })
             .unwrap();
             let agents = fixture.checkout.join(".agents");

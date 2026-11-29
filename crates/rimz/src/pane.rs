@@ -280,6 +280,7 @@ pub fn command_is_launch_chrome(command: &str) -> bool {
             | "mark"
             | "budget"
             | "exec"
+            | "host-relay"
             | "session-step"
             | "run-command"
             | "auto-continue"

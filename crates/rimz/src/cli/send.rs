@@ -482,7 +482,8 @@ fn compacted_named(label: &str, outcomes: &[DispatchOutcome]) -> String {
 /// Read a prompt file as-is, trimming only the trailing newline an editor adds so
 /// it never lands as a blank composer line before the submit.
 pub(crate) fn read_prompt_file(path: &Path) -> Result<String> {
-    let raw = std::fs::read_to_string(path)
+    let host = rimz::sandbox::map_caller_path(path);
+    let raw = std::fs::read_to_string(&host)
         .with_context(|| format!("reading prompt file `{}`", path.display()))?;
     let text = raw.trim_end_matches(['\r', '\n']);
     if text.is_empty() {

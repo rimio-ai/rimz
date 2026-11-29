@@ -46,6 +46,10 @@ pub struct LaunchPlanInputs<'a> {
     pub agent_shell: Option<&'a Path>,
     pub hibernate: bool,
     pub recorded_system_prompt_digest: Option<&'a str>,
+    /// The host wrapper's mount-namespace id (`RIMZ_HOST_MNT_NS`); absent for `explain`.
+    pub host_mnt_ns: Option<&'a str>,
+    /// The enclosing wrapper's per-launch host relay socket (`RIMZ_HOST_RELAY`); absent for `explain`.
+    pub host_relay: Option<&'a Path>,
 }
 
 pub struct LaunchPlan {
@@ -366,7 +370,7 @@ type ModelResolution = (
 /// which resolves the skill root through those links.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the wrapper's launch inputs plus its two room-side steps, from one caller"
+    reason = "the wrapper's launch inputs plus its two room-side steps and host relay path"
 )]
 pub fn prepare_exec(
     envelope: launch::ExecEnvelope,
@@ -377,8 +381,10 @@ pub fn prepare_exec(
     effective: Option<&LaunchAgents>,
     room_agents: &dyn Fn() -> Result<Vec<crate::agents::AgentState>, String>,
     link_account: impl Fn(&ExecRequest, &ProviderLogin) -> Result<Option<ShareReport>, ShareErr>,
+    host_relay: Option<&Path>,
 ) -> ExecPreparation {
     let ambient_env = crate::agents::ambient_env();
+    let host_mnt_ns = sandbox::current_mount_namespace();
     prepare_exec_in(
         envelope,
         cwd,
@@ -389,12 +395,14 @@ pub fn prepare_exec(
         room_agents,
         link_account,
         &ambient_env,
+        host_mnt_ns.as_deref(),
+        host_relay,
     )
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the wrapper's launch inputs plus its two room-side steps and ambient map"
+    reason = "the wrapper's launch inputs plus its two room-side steps, ambient map, and host relay"
 )]
 fn prepare_exec_in(
     envelope: launch::ExecEnvelope,
@@ -406,6 +414,8 @@ fn prepare_exec_in(
     room_agents: &dyn Fn() -> Result<Vec<crate::agents::AgentState>, String>,
     link_account: impl Fn(&ExecRequest, &ProviderLogin) -> Result<Option<ShareReport>, ShareErr>,
     ambient_env: &BTreeMap<String, String>,
+    host_mnt_ns: Option<&str>,
+    host_relay: Option<&Path>,
 ) -> ExecPreparation {
     let mut link_warnings = Vec::new();
     let mut link_maintenance = None;
@@ -534,6 +544,8 @@ fn prepare_exec_in(
             agent_shell: machine.agents.shell.as_deref(),
             hibernate: machine.agents.hibernate.enabled()
                 && super::hibernate::Admission::read(&runtime).available,
+            host_mnt_ns,
+            host_relay,
         })?;
         Ok((plan, isolation))
     };
@@ -1350,6 +1362,8 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
                     callable: listed.as_deref(),
                     grant: request.skill_grant(),
                 },
+                host_mnt_ns: inputs.host_mnt_ns,
+                host_relay: inputs.host_relay,
             })?;
             if let Some((folder, skills)) = &plan.ungoverned {
                 warnings.push(LaunchPlanWarning::ProjectSkillsUngoverned {
@@ -1772,6 +1786,8 @@ pub mod testkit {
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
             hibernate: false,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         assert_eq!(plan.login.name().as_str(), expected.unwrap_or("default"));

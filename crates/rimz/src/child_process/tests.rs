@@ -570,3 +570,60 @@ fn cleanup_mask_is_inherited_by_workers_and_restored_on_the_caller() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn adopt_inherited_fd_sets_cloexec_and_closes_original_raw_fd() {
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::IntoRawFd as _;
+    use std::os::unix::net::UnixStream;
+
+    let (mut peer, inherited_end) = UnixStream::pair().unwrap();
+    peer.set_nonblocking(true).unwrap();
+    nix::fcntl::fcntl(
+        &inherited_end,
+        nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+    )
+    .unwrap();
+    let raw = inherited_end.into_raw_fd();
+
+    let owned = adopt_inherited_fd(raw).expect("adopt_inherited_fd must succeed");
+    let flags = rustix::io::fcntl_getfd(&owned).unwrap();
+    assert!(
+        flags.contains(rustix::io::FdFlags::CLOEXEC),
+        "adopted fd must carry FD_CLOEXEC, got {flags:?}"
+    );
+    let mut adopted = UnixStream::from(owned);
+    adopted.write_all(b"ok").unwrap();
+    let mut buf = [0u8; 2];
+    peer.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"ok");
+    drop(adopted);
+    assert_eq!(
+        peer.read(&mut [0]).unwrap(),
+        0,
+        "original raw fd stayed open after adopt_inherited_fd succeeded"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn adopt_inherited_fd_leaves_raw_fd_open_on_failure() {
+    use std::io::Read as _;
+    use std::os::fd::IntoRawFd as _;
+    use std::os::unix::net::UnixStream;
+
+    let (mut peer, inherited_end) = UnixStream::pair().unwrap();
+    peer.set_nonblocking(true).unwrap();
+    let raw = inherited_end.into_raw_fd();
+
+    let result = adopt_inherited_fd_with(raw, || Err(io::Error::other("simulated EMFILE")));
+    assert!(result.is_err());
+    let still_open = matches!(peer.read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+    let _ = nix::unistd::close(raw);
+    assert!(
+        still_open,
+        "adopt_inherited_fd closed the inherited raw fd on error"
+    );
+    assert!(adopt_inherited_fd(-1).is_err());
+}

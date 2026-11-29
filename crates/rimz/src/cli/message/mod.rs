@@ -332,7 +332,14 @@ pub fn run(args: MessageArgs, globals: &GlobalFlags) -> Result<()> {
                     "unknown subcommand `{target}`; expected list, show <id>, edit <id>, steer <id>, interrupt <id>, requeue <id>, cancel <id>..., clear [target], or an @agent target"
                 )).into());
             }
-            let piped = if args.send.stdin {
+            let mut send = args.send;
+            if let Some(worktree) = &mut send.worktree {
+                let path = std::path::Path::new(worktree.as_str());
+                if path.is_absolute() {
+                    *worktree = rimz::sandbox::map_caller_path(path).display().to_string();
+                }
+            }
+            let piped = if send.stdin {
                 send::read_stdin_prompt()?
             } else {
                 send::warn_ignored_stdin();
@@ -340,9 +347,9 @@ pub fn run(args: MessageArgs, globals: &GlobalFlags) -> Result<()> {
             };
             let text = args.text.into_iter().collect();
             if args.interrupt {
-                send_message(target, SendKind::Interrupt, args.send, text, piped, globals)
+                send_message(target, SendKind::Interrupt, send, text, piped, globals)
             } else if args.steer {
-                send_message(target, SendKind::Steer, args.send, text, piped, globals)
+                send_message(target, SendKind::Steer, send, text, piped, globals)
             } else {
                 send_message(
                     target,
@@ -354,7 +361,7 @@ pub fn run(args: MessageArgs, globals: &GlobalFlags) -> Result<()> {
                         ttl: args.ttl,
                         unless_prompted: args.unless_prompted,
                     },
-                    args.send,
+                    send,
                     text,
                     piped,
                     globals,

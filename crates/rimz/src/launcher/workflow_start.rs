@@ -102,10 +102,11 @@ pub fn resolve_target(target: &Path) -> Result<Origin> {
         require_script(&dir)?;
         return Ok(Origin::Name(name.to_owned()));
     }
-    if target.is_dir() {
-        require_script(target)?;
+    let mapped = crate::sandbox::map_caller_path(target);
+    if mapped.is_dir() {
+        require_script(&mapped)?;
     }
-    Ok(Origin::Path(std::path::absolute(target)?))
+    Ok(Origin::Path(std::path::absolute(&mapped)?))
 }
 
 /// Who starts a run, as its caller resolved it.

@@ -14,6 +14,7 @@ mod explain;
 mod fork;
 mod hibernate;
 mod history;
+mod host_relay;
 mod idle_compact;
 mod idle_stop;
 mod launch;
@@ -1024,6 +1025,10 @@ enum AgentsSubcmd {
     /// sidecar from its provider's out-of-band source.
     #[command(hide = true)]
     RefreshContext(HelperRequestArgs<LifecycleRefreshRequest>),
+    /// Hidden host-side relay child spawned by `rimz agents exec` for requests
+    /// arriving on `RIMZ_HOST_RELAY`.
+    #[command(hide = true)]
+    HostRelay(host_relay::HostRelayArgs),
 }
 
 fn parse_helper_request<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, String> {
@@ -1166,6 +1171,7 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
         Some(AgentsSubcmd::SuperviseDuty(args)) => return exec::run_supervise_duty(args.request),
         Some(AgentsSubcmd::RefreshUsage(args)) => return run_refresh_usage(args.request),
         Some(AgentsSubcmd::RefreshContext(args)) => return refresh_context::run(args.request),
+        Some(AgentsSubcmd::HostRelay(args)) => return host_relay::run(args),
         Some(AgentsSubcmd::Tune(args)) => return run_tune(args, globals),
         Some(AgentsSubcmd::Budget(args)) => return run_tune(args.into(), globals),
         Some(AgentsSubcmd::List {

@@ -82,6 +82,11 @@ static REAPER_INIT: Mutex<()> = Mutex::new(());
 static REAPER_STARTS: AtomicUsize = AtomicUsize::new(0);
 
 /// Keep cleanup signals pending across an image handoff and out of worker threads.
+///
+/// A thread started, or a child spawned, while this mask is held inherits it:
+/// std's `Command` keeps the parent's signal mask. Unblock before spawning
+/// anything that must receive `SIGINT`, `SIGHUP`, or `SIGTERM`, or unblock at
+/// the child's entry.
 #[cfg(unix)]
 pub struct CleanupSignalMask {
     previous: nix::sys::signal::SigSet,
@@ -124,6 +129,65 @@ impl Drop for CleanupSignalMask {
             tracing::error!(%error, "could not restore cleanup signal mask");
         }
     }
+}
+
+/// Adopt an inherited raw file descriptor as a close-on-exec [`std::os::fd::OwnedFd`]
+/// without `unsafe`, transferring it over a local `SCM_RIGHTS` socket pair.
+///
+/// Closes `inherited` only on success; on error `inherited` remains open so a
+/// caller holding a lease across an exec handoff can keep it alive until
+/// replacement completes, or close it itself.
+#[cfg(unix)]
+pub fn adopt_inherited_fd(inherited: std::os::fd::RawFd) -> io::Result<std::os::fd::OwnedFd> {
+    adopt_inherited_fd_with(inherited, std::os::unix::net::UnixStream::pair)
+}
+
+#[cfg(unix)]
+fn adopt_inherited_fd_with(
+    inherited: std::os::fd::RawFd,
+    make_pair: impl FnOnce() -> io::Result<(
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+    )>,
+) -> io::Result<std::os::fd::OwnedFd> {
+    use std::mem::MaybeUninit;
+    use std::os::fd::AsRawFd as _;
+
+    use nix::sys::socket::{ControlMessage, MsgFlags, sendmsg};
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+
+    #[cfg(target_os = "linux")]
+    let flags = RecvFlags::CMSG_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = RecvFlags::empty();
+
+    let (sender, receiver) = make_pair()?;
+    sendmsg::<()>(
+        sender.as_raw_fd(),
+        &[io::IoSlice::new(&[0])],
+        &[ControlMessage::ScmRights(&[inherited])],
+        MsgFlags::empty(),
+        None,
+    )?;
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    recvmsg(
+        &receiver,
+        &mut [io::IoSliceMut::new(&mut [0])],
+        &mut control,
+        flags,
+    )?;
+    let fd = control
+        .drain()
+        .find_map(|message| match message {
+            RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
+            _ => None,
+        })
+        .ok_or_else(|| io::Error::other("inherited fd was not received"))?;
+    #[cfg(not(target_os = "linux"))]
+    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+    let _ = nix::unistd::close(inherited);
+    Ok(fd)
 }
 
 /// A child whose exit can wake an event-driven supervisor.

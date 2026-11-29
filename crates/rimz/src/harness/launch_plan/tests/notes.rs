@@ -68,6 +68,8 @@ fn a_team_seat_gets_its_checkout_team_run_on_host_and_in_the_sandbox() {
             agent_shell: None,
             hibernate: false,
             recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
         })
         .unwrap();
         let argv = &plan.process().provider_argv;
