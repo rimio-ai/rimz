@@ -515,7 +515,7 @@ fn now(run: &Run<'_>, step: &OpenStep) -> Result<bool> {
 
 /// R2: a booking, under the call's name, so a booking again replaces it.
 fn schedule(run: &Run<'_>, step: &OpenStep) -> Result<bool> {
-    let settled = match run.room.book(run.id, &step.object) {
+    let settled = match run.room.book(run.id, &step.object, step.parent.is_none()) {
         Ok(id) => Settled::Result(to_value(&ScheduleResult { id })),
         Err(reason) => failed(&failure(step, Cause::Invalid, reason)),
     };
@@ -554,7 +554,11 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     let (give_up, skip) = enclosing(record, step);
     // Some: this is a launch step (`begin` matched its block).
     let block = block_of(step).expect("a launch step names its block");
-    match run.room.admit(block, &step.object, &record.checkout, skip) {
+    let root = step.parent.is_none();
+    match run
+        .room
+        .admit(block, &step.object, &record.checkout, skip, root)
+    {
         Admit::Go => {}
         Admit::Hold(reason, _) if give_up.is_some_and(|at| at <= now) => {
             let reason = format!("the room held the launch past its give_up: {reason}");
@@ -603,7 +607,10 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
                 .get(&number)
                 .is_some_and(|open| open.attempt == attempt && open.work == starting)
     };
-    match run.room.launch(block, &step.object, &record.checkout, &pin) {
+    match run
+        .room
+        .launch(block, &step.object, &record.checkout, &pin, root)
+    {
         Launched::Started { launches, handle } => {
             let kept = run.publish(|on_disk, change| {
                 mine(on_disk).then(|| {

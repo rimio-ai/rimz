@@ -240,6 +240,10 @@ fn prepare(
             crate::address::channel_team(&snapshot.agents, channel).map(|team| (channel, team))
         });
     let (layout, team_name, inferred_lane, leader_index) = if let Some((args, _)) = &run_layout {
+        let embedded = args.embedded_workflow.as_deref().map_or(
+            crate::harness::plan::EmbeddedAdmission::None,
+            crate::harness::plan::EmbeddedAdmission::Workflow,
+        );
         let finalized = resolve_finalized_layout(
             snapshot.as_ref(),
             &machine_config,
@@ -253,7 +257,7 @@ fn prepare(
             lane.as_ref(),
             args.launch.name.is_some(),
             Some((store.runtime_paths(), store.paths())),
-            crate::harness::plan::EmbeddedAdmission::None,
+            embedded,
         )?;
         for warning in &finalized.warnings {
             interaction.notice(Notice::LaunchWarning(warning))?;

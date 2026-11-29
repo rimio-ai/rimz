@@ -385,3 +385,22 @@ fn a_resume_owes_an_agent_starter_its_report_again_and_a_task_starter_none() {
         assert_eq!(h.record().report, owed);
     }
 }
+
+#[test]
+fn a_resume_refuses_a_path_workflow_that_gained_embedded_trees() {
+    let h = Harness::new();
+    let dir = h.workflow("flow", "throw new Error('once')");
+    h.start(Origin::Path(dir.clone()));
+    h.failed();
+    std::fs::create_dir_all(dir.join("agents")).unwrap();
+    let err = format!(
+        "{:#}",
+        resume(&h.state, &h.room, &h.id, None, None).unwrap_err()
+    );
+    assert!(
+        err.contains(&dir.display().to_string())
+            && err.contains("agents/")
+            && err.contains("by name"),
+        "expected seal refusal on path resume: {err}"
+    );
+}

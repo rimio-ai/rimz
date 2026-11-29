@@ -2,7 +2,7 @@
 
 A [loop task](./loops.md) runs one command when its trigger fires, and [`rimz agents -p --verify`](./scripting.md#verify-and-retry) re-prompts one agent until a check passes. Those two cover "sweep the PRs every morning" and "fix until the tests pass". They do not cover work in stages that waits on the world between them: keep this PR alive until it merges, launch a fixer each time CI fails, stop after five tries, and hand the failure back to whoever asked. Written as a prompt, that plan lives in one agent's context, and a crashed or compacted agent loses it. Written as a shell `while` loop, it dies with the terminal and cannot wait on a PR for two days.
 
-A workflow writes the plan down as a short JavaScript file, `workflow.js`, in `~/.rimz/workflows/<name>/` or in an installed [pack](../reference/cli/packs.md) as `workflows/<name>/`. Its calls are the same tools an agent holds: `agent` and `team` launch agents, `shell` runs a command, `watch` waits for a condition on the PR, CI, or a usage window, `workflow` runs another workflow inside this one, and `schedule` books a loop task. RimZ records the answer each call gets. When anything changes, it replays the script from its top over those answers, so a run picks up where it was after an agent dies, the terminal closes, or the machine reboots: nothing about the run lives in a process.
+A workflow writes the plan down as a short JavaScript file, `workflow.js`, in `~/.rimz/workflows/<name>/` or in an installed [pack](../reference/cli/packs.md) as `workflows/<name>/`, optionally beside its own `agents/` and `subagents/` [embedded definitions](../reference/definitions.md#workflow-embedded-definitions). Its calls are the same tools an agent holds: `agent` and `team` launch agents, `shell` runs a command, `watch` waits for a condition on the PR, CI, or a usage window, `workflow` runs another workflow inside this one, and `schedule` books a loop task. RimZ records the answer each call gets. When anything changes, it replays the script from its top over those answers, so a run picks up where it was after an agent dies, the terminal closes, or the machine reboots: nothing about the run lives in a process.
 
 This page covers running workflows someone wrote. Writing one is the job of the script's own types: `rimz workflow types` prints them.
 
@@ -73,6 +73,28 @@ A run that ended keeps its home under `owned/workflow-runs/` until [`rimz gc`](.
 ## Start runs from a loop
 
 `rimz loop add <task> --every 1h --workflow land` starts a run of the installed workflow `land` at each fire, as the task's own: the run's ending lands in the task's history, and `rimz loop show` names each run. A script can book such a task itself with its `schedule` call. [Loops](./loops.md) owns triggers and schedules.
+
+## Embedded agent definitions
+
+An installed workflow (`~/.rimz/workflows/<name>/` or a pack's `workflows/<name>/`) can ship private Markdown definitions in its own `agents/` and `subagents/` folders so a workflow's specialized roles do not crowd your machine profile list or collide with your own profile names ([workflow-embedded definitions](../reference/definitions.md#workflow-embedded-definitions)).
+
+For example, a workflow at `~/.rimz/workflows/triage/` can define `~/.rimz/workflows/triage/agents/triager.md`:
+
+```markdown
+---
+description: Classify incoming issues for the triage workflow
+agent: reviewer
+---
+Classify each issue and return the label as JSON.
+```
+
+In `triage/workflow.js`, the root script calls `agent({ profile: 'triager', prompt: '...' })`. RimZ resolves `triager` against `triage`'s embedded definitions first, then falls back to your shared machine profiles (and an embedded definition whose `agent:` names its own file stem inherits the shared profile of that name). Embedded definitions are read live from the installed folder at launch and on relaunch.
+
+Embedded definitions apply only to root-body `agent` calls of an installed workflow started by name:
+
+- Starting a folder that holds `agents/` or `subagents/` by path, or calling such a folder as a nested `workflow` step, is refused; install the folder under `~/.rimz/workflows/` or in a pack and start it by name.
+- A nested `workflow` body resolves only shared profiles.
+- A `team` call binds shared profiles, and a script `schedule` call whose target names an embedded profile is refused because scheduled launches fire outside the run.
 
 ## See also
 

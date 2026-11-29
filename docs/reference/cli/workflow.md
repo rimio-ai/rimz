@@ -1,6 +1,6 @@
 # Workflow CLI
 
-`rimz workflow` starts, reads, and steers the runs of workflow scripts: a `workflow.js` in a workflow directory (`~/.rimz/workflows/<name>/`, an installed [pack](./packs.md)'s `workflows/<name>/`, or any directory or script file a person names), replayed by RimZ over the answers its calls got, so the run lives in its record rather than in any agent's memory. The [workflows guide](../../guide/workflows.md) teaches running one; how the engine decides is [workflow internals](../../internals/harness/workflow.md).
+`rimz workflow` starts, reads, and steers the runs of workflow scripts: a `workflow.js` in a workflow directory (`~/.rimz/workflows/<name>/`, an installed [pack](./packs.md)'s `workflows/<name>/`, or any directory or script file a person names; installed directories may also hold embedded `agents/` and `subagents/` definitions), replayed by RimZ over the answers its calls got, so the run lives in its record rather than in any agent's memory. The [workflows guide](../../guide/workflows.md) teaches running one; how the engine decides is [workflow internals](../../internals/harness/workflow.md).
 
 ```sh
 rimz workflow types                               # TypeScript for a workflow script's globals
@@ -24,8 +24,8 @@ A run is `running` until it ends `done` (the script returned), `failed` (the scr
 
 `run` and `validate` take `<NAME|DIR>`:
 
-- A single path component is a name: the directory of that name under `~/.rimz/workflows/`, else the `workflows/<name>/` an installed pack ships. The home copy wins by name; an excluded pack copy is skipped, and two packs that ship the name refuse with the conflict. A name nothing claims refuses with `<name>: no workflow of that name in <home> or an installed pack`.
-- Anything else is a directory, read as its `workflow.js`, or one script file. A run records the absolute path.
+- A single path component is a name: the directory of that name under `~/.rimz/workflows/`, else the `workflows/<name>/` an installed pack ships. The home copy wins by name; an excluded pack copy is skipped, and two packs that ship the name refuse with the conflict. A name nothing claims refuses with `<name>: no workflow of that name in <home> or an installed pack`. The winning folder may hold [workflow-embedded definitions](../definitions.md#workflow-embedded-definitions) under `agents/` and `subagents/`.
+- Anything else is a directory, read as its `workflow.js`, or one script file. A run records the absolute path. A directory started by path that holds `agents/` or `subagents/` refuses at seal (start or `resume`) with `<dir> holds embedded definition tree(s) ...; install this folder under <home> or in a pack and start it by name`.
 - A directory that holds `workflow.toml` and no `workflow.js` refuses with `<dir>/workflow.toml is a table-format workflow, a format RimZ no longer runs; write its steps as a script in <dir>/workflow.js (`rimz workflow types` prints the globals a script calls)`. A directory with both runs `workflow.js`.
 
 ## Run a workflow
@@ -48,6 +48,7 @@ A start needs an existing room (`rimz start` creates one). Before it writes anyt
 - a start from an agent, or from a loop task, of anything but an installed workflow by name: `<target>: an agent starts only a workflow in <home> or an installed pack, by its name; run this directory from your own shell, or move it there or install its pack` (`a loop task` for a task);
 - a start from an agent past the depth limit ([starters and depth](#starters-and-depth));
 - a RimZ home the detached engine cannot write: it opens the home-wide start lock, `~/.rimz/loops/throttle.lock`, for write without taking it, and exits 1 with `nothing was started` and the cause when the open fails. A read-only home, for example inside a provider's command sandbox, adds `this command cannot write the RimZ home` and the [sandbox remedy](./shell.md#inside-a-providers-command-sandbox). `cancel` and `resume` check the same lock (`nothing was canceled`, `nothing was resumed`).
+- a path directory that holds `agents/` or `subagents/`: `<dir> holds embedded definition tree(s) ...; install this folder under <home> or in a pack and start it by name` (a nested `workflow` call into any directory holding `agents/` or `subagents/` fails its call `invalid` with `embedded definitions work only when the workflow is started directly`);
 - a script that does not load, with its reason, leaving no run home.
 
 Then it creates the run and advances it in this process as far as it goes before it prints:

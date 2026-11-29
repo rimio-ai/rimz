@@ -50,6 +50,7 @@ pub(super) fn seal_root(
         Origin::Path(path) => {
             let path = checkout.join(path);
             if path.is_dir() {
+                refuse_embedded_trees(&path, false).map_err(anyhow::Error::msg)?;
                 (Some(Source::Dir(path.clone())), Some(path), true)
             } else if path.is_file() {
                 let parent = path.parent().map(Path::to_path_buf);
@@ -266,15 +267,18 @@ fn seal_call(at: &Path, dir: &Path, room: &dyn Room, calling: &Calling<'_>) -> R
             },
             Some(Source::Text(text)),
         ),
-        Ok(Source::Dir(path)) => (
-            Sealed {
-                name: "workflow.js".to_owned(),
-                origin_dir: Some(path.clone()),
-                directory: true,
-                refusal: None,
-            },
-            Some(Source::Dir(path)),
-        ),
+        Ok(Source::Dir(path)) => match refuse_embedded_trees(&path, true) {
+            Ok(()) => (
+                Sealed {
+                    name: "workflow.js".to_owned(),
+                    origin_dir: Some(path.clone()),
+                    directory: true,
+                    refusal: None,
+                },
+                Some(Source::Dir(path)),
+            ),
+            Err(refusal) => (refused(refusal), None),
+        },
         Ok(Source::File(path)) => (
             Sealed {
                 name: "workflow.js".to_owned(),
@@ -302,6 +306,39 @@ fn seal_call(at: &Path, dir: &Path, room: &dyn Room, calling: &Calling<'_>) -> R
         sealed => return Ok(sealed?),
     };
     Ok(seal(dir, &refused(refusal), None)?)
+}
+
+/// Refuse a workflow folder that holds `agents/` or `subagents/` when it is not the root of a
+/// run started by installed name.
+fn refuse_embedded_trees(dir: &Path, nested: bool) -> Result<(), String> {
+    let mut trees = Vec::new();
+    if dir.join("agents").is_dir() {
+        trees.push("`agents/`");
+    }
+    if dir.join("subagents").is_dir() {
+        trees.push("`subagents/`");
+    }
+    if trees.is_empty() {
+        return Ok(());
+    }
+    let trees = if trees.len() == 1 {
+        format!("embedded definition tree {}", trees[0])
+    } else {
+        format!("embedded definition trees {}", trees.join(" and "))
+    };
+    if nested {
+        Err(format!(
+            "{} holds {trees}; embedded definitions work only when the workflow is started directly",
+            dir.display()
+        ))
+    } else {
+        let workflows = crate::disk::paths::workflows_dir_under(&crate::disk::paths::agents_home());
+        Err(format!(
+            "{} holds {trees}; install this folder under {} or in a pack and start it by name",
+            dir.display(),
+            workflows.display()
+        ))
+    }
 }
 
 fn seal(dir: &Path, outcome: &Sealed, from: Option<&Source>) -> store::Result<Sealed> {
