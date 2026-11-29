@@ -340,6 +340,9 @@ pub trait Interaction {
     fn notice(&mut self, notice: Notice<'_>) -> anyhow::Result<()>;
 }
 
+/// Answers launch decisions with no terminal to ask: a cross-repo launch, an unmanaged
+/// checkout, and a closed cohort refuse, and every notice is dropped. A caller whose notices
+/// must reach someone passes its own `Interaction`.
 pub struct Unattended;
 
 impl Interaction for Unattended {
