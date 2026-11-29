@@ -283,6 +283,7 @@ Use `proptest` for parsers (TOML override values, agent payloads, framing), seri
 - Capture planned behaviour in the owning doc and add the executable test when the implementation can make it pass. An ignored test standing in for a future product target does not land.
 - A change that deletes a test lists the inputs it covered and carries each into a surviving test, or names the dropped input in the hand-off.
 - A change that turns a refusal or other negative test into a success test keeps a negative case the same code path still has to produce, or names the test that now pins it.
+- A change that extends a negative test adds its new step after the step the test guards, or in a test of its own: a step that changes the state the guarded step reads (a sweep, a cache fill, a lock) makes the rest of the test prove the new step instead.
 
 ## Dependency budget
 
