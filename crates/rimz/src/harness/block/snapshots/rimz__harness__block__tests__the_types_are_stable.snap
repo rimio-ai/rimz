@@ -115,7 +115,7 @@ interface Agent {
   name?: string;
   /**
    * JSON Schema the agent's answer must fit, over `type`, `required`, `properties`,
-   * `enum`, and `items` only. The agent is told to hand it in with `rimz submit`, and the
+   * `enum`, and `items` only. The agent is told how to hand the answer in, and the
    * answer stands in for its last message as its report and the call's result.
    */
   schema?: Record<string, unknown>;

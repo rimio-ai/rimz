@@ -1711,8 +1711,9 @@ pub fn resolve_profile_on_kind(
 /// A profile whose tools carry a `capabilities:` grant, a TOML profile over a Markdown kind
 /// base that writes one included, reaches RimZ's MCP capabilities only through the grant, so a
 /// capability's name in its `skills`, or `rimz` or a capability in its `mcps`, is refused.
-/// `skills` keeps every other skill, a `rimz-*` skill alone included. `rimz-blackboard`, which
-/// no list names, is refused with `BOARD_REFUSAL` in place of the fix to move it.
+/// `skills` keeps every other skill, a `rimz-*` skill alone included. An unlisted capability
+/// (`rimz-blackboard`, `rimz-submit`), which no list names, is refused with its
+/// `unlisted_refusal` in place of the fix to move it.
 fn refuse_rimz_lists_beside_a_grant(resolved: &ResolvedProfile, profile: &str) -> Result<()> {
     refuse_rimz_lists_beside_a_grant_fields(
         resolved.tools.as_ref(),
@@ -1739,24 +1740,20 @@ fn refuse_rimz_lists_beside_a_grant_fields(
         .filter(capability)
         .chain(mcps.filter(|name| *name == "rimz" || capability(name)))
         .collect();
-    // No list may name the board, so its entry goes rather than into the grant.
-    let board: Vec<&str> = rimz
-        .iter()
-        .copied()
-        .filter(|name| {
-            crate::mcp::catalog::Capability::from_name(name)
-                == Some(crate::mcp::catalog::Capability::Blackboard)
-        })
-        .collect();
-    let (named, why) = if board.is_empty() {
-        (
+    // No list may name a RimZ-served capability (`rimz-blackboard`, `rimz-submit`), so its entry
+    // goes rather than into the grant.
+    let unlisted = rimz.iter().copied().find_map(|name| {
+        let capability = crate::mcp::catalog::Capability::from_name(name)?;
+        Some((name, crate::config::unlisted_refusal(capability)?))
+    });
+    let (named, why) = match unlisted {
+        Some((name, refusal)) => (vec![name], format!(", but {refusal}")),
+        None => (
             rimz,
             "; beside `capabilities:` RimZ's MCP capabilities go only in the kind base's \
              `capabilities:`, so list them there instead"
                 .to_owned(),
-        )
-    } else {
-        (board, format!(", but {}", crate::config::BOARD_REFUSAL))
+        ),
     };
     if named.is_empty() {
         return Ok(());

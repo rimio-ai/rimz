@@ -4483,6 +4483,12 @@ fn a_grant_refuses_rimz_names_in_the_resolved_lists_and_the_board_with_its_own_r
          but RimZ serves the board tools to every role seat of a staged team and to no other \
          launch, so drop the entry"
     );
+    assert_eq!(
+        reason("rimz-submit"),
+        "its kind base sets `capabilities:`, and its `skills` or `mcps` list `rimz-submit`, \
+         but RimZ serves `submit` to every launch given an answer schema and to no other launch, \
+         so drop the entry"
+    );
 }
 
 #[test]

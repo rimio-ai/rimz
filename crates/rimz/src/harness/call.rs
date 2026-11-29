@@ -1,7 +1,8 @@
 //! What an `agent` or `team` call asks of its launch beyond opening it: the answer an agent's
-//! `schema` asks for, handed in with `rimz submit`, the stop at the call's `timeout`, and the
-//! close a rest stay books at its first turn end. The record is `store::call`'s, keyed by the
-//! launch, so a workflow run's step reads and writes the same record as a tool call's launch.
+//! `schema` asks for, handed in with the `submit` tool or `rimz submit`, the stop at the call's
+//! `timeout`, and the close a rest stay books at its first turn end. The record is `store::call`'s,
+//! keyed by the launch, so a workflow run's step reads and writes the same record as a tool call's
+//! launch.
 
 use std::time::Duration;
 
@@ -150,37 +151,38 @@ pub enum SubmitErr {
          as your last message"
     )]
     NoSchema,
-    #[error("the answer is not JSON: {0}; nothing was stored")]
-    NotJson(serde_json::Error),
     #[error("the answer does not fit its schema: {0}; nothing was stored")]
     Misfit(String),
     #[error(transparent)]
     Store(#[from] CallStoreErr),
 }
 
-/// Hand in `raw` as the answer of launch `launch_id`: stored once it is JSON that fits the
-/// launch's schema, in place of an earlier answer; refused with nothing stored otherwise.
+/// Hand in `value` as the answer of launch `launch_id`: stored once it fits the launch's schema,
+/// in place of an earlier answer, returning whether it replaced one; refused with nothing stored
+/// otherwise.
 pub fn submit(
     paths: &StatePaths,
     launch_id: &AgentSessionId,
-    raw: &str,
+    value: Value,
     now: Timestamp,
-) -> Result<Value, SubmitErr> {
+) -> Result<bool, SubmitErr> {
     let schema = crate::store::call::load(paths, launch_id)?
         .and_then(|record| record.schema)
         .ok_or(SubmitErr::NoSchema)?;
-    let value: Value = serde_json::from_str(raw).map_err(SubmitErr::NotJson)?;
     if let Some(reason) = crate::harness::block::answer_misfit(&schema, &value) {
         return Err(SubmitErr::Misfit(reason));
     }
     let stored = crate::store::call::update(paths, launch_id, |record| {
+        let replaced = record.answer.is_some();
         record.answer = Some(HandedAnswer {
             value: value.clone(),
             at: now,
         });
-        Some(())
+        Some(replaced)
     })?;
-    stored.map(|_| value).ok_or(SubmitErr::NoSchema)
+    stored
+        .map(|(_, replaced)| replaced)
+        .ok_or(SubmitErr::NoSchema)
 }
 
 /// The JSON text of the answer launch `launch_id` handed in from `since` to `until`: the
@@ -267,9 +269,9 @@ pub fn queue_answer_notice(
 }
 
 const ANSWER_OWED: &str = "Your launcher has no answer for this task yet: your turn ended without \
-`rimz submit`. Hand in the answer as one JSON value that fits the schema in your launch \
-reminder with `rimz submit '<answer>'`, then end your turn. Your session stays open until a turn \
-ends with the answer handed in.";
+submitting one. Hand in the answer as one JSON value that fits the schema in your launch reminder \
+with the `submit` tool (or `rimz submit '<answer>'` if you do not have that tool), then end your \
+turn. Your session stays open until a turn ends with the answer handed in.";
 
 /// Claim the deadline's stop of launch `launch_id` at `now`, once: the record as claimed, or
 /// none when it has no deadline, its deadline has not passed, or an earlier claim took it.
@@ -350,22 +352,18 @@ mod tests {
         let now = Timestamp::now();
         let bare: AgentSessionId = "launch-bare".into();
         assert!(matches!(
-            submit(&paths, &bare, "{}", now),
+            submit(&paths, &bare, serde_json::json!({}), now),
             Err(SubmitErr::NoSchema)
         ));
         crate::store::call::create(&paths, &record(&launch, now)).unwrap();
         assert!(crate::store::call::owes_answer(&paths, &launch).unwrap());
 
-        let misfit = submit(&paths, &launch, r#"{"note": 1}"#, now).unwrap_err();
+        let misfit = submit(&paths, &launch, serde_json::json!({"note": 1}), now).unwrap_err();
         assert_eq!(
             misfit.to_string(),
             "the answer does not fit its schema: `answer` lacks the required `verdict`; \
              nothing was stored"
         );
-        assert!(matches!(
-            submit(&paths, &launch, "not json", now),
-            Err(SubmitErr::NotJson(_))
-        ));
         let later = now + Duration::from_secs(1);
         assert_eq!(
             handed_answer(&paths, &launch, now, later),
@@ -374,7 +372,8 @@ mod tests {
         );
         assert!(crate::store::call::owes_answer(&paths, &launch).unwrap());
 
-        submit(&paths, &launch, r#"{"verdict": "ok"}"#, now).unwrap();
+        let first = submit(&paths, &launch, serde_json::json!({"verdict": "ok"}), now).unwrap();
+        assert!(!first, "first submission does not replace");
         assert_eq!(
             handed_answer(&paths, &launch, now, later).as_deref(),
             Some("{\n  \"verdict\": \"ok\"\n}")
@@ -395,6 +394,30 @@ mod tests {
             "an answer from after the turn ended is a later turn's"
         );
         assert!(!crate::store::call::owes_answer(&paths, &launch).unwrap());
+
+        let misfit_after =
+            submit(&paths, &launch, serde_json::json!({"note": 2}), later).unwrap_err();
+        assert!(
+            matches!(misfit_after, SubmitErr::Misfit(_)),
+            "{misfit_after}"
+        );
+        assert_eq!(
+            handed_answer(&paths, &launch, now, later).as_deref(),
+            Some("{\n  \"verdict\": \"ok\"\n}"),
+            "a misfit after an earlier answer leaves the earlier answer stored"
+        );
+        let second = submit(
+            &paths,
+            &launch,
+            serde_json::json!({"verdict": "revised"}),
+            later,
+        )
+        .unwrap();
+        assert!(second, "second submission replaces the earlier one");
+        assert_eq!(
+            handed_answer(&paths, &launch, now, later).as_deref(),
+            Some("{\n  \"verdict\": \"revised\"\n}")
+        );
     }
 
     #[test]

@@ -536,7 +536,7 @@ pub(crate) struct AgentLaunchArgs {
     )]
     pub(crate) stay: Option<rimz::harness::block::Stay>,
     /// The JSON Schema the agent's answer must fit, inline (`{...}`) or a file path; the agent
-    /// hands the answer in with `rimz submit`.
+    /// hands the answer in with the MCP `submit` tool or `rimz submit`.
     #[arg(long, value_name = "JSON|PATH", conflicts_with_all = ["resume", "continue_cohort"])]
     pub(crate) schema: Option<String>,
     #[arg(skip)]

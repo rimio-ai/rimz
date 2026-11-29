@@ -701,7 +701,7 @@ fn server_always_load(launch: &crate::agents::capabilities::McpLaunch<'_>) -> Op
     match crate::config::server_mark(launch.mcps)? {
         crate::mcp::catalog::LoadMode::Always => Some(true),
         crate::mcp::catalog::LoadMode::Deferred => {
-            let capability_always = launch.always.is_some()
+            let capability_always = !launch.always.is_empty()
                 || entries
                     .iter()
                     .any(|entry| entry.capability().is_some() && entry.mode() == Some(always));

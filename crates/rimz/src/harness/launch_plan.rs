@@ -990,9 +990,23 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
     {
         reminders.routine_rimz = Some((inputs.runtime.prompt_dir(), [tmp.clone(), shared.clone()]));
     }
+    reminders.schema_call = request
+        .identity
+        .launch_id
+        .as_deref()
+        .is_some_and(|launch_id| {
+            let launch_id = crate::ids::AgentSessionId::from(launch_id);
+            crate::store::call::load(inputs.state, &launch_id)
+                .inspect_err(|error| {
+                    tracing::warn!(%launch_id, %error, "could not read call record for launch");
+                })
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.schema.is_some())
+        });
     let capabilities = request.mcp_capabilities(
         &reminders.denied_capabilities(&request),
-        reminders.board_seat(&request),
+        &reminders.forced_capabilities(&request),
     );
     // A kind whose prompt rides an agent file takes a passed server only inside the file,
     // which only a fresh launch with a composed prompt writes; a kind that serves from the
@@ -1244,6 +1258,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
             let mcps = request.mcp_list();
             // Impossible: `agents::conformance::agent_file_matcher_comes_with_an_agent_file`
             // pins that every adapter whose matcher is AgentFile renders an agent file.
+            let up_front = reminders.up_front(&request);
             let file = adapter
                 .agent_file(&crate::agents::AgentFileInput {
                     profile: request.identity.params.profile.as_deref(),
@@ -1261,7 +1276,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
                         rendered_tools: request.tools.as_deref(),
                         code_mode: request.identity.params.code_mode,
                         served: &reminders.mcp_served(&request),
-                        always: reminders.up_front(&request),
+                        always: &up_front,
                     },
                 })
                 .expect("an agent-file prompt matcher comes with its adapter's agent file")

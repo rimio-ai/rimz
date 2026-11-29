@@ -585,7 +585,8 @@ impl McpEdit {
                 })
                 .and_then(crate::config::McpName::mode)
                 .or_else(|| {
-                    (capability.is_some() && capability == launch.always)
+                    capability
+                        .is_some_and(|capability| launch.always.contains(&capability))
                         .then_some(LoadMode::Always)
                 })
                 .or_else(|| {

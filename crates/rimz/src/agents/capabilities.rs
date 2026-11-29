@@ -61,8 +61,7 @@ enum Mark {
         entry: crate::config::McpName,
         key: &'static str,
     },
-    /// The `always` a staged team's role seat gives a capability no list marks
-    /// ([`McpLaunch::always`]).
+    /// The `always` load RimZ gives a forced capability no list marks (`McpLaunch::always`).
     UpFront(crate::mcp::catalog::Capability),
 }
 
@@ -99,11 +98,19 @@ impl std::fmt::Display for UnappliedMark {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.mark {
             Mark::Entry { entry, key } => write!(f, "the {key} entry `{entry}`")?,
-            Mark::UpFront(capability) => write!(
-                f,
-                "the `always` load a staged team's role seat gives `{}`",
-                capability.name()
-            )?,
+            Mark::UpFront(capability) => match capability {
+                crate::mcp::catalog::Capability::Blackboard => write!(
+                    f,
+                    "the `always` load a staged team's role seat gives `{}`",
+                    capability.name()
+                )?,
+                crate::mcp::catalog::Capability::Submit => write!(
+                    f,
+                    "the `always` load a launch with an answer schema gives `{}`",
+                    capability.name()
+                )?,
+                _ => write!(f, "the `always` load RimZ gives `{}`", capability.name())?,
+            },
         }
         write!(f, " is not applied: {}", self.reason)
     }
@@ -128,10 +135,10 @@ pub struct McpLaunch<'a> {
     /// Each capability RimZ's server serves the launch, with its load mark; empty when it
     /// serves none.
     pub served: &'a [crate::mcp::launch_env::Served],
-    /// A served capability the launch loads up front though no list marks it
+    /// Each served capability the launch loads up front though no list marks it
     /// (`LaunchReminders::up_front`); a provider that cannot load one capability up front leaves
     /// it as the server loads.
-    pub always: Option<crate::mcp::catalog::Capability>,
+    pub always: &'a [crate::mcp::catalog::Capability],
 }
 
 impl McpLaunch<'_> {
@@ -145,6 +152,8 @@ impl McpLaunch<'_> {
             .filter_map(|entry| Some((entry.capability()?, entry.mode()?)))
             .chain(
                 self.always
+                    .iter()
+                    .copied()
                     .map(|capability| (capability, crate::mcp::catalog::LoadMode::Always)),
             )
             .flat_map(|(capability, mode)| {
@@ -202,14 +211,15 @@ impl McpLaunch<'_> {
                 };
                 Some(self.unapplied(entry, reason))
             })
-            .chain(
-                served_reason
-                    .zip(self.always)
-                    .map(|(reason, capability)| UnappliedMark {
+            .chain(served_reason.into_iter().flat_map(|reason| {
+                self.always
+                    .iter()
+                    .copied()
+                    .map(move |capability| UnappliedMark {
                         mark: Mark::UpFront(capability),
                         reason: reason.to_owned(),
-                    }),
-            )
+                    })
+            }))
             .collect()
     }
 }

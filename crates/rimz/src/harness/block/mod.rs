@@ -252,7 +252,7 @@ pub struct Agent {
     #[serde(default)]
     pub stay: Stay,
     /// JSON Schema the agent's answer must fit, over `type`, `required`, `properties`,
-    /// `enum`, and `items` only. The agent is told to hand it in with `rimz submit`, and the
+    /// `enum`, and `items` only. The agent is told how to hand the answer in, and the
     /// answer stands in for its last message as its report and the call's result.
     pub schema: Option<Map<String, Value>>,
     /// Stop the agent this long after its launch (`90m`, `2h`, `3d`), staying or not: its

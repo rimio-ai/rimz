@@ -25,6 +25,7 @@ mod schedule;
 mod start;
 mod stop;
 mod subagent;
+mod submit;
 mod tasks;
 mod wait;
 mod workflow;
@@ -113,6 +114,7 @@ impl Runner for Tools {
             Call::Notes(args) => notes::add(self, args),
             Call::BlackboardFlip(args) => blackboard::flip(self, &args),
             Call::BlackboardRecord(args) => blackboard::record(self, &args),
+            Call::Submit(args) => submit::submit(self, &args),
             Call::Guide(_) => Err(Failure::new("the server answers guide itself")),
         };
         answered.unwrap_or_else(Answer::Failure)

@@ -6114,6 +6114,8 @@ allowed-dependencies = [
     "mcp::wording",
     "mux::domain",
     "sandbox",
+    # Compile reads a launch's call record to serve `rimz-submit` when it carries a schema.
+    "store::call",
     # Compile reads a launch's workflow step pin from its run record.
     "store::run",
     "workspace",
