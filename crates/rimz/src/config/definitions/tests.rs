@@ -8207,7 +8207,7 @@ fn a_parent_row_of_the_same_toml_file_holds_its_own_list() {
     let root = fixture();
     let config = root.path().join("project/config.toml");
     let mut parent = synthetic_fm("claude", None);
-    parent.tools = Some(vec!["Bash".to_owned(), "AskUserQuestion".to_owned()]);
+    parent.tools = Some(vec!["Bash".to_owned(), "Agent".to_owned()]);
     let child = synthetic_fm("parent", None);
     let loaded = resolve_synthetic_rows(
         root.path(),
@@ -8226,9 +8226,9 @@ fn a_parent_row_of_the_same_toml_file_holds_its_own_list() {
             .map(|win| win.message)
             .collect::<Vec<_>>(),
         [format!(
-            "{config} lists `AskUserQuestion` in `tools:` and gets `rimz-ask` from RimZ's \
-             default (no `mcps`); using the native question tool. To ask through RimZ instead, \
-             remove `AskUserQuestion` from `tools:` in {config} (`tools: [Bash, AskUserQuestion]` \
+            "{config} lists `Agent` in `tools:` and gets `rimz-subagents` from RimZ's \
+             default (no `mcps`); using native delegation. To delegate through RimZ instead, \
+             remove `Agent` from `tools:` in {config} (`tools: [Bash, Agent]` \
              becomes `tools: [Bash]`)"
         )]
     );
@@ -9003,11 +9003,11 @@ fn an_agent_override_from_a_kind_base_onto_a_kind_on_the_built_in_base_takes_tha
     assert_eq!((bare.system_prompt_file, bare.tools), (None, None));
 }
 
-/// A named native tool outranks a blanket RimZ grant: the definition loads, `rimz` grants every
-/// capability but the one its list names the native tool for, and the definition warns naming
-/// each side's file, with a before and after line only where the entry to drop is in its own
-/// file. Two named entries refuse, naming both files. A subagent definition, which never keeps
-/// either native tool, is not warned.
+/// A named `Agent` tool outranks a blanket RimZ grant: the definition loads and warns naming each
+/// side's file, with a before and after line only where the entry to drop is in its own file. Two
+/// named entries for delegation refuse, naming both files. A subagent definition, which never keeps
+/// native delegation, is not warned. `ask` and `AskUserQuestion` never contest `rimz-ask` or a
+/// blanket grant: both load with no warning and `rimz` grants `rimz-ask` beside `ask`.
 #[test]
 fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     use crate::mcp::catalog::Capability;
@@ -9031,6 +9031,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
             .map(|win| (win.capability, win.message))
             .collect()
     };
+    // `ask` beside `rimz` grants both `AskUserQuestion` and `rimz-ask`, with no warning.
     definition(
         root.path(),
         "agents/probe.md",
@@ -9047,21 +9048,24 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
         [Capability::Ask, Capability::Lsp].map(|capability| grant
             .iter()
             .any(|entry| entry.capability() == Some(capability))),
-        [false, true]
+        [true, true]
     );
     assert!(grant.iter().any(crate::config::RimzEntry::is_server));
-    assert_eq!(
-        wins("probe"),
-        [(
-            Capability::Ask,
-            format!(
-                "{probe} lists `ask` in `capabilities:` and gets `rimz-ask` from `rimz` in \
-                 `capabilities:`; using the native question tool. To ask through RimZ instead, \
-                 remove `ask` from `capabilities:` in {probe} (`capabilities: [read, ask, rimz]` \
-                 becomes `capabilities: [read, rimz]`)"
-            )
-        )]
-    );
+    assert_eq!(wins("probe"), []);
+    // `ask` or `AskUserQuestion` beside named `rimz-ask` loads with no warning or refusal.
+    for fields in [
+        "capabilities: [read, ask, rimz-ask]",
+        "tools: [Bash, AskUserQuestion]\nmcps: ['*', rimz-ask]",
+        "tools: [Bash, AskUserQuestion, Skill]\nskills: [rimz-ask]",
+    ] {
+        definition(
+            root.path(),
+            "agents/probe.md",
+            &format!("model: astra\n{fields}"),
+            "",
+        );
+        assert_eq!(wins("probe"), [], "{fields}");
+    }
     for (mcps, source) in [
         ("", "RimZ's default (no `mcps`)"),
         ("\nmcps: ['*']", "`*` in `mcps:`"),
@@ -9075,45 +9079,18 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
         );
         assert_eq!(
             wins("probe"),
-            [
-                (
-                    Capability::Subagents,
-                    format!(
-                        "{probe} lists `Agent` in `tools:` and gets `rimz-subagents` from \
-                         {source}; using native delegation. To delegate through RimZ instead, \
-                         remove `Agent` from `tools:` in {probe} (`tools: [Bash, \
-                         AskUserQuestion, Agent]` becomes `tools: [Bash, AskUserQuestion]`)"
-                    )
-                ),
-                (
-                    Capability::Ask,
-                    format!(
-                        "{probe} lists `AskUserQuestion` in `tools:` and gets `rimz-ask` from \
-                         {source}; using the native question tool. To ask through RimZ instead, \
-                         remove `AskUserQuestion` from `tools:` in {probe} (`tools: [Bash, \
-                         AskUserQuestion, Agent]` becomes `tools: [Bash, Agent]`)"
-                    )
-                ),
-            ]
+            [(
+                Capability::Subagents,
+                format!(
+                    "{probe} lists `Agent` in `tools:` and gets `rimz-subagents` from \
+                     {source}; using native delegation. To delegate through RimZ instead, \
+                     remove `Agent` from `tools:` in {probe} (`tools: [Bash, \
+                     AskUserQuestion, Agent]` becomes `tools: [Bash, AskUserQuestion]`)"
+                )
+            )]
         );
     }
     for (fields, message) in [
-        (
-            "capabilities: [read, ask, rimz-ask]",
-            format!(
-                "lists `ask` in `capabilities:` and names `rimz-ask` in `capabilities:`; each \
-                 says how this seat asks, so keep the one it uses: remove `ask` from \
-                 `capabilities:` in {probe}, or remove `rimz-ask` from `capabilities:` in {probe}"
-            ),
-        ),
-        (
-            "tools: [Bash, AskUserQuestion]\nmcps: ['*', rimz-ask]",
-            "lists `AskUserQuestion` in `tools:` and names `rimz-ask` in `mcps:`".to_owned(),
-        ),
-        (
-            "tools: [Bash, AskUserQuestion, Skill]\nskills: [rimz-ask]",
-            "lists `AskUserQuestion` in `tools:` and names `rimz-ask` in `skills:`".to_owned(),
-        ),
         (
             "tools: [Bash, Agent]\nmcps: [rimz-subagents]",
             "lists `Agent` in `tools:` and names `rimz-subagents` in `mcps:`".to_owned(),
@@ -9155,51 +9132,51 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/parent.md",
-        "model: astra\ncapabilities: [read, ask, rimz]",
+        "model: astra\ntools: [Read, Agent]\nmcps: [rimz]",
         "",
     );
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: parent\ncapabilities: [+bash]",
+        "agent: parent\ntools: [+Bash]",
         "",
     );
     assert_eq!(
         wins("probe"),
         [(
-            Capability::Ask,
+            Capability::Subagents,
             format!(
-                "{parent} lists `ask` in `capabilities:` and gets `rimz-ask` from `rimz` in \
-                 `capabilities:`; using the native question tool. To ask through RimZ instead, \
-                 remove `ask` from `capabilities:` in {parent}"
+                "{parent} lists `Agent` in `tools:` and gets `rimz-subagents` from `rimz` in \
+                 `mcps:`; using native delegation. To delegate through RimZ instead, remove \
+                 `Agent` from `tools:` in {parent}"
             )
         )]
     );
     definition(
         root.path(),
         "agents/parent.md",
-        "model: astra\ncapabilities: [read, ask]",
+        "model: astra\ntools: [Read, Agent]\nmcps: []",
         "",
     );
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: parent\ncapabilities: [+rimz-ask]",
+        "agent: parent\nmcps: [+rimz-subagents]",
         "",
     );
     error(
         root.path(),
         &format!(
-            "lists `ask` in `capabilities:` of {parent} and names `rimz-ask` in \
-             `capabilities:`; each says how this seat asks, so keep the one it uses: remove `ask` \
-             from `capabilities:` in {parent}, or delete the `capabilities:` line in {probe}"
+            "lists `Agent` in `tools:` of {parent} and names `rimz-subagents` in \
+             `mcps:`; each says how this seat delegates, so keep the one it uses: remove `Agent` \
+             from `tools:` in {parent}, or delete the `mcps:` line in {probe}"
         ),
     );
     std::fs::remove_file(root.path().join("agents/parent.md")).unwrap();
     write(
         root.path(),
         "agents/codex.md",
-        "---\ndescription: Foundation.\ntools: [Bash, AskUserQuestion]\n---\nBase.",
+        "---\ndescription: Foundation.\ntools: [Bash, Agent]\n---\nBase.",
     );
     definition(
         root.path(),
@@ -9210,11 +9187,11 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     assert_eq!(
         wins("probe"),
         [(
-            Capability::Ask,
+            Capability::Subagents,
             format!(
-                "{base} lists `AskUserQuestion` in `tools:` and gets `rimz-ask` from `*` in \
-                 `mcps:` of {probe}; using the native question tool. To ask through RimZ instead, \
-                 remove `AskUserQuestion` from `tools:` in {base}"
+                "{base} lists `Agent` in `tools:` and gets `rimz-subagents` from `*` in \
+                 `mcps:` of {probe}; using native delegation. To delegate through RimZ instead, \
+                 remove `Agent` from `tools:` in {base}"
             )
         )]
     );
@@ -9232,7 +9209,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "subagents/child.md",
-        "model: astra\ncapabilities: [read, ask, rimz]",
+        "model: astra\ntools: [Read, Agent]",
         "",
     );
     assert_eq!(wins("child"), []);
@@ -9241,7 +9218,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     for (fields, claimed) in [
         (
             "agent: pi\ntools: [Read, AskUserQuestion, Agent]",
-            vec![Capability::Ask],
+            Vec::new(),
         ),
         (
             "agent: pi\ntools: [Read, Agent]\nmcps: []\nsubagents: []",
@@ -9298,37 +9275,33 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/parent.md",
-        "model: astra\ncapabilities: [read, rimz]",
+        "model: astra\ntools: [Read]\nmcps: [rimz]",
         "",
     );
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: parent\ncapabilities: [+ask]",
+        "agent: parent\ntools: [+Agent]",
         "",
     );
     assert_eq!(
         wins("probe"),
         [(
-            Capability::Ask,
+            Capability::Subagents,
             format!(
-                "{probe} lists `ask` in `capabilities:` and gets `rimz-ask` from `rimz` in \
-                 `capabilities:` of {parent}; using the native question tool. To ask through RimZ \
-                 instead, delete the `capabilities:` line in {probe}"
+                "{probe} lists `Agent` in `tools:` and gets `rimz-subagents` from `rimz` in \
+                 `mcps:` of {parent}; using native delegation. To delegate through RimZ \
+                 instead, delete the `tools:` line in {probe}"
             )
         )]
     );
     std::fs::remove_file(root.path().join("agents/parent.md")).unwrap();
     // A blanket that reaches the capability neither served nor as a callable skill warns nothing.
     for (fields, server, warned) in [
-        ("tools: [Bash, AskUserQuestion]", false, false),
-        ("tools: [Bash, AskUserQuestion, Skill]", false, true),
-        (
-            "tools: [Bash, AskUserQuestion, Skill]\nskills: []",
-            false,
-            false,
-        ),
-        ("tools: [Bash, AskUserQuestion]", true, true),
+        ("tools: [Bash, Agent]", false, false),
+        ("tools: [Bash, Agent, Skill]", false, true),
+        ("tools: [Bash, Agent, Skill]\nskills: []", false, false),
+        ("tools: [Bash, Agent]", true, true),
     ] {
         definition(
             root.path(),
@@ -9348,7 +9321,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     write(
         root.path(),
         "agents/codex.md",
-        "---\ndescription: Foundation.\ncapabilities: [read, ask, rimz]\n---\nBase.",
+        "---\ndescription: Foundation.\ntools: [Read, Agent]\n---\nBase.",
     );
     definition(
         root.path(),
@@ -9359,12 +9332,45 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     assert_eq!(
         wins("codex"),
         [(
-            Capability::Ask,
+            Capability::Subagents,
             format!(
-                "{base} lists `ask` in `capabilities:` and gets `rimz-ask` from `rimz` in \
-                 `capabilities:`; using the native question tool. To ask through RimZ instead, \
-                 remove `ask` from `capabilities:` in {base} (`capabilities: [read, ask, rimz]` \
-                 becomes `capabilities: [read, rimz]`)"
+                "{base} lists `Agent` in `tools:` and gets `rimz-subagents` from RimZ's default \
+                 (no `mcps`); using native delegation. To delegate through RimZ instead, remove \
+                 `Agent` from `tools:` in {base} (`tools: [Read, Agent]` becomes `tools: [Read]`)"
+            )
+        )]
+    );
+    // A `+` `tools:` list stays pending past a `capabilities:` parent and merges onto the kind
+    // base, so the holder walk stops at `capabilities:` rather than blaming an ancestor's
+    // shadowed `tools:` list.
+    let gp = path("agents/gp.md");
+    definition(
+        root.path(),
+        "agents/gp.md",
+        "model: astra\ntools: [Read, Agent]",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/parent.md",
+        "agent: gp\ncapabilities: [read]",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/probe.md",
+        "agent: parent\ntools: [+Bash]",
+        "",
+    );
+    assert_eq!(
+        wins("probe"),
+        [(
+            Capability::Subagents,
+            format!(
+                "one of {probe}, {parent}, {gp}, {base} lists `Agent` in `tools:` and gets \
+                 `rimz-subagents` from RimZ's default (no `mcps`); using native delegation. To \
+                 delegate through RimZ instead, remove `Agent` from `tools:` in one of {probe}, \
+                 {parent}, {gp}, {base}"
             )
         )]
     );
@@ -9372,16 +9378,15 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     assert_eq!(
         launch_warning(
             "codex",
-            Capability::Ask,
-            "`rimz` in `capabilities:`",
-            true,
+            Capability::Subagents,
+            "`rimz` in `mcps:`",
             None,
             Some(Path::new(&base)),
         ),
         format!(
-            "this launch lists `ask` in `capabilities:` and gets `rimz-ask` from `rimz` in \
-             `capabilities:`; using the native question tool. To ask through RimZ instead, remove \
-             `ask` from `capabilities:` in the launch's profile or {base}"
+            "this launch lists `Agent` in `tools:` and gets `rimz-subagents` from `rimz` in \
+             `mcps:`; using native delegation. To delegate through RimZ instead, remove `Agent` \
+             from `tools:` in the launch's profile or {base}"
         )
     );
 }

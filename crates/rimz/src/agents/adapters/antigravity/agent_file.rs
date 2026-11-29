@@ -265,14 +265,21 @@ mod tests {
         }
     }
 
-    /// A launch that reaches `rimz-ask` grants no `ask_question`, listed or by default.
+    /// A launch whose native question tool is withheld grants no `ask_question`, listed or by
+    /// default; a launch that keeps it gets `ask_question` when listed or by default.
     #[test]
-    fn a_launch_reaching_rimz_ask_grants_no_native_question_tool() {
+    fn a_denied_launch_grants_no_native_question_tool() {
         let listed = bases(&["AskUserQuestion", "Read"]);
         assert_eq!(file_tools(Some(&listed), true, false), vec!["read_file"]);
+        assert_eq!(
+            file_tools(Some(&listed), true, true),
+            vec!["ask_question", "read_file"]
+        );
         let defaults = file_tools(None, true, false);
         assert!(!defaults.contains(&"ask_question"), "{defaults:?}");
         assert_eq!(defaults.len(), DEFAULT_TOOLS.len() - 1, "{defaults:?}");
+        let kept = file_tools(None, true, true);
+        assert!(kept.contains(&"ask_question"), "{kept:?}");
     }
 
     /// The two MCP keys for each limiting list, inside the hashed part, whether or not the

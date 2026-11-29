@@ -4196,9 +4196,8 @@ fn machine_config_names_a_definition_whose_native_tool_wins() {
         definition_warnings: vec![
             DefinitionWarning {
                 path: "/home/eddie/.rimz/agents/coder.md".to_owned(),
-                message: "/home/eddie/.rimz/agents/coder.md lists `ask` in `capabilities:` and \
-                          gets `rimz-ask` from `rimz` in `capabilities:`; using the native \
-                          question tool"
+                message: "/home/eddie/.rimz/agents/coder.md lists `Agent` in `tools:` and gets \
+                          `rimz-subagents` from `*` in `mcps:`; using native delegation"
                     .to_owned(),
             },
             DefinitionWarning {
@@ -4210,9 +4209,8 @@ fn machine_config_names_a_definition_whose_native_tool_wins() {
             },
             DefinitionWarning {
                 path: "/home/eddie/.rimz/agents/reviewer.md".to_owned(),
-                message: "/home/eddie/.rimz/agents/coder.md lists `ask` in `capabilities:` and \
-                          gets `rimz-ask` from `rimz` in `capabilities:`; using the native \
-                          question tool"
+                message: "/home/eddie/.rimz/agents/coder.md lists `Agent` in `tools:` and gets \
+                          `rimz-subagents` from `*` in `mcps:`; using native delegation"
                     .to_owned(),
             },
         ],
@@ -4224,10 +4222,10 @@ fn machine_config_names_a_definition_whose_native_tool_wins() {
     });
     assert!(out.contains("all present files parse"), "{out}");
     assert!(
-        out.contains("lists `ask` in `capabilities:` and gets `rimz-ask` from `rimz`"),
+        out.contains("lists `Agent` in `tools:` and gets `rimz-subagents` from `*`"),
         "{out}"
     );
-    assert_eq!(out.matches("lists `ask`").count(), 1, "{out}");
+    assert_eq!(out.matches("from `*`").count(), 1, "{out}");
     assert!(out.contains("2 warnings"), "{out}");
     let summary = out
         .lines()

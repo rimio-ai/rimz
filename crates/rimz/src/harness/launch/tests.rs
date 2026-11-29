@@ -1345,10 +1345,10 @@ fn native_delegation_matches_catalog_and_skills_on_every_action() {
 }
 
 /// A launch that reaches `rimz-ask`, its `ask` tool served or its skill callable and on disk,
-/// has the provider's own question tool switched off on every action; one that reaches neither
-/// keeps it.
+/// keeps the provider's own question picker on every action; a launched subagent loses it on
+/// every action.
 #[test]
-fn native_ask_is_withheld_where_rimz_ask_is_reached_on_every_action() {
+fn native_ask_stays_beside_rimz_ask_on_every_action() {
     let mut actual = Vec::new();
     let mut expected = Vec::new();
     for kind in ["claude", "codex"] {
@@ -1366,60 +1366,64 @@ fn native_ask_is_withheld_where_rimz_ask_is_reached_on_every_action() {
                 extra_args: Vec::new(),
             },
         ] {
-            for tool in [false, true] {
-                for (on_disk, skills, listed) in [
-                    (false, None, true),
-                    (true, None, true),
-                    (true, Some(vec!["rimz-ask"]), true),
-                    (true, Some(vec!["commit"]), false),
-                ] {
-                    let mut invocation = request(kind, action.clone());
-                    invocation.skills = skills
-                        .map(|names| names.iter().map(|name| name.parse().unwrap()).collect());
-                    let process = compile_agent_process_with_extra_env(
-                        None,
-                        Path::new("/checkout"),
-                        &invocation,
-                        Path::new("/checkout"),
-                        &BTreeMap::new(),
-                        &LaunchReminders {
-                            mcp_server: tool.then(|| ("/bin/rimz".into(), Vec::new())),
-                            rimz_skills: if on_disk {
-                                ["rimz-ask".to_owned()].into()
-                            } else {
-                                BTreeSet::new()
+            for subagent in [false, true] {
+                for tool in [false, true] {
+                    for (on_disk, skills) in [
+                        (false, None),
+                        (true, None),
+                        (true, Some(vec!["rimz-ask"])),
+                        (true, Some(vec!["commit"])),
+                    ] {
+                        let mut invocation = request(kind, action.clone());
+                        invocation.subagent = subagent;
+                        invocation.skills = skills
+                            .map(|names| names.iter().map(|name| name.parse().unwrap()).collect());
+                        let process = compile_agent_process_with_extra_env(
+                            None,
+                            Path::new("/checkout"),
+                            &invocation,
+                            Path::new("/checkout"),
+                            &BTreeMap::new(),
+                            &LaunchReminders {
+                                mcp_server: tool.then(|| ("/bin/rimz".into(), Vec::new())),
+                                rimz_skills: if on_disk {
+                                    ["rimz-ask".to_owned()].into()
+                                } else {
+                                    BTreeSet::new()
+                                },
+                                ..LaunchReminders::default()
                             },
-                            ..LaunchReminders::default()
-                        },
-                    )
-                    .unwrap();
-                    let argv = &process.provider_argv;
-                    let disabled = if kind == "claude" {
-                        argv.iter()
-                            .rposition(|arg| arg == "--disallowedTools")
-                            .is_some_and(|flag| {
-                                argv[flag + 1..]
-                                    .iter()
-                                    .take_while(|arg| !arg.starts_with('-'))
-                                    .any(|arg| arg == "AskUserQuestion")
+                        )
+                        .unwrap();
+                        let argv = &process.provider_argv;
+                        let disabled = if kind == "claude" {
+                            argv.iter()
+                                .rposition(|arg| arg == "--disallowedTools")
+                                .is_some_and(|flag| {
+                                    argv[flag + 1..]
+                                        .iter()
+                                        .take_while(|arg| !arg.starts_with('-'))
+                                        .any(|arg| arg == "AskUserQuestion")
+                                })
+                        } else {
+                            [
+                                "features.default_mode_request_user_input",
+                                "tools.experimental_request_user_input.enabled",
+                            ]
+                            .iter()
+                            .all(|key| {
+                                argv.windows(2).any(|args| {
+                                    args[0] == "-c" && args[1] == format!("{key}=false")
+                                })
                             })
-                    } else {
-                        [
-                            "features.default_mode_request_user_input",
-                            "tools.experimental_request_user_input.enabled",
-                        ]
-                        .iter()
-                        .all(|key| {
-                            argv.windows(2)
-                                .any(|args| args[0] == "-c" && args[1] == format!("{key}=false"))
-                        })
-                    };
-                    let case = format!(
-                        "{kind} {action:?} tool={tool} on_disk={on_disk} skills={:?}",
-                        invocation.skills
-                    );
-                    actual.push((case.clone(), disabled));
-                    expected.push((case, tool || (on_disk && listed)));
+                        };
+                        let case = format!(
+                            "{kind} {action:?} subagent={subagent} tool={tool} on_disk={on_disk} skills={:?}",
+                            invocation.skills
+                        );
+                        actual.push((case.clone(), disabled));
+                        expected.push((case, subagent));
+                    }
                 }
             }
         }
@@ -1428,7 +1432,7 @@ fn native_ask_is_withheld_where_rimz_ask_is_reached_on_every_action() {
 }
 
 /// A team seat other than the leader and any launched subagent are served no `ask` tool and lose
-/// their native question tool; the leader keeps `ask` and loses the native tool.
+/// their native question tool; the leader keeps both `ask` and the native tool.
 #[test]
 fn only_the_team_leader_seat_reaches_rimz_ask() {
     let reminders = LaunchReminders {
@@ -1458,7 +1462,7 @@ fn only_the_team_leader_seat_reaches_rimz_ask() {
     assert_eq!(
         actual,
         [
-            ("planner", false, true, true),
+            ("planner", false, true, false),
             ("coder", false, false, true),
             ("planner", true, false, true),
             ("coder", true, false, true),
@@ -5084,11 +5088,11 @@ fn a_scoped_preflight_refuses_a_listed_skill_its_view_lacks() {
     );
 }
 
-/// A launch whose tools list names a capability's native tool, while RimZ reaches the capability
-/// only through a blanket grant (`rimz` in its grant, `mcps` holding `*` or `rimz`, or no
-/// `mcps`), keeps the native tool and is neither served the capability's MCP tools nor offered
-/// its skill, on every action. A named RimZ entry or no tools list keeps RimZ winning with the
-/// native tool switched off. Pi, which has no `Agent` tool, claims only the question.
+/// A launch whose tools list names `Agent`, while RimZ reaches `rimz-subagents` only through a
+/// blanket grant (`mcps` holding `*` or `rimz`, or no `mcps`), keeps native delegation and is
+/// neither served `rimz-subagents` nor offered its skill, on every action; a named RimZ entry or
+/// no tools list keeps RimZ winning with `Agent` switched off. `AskUserQuestion` never contests
+/// `rimz-ask`: both stay on every action. Pi, which has no `Agent` tool, yields neither.
 #[test]
 fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
     use crate::harness::subagent_policy::{
@@ -5109,10 +5113,9 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
         }])),
         ..LaunchReminders::default()
     };
-    // `capabilities: [read, ask, rimz]` lowers to every capability but `rimz-ask`, then `rimz`.
-    let all_but_ask: Vec<crate::config::RimzEntry> = Capability::ALL
+    // `capabilities: [read, ask, rimz]` grants every listed capability, `rimz-ask` included, then `rimz`.
+    let all_with_ask: Vec<crate::config::RimzEntry> = Capability::LISTED
         .into_iter()
-        .filter(|capability| *capability != Capability::Ask)
         .map(|capability| crate::config::RimzEntry::new(capability, None))
         .chain([crate::config::RimzEntry::server(None)])
         .collect();
@@ -5137,17 +5140,17 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
             "capabilities rimz",
             Some(["Read", "AskUserQuestion", "Skill"].as_slice()),
             None,
-            Some(all_but_ask),
+            Some(all_with_ask),
             (true, false),
         ),
         (
-            "named rimz-ask",
-            Some(["Bash", "AskUserQuestion", "Skill"].as_slice()),
-            Some(["*", "rimz-ask"].as_slice()),
+            "named rimz-subagents",
+            Some(["Bash", "AskUserQuestion", "Agent", "Skill"].as_slice()),
+            Some(["*", "rimz-subagents"].as_slice()),
             None,
-            (false, false),
+            (true, false),
         ),
-        ("no lists", None, None, None, (false, false)),
+        ("no lists", None, None, None, (true, false)),
     ];
     let mut actual = Vec::new();
     let mut expected = Vec::new();
@@ -5223,7 +5226,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
                     reach(Capability::Ask),
                     reach(Capability::Subagents),
                 ));
-                expected.push((case, kept, (!kept.0, !kept.0), (!kept.1, !kept.1)));
+                expected.push((case, kept, (true, true), (!kept.1, !kept.1)));
             }
         }
     }
@@ -5241,6 +5244,6 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
             pi.yields_to_native(capability),
             reminders.mcp_capabilities(&pi).contains(&capability)
         )),
-        [(true, false), (false, true)]
+        [(false, true), (false, true)]
     );
 }

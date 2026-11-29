@@ -531,7 +531,7 @@ upward-dependencies = [
 # provider-neutral (+3).
 # LaunchSpec::resume_prompt_args renders the continue a kind's resume command takes, for the exec wrapper (+1).
 # AgentFileInput::native_ask tells an agent file whether the provider keeps its own question
-# tool, false where the launch reaches `rimz-ask` (+1).
+# tool, false on a launched subagent or a team seat other than its leader (+1).
 # AgentState::limit_refill is the one answer to when a stop's limit refills (its stated refill
 # or its spent windows, the later), read by auto-continue, the child limit hold and the
 # workflow host (+1).

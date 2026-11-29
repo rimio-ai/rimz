@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::agents::{self, Contest, RimzClaim, ToolSet};
 use crate::config::McpName;
-use crate::mcp::catalog::{Capability, SERVER_NAME};
+use crate::mcp::catalog::Capability;
 
 use super::frontmatter::{self, AgentFrontmatter};
 
@@ -43,7 +43,7 @@ struct Layer {
     origin: Origin,
     member: String,
     tools: Option<Vec<String>>,
-    capabilities: Option<Vec<String>>,
+    capabilities: bool,
     mcps: Option<Vec<String>>,
     skills: Option<Vec<String>>,
     subagents: Option<Vec<String>>,
@@ -55,7 +55,7 @@ impl Layer {
             origin,
             member: member.to_owned(),
             tools: fm.tools.clone(),
-            capabilities: fm.capabilities.clone(),
+            capabilities: fm.capabilities.is_some(),
             mcps: fm.mcps.clone(),
             skills: fm.skills.clone(),
             subagents: fm.subagents.clone(),
@@ -65,7 +65,6 @@ impl Layer {
     fn list(&self, key: &str) -> Option<&[String]> {
         match key {
             "tools" => self.tools.as_deref(),
-            "capabilities" => self.capabilities.as_deref(),
             "mcps" => self.mcps.as_deref(),
             "skills" => self.skills.as_deref(),
             _ => self.subagents.as_deref(),
@@ -118,18 +117,13 @@ impl ListWriters {
     }
 
     /// The nearest layer whose own `key` list holds an entry `names` matches, walking down
-    /// through `+` lists; a plain list ends the walk, as does a layer that writes the other of
-    /// `tools` and `capabilities`, which fill as one choice. A `subagents` list is held by the
-    /// nearest layer that writes one.
+    /// through `+` lists; a plain list ends the walk, as does a layer that writes `capabilities`
+    /// while walking for `tools`, since `tools` and `capabilities` fill as one choice. A
+    /// `subagents` list is held by the nearest layer that writes one.
     fn holder(&self, key: &str, names: impl Fn(&str) -> bool) -> Option<&Layer> {
         for layer in &self.0 {
             let Some(list) = layer.list(key) else {
-                let other = match key {
-                    "tools" => layer.capabilities.is_some(),
-                    "capabilities" => layer.tools.is_some(),
-                    _ => false,
-                };
-                if other {
+                if key == "tools" && layer.capabilities {
                     return None;
                 }
                 continue;
@@ -249,23 +243,13 @@ impl Contested<'_> {
         format!("{remove} ({} becomes {})", render(&before), render(&after))
     }
 
-    /// The entry that names the native tool `capability` stands in for, where the lists name it
-    /// (`crate::agents::native_claim` over the tool bases they lower to).
+    /// The entry that names the native tool `capability` stands in for, where the `tools:` list
+    /// names it (`crate::agents::native_claim`). A `capabilities:` list lowers only its five
+    /// words, none of which names a paired native tool, and returns early so it never falls
+    /// through to an inherited `tools:` list.
     fn native(&self, capability: Capability) -> Option<Entry<'_>> {
-        if let Some(written) = self.fm.capabilities.as_deref() {
-            let word = |entry: &str| {
-                super::agent::WORDS
-                    .iter()
-                    .find(|(word, _)| *word == frontmatter::marked_name(entry))
-                    .map_or(&[][..], |(_, tools)| *tools)
-            };
-            let bases: Vec<String> = written
-                .iter()
-                .flat_map(|entry| word(frontmatter::added(entry)))
-                .map(|tool| (*tool).to_owned())
-                .collect();
-            let tool = agents::native_claim(self.kind, &bases, capability)?;
-            return self.entry("capabilities", written, |entry| word(entry).contains(&tool));
+        if self.fm.capabilities.is_some() {
+            return None;
         }
         let written = self.fm.tools.as_deref()?;
         let bases = ToolSet::parse(written).ok()?;
@@ -275,23 +259,13 @@ impl Contested<'_> {
         })
     }
 
-    /// How the RimZ lists reach `capability`: a named entry before a blanket one, which is
-    /// `rimz` in `capabilities:`, `*` or `rimz` in `mcps`, or no `mcps` at all (no entry).
+    /// How the RimZ lists reach `capability`: a named entry before a blanket one, which is `*`
+    /// or `rimz` in `mcps`, or no `mcps` at all (no entry).
     fn rimz(&self, capability: Capability) -> Option<(RimzClaim, Option<Entry<'_>>)> {
         let name = capability.name();
         let find = |key: &'static str, list: Option<&[String]>, names: &dyn Fn(&str) -> bool| {
             self.entry(key, list?, names)
         };
-        if let Some(written) = self.fm.capabilities.as_deref() {
-            let named = |entry: &str| frontmatter::marked_name(entry) == name;
-            let blanket = |entry: &str| frontmatter::marked_name(entry) == SERVER_NAME;
-            return find("capabilities", Some(written), &named)
-                .map(|entry| (RimzClaim::Named, Some(entry)))
-                .or_else(|| {
-                    find("capabilities", Some(written), &blanket)
-                        .map(|entry| (RimzClaim::Blanket, Some(entry)))
-                });
-        }
         let mcp = |entry: &str| entry.trim().parse::<McpName>().ok();
         let named_mcp =
             |entry: &str| mcp(entry).and_then(|entry| entry.capability()) == Some(capability);
@@ -320,8 +294,8 @@ impl Contested<'_> {
 }
 
 /// Refuses two named entries that claim one capability; returns each capability a named native
-/// tool takes from a blanket grant, none on a subagent definition, which keeps neither native
-/// tool at launch.
+/// tool takes from a blanket grant, none on a subagent definition, which keeps no native
+/// delegation at launch.
 pub(super) fn settle(contested: &Contested<'_>) -> Result<Vec<NativeWin>, String> {
     let mut wins = Vec::new();
     for capability in Capability::LISTED {
@@ -335,7 +309,7 @@ pub(super) fn settle(contested: &Contested<'_>) -> Result<Vec<NativeWin>, String
                 let Some((_, Some(listed))) = &rimz else {
                     continue;
                 };
-                return Err(refusal(contested, capability, &entry, listed));
+                return Err(refusal(contested, &entry, listed));
             }
             Some(Contest::NativeWins) if contested.namespace != "subagents" => {
                 let source = rimz.as_ref().and_then(|(_, entry)| entry.as_ref());
@@ -349,15 +323,6 @@ pub(super) fn settle(contested: &Contested<'_>) -> Result<Vec<NativeWin>, String
         }
     }
     Ok(wins)
-}
-
-/// What the launch uses in place of `capability`, and the verb a RimZ fix offers.
-fn outcome(capability: Capability) -> (&'static str, &'static str) {
-    if capability == Capability::Ask {
-        ("the native question tool", "ask")
-    } else {
-        ("native delegation", "delegate")
-    }
 }
 
 fn warning(
@@ -379,10 +344,9 @@ fn warning(
             format!("{} in `{}:`{at}", quoted(&entry.texts), entry.key)
         }
     };
-    let (outcome, verb) = outcome(capability);
     format!(
         "{file} lists {entries} in `{key}:` and gets `{name}` from {source}; using \
-         {outcome}. To {verb} through RimZ instead, {fix}",
+         native delegation. To delegate through RimZ instead, {fix}",
         file = contested.file(native),
         entries = quoted(&native.texts),
         key = native.key,
@@ -391,13 +355,7 @@ fn warning(
     )
 }
 
-fn refusal(
-    contested: &Contested<'_>,
-    capability: Capability,
-    native: &Entry<'_>,
-    listed: &Entry<'_>,
-) -> String {
-    let (_, verb) = outcome(capability);
+fn refusal(contested: &Contested<'_>, native: &Entry<'_>, listed: &Entry<'_>) -> String {
     let (claim, fix) = if listed.key == "subagents" {
         (
             format!("sets `subagents:`{}", contested.of(listed)),
@@ -415,7 +373,7 @@ fn refusal(
         )
     };
     format!(
-        "lists {entries} in `{key}:`{at} and {claim}; each says how this seat {verb}s, so keep \
+        "lists {entries} in `{key}:`{at} and {claim}; each says how this seat delegates, so keep \
          the one it uses: {native_fix}, or {fix}",
         entries = quoted(&native.texts),
         key = native.key,
@@ -435,29 +393,17 @@ fn quoted(texts: &[String]) -> String {
 
 /// The warning for a launch that leaves `capability` to the native tool where no loaded
 /// definition's own lists say so, as when a launch pairs one layer's lists with another's
-/// `mcps`. It names the entry in the shape the request carries: the capability's word in
-/// `capabilities:` for a `granted` request, else its tool in `tools:`. It points at the
-/// profile's own file and chain where a definition stands behind the launch, and at the kind
-/// base, by its `base` file where it has one. `source` names the blanket grant RimZ reaches the
-/// capability through.
+/// `mcps`. It points at the profile's own file and chain where a definition stands behind the
+/// launch, and at the kind base, by its `base` file where it has one. `source` names the blanket
+/// grant RimZ reaches the capability through.
 pub(crate) fn launch_warning(
     kind: &str,
     capability: Capability,
     source: &str,
-    granted: bool,
     profile: Option<(&Path, &[String])>,
     base: Option<&Path>,
 ) -> String {
-    let tool = agents::native_tool(capability).unwrap_or_default();
-    let word = super::agent::WORDS
-        .iter()
-        .find(|(_, tools)| tools.contains(&tool))
-        .map(|(word, _)| *word);
-    let (entry, key) = match word {
-        Some(word) if granted => (word, "capabilities"),
-        _ => (tool, "tools"),
-    };
-    let (outcome, verb) = outcome(capability);
+    let entry = agents::native_tool(capability).unwrap_or_default();
     let base = base.map_or_else(
         || format!("the {kind} kind base"),
         |path| path.display().to_string(),
@@ -471,8 +417,8 @@ pub(crate) fn launch_warning(
         None => format!("the launch's profile or {base}"),
     };
     format!(
-        "this launch lists `{entry}` in `{key}:` and gets `{name}` from {source}; using \
-         {outcome}. To {verb} through RimZ instead, remove `{entry}` from `{key}:` in \
+        "this launch lists `{entry}` in `tools:` and gets `{name}` from {source}; using \
+         native delegation. To delegate through RimZ instead, remove `{entry}` from `tools:` in \
          {place}",
         name = capability.name(),
     )

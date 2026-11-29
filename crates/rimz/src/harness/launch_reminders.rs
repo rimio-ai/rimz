@@ -62,8 +62,8 @@ pub(super) struct LaunchReminders {
     /// compiles.
     pub rimz_skills: BTreeSet<String>,
     pub subagent_catalog: Option<SubagentCatalog>,
-    /// The launch runs on a built-in kind base, or on no profile row: it keeps the provider's
-    /// own question tool and native delegation, as the provider's official program does.
+    /// The launch runs on a built-in kind base, or on no profile row: it keeps native delegation,
+    /// as the provider's official program does.
     pub built_in_base: bool,
     pub system_prompt_file: Option<PathBuf>,
     pub team: Option<TeamReminder>,
@@ -278,20 +278,14 @@ impl LaunchReminders {
 
     /// Whether a blanket grant would reach `capability` but for the provider's own tool the launch
     /// keeps (`ExecRequest::yields_to_native`): `serves`, RimZ's server on for a kind that takes
-    /// it, or its skill callable, on disk under a RimZ grant, whose lowering left the capability
-    /// out. `Profile::native_wins` judges the same reach offline.
+    /// it, or its skill callable. `Profile::native_wins` judges the same reach offline.
     pub(super) fn reached_past_native(
         &self,
         request: &ExecRequest,
         capability: Capability,
         serves: bool,
     ) -> bool {
-        let name = capability.name();
-        serves
-            || match request.skill_grant() {
-                Some(_) => !request.no_skill_tool && self.rimz_skills.contains(name),
-                None => request.skill_callable(&self.hidden_skills(request), name),
-            }
+        serves || request.skill_callable(&self.hidden_skills(request), capability.name())
     }
 
     /// The launch can query the room's shared language servers.
@@ -343,22 +337,11 @@ impl LaunchReminders {
                 && matches!(self.subagent_catalog, Some(SubagentCatalog::Available(_))))
     }
 
-    /// The provider's own question tool goes: on a launched subagent or a team seat beside the
-    /// leader, on every base, since neither reaches the user; elsewhere where the launch reaches
-    /// `rimz-ask`, its `ask` tool served or its skill callable and on disk. Unlike
-    /// `disable_native_subagents`, a callable skill counts only on disk, since a launch with
-    /// neither would lose asking. Any other launch on a built-in kind base keeps its own, as does
-    /// one whose tools list names the native tool beside a blanket grant
-    /// (`ExecRequest::yields_to_native`), which reaches no `rimz-ask`.
+    /// The provider's own question tool goes only where `rimz-ask` itself is denied: on a
+    /// launched subagent or a team seat beside the leader, on every base, since neither reaches
+    /// the user. Every other launch keeps the provider's picker beside `rimz-ask`.
     pub(super) fn disable_native_ask(&self, request: &ExecRequest) -> bool {
-        let ask = Capability::Ask;
-        if self.denied_capabilities(request).contains(&ask) {
-            return true;
-        }
-        !self.built_in_base
-            && self.callable(request, ask)
-            && (self.reach(request, ask) == Reach::Tools(ask)
-                || self.rimz_skills.contains(ask.name()))
+        self.denied_capabilities(request).contains(&Capability::Ask)
     }
 }
 
