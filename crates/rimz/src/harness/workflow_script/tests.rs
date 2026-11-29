@@ -1324,6 +1324,38 @@ fn the_memory_cap_counts_the_marks_a_pass_keeps() {
     );
 }
 
+/// A pass keeps each call's object outside the engine's heap, so a value the script holds once
+/// counts against the cap again for each call it passes: a long string (the report's probe,
+/// scaled to the cap), and an array of small items, whose copy holds far more than its JSON text.
+#[test]
+fn the_memory_cap_counts_the_call_objects_a_pass_keeps() {
+    let calls =
+        "const command = 'x'.repeat(1 << 20)\nfor (let i = 0; i < 40; i++) shell({ command })";
+    let items = "const input = { zeros: new Array(1 << 17).fill(0) }\nfor (let i = 0; i < 10; i++) shell({ command: 'a', input })";
+    let log = Log::Answers(Vec::new());
+    let ended = |body: String| {
+        let text = script(&body);
+        let caps = Caps {
+            memory: 16 << 20,
+            ..Caps::PASS
+        };
+        replay(&Pass {
+            caps,
+            ..pass(&text, &log)
+        })
+        .unwrap_or_else(|error| panic!("{error}"))
+        .end
+    };
+    assert_eq!(
+        [
+            ended(format!("{calls}\nreturn 1")),
+            ended(format!("try {{ {calls} }} catch {{}}\nreturn 'went on'")),
+            ended(format!("{items}\nreturn 1")),
+        ],
+        [memory_capped(), memory_capped(), memory_capped()]
+    );
+}
+
 #[test]
 fn a_scripts_own_out_of_memory_error_is_thrown_as_any_error() {
     assert_eq!(
