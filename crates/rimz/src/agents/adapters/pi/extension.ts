@@ -384,6 +384,7 @@ export default function rimz(pi) {
       session_id: id,
       cwd: ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd,
       model: ctx?.model?.id,
+      model_provider: text(ctx?.model?.provider),
       fast: ctx?.model == null ? undefined : requestsFast(ctx),
       provider: latestProvider,
       effort: thinkingLevel(),
@@ -557,8 +558,19 @@ export default function rimz(pi) {
     };
     // Only override the envelope's model/tokens when the message carries
     // them — an explicit undefined would drop the envelope value from the
-    // JSON.
-    if (last?.model) fields.model = last.model;
+    // JSON. Keep the selected router model when the assistant reply reports a
+    // different physical provider than the active selection.
+    const selectedProvider = text(ctx?.model?.provider);
+    const messageProvider = text(last?.provider);
+    if (
+      last?.model &&
+      (!ctx?.model?.id ||
+        !selectedProvider ||
+        !messageProvider ||
+        messageProvider === selectedProvider)
+    ) {
+      fields.model = last.model;
+    }
     if (last?.usage?.totalTokens != null) fields.total_tokens = Math.round(last.usage.totalTokens);
     verdictBySession.set(sessionId(ctx), fields);
     if (hasAgentSettled) {
@@ -682,8 +694,12 @@ export default function rimz(pi) {
     }
   });
   pi.on("model_select", (ev, ctx) => {
-    latestProvider = text(ev?.model?.provider) ?? latestProvider;
-    feed("model_select", ctx, { model: ev?.model?.id });
+    const selectedProvider = text(ev?.model?.provider);
+    latestProvider = selectedProvider ?? latestProvider;
+    feed("model_select", ctx, {
+      model: ev?.model?.id,
+      model_provider: selectedProvider,
+    });
   });
   pi.on("thinking_level_select", (ev, ctx) =>
     feed("thinking_level_select", ctx, { effort: ev?.level }),

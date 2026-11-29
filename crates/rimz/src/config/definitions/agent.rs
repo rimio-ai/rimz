@@ -231,6 +231,10 @@ impl DefinitionSource {
         self.inner.frontmatter.model.as_deref()
     }
 
+    pub(crate) fn inherits_model(&self) -> bool {
+        self.inner.frontmatter.inherit_model
+    }
+
     pub(crate) fn written_tier(&self) -> Option<ModelTier> {
         self.inner
             .frontmatter
@@ -240,7 +244,9 @@ impl DefinitionSource {
     }
 
     pub(crate) fn writes_engine(&self) -> bool {
-        self.inner.frontmatter.model.is_some() || self.inner.frontmatter.tier.is_some()
+        self.inner.frontmatter.model.is_some()
+            || self.inner.frontmatter.tier.is_some()
+            || self.inner.frontmatter.inherit_model
     }
 
     pub(crate) fn preference(&self) -> &TierPreference {
@@ -272,6 +278,9 @@ impl DefinitionSource {
         let inner = &self.inner;
         let shared = &inner.context.shared;
         let kind = inner.natural_kind.as_str();
+        if kind.is_empty() {
+            return Vec::new();
+        }
         let mut fm = inner.frontmatter.clone();
         // Impossible to refuse: the load lowered these same lists and refused neither step.
         settle_lists(
@@ -513,6 +522,11 @@ impl DefinitionSourceInner {
         };
 
         let mut fm = self.frontmatter.clone();
+        if attach_definition {
+            // Launch-time builds have already resolved the kind and model (or `Model::FromBase`),
+            // so allow the chosen kind base to fill `model` when `model` is `None`.
+            fm.inherit_model = false;
+        }
         if let Some(explicit_model) = model {
             fm.model = Some(explicit_model.to_owned());
             fm.tier = None;
@@ -564,6 +578,11 @@ impl DefinitionSourceInner {
                 }
                 fm.inherit(&x_fm);
             }
+        }
+        if attach_definition {
+            // Clear any `model: inherit` marker copied from `x` as well so neither the built row
+            // nor its retained definition carries a stale marker.
+            fm.inherit_model = false;
         }
         let crafts = match x_def.filter(|_| !x_in_chain) {
             Some(x) => merge_crafts(&x.crafts, &self.crafts, &self.chain),
@@ -650,6 +669,9 @@ impl DefinitionSourceInner {
         if let Some(x) = x_def.filter(|_| !x_in_chain) {
             writers.inherit(&x.writers.lists);
         }
+        let check_model_family = !((self.frontmatter.inherit_model
+            || x_def.is_some_and(|x| x.frontmatter.inherit_model))
+            && attach_definition);
         let mut built = finish_profile(
             &self.context,
             &self.path,
@@ -660,6 +682,7 @@ impl DefinitionSourceInner {
             variant,
             false,
             self.is_project,
+            check_model_family,
             &subagent_validator,
             fm,
             &writers,
@@ -725,6 +748,7 @@ pub(super) fn empty_profile(kind: &str) -> Profile {
         smart_compact: None,
         mode: None,
         model: None,
+        inherit_model: false,
         effort: None,
         fast: None,
         code_mode: None,
@@ -1116,6 +1140,21 @@ impl Resolver<'_> {
                 "sets both `tier:` and `model:`; keep one",
             ));
         }
+        if fm
+            .model
+            .as_deref()
+            .is_some_and(crate::config::is_inherit_model)
+        {
+            if self.namespace != "subagents" {
+                return Err(DefinitionErr::new(
+                    path,
+                    "`model: inherit` is only supported in subagent profiles; set a model, \
+                     a tier, or omit `model:`",
+                ));
+            }
+            fm.inherit_model = true;
+            fm.model = None;
+        }
         if let Some(tier) = fm.model.as_deref().and_then(ModelTier::from_model) {
             return Err(DefinitionErr::new(
                 path,
@@ -1143,7 +1182,8 @@ impl Resolver<'_> {
                 ),
             ));
         }
-        let own_runtime = fm.model.is_some() || fm.tier.is_some() || own_kind.is_some();
+        let own_runtime =
+            fm.model.is_some() || fm.tier.is_some() || fm.inherit_model || own_kind.is_some();
         let mut preference = TierPreference {
             model: fm.model.clone(),
             family: model_kind.or(own_kind).map(str::to_owned),
@@ -1158,6 +1198,7 @@ impl Resolver<'_> {
                     .map(str::to_owned)
             })
             .or_else(|| fm.tier.as_ref().map(|_| String::new()))
+            .or_else(|| fm.inherit_model.then(String::new))
             .ok_or_else(|| {
                 DefinitionErr::new(
                     path,
@@ -1306,25 +1347,38 @@ impl Resolver<'_> {
                 ),
             ));
         }
-        if agents::runs_other_providers_models(&profile.agent) {
-            runtime_kind = Some(profile.agent.clone());
-            preference.family = Some(profile.agent.clone());
-        }
-        let (kind, variant) = engine::file_kind(&engine::Lines {
-            kind: &profile.agent,
-            variant: profile.variant,
-            model: fm.model.as_deref(),
-            family: runtime_kind.as_deref(),
-        })
-        .map_err(|error| error.into_definition_err(path))?;
-        let (written_kind, written_variant) = (profile.agent.clone(), profile.variant);
-        (profile.agent, profile.variant) = (kind.to_owned(), variant);
-        let tier = fm
-            .tier
-            .as_deref()
-            .map(str::parse::<ModelTier>)
-            .transpose()
-            .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+        let kindless = fm.inherit_model && profile.agent.is_empty();
+        let (written_kind, written_variant, tier) = if kindless {
+            if definition.extras.args.is_some() || !parent_args.is_empty() {
+                return Err(DefinitionErr::new(
+                    path,
+                    "sets `args` without `agent:`; raw `args` are kind-specific — set \
+                     `agent:` or remove `args`",
+                ));
+            }
+            (String::new(), None, None)
+        } else {
+            if agents::runs_other_providers_models(&profile.agent) {
+                runtime_kind = Some(profile.agent.clone());
+                preference.family = Some(profile.agent.clone());
+            }
+            let (kind, variant) = engine::file_kind(&engine::Lines {
+                kind: &profile.agent,
+                variant: profile.variant,
+                model: fm.model.as_deref(),
+                family: runtime_kind.as_deref(),
+            })
+            .map_err(|error| error.into_definition_err(path))?;
+            let (written_kind, written_variant) = (profile.agent.clone(), profile.variant);
+            (profile.agent, profile.variant) = (kind.to_owned(), variant);
+            let tier = fm
+                .tier
+                .as_deref()
+                .map(str::parse::<ModelTier>)
+                .transpose()
+                .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+            (written_kind, written_variant, tier)
+        };
         for extra_prompt in &definition.extras.append_system_prompt_files {
             crafts.push(PromptLayer {
                 owner: Some(name.to_owned()),
@@ -1368,44 +1422,49 @@ impl Resolver<'_> {
             context: Arc::clone(self.scope.context),
             failed_subagents: Arc::default(),
         };
-        let lines = engine::Lines {
-            kind: &written_kind,
-            variant: written_variant,
-            model: fm.model.as_deref(),
-            family: runtime_kind.as_deref(),
-        };
-        let mut build = |kind: &str, _: Option<&'static agents::Variant>, model: Option<&str>| {
-            source.build_with_craft(None, kind, model, &mut craft_state, false)
-        };
-        // The probe covers native families and model-client engines; the walk skips refusals.
-        let chosen = engine::file(
-            &lines,
-            tier,
-            &preference,
-            &self.scope.context.shared.tiers,
-            &mut engine::Probe {
-                build: &mut build,
-                unavailable: &mut |_, _| None,
-            },
-        );
-        let mut profile = match chosen {
-            Ok(chosen) if tier.is_some() => tiered(chosen, fm.effort.as_deref()),
-            Ok((_, profile)) => profile,
-            Err(error) => {
-                let mut error = error.into_definition_err(path);
-                if tier.is_none()
-                    && !self.is_project
-                    && let Some(tier) = fm.model.as_deref().and_then(|model| {
-                        agents::definition_model_kind(model).and_then(|kind| {
-                            self.scope.context.shared.tiers.tier_for_model(kind, model)
+        let mut profile = if kindless {
+            source.build_with_craft(None, "", None, &mut craft_state, false)?
+        } else {
+            let lines = engine::Lines {
+                kind: &written_kind,
+                variant: written_variant,
+                model: fm.model.as_deref(),
+                family: runtime_kind.as_deref(),
+            };
+            let mut build =
+                |kind: &str, _: Option<&'static agents::Variant>, model: Option<&str>| {
+                    source.build_with_craft(None, kind, model, &mut craft_state, false)
+                };
+            // The probe covers native families and model-client engines; the walk skips refusals.
+            let chosen = engine::file(
+                &lines,
+                tier,
+                &preference,
+                &self.scope.context.shared.tiers,
+                &mut engine::Probe {
+                    build: &mut build,
+                    unavailable: &mut |_, _| None,
+                },
+            );
+            match chosen {
+                Ok(chosen) if tier.is_some() => tiered(chosen, fm.effort.as_deref()),
+                Ok((_, profile)) => profile,
+                Err(error) => {
+                    let mut error = error.into_definition_err(path);
+                    if tier.is_none()
+                        && !self.is_project
+                        && let Some(tier) = fm.model.as_deref().and_then(|model| {
+                            agents::definition_model_kind(model).and_then(|kind| {
+                                self.scope.context.shared.tiers.tier_for_model(kind, model)
+                            })
                         })
-                    })
-                {
-                    error.message.push_str(&format!(
-                        "; use `tier: {tier}` to allow another model or family"
-                    ));
+                    {
+                        error.message.push_str(&format!(
+                            "; use `tier: {tier}` to allow another model or family"
+                        ));
+                    }
+                    return Err(error);
                 }
-                return Err(error);
             }
         };
         if let Some(craft_text) = craft_state.rendered_source(path) {
@@ -1471,6 +1530,17 @@ impl Resolver<'_> {
     pub(super) fn kind_base(&self, name: &str, built_in: bool) -> Result<Profile, DefinitionErr> {
         let definition = &self.tree.definitions[name];
         let fm = definition.frontmatter.clone().for_namespace(self.namespace);
+        if fm
+            .model
+            .as_deref()
+            .is_some_and(crate::config::is_inherit_model)
+        {
+            return Err(DefinitionErr::new(
+                &definition.path,
+                "`model: inherit` is only supported in subagent profiles; set a concrete \
+                 model or omit `model:`",
+            ));
+        }
         let mut craft_state = CraftState::Pending {
             traits: self.scope.traits,
             body: &definition.body,
@@ -1493,6 +1563,7 @@ impl Resolver<'_> {
             None,
             true,
             false,
+            true,
             &subagent_validator,
             fm,
             &writers,
@@ -1538,6 +1609,7 @@ fn finish_profile(
     variant: Option<&'static agents::Variant>,
     kind_base: bool,
     is_project: bool,
+    check_model_family: bool,
     subagent_validator: &SubagentValidator<'_>,
     mut fm: AgentFrontmatter,
     writers: &ListWriters,
@@ -1547,14 +1619,16 @@ fn finish_profile(
     craft_state: &mut CraftState<'_>,
 ) -> Result<Profile, DefinitionErr> {
     let shared = &context.shared;
+    let has_kind = !kind.is_empty();
     let mut profile = empty_profile(kind);
     profile.variant = variant;
     profile.kind_base = kind_base;
     profile.system_prompt_file = system_prompt_file;
     profile.append_system_prompt_files = crafts;
     profile.args = args;
-    let takes_system_prompt = agents::find_definition(kind)
-        .is_some_and(|definition| definition.spec().launch.takes_system_prompt());
+    let takes_system_prompt = !has_kind
+        || agents::find_definition(kind)
+            .is_some_and(|definition| definition.spec().launch.takes_system_prompt());
     if let Some(error) = shared.failed_bases.get(kind) {
         let message = if error.is_conflict_over(kind) {
             error.message.clone()
@@ -1574,48 +1648,82 @@ fn finish_profile(
             },
         ));
     }
-    let (seat_edits, added) = settle_lists(shared, kind, namespace, kind_base, seat, &mut fm)
-        .map_err(|message| DefinitionErr::new(path, message))?;
+    let (seat_edits, added) = if has_kind {
+        settle_lists(shared, kind, namespace, kind_base, seat, &mut fm)
+            .map_err(|message| DefinitionErr::new(path, message))?
+    } else {
+        // Kindless `model: inherit` subagents have no kind base until launch, so keep pending
+        // `+` lists on the definition source and only validate their syntax here.
+        let mut added = AddedNames::default();
+        if fm
+            .skills
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|entry| frontmatter::is_plus(entry)))
+        {
+            added.skills = fm.skills.take().map(|list| {
+                list.iter()
+                    .map(|entry| frontmatter::added(entry).to_owned())
+                    .collect()
+            });
+        }
+        if fm
+            .mcps
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|entry| frontmatter::is_plus(entry)))
+        {
+            added.mcps = fm.mcps.take().map(|list| {
+                list.iter()
+                    .map(|entry| frontmatter::added(entry).to_owned())
+                    .collect()
+            });
+        }
+        (SeatSkillEdits::default(), added)
+    };
     profile.allowed_tools = fm
         .allowed_tools
         .as_ref()
         .map(|rules| {
+            let has_plus = rules.iter().any(|entry| frontmatter::is_plus(entry));
             let mut parsed = Vec::new();
             for rule in rules {
-                let rule = rule
+                let rule = frontmatter::added(rule)
                     .parse::<crate::config::ToolRule>()
                     .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
                 if !parsed.contains(&rule) {
                     parsed.push(rule);
                 }
             }
-            Ok::<_, DefinitionErr>(parsed)
+            Ok::<_, DefinitionErr>((!has_plus).then_some(parsed))
         })
-        .transpose()?;
-    if let Some(definition) = agents::find_definition(kind)
-        && fm.model.is_some()
-        && !definition.spec().launch.supports_preset(PresetField::Model)
-    {
-        return Err(DefinitionErr::new(
-            path,
-            agents::PresetErr::UnsupportedField {
-                agent: definition.spec().kind,
-                field: "model",
-            }
-            .to_string(),
-        ));
-    }
-    if let Some(model) = fm.model.as_deref()
-        && let Some(implied) = agents::definition_model_kind(model)
-        && implied != kind
-        && !agents::keeps_model(kind, model)
-    {
-        return Err(DefinitionErr::new(
-            path,
-            format!(
-                "runs on '{kind}' but model '{model}' runs on '{implied}'; set a {kind} model or follow the {implied} base"
-            ),
-        ));
+        .transpose()?
+        .flatten();
+    if has_kind {
+        if let Some(definition) = agents::find_definition(kind)
+            && fm.model.is_some()
+            && !definition.spec().launch.supports_preset(PresetField::Model)
+        {
+            return Err(DefinitionErr::new(
+                path,
+                agents::PresetErr::UnsupportedField {
+                    agent: definition.spec().kind,
+                    field: "model",
+                }
+                .to_string(),
+            ));
+        }
+        if check_model_family
+            && let Some(model) = fm.model.as_deref()
+            && let Some(implied) = agents::definition_model_kind(model)
+            && implied != kind
+            && !agents::keeps_model(kind, model)
+        {
+            return Err(DefinitionErr::new(
+                path,
+                format!(
+                    "runs on '{kind}' but model '{model}' runs on '{implied}'; set a {kind} model or follow the {implied} base"
+                ),
+            ));
+        }
     }
     let lowered = match fm.capabilities.as_deref() {
         Some(written) => {
@@ -1661,13 +1769,24 @@ fn finish_profile(
                     ));
                 }
             }
-            Some(lower_capabilities(path, written, fm.skills.as_deref())?)
+            let has_plus = !has_kind && written.iter().any(|entry| frontmatter::is_plus(entry));
+            let stripped: Vec<String> = written
+                .iter()
+                .map(|entry| frontmatter::added(entry).to_owned())
+                .collect();
+            let lowered = lower_capabilities(
+                path,
+                if has_plus { &stripped } else { written },
+                fm.skills.as_deref(),
+            )?;
+            (!has_plus).then_some(lowered)
         }
         None => None,
     };
     // A built-in kind base lists no tools, so a launch on it keeps the provider's own.
-    let on_built_in_base = shared.built_in.contains_key(kind);
-    if lowered.is_none()
+    let on_built_in_base = has_kind && shared.built_in.contains_key(kind);
+    if has_kind
+        && lowered.is_none()
         && fm.tools.is_none()
         && agents::tools_required(kind)
         && !profile.kind_base
@@ -1691,15 +1810,22 @@ fn finish_profile(
     }
     let tools = match lowered {
         Some(lowered) => Some(lowered),
-        None => fm
-            .tools
-            .as_deref()
-            .map(ToolSet::parse)
-            .transpose()
-            .map_err(|error| DefinitionErr::new(path, error.to_string()))?,
+        None => match fm.tools.as_deref() {
+            Some(listed) => {
+                let has_plus = !has_kind && listed.iter().any(|entry| frontmatter::is_plus(entry));
+                let stripped: Vec<String> = listed
+                    .iter()
+                    .map(|entry| frontmatter::added(entry).to_owned())
+                    .collect();
+                let parsed = ToolSet::parse(if has_plus { &stripped } else { listed })
+                    .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+                (!has_plus).then_some(parsed)
+            }
+            None => None,
+        },
     };
     // A kind base may leave a required list to each definition.
-    if tools.is_some() || !(profile.kind_base || on_built_in_base) {
+    if has_kind && (tools.is_some() || !(profile.kind_base || on_built_in_base)) {
         agents::render_tool_args(kind, tools.as_ref())
             .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
     }
@@ -1717,57 +1843,74 @@ fn finish_profile(
             "sets `subagents:`, which only a direct profile takes; a child cannot launch again",
         ));
     }
-    let wins = settle_contests(shared, kind, namespace, path, kind_base, &fm, writers)
-        .map_err(|message| DefinitionErr::new(path, message))?;
-    if kind_base {
-        profile.base_native_wins = wins;
-    }
-    if let Some(listed) = fm.subagents.as_ref() {
-        profile.subagents = subagent_list(path, listed, profile.kind_base, subagent_validator)?;
-    }
-    let scoped = match shared.skills.check.as_ref() {
-        SkillCheck::Check {
-            machine_isolation, ..
-        } => {
-            cfg!(target_os = "linux")
-                && Isolation::resolve(None, fm.isolation, machine_isolation).is_scoped()
+    if has_kind {
+        let wins = settle_contests(shared, kind, namespace, path, kind_base, &fm, writers)
+            .map_err(|message| DefinitionErr::new(path, message))?;
+        if kind_base {
+            profile.base_native_wins = wins;
         }
-        SkillCheck::Skip => false,
-    };
-    let skill_check = (shared.skills.check.as_ref(), scoped);
-    profile.skills = match fm.skills.as_deref() {
-        // `capabilities:` beside `skills: []` keeps the empty list; its RimZ capabilities
-        // live in the grant.
-        Some([]) if fm.capabilities.is_some() => Some(Vec::new()),
-        Some(_) if agents::skills_lack_skill_tool(kind, tools.as_ref()) => {
-            return Err(DefinitionErr::new(
-                path,
-                "sets `skills:` and lists no Skill tool; the list governs which skills that tool reaches on its own",
-            ));
+        if let Some(listed) = fm.subagents.as_ref() {
+            profile.subagents = subagent_list(path, listed, profile.kind_base, subagent_validator)?;
         }
-        listed => skill_policy(path, kind, listed, skill_check, &shared.skills)?,
-    };
-    // A `+` list nothing below added to stays absent, which admits every skill, and its names
-    // take a plain list's checks.
-    skill_policy(
-        path,
-        kind,
-        added.skills.as_deref(),
-        skill_check,
-        &shared.skills,
-    )?;
-    if seat_edits.added_consensus
-        && let Some(skills) = &mut profile.skills
-    {
-        // Impossible: `CONSENSUS_SKILL` ("rimz-message") is a valid bare skill name.
-        let skill = CONSENSUS_SKILL
-            .parse()
-            .expect("built-in consensus skill name is a valid SkillName");
-        let index = skills
-            .len()
-            .saturating_sub(usize::from(seat_edits.added_reflect));
-        skills.insert(index, skill);
-        profile.seat_consensus_skill = true;
+        let scoped = match shared.skills.check.as_ref() {
+            SkillCheck::Check {
+                machine_isolation, ..
+            } => {
+                cfg!(target_os = "linux")
+                    && Isolation::resolve(None, fm.isolation, machine_isolation).is_scoped()
+            }
+            SkillCheck::Skip => false,
+        };
+        let skill_check = (shared.skills.check.as_ref(), scoped);
+        profile.skills = match fm.skills.as_deref() {
+            // `capabilities:` beside `skills: []` keeps the empty list; its RimZ capabilities
+            // live in the grant.
+            Some([]) if fm.capabilities.is_some() => Some(Vec::new()),
+            Some(_) if agents::skills_lack_skill_tool(kind, tools.as_ref()) => {
+                return Err(DefinitionErr::new(
+                    path,
+                    "sets `skills:` and lists no Skill tool; the list governs which skills that tool reaches on its own",
+                ));
+            }
+            listed => skill_policy(path, kind, listed, skill_check, &shared.skills)?,
+        };
+        // A `+` list nothing below added to stays absent, which admits every skill, and its names
+        // take a plain list's checks.
+        skill_policy(
+            path,
+            kind,
+            added.skills.as_deref(),
+            skill_check,
+            &shared.skills,
+        )?;
+        if seat_edits.added_consensus
+            && let Some(skills) = &mut profile.skills
+        {
+            // Impossible: `CONSENSUS_SKILL` ("rimz-message") is a valid bare skill name.
+            let skill = CONSENSUS_SKILL
+                .parse()
+                .expect("built-in consensus skill name is a valid SkillName");
+            let index = skills
+                .len()
+                .saturating_sub(usize::from(seat_edits.added_reflect));
+            skills.insert(index, skill);
+            profile.seat_consensus_skill = true;
+        }
+    } else {
+        profile.skills = skill_policy(
+            path,
+            "",
+            fm.skills.as_deref(),
+            (SkillCheck::Skip, false),
+            &shared.skills,
+        )?;
+        skill_policy(
+            path,
+            "",
+            added.skills.as_deref(),
+            (SkillCheck::Skip, false),
+            &shared.skills,
+        )?;
     }
     profile.mcps = fm
         .mcps
@@ -1782,7 +1925,8 @@ fn finish_profile(
     profile.isolation = fm.isolation;
     profile.empty_dir = fm.empty_dir;
     profile.mode = fm.mode;
-    profile.model = fm.model.clone();
+    profile.inherit_model = fm.inherit_model;
+    profile.model = (!fm.inherit_model).then(|| fm.model.clone()).flatten();
     profile.effort = fm.effort.clone();
     profile.auto_compact = fm
         .auto_compact

@@ -56,6 +56,9 @@ pub(super) struct PiHookPayload {
     /// Every event: the session's model id (`ctx.model.id`); `agent_end`
     /// overrides it with the last assistant message's model when present.
     pub model: Option<String>,
+    /// Every event with a selected model whose provider is non-empty:
+    /// `ctx.model.provider` (overridden by `ev.model.provider` on `model_select`).
+    pub model_provider: Option<String>,
     /// Every envelope with a model: whether priority would be requested now.
     pub fast: Option<bool>,
     /// Every event after the provider is known: the backing credential key.

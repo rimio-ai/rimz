@@ -145,6 +145,7 @@ fn def<'a>(
         variant: None,
         model,
         tier,
+        inherit_model: false,
         preference: family(kind),
         file: true,
     }
@@ -157,6 +158,7 @@ fn launch_of<'a>(l: Side<'a>, x: Option<Side<'a>>) -> Launch<'a> {
         role: None,
         model: None,
         tier: None,
+        parent: None,
     }
 }
 
@@ -1093,4 +1095,188 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
         .map(|((_, _, expected), label)| format!("{label}: {expected}"))
         .collect();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
+    let inherit_side = |name: &'static str, kind: &'static str| Side {
+        name,
+        kind,
+        variant: None,
+        model: None,
+        tier: None,
+        inherit_model: true,
+        preference: if kind.is_empty() {
+            TierPreference::default()
+        } else {
+            family(kind)
+        },
+        file: true,
+    };
+    let claude_parent = ParentEngine::Resolved {
+        kind: "claude".to_owned(),
+        model: Some("claude-opus-4-8".to_owned()),
+    };
+    let claude_no_model = ParentEngine::Resolved {
+        kind: "claude".to_owned(),
+        model: None,
+    };
+    let pi_claude_model = ParentEngine::Resolved {
+        kind: "pi".to_owned(),
+        model: Some("anthropic/claude-opus-4-6".to_owned()),
+    };
+    let unsupported_parent = ParentEngine::Unsupported {
+        kind: "antigravity".to_owned(),
+        reason: "`model: inherit` is not supported for antigravity parents; pass `model` at launch"
+            .to_owned(),
+    };
+
+    // Rule 1: kindless inherit takes parent's kind and current model.
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = Launch {
+                parent: Some(&claude_parent),
+                ..launch_of(inherit_side("general", ""), None)
+            };
+            launch(&req, t, p)
+        }),
+        "claude/-/claude-opus-4-8/-"
+    );
+    // Plan bullet 4: Pi parent on a Claude model stays on Pi, never moves to Claude.
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = Launch {
+                parent: Some(&pi_claude_model),
+                ..launch_of(inherit_side("general", ""), None)
+            };
+            launch(&req, t, p)
+        }),
+        "pi/-/anthropic/claude-opus-4-6/-"
+    );
+    // Rule 2: pinned same-kind inherit takes parent's current model.
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = Launch {
+                parent: Some(&claude_parent),
+                ..launch_of(inherit_side("pinned", "claude"), None)
+            };
+            launch(&req, t, p)
+        }),
+        "claude/-/claude-opus-4-8/-"
+    );
+    // Rule 3: parent with no model runs on parent's kind with Model::FromBase.
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = Launch {
+                parent: Some(&claude_no_model),
+                ..launch_of(inherit_side("general", ""), None)
+            };
+            launch(&req, t, p)
+        }),
+        "claude/-/base/-"
+    );
+    // Rule 4: pinned mismatched kind refuses.
+    let mismatch = World::default().run(|t, p| {
+        let req = Launch {
+            parent: Some(&claude_parent),
+            ..launch_of(inherit_side("pinned", "codex"), None)
+        };
+        launch(&req, t, p)
+    });
+    assert!(
+        mismatch.starts_with("Conflict:")
+            && mismatch.contains("codex")
+            && mismatch.contains("claude"),
+        "{mismatch}"
+    );
+    // Rule 4: launch-time --agent resolving to mismatched kind refuses.
+    let x_mismatch = World::default().run(|t, p| {
+        let req = Launch {
+            parent: Some(&claude_parent),
+            ..launch_of(
+                inherit_side("general", ""),
+                Some(Side::bare("codex", "codex", None)),
+            )
+        };
+        launch(&req, t, p)
+    });
+    assert!(
+        x_mismatch.starts_with("Conflict:")
+            && x_mismatch.contains("codex")
+            && x_mismatch.contains("claude"),
+        "{x_mismatch}"
+    );
+    // Rule 5: explicit launch-time --model wins over inherit.
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = Launch {
+                parent: Some(&claude_parent),
+                model: Some("gpt-5.5"),
+                ..launch_of(inherit_side("general", ""), None)
+            };
+            launch(&req, t, p)
+        }),
+        "codex/-/gpt-5.5/-"
+    );
+    // Rule 6: no parent with pinned agent runs on that kind with Model::FromBase.
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = launch_of(inherit_side("pinned", "claude"), None);
+            launch(&req, t, p)
+        }),
+        "claude/-/base/-"
+    );
+    // Rule 6: no parent with kindless profile refuses unless --agent or --model given.
+    let no_parent = World::default().run(|t, p| {
+        let req = launch_of(inherit_side("general", ""), None);
+        launch(&req, t, p)
+    });
+    assert!(
+        no_parent.starts_with("Conflict:")
+            && no_parent.contains("--agent")
+            && no_parent.contains("--model"),
+        "{no_parent}"
+    );
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = launch_of(
+                inherit_side("general", ""),
+                Some(Side::bare("claude", "claude", None)),
+            );
+            launch(&req, t, p)
+        }),
+        "claude/-/base/-"
+    );
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = Launch {
+                model: Some("sonnet"),
+                ..launch_of(inherit_side("general", ""), None)
+            };
+            launch(&req, t, p)
+        }),
+        "claude/-/sonnet/-"
+    );
+    // Rule 10: unsupported parent kind refuses.
+    let unsupported = World::default().run(|t, p| {
+        let req = Launch {
+            parent: Some(&unsupported_parent),
+            ..launch_of(inherit_side("general", ""), None)
+        };
+        launch(&req, t, p)
+    });
+    assert!(
+        unsupported.starts_with("Conflict:")
+            && unsupported.contains("antigravity")
+            && unsupported.contains("model"),
+        "{unsupported}"
+    );
+    // Rule 11: launch-time --model inherit refuses.
+    let flag_inherit = check_flags(None, Some("inherit"), None)
+        .expect_err("--model inherit must refuse")
+        .to_string();
+    assert!(
+        flag_inherit.contains("not a launch model"),
+        "{flag_inherit}"
+    );
 }

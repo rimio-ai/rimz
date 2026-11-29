@@ -149,6 +149,10 @@ pub struct AgentContext {
     pub model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_display_name: Option<String>,
+    /// Provider of the session's selected model (`ctx.model.provider` on Pi), separate from the
+    /// physical provider that answered (`sub_provider`) when a virtual router answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<String>,
     /// Backing provider credential key last reported by a delegated session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider: Option<String>,
@@ -310,6 +314,7 @@ impl Default for AgentContext {
             session_preview: None,
             model_id: None,
             model_display_name: None,
+            model_provider: None,
             sub_provider: None,
             effort: None,
             fast: None,

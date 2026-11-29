@@ -735,6 +735,42 @@ mod tests {
     }
 
     #[test]
+    fn replacement_on_model_inherit_child_uses_replacement_kind_base_without_parent() {
+        let (_dir, machine, effective) = loaded_molt_fixture(
+            &[
+                (
+                    "agents/claude.md",
+                    "---\ndescription: Claude base\nmodel: sonnet\ntools: [Read]\n---\nClaude base.\n",
+                ),
+                (
+                    "subagents/general.md",
+                    "---\ndescription: General\nmodel: inherit\neffort: low\ncapabilities: [read]\n---\nGeneral.\n",
+                ),
+            ],
+            None,
+        );
+        let mut agent = crate::testkit::agent_state("claude", "fork", jiff::Timestamp::UNIX_EPOCH);
+        agent.profile = Some("general".into());
+        agent.profile_scope = Some(ProfileScope::Subagents);
+        let (kind, posture) = replacement_posture(
+            &agent,
+            &machine,
+            &effective,
+            "claude",
+            None,
+            &mut |_| Ok(()),
+        )
+        .expect("molt with --agent claude on model: inherit child");
+        assert_eq!(kind.as_str(), "claude");
+        assert_eq!(posture.launch.model.as_deref(), Some("sonnet"));
+        assert!(
+            !posture.launch.args.iter().any(|arg| arg == "inherit"),
+            "{:?}",
+            posture.launch.args
+        );
+    }
+
+    #[test]
     fn mini_molt_rebases_the_variant_without_losing_the_role() {
         let (_dir, machine, effective) = loaded_molt_fixture(
             &[(

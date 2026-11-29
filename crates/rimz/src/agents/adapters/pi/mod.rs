@@ -490,6 +490,29 @@ impl crate::agents::capabilities::CoreCapability for PiAdapter {
 }
 
 impl crate::agents::capabilities::LaunchCapability for PiAdapter {
+    fn inherit_model(
+        &self,
+        parent: &crate::agents::AgentState,
+    ) -> std::result::Result<Option<String>, String> {
+        let Some(model) = parent.current_model() else {
+            return Ok(None);
+        };
+        let Some(provider) = parent
+            .context
+            .as_ref()
+            .and_then(|ctx| ctx.model_provider.as_deref())
+            .map(str::trim)
+            .filter(|provider| !provider.is_empty())
+        else {
+            return Err(
+                "`model: inherit` cannot map the pi parent's model without its selected provider; \
+                 pass `model` at launch"
+                    .to_owned(),
+            );
+        };
+        Ok(Some(format!("{provider}/{model}")))
+    }
+
     fn project_skills(&self) -> crate::agents::ProjectSkills {
         crate::agents::ProjectSkills::Native
     }
@@ -1089,6 +1112,7 @@ impl crate::agents::capabilities::SpendingCapability for PiAdapter {
 fn pi_observed_context(source: &str, payload: &Value) -> Option<super::ContextObservation> {
     let parsed = payloads::parse_payload(payload);
     let agent_id = parsed.session_id.clone()?;
+    let model_provider = parsed.model_provider.as_deref().and_then(non_empty_trimmed);
     let sub_provider = parsed.provider.as_deref().and_then(non_empty_trimmed);
     let current_usage = pi_current_usage(&parsed);
     let tokens = {
@@ -1119,6 +1143,7 @@ fn pi_observed_context(source: &str, payload: &Value) -> Option<super::ContextOb
         .collect::<Vec<_>>();
     let rate_limits = (!windows.is_empty()).then_some(AgentRateLimits { windows });
     if parsed.model.is_none()
+        && model_provider.is_none()
         && sub_provider.is_none()
         && parsed.session_name.is_none()
         && parsed.effort.is_none()
@@ -1132,6 +1157,7 @@ fn pi_observed_context(source: &str, payload: &Value) -> Option<super::ContextOb
     let context = AgentContext {
         session_name: parsed.session_name,
         model_id: parsed.model,
+        model_provider,
         sub_provider,
         effort: parsed.effort,
         fast: parsed.fast,

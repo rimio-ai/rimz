@@ -1485,3 +1485,59 @@ fn a_named_native_tool_beside_a_blanket_grant_warns_at_its_definition() {
         [root.path().join("agents/delegates.md")]
     );
 }
+
+#[test]
+fn kindless_inheriting_subagent_validates_rimz_references_and_omits_json_kind() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("agents")).unwrap();
+    std::fs::create_dir_all(root.path().join("subagents")).unwrap();
+    std::fs::write(
+        root.path().join("agents/claude.md"),
+        "---\ndescription: Base\n---\nBase.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("subagents/general.md"),
+        "---\ndescription: General\nmodel: inherit\ncapabilities: [read, rimz-lsp]\n---\nUse rimz(lsp) and skill(custom).",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("subagents/missing_lsp.md"),
+        "---\ndescription: Missing\nmodel: inherit\ncapabilities: [read]\n---\nUse rimz(lsp).",
+    )
+    .unwrap();
+    let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+
+    let general_row = loaded
+        .rows
+        .iter()
+        .find(|row| row.namespace == "subagents" && row.name == "general")
+        .expect("general row");
+    let json = serde_json::to_value(general_row).unwrap();
+    assert!(
+        json.get("kind").is_none(),
+        "kindless row JSON must omit kind: {json}"
+    );
+
+    let errors = capability_errors(&loaded, &Default::default(), |kind, _| {
+        assert!(
+            !kind.is_empty(),
+            "on_disk must never be called with empty kind"
+        );
+        Some(std::collections::BTreeSet::new())
+    });
+    assert!(
+        !errors.iter().any(|err| err.path.ends_with("general.md")),
+        "kindless subagent granting rimz-lsp must pass capability_errors: {errors:?}"
+    );
+    let missing = errors
+        .iter()
+        .find(|err| err.path.ends_with("missing_lsp.md"))
+        .expect("kindless subagent leaving out rimz-lsp must refuse rimz(lsp)");
+    assert!(
+        !missing.message.contains("  ") && !missing.message.ends_with("for "),
+        "refusal must not format a blank kind: {}",
+        missing.message
+    );
+}

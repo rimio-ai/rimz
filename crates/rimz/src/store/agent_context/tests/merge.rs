@@ -1121,6 +1121,7 @@ fn observed_context() -> AgentContext {
         session_preview: None,
         model_id: Some("gpt-5.5".to_owned()),
         model_display_name: Some("Fixture 5.5".to_owned()),
+        model_provider: None,
         sub_provider: None,
         effort: Some("high".to_owned()),
         fast: None,

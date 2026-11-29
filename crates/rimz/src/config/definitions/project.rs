@@ -49,7 +49,7 @@ pub(in crate::config) struct ProjectProfilesOutput {
 /// its three TOML-only [`TomlExtras`] values.
 fn profile_to_definition(profile: Profile) -> (AgentFrontmatter, TomlExtras) {
     let mut fm = AgentFrontmatter::default();
-    fm.agent = Some(profile.agent);
+    fm.agent = (!profile.agent.trim().is_empty()).then_some(profile.agent);
     fm.isolation = profile.isolation;
     fm.empty_dir = profile.empty_dir;
     fm.description = profile.description;

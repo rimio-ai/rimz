@@ -68,9 +68,14 @@ pub(crate) fn available_profiles(
                     .profile_origin(scope, name)
                     .cloned()
                     .unwrap_or_default(),
-                brand_kind: Some(provider_brand_kind(&profile.agent, profiles).to_owned()),
-                agent: Some(profile.agent.clone()),
-                model: profile.model.clone(),
+                brand_kind: (!profile.agent.is_empty())
+                    .then(|| provider_brand_kind(&profile.agent, profiles).to_owned()),
+                agent: (!profile.agent.is_empty()).then(|| profile.agent.clone()),
+                model: profile.model.clone().or_else(|| {
+                    profile
+                        .inherit_model
+                        .then(|| rimz::config::INHERIT_MODEL.to_owned())
+                }),
                 tier: profile.model_tier.as_ref().map(|tier| tier.tier),
                 tier_fallback: profile.model_tier.as_ref().map(|tier| tier.fell_back),
                 effort,
@@ -235,7 +240,10 @@ pub(super) fn profile_summary(
     fast: bool,
 ) -> String {
     let model = model.map(|model| model_label(model, tier, fallback));
-    let mut segments = vec![agent];
+    let mut segments = Vec::new();
+    if !agent.is_empty() {
+        segments.push(agent);
+    }
     segments.extend(model.as_deref());
     segments.extend(effort);
     if fast {
@@ -293,22 +301,26 @@ fn profile_cards(
             writeln!(out)?;
         }
 
-        let (name_style, summary) = match &report.agent {
-            Some(agent) => {
-                let brand_kind = report.brand_kind.as_deref().unwrap_or(agent);
-                (
-                    render::palette::identity(brand_kind).bold(),
-                    profile_summary(
-                        agent,
-                        report.model.as_deref(),
-                        report.tier,
-                        report.tier_fallback,
-                        report.effort.as_deref(),
-                        report.fast,
-                    ),
-                )
-            }
-            None => (render::palette::muted(), "command".to_owned()),
+        let (name_style, summary) = if report.source == "command" {
+            (render::palette::muted(), "command".to_owned())
+        } else {
+            let style = report
+                .brand_kind
+                .as_deref()
+                .or(report.agent.as_deref())
+                .map_or_else(render::palette::muted, render::palette::identity)
+                .bold();
+            (
+                style,
+                profile_summary(
+                    report.agent.as_deref().unwrap_or(""),
+                    report.model.as_deref(),
+                    report.tier,
+                    report.tier_fallback,
+                    report.effort.as_deref(),
+                    report.fast,
+                ),
+            )
         };
         writeln!(
             out,
@@ -759,6 +771,7 @@ mod tests {
             smart_compact: None,
             mode: None,
             model: None,
+            inherit_model: false,
             effort: None,
             fast: None,
             code_mode: None,

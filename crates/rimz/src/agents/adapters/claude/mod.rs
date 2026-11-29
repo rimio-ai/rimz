@@ -817,6 +817,13 @@ impl crate::agents::capabilities::CoreCapability for ClaudeAdapter {
 }
 
 impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
+    fn inherit_model(
+        &self,
+        parent: &crate::agents::AgentState,
+    ) -> std::result::Result<Option<String>, String> {
+        Ok(parent.current_model().map(str::to_owned))
+    }
+
     fn project_skills(&self) -> crate::agents::ProjectSkills {
         crate::agents::ProjectSkills::Own {
             folder: ".claude/skills",

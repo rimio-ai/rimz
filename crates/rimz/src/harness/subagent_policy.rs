@@ -61,8 +61,12 @@ pub fn catalog(
         .map(|(name, profile)| SubagentProfile {
             name: name.clone(),
             source: SubagentProfileSource::Profile,
-            agent: Some(profile.agent.clone()),
-            model: profile.model.clone(),
+            agent: (!profile.agent.is_empty()).then(|| profile.agent.clone()),
+            model: profile.model.clone().or_else(|| {
+                profile
+                    .inherit_model
+                    .then(|| crate::config::INHERIT_MODEL.to_owned())
+            }),
             effort: crate::harness::spec::listed_tuning(name, subagent_profiles).0,
             description: profile.description.clone(),
         })

@@ -201,7 +201,14 @@ fn launch_specs_from(
         suffix_bases.push(kind.to_owned());
     }
     for (name, profile) in &profiles.0 {
-        candidates.push(candidate(name, format!("profile · {}", profile.agent)));
+        let label = if !profile.agent.is_empty() {
+            format!("profile · {}", profile.agent)
+        } else if profile.inherit_model {
+            format!("profile · {}", rimz::config::INHERIT_MODEL)
+        } else {
+            "profile".to_owned()
+        };
+        candidates.push(candidate(name, label));
         suffix_bases.push(name.clone());
     }
     candidates.extend(

@@ -752,6 +752,7 @@ pub(crate) fn payload_total_tokens(payload: &Value, fallback: Option<u64>) -> Op
 pub(crate) fn payload_has_context_observation(payload: &Value) -> bool {
     [
         "model",
+        "model_provider",
         "provider",
         "effort",
         "rate_limits",

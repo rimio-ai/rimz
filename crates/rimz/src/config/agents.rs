@@ -749,6 +749,11 @@ pub struct Profile {
     pub mode: Option<PermissionMode>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Whether this subagent profile wrote (or inherited along its definition chain)
+    /// `model: inherit`. Stripped at load so no downstream layer or argv ever sees the literal
+    /// `inherit` string.
+    #[serde(skip)]
+    pub inherit_model: bool,
     #[serde(default)]
     pub effort: Option<String>,
     /// Launch in the provider's fast mode (priority serving). On renders the

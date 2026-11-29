@@ -70,7 +70,10 @@ fn agents_message(
                 "profile",
                 Some(crate::cli::profile_report::profile_summary(
                     &profile.agent,
-                    profile.model.as_deref(),
+                    profile
+                        .model
+                        .as_deref()
+                        .or_else(|| profile.inherit_model.then_some(rimz::config::INHERIT_MODEL)),
                     profile.model_tier.as_ref().map(|tier| tier.tier),
                     profile.model_tier.as_ref().map(|tier| tier.fell_back),
                     profile.effort.as_deref(),

@@ -304,9 +304,19 @@ fn rows<'a>(
         "SOURCE",
     ]);
     for row in rows {
+        let kind_style = if row.kind.is_empty() {
+            render::palette::muted()
+        } else {
+            render::palette::identity(&row.kind)
+        };
+        let kind_cell = if row.kind.is_empty() {
+            "—"
+        } else {
+            row.kind.as_str()
+        };
         table.row([
-            render::cell(rimz::packs::one_line(&row.name)).fg(render::palette::identity(&row.kind)),
-            render::cell(&row.kind).fg(render::palette::identity(&row.kind)),
+            render::cell(rimz::packs::one_line(&row.name)).fg(kind_style),
+            render::cell(kind_cell).fg(kind_style),
             render::cell(rimz::packs::one_line(
                 &crate::cli::profile_report::model_label(
                     row.model.as_deref().unwrap_or("—"),
@@ -549,8 +559,9 @@ fn shut_out(
             vec!["the machine's rimz-mcp-server is off".to_owned()]
         }
         Some(_)
-            if !rimz::agents::find_definition(kind)
-                .is_some_and(|definition| definition.takes_mcp_servers()) =>
+            if !kind.is_empty()
+                && !rimz::agents::find_definition(kind)
+                    .is_some_and(|definition| definition.takes_mcp_servers()) =>
         {
             vec![format!("{kind} takes no MCP servers")]
         }
@@ -563,7 +574,9 @@ fn shut_out(
         }
         Some(_) => Vec::new(),
     };
-    let skill = if rimz::agents::skills_lack_skill_tool(kind, profile.tools.as_ref()) {
+    let skill = if !kind.is_empty()
+        && rimz::agents::skills_lack_skill_tool(kind, profile.tools.as_ref())
+    {
         vec!["its tools leave out Skill".to_owned()]
     } else if grant.is_none() && !rimz::config::skill_is_callable(profile.skills.as_deref(), name) {
         vec![format!("its skills leave out {name}")]
@@ -669,13 +682,16 @@ fn capability_errors(
         let scoped = cfg!(target_os = "linux")
             && rimz::config::Isolation::resolve(None, profile.isolation, machine.agents.isolation)
                 .is_scoped();
-        let inventory = inventories
-            .entry((row.kind.clone(), scoped))
-            .or_insert_with(|| on_disk(&row.kind, scoped));
-        for name in rimz_names {
-            let present = inventory
+        let inventory = if row.kind.is_empty() {
+            None
+        } else {
+            inventories
+                .entry((row.kind.clone(), scoped))
+                .or_insert_with(|| on_disk(&row.kind, scoped))
                 .as_ref()
-                .is_none_or(|skills| skills.contains(&name));
+        };
+        for name in rimz_names {
+            let present = inventory.is_none_or(|skills| skills.contains(&name));
             let short = &name["rimz-".len()..];
             let known = rimz::mcp::catalog::Capability::from_name(&name).is_some() || present;
             let (tool, mut skill) = shut_out(
@@ -718,9 +734,7 @@ fn capability_errors(
             });
         }
         for name in skill_names {
-            let present = inventory
-                .as_ref()
-                .is_none_or(|skills| skills.contains(&name));
+            let present = inventory.is_none_or(|skills| skills.contains(&name));
             let (_, reasons) = shut_out(
                 machine,
                 &row.kind,

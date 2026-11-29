@@ -2246,6 +2246,7 @@ fn configured_profile(
         smart_compact: None,
         mode,
         model: model.map(str::to_owned),
+        inherit_model: false,
         effort: effort.map(str::to_owned),
         fast: None,
         code_mode: None,
@@ -7467,4 +7468,314 @@ fn a_launch_prompt_file_composes_onto_the_built_in_body_of_a_bodyless_definition
     let (cell, composed) = built_in_base_launch(root.path(), "worker", &Default::default())
         .expect("the bodyless definition launches without the flag");
     assert_eq!((cell.system_prompt_file, composed), (None, None));
+}
+
+#[test]
+fn model_inherit_supervised_launch_rules() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("agents")).unwrap();
+    std::fs::create_dir_all(root.path().join("subagents")).unwrap();
+    std::fs::write(
+        root.path().join("agents/claude.md"),
+        "---\ndescription: Claude base.\nmodel: sonnet\ntools: [Read]\n---\nClaude base.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("agents/codex.md"),
+        "---\ndescription: Codex base.\n---\nCodex base.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("subagents/general.md"),
+        "---\ndescription: General.\nmodel: inherit\neffort: low\ncapabilities: [read]\n---\nGeneral worker.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("subagents/default_effort.md"),
+        "---\ndescription: Default effort.\nmodel: inherit\ncapabilities: [read]\n---\nDefault effort worker.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("subagents/pinned_claude.md"),
+        "---\ndescription: Pinned claude.\nagent: claude\nmodel: inherit\n---\nPinned worker.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("subagents/pinned_codex.md"),
+        "---\ndescription: Pinned codex.\nagent: codex\nmodel: inherit\ncapabilities: [read]\n---\nPinned codex.",
+    )
+    .unwrap();
+    let machine =
+        MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path()).unwrap();
+
+    let run = |request: &crate::harness::run::SupervisedRunRequest,
+               caller: Option<&crate::agents::AgentState>| {
+        SupervisedPlan {
+            request,
+            caller,
+            lane: None,
+            parent_isolation: Some(crate::config::Isolation::Host),
+            machine: &machine,
+        }
+        .run(root.path())
+        .0
+    };
+
+    // Rule 1 + Rule 7: sidecar `/model` switch carries to child, effort stays profile's own,
+    // record holds resolved model and no agent override.
+    let mut claude_parent = crate::testkit::agent_state("claude", "p1", Timestamp::UNIX_EPOCH);
+    claude_parent.model = Some("claude-opus-4-8".to_owned());
+    claude_parent.attach_context(Some(crate::agents::AgentContext {
+        model_id: Some("claude-sonnet-4-6".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        ..crate::agents::AgentContext::new("claude", Timestamp::UNIX_EPOCH)
+    }));
+    let subagent_req = |spec: &str| {
+        crate::harness::run::SupervisedRunRequest::subagent(spec.to_owned(), "check".to_owned())
+    };
+    let req = subagent_req("general");
+    let planned = run(&req, Some(&claude_parent)).expect("rule 1");
+    let cell = planned_cell(&planned);
+    assert_eq!(cell.kind.as_str(), "claude");
+    assert_eq!(cell.launch.model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(cell.launch.effort.as_deref(), Some("low"));
+    assert!(
+        !cell.args.iter().any(|arg| arg == "inherit"),
+        "{:?}",
+        cell.args
+    );
+    let record = cell.launch.record.as_ref().expect("record");
+    assert_eq!(record.model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(record.effort.as_deref(), Some("low"));
+    assert_eq!(record.agent, None);
+
+    // Rule 7: absent effort takes the final kind's default (claude default is xhigh).
+    let req_def = subagent_req("default_effort");
+    let planned_def = run(&req_def, Some(&claude_parent)).expect("rule 7 default effort");
+    assert_eq!(
+        planned_cell(&planned_def).launch.effort.as_deref(),
+        Some("xhigh")
+    );
+
+    // Plan bullet 4 + Rule 1: Pi parent on an Anthropic model stays on Pi with provider/model.
+    let mut pi_parent = crate::testkit::agent_state("pi", "p-pi", Timestamp::UNIX_EPOCH);
+    pi_parent.attach_context(Some(crate::agents::AgentContext {
+        model_id: Some("claude-opus-4-6".to_owned()),
+        model_provider: Some("anthropic".to_owned()),
+        sub_provider: Some("anthropic".to_owned()),
+        ..crate::agents::AgentContext::new("pi", Timestamp::UNIX_EPOCH)
+    }));
+    let planned_pi = run(&req, Some(&pi_parent)).expect("pi parent inherits");
+    let cell_pi = planned_cell(&planned_pi);
+    assert_eq!(cell_pi.kind.as_str(), "pi");
+    assert_eq!(
+        cell_pi.launch.model.as_deref(),
+        Some("anthropic/claude-opus-4-6")
+    );
+
+    // Rule 2: pinned same-kind inherits parent's current model.
+    let req_pinned = subagent_req("pinned_claude");
+    let planned_pinned = run(&req_pinned, Some(&claude_parent)).expect("rule 2");
+    assert_eq!(planned_cell(&planned_pinned).kind.as_str(), "claude");
+    assert_eq!(
+        planned_cell(&planned_pinned).launch.model.as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+
+    // Rule 3: parent with no model held uses Model::FromBase (claude base sets sonnet; codex has none).
+    let claude_empty = crate::testkit::agent_state("claude", "p-empty", Timestamp::UNIX_EPOCH);
+    let planned_empty = run(&req, Some(&claude_empty)).expect("rule 3 claude base");
+    assert_eq!(planned_cell(&planned_empty).kind.as_str(), "claude");
+    assert_eq!(
+        planned_cell(&planned_empty).launch.model.as_deref(),
+        Some("sonnet")
+    );
+    let codex_empty = crate::testkit::agent_state("codex", "p-codex", Timestamp::UNIX_EPOCH);
+    let planned_codex_empty = run(&req, Some(&codex_empty)).expect("rule 3 codex no base");
+    assert_eq!(planned_cell(&planned_codex_empty).kind.as_str(), "codex");
+
+    // Rule 4: pinned mismatched kind refuses; launch-time --agent mismatched kind refuses.
+    let req_mismatch = subagent_req("pinned_codex");
+    let err_pinned = run(&req_mismatch, Some(&claude_parent))
+        .expect_err("rule 4 pinned mismatch")
+        .to_string();
+    assert!(
+        err_pinned.contains("codex") && err_pinned.contains("claude"),
+        "{err_pinned}"
+    );
+
+    let mut req_agent_mismatch = subagent_req("general");
+    req_agent_mismatch.agent = Some("codex".to_owned());
+    let err_agent = run(&req_agent_mismatch, Some(&claude_parent))
+        .expect_err("rule 4 --agent mismatch")
+        .to_string();
+    assert!(
+        err_agent.contains("codex") && err_agent.contains("claude"),
+        "{err_agent}"
+    );
+
+    // Rule 5: explicit launch-time model wins over inherit.
+    let mut req_override = subagent_req("general");
+    req_override.model = Some("gpt-5.5".to_owned());
+    let planned_override = run(&req_override, Some(&claude_parent)).expect("rule 5");
+    assert_eq!(planned_cell(&planned_override).kind.as_str(), "codex");
+    assert_eq!(
+        planned_cell(&planned_override).launch.model.as_deref(),
+        Some("gpt-5.5")
+    );
+
+    // Rule 6: top-level `--subagent-profile` (even with a peer caller!) has no parent.
+    let mut top_pinned = supervised_request("pinned_claude", "check");
+    top_pinned.subagent_profile = true;
+    let planned_top = run(&top_pinned, Some(&claude_parent)).expect("rule 6 pinned no parent");
+    assert_eq!(planned_cell(&planned_top).kind.as_str(), "claude");
+    // Takes kind base model (sonnet), NOT the peer caller's claude-sonnet-4-6!
+    assert_eq!(
+        planned_cell(&planned_top).launch.model.as_deref(),
+        Some("sonnet")
+    );
+    assert!(
+        !planned_cell(&planned_top)
+            .args
+            .iter()
+            .any(|arg| arg == "inherit")
+    );
+
+    let mut top_kindless = supervised_request("general", "check");
+    top_kindless.subagent_profile = true;
+    let err_top = run(&top_kindless, Some(&claude_parent))
+        .expect_err("rule 6 kindless no parent refuses")
+        .to_string();
+    assert!(
+        err_top.contains("--agent") && err_top.contains("--model"),
+        "{err_top}"
+    );
+
+    top_kindless.agent = Some("claude".to_owned());
+    let planned_top_agent = run(&top_kindless, None).expect("rule 6 kindless with --agent");
+    assert_eq!(planned_cell(&planned_top_agent).kind.as_str(), "claude");
+    assert_eq!(
+        planned_cell(&planned_top_agent).launch.model.as_deref(),
+        Some("sonnet")
+    );
+
+    // Rule 10 (B4): unopted parent holding no model runs on its kind base; holding a model refuses.
+    let mut agy_parent = crate::testkit::agent_state("antigravity", "p-agy", Timestamp::UNIX_EPOCH);
+    let planned_agy_empty = run(&req, Some(&agy_parent)).expect("unopted parent with no model");
+    assert_eq!(
+        planned_cell(&planned_agy_empty).kind.as_str(),
+        "antigravity"
+    );
+    agy_parent.model = Some("Gemini 4 Neon".to_owned());
+    let err_agy = run(&req, Some(&agy_parent))
+        .expect_err("rule 10 unsupported parent holding a model refuses")
+        .to_string();
+    assert!(
+        err_agy.contains("antigravity") && err_agy.contains("model"),
+        "{err_agy}"
+    );
+
+    // B1: `--agent <kindless>` resolves on the parent's kind (inheriting its model), on `--model`'s
+    // kind when `--model` is supplied, and refuses naming no provider when neither is given.
+    let mut req_kindless_override = subagent_req("pinned_claude");
+    req_kindless_override.agent = Some("general".to_owned());
+    let planned_kindless_override =
+        run(&req_kindless_override, Some(&claude_parent)).expect("--agent <kindless> from parent");
+    assert_eq!(
+        planned_cell(&planned_kindless_override).kind.as_str(),
+        "claude"
+    );
+    assert_eq!(
+        planned_cell(&planned_kindless_override)
+            .launch
+            .model
+            .as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+    let mut req_kindless_with_model = subagent_req("pinned_claude");
+    req_kindless_with_model.agent = Some("general".to_owned());
+    req_kindless_with_model.model = Some("gpt-5.5".to_owned());
+    let planned_kindless_model = run(&req_kindless_with_model, Some(&claude_parent))
+        .expect("--agent <kindless> --model resolves on model's kind");
+    assert_eq!(planned_cell(&planned_kindless_model).kind.as_str(), "codex");
+    assert_eq!(
+        planned_cell(&planned_kindless_model)
+            .launch
+            .model
+            .as_deref(),
+        Some("gpt-5.5")
+    );
+    let mut top_kindless_override = supervised_request("pinned_claude", "check");
+    top_kindless_override.subagent_profile = true;
+    top_kindless_override.agent = Some("general".to_owned());
+    let err_kindless_override = run(&top_kindless_override, None)
+        .expect_err("--agent <kindless> without parent or --model refuses")
+        .to_string();
+    assert!(
+        err_kindless_override.contains("names no provider")
+            && err_kindless_override.contains("--agent")
+            && err_kindless_override.contains("--model"),
+        "{err_kindless_override}"
+    );
+
+    // Rule 11: launch-time --model inherit refuses.
+    let mut req_flag_inherit = subagent_req("pinned_claude");
+    req_flag_inherit.model = Some("inherit".to_owned());
+    let err_flag = run(&req_flag_inherit, Some(&claude_parent))
+        .expect_err("rule 11 --model inherit refuses")
+        .to_string();
+    assert!(err_flag.contains("not a launch model"), "{err_flag}");
+}
+
+#[test]
+fn model_inherit_tiered_agent_override_refuses_cross_kind_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("agents")).unwrap();
+    std::fs::create_dir_all(root.path().join("subagents")).unwrap();
+    std::fs::write(
+        root.path().join("agents/claude.md"),
+        "---\ndescription: Claude base.\n---\nClaude base.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("agents/codex.md"),
+        "---\ndescription: Codex base.\n---\nCodex base.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("agents/tiered_claude.md"),
+        "---\ndescription: Tiered claude.\nagent: claude\ntier: senior\ncapabilities: [read]\n---\nTiered.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("subagents/general.md"),
+        "---\ndescription: General.\nmodel: inherit\ncapabilities: [read]\n---\nWork.",
+    )
+    .unwrap();
+    let machine =
+        MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path()).unwrap();
+    let launch =
+        crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
+    let selection = crate::config::Selection::new(&machine.tiers)
+        .agent(Some("tiered_claude"))
+        .parent(Some(crate::config::engine::ParentEngine::Resolved {
+            kind: "claude".to_owned(),
+            model: Some("claude-sonnet-4-6".to_owned()),
+        }))
+        .availability(|kind, _| {
+            (kind == "claude").then_some(crate::agents::TierSkipReason::LoggedOut)
+        });
+    let err = crate::harness::plan::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Subagents,
+        &machine.agents.commands,
+        Some("general"),
+        &selection,
+    )
+    .expect_err("tiered --agent fallback to another kind must refuse on an inheriting child")
+    .to_string();
+    assert!(
+        err.contains("codex") && err.contains("claude") && err.contains("--model"),
+        "{err}"
+    );
 }

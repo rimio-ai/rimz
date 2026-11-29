@@ -312,7 +312,8 @@ pub fn load_with_roots(
             });
         }
         let base = profile.agent.as_str();
-        if crate::agents::find_runtime(base).is_none()
+        if !base.is_empty()
+            && crate::agents::find_runtime(base).is_none()
             && !repo.subagent_profiles.0.contains_key(base)
             && !repo.profiles.0.contains_key(base)
             && is_machine_profile(base)
@@ -629,10 +630,12 @@ impl LaunchAgents {
     }
 
     /// Refuse a name, team seat prefix, or unshadowed terminal kind when its definition failed,
-    /// reading `profiles` as the table of `scope`.
+    /// reading `profiles` as the table of `scope`, and pinning a kindless `model: inherit` row
+    /// to `target_kind` when supplied.
     pub(crate) fn block_failed_profile(
         &self,
         name: &str,
+        target_kind: Option<&str>,
         scope: ProfileScope,
         profiles: &ProfilesConfig,
     ) -> Result<()> {
@@ -657,9 +660,19 @@ impl LaunchAgents {
             }
             return Ok(());
         }
-        if let Ok(profile) = agents_spec::resolve_profile(name, profiles)
-            && !profiles.0.contains_key(profile.kind.as_str())
-            && let Some(detail) = self.failed_definitions.get(profile.kind.as_str())
+        let resolved_kind = match target_kind {
+            Some(kind) => match agents_spec::resolve_profile_on_kind(name, kind, profiles) {
+                Ok(profile) => Some(profile.kind.to_string()),
+                Err(agents_spec::LayoutErr::CannotRun { kind, .. }) => Some(kind),
+                Err(_) => None,
+            },
+            None => agents_spec::resolve_profile(name, profiles)
+                .ok()
+                .map(|profile| profile.kind.to_string()),
+        };
+        if let Some(resolved_kind) = resolved_kind
+            && !profiles.0.contains_key(resolved_kind.as_str())
+            && let Some(detail) = self.failed_definitions.get(resolved_kind.as_str())
         {
             return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
         }
@@ -667,10 +680,12 @@ impl LaunchAgents {
     }
 
     /// Refuse failed definitions or kind bases referenced by `name`, checking `own`, the table of
-    /// `scope`, then `fallback`, the agents table.
+    /// `scope`, then `fallback`, the agents table, and pinning a kindless `model: inherit` row
+    /// to `target_kind` when supplied.
     pub(crate) fn block_failed_override(
         &self,
         name: &str,
+        target_kind: Option<&str>,
         scope: ProfileScope,
         own: &ProfilesConfig,
         fallback: Option<&ProfilesConfig>,
@@ -693,7 +708,7 @@ impl LaunchAgents {
         } else {
             (scope, own)
         };
-        self.block_failed_profile(name, scope, table)
+        self.block_failed_profile(name, target_kind, scope, table)
     }
 
     /// Refuse failed definitions consumed by a launch in `scope`, leaving legacy bare rows alone:
@@ -710,10 +725,16 @@ impl LaunchAgents {
             scope.resolve_launch(profile, &self.profiles, &self.subagent_profiles);
         let fallback = (scope == ProfileScope::Subagents).then_some(&self.profiles);
         if let Some(name) = profile.or_else(|| record.map(|_| kind.as_str())) {
-            self.block_failed_profile(name, table_scope, profiles)?;
+            self.block_failed_profile(name, Some(kind.as_str()), table_scope, profiles)?;
         }
         if let Some(agent) = record.and_then(|record| record.agent.as_deref()) {
-            self.block_failed_override(agent, table_scope, profiles, fallback)?;
+            self.block_failed_override(
+                agent,
+                Some(kind.as_str()),
+                table_scope,
+                profiles,
+                fallback,
+            )?;
         }
         Ok(())
     }
@@ -912,7 +933,7 @@ pub(crate) fn resolve_seat_setting<T>(
     let (resolved_scope, own) = scope.resolve_launch(profile, profiles, subagent_profiles);
     let subagent_scope = resolved_scope == ProfileScope::Subagents;
     let fallback = subagent_scope.then_some(profiles);
-    let x = agents_spec::resolve_agent_override(agent_override, own, fallback)
+    let x = agents_spec::resolve_agent_override(agent_override, target_kind, own, fallback)
         .ok()
         .flatten();
     agents_spec::pick_in_launch_chain(
@@ -1302,9 +1323,9 @@ fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig
         ProjectAgents::Table(agents) => (agents.teams, agents.env_reminder),
         ProjectAgents::Absent | ProjectAgents::Entries => (TeamsConfig::default(), None),
     };
-    let (profiles, profile_unknown_keys) = parse_repo_profiles(file.profiles.as_ref())?;
+    let (profiles, profile_unknown_keys) = parse_repo_profiles(file.profiles.as_ref(), false)?;
     let (subagent_profiles, subagent_unknown_keys) =
-        parse_repo_profiles(subagent_profiles.as_ref())?;
+        parse_repo_profiles(subagent_profiles.as_ref(), true)?;
     let config = RepoConfig {
         env_reminder,
         lsp_servers: file.lsp.map(|lsp| lsp.servers).unwrap_or_default(),
@@ -1320,14 +1341,16 @@ fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig
     ] {
         for (name, profile) in &profiles.0 {
             reject_project_tier(&format!("{scope}.{name}.model"), profile.model.as_deref())?;
+            if scope != "subagents.profiles" {
+                reject_project_inherit(&format!("{scope}.{name}.model"), profile.model.as_deref())?;
+            }
         }
     }
     for (name, team) in &config.teams.0 {
         for role in &team.roles {
-            reject_project_tier(
-                &format!("agents.teams.{name}.roles.{}.model", role.role),
-                role.model.as_deref(),
-            )?;
+            let key = format!("agents.teams.{name}.roles.{}.model", role.role);
+            reject_project_tier(&key, role.model.as_deref())?;
+            reject_project_inherit(&key, role.model.as_deref())?;
         }
     }
     Ok(config)
@@ -1335,6 +1358,7 @@ fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig
 
 fn parse_repo_profiles(
     value: Option<&toml::Value>,
+    allow_inherit_without_agent: bool,
 ) -> std::result::Result<(ProfilesConfig, BTreeMap<String, Vec<String>>), toml::de::Error> {
     let Some(value) = value else {
         return Ok((ProfilesConfig::default(), BTreeMap::new()));
@@ -1346,8 +1370,19 @@ fn parse_repo_profiles(
     let mut profiles = BTreeMap::new();
     let mut unknown_keys = BTreeMap::new();
     for (name, row_value) in table {
+        let mut row_value = row_value.clone();
+        if allow_inherit_without_agent
+            && let Some(row_table) = row_value.as_table_mut()
+            && !row_table.contains_key("agent")
+            && row_table
+                .get("model")
+                .and_then(toml::Value::as_str)
+                .is_some_and(super::is_inherit_model)
+        {
+            row_table.insert("agent".to_owned(), toml::Value::String(String::new()));
+        }
         let mut ignored = Vec::new();
-        let profile: Profile = serde_ignored::deserialize(row_value.clone(), |path| {
+        let profile: Profile = serde_ignored::deserialize(row_value, |path| {
             let key = path.to_string();
             if !ignored.contains(&key) {
                 ignored.push(key);
@@ -1359,6 +1394,18 @@ fn parse_repo_profiles(
         profiles.insert(name.clone(), profile);
     }
     Ok((ProfilesConfig::from(profiles), unknown_keys))
+}
+
+fn reject_project_inherit(
+    key: &str,
+    model: Option<&str>,
+) -> std::result::Result<(), toml::de::Error> {
+    if model.is_some_and(super::is_inherit_model) {
+        return Err(serde::de::Error::custom(format!(
+            "project {key} = 'inherit': `model: inherit` is only supported in subagent profiles"
+        )));
+    }
+    Ok(())
 }
 
 fn reject_project_tier(key: &str, model: Option<&str>) -> std::result::Result<(), toml::de::Error> {

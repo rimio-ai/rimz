@@ -9473,3 +9473,245 @@ fn claude_default_tool_preset_refuses_written_or_inherited() {
         ]
     );
 }
+
+#[test]
+fn model_inherit_loads_in_subagents_only_and_flows_along_chains() {
+    let root = fixture();
+    // Kindless and pinned subagents load cleanly with inherit_model marker and model == None.
+    write(
+        root.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base.\nmodel: sonnet\ntools: [Read]\n---\nBase.",
+    );
+    definition(
+        root.path(),
+        "subagents/general.md",
+        "model: inherit\neffort: high\ntimeout: 30m\ncapabilities: [read, rimz-lsp]",
+        "General worker.",
+    );
+    definition(
+        root.path(),
+        "subagents/pinned.md",
+        "agent: claude\nmodel: inherit",
+        "Claude worker.",
+    );
+    // Definition chain: child inherits model: inherit from parent; override replaces it.
+    definition(
+        root.path(),
+        "subagents/heir.md",
+        "agent: general",
+        "Follows general.",
+    );
+    definition(
+        root.path(),
+        "subagents/override.md",
+        "agent: general\nmodel: sonnet",
+        "Overrides general with sonnet.",
+    );
+    // Kind-independent checks still refuse broken kindless inheriting subagents at load.
+    definition(
+        root.path(),
+        "subagents/bad_cap.md",
+        "model: inherit\ncapabilities: [reaad]",
+        "Typo capability.",
+    );
+    definition(
+        root.path(),
+        "subagents/retired_wait.md",
+        "model: inherit\ncapabilities: [read, rimz-wait]",
+        "Retired wait.",
+    );
+    definition(
+        root.path(),
+        "subagents/board_cap.md",
+        "model: inherit\ncapabilities: [read, rimz-blackboard]",
+        "Board refusal.",
+    );
+    definition(
+        root.path(),
+        "subagents/rimz_mcp_beside_cap.md",
+        "model: inherit\ncapabilities: [read]\nmcps: [rimz-lsp]",
+        "Rimz MCP beside capabilities.",
+    );
+    definition(
+        root.path(),
+        "subagents/bad_tools.md",
+        "model: inherit\ntools: ['Bad(unclosed']",
+        "Bad tool syntax.",
+    );
+    definition(
+        root.path(),
+        "subagents/bad_skill.md",
+        "model: inherit\nskills: ['bad/path']",
+        "Bad skill name.",
+    );
+    // Refused surfaces: agents-namespace definition, team seat.
+    definition(
+        root.path(),
+        "agents/worker.md",
+        "agent: claude",
+        "Worker agent.",
+    );
+    definition(
+        root.path(),
+        "agents/direct.md",
+        "agent: claude\nmodel: inherit",
+        "Direct agent.",
+    );
+    definition(
+        root.path(),
+        "agents/direct_child.md",
+        "agent: direct",
+        "Follows failed direct agent.",
+    );
+    write(
+        root.path(),
+        "teams/crew.md",
+        "---\ndescription: Crew.\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    agent: worker\n    model: inherit\n    owns: [Work]\n---\nLead the work.\n",
+    );
+    let loaded = load_checked(root.path());
+
+    let general = &loaded.subagent_profiles.0["general"];
+    assert!(general.inherit_model);
+    assert!(general.model.is_none());
+    assert!(general.agent.is_empty());
+    assert_eq!(general.effort.as_deref(), Some("high"));
+    assert!(
+        general
+            .tools
+            .as_ref()
+            .and_then(crate::agents::ToolSet::rimz)
+            .is_some_and(|grant| grant.iter().any(|entry| entry.name() == "rimz-lsp")),
+        "kindless capabilities list must lower at load: {:?}",
+        general.tools
+    );
+
+    let pinned = &loaded.subagent_profiles.0["pinned"];
+    assert!(pinned.inherit_model);
+    assert!(
+        pinned.model.is_none(),
+        "must not pre-fill kind base model at load"
+    );
+    assert_eq!(pinned.agent, "claude");
+
+    let heir = &loaded.subagent_profiles.0["heir"];
+    assert!(heir.inherit_model);
+    assert!(heir.model.is_none());
+    assert!(heir.agent.is_empty());
+
+    let overridden = &loaded.subagent_profiles.0["override"];
+    assert!(!overridden.inherit_model);
+    assert_eq!(overridden.model.as_deref(), Some("sonnet"));
+    assert_eq!(overridden.agent, "claude");
+
+    for (file, needle) in [
+        ("subagents/bad_cap.md", "reaad"),
+        ("subagents/retired_wait.md", "rimz-wait"),
+        ("subagents/board_cap.md", "rimz-blackboard"),
+        ("subagents/rimz_mcp_beside_cap.md", "rimz-lsp"),
+        ("subagents/bad_tools.md", "Bad(unclosed"),
+        ("subagents/bad_skill.md", "bad/path"),
+    ] {
+        assert!(
+            loaded
+                .errors
+                .iter()
+                .any(|err| err.path.ends_with(file) && err.message.contains(needle)),
+            "expected {file} error mentioning {needle}, got: {:?}",
+            loaded.errors
+        );
+    }
+
+    assert!(
+        loaded.errors.iter().any(|err| {
+            err.path.ends_with("agents/direct.md") && err.message.contains("subagent")
+        }),
+        "{:?}",
+        loaded.errors
+    );
+    assert!(
+        loaded
+            .errors
+            .iter()
+            .any(|err| { err.path.ends_with("teams/crew.md") && err.message.contains("subagent") }),
+        "{:?}",
+        loaded.errors
+    );
+
+    // Kind base setting model: inherit refuses at load.
+    let base_root = fixture();
+    write(
+        base_root.path(),
+        "agents/claude.md",
+        "---\ndescription: Bad base.\nmodel: inherit\n---\nBase.",
+    );
+    let base_loaded = load_checked(base_root.path());
+    assert!(
+        base_loaded.errors.iter().any(|err| {
+            err.path.ends_with("agents/claude.md") && err.message.contains("subagent")
+        }),
+        "{:?}",
+        base_loaded.errors
+    );
+}
+
+#[test]
+fn definition_source_writes_engine_and_build_clears_stale_inherit_model() {
+    let root = fixture();
+    write(
+        root.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base.\nmodel: sonnet\ntools: [Read]\n---\nBase.",
+    );
+    definition(
+        root.path(),
+        "subagents/general.md",
+        "model: inherit\ncapabilities: [read]",
+        "General worker.",
+    );
+    definition(
+        root.path(),
+        "subagents/pinned.md",
+        "agent: claude\nmodel: inherit",
+        "Pinned worker.",
+    );
+    definition(
+        root.path(),
+        "subagents/worker.md",
+        "agent: claude\nmodel: opus",
+        "Worker.",
+    );
+    let loaded = load_checked(root.path());
+    let general = &loaded.subagent_profiles.0["general"];
+    let pinned = &loaded.subagent_profiles.0["pinned"];
+    let worker = &loaded.subagent_profiles.0["worker"];
+
+    assert!(
+        general.definition.as_ref().unwrap().writes_engine(),
+        "kindless inheriting profile writes an engine"
+    );
+    assert!(
+        pinned.definition.as_ref().unwrap().writes_engine(),
+        "pinned inheriting profile writes an engine"
+    );
+
+    let built = worker
+        .definition
+        .as_ref()
+        .unwrap()
+        .build(Some(BuildBase::Profile(pinned)), "claude", None)
+        .expect("build worker under pinned inheriting base");
+    assert_eq!(
+        built.model.as_deref(),
+        Some("sonnet"),
+        "kind base fills model when build has no explicit model"
+    );
+    assert!(
+        !built.inherit_model,
+        "built row must not carry a stale inherit_model marker from base"
+    );
+    assert!(
+        !built.definition.as_ref().unwrap().inherits_model(),
+        "retained definition must not carry a stale inherit_model marker from base"
+    );
+}

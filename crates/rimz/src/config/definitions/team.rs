@@ -466,6 +466,20 @@ impl SeatLoader<'_> {
                 DefinitionErr::new(path, format!("team '{name}' role '{handle}' selects unknown agent '{}'; team roles can select definitions from agents only", role.agent))
             })?;
         let original = &loaded.agent_profiles.0[&role.agent];
+        if role
+            .model
+            .as_deref()
+            .is_some_and(crate::config::is_inherit_model)
+        {
+            let handle = role.role.as_deref().unwrap_or(&role.agent);
+            return Err(DefinitionErr::new(
+                path,
+                format!(
+                    "team '{name}' role '{handle}' sets `model: inherit`, which is only \
+                     supported in subagent profiles; set a model, a tier, or omit `model:`"
+                ),
+            ));
+        }
         let mut fm = role.overlay();
         let role_overlay = fm.clone();
         fm.check_plus().map_err(|message| {

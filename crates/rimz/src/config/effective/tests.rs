@@ -748,7 +748,7 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
     let actual: Vec<_> = names
         .map(|name| {
             launch
-                .block_failed_profile(name, ProfileScope::Agents, &profiles)
+                .block_failed_profile(name, None, ProfileScope::Agents, &profiles)
                 .err()
                 .map(|error| error.to_string())
         })
@@ -1658,6 +1658,7 @@ fn profile(agent: &str, args: Option<&str>) -> Profile {
         smart_compact: None,
         mode: None,
         model: None,
+        inherit_model: false,
         effort: None,
         fast: None,
         code_mode: None,
@@ -5615,4 +5616,160 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
             && !tiered.contains("; pi: "),
         "{tiered}"
     );
+}
+
+#[test]
+fn project_toml_accepts_model_inherit_only_in_subagents_with_optional_agent() {
+    // Subagent TOML rows accept model = "inherit" with or without agent.
+    let value: toml::Value = toml::from_str(
+        r#"
+[subagents.profiles.general]
+description = "Follows parent."
+model = "inherit"
+effort = "high"
+
+[subagents.profiles.pinned]
+description = "Pinned claude."
+agent = "claude"
+model = "inherit"
+"#,
+    )
+    .unwrap();
+    let repo = repo_config_from_value(&value).expect("subagent inherit rows parse");
+    assert_eq!(repo.subagent_profiles.0["general"].agent, "");
+    assert_eq!(
+        repo.subagent_profiles.0["general"].model.as_deref(),
+        Some("inherit")
+    );
+    assert_eq!(repo.subagent_profiles.0["pinned"].agent, "claude");
+
+    // Full effective load materializes the typed marker and clears literal "inherit".
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    write_project_config(
+        &project,
+        r#"
+[subagents.profiles.general]
+description = "Follows parent."
+model = "inherit"
+effort = "high"
+
+[subagents.profiles.pinned]
+description = "Pinned claude."
+agent = "claude"
+model = "inherit"
+"#,
+    );
+    seed_definition_home(config.path());
+    crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
+    let loaded = load(&AgentsConfig::default(), project.path(), config.path()).unwrap();
+    let general = &loaded.subagent_profiles.0["general"];
+    assert!(general.inherit_model);
+    assert!(general.model.is_none());
+    assert!(general.agent.is_empty());
+    let pinned = &loaded.subagent_profiles.0["pinned"];
+    assert!(pinned.inherit_model);
+    assert!(pinned.model.is_none());
+    assert_eq!(pinned.agent, "claude");
+
+    // Non-inherit subagent row still requires agent.
+    let missing_agent: toml::Value = toml::from_str(
+        r#"
+[subagents.profiles.no_agent]
+description = "Missing agent."
+model = "sonnet"
+"#,
+    )
+    .unwrap();
+    assert!(repo_config_from_value(&missing_agent).is_err());
+
+    // [profiles.*] and team role bindings refuse model = "inherit".
+    for text in [
+        "[profiles.worker]\nagent = 'claude'\nmodel = 'inherit'",
+        "[agents.teams.work]\nroles = [{role = 'worker', profile = 'claude', model = 'inherit'}]",
+    ] {
+        let value: toml::Value = toml::from_str(text).unwrap();
+        let err = repo_config_from_value(&value)
+            .err()
+            .expect(text)
+            .to_string();
+        assert!(err.contains("subagent"), "{text}: {err}");
+    }
+
+    // Kindless inheriting profile rows still run kind-independent chain validation (budget,
+    // auto-compact).
+    let bad_budget_profile = Profile {
+        inherit_model: true,
+        budget: Some("not-a-budget".to_owned()),
+        ..Default::default()
+    };
+    let bad_budget = crate::harness::spec::validate_profile_chains(&ProfilesConfig::from(
+        std::collections::BTreeMap::from([("general".to_owned(), bad_budget_profile)]),
+    ));
+    assert!(
+        bad_budget.is_err(),
+        "kindless profile row must still validate budget"
+    );
+    let bad_compact_profile = Profile {
+        inherit_model: true,
+        auto_compact: Some("10k".to_owned()),
+        ..Default::default()
+    };
+    let bad_compact = crate::harness::spec::validate_profile_chains(&ProfilesConfig::from(
+        std::collections::BTreeMap::from([("general".to_owned(), bad_compact_profile)]),
+    ));
+    assert!(
+        bad_compact.is_err(),
+        "kindless profile row must still validate auto-compact"
+    );
+}
+
+#[test]
+fn block_failed_launch_refuses_failed_kind_base_for_kindless_inheriting_subagent() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(home.path().join("subagents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/claude.md"),
+        "---\ndescription: Broken base.\nunknown_key: true\n---\nBase.",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("subagents/general.md"),
+        "---\ndescription: General.\nmodel: inherit\ncapabilities: [read]\n---\nWork.",
+    )
+    .unwrap();
+    let cfg_path = home.path().join("config.toml");
+    std::fs::write(&cfg_path, "").unwrap();
+    let machine = MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(launch.subagent_profiles.0.contains_key("general"));
+    assert!(launch.definition_failure_for("claude").is_some());
+    let claude = crate::ids::AgentKind::new_unchecked("claude");
+    let codex = crate::ids::AgentKind::new_unchecked("codex");
+    launch
+        .block_failed_launch(&codex, Some("general"), None, ProfileScope::Subagents)
+        .expect("healthy codex kind must still allow kindless inheriting subagent");
+
+    let direct = launch
+        .block_failed_launch(&claude, Some("general"), None, ProfileScope::Subagents)
+        .expect_err("failed claude base must refuse kindless inheriting subagent on claude")
+        .to_string();
+    assert!(direct.contains("claude.md"), "{direct}");
+
+    let record = crate::agents::LaunchRecord {
+        agent: Some("general".to_owned()),
+        ..Default::default()
+    };
+    let via_override = launch
+        .block_failed_launch(
+            &claude,
+            Some("codex"),
+            Some(&record),
+            ProfileScope::Subagents,
+        )
+        .expect_err("failed claude base must refuse kindless inheriting --agent override on claude")
+        .to_string();
+    assert!(via_override.contains("claude.md"), "{via_override}");
 }

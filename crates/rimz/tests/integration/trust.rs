@@ -923,6 +923,8 @@ fn trust_hash_covers_subagent_profile_namespace_and_launch_fields() {
         "[subagents.profiles.x]\nagent = \"codex\"\n",
         "[subagents.profiles.x]\nagent = \"claude\"\nmode = \"ask\"\n",
         "[subagents.profiles.x]\nagent = \"claude\"\nmodel = \"opus\"\n",
+        "[subagents.profiles.x]\nagent = \"claude\"\nmodel = \"inherit\"\n",
+        "[subagents.profiles.x]\nmodel = \"inherit\"\n",
         "[subagents.profiles.x]\nagent = \"claude\"\neffort = \"low\"\n",
         "[subagents.profiles.x]\nagent = \"claude\"\nauto-compact = \"200k\"\n",
         "[subagents.profiles.x]\nagent = \"claude\"\nsystem-prompt-file = \"prompts/x.md\"\n",

@@ -1299,3 +1299,16 @@ fn ambiguous_or_empty_arguments_are_refused() {
         assert!(tool("join").call(arguments.clone()).is_err(), "{arguments}");
     }
 }
+
+#[test]
+fn subagent_args_refuses_model_inherit() {
+    let err = tool("subagent")
+        .call(json!({
+            "profile": "general",
+            "prompt": "do the work",
+            "model": "inherit"
+        }))
+        .expect_err("MCP subagent tool must refuse model: inherit");
+    let message = err.to_string();
+    assert!(message.contains("not a launch model"), "{message}");
+}

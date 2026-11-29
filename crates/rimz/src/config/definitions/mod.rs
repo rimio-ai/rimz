@@ -419,6 +419,7 @@ pub struct DefinitionRow {
     pub keep_warm: Option<super::KeepWarmFields>,
     pub name: String,
     pub namespace: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1475,7 +1476,11 @@ impl LoadedDefinitions {
             name: name.to_owned(),
             namespace: namespace.to_owned(),
             kind: profile.agent.clone(),
-            model: profile.model.clone(),
+            model: profile.model.clone().or_else(|| {
+                profile
+                    .inherit_model
+                    .then(|| super::INHERIT_MODEL.to_owned())
+            }),
             tier: profile.model_tier.as_ref().map(|tier| tier.tier),
             tier_fallback: profile.model_tier.as_ref().map(|tier| tier.fell_back),
             // Set by `list_tuning` once every definition, its kind base included, has loaded.

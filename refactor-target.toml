@@ -550,7 +550,9 @@ upward-dependencies = [
 # shared by definition lowering, definition warnings and launch compilation (+5).
 # UnappliedMark::{capability, user_server, server_mode} replace its public entry, since a staged
 # seat's up-front board load has none, and let explain place each beside the load it sets (+3).
-surface-budget = 1433
+# LaunchCapability::inherit_model and AgentContext::model_provider carry per-kind `model: inherit`
+# mapping and Pi's selected model provider across the agents seam (+1 past prior headroom).
+surface-budget = 1434
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -1356,7 +1358,9 @@ upward-dependencies = [
 # A row's native wins (Profile::native_wins, a kind base's kept in Profile::base_native_wins)
 # and a definition's file path feed `rimz agents validate`, `rimz doctor` and the launch
 # warning (+2).
-surface-budget = 360
+# INHERIT_MODEL (and config re-export), engine::ParentEngine, Selection::{parent, parent_engine},
+# and DefinitionSource::inherits_model carry `model: inherit` across definitions, harness, and CLI (+5).
+surface-budget = 365
 
 [[verdict]]
 kind = "item"
