@@ -25,7 +25,7 @@ Before writing or debugging one of these, read the section linked beside it. A t
 - A second build, `RIMZ_BIN`, or a wrapper around `rimz`: [Builds and wrapped binaries](../../../../docs/contributing/integration-tests.md#builds-and-wrapped-binaries).
 - A `RIMZ_TEST_*` duration override: [Duration overrides](../../../../docs/contributing/integration-tests.md#duration-overrides).
 - A test that needs a host capability (a multiplexer, `node`, a browser, bubblewrap): [Host capabilities](../../../../docs/contributing/integration-tests.md#host-capabilities).
-- A `backend::` or `journey::` test, a shared live fixture helper, or a change to `Env::rimz_at` or `Env::pin_pty_command`: [Live backend and journey tests](../../../../docs/contributing/integration-tests.md#live-backend-and-journey-tests).
+- A `backend::` or `journey::` test, a shared live fixture helper, or a change to `Env::rimz_at`, `Env::pin_pty_command`, or `ScrubSessionEnvExt::scrub_session_env`: [Live backend and journey tests](../../../../docs/contributing/integration-tests.md#live-backend-and-journey-tests).
 - A `cargo xtask stress` batch the user allowed: [Stress batches](../../../../docs/contributing/flakes.md#stress-batches).
 - A race to prove, or a hold or probe to place in its window: [Forcing a race](../../../../docs/contributing/flakes.md#forcing-a-race).
 - A CI-only failure or a nextest `FLAKY` result: [Reading CI evidence](../../../../docs/contributing/flakes.md#reading-ci-evidence).
