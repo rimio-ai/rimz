@@ -2,7 +2,7 @@
 
 ## Picking a profile
 
-Take the profile the user named. Otherwise `rimz agents profiles` lists every launchable profile with its model and purpose: pick the one whose description matches the task, or a bare model for a seat with no craft.
+Take the profile the user named, or a registered provider kind for a seat with no craft. An unrecognized profile fails with the closest match and every valid profile.
 
 ## Worktree conventions
 

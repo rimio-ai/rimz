@@ -221,7 +221,8 @@ fn drop_field_null(field: &mut Value) {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
-    /// Agent profile (from `rimz agents profiles`) or bare model; one seat, never a team.
+    /// Agent profile, registered provider kind or launch variant, or `team.role`; one seat,
+    /// never a team.
     pub profile: String,
     /// The brief: the agent's first turn.
     pub prompt: String,
@@ -375,7 +376,7 @@ pub(crate) struct AgentResult {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Team {
-    /// Configured team to launch (from `rimz teams list`).
+    /// Configured team to launch.
     pub team: String,
     /// The brief, delivered to the team's leader.
     pub prompt: String,

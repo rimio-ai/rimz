@@ -14,7 +14,9 @@ use crate::config::MachineConfig;
 use crate::config::effective::LaunchAgents;
 use crate::harness::block::{Agent, Stay, Team};
 use crate::harness::call::CallSpec;
+use crate::harness::plan::ResolveLaunchError;
 use crate::harness::run::SupervisedRunRequest;
+use crate::harness::spec::{LayoutErr, SpecCandidate, SpecKind, UnknownSpec};
 use crate::launcher::context::resolve_caller;
 use crate::launcher::{
     BackgroundLaunchOutcome, CohortRequest, LaunchOutcome, LaunchOverrides, LayoutEntry,
@@ -177,7 +179,8 @@ fn launch_worker(
             "the launch was declined or found an open launch of the same name; nothing launched",
         )
         .with_hint("call `tasks` to see what you have running"),
-        Err(err) => with_worktree_entry_hint(err, TaskKind::Agent),
+        Err(err) => unknown_agent_failure(&err, false)
+            .unwrap_or_else(|| with_worktree_entry_hint(err, TaskKind::Agent)),
     };
     Err(with_warnings(failure, warnings))
 }
@@ -234,17 +237,99 @@ fn require_team(effective: &LaunchAgents, team: &str) -> Result<(), Failure> {
             "`{team}` names one role; launch it with `agent`"
         )));
     }
-    if teams.0.is_empty() {
-        return Err(
-            Failure::new(format!("unknown team `{team}`; no teams are configured"))
-                .with_hint("`rimz packs install crew` installs the default teams"),
-        );
-    }
     let valid: Vec<&str> = teams.0.keys().map(String::as_str).collect();
-    Err(Failure::new(format!(
-        "unknown team `{team}`; configured teams: {}",
-        valid.join(", ")
-    )))
+    Err(unknown_choice_failure(
+        "team",
+        "configured teams",
+        team,
+        &valid,
+        &valid,
+        None,
+        Some("`rimz packs install crew` installs the default teams"),
+    ))
+}
+
+/// One failure shape for unknown `agent` profiles and `team` names: the closest of `searchable`
+/// when any lie within two edits, then the `listed` choices for the called tool and
+/// `list_suffix`, by which `agent` says its launch variants exist without listing each.
+fn unknown_choice_failure(
+    noun: &str,
+    choices_label: &str,
+    word: &str,
+    searchable: &[&str],
+    listed: &[&str],
+    list_suffix: Option<&str>,
+    empty_hint: Option<&str>,
+) -> Failure {
+    if listed.is_empty() {
+        let failure = Failure::new(format!(
+            "unknown {noun} `{word}`; no {noun}s are configured"
+        ));
+        return match empty_hint {
+            Some(hint) => failure.with_hint(hint),
+            None => failure,
+        };
+    }
+    let closest = crate::utils::suggest::nearest_names(word, searchable.iter().copied());
+    let list = listed.join(", ") + list_suffix.unwrap_or_default();
+    let message = if closest.is_empty() {
+        format!("unknown {noun} `{word}`; {choices_label}: {list}")
+    } else {
+        format!(
+            "unknown {noun} `{word}`; did you mean: {}; {choices_label}: {list}",
+            closest.join(", ")
+        )
+    };
+    Failure::new(message)
+}
+
+/// Turn an unresolved `agent` spec into the shared unknown-choice failure. Closest-match search
+/// covers every name `agent` accepts on this path (profiles, provider kinds other than `term`,
+/// `<kind>-<mode>` and `-fast` launch variants, and team roles when `include_roles` holds); the
+/// printed list stays profiles, kinds, and roles with one clause noting the variants.
+fn unknown_agent_failure(error: &anyhow::Error, include_roles: bool) -> Option<Failure> {
+    let unknown = unknown_spec(error)?;
+    let names = |keep: &dyn Fn(&SpecCandidate) -> bool| -> Vec<&str> {
+        unknown
+            .candidates
+            .iter()
+            .filter(|candidate| keep(candidate))
+            .map(|candidate| candidate.name.as_str())
+            .collect()
+    };
+    let listed = names(&|candidate| match &candidate.kind {
+        SpecKind::Profile(_) => true,
+        SpecKind::Kind => candidate.name != "term",
+        SpecKind::Role => include_roles,
+        SpecKind::Team(_) | SpecKind::Command | SpecKind::Cell => false,
+    });
+    let variants = names(&|candidate| matches!(candidate.kind, SpecKind::Cell));
+    let suffix = (!variants.is_empty()).then_some(", plus `<kind>-<mode>` and `-fast` variants");
+    let searchable = [listed.as_slice(), variants.as_slice()].concat();
+    Some(unknown_choice_failure(
+        "profile",
+        "valid profiles",
+        &unknown.word,
+        &searchable,
+        &listed,
+        suffix,
+        None,
+    ))
+}
+
+fn unknown_spec(error: &anyhow::Error) -> Option<&UnknownSpec> {
+    error.chain().find_map(|cause| {
+        let layout = cause.downcast_ref::<LayoutErr>().or_else(|| {
+            match cause.downcast_ref::<ResolveLaunchError>() {
+                Some(ResolveLaunchError::Layout(layout)) => Some(layout),
+                _ => None,
+            }
+        })?;
+        match layout {
+            LayoutErr::UnknownSpec(unknown) => Some(unknown.as_ref()),
+            _ => None,
+        }
+    })
 }
 
 /// Run the command's launch, as `--bg --new-tab`, reporting to the caller. A launch that opens
@@ -278,7 +363,10 @@ fn open(
             prompt_delivered: false,
         }) => Failure::new("a cohort is already live in this worktree; nothing launched")
             .with_hint("call `tasks` to see what you have running"),
-        Err(err) => with_worktree_entry_hint(err, tool),
+        Err(err) => (tool == TaskKind::Agent)
+            .then(|| unknown_agent_failure(&err, true))
+            .flatten()
+            .unwrap_or_else(|| with_worktree_entry_hint(err, tool)),
     };
     Err(with_warnings(failure, warnings))
 }
@@ -419,5 +507,138 @@ mod tests {
             timed.contains("`join`") && timed.contains("its `timeout` sends one AGENT_REPORT"),
             "{timed}"
         );
+    }
+
+    #[test]
+    fn unknown_choice_failure_shares_one_shape_for_near_far_and_empty_lists() {
+        let near = unknown_choice_failure(
+            "team",
+            "configured teams",
+            "sol",
+            &["peer", "solo"],
+            &["peer", "solo"],
+            None,
+            Some("install crew"),
+        );
+        assert_eq!(
+            near.error,
+            "unknown team `sol`; did you mean: solo; configured teams: peer, solo"
+        );
+        assert_eq!(near.hint, None);
+
+        let far = unknown_choice_failure(
+            "team",
+            "configured teams",
+            "worker",
+            &["peer", "solo"],
+            &["peer", "solo"],
+            None,
+            Some("install crew"),
+        );
+        assert_eq!(
+            far.error,
+            "unknown team `worker`; configured teams: peer, solo"
+        );
+        assert_eq!(far.hint, None);
+
+        let empty = unknown_choice_failure(
+            "team",
+            "configured teams",
+            "solo",
+            &[],
+            &[],
+            None,
+            Some("`rimz packs install crew` installs the default teams"),
+        );
+        assert_eq!(empty.error, "unknown team `solo`; no teams are configured");
+        assert_eq!(
+            empty.hint.as_deref(),
+            Some("`rimz packs install crew` installs the default teams")
+        );
+    }
+
+    #[test]
+    fn unknown_agent_failure_filters_non_agent_candidates_and_unwraps_resolve_error() {
+        let unknown = UnknownSpec {
+            word: "workr".to_owned(),
+            candidates: vec![
+                SpecCandidate {
+                    name: "worker".to_owned(),
+                    kind: SpecKind::Profile(Box::default()),
+                },
+                SpecCandidate {
+                    name: "build".to_owned(),
+                    kind: SpecKind::Command,
+                },
+                SpecCandidate {
+                    name: "solo".to_owned(),
+                    kind: SpecKind::Team(None),
+                },
+                SpecCandidate {
+                    name: "claude".to_owned(),
+                    kind: SpecKind::Kind,
+                },
+                SpecCandidate {
+                    name: "claude-yolo".to_owned(),
+                    kind: SpecKind::Cell,
+                },
+                SpecCandidate {
+                    name: "term".to_owned(),
+                    kind: SpecKind::Kind,
+                },
+                SpecCandidate {
+                    name: "solo.lead".to_owned(),
+                    kind: SpecKind::Role,
+                },
+            ],
+        };
+        let wrapped: anyhow::Error =
+            ResolveLaunchError::Layout(LayoutErr::UnknownSpec(Box::new(unknown.clone()))).into();
+
+        let with_roles = unknown_agent_failure(&wrapped, true).expect("unwrapped");
+        assert_eq!(
+            with_roles.error,
+            "unknown profile `workr`; did you mean: worker; valid profiles: worker, claude, solo.lead, plus `<kind>-<mode>` and `-fast` variants"
+        );
+
+        let direct: anyhow::Error = LayoutErr::UnknownSpec(Box::new(unknown.clone())).into();
+        let without_roles = unknown_agent_failure(&direct, false).expect("unwrapped");
+        assert_eq!(
+            without_roles.error,
+            "unknown profile `workr`; did you mean: worker; valid profiles: worker, claude, plus `<kind>-<mode>` and `-fast` variants"
+        );
+
+        // A typo of a launch variant (`SpecKind::Cell`) suggests that variant while keeping the
+        // listed choices to profiles, kinds, and roles plus the variant clause.
+        let variant_typo: anyhow::Error = LayoutErr::UnknownSpec(Box::new(UnknownSpec {
+            word: "claude-yol".to_owned(),
+            ..unknown.clone()
+        }))
+        .into();
+        let suggested = unknown_agent_failure(&variant_typo, true).expect("unwrapped");
+        assert_eq!(
+            suggested.error,
+            "unknown profile `claude-yol`; did you mean: claude-yolo; valid profiles: worker, claude, solo.lead, plus `<kind>-<mode>` and `-fast` variants"
+        );
+
+        // Teams and commands are still neither suggested nor listed.
+        for word in ["sol", "buil"] {
+            let err: anyhow::Error = LayoutErr::UnknownSpec(Box::new(UnknownSpec {
+                word: word.to_owned(),
+                ..unknown.clone()
+            }))
+            .into();
+            let failure = unknown_agent_failure(&err, true).expect("unwrapped");
+            assert!(
+                !failure.error.contains("did you mean"),
+                "{word}: {}",
+                failure.error
+            );
+            assert!(
+                !failure.error.contains("solo,") && !failure.error.contains("build"),
+                "{word}: {}",
+                failure.error
+            );
+        }
     }
 }
