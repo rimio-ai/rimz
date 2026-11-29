@@ -1,11 +1,7 @@
 //! Script workflow run records seeded as the run engine writes them, for tests of their readers.
 
-use super::Env;
 use rimz::StatePaths;
-use rimz::agents::{AgentLifecycleObservation, AskKind, LifecycleSignal};
-use rimz::ids::AgentKind;
 use rimz::ids::{FireId, WorkflowRunId};
-use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
 use rimz::store::workflow_run::{
     Bounds, Ended, Ending, Hold, LogCursor, OpenStep, Origin, Record, Starter, Work,
 };
@@ -104,7 +100,12 @@ pub fn room_hold(since: jiff::Timestamp, reason: &str, kind: Option<rimz::ids::H
 
 /// Seed, in the room at `root`, an agent asking the user and the supervised run that launched
 /// it; returns the launch an open step names for it.
-pub fn asking_agent(env: &Env, root: &Path) -> Work {
+#[cfg(target_os = "linux")]
+pub fn asking_agent(env: &super::Env, root: &Path) -> Work {
+    use rimz::agents::{AgentLifecycleObservation, AskKind, LifecycleSignal};
+    use rimz::ids::AgentKind;
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
     let store = env.store_for(root);
     let workspace = env.resolve_workspace(root);
     let kind = AgentKind::new_unchecked("claude");
