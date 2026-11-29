@@ -223,7 +223,7 @@ Each launch carries an account stamp. A launch batch resolves `LaunchLogin::Room
 
 ### The per-room runtime tier
 
-The runtime tier is `${XDG_RUNTIME_DIR}/rimz/ws/<workspace-dir>/`, or `/tmp/rimz-<uid>/rimz/ws/<workspace-dir>/` when `XDG_RUNTIME_DIR` is unset. Everything here is disposable: it speeds the next read and dies with the session. Its locks are the exception: they live in the state `locks/` class above. The tree holds:
+The runtime tier is `${XDG_RUNTIME_DIR}/rimz/ws/<workspace-dir>/`, or `/tmp/rimz-<uid>/rimz/ws/<workspace-dir>/` when `XDG_RUNTIME_DIR` is unset. Everything here is disposable: it speeds the next read and dies with the session. Its locks are the exception: they live in the state `locks/` class above. Every runtime domain that resolves the same state home shares them, so a lock that vouches for one domain's runtime state names that domain's runtime root, as `crates/rimz/src/disk/paths.rs::RuntimePaths::sidebar_supervisor_lock` does. The tree holds:
 
 ```text
 sock/run.<short_run_id>.sock                  per-run wakeup socket, bound by a supervised-run waiter
