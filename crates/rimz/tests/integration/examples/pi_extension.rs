@@ -412,6 +412,14 @@ for (const [index, [provider, prefix, used]] of routerTurns.entries()) {{
     message: {{ role: "assistant", provider, usage: {{ output: index + 1 }} }},
   }}, routerCtx);
 }}
+routerHandlers.get("agent_end")({{
+  messages: [{{
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-sonnet-4-6",
+    stopReason: "stop",
+  }}],
+}}, routerCtx);
 
 delete globalThis[Symbol.for("rimz.pi.primary-session")];
 delete process.env.RIMZ_PI_PARENT_SESSION;
@@ -468,7 +476,7 @@ const readPayloads = async () => {{
 }};
 
 let payloads = [];
-const expectedPayloads = hasNativeSettled ? 55 : 49;
+const expectedPayloads = hasNativeSettled ? 56 : 50;
 for (let i = 0; i < 250; i += 1) {{
   payloads = await readPayloads();
   if (payloads.length >= expectedPayloads) break;
@@ -610,10 +618,22 @@ expectProvider("assistant verdict", providerEvent(boundaryEvent), "openai-codex"
 const emptySelection = providerPayloads.find((p) =>
   p.hook_event_name === "model_select" && p.model !== "virtual-model");
 expectProvider("empty selection preserves provider", emptySelection, "openai-codex");
+const expectModelProvider = (name, payload, modelProvider) => {{
+  if (payload?.model_provider !== modelProvider) {{
+    providerErrors.push(`${{name}} model_provider: ${{JSON.stringify(payload)}}`);
+  }}
+}};
+expectModelProvider("provider session start", providerEvent("session_start"), "openai-codex");
+expectModelProvider("virtual model selection", virtualSelection, "virtual");
+expectModelProvider("empty selection omits model_provider", emptySelection, undefined);
 const routerPayloads = payloads.filter((p) => p.session_id === "sess-router");
 expectProvider("virtual router session", routerPayloads.find((p) =>
   p.hook_event_name === "session_start"), "router");
 for (const payload of routerPayloads) {{
+  expectModelProvider(`router ${{payload.hook_event_name}}`, payload, "router");
+  if (payload.model !== "routed-model") {{
+    providerErrors.push(`router payload overwrote selected model: ${{JSON.stringify(payload)}}`);
+  }}
   for (const window of payload.rate_limits ?? []) {{
     const turn = routerTurns.find(([, , used]) => used === window.used_percentage);
     if (!turn || payload.provider !== turn[0]) {{
@@ -631,7 +651,7 @@ for (const [index, [provider, , used]] of routerTurns.entries()) {{
 }}
 const unknownPayloads = payloads.filter((payload) => payload.session_id === "sess-unknown");
 if (unknownPayloads.length !== 2 ||
-    unknownPayloads.some((p) => "provider" in p || "rate_limits" in p)) {{
+    unknownPayloads.some((p) => "provider" in p || "model_provider" in p || "rate_limits" in p)) {{
   providerErrors.push(`unknown provider: ${{JSON.stringify(unknownPayloads)}}`);
 }}
 if (providerErrors.length > 0) {{

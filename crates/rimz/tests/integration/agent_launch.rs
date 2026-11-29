@@ -13953,3 +13953,150 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
     assert_eq!(tsub["model"], "sol", "{tsub}");
     assert_eq!(tsub["effort"], "high", "{tsub}");
 }
+
+#[test]
+fn subagent_profile_with_model_inherit_on_cli_paths_without_parent() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "claude",
+        "description: Claude base\nmodel: sonnet\ntools: [Read]",
+        "Claude base.",
+    );
+    crate::common::write_definition(
+        &env,
+        "subagents",
+        "general",
+        "description: General worker\nmodel: inherit\neffort: low\ncapabilities: [read]",
+        "General worker.",
+    );
+    crate::common::write_definition(
+        &env,
+        "subagents",
+        "pinned",
+        "description: Pinned worker\nagent: claude\nmodel: inherit\neffort: low",
+        "Pinned worker.",
+    );
+
+    // Kindless inherit profile has no parent on `agents explain --subagent-profile`: refuses with fix.
+    let refused = env
+        .rimz()
+        .args(["agents", "explain", "general", "--subagent-profile"])
+        .bounded_output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("--agent") && stderr.contains("--model"),
+        "{stderr}"
+    );
+
+    // Supplying --agent on kindless inherit runs with the kind base's model, never literal "inherit".
+    let with_agent = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "general",
+            "--subagent-profile",
+            "--agent",
+            "claude",
+            "--json",
+        ])
+        .bounded_output()
+        .unwrap();
+    assert!(
+        with_agent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&with_agent.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&with_agent.stdout).unwrap();
+    assert_eq!(report["kind"], "claude");
+    assert_eq!(report["model"], "sonnet");
+    assert!(
+        !report["provider_argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "inherit"),
+        "{report}"
+    );
+
+    // Pinned inherit profile runs without a parent using the kind base's model.
+    let pinned = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "pinned",
+            "--subagent-profile",
+            "--json",
+        ])
+        .bounded_output()
+        .unwrap();
+    assert!(
+        pinned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+    let pinned_report: serde_json::Value = serde_json::from_slice(&pinned.stdout).unwrap();
+    assert_eq!(pinned_report["kind"], "claude");
+    assert_eq!(pinned_report["model"], "sonnet");
+    assert!(
+        !pinned_report["provider_argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "inherit"),
+        "{pinned_report}"
+    );
+
+    // Launch-time --model inherit refuses on CLI too.
+    let flag_refused = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "pinned",
+            "--subagent-profile",
+            "--model",
+            "inherit",
+        ])
+        .bounded_output()
+        .unwrap();
+    assert!(!flag_refused.status.success());
+    let flag_stderr = String::from_utf8_lossy(&flag_refused.stderr);
+    assert!(
+        flag_stderr.contains(
+            "error: `--model inherit` is not a launch model: `inherit` belongs in a subagent \
+             profile's `model:`; pass a concrete model or omit `--model`"
+        ),
+        "{flag_stderr}"
+    );
+
+    // `rimz agents validate` accepts both profiles and prints inherit cleanly.
+    let validated = env
+        .rimz()
+        .args(["agents", "validate"])
+        .bounded_output()
+        .unwrap();
+    assert!(
+        validated.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&validated.stdout),
+        String::from_utf8_lossy(&validated.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&validated.stdout);
+    assert!(
+        stdout.contains("general") && stdout.contains("inherit"),
+        "{stdout}"
+    );
+}

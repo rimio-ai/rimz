@@ -427,6 +427,7 @@ fn profile(agent: &str) -> Profile {
         smart_compact: None,
         mode: None,
         model: None,
+        inherit_model: false,
         effort: None,
         fast: None,
         code_mode: None,
@@ -2197,7 +2198,7 @@ fn role_values_survive_defaults_in_both_rebase_orders() {
             fast,
             ..role("coder", "worker")
         };
-        let base = resolve_agent_override(Some(target), &profiles, None).unwrap();
+        let base = resolve_agent_override(Some(target), None, &profiles, None).unwrap();
         let configured = team(vec![binding.clone()]);
         let prepared = prepare_team(
             "forge",
@@ -2630,7 +2631,7 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
         }
     }
     for name in ["cdx-base", "cdx-bare"] {
-        let base = resolve_agent_override(Some(name), &profiles, None).unwrap();
+        let base = resolve_agent_override(Some(name), None, &profiles, None).unwrap();
         let rebased = profile_cell_with_base_override(
             "tooled",
             &profiles,
@@ -2703,7 +2704,7 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
     assert!(pilot.args.is_empty(), "{:?}", pilot.args);
 
     // L's written code-mode wins over a replacement base's value on another kind too.
-    let base = resolve_agent_override(Some("base"), &profiles, None).unwrap();
+    let base = resolve_agent_override(Some("base"), None, &profiles, None).unwrap();
     let rebased =
         profile_cell_with_base_override("tooled", &profiles, CellBase::under(base.as_ref()), None)
             .unwrap();
@@ -3436,7 +3437,7 @@ fn flip_compact_preflight_uses_effective_policy_and_resolved_launch_kind() {
 
     let empty_profiles = no_profiles();
     let preflight = |candidate: &Team, base: Option<&str>, default| {
-        let base_override = resolve_agent_override(base, &empty_profiles, None)?;
+        let base_override = resolve_agent_override(base, None, &empty_profiles, None)?;
         let prepared = prepare_team(
             "forge",
             candidate,
@@ -4561,7 +4562,7 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
         .agent_cells()
         .find(|cell| cell.launch.role.as_deref() == Some("lead"))
         .unwrap();
-    let base_astra = resolve_agent_override(Some("astra"), &profiles, None).unwrap();
+    let base_astra = resolve_agent_override(Some("astra"), None, &profiles, None).unwrap();
     let replay_lead = profile_cell_with_base_override(
         &lead_binding.profile,
         &profiles,
@@ -4645,7 +4646,7 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
     );
 
     // Multi-hop TOML X under Markdown L: X's resolved runtime and written model replace L's.
-    let base_toml_x = resolve_agent_override(Some("toml_x"), &profiles, None).unwrap();
+    let base_toml_x = resolve_agent_override(Some("toml_x"), None, &profiles, None).unwrap();
     let multi_toml = profile_cell_with_base_override(
         "child",
         &profiles,
@@ -4660,7 +4661,7 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
     // Idempotence: X equal to L or an ancestor of L changes nothing and duplicates no crafts.
     let plain_child = profile_cell("child", &profiles).unwrap();
     for ancestor in ["child", "parent"] {
-        let base = resolve_agent_override(Some(ancestor), &profiles, None).unwrap();
+        let base = resolve_agent_override(Some(ancestor), None, &profiles, None).unwrap();
         let same = profile_cell_with_base_override(
             "child",
             &profiles,
@@ -4836,7 +4837,7 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
             launch.project_definition_errors()
         );
         let profiles = launch.profiles;
-        let base = resolve_agent_override(agent_override, &profiles, None).unwrap();
+        let base = resolve_agent_override(agent_override, None, &profiles, None).unwrap();
         let cell = profile_cell_with_base_override(
             target,
             &profiles,

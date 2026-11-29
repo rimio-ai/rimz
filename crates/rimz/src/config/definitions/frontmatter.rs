@@ -20,6 +20,8 @@ pub(super) struct AgentFrontmatter {
     pub empty_dir: Option<bool>,
     pub description: Option<String>,
     pub model: Option<String>,
+    #[serde(skip)]
+    pub inherit_model: bool,
     pub tier: Option<String>,
     pub mode: Option<PermissionMode>,
     pub effort: Option<String>,
@@ -144,9 +146,10 @@ macro_rules! fill {
 
 impl AgentFrontmatter {
     pub(super) fn inherit(&mut self, parent: &Self) {
-        if self.model.is_none() && self.tier.is_none() {
+        if self.model.is_none() && self.tier.is_none() && !self.inherit_model {
             self.model.clone_from(&parent.model);
             self.tier.clone_from(&parent.tier);
+            self.inherit_model = parent.inherit_model;
         }
         fill!(self, parent;
             isolation,
@@ -176,7 +179,7 @@ impl AgentFrontmatter {
         if delegates {
             base.subagents = None;
         }
-        if self.model.is_none() && self.tier.is_none() {
+        if self.model.is_none() && self.tier.is_none() && !self.inherit_model {
             self.model.clone_from(&base.model);
         }
         fill!(self, base;

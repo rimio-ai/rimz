@@ -119,6 +119,19 @@ pub fn launch_background(
     }))
 }
 
+/// Hydrates the calling parent row for a subagent launch with its context sidecar via
+/// `Store::agent_with_context`, so downstream planning sees current runtime state (such as
+/// post-launch `/model` switches). Propagates store-read errors; if the row vanished between
+/// caller resolution and the read, keeps the caller row as is.
+pub(super) fn hydrate_subagent_parent(
+    store: &crate::Store,
+    caller: &crate::agents::AgentState,
+) -> Result<crate::agents::AgentState> {
+    Ok(store
+        .agent_with_context(&caller.kind, &caller.agent_id, crate::RuntimeScope::Audit)?
+        .unwrap_or_else(|| caller.clone()))
+}
+
 fn prepare(
     request: &SupervisedRunRequest,
     context: SupervisedContext,
@@ -272,15 +285,20 @@ fn prepare(
         (layout, None, finalized.inferred_lane, leader_index)
     } else {
         let mut warnings = Vec::new();
+        let hydrated_caller = caller
+            .filter(|_| request.subagent)
+            .map(|caller| hydrate_subagent_parent(&store, caller))
+            .transpose()?;
+        let plan_caller = hydrated_caller.as_ref().or(caller);
         let planned = crate::harness::plan::plan_supervised_launch(
             request,
-            caller,
+            plan_caller,
             team_lane,
             crate::config::Isolation::ambient(&crate::agents::ambient_env()),
             &workspace,
             &machine_config,
             effective,
-            |kind| launch_login(request, caller, kind),
+            |kind| launch_login(request, plan_caller, kind),
             &mut warnings,
         );
         let printed = warnings

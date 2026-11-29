@@ -674,3 +674,34 @@ fn an_update_that_needs_another_rimz_holds_its_source_and_others_carry_on() {
     assert_eq!(record["sources"][0]["commit"], fixture.commit);
     assert_eq!(record["sources"][1]["commit"], moved);
 }
+
+#[test]
+fn kindless_inheriting_subagent_widening_capabilities_holds_pack_update() {
+    let fixture = Fixture::new();
+    let path = fixture.crew.join("subagents/general.md");
+    write(
+        &path,
+        "---\ndescription: General\nmodel: inherit\ncapabilities: [read]\n---\nWork.",
+    );
+    publish(&fixture.crew);
+    install(&fixture, "crew");
+    let before = fixture.record();
+    write(
+        &path,
+        "---\ndescription: General\nmodel: inherit\ncapabilities: [read, write]\n---\nWork.",
+    );
+    let updated = publish(&fixture.crew);
+    let held = fixture.run(&["packs", "update", "crew"]);
+    assert_eq!(held.status.code(), Some(1), "{held:?}");
+    let stdout = String::from_utf8_lossy(&held.stdout);
+    assert!(
+        stdout.contains("general (subagents)")
+            && stdout.contains("[widened]")
+            && stdout.contains("Held crew"),
+        "widening a kindless inheriting subagent must hold the update: {held:?}"
+    );
+    assert_eq!(fixture.record(), before);
+    let accepted = fixture.run(&["packs", "update", "crew", "--yes"]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert_eq!(fixture.record()["sources"][0]["commit"], updated);
+}

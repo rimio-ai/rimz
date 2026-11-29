@@ -109,6 +109,95 @@ impl EffectiveGrants {
         .filter_map(|(field, widened)| widened.then_some(field))
         .collect()
     }
+
+    fn summary(by_kind: &BTreeMap<String, ResolvedProfile>, machine: Isolation) -> Self {
+        let mut grants = by_kind.values().map(|profile| Self::of(profile, machine));
+        let Some(first) = grants.next() else {
+            return Self::unset(machine, &AgentKind::new_unchecked("inherit"));
+        };
+        let mut mode = first.mode;
+        let mut isolation = first.isolation;
+        let mut tools = first.tools;
+        let mut allowed_tools = first.allowed_tools;
+        for next in grants {
+            if next.mode.rank() > mode.rank() {
+                mode = next.mode;
+            }
+            if next.isolation < isolation {
+                isolation = next.isolation;
+            }
+            tools = match (tools, next.tools) {
+                (Some(mut acc), Some(other)) => {
+                    for (base, types) in other {
+                        acc.entry(base)
+                            .and_modify(|existing| {
+                                if existing.is_empty() || types.is_empty() {
+                                    existing.clear();
+                                } else {
+                                    existing.extend(types.iter().cloned());
+                                }
+                            })
+                            .or_insert(types);
+                    }
+                    Some(acc)
+                }
+                _ => None,
+            };
+            allowed_tools.extend(next.allowed_tools);
+        }
+        Self {
+            kind: AgentKind::new_unchecked("inherit"),
+            mode,
+            isolation,
+            tools,
+            allowed_tools,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum ResolvedEntry {
+    Single(Box<ResolvedProfile>),
+    ByKind(BTreeMap<String, ResolvedProfile>),
+}
+
+impl ResolvedEntry {
+    fn grants(&self, machine: Isolation) -> EffectiveGrants {
+        match self {
+            Self::Single(profile) => EffectiveGrants::of(profile, machine),
+            Self::ByKind(by_kind) => EffectiveGrants::summary(by_kind, machine),
+        }
+    }
+
+    fn grants_on(&self, kind: &AgentKind, machine: Isolation) -> EffectiveGrants {
+        match self {
+            Self::Single(profile) => EffectiveGrants::of(profile, machine),
+            Self::ByKind(by_kind) => by_kind.get(kind.as_str()).map_or_else(
+                || EffectiveGrants::unset(machine, kind),
+                |profile| EffectiveGrants::of(profile, machine),
+            ),
+        }
+    }
+
+    fn widened_from(&self, previous: Option<&Self>, machine: Isolation) -> Vec<&'static str> {
+        let mut widened = BTreeSet::new();
+        let mut check = |after_profile: &ResolvedProfile| {
+            let after = EffectiveGrants::of(after_profile, machine);
+            let before = previous.map_or_else(
+                || EffectiveGrants::unset(machine, &after.kind),
+                |entry| entry.grants_on(&after.kind, machine),
+            );
+            widened.extend(after.widened_from(&before));
+        };
+        match self {
+            Self::Single(profile) => check(profile),
+            Self::ByKind(by_kind) => by_kind.values().for_each(check),
+        }
+        ["mode", "isolation", "tools", "allowed-tools"]
+            .into_iter()
+            .filter(|field| widened.contains(field))
+            .collect()
+    }
 }
 
 pub fn compare(
@@ -136,16 +225,12 @@ pub fn compare(
         .into_iter()
         .filter_map(|(name, (namespace, resolved))| {
             let previous = old.get(&name);
-            if previous.is_some_and(|(scope, profile)| *scope == namespace && *profile == resolved)
-            {
+            if previous.is_some_and(|(scope, entry)| *scope == namespace && *entry == resolved) {
                 return None;
             }
-            let grants = EffectiveGrants::of(&resolved, machine.agents.isolation);
-            let previous = previous.map_or_else(
-                || EffectiveGrants::unset(machine.agents.isolation, &grants.kind),
-                |(_, profile)| EffectiveGrants::of(profile, machine.agents.isolation),
-            );
-            let widened = grants.widened_from(&previous);
+            let grants = resolved.grants(machine.agents.isolation);
+            let widened =
+                resolved.widened_from(previous.map(|(_, entry)| entry), machine.agents.isolation);
             Some(ProfileChange {
                 name,
                 namespace,
@@ -160,40 +245,62 @@ pub fn compare(
     }
 }
 
+fn normalize_prompt_paths(resolved: &mut ResolvedProfile, packs: &ResolvedPacks) {
+    for prompt in resolved
+        .system_prompt_file
+        .iter_mut()
+        .chain(&mut resolved.append_system_prompt_files)
+    {
+        let path = match prompt {
+            PromptSource::File(path) | PromptSource::Text { origin: path, .. } => path,
+        };
+        if let Some(normalized) = packs.packs.iter().find_map(|pack| {
+            path.strip_prefix(&pack.root)
+                .ok()
+                .map(|relative| PathBuf::from(format!("pack:{}", pack.name)).join(relative))
+        }) {
+            *path = normalized;
+        }
+    }
+}
+
 fn profiles(
     loaded: &super::LoadedDefinitions,
     packs: &ResolvedPacks,
-) -> BTreeMap<String, (&'static str, ResolvedProfile)> {
-    let mut result = BTreeMap::<String, (&'static str, ResolvedProfile)>::new();
+) -> BTreeMap<String, (&'static str, ResolvedEntry)> {
+    let mut result = BTreeMap::<String, (&'static str, ResolvedEntry)>::new();
     for (namespace, profiles) in [
         ("agents", &loaded.agent_profiles),
         ("subagents", &loaded.subagent_profiles),
     ] {
-        for name in profiles.0.keys() {
-            let Ok(mut resolved) = crate::harness::spec::resolve_profile(name, profiles) else {
-                continue;
-            };
-            for prompt in resolved
-                .system_prompt_file
-                .iter_mut()
-                .chain(&mut resolved.append_system_prompt_files)
-            {
-                let path = match prompt {
-                    PromptSource::File(path) | PromptSource::Text { origin: path, .. } => path,
-                };
-                if let Some(normalized) = packs.packs.iter().find_map(|pack| {
-                    path.strip_prefix(&pack.root)
-                        .ok()
-                        .map(|relative| PathBuf::from(format!("pack:{}", pack.name)).join(relative))
-                }) {
-                    *path = normalized;
+        for (name, raw) in &profiles.0 {
+            let entry = if raw.inherit_model && raw.agent.is_empty() {
+                let mut by_kind = BTreeMap::new();
+                for kind in crate::agents::known_kinds() {
+                    let Ok(mut resolved) =
+                        crate::harness::spec::resolve_profile_on_kind(name, kind, profiles)
+                    else {
+                        continue;
+                    };
+                    normalize_prompt_paths(&mut resolved, packs);
+                    by_kind.insert(kind.to_owned(), resolved);
                 }
-            }
+                if by_kind.is_empty() {
+                    continue;
+                }
+                ResolvedEntry::ByKind(by_kind)
+            } else {
+                let Ok(mut resolved) = crate::harness::spec::resolve_profile(name, profiles) else {
+                    continue;
+                };
+                normalize_prompt_paths(&mut resolved, packs);
+                ResolvedEntry::Single(Box::new(resolved))
+            };
             // Kind bases are the only names shared by the materialized launch namespaces.
             result
                 .entry(name.clone())
                 .and_modify(|(scope, _)| *scope = "agents/subagents")
-                .or_insert((namespace, resolved));
+                .or_insert((namespace, entry));
         }
     }
     result

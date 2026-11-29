@@ -906,10 +906,24 @@ pub struct SubagentArgs {
 
 impl ToolArgs for SubagentArgs {
     fn refusal(&self) -> Option<String> {
-        [("profile", &self.profile), ("prompt", &self.prompt)]
+        if let Some((field, _)) = [("profile", &self.profile), ("prompt", &self.prompt)]
             .into_iter()
             .find(|(_, value)| value.trim().is_empty())
-            .map(|(field, _)| format!("`{field}` is blank"))
+        {
+            return Some(format!("`{field}` is blank"));
+        }
+        if self
+            .model
+            .as_deref()
+            .is_some_and(|value| value.trim() == "inherit")
+        {
+            return Some(
+                "`model: \"inherit\"` is not a launch model: `inherit` belongs in a subagent \
+                 profile's `model:`; pass a concrete model or omit `model`"
+                    .to_owned(),
+            );
+        }
+        None
     }
 }
 

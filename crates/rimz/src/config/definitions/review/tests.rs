@@ -398,3 +398,60 @@ fn a_capabilities_word_gained_widens_tools_and_a_rimz_capability_gained_does_not
     );
     assert_eq!(quiet(&read, &[]).widened_from(&previous), ["tools"]);
 }
+
+#[test]
+fn kindless_inheriting_subagent_widening_is_reported_and_unchanged_is_skipped() {
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let staged = tempfile::tempdir().unwrap();
+    definition(home.path(), "claude", "");
+    for root in [source.path(), staged.path()] {
+        write(
+            root,
+            "rimz-packs.toml",
+            "[[pack]]\nname = 'crew'\ndescription = 'Crew'\npath = '.'\n",
+        );
+    }
+    write(
+        source.path(),
+        "subagents/general.md",
+        "---\ndescription: General\nmodel: inherit\ncapabilities: [read]\n---\nWork.",
+    );
+    write(
+        staged.path(),
+        "subagents/general.md",
+        "---\ndescription: General\nmodel: inherit\ncapabilities: [read, write]\n---\nWork.",
+    );
+    crate::packs::install(home.path(), source.path()).unwrap();
+    let before = crate::packs::resolve(home.path());
+    let mut after = before.clone();
+    after.packs[0].root = staged.path().to_owned();
+    let machine = super::super::super::MachineConfig::default();
+
+    let unchanged = compare(
+        home.path(),
+        super::super::SkillCheck::Skip,
+        &machine,
+        &before,
+        &before,
+    );
+    assert!(unchanged.profiles.is_empty(), "{:?}", unchanged.profiles);
+
+    let review = compare(
+        home.path(),
+        super::super::SkillCheck::Skip,
+        &machine,
+        &before,
+        &after,
+    );
+    let general = review
+        .profiles
+        .iter()
+        .find(|profile| profile.name == "general")
+        .expect("kindless inheriting subagent must appear in pack review");
+    assert_eq!(general.namespace, "subagents");
+    assert!(
+        general.widened.contains(&"tools"),
+        "widening capabilities on a kindless inheriting row must mark tools widened: {general:?}"
+    );
+}

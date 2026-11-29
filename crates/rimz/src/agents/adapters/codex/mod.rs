@@ -1232,6 +1232,13 @@ fn omit_tools_from(mode: crate::mcp::catalog::LoadMode) -> toml_edit::Array {
 }
 
 impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
+    fn inherit_model(
+        &self,
+        parent: &crate::agents::AgentState,
+    ) -> std::result::Result<Option<String>, String> {
+        Ok(parent.current_model().map(str::to_owned))
+    }
+
     fn project_skills(&self) -> crate::agents::ProjectSkills {
         crate::agents::ProjectSkills::Native
     }

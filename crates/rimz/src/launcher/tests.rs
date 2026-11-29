@@ -2779,3 +2779,72 @@ fn a_team_leader_births_the_room_only_when_it_has_no_live_session() {
         );
     }
 }
+
+#[test]
+fn supervised_parent_hydration_reads_sidecar_and_handles_vanished_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::StatePaths::for_project_root(dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let store = crate::Store::open(state.clone(), runtime.clone()).unwrap();
+
+    // Seed a parent lifecycle event with opus, then write an idle `/model` switch in the sidecar.
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(dir.path());
+    let mut obs = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("parent-1")),
+        crate::agents::LifecycleSignal::Registered,
+    );
+    obs.launch.model = Some("claude-opus-4-8".to_owned());
+    let envelope = crate::store::event::EventEnvelope::agent_lifecycle(
+        workspace_id,
+        "session",
+        "claude",
+        "SessionStart",
+        &obs,
+    );
+    crate::store::event_log::append(&store.paths().events_log, &envelope).unwrap();
+
+    let mut context = crate::agents::AgentContext::new("claude", jiff::Timestamp::now());
+    context.model_id = Some("claude-sonnet-4-6".to_owned());
+    crate::store::agent_context::write(
+        store.runtime_paths(),
+        "claude",
+        "parent-1",
+        &context,
+        None,
+        false,
+    )
+    .unwrap();
+
+    let projection = store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap();
+    let raw_caller = projection
+        .agents
+        .iter()
+        .find(|row| row.agent_id.as_str() == "parent-1")
+        .expect("raw caller row");
+    assert!(
+        raw_caller.context.is_none(),
+        "Audit projection carries no sidecar"
+    );
+
+    let hydrated = supervised::hydrate_subagent_parent(&store, raw_caller).unwrap();
+    assert_eq!(hydrated.current_model(), Some("claude-sonnet-4-6"));
+
+    // Vanished parent row: keeps caller row as is (including its known model, kind, and login).
+    let mut vanished = AgentState::stub("claude", "vanished-1", AgentStatus::Running);
+    vanished.model = Some("claude-opus-4-8".to_owned());
+    vanished.login = Some("work".parse().unwrap());
+    let fallback = supervised::hydrate_subagent_parent(&store, &vanished).unwrap();
+    assert_eq!(fallback.kind.as_str(), "claude");
+    assert_eq!(fallback.login, vanished.login);
+    assert_eq!(fallback.current_model(), Some("claude-opus-4-8"));
+
+    // Store read error must propagate rather than silently degrading.
+    std::fs::remove_file(&store.paths().events_log).unwrap();
+    std::fs::create_dir(&store.paths().events_log).unwrap();
+    assert!(
+        supervised::hydrate_subagent_parent(&store, raw_caller).is_err(),
+        "store-read failure must propagate"
+    );
+}

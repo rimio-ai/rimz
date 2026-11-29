@@ -278,3 +278,42 @@ fn model_select_enriches_without_a_lifecycle_signal() {
         Some("gpt-5.5")
     );
 }
+
+#[test]
+fn router_envelope_preserves_selected_model_provider_separately_from_physical_provider() {
+    let start = normalized_context(json!({
+        "model": "routed-model",
+        "model_provider": "router",
+        "provider": "router",
+    }))
+    .expect("router session_start context");
+    let mut record =
+        crate::agents::context::record::AgentContextRecord::new("pi", "sess-router", start);
+    let turn = normalized_context(json!({
+        "model": "routed-model",
+        "model_provider": "router",
+        "provider": "anthropic",
+    }))
+    .expect("router turn_end context");
+    record.merge_observed("pi", turn, Timestamp::now());
+    assert_eq!(record.context.sub_provider.as_deref(), Some("anthropic"));
+    assert_eq!(record.context.model_provider.as_deref(), Some("router"));
+
+    let mut parent =
+        crate::agents::AgentState::stub("pi", "sess-router", crate::agents::AgentStatus::Running);
+    parent.attach_context(Some(record.context.clone()));
+    assert_eq!(
+        PiAdapter.inherit_model(&parent),
+        Ok(Some("router/routed-model".to_owned()))
+    );
+
+    // Switching models without reporting a selected provider clears the prior `model_provider`.
+    let unknown_select = normalized_context(json!({
+        "model": "gpt-5",
+        "provider": "openai-codex",
+    }))
+    .expect("unknown-provider model_select");
+    record.merge_observed("pi", unknown_select, Timestamp::now());
+    assert_eq!(record.context.model_id.as_deref(), Some("gpt-5"));
+    assert_eq!(record.context.model_provider, None);
+}

@@ -2542,3 +2542,104 @@ fn permission_mode_table_matches_the_declared_arguments() {
         }
     }
 }
+
+#[test]
+fn inherit_model_mapping_per_kind() {
+    use crate::agents::find_definition;
+    let claude = find_definition("claude").expect("claude adapter");
+    let mut parent =
+        crate::agents::AgentState::stub("claude", "p1", crate::agents::AgentStatus::Running);
+    assert_eq!(claude.inherit_model(&parent), Ok(None));
+    parent.model = Some("claude-opus-4-8".to_owned());
+    assert_eq!(
+        claude.inherit_model(&parent),
+        Ok(Some("claude-opus-4-8".to_owned()))
+    );
+    parent.attach_context(Some(crate::agents::AgentContext {
+        model_id: Some("claude-sonnet-4-6".to_owned()),
+        ..crate::agents::AgentContext::new("claude", jiff::Timestamp::UNIX_EPOCH)
+    }));
+    assert_eq!(
+        claude.inherit_model(&parent),
+        Ok(Some("claude-sonnet-4-6".to_owned()))
+    );
+
+    let codex = find_definition("codex").expect("codex adapter");
+    let mut parent =
+        crate::agents::AgentState::stub("codex", "p2", crate::agents::AgentStatus::Running);
+    assert_eq!(codex.inherit_model(&parent), Ok(None));
+    parent.model = Some("gpt-5.5-codex".to_owned());
+    assert_eq!(
+        codex.inherit_model(&parent),
+        Ok(Some("gpt-5.5-codex".to_owned()))
+    );
+    parent.attach_context(Some(crate::agents::AgentContext {
+        model_id: Some("gpt-6.1-sol".to_owned()),
+        ..crate::agents::AgentContext::new("codex", jiff::Timestamp::UNIX_EPOCH)
+    }));
+    assert_eq!(
+        codex.inherit_model(&parent),
+        Ok(Some("gpt-6.1-sol".to_owned()))
+    );
+
+    let pi = find_definition("pi").expect("pi adapter");
+    let mut parent =
+        crate::agents::AgentState::stub("pi", "p3", crate::agents::AgentStatus::Running);
+    assert_eq!(pi.inherit_model(&parent), Ok(None));
+    // Virtual router: selected provider (`router`) wins over physical answering provider (`anthropic`).
+    parent.attach_context(Some(crate::agents::AgentContext {
+        model_id: Some("routed-model".to_owned()),
+        model_provider: Some("router".to_owned()),
+        sub_provider: Some("anthropic".to_owned()),
+        ..crate::agents::AgentContext::new("pi", jiff::Timestamp::UNIX_EPOCH)
+    }));
+    assert_eq!(
+        pi.inherit_model(&parent),
+        Ok(Some("router/routed-model".to_owned()))
+    );
+    // A model id carrying `/` still prefixes its selected provider (`openrouter/openrouter/auto`).
+    parent.attach_context(Some(crate::agents::AgentContext {
+        model_id: Some("openrouter/auto".to_owned()),
+        model_provider: Some("openrouter".to_owned()),
+        sub_provider: Some("openrouter".to_owned()),
+        ..crate::agents::AgentContext::new("pi", jiff::Timestamp::UNIX_EPOCH)
+    }));
+    assert_eq!(
+        pi.inherit_model(&parent),
+        Ok(Some("openrouter/openrouter/auto".to_owned()))
+    );
+    // Physical `sub_provider` alone (unknown selected provider) must refuse, even if model has `/`.
+    for model_id in ["claude-opus-4-6", "openrouter/auto"] {
+        let mut pi_unknown =
+            crate::agents::AgentState::stub("pi", "p4", crate::agents::AgentStatus::Running);
+        pi_unknown.attach_context(Some(crate::agents::AgentContext {
+            model_id: Some(model_id.to_owned()),
+            model_provider: None,
+            sub_provider: Some("anthropic".to_owned()),
+            ..crate::agents::AgentContext::new("pi", jiff::Timestamp::UNIX_EPOCH)
+        }));
+        let err = pi
+            .inherit_model(&pi_unknown)
+            .expect_err("unknown selected provider must refuse");
+        assert!(
+            err.contains("pi") && err.contains("model"),
+            "{model_id}: {err}"
+        );
+    }
+
+    for kind in ["opencode", "antigravity", "droid"] {
+        let adapter = find_definition(kind).expect("adapter");
+        let mut parent =
+            crate::agents::AgentState::stub(kind, "p", crate::agents::AgentStatus::Running);
+        assert_eq!(
+            adapter.inherit_model(&parent),
+            Ok(None),
+            "{kind} parent holding no model runs on its kind base"
+        );
+        parent.model = Some("some-model".to_owned());
+        let err = adapter
+            .inherit_model(&parent)
+            .expect_err("unopted kind holding a model must refuse model: inherit");
+        assert!(err.contains(kind) && err.contains("model"), "{kind}: {err}");
+    }
+}

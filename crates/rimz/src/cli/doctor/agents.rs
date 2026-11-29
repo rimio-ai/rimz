@@ -236,7 +236,20 @@ pub(super) fn collect_empty_dir(ws: Option<&rimz::ResolvedWorkspace>) -> super::
     );
     let mut by_kind = std::collections::BTreeMap::<_, Vec<String>>::new();
     for profiles in [&profiles, &subagent_profiles] {
-        for name in profiles.0.keys() {
+        for (name, raw) in &profiles.0 {
+            if raw.inherit_model && raw.agent.is_empty() {
+                for kind in rimz::agents::known_kinds() {
+                    let Ok(profile) =
+                        rimz::harness::spec::resolve_profile_on_kind(name, kind, profiles)
+                    else {
+                        continue;
+                    };
+                    if profile.empty_dir == Some(true) {
+                        by_kind.entry(profile.kind).or_default().push(name.clone());
+                    }
+                }
+                continue;
+            }
             let Ok(profile) = rimz::harness::spec::resolve_profile(name, profiles) else {
                 continue;
             };

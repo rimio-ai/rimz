@@ -362,6 +362,30 @@ fn doctor_empty_dir_merges_manual_accounts_but_keeps_json_per_account() {
 }
 
 #[test]
+fn doctor_empty_dir_reports_kindless_inheriting_subagent_on_fallback_kinds() {
+    let env = Env::new();
+    crate::common::write_definition(
+        &env,
+        "subagents",
+        "general",
+        "description: General\nmodel: inherit\ncapabilities: [read]\nempty-dir: true",
+        "Research.",
+    );
+    std::fs::write(env.home_root.join(".claude.json"), "{ malformed").unwrap();
+    let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    let rows = report["empty_dir"]["rows"].as_array().unwrap();
+    assert!(
+        rows.iter().any(|row| {
+            row["kind"] == "claude"
+                && row["profiles"]
+                    .as_array()
+                    .is_some_and(|profiles| profiles.iter().any(|name| name == "general"))
+        }),
+        "kindless inheriting empty-dir subagent must appear on fallback kinds: {report}"
+    );
+}
+
+#[test]
 fn doctor_empty_dir_accepts_empty_codex_stubs() {
     let env = Env::new();
     let paths = env.store().paths().clone();

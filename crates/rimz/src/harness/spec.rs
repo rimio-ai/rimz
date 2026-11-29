@@ -1143,7 +1143,20 @@ pub(crate) fn validate_subagent_allowlists(
 
 /// Resolve every profile chain in a standalone profile namespace.
 pub(crate) fn validate_profile_chains(profiles: &ProfilesConfig) -> Result<()> {
-    for name in profiles.0.keys() {
+    for (name, profile) in &profiles.0 {
+        if profile.inherit_model && profile.agent.is_empty() {
+            let mut auto_compact = profile.auto_compact.clone();
+            normalize_auto_compact(&mut auto_compact, name)?;
+            let mut budget = profile.budget.clone();
+            normalize_budget(&mut budget, name)?;
+            refuse_rimz_lists_beside_a_grant_fields(
+                profile.tools.as_ref(),
+                profile.skills.as_deref(),
+                profile.mcps.as_deref(),
+                name,
+            )?;
+            continue;
+        }
         resolve_profile(name, profiles)?;
     }
     Ok(())
@@ -1242,6 +1255,18 @@ pub(crate) fn resolve_spec_with_agent_override(
     )
 }
 
+fn override_target_kind(selection: &Selection) -> Option<&str> {
+    selection
+        .model_flag()
+        .and_then(crate::agents::definition_model_kind)
+        .or_else(|| {
+            selection.parent_engine().map(|parent| match parent {
+                crate::config::engine::ParentEngine::Resolved { kind, .. }
+                | crate::config::engine::ParentEngine::Unsupported { kind, .. } => kind.as_str(),
+            })
+        })
+}
+
 pub(super) fn resolve_spec_in_scope(
     arg: Option<&str>,
     profiles: &ProfilesConfig,
@@ -1254,7 +1279,12 @@ pub(super) fn resolve_spec_in_scope(
     validate_profile_names(profiles)?;
     validate_command_names(commands)?;
     validate_team_names(teams.0.keys().map(String::as_str))?;
-    let base_override = resolve_agent_override(selection.agent_name(), profiles, fallback)?;
+    let base_override = resolve_agent_override(
+        selection.agent_name(),
+        override_target_kind(selection),
+        profiles,
+        fallback,
+    )?;
     crate::config::engine::check_flags(
         base_override.as_ref().map(x_side).as_ref(),
         selection.model_flag(),
@@ -1318,7 +1348,12 @@ pub(crate) fn resolve_team_under(
     commands: &CommandsConfig,
     selection: &Selection,
 ) -> Result<LayoutSpec> {
-    let base_override = resolve_agent_override(selection.agent_name(), profiles, None)?;
+    let base_override = resolve_agent_override(
+        selection.agent_name(),
+        override_target_kind(selection),
+        profiles,
+        None,
+    )?;
     resolve_team_with_base_override(
         name,
         teams,
@@ -1647,24 +1682,59 @@ pub fn resolve_profile(name: &str, profiles: &ProfilesConfig) -> Result<Resolved
     resolve_chain(name, chain, None, None)
 }
 
+/// Resolve `name` through profile inheritance, pinning a kindless `model: inherit` row to `kind`
+/// while leaving rows that already carry a kind unchanged.
+pub fn resolve_profile_on_kind(
+    name: &str,
+    kind: &str,
+    profiles: &ProfilesConfig,
+) -> Result<ResolvedProfile> {
+    let key = profiles.key(name);
+    let is_kindless = profiles
+        .0
+        .get(key)
+        .is_some_and(|profile| profile.inherit_model && profile.agent.is_empty());
+    let chain = launch_layers(ChainRequest {
+        name: Some(name),
+        own: profiles,
+        fallback: None,
+        base_override: None,
+        selection: no_flags(),
+        role: None,
+        target_kind: is_kindless.then_some(kind),
+        subagent_scope: false,
+        detect_dropped_model: false,
+    })?;
+    resolve_chain(name, chain, None, None)
+}
+
 /// A profile whose tools carry a `capabilities:` grant, a TOML profile over a Markdown kind
 /// base that writes one included, reaches RimZ's MCP capabilities only through the grant, so a
 /// capability's name in its `skills`, or `rimz` or a capability in its `mcps`, is refused.
 /// `skills` keeps every other skill, a `rimz-*` skill alone included. `rimz-blackboard`, which
 /// no list names, is refused with `BOARD_REFUSAL` in place of the fix to move it.
 fn refuse_rimz_lists_beside_a_grant(resolved: &ResolvedProfile, profile: &str) -> Result<()> {
-    if resolved
-        .tools
-        .as_ref()
-        .and_then(crate::agents::ToolSet::rimz)
-        .is_none()
-    {
+    refuse_rimz_lists_beside_a_grant_fields(
+        resolved.tools.as_ref(),
+        resolved.skills.as_deref(),
+        resolved.mcps.as_deref(),
+        profile,
+    )
+}
+
+fn refuse_rimz_lists_beside_a_grant_fields(
+    tools: Option<&crate::agents::ToolSet>,
+    skills: Option<&[crate::config::SkillName]>,
+    mcps: Option<&[crate::config::McpName]>,
+    profile: &str,
+) -> Result<()> {
+    if tools.and_then(crate::agents::ToolSet::rimz).is_none() {
         return Ok(());
     }
     // `mcps` reserves `rimz` too, RimZ's own server.
     let capability = |name: &&str| crate::mcp::catalog::Capability::from_name(name).is_some();
-    let skills = resolved.skills.iter().flatten().map(|skill| skill.as_str());
-    let mcps = resolved.mcps.iter().flatten().map(|entry| entry.name());
+    let skills = skills.into_iter().flatten().map(|skill| skill.as_str());
+    let mcps = mcps.into_iter().flatten().map(|entry| entry.name());
     let rimz: Vec<&str> = skills
         .filter(capability)
         .chain(mcps.filter(|name| *name == "rimz" || capability(name)))
@@ -1813,7 +1883,7 @@ pub(crate) fn resolve_profile_under(
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
 ) -> Result<ResolvedProfile> {
-    let base = resolve_agent_override(agent_override, profiles, fallback)?;
+    let base = resolve_agent_override(agent_override, None, profiles, fallback)?;
     resolve_profile_with_fallback(
         name,
         profiles,
@@ -1837,7 +1907,7 @@ pub fn explain_profile_chain(
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
 ) -> Vec<String> {
-    let base = resolve_agent_override(agent_override, profiles, fallback)
+    let base = resolve_agent_override(agent_override, Some(target_kind), profiles, fallback)
         .ok()
         .flatten();
     let key = profiles.key(name);
@@ -1878,6 +1948,7 @@ pub fn explain_profile_chain(
 
 pub(crate) fn resolve_agent_override<'a>(
     agent_override: Option<&str>,
+    target_kind: Option<&str>,
     own: &'a ProfilesConfig,
     fallback: Option<&'a ProfilesConfig>,
 ) -> Result<Option<AgentOverride<'a>>> {
@@ -1909,14 +1980,24 @@ pub(crate) fn resolve_agent_override<'a>(
         });
     };
     let lookup_table = table.unwrap_or(own);
-    let resolved = resolve_profile(key, lookup_table)?;
     let profile = table.and_then(|table| table.0.get(key));
+    let is_kindless = profile.is_some_and(|p| p.inherit_model && p.agent.is_empty());
+    let resolved = match target_kind {
+        Some(kind) => resolve_profile_on_kind(key, kind, lookup_table)?,
+        None if is_kindless => {
+            return Err(LayoutErr::Engine(format!(
+                "`--agent {key}` names no provider (`model: inherit` with no `agent:`); \
+                 pass `--agent` naming a kinded profile, or `--model`"
+            )));
+        }
+        None => resolve_profile(key, lookup_table)?,
+    };
     let writes_engine = match profile {
         Some(profile) if profile.kind_base => false,
         Some(profile) => profile
             .definition
             .as_ref()
-            .is_some_and(|def| def.writes_engine()),
+            .map_or(profile.inherit_model, |def| def.writes_engine()),
         None => false,
     };
     let runtime = crate::agents::Runtime {
@@ -2145,7 +2226,10 @@ impl LaunchedName<'_> {
         if let Some(def) = self.def {
             side.model = def.written_model();
             side.tier = def.written_tier();
+            side.inherit_model = def.inherits_model();
             side.preference = def.preference().clone();
+        } else if let Some(root) = self.root {
+            side.inherit_model = root.inherit_model;
         }
         side
     }
@@ -2159,8 +2243,13 @@ fn x_side<'a>(x: &'a AgentOverride<'a>) -> crate::config::engine::Side<'a> {
         if x.writes_engine {
             side.model = def.written_model();
             side.tier = def.written_tier();
+            side.inherit_model = def.inherits_model();
         }
         side.preference = def.preference().clone();
+    } else if x.writes_engine
+        && let Some(profile) = x.profile
+    {
+        side.inherit_model = profile.inherit_model;
     }
     side
 }
@@ -2176,7 +2265,7 @@ fn build_launched<'a>(
 ) -> std::result::Result<Built<'a>, crate::config::definitions::DefinitionErr> {
     let x = req.base_override;
     if let (Some(key), Some(root), Some(def)) = (l.key, l.root, l.def) {
-        let built = if x.is_none() && model.is_none() && kind == root.agent {
+        let built = if x.is_none() && model.is_none() && kind == root.agent && !root.inherit_model {
             Cow::Borrowed(root)
         } else {
             Cow::Owned(def.build(x.map(AgentOverride::build_base), kind, model)?)
@@ -2203,10 +2292,10 @@ fn build_launched<'a>(
         if let Some(x_profile) = x.profile
             && let Some(x_def) = &x_profile.definition
         {
-            let x_built = if kind == x_profile.agent {
+            let x_built = if kind == x_profile.agent && !x_profile.inherit_model {
                 Cow::Borrowed(x_profile)
             } else {
-                Cow::Owned(x_def.build(None, kind, None)?)
+                Cow::Owned(x_def.build(None, kind, model)?)
             };
             match &x_built.definition {
                 Some(def) => built.names.extend(def.chain().iter().cloned()),
@@ -2219,7 +2308,7 @@ fn build_launched<'a>(
         }
     } else if let (Some(key), Some(root)) = (l.key, l.root) {
         // A row moved to another kind runs on that kind's base, under its own name.
-        if kind == l.kind {
+        if kind == l.kind || (l.kind.is_empty() && root.inherit_model) {
             built.layers.push(layer(
                 key.to_owned(),
                 strip_direct_only(Cow::Borrowed(root), req.subagent_scope),
@@ -2373,6 +2462,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             if let Some(root) = l.root.filter(|root| l.def.is_none() && !root.kind_base)
                 && req.base_override.is_none()
                 && kind != root.agent
+                && !(root.agent.is_empty() && root.inherit_model)
             {
                 return Err(crate::config::definitions::DefinitionErr {
                     path: std::path::PathBuf::new(),
@@ -2422,6 +2512,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             role: req.role.and_then(|binding| binding.model.as_deref()),
             model: selection.model_flag(),
             tier: selection.tier_flag(),
+            parent: selection.parent_engine(),
         };
         let mut tried = String::new();
         let mut build = |kind: &str, _variant, model: Option<&str>| {
@@ -2498,13 +2589,15 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
 }
 
 /// Whether a launch must choose L's engine again rather than run the row as loaded: under X,
-/// a role's model, a flag, or a tier L writes, whose walk stamps the launch.
+/// a role's model, a flag, a tier L writes, or `model: inherit`.
 fn rechooses(req: &ChainRequest<'_>, l: &LaunchedName<'_>) -> bool {
     req.base_override.is_some()
         || req.role.is_some_and(|binding| binding.model.is_some())
         || req.selection.tier_flag().is_some()
         || req.selection.model_flag().is_some()
-        || l.def.is_some_and(|def| def.written_tier().is_some())
+        || l.def
+            .is_some_and(|def| def.written_tier().is_some() || def.inherits_model())
+        || l.root.is_some_and(|root| root.inherit_model)
 }
 
 fn resolve_chain(

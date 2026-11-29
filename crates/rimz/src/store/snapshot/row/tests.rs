@@ -1047,6 +1047,7 @@ fn context_with_cost(total_cost_usd: f64) -> AgentContext {
         session_preview: None,
         model_id: None,
         model_display_name: None,
+        model_provider: None,
         sub_provider: None,
         effort: None,
         fast: None,

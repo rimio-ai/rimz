@@ -771,11 +771,12 @@ fn block_failed_team_prompt(
         .expect("team prompt refusal names a prepared role");
     launch.block_failed_profile(
         &binding.profile,
+        None,
         crate::config::effective::ProfileScope::Agents,
         &launch.profiles,
     )?;
     if let Some(name) = agent_override {
-        block_failed_override(launch, scope, name)?;
+        block_failed_override(launch, scope, name, None)?;
     }
     Ok(())
 }
@@ -786,10 +787,17 @@ fn block_failed_override(
     launch: &crate::config::effective::LaunchAgents,
     scope: crate::config::effective::ProfileScope,
     name: &str,
+    target_kind: Option<&str>,
 ) -> std::result::Result<(), crate::config::effective::EffectiveConfigErr> {
     let fallback =
         (scope == crate::config::effective::ProfileScope::Subagents).then_some(&launch.profiles);
-    launch.block_failed_override(name, scope, launch.profiles_for(scope), fallback)
+    launch.block_failed_override(
+        name,
+        target_kind,
+        scope,
+        launch.profiles_for(scope),
+        fallback,
+    )
 }
 
 /// Refuse a failed name the spec reads, the spec itself and then each of its cells, ahead of the
@@ -836,10 +844,10 @@ fn block_failed_kind_bases(
     for name in spec.into_iter().flat_map(spec_words).filter(|name| {
         crate::agents::find_runtime(name).is_some() || profiles.0.contains_key(*name)
     }) {
-        launch.block_failed_profile(name, scope, profiles)?;
+        launch.block_failed_profile(name, None, scope, profiles)?;
     }
     if let Some(name) = agent_override {
-        block_failed_override(launch, scope, name)?;
+        block_failed_override(launch, scope, name, None)?;
     }
     let cell_scope = if spec
         .and_then(|spec| crate::harness::spec::spec_team(spec, &launch.teams))
@@ -852,6 +860,9 @@ fn block_failed_kind_bases(
     let table = launch.profiles_for(cell_scope);
     for cell in layout.agent_cells() {
         let kind = cell.kind.as_str();
+        if let Some(name) = agent_override {
+            block_failed_override(launch, cell_scope, name, Some(kind))?;
+        }
         let name = match cell.launch.profile.as_deref() {
             Some(profile) => profile,
             // A cell with no profile runs on its kind's base, whose failure is the only one it
@@ -860,7 +871,7 @@ fn block_failed_kind_bases(
             None if table.failed_base(kind).is_some() => kind,
             None => continue,
         };
-        launch.block_failed_profile(name, cell_scope, table)?;
+        launch.block_failed_profile(name, Some(kind), cell_scope, table)?;
     }
     Ok(())
 }
@@ -979,7 +990,7 @@ pub fn resolve_launch(
             block_failed_spec_words(launch, scope, spec)?;
             block_failed_team_prompt(launch, scope, &err, agent_override)?;
             if let Some(name) = agent_override {
-                block_failed_override(launch, scope, name)?;
+                block_failed_override(launch, scope, name, None)?;
             }
             return Err(err.into());
         }
@@ -1205,10 +1216,32 @@ pub fn plan_supervised_launch(
         jiff::Timestamp::now(),
         login,
     );
+    let parent_engine = caller.filter(|_| request.subagent).map(|parent| {
+        let kind = parent.kind.as_str();
+        match crate::agents::find_definition(kind) {
+            Some(adapter) => match adapter.inherit_model(parent) {
+                Ok(model) => crate::config::engine::ParentEngine::Resolved {
+                    kind: kind.to_owned(),
+                    model,
+                },
+                Err(reason) => crate::config::engine::ParentEngine::Unsupported {
+                    kind: kind.to_owned(),
+                    reason,
+                },
+            },
+            None => crate::config::engine::ParentEngine::Unsupported {
+                kind: kind.to_owned(),
+                reason: format!(
+                    "`model: inherit` is not supported for {kind} parents; pass `model` at launch"
+                ),
+            },
+        }
+    });
     let mut selection = crate::config::Selection::new(&machine_config.tiers)
         .agent(request.agent.as_deref())
         .model(request.model.as_deref())
-        .tier(request.tier);
+        .tier(request.tier)
+        .parent(parent_engine);
     // An explicit account pin binds the provider too, without availability fallback.
     if !matches!(request.login, crate::store::writer::LaunchLogin::Pinned(_)) {
         selection =

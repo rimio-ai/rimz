@@ -2369,7 +2369,7 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
     // Direct launches of the failed kind-named project rows refuse with the rename fix.
     for kind in ["codex", "antigravity"] {
         let err = launch
-            .block_failed_profile(kind, ProfileScope::Agents, &launch.profiles)
+            .block_failed_profile(kind, None, ProfileScope::Agents, &launch.profiles)
             .unwrap_err()
             .to_string();
         assert!(
@@ -2393,4 +2393,80 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
             "{refused}"
         );
     }
+}
+
+#[test]
+fn model_inherit_child_replays_recorded_model_without_parent() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("agents")).unwrap();
+    std::fs::create_dir_all(root.path().join("subagents")).unwrap();
+    std::fs::write(
+        root.path().join("agents/claude.md"),
+        "---\ndescription: Claude base.\nmodel: sonnet\ntools: [Read]\n---\nClaude base.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("subagents/general.md"),
+        "---\ndescription: General.\nmodel: inherit\neffort: low\ncapabilities: [read]\n---\nGeneral worker.",
+    )
+    .unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+
+    // Recorded model replays verbatim, never needing a parent.
+    let record = crate::agents::LaunchRecord {
+        model: Some("claude-opus-4-8".to_owned()),
+        effort: Some("low".to_owned()),
+        ..Default::default()
+    };
+    let posture = resolve_posture(
+        PostureRequest {
+            record: Some(&record),
+            profile: Some("general"),
+            kind: &kind,
+            stamped_mode: Some(PermissionMode::Auto),
+            stamped_tier: None,
+        },
+        &machine.subagents.profiles,
+        Some(&machine.agents.profiles),
+    );
+    assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+    assert_eq!(posture.launch.model.as_deref(), Some("claude-opus-4-8"));
+    assert_eq!(
+        preset_values(&posture.launch.args, crate::agents::PresetField::Model),
+        ["claude-opus-4-8"]
+    );
+
+    // Rule 3 no-model record replays as no model even though the kind base has a model.
+    let empty_record = crate::agents::LaunchRecord {
+        model: None,
+        effort: Some("low".to_owned()),
+        ..Default::default()
+    };
+    let posture_empty = resolve_posture(
+        PostureRequest {
+            record: Some(&empty_record),
+            profile: Some("general"),
+            kind: &kind,
+            stamped_mode: Some(PermissionMode::Auto),
+            stamped_tier: None,
+        },
+        &machine.subagents.profiles,
+        Some(&machine.agents.profiles),
+    );
+    assert!(
+        posture_empty.degraded.is_none(),
+        "{:?}",
+        posture_empty.degraded
+    );
+    assert_eq!(posture_empty.launch.model, None);
+    assert_eq!(
+        preset_values(
+            &posture_empty.launch.args,
+            crate::agents::PresetField::Model
+        ),
+        [] as [String; 0]
+    );
 }

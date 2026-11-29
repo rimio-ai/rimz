@@ -561,24 +561,40 @@ fn resolve_posture_with_role(
     let base_name = request.record.and_then(|record| record.agent.as_deref());
     // A recorded launch replays its engine on the session's kind: the record's model when a
     // record exists, none included, else the stamp's, over whatever the role or a layer gained.
-    let recorded = (request.record.is_some() || request.stamped_tier.is_some()).then(|| {
-        selection.clone().resume(
-            request.kind.as_str(),
-            request.record.map(|record| record.model.as_deref()),
-            request.stamped_tier,
+    // A recordless replay of a `model: inherit` profile also pins to the session's kind with
+    // `Model::FromBase` so it never looks for a parent.
+    let inherits_without_record = request.record.is_none()
+        && request.stamped_tier.is_none()
+        && profiles
+            .0
+            .get(profiles.key(name))
+            .or_else(|| fallback.and_then(|fb| fb.0.get(fb.key(name))))
+            .is_some_and(|profile| profile.inherit_model);
+    let recorded =
+        (request.record.is_some() || request.stamped_tier.is_some() || inherits_without_record)
+            .then(|| {
+                selection.clone().resume(
+                    request.kind.as_str(),
+                    request.record.map(|record| record.model.as_deref()),
+                    request.stamped_tier,
+                )
+            });
+    let resolved = crate::harness::spec::resolve_agent_override(
+        base_name,
+        Some(request.kind.as_str()),
+        profiles,
+        fallback,
+    )
+    .and_then(|base| {
+        crate::harness::spec::profile_cell_for_replay(
+            name,
+            profiles,
+            fallback,
+            base.as_ref(),
+            role,
+            recorded.as_ref().unwrap_or(selection),
         )
     });
-    let resolved = crate::harness::spec::resolve_agent_override(base_name, profiles, fallback)
-        .and_then(|base| {
-            crate::harness::spec::profile_cell_for_replay(
-                name,
-                profiles,
-                fallback,
-                base.as_ref(),
-                role,
-                recorded.as_ref().unwrap_or(selection),
-            )
-        });
     let mut cell = match resolved {
         Ok(cell) => cell,
         Err(crate::harness::spec::LayoutErr::KindChanged { now, .. }) => {
@@ -3278,9 +3294,13 @@ fn restore_resume_cell(
     let flags = overrides.selection.clone().model(preset.model.as_deref());
     // Legacy unstamped members retain the resolved layout, including role prompt layers.
     let mut posture = if let Some(base_name) = overrides.agent {
-        let base =
-            crate::harness::spec::resolve_agent_override(Some(base_name), profiles, fallback)
-                .map_err(|err| error(err.to_string()))?;
+        let base = crate::harness::spec::resolve_agent_override(
+            Some(base_name),
+            Some(kind.as_str()),
+            profiles,
+            fallback,
+        )
+        .map_err(|err| error(err.to_string()))?;
         if let Some(base_override) = &base
             && let Some(model) = preset
                 .model
@@ -3370,6 +3390,7 @@ fn restore_resume_cell(
         } else {
             crate::harness::spec::resolve_agent_override(
                 request.record.and_then(|record| record.agent.as_deref()),
+                Some(kind.as_str()),
                 profiles,
                 fallback,
             )

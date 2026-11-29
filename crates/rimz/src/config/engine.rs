@@ -20,6 +20,35 @@ use super::tiers::{ModelTier, Routing, TierConfig, TierPreference};
 #[cfg(test)]
 mod tests;
 
+/// The profile `model` value that inherits the launching parent's provider kind and current model.
+pub const INHERIT_MODEL: &str = "inherit";
+
+/// Whether a written `model` string is the `inherit` keyword.
+pub(super) fn is_inherit_model(model: &str) -> bool {
+    model.trim() == INHERIT_MODEL
+}
+
+/// The parent's engine carried into a supervised subagent launch so a profile with
+/// `model: inherit` resolves against the parent's kind and model without passing through
+/// model-moves-kind or `--agent` override rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParentEngine {
+    /// The parent's kind opted into `model: inherit`; `model` is `Some` when RimZ holds a
+    /// launch-ready model for the parent, else `None` (`Model::FromBase`).
+    Resolved { kind: String, model: Option<String> },
+    /// The parent's kind does not support `model: inherit` or lacks the facts to reproduce the
+    /// engine; launching an inheriting profile refuses with `reason`.
+    Unsupported { kind: String, reason: String },
+}
+
+impl ParentEngine {
+    fn kind(&self) -> &str {
+        match self {
+            Self::Resolved { kind, .. } | Self::Unsupported { kind, .. } => kind,
+        }
+    }
+}
+
 /// Why a model on a kind cannot take a launch now, or `None` when it can.
 type Availability = dyn Fn(&str, &str) -> Option<TierSkipReason> + Send + Sync;
 
@@ -35,6 +64,7 @@ pub struct Selection {
     tiers: TierConfig,
     availability: Option<Arc<Availability>>,
     session: Option<Recorded>,
+    parent: Option<ParentEngine>,
 }
 
 /// The engine a resumed session's launch recorded, which a resume holds every cell to.
@@ -85,6 +115,17 @@ impl Selection {
     pub fn tier(mut self, tier: Option<ModelTier>) -> Self {
         self.tier = tier;
         self
+    }
+
+    /// Sets the parent's engine for a supervised subagent launch.
+    #[must_use]
+    pub(crate) fn parent(mut self, parent: Option<ParentEngine>) -> Self {
+        self.parent = parent;
+        self
+    }
+
+    pub(crate) fn parent_engine(&self) -> Option<&ParentEngine> {
+        self.parent.as_ref()
     }
 
     /// Sets which models can take a launch now.
@@ -301,6 +342,8 @@ pub(crate) struct Side<'a> {
     /// The model or tier its written lines set, merged over its chain before the kind base.
     pub model: Option<&'a str>,
     pub tier: Option<ModelTier>,
+    /// Whether this profile wrote (or inherited along its definition chain) `model: inherit`.
+    pub inherit_model: bool,
     pub preference: TierPreference,
     /// Whether it names a definition file, a kind base included; a bare provider name does not.
     pub file: bool,
@@ -315,24 +358,26 @@ impl<'a> Side<'a> {
             variant,
             model: None,
             tier: None,
+            inherit_model: false,
             preference: family(kind),
             file: false,
         }
     }
 
     fn writes_engine(&self) -> bool {
-        self.model.is_some() || self.tier.is_some()
+        self.model.is_some() || self.tier.is_some() || self.inherit_model
     }
 }
 
-/// A fresh launch: L, X, the model the launched team role writes, and the `--model` and
-/// `--tier` flags.
+/// A fresh launch: L, X, the model the launched team role writes, the `--model` and
+/// `--tier` flags, and the parent's engine on a supervised subagent launch.
 pub(crate) struct Launch<'a> {
     pub l: Side<'a>,
     pub x: Option<Side<'a>>,
     pub role: Option<&'a str>,
     pub model: Option<&'a str>,
     pub tier: Option<ModelTier>,
+    pub parent: Option<&'a ParentEngine>,
 }
 
 /// A resume of a session: its kind, L as its lines stand now, X, the flags, and what the
@@ -457,6 +502,13 @@ pub(crate) fn check_flags(
     if let Some(tier) = model.and_then(ModelTier::from_model) {
         return Err(EngineErr::Conflict(format!("use `--tier {tier}`")));
     }
+    if model.is_some_and(super::is_inherit_model) {
+        return Err(EngineErr::Conflict(
+            "`--model inherit` is not a launch model: `inherit` belongs in a subagent profile's \
+             `model:`; pass a concrete model or omit `--model`"
+                .to_owned(),
+        ));
+    }
     if let (Some(x), Some(model)) = (x, model) {
         crate::harness::spec::check_agent_model_family(x.name, x.kind, model)
             .map_err(EngineErr::Conflict)?;
@@ -494,15 +546,48 @@ pub(crate) fn launch<T>(
     let (kind, model) = if let Some(model) = req.model {
         let kind = if let Some(x) = &req.x {
             x.kind
-        } else if req.l.file {
-            model_moves_to(Some(req.l.kind), model).unwrap_or(req.l.kind)
+        } else if req.l.file || req.l.kind.is_empty() {
+            let from = (!req.l.kind.is_empty()).then_some(req.l.kind);
+            match model_moves_to(from, model) {
+                Some(owner) => owner,
+                None if !req.l.kind.is_empty() => req.l.kind,
+                None => {
+                    return Err(EngineErr::Conflict(format!(
+                        "profile `{}` has `model: inherit` and no `agent:`, and `--model {model}` \
+                         names no runtime; pass `--agent`",
+                        req.l.name
+                    )));
+                }
+            }
         } else {
             req.l.kind
         };
         (kind, Model::Named(model.to_owned()))
+    } else if req.l.inherit_model {
+        if let Some(parent) = req.parent {
+            return inherit_from_parent(Some(&req.l), req.x.as_ref(), owner, parent, tiers, probe);
+        } else if let Some(x) = &req.x {
+            if let Some(tier) = x.tier {
+                return walk_tier(tiers, tier, &x.preference, x.kind, x.variant, probe);
+            }
+            (x.kind, Model::written(x.model))
+        } else if !req.l.kind.is_empty() {
+            (req.l.kind, Model::FromBase)
+        } else {
+            return Err(EngineErr::Conflict(format!(
+                "profile `{}` has `model: inherit` and no `agent:`, and this launch has no \
+                 parent; pass `--agent` or `--model`",
+                req.l.name
+            )));
+        }
     } else if let Some(x) = req.x.as_ref().filter(|x| x.writes_engine()) {
         if let Some(tier) = x.tier {
             return walk_tier(tiers, tier, &x.preference, x.kind, x.variant, probe);
+        }
+        if x.inherit_model
+            && let Some(parent) = req.parent
+        {
+            return inherit_from_parent(None, Some(x), owner, parent, tiers, probe);
         }
         (x.kind, Model::written(x.model))
     } else if let Some(model) = req.role.filter(|model| {
@@ -538,6 +623,66 @@ pub(crate) fn launch<T>(
         None,
         probe,
     )
+}
+
+fn inherit_from_parent<T>(
+    profile: Option<&Side<'_>>,
+    agent_override: Option<&Side<'_>>,
+    owner: &Side<'_>,
+    parent: &ParentEngine,
+    tiers: &TierConfig,
+    probe: &mut Probe<'_, T>,
+) -> Result<(Engine, T), EngineErr> {
+    let parent_kind = parent.kind();
+    if let Some(l) = profile
+        && !l.kind.is_empty()
+        && l.kind != parent_kind
+    {
+        return Err(EngineErr::Conflict(format!(
+            "profile `{}` pins `agent: {}` with `model: inherit`, which cannot inherit \
+             from a {parent_kind} parent; pass `--model` or remove `agent:`",
+            l.name, l.kind
+        )));
+    }
+    if let Some(x) = agent_override
+        && x.kind != parent_kind
+    {
+        return Err(EngineErr::Conflict(format!(
+            "`--agent {}` runs on {}, which cannot inherit from a {parent_kind} parent; \
+             pass `--model` or omit `--agent`",
+            x.name, x.kind
+        )));
+    }
+    if let Some(x) = agent_override.filter(|x| x.model.is_some() || x.tier.is_some()) {
+        if let Some(tier) = x.tier {
+            let (engine, built) = walk_tier(tiers, tier, &x.preference, x.kind, x.variant, probe)?;
+            if engine.kind != parent_kind {
+                return Err(EngineErr::Conflict(format!(
+                    "`--agent {}` tier `{tier}` picked {}, which cannot inherit from a \
+                     {parent_kind} parent; pass `--model` or omit `--agent`",
+                    x.name, engine.kind
+                )));
+            }
+            return Ok((engine, built));
+        }
+        return build(
+            x.kind,
+            variant(x.kind, owner.kind, owner.variant),
+            Model::written(x.model),
+            None,
+            probe,
+        );
+    }
+    match parent {
+        ParentEngine::Unsupported { reason, .. } => Err(EngineErr::Conflict(reason.clone())),
+        ParentEngine::Resolved { kind, model } => build(
+            kind,
+            variant(kind, owner.kind, owner.variant),
+            Model::written(model.as_deref()),
+            None,
+            probe,
+        ),
+    }
 }
 
 /// A resume's engine, held to the session's kind: X given on the resume (nothing recorded) of
@@ -601,6 +746,7 @@ pub(crate) fn resume<T>(
             role: req.role,
             model: None,
             tier: None,
+            parent: None,
         };
         if let Ok(built) = launch(&fresh, tiers, probe)
             && built.0.kind == session
@@ -626,7 +772,7 @@ pub(crate) fn resume<T>(
             .filter(|model| keeps_inherited_model(req.l.kind, session, model));
         (Model::written(model), None)
     };
-    let changed = (req.l.kind != session).then(|| req.l.kind.to_owned());
+    let changed = (!req.l.kind.is_empty() && req.l.kind != session).then(|| req.l.kind.to_owned());
     build(session, variant, model, tier, probe).map_err(|error| match changed {
         Some(now) => EngineErr::KindChanged {
             was: session.to_owned(),

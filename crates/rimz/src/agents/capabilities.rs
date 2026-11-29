@@ -844,6 +844,19 @@ pub trait LaunchCapability: CoreCapability {
         self.spec().default_model.map(ToOwned::to_owned)
     }
 
+    /// Launch-ready model input for a child inheriting from `parent`, or `Ok(None)` when RimZ
+    /// holds no model for `parent`. Kinds that do not opt in refuse when a model is held, naming
+    /// the fix.
+    fn inherit_model(&self, parent: &AgentState) -> std::result::Result<Option<String>, String> {
+        if parent.current_model().is_none() {
+            return Ok(None);
+        }
+        Err(format!(
+            "`model: inherit` is not supported for {} parents; pass `model` at launch",
+            self.spec().kind
+        ))
+    }
+
     /// The agent's configured launch model and reasoning effort, used only as
     /// the lowest-priority card-identity fallback after native payloads and the
     /// launcher-selected preset env.

@@ -386,7 +386,16 @@ impl AgentContextRecord {
         merge_optional!(account);
         merge_optional!(turn_error);
         merge_optional!(settle);
+        if context.model_id.is_some()
+            && context.model_id != self.context.model_id
+            && context.model_provider.is_none()
+            && self.context.model_provider.is_some()
+        {
+            self.context.model_provider = None;
+            changed = true;
+        }
         merge_optional!(model_id);
+        merge_optional!(model_provider);
         merge_optional!(effort);
         merge_optional!(fast);
         merge_optional!(last_cache_write);
