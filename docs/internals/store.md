@@ -26,7 +26,7 @@ A listing drops deleted records, ignores temporary siblings, and skips files los
 
 Four boundaries decide where new code goes:
 
-- The store folds the agent model, so `store` imports `agents` and nothing under `agents` imports `store`. `store` reaches nothing in `harness`, which is policy over store records (run, workflow, and signal transitions, each under the workspace lock) and reaches down.
+- The store folds the agent model, so `store` imports `agents` and no production code under `agents` imports `store`. Production `store` code reaches nothing in `harness`, which is policy over store records (run, workflow, and signal transitions, each under the workspace lock) and reaches down.
 - `store::message` owns the durable message record, its codec, and FIFO/claim selection. Delivery in `message/` imports them ([messaging.md](./harness/messaging.md)).
 - `store::event` owns the persisted signal vocabulary (`SignalName`, `SignalSource`, `SignalEventPayload`). `Store::append_signal` takes that payload, and the harness converts its runtime `Signal` on the way down ([loops.md](./harness/loops.md#the-signal-vocabulary)).
 - `store::run` owns the supervised-run schema, its temp-file-plus-rename codec, and the terminal wake sender. `harness::run` owns creation and the status transitions, which take the workspace lock ([scripting.md](./harness/scripting.md#the-record)). Store reset is the one place the store writes a run record itself.
