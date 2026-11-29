@@ -31,11 +31,11 @@ enum AsksSubcmd {
     /// Mark this turn's reply as a question to the user, or raise one on another agent.
     Raise {
         /// An @agent to raise the question on; otherwise TEXT.
-        #[arg(value_name = "TARGET|TEXT", allow_hyphen_values = true)]
+        #[arg(value_name = "TARGET|TEXT")]
         first: Option<String>,
         /// The question in one sentence for the card, which cuts it at 160 characters; on your
         /// own raise the full question goes in your final reply.
-        #[arg(value_name = "TEXT", allow_hyphen_values = true)]
+        #[arg(value_name = "TEXT")]
         text: Option<String>,
     },
     /// Withdraw a raised question (your own when TARGET is omitted).

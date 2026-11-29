@@ -111,7 +111,7 @@ fn check_parsed(launch: &TaskLaunch, place: &LoopLaunchPlace<'_>) -> Result<Loop
     .argv();
     let head = written[..written.len() - launch.args.len() - 1].join(" ");
     let argv = std::iter::once("rimz".to_owned()).chain(launch.argv());
-    let cli = Cli::try_parse_from(argv).map_err(|err| {
+    let cli = super::try_parse_cli_from(argv).map_err(|err| {
         anyhow::anyhow!(
             "the tail does not parse as `rimz {head}`:\n{}",
             err.render().to_string().trim_end()

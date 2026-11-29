@@ -30,10 +30,21 @@ pub struct TeamsArgs {
     )]
     name: Option<String>,
     /// Prompt delivered to the team's configured leader.
-    #[arg(value_name = "PROMPT", allow_hyphen_values = true, value_parser = agents_cmd::parse_cohort_prompt)]
+    #[arg(value_name = "PROMPT")]
     prompt: Option<String>,
     #[command(flatten)]
     launch: agents_cmd::CohortLaunchArgs,
+    /// Retired; cohort launches use `--continue`.
+    #[arg(
+        long = "resume",
+        hide = true,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_parser = clap::builder::UnknownArgumentValueParser::suggest(
+            "use --continue to reopen a cohort",
+        )
+    )]
+    resume: Option<String>,
     /// Run the cohort under this isolation instead of machine `agents.isolation`.
     #[arg(long, value_name = "host|scoped|sandbox", requires = "name")]
     isolation: Option<rimz::config::Isolation>,
@@ -120,10 +131,21 @@ struct TeamLaunchArgs {
     )]
     name: String,
     /// Prompt delivered to the team's configured leader.
-    #[arg(value_name = "PROMPT", allow_hyphen_values = true, value_parser = agents_cmd::parse_cohort_prompt)]
+    #[arg(value_name = "PROMPT")]
     prompt: Option<String>,
     #[command(flatten)]
     launch: agents_cmd::CohortLaunchArgs,
+    /// Retired; cohort launches use `--continue`.
+    #[arg(
+        long = "resume",
+        hide = true,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_parser = clap::builder::UnknownArgumentValueParser::suggest(
+            "use --continue to reopen a cohort",
+        )
+    )]
+    resume: Option<String>,
     /// Run the cohort under this isolation instead of machine `agents.isolation`.
     #[arg(long, value_name = "host|scoped|sandbox")]
     isolation: Option<rimz::config::Isolation>,
@@ -146,7 +168,7 @@ struct ResumeArgs {
     )]
     name: String,
     /// Queue a user message to the team's leader after reopening.
-    #[arg(value_name = "PROMPT", allow_hyphen_values = true, value_parser = agents_cmd::parse_cohort_prompt)]
+    #[arg(value_name = "PROMPT")]
     prompt: Option<String>,
     /// Save this model for subsequent resumes.
     #[arg(long, value_name = "MODEL", conflicts_with = "tier")]
@@ -249,14 +271,10 @@ struct FlipArgs {
     #[arg(value_name = "STAGE")]
     stage: String,
     /// Nonblank progress note recorded on the board; what is done or where the work stands.
-    #[arg(
-        value_name = "NOTE",
-        value_parser = parse_progress_note,
-        allow_hyphen_values = true
-    )]
+    #[arg(value_name = "NOTE", value_parser = parse_progress_note)]
     note: String,
     /// Progress note when a TEAM#LANE precedes the stage.
-    #[arg(hide = true, value_name = "NOTE", value_parser = parse_progress_note, allow_hyphen_values = true)]
+    #[arg(hide = true, value_name = "NOTE", value_parser = parse_progress_note)]
     addressed_note: Option<String>,
     /// Select a team when several teams share the worktree.
     #[arg(
@@ -277,10 +295,10 @@ struct RecordArgs {
     #[arg(value_name = "SECTION")]
     section: String,
     /// Text to append as one stamped entry.
-    #[arg(value_name = "TEXT", allow_hyphen_values = true)]
+    #[arg(value_name = "TEXT")]
     text: Option<String>,
     /// Entry text when a TEAM#LANE precedes the section.
-    #[arg(hide = true, value_name = "TEXT", allow_hyphen_values = true)]
+    #[arg(hide = true, value_name = "TEXT")]
     addressed_text: Option<String>,
     /// Read the entry from a UTF-8 file.
     #[arg(long, value_name = "PATH", conflicts_with = "stdin")]

@@ -120,80 +120,120 @@ fn unknown_launch_names_point_to_packs_only_when_no_teams_are_configured() {
 }
 
 #[test]
-fn launch_rejects_attached_short_prompt() {
+fn attached_short_worktree_parses_as_flag_and_double_dash_escapes_it_as_prompt() {
     for prefix in [vec!["rimz", "forge"], vec!["rimz", "launch", "forge"]] {
-        for prompt in ["-wfeat", "-w=feat"] {
-            for separator in [false, true] {
-                let mut argv = prefix.clone();
-                if separator {
-                    argv.push("--");
-                }
-                argv.push(prompt);
-                let error = TeamsHarness::try_parse_from(argv).expect_err("reject attached short");
-                assert!(
-                    error.to_string().contains("write -w NAME with a space"),
-                    "{error}"
-                );
-            }
-        }
-        let mut argv = prefix;
-        argv.extend(["-w", "feat"]);
+        let mut argv = prefix.clone();
+        argv.push("-wfeat");
         let args = parse_teams(&argv);
-        let launch = match args.command {
-            Some(TeamsSubcmd::Launch(args)) => args.launch,
-            None => args.launch,
+        let (launch, prompt) = match args.command {
+            Some(TeamsSubcmd::Launch(args)) => (args.launch, args.prompt),
+            None => (args.launch, args.prompt),
             _ => panic!("launch"),
         };
         assert_eq!(launch.worktree.as_deref(), Some("feat"));
+        assert!(prompt.is_none());
+
+        let mut escaped = prefix;
+        escaped.extend(["--", "-wfeat"]);
+        let args = parse_teams(&escaped);
+        let (launch, prompt) = match args.command {
+            Some(TeamsSubcmd::Launch(args)) => (args.launch, args.prompt),
+            None => (args.launch, args.prompt),
+            _ => panic!("launch"),
+        };
+        assert!(launch.worktree.is_none());
+        assert_eq!(prompt.as_deref(), Some("-wfeat"));
     }
 }
 
 #[test]
-fn bare_launch_accepts_hyphen_prompt_and_flags() {
-    for prompt in ["--dry-run first", "-x", "-"] {
+fn bare_launch_refuses_unescaped_hyphen_prompt_and_accepts_double_dash_escape() {
+    for prompt in ["--dry-run first", "-x"] {
         for argv in [
             ["rimz", "forge", "--isolation", "host", prompt],
             ["rimz", "forge", prompt, "--isolation", "host"],
         ] {
-            let args = parse_teams(&argv);
-            assert!(args.command.is_none());
-            assert_eq!(args.name.as_deref(), Some("forge"));
-            assert_eq!(args.prompt.as_deref(), Some(prompt));
-            assert_eq!(args.isolation, Some(rimz::config::Isolation::Host));
+            let err = TeamsHarness::try_parse_from(argv).expect_err("hyphen prompt needs --");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
         }
     }
-    for prompt in ["--isolation", "-h", "--help"] {
-        assert_eq!(
-            parse_teams(&["rimz", "forge", "--", prompt])
-                .prompt
-                .as_deref(),
-            Some(prompt)
-        );
+    for argv in [
+        ["rimz", "forge", "--isolation", "host", "plain prompt"],
+        ["rimz", "forge", "plain prompt", "--isolation", "host"],
+    ] {
+        let args = parse_teams(&argv);
+        assert!(args.command.is_none());
+        assert_eq!(args.name.as_deref(), Some("forge"));
+        assert_eq!(args.prompt.as_deref(), Some("plain prompt"));
+        assert_eq!(args.isolation, Some(rimz::config::Isolation::Host));
+    }
+    for prompt in ["--dry-run first", "-x", "--isolation", "-h", "--help"] {
+        let args = parse_teams(&["rimz", "forge", "--isolation", "host", "--", prompt]);
+        assert_eq!(args.prompt.as_deref(), Some(prompt));
+        assert_eq!(args.isolation, Some(rimz::config::Isolation::Host));
     }
 }
 
 #[test]
-fn launch_verb_accepts_hyphen_prompt_and_flags() {
-    for prompt in ["--dry-run first", "-x", "-"] {
+fn launch_verb_refuses_unescaped_hyphen_prompt_and_accepts_double_dash_escape() {
+    for prompt in ["--dry-run first", "-x"] {
         for argv in [
             ["rimz", "launch", "forge", "--isolation", "host", prompt],
             ["rimz", "launch", "forge", prompt, "--isolation", "host"],
         ] {
-            let Some(TeamsSubcmd::Launch(args)) = parse_teams(&argv).command else {
-                panic!("launch verb");
-            };
-            assert_eq!(args.name, "forge");
-            assert_eq!(args.prompt.as_deref(), Some(prompt));
-            assert_eq!(args.isolation, Some(rimz::config::Isolation::Host));
+            let err = TeamsHarness::try_parse_from(argv).expect_err("hyphen prompt needs --");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
         }
     }
-    for prompt in ["--isolation", "-h", "--help"] {
-        let Some(TeamsSubcmd::Launch(args)) =
-            parse_teams(&["rimz", "launch", "forge", "--", prompt]).command
+    for argv in [
+        [
+            "rimz",
+            "launch",
+            "forge",
+            "--isolation",
+            "host",
+            "plain prompt",
+        ],
+        [
+            "rimz",
+            "launch",
+            "forge",
+            "plain prompt",
+            "--isolation",
+            "host",
+        ],
+    ] {
+        let Some(TeamsSubcmd::Launch(args)) = parse_teams(&argv).command else {
+            panic!("launch verb");
+        };
+        assert_eq!(args.name, "forge");
+        assert_eq!(args.prompt.as_deref(), Some("plain prompt"));
+        assert_eq!(args.isolation, Some(rimz::config::Isolation::Host));
+    }
+    for prompt in ["--dry-run first", "-x", "--isolation", "-h", "--help"] {
+        let Some(TeamsSubcmd::Launch(args)) = parse_teams(&[
+            "rimz",
+            "launch",
+            "forge",
+            "--isolation",
+            "host",
+            "--",
+            prompt,
+        ])
+        .command
         else {
             panic!("launch verb");
         };
         assert_eq!(args.prompt.as_deref(), Some(prompt));
+        assert_eq!(args.isolation, Some(rimz::config::Isolation::Host));
     }
 }
 
@@ -257,9 +297,12 @@ fn record_accepts_exactly_one_text_source_and_lists_sections() {
                 .is_none()
         );
     }
-    for text in ["--no-tests landed", "-x", "-"] {
+    for text in ["--no-tests landed", "-x"] {
+        let err = TeamsHarness::try_parse_from(["rimz", "record", "Decisions", text])
+            .expect_err("hyphen record text needs --");
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
         let Some(TeamsSubcmd::Record(args)) =
-            parse_teams(&["rimz", "record", "Decisions", text]).command
+            parse_teams(&["rimz", "record", "Decisions", "--", text]).command
         else {
             panic!("record verb");
         };
@@ -349,12 +392,28 @@ fn flip_requires_progress_note_and_accepts_only_team_selection() {
         ["rimz", "flip", "Plan", "--no-tests ran", "--team", "forge"],
         ["rimz", "flip", "--team", "forge", "Plan", "--no-tests ran"],
     ] {
-        let Some(TeamsSubcmd::Flip(args)) = parse_teams(&argv).command else {
-            panic!("flip verb");
-        };
-        assert_eq!(args.note, "--no-tests ran");
-        assert_eq!(args.team.as_deref(), Some("forge"));
+        let err = TeamsHarness::try_parse_from(argv).expect_err("hyphen note needs --");
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{argv:?}"
+        );
     }
+    let Some(TeamsSubcmd::Flip(args)) = parse_teams(&[
+        "rimz",
+        "flip",
+        "--team",
+        "forge",
+        "Plan",
+        "--",
+        "--no-tests ran",
+    ])
+    .command
+    else {
+        panic!("flip verb");
+    };
+    assert_eq!(args.note, "--no-tests ran");
+    assert_eq!(args.team.as_deref(), Some("forge"));
     let Some(TeamsSubcmd::Flip(args)) =
         parse_teams(&["rimz", "flip", "Plan", "--", "--team"]).command
     else {
@@ -367,12 +426,9 @@ fn flip_requires_progress_note_and_accepts_only_team_selection() {
         help.to_string()
             .contains("Destination stage owned by the team, or Done")
     );
-    let Some(TeamsSubcmd::Flip(args)) =
-        parse_teams(&["rimz", "flip", "Plan", "note", "--steer"]).command
-    else {
-        panic!("flip")
-    };
-    assert!(args.normalize().is_err());
+    let err = TeamsHarness::try_parse_from(["rimz", "flip", "Plan", "note", "--steer"])
+        .expect_err("unknown flag fails at parse");
+    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     for flag in ["-m", "--note", "-w", "--worktree"] {
         assert!(
             TeamsHarness::try_parse_from(["rimz", "flip", "Plan", "note", flag, "value"]).is_err()
@@ -408,20 +464,40 @@ fn wait_parses_references_and_join_flags() {
 
 #[test]
 fn all_team_launch_doorways_parse_the_same_cohort_payload() {
-    assert!(TeamsHarness::try_parse_from(["rimz", "forge", "--resume"]).is_err());
-    // `--from-pr` is no flag, so the prompt positional takes it and the PR number is left over.
-    for (argv, kind) in [
-        (
-            &["rimz", "forge", "--from-pr", "1"][..],
-            clap::error::ErrorKind::ArgumentConflict,
-        ),
-        (
-            &["rimz", "launch", "forge", "--from-pr", "1"],
+    for argv in [
+        &["rimz", "forge", "--resume"][..],
+        &["rimz", "launch", "forge", "--resume"],
+    ] {
+        let error = TeamsHarness::try_parse_from(argv).expect_err("retired --resume");
+        assert_eq!(
+            error.kind(),
             clap::error::ErrorKind::UnknownArgument,
-        ),
+            "{argv:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("use --continue to reopen a cohort"),
+            "{argv:?}: {error}"
+        );
+    }
+    for argv in [
+        &["rimz", "forge", "--from-pr", "1"][..],
+        &["rimz", "forge", "--from-pr=1"],
+        &["rimz", "launch", "forge", "--from-pr", "1"],
     ] {
         let error = TeamsHarness::try_parse_from(argv).expect_err("a team launch names a tree");
-        assert_eq!(error.kind(), kind, "{argv:?}");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{argv:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("rimz worktree new --from-pr <PR>"),
+            "{argv:?}: {error}"
+        );
     }
     let agents = AgentsHarness::try_parse_from([
         "rimz", "forge", "ship", "-w", "feat-x", "--budget", "20", "--bg", "--fresh",

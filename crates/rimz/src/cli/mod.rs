@@ -265,6 +265,106 @@ fn try_hot_cli(args: Vec<OsString>) -> Option<(String, Cli)> {
     ))
 }
 
+/// Parse `args` through `cmd`, rewriting clap's stock `-- <arg>` tip on passthrough launches so
+/// unknown flags point at `--prompt <TEXT>` rather than the provider passthrough separator.
+fn try_parse_cli_matches_from<I, T>(
+    mut cmd: clap::Command,
+    args: I,
+) -> std::result::Result<clap::ArgMatches, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    cmd.try_get_matches_from_mut(&args)
+        .map_err(|err| rewrite_passthrough_unknown_arg_tip(&cmd, &args, err))
+}
+
+fn try_parse_cli_from<I, T>(args: I) -> std::result::Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let mut matches = try_parse_cli_matches_from(<Cli as CommandFactory>::command(), args)?;
+    Cli::from_arg_matches_mut(&mut matches)
+}
+
+/// On agent and subagent launches, `--` feeds provider passthrough, so clap's stock
+/// `to pass '<arg>' as a value, use '-- <arg>'` tip would launch the provider with the text as an
+/// argument. Replace that `ContextKind::Suggested` entry with a fixed tip naming `--prompt <TEXT>`.
+fn rewrite_passthrough_unknown_arg_tip(
+    cmd: &clap::Command,
+    args: &[OsString],
+    mut err: clap::Error,
+) -> clap::Error {
+    use std::fmt::Write as _;
+
+    use clap::builder::StyledStr;
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    if err.kind() != ErrorKind::UnknownArgument {
+        return err;
+    }
+    let Ok(matches) = <Cli as CommandFactory>::command()
+        .ignore_errors(true)
+        .try_get_matches_from(args)
+    else {
+        return err;
+    };
+    let mut target = cmd;
+    let mut current_matches = &matches;
+    while let Some((name, sub_matches)) = current_matches.subcommand() {
+        let Some(sub_cmd) = target.find_subcommand(name) else {
+            return err;
+        };
+        target = sub_cmd;
+        current_matches = sub_matches;
+    }
+    if !is_passthrough_launch(target) {
+        return err;
+    }
+    let Some(ContextValue::String(invalid_arg)) = err.get(ContextKind::InvalidArg) else {
+        return err;
+    };
+    let styles = target.get_styles();
+    let invalid = styles.get_invalid();
+    let valid = styles.get_valid();
+    let mut stock = StyledStr::new();
+    let _ = write!(
+        stock,
+        "to pass '{invalid}{invalid_arg}{invalid:#}' as a value, use '{valid}-- {invalid_arg}{valid:#}'",
+    );
+    let mut replacement = StyledStr::new();
+    let _ = write!(
+        replacement,
+        "to pass a prompt starting with '-', use '{valid}--prompt <TEXT>{valid:#}' ('{valid}--{valid:#}' passes what follows to the provider)",
+    );
+    let Some(ContextValue::StyledStrs(suggestions)) = err.get(ContextKind::Suggested) else {
+        return err;
+    };
+    let mut updated = suggestions.clone();
+    let mut changed = false;
+    for entry in &mut updated {
+        if *entry == stock {
+            *entry = replacement.clone();
+            changed = true;
+        }
+    }
+    if changed {
+        err.insert(ContextKind::Suggested, ContextValue::StyledStrs(updated));
+    }
+    err
+}
+
+/// Whether `cmd` reserves `--` for provider passthrough and accepts a value-taking `--prompt`.
+fn is_passthrough_launch(cmd: &clap::Command) -> bool {
+    let has_last = cmd.get_arguments().any(clap::Arg::is_last_set);
+    let has_value_prompt = cmd
+        .get_arguments()
+        .any(|arg| arg.get_long() == Some("prompt") && arg.get_action().takes_values());
+    has_last && has_value_prompt
+}
+
 /// Entry point used by `main.rs`.
 pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
     hooks::register_drainer();
@@ -281,7 +381,8 @@ pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
         }
         None => {
             let cmd = help::customize(<Cli as CommandFactory>::command());
-            let mut matches = cmd.get_matches();
+            let mut matches = try_parse_cli_matches_from(cmd, std::env::args_os())
+                .unwrap_or_else(|err| err.exit());
             #[cfg(feature = "testkit")]
             work_log::record_command(&matches);
             let canonical = matches.subcommand_name().unwrap_or("start").to_owned();

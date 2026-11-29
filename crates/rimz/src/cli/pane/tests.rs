@@ -121,32 +121,43 @@ fn channel_target_explains_how_to_choose_a_pane() {
 }
 
 #[test]
-fn send_accepts_hyphen_text_and_flags() {
-    for value in ["--dry-run first", "-x", "-"] {
+fn send_refuses_unescaped_hyphen_text_and_accepts_double_dash_escape() {
+    for value in ["--dry-run first", "-x"] {
         for argv in [
             ["rimz", "send", "@coder", "--enter", value],
             ["rimz", "send", "@coder", value, "--enter"],
         ] {
-            let PaneSubcmd::Send {
-                target,
-                text,
-                enter,
-                ..
-            } = Harness::try_parse_from(argv)
-                .expect("parse send")
-                .args
-                .command
-            else {
-                panic!("send verb");
-            };
-            assert_eq!(target, "@coder");
-            assert_eq!(text.as_deref(), Some(value));
-            assert!(enter);
+            let err = Harness::try_parse_from(argv).expect_err("hyphen text needs --");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
         }
     }
-    for value in ["--enter", "-h", "--help"] {
-        let PaneSubcmd::Send { text, .. } =
-            Harness::try_parse_from(["rimz", "send", "@coder", "--", value])
+    for argv in [
+        ["rimz", "send", "@coder", "--enter", "plain text"],
+        ["rimz", "send", "@coder", "plain text", "--enter"],
+    ] {
+        let PaneSubcmd::Send {
+            target,
+            text,
+            enter,
+            ..
+        } = Harness::try_parse_from(argv)
+            .expect("parse send")
+            .args
+            .command
+        else {
+            panic!("send verb");
+        };
+        assert_eq!(target, "@coder");
+        assert_eq!(text.as_deref(), Some("plain text"));
+        assert!(enter);
+    }
+    for value in ["--dry-run first", "-x", "--enter", "-h", "--help"] {
+        let PaneSubcmd::Send { text, enter, .. } =
+            Harness::try_parse_from(["rimz", "send", "@coder", "--enter", "--", value])
                 .unwrap()
                 .args
                 .command
@@ -154,6 +165,7 @@ fn send_accepts_hyphen_text_and_flags() {
             panic!("send verb");
         };
         assert_eq!(text.as_deref(), Some(value));
+        assert!(enter);
     }
 }
 
