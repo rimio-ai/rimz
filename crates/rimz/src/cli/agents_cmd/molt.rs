@@ -11,7 +11,7 @@ pub(super) struct MoltArgs {
     note: Option<String>,
     /// Read the note from stdin; an inline instruction goes first.
     #[arg(long)]
-    stdin: bool,
+    pub(super) stdin: bool,
     /// Inherit this profile or provider kind below the same job.
     #[arg(long, value_name = "PROFILE|KIND")]
     agent: Option<String>,

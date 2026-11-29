@@ -601,6 +601,19 @@ fn list_profiles(json: bool, path: bool) -> Result<()> {
 }
 
 impl TeamsArgs {
+    /// Whether this command forwards to the host wrapper when run inside a mount view.
+    pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
+        match &self.command {
+            Some(TeamsSubcmd::Launch(_) | TeamsSubcmd::Resume(_)) => {
+                Some(super::ForwardSpec::standard())
+            }
+            Some(TeamsSubcmd::Restart(_)) => Some(super::ForwardSpec::ignore_hangup()),
+            Some(_) => None,
+            None if self.is_launch() => Some(super::ForwardSpec::standard()),
+            None => None,
+        }
+    }
+
     /// Whether this parse launches a team: the `launch` verb, or a bare team name.
     pub(super) fn is_launch(&self) -> bool {
         match &self.command {

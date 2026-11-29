@@ -283,6 +283,19 @@ fn serve_cli(
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 
+    let spec_ignore_hangup = match crate::cli::check_forwarded_cli_argv(&argv) {
+        Ok(allow_hangup) => allow_hangup,
+        Err(message) => {
+            let _ = send_frame(&writer, &ServerFrame::Error { message });
+            let _ = send_frame(&writer, &ServerFrame::Exit { code: 1 });
+            if let Ok(guard) = writer.lock() {
+                let _ = guard.shutdown(std::net::Shutdown::Both);
+            }
+            return Ok(());
+        }
+    };
+    let ignore_hangup = ignore_hangup && spec_ignore_hangup;
+
     let host_env = build_host_env(&env, context);
     let host_cwd = context.caller_view.map_path(&cwd);
 

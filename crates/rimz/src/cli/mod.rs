@@ -393,6 +393,27 @@ pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
     let mut globals = cli.global;
     if let Some(fd) = cli.host_relay_fd {
         install_forwarded_relay_fd(fd)?;
+    } else if let Some(spec) = forward_spec(cli.subcommand.as_ref())
+        && rimz::sandbox::process_in_mount_view()
+    {
+        globals.color.write_global();
+        if !spec.wants_stdin && spec.warn_ignored_stdin {
+            send::warn_ignored_stdin();
+        }
+        match rimz::sandbox::relay::forward_cli(
+            std::env::args_os().collect(),
+            spec.ignore_hangup,
+            spec.wants_stdin,
+        ) {
+            Ok(0) => return Ok(()),
+            Ok(code) => std::process::exit(code),
+            Err(refusal) => {
+                if let Some(command) = spec.detached_command {
+                    record_detached_relay_refusal(&globals, command, &refusal.to_string());
+                }
+                return Err(refusal.into());
+            }
+        }
     }
     globals.normalize()?;
     globals.color.write_global();
@@ -791,6 +812,123 @@ impl GlobalFlags {
         }
         Ok(())
     }
+}
+
+/// Forwarding metadata for CLI commands that must execute on the host when
+/// invoked from inside a mount view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ForwardSpec {
+    ignore_hangup: bool,
+    wants_stdin: bool,
+    warn_ignored_stdin: bool,
+    detached_command: Option<&'static str>,
+}
+
+impl ForwardSpec {
+    const fn standard() -> Self {
+        Self {
+            ignore_hangup: false,
+            wants_stdin: false,
+            warn_ignored_stdin: false,
+            detached_command: None,
+        }
+    }
+
+    const fn ignore_hangup() -> Self {
+        Self {
+            ignore_hangup: true,
+            wants_stdin: false,
+            warn_ignored_stdin: false,
+            detached_command: None,
+        }
+    }
+
+    const fn detached(command: &'static str) -> Self {
+        Self {
+            ignore_hangup: false,
+            wants_stdin: false,
+            warn_ignored_stdin: false,
+            detached_command: Some(command),
+        }
+    }
+}
+
+fn forward_spec(sub: Option<&Subcmd>) -> Option<ForwardSpec> {
+    match sub {
+        Some(Subcmd::Agents(args)) => args.forward_spec(),
+        Some(Subcmd::Teams(args)) => args.forward_spec(),
+        Some(Subcmd::Subagents(args)) => args.forward_spec(),
+        Some(Subcmd::Message(args)) => args.forward_spec(),
+        Some(Subcmd::Workflow(args)) => args.forward_spec(),
+        Some(Subcmd::Loop(args)) => args.forward_spec(),
+        Some(Subcmd::Packs(args)) => args.forward_spec(),
+        _ => None,
+    }
+}
+
+/// Validate a forwarded CLI `argv` on the host side against the closed Contract 6
+/// forward table before `agents host-relay` spawns anything. Returns whether the
+/// command survives caller pane hangup (`ignore_hangup`).
+#[cfg(any(target_os = "linux", test))]
+pub(in crate::cli) fn check_forwarded_cli_argv(
+    argv: &[OsString],
+) -> std::result::Result<bool, String> {
+    let fallback_label = || {
+        let tokens: Vec<String> = argv
+            .iter()
+            .skip(1)
+            .filter_map(|arg| arg.to_str())
+            .filter(|arg| !arg.starts_with('-'))
+            .take(2)
+            .map(str::to_owned)
+            .collect();
+        if tokens.is_empty() {
+            "rimz".to_owned()
+        } else {
+            format!("rimz {}", tokens.join(" "))
+        }
+    };
+    if argv.is_empty() {
+        return Err("`rimz` is not forwarded by the host launch relay".to_owned());
+    }
+    let parse_iter = std::iter::once(std::ffi::OsStr::new("rimz"))
+        .chain(argv.iter().skip(1).map(OsString::as_os_str));
+    let mut matches = <Cli as CommandFactory>::command()
+        .try_get_matches_from(parse_iter)
+        .map_err(|_| {
+            format!(
+                "`{}` is not forwarded by the host launch relay",
+                fallback_label()
+            )
+        })?;
+    let label = match matches.subcommand() {
+        Some((top, sub)) => match sub.subcommand_name() {
+            Some(nested) => format!("rimz {top} {nested}"),
+            None => format!("rimz {top}"),
+        },
+        None => "rimz".to_owned(),
+    };
+    let cli = Cli::from_arg_matches_mut(&mut matches)
+        .map_err(|_| format!("`{label}` is not forwarded by the host launch relay"))?;
+    if cli.host_relay_fd.is_some() {
+        return Err("`--host-relay-fd` is not allowed in a forwarded CLI request".to_owned());
+    }
+    forward_spec(cli.subcommand.as_ref())
+        .map(|spec| spec.ignore_hangup)
+        .ok_or_else(|| format!("`{label}` is not forwarded by the host launch relay"))
+}
+
+fn record_detached_relay_refusal(globals: &GlobalFlags, command: &str, reason: &str) {
+    let Ok(workspace) = rimz::WorkspaceResolver::resolve_participant(".", globals.root.clone())
+    else {
+        return;
+    };
+    let diag =
+        rimz::diag::DiagSink::for_workspace(workspace.workspace_id, workspace.session_name, None);
+    diag.emit(rimz::diag::record::DiagEvent::HostRelayRefused {
+        command: command.to_owned(),
+        reason: reason.to_owned(),
+    });
 }
 
 fn install_forwarded_relay_fd(fd: i32) -> Result<()> {

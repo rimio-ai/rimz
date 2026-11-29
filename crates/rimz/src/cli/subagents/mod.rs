@@ -262,6 +262,22 @@ struct SubagentLaunchArgs {
     passthrough: Vec<String>,
 }
 
+impl SubagentsArgs {
+    /// Whether this command forwards to the host wrapper when run inside a mount view.
+    pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
+        match &self.command {
+            Some(SubagentsSubcmd::Launch(_)) => Some(super::ForwardSpec::standard()),
+            Some(SubagentsSubcmd::Fanout(args)) => Some(super::ForwardSpec {
+                wants_stdin: args.file.is_none(),
+                ..super::ForwardSpec::standard()
+            }),
+            Some(_) => None,
+            None if names_profile(self) => Some(super::ForwardSpec::standard()),
+            None => None,
+        }
+    }
+}
+
 pub fn run(args: SubagentsArgs, globals: &GlobalFlags) -> Result<()> {
     reject_detach(&args)?;
     if command_is_agent_only(&args) {

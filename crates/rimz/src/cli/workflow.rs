@@ -152,6 +152,15 @@ impl WorkflowArgs {
     pub(super) fn is_run(&self) -> bool {
         matches!(self.command, Command::Run { .. })
     }
+
+    /// Whether this command forwards to the host wrapper when run inside a mount view.
+    pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
+        match self.command {
+            Command::Run { .. } | Command::Resume { .. } => Some(super::ForwardSpec::standard()),
+            Command::Advance { .. } => Some(super::ForwardSpec::detached("workflow advance")),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()> {

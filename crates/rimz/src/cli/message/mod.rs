@@ -268,7 +268,37 @@ struct EditFlags {
     no_smart_compact: bool,
 }
 
-pub fn run(args: MessageArgs, globals: &GlobalFlags) -> Result<()> {
+impl MessageArgs {
+    /// Whether this command forwards to the host wrapper when run inside a mount view.
+    pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
+        if self.command.is_some() {
+            return None;
+        }
+        if self.target.is_none() && self.filters.is_empty() {
+            return None;
+        }
+        let wants_stdin = self.send.stdin || self.target.as_deref() == Some("-");
+        let warn_ignored_stdin = !wants_stdin
+            && self.filters.is_empty()
+            && self
+                .target
+                .as_deref()
+                .is_some_and(|target| target.starts_with('@') || target.contains(':'));
+        Some(super::ForwardSpec {
+            wants_stdin,
+            warn_ignored_stdin,
+            ..super::ForwardSpec::standard()
+        })
+    }
+}
+
+pub fn run(mut args: MessageArgs, globals: &GlobalFlags) -> Result<()> {
+    if let Some(worktree) = &mut args.send.worktree {
+        let path = std::path::Path::new(worktree.as_str());
+        if path.is_absolute() {
+            *worktree = rimz::sandbox::map_caller_path(path).display().to_string();
+        }
+    }
     let references = Vec::from_iter(args.target.clone());
     if select::selects(&references, &args.filters) {
         if args.command.is_some() {
@@ -332,13 +362,7 @@ pub fn run(args: MessageArgs, globals: &GlobalFlags) -> Result<()> {
                     "unknown subcommand `{target}`; expected list, show <id>, edit <id>, steer <id>, interrupt <id>, requeue <id>, cancel <id>..., clear [target], or an @agent target"
                 )).into());
             }
-            let mut send = args.send;
-            if let Some(worktree) = &mut send.worktree {
-                let path = std::path::Path::new(worktree.as_str());
-                if path.is_absolute() {
-                    *worktree = rimz::sandbox::map_caller_path(path).display().to_string();
-                }
-            }
+            let send = args.send;
             let piped = if send.stdin {
                 send::read_stdin_prompt()?
             } else {

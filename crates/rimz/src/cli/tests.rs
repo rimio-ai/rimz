@@ -1086,3 +1086,178 @@ fn passthrough_launches_replace_the_stock_double_dash_tip_with_prompt() {
 
     assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
 }
+
+#[test]
+fn forward_spec_matches_closed_cli_table() {
+    let parse = |argv: &[&str]| {
+        let cli = Cli::try_parse_from(std::iter::once("rimz").chain(argv.iter().copied()))
+            .unwrap_or_else(|err| panic!("{argv:?}: {err}"));
+        forward_spec(cli.subcommand.as_ref())
+    };
+
+    // Commands that must forward.
+    for argv in [
+        &["agents", "claude"][..],
+        &["agents", "claude", "hi", "-p"][..],
+        &["agents", "launch", "claude"][..],
+        &["agents", "restart", "@coder"][..],
+        &["agents", "fork", "@coder"][..],
+        &["agents", "molt", "fresh note"][..],
+        &["agents", "resume", "@coder"][..],
+        &["agents", "explain", "claude"][..],
+        &["agents", "validate"][..],
+        &["teams", "crew"][..],
+        &["teams", "launch", "crew"][..],
+        &["teams", "restart", "crew"][..],
+        &["teams", "resume", "crew"][..],
+        &["subagents", "scout", "check"][..],
+        &["subagents", "launch", "scout", "check"][..],
+        &["subagents", "fanout"][..],
+        &["message", "@coder", "hello"][..],
+        &["message", "--filter", "kind=claude", "hello"][..],
+        &["workflow", "run", "my-flow"][..],
+        &["workflow", "resume", "wf_00000000000000000000000000000001"][..],
+        &["workflow", "advance", "wf_00000000000000000000000000000001"][..],
+        &["loop", "add", "t", "--cron", "0 * * * *", "--", "true"][..],
+        &["loop", "fire", "t"][..],
+        &["loop", "run", "t"][..],
+        &["loop", "tick"][..],
+        &["packs"][..],
+        &["packs", "list"][..],
+        &["packs", "show", "crew"][..],
+        &["packs", "diff", "crew:planner"][..],
+    ] {
+        assert!(parse(argv).is_some(), "{argv:?} must forward");
+    }
+
+    // Hangup immunity on self-closing commands and detached helper tagging.
+    assert!(
+        parse(&["agents", "restart", "@coder"])
+            .unwrap()
+            .ignore_hangup
+    );
+    assert!(parse(&["agents", "molt", "note"]).unwrap().ignore_hangup);
+    assert!(parse(&["teams", "restart", "crew"]).unwrap().ignore_hangup);
+    assert_eq!(
+        parse(&["workflow", "advance", "wf_00000000000000000000000000000001"])
+            .unwrap()
+            .detached_command,
+        Some("workflow advance")
+    );
+    assert_eq!(
+        parse(&["loop", "run", "t"]).unwrap().detached_command,
+        Some("loop run")
+    );
+    assert_eq!(
+        parse(&["loop", "tick"]).unwrap().detached_command,
+        Some("loop tick")
+    );
+
+    // Ignored-stdin warning parity (D4): only commands whose native handler calls
+    // `send::warn_ignored_stdin` set `warn_ignored_stdin`, and only when not reading stdin.
+    for argv in [
+        &["message", "@coder", "hello"][..],
+        &["message", "channel:work", "hello"][..],
+        &["agents", "claude", "hi", "-p"][..],
+        &["agents", "launch", "claude", "hi", "-p"][..],
+        &["agents", "claude", "hi", "--stay", "false"][..],
+    ] {
+        let spec = parse(argv).unwrap();
+        assert!(
+            !spec.wants_stdin && spec.warn_ignored_stdin,
+            "{argv:?} must warn on ignored stdin: {spec:?}"
+        );
+    }
+    for argv in [
+        &["message", "@coder", "--stdin"][..],
+        &["message", "-", "hello"][..],
+        &["message", "--filter", "kind=claude", "hello"][..],
+        &["agents", "claude"][..],
+        &["agents", "launch", "claude"][..],
+        &["agents", "claude", "-p", "--stdin"][..],
+        &["agents", "claude", "-p", "--input-format", "stream-json"][..],
+        &["agents", "validate"][..],
+        &["subagents", "scout", "check"][..],
+    ] {
+        let spec = parse(argv).unwrap();
+        assert!(
+            !spec.warn_ignored_stdin,
+            "{argv:?} must not set warn_ignored_stdin: {spec:?}"
+        );
+    }
+
+    // Commands that must stay in the view.
+    for argv in [
+        &["agents"][..],
+        &["agents", "list"][..],
+        &["agents", "show", "@coder"][..],
+        &["agents", "stop", "@coder"][..],
+        &["agents", "wait", "@coder"][..],
+        &["agents", "profiles"][..],
+        &["agents", "tune", "@coder"][..],
+        &["teams"][..],
+        &["teams", "list"][..],
+        &["teams", "show", "crew"][..],
+        &["teams", "stop", "crew"][..],
+        &["teams", "flip", "Build", "done"][..],
+        &["teams", "record", "Goal", "ship"][..],
+        &["subagents"][..],
+        &["subagents", "list"][..],
+        &["subagents", "wait", "scout"][..],
+        &["subagents", "stop", "--all"][..],
+        &["message"][..],
+        &["message", "list"][..],
+        &["message", "show", "msg_0000000000000001"][..],
+        &["message", "cancel", "msg_0000000000000001"][..],
+        &["message", "sweep"][..],
+        &["workflow", "list"][..],
+        &["workflow", "show", "wf_00000000000000000000000000000001"][..],
+        &["workflow", "cancel", "wf_00000000000000000000000000000001"][..],
+        &["workflow", "validate", "my-flow"][..],
+        &["loop", "list"][..],
+        &["loop", "show", "t"][..],
+        &["loop", "remove", "t"][..],
+        &["gc"][..],
+        &["reload"][..],
+        &["update"][..],
+        &["events", "emit", "done"][..],
+        &["worktree", "list"][..],
+        &["ping"][..],
+    ] {
+        assert!(parse(argv).is_none(), "{argv:?} must stay in view");
+    }
+}
+
+#[test]
+fn check_forwarded_cli_argv_enforces_closed_table() {
+    let as_os = |argv: &[&str]| argv.iter().map(OsString::from).collect::<Vec<_>>();
+
+    assert!(check_forwarded_cli_argv(&as_os(&["rimz", "agents", "explain", "claude"])).is_ok());
+    assert!(check_forwarded_cli_argv(&as_os(&["rimz", "agents", "restart", "@coder"])).unwrap());
+
+    for (argv, expected) in [
+        (&["rimz", "config", "set", "foo", "bar"][..], "config set"),
+        (
+            &["rimz", "worktree", "remove", "lane"][..],
+            "worktree remove",
+        ),
+        (&["rimz", "ping"][..], "ping"),
+        (&["rimz"][..], "rimz"),
+    ] {
+        let err = check_forwarded_cli_argv(&as_os(argv)).unwrap_err();
+        assert!(
+            err.contains(expected) && err.contains("not forwarded"),
+            "{argv:?}: {err}"
+        );
+    }
+    let injected = check_forwarded_cli_argv(&as_os(&[
+        "rimz",
+        "--host-relay-fd",
+        "3",
+        "agents",
+        "explain",
+        "claude",
+    ]))
+    .unwrap_err();
+    assert!(injected.contains("--host-relay-fd"), "{injected}");
+}
