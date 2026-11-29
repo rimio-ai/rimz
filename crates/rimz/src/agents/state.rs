@@ -828,7 +828,7 @@ impl WaitingResolution {
         status: AgentStatus,
         context: Option<&AgentContext>,
         last_activity: Timestamp,
-        source_agent: Option<&AgentState>,
+        agent: Option<&AgentState>,
         now: Timestamp,
     ) -> Self {
         if status != AgentStatus::Waiting {
@@ -840,21 +840,23 @@ impl WaitingResolution {
         if waiting_turn_ended(context, last_activity) {
             return Self::TurnEnded;
         }
-        if source_agent.is_some_and(|agent| waiting_permission_settled(agent, context)) {
+        let Some(agent) = agent else {
+            return Self::Held;
+        };
+        if waiting_permission_settled(agent, context) {
             return Self::Answered;
         }
-        if source_agent.is_some_and(|agent| {
-            agent
-                .open_ask
-                .as_ref()
-                .is_none_or(|ask| ask.native_key.is_none())
-                && agent
-                    .waiting_since
-                    .is_some_and(|since| agent.last_activity > since)
-        }) {
+        if agent
+            .open_ask
+            .as_ref()
+            .is_none_or(|ask| ask.native_key.is_none())
+            && agent
+                .waiting_since
+                .is_some_and(|since| agent.last_activity > since)
+        {
             return Self::Answered;
         }
-        if source_agent.is_some_and(|agent| agent.is_reviewing_permission(now)) {
+        if agent.is_reviewing_permission(now) {
             return Self::InReview;
         }
         Self::Held
@@ -986,8 +988,8 @@ enum RungLabel<'a> {
 /// `rested_status` (no `row`) and the sidebar row's `project_display`. It
 /// reads `status`, `phase`, `context`, and `last_activity` from its caller,
 /// which on the row path are the card's seeded fields and the child-folded
-/// clock, and the budget park, the turn start (a promoted child's, from its own
-/// row), and the waiting answer proof from `source`. It leaves `status`
+/// clock, the budget park from `source`, and waiting resolution and turn start
+/// from `source` or, with no source, the row's `card_agent`. It leaves `status`
 /// normalized past waiting resolution, and `phase` at `Reasoning` for a released
 /// wait.
 fn walk_rungs<'a>(
@@ -1001,21 +1003,22 @@ fn walk_rungs<'a>(
 ) -> Rung<'a> {
     use AgentStatus::{Failed, Idle, Paused, Running, Success, Waiting};
     let keep = |status| Rung::Decided(status, RungLabel::Keep);
-    let interrupted = match WaitingResolution::resolve(*status, context, last_activity, source, now)
-    {
-        WaitingResolution::NotWaiting => false,
-        WaitingResolution::Held => return Rung::Held,
-        WaitingResolution::Interrupted => {
-            *status = Idle;
-            true
-        }
-        WaitingResolution::TurnEnded
-        | WaitingResolution::Answered
-        | WaitingResolution::InReview => {
-            (*status, *phase) = (Running, TurnPhase::Reasoning);
-            false
-        }
-    };
+    let waiting_agent = source.or_else(|| row.and_then(|row| row.card_agent));
+    let interrupted =
+        match WaitingResolution::resolve(*status, context, last_activity, waiting_agent, now) {
+            WaitingResolution::NotWaiting => false,
+            WaitingResolution::Held => return Rung::Held,
+            WaitingResolution::Interrupted => {
+                *status = Idle;
+                true
+            }
+            WaitingResolution::TurnEnded
+            | WaitingResolution::Answered
+            | WaitingResolution::InReview => {
+                (*status, *phase) = (Running, TurnPhase::Reasoning);
+                false
+            }
+        };
     let status = *status;
     let settled = settled_outcome(status, context, last_activity);
     if matches!(
@@ -1145,15 +1148,16 @@ fn project_refusal(
 /// overlay touches keeps its seed. A wait that still holds writes nothing,
 /// and a fresh native-wait or plan marker writes `waiting` before any label
 /// or overlay. `last_activity` is the row clock after the same-pane and
-/// child folds; the budget park, the turn start and the alert come from
-/// `source`, the raised ask from `card_agent`, and the fallback when no
-/// rung decides is the source's own `rested_status` on its own clock, so a
-/// parent kept fresh by a finished child does not stall on its own silence.
-/// The stall rung runs before the display-only lift of wait and shell work.
-/// `card_agent` is the root source or a promoted launched child's own state:
-/// the model refusal, a promoted child's turn start, the no-request rung, and
-/// a promoted child's raised ask read it, and the refusal decides before a
-/// waiting subagent can turn the card to `waiting`.
+/// child folds; the budget park and the alert come from `source`, and the
+/// fallback when no rung decides is the source's own `rested_status` on its
+/// own clock, so a parent kept fresh by a finished child does not stall on
+/// its own silence. The stall rung runs before the display-only lift of wait
+/// and shell work. `card_agent` is the root source or a promoted launched
+/// child's own state: waiting resolution (when `source` is absent), a
+/// promoted child's turn start, the no-request rung, the stall rung's quiet
+/// clock, the model refusal, and a promoted child's raised ask read it, and
+/// the refusal decides before a waiting subagent can turn the card to
+/// `waiting`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each slot is a card field the projection writes in place, and the row facts \

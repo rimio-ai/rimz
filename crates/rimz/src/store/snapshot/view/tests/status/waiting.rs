@@ -1,5 +1,12 @@
 use super::*;
 
+fn promoted_launched_child(mut child: AgentState, parent_kind: &str) -> AgentState {
+    child.parent_agent_id = Some("parent-gone".into());
+    child.parent_agent_kind = Some(AgentKind::new_unchecked(parent_kind));
+    child.launch_depth = Some(1);
+    child.in_pane("%2")
+}
+
 #[test]
 fn completed_permission_cell_projects_root_and_child_as_running() {
     for age in [59, 60, 90] {
@@ -31,12 +38,12 @@ fn completed_permission_cell_projects_root_and_child_as_running() {
 
         let parent = agent("codex", "root", AgentStatus::Success, 0).worktree("/repo/main");
         let mut child = child_state("root", "child", AgentStatus::Waiting, age);
-        child.kind = session.kind;
+        child.kind = session.kind.clone();
         child.launch_depth = Some(1);
         child.mode = session.mode;
         child.waiting_since = session.waiting_since;
-        child.open_ask = session.open_ask;
-        child.context = session.context;
+        child.open_ask = session.open_ask.clone();
+        child.context = session.context.clone();
         let snapshot = room_with_agent_panes(vec![parent, child]);
         let parent = row(&snapshot, "root");
         assert_eq!(
@@ -45,6 +52,25 @@ fn completed_permission_cell_projects_root_and_child_as_running() {
             "child at {age}s"
         );
         assert_ne!(parent.attention_status(), Some(AgentStatus::Waiting));
+
+        let mut promoted = promoted_launched_child(session, "codex");
+        promoted.agent_id = "promoted".into();
+        let snapshot = room_with_agent_panes(vec![promoted]);
+        let card = row(&snapshot, "promoted");
+        assert_eq!(
+            (
+                card.status(),
+                rollup_agent(&snapshot, "promoted").effective_status(epoch()),
+            ),
+            (Some(AgentStatus::Running), AgentStatus::Running),
+            "promoted child at {age}s"
+        );
+        assert_eq!(
+            card.phase(),
+            TurnPhase::Reasoning,
+            "promoted child phase at {age}s"
+        );
+        assert_ne!(card.attention_status(), Some(AgentStatus::Waiting));
     }
 }
 
@@ -184,6 +210,29 @@ fn answered_waiting_reads_running() {
         TurnPhase::Reasoning,
         "an answered ask resumes reasoning until a durable clear arrives"
     );
+
+    let mut promoted = promoted_launched_child(
+        agent("codex", "child-ask", AgentStatus::Waiting, 0)
+            .worktree("/repo/child")
+            .active_ago(5),
+        "codex",
+    );
+    promoted.waiting_since = Some(ago(60));
+    let snapshot = room_with_agent_panes(vec![promoted]);
+    let card = super::row(&snapshot, "child-ask");
+    assert_eq!(
+        (
+            card.status(),
+            rollup_agent(&snapshot, "child-ask").effective_status(epoch()),
+        ),
+        (Some(AgentStatus::Running), AgentStatus::Running),
+        "promoted child card and rollup both release a keyless wait answered by later activity"
+    );
+    assert_eq!(
+        card.phase(),
+        TurnPhase::Reasoning,
+        "promoted child resumes reasoning after an answered keyless wait"
+    );
 }
 
 #[test]
@@ -220,4 +269,148 @@ fn stale_waiting_uses_running_stall_outcome() {
         Some(AgentStatus::Failed),
         "stale waiting without a spent window fails like stalled running"
     );
+}
+
+#[test]
+fn promoted_answered_wait_stalls_from_quiet_since() {
+    let stall = default_stall_secs();
+    let project = |child: AgentState| {
+        let id = child.agent_id.to_string();
+        let quiet = child.quiet_since();
+        let snapshot = room_with_agent_panes(vec![child]);
+        (quiet, row(&snapshot, &id).status())
+    };
+
+    let permission_at = |proof_age| {
+        let mut child = promoted_launched_child(
+            agent("codex", "child-perm", AgentStatus::Waiting, 0)
+                .worktree("/repo/child")
+                .active_ago(stall + 120),
+            "codex",
+        );
+        child.mode = Some(crate::agents::PermissionMode::Auto);
+        child.waiting_since = Some(ago(stall + 120));
+        child.open_ask = Some(crate::agents::OpenAsk {
+            extra_questions: 0,
+            id: crate::ids::AskId::new(),
+            kind: crate::agents::AskKind::Permission,
+            detail: Some("shell: cargo test".to_owned()),
+            native_key: None,
+            since: ago(stall + 120),
+        });
+        child.context = Some(crate::agents::AgentContext {
+            permission_settle: Some(crate::agents::context::PermissionSettle {
+                ask_since: ago(stall + 120),
+                at: ago(proof_age),
+            }),
+            ..Default::default()
+        });
+        child
+    };
+
+    let keyless_at = |activity_age| {
+        let mut child = promoted_launched_child(
+            agent("codex", "child-keyless", AgentStatus::Waiting, 0)
+                .worktree("/repo/child")
+                .active_ago(activity_age),
+            "codex",
+        );
+        child.waiting_since = Some(ago(stall + 120));
+        child
+    };
+
+    let actual = vec![
+        ("permission before stall", project(permission_at(stall - 1))),
+        ("permission at stall", project(permission_at(stall))),
+        ("keyless before stall", project(keyless_at(stall - 1))),
+        ("keyless at stall", project(keyless_at(stall))),
+    ];
+    let expected = vec![
+        (
+            "permission before stall",
+            (ago(stall - 1), Some(AgentStatus::Running)),
+        ),
+        (
+            "permission at stall",
+            (ago(stall), Some(AgentStatus::Failed)),
+        ),
+        (
+            "keyless before stall",
+            (ago(stall - 1), Some(AgentStatus::Running)),
+        ),
+        ("keyless at stall", (ago(stall), Some(AgentStatus::Failed))),
+    ];
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn promoted_unanswered_wait_stays_waiting() {
+    let stall = default_stall_secs();
+    let project = |child: AgentState| {
+        let id = child.agent_id.to_string();
+        let snapshot = room_with_agent_panes(vec![child]);
+        (
+            row(&snapshot, &id).status(),
+            rollup_agent(&snapshot, &id).effective_status(epoch()),
+        )
+    };
+
+    let mut unproved_permission = promoted_launched_child(
+        agent("codex", "child-perm", AgentStatus::Waiting, 0)
+            .worktree("/repo/child")
+            .active_ago(90),
+        "codex",
+    );
+    unproved_permission.mode = Some(crate::agents::PermissionMode::Auto);
+    unproved_permission.waiting_since = Some(ago(90));
+    unproved_permission.open_ask = Some(crate::agents::OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: crate::agents::AskKind::Permission,
+        detail: Some("shell: cargo test".to_owned()),
+        native_key: None,
+        since: ago(90),
+    });
+
+    let mut silent_keyless = promoted_launched_child(
+        agent("codex", "child-keyless", AgentStatus::Waiting, 0)
+            .worktree("/repo/child")
+            .active_ago(stall + 60),
+        "codex",
+    );
+    silent_keyless.waiting_since = Some(ago(stall + 60));
+
+    let mut keyed_with_activity = promoted_launched_child(
+        agent("codex", "child-keyed", AgentStatus::Waiting, 0)
+            .worktree("/repo/child")
+            .active_ago(5),
+        "codex",
+    );
+    keyed_with_activity.waiting_since = Some(ago(60));
+    keyed_with_activity.open_ask = Some(crate::agents::OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: crate::agents::AskKind::Permission,
+        detail: Some("shell: cargo test".to_owned()),
+        native_key: Some("call-1".to_owned()),
+        since: ago(60),
+    });
+
+    for (label, child) in [
+        (
+            "permission without proof past review window",
+            unproved_permission,
+        ),
+        (
+            "keyless wait without later activity past stall window",
+            silent_keyless,
+        ),
+        ("keyed ask with newer activity", keyed_with_activity),
+    ] {
+        assert_eq!(
+            project(child),
+            (Some(AgentStatus::Waiting), AgentStatus::Waiting),
+            "{label}"
+        );
+    }
 }
