@@ -734,13 +734,16 @@ fn pane_send_and_capture_address_the_resolved_room_among_two_sessions() {
     };
     let id = here_pane.to_string();
 
-    let send = pane(&["send", "--enter", &id, "echo TWO_ROOM_MARK"]);
+    let send = pane(&["send", "--enter", &id, "printf '%s_MARK\\n' TWO_ROOM"]);
     assert!(
         send.status.success(),
         "send: {}",
         String::from_utf8_lossy(&send.stderr)
     );
-    let ran = |text: &str| text.lines().any(|line| line.trim() == "TWO_ROOM_MARK");
+    // The command spells the mark split, so a mark on screen is always its
+    // output, even when a wrapped prompt joins the command and its output on
+    // one captured line.
+    let ran = |text: &str| text.contains("TWO_ROOM_MARK");
     poll_until(
         Duration::from_secs(10),
         || {
@@ -755,7 +758,7 @@ fn pane_send_and_capture_address_the_resolved_room_among_two_sessions() {
         .capture_pane(&other_pane, &other, None, false)
         .expect("capture other room")
         .raw_text;
-    assert!(!other_text.contains("TWO_ROOM_MARK"), "{other_text}");
+    assert!(!other_text.contains("TWO_ROOM"), "{other_text}");
 
     let capture = pane(&["capture", &id]);
     assert!(
