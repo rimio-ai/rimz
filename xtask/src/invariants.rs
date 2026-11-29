@@ -89,11 +89,14 @@ pub(crate) fn invariants(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `rimz mcp serve` runs each tool call in its own process: `mcp` speaks the
+/// `rimz mcp serve` never spawns a child process for a tool call: on the host
+/// each call runs in the server's own process, and inside a mount view the
+/// launch-bearing tools forward over `RIMZ_HOST_RELAY` via pure socket I/O so
+/// the host wrapper runs `rimz mcp run-one` on the host. `mcp` speaks the
 /// protocol and reaches RimZ code only through the runner it is handed, so it
 /// and its CLI entry never open a store, load config, or resolve a room; and
-/// `mcp_tools`, which runs the calls, never writes stdout, the protocol
-/// channel, and never ends the process.
+/// `mcp_tools`, which runs or forwards the calls, never writes stdout, the
+/// protocol channel, and never ends the process.
 fn ensure_mcp_calls_run_in_process(root: &Path, files: &[PathBuf]) -> Result<()> {
     let module = root.join("crates/rimz/src/mcp");
     let cli = root.join("crates/rimz/src/cli/mcp.rs");

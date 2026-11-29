@@ -7965,29 +7965,102 @@ fn a_schedule_refuses_padded_path_workflow_names() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_scoped_callers_schedule_cwd_stores_the_host_temp_unit() {
+    use crate::common::CommandTimeoutExt as _;
+
+    if let Err(err) = rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
+        crate::common::skip(&format!("bubblewrap unusable: {err}"));
+        return;
+    }
     let env = schedule_room();
+    let cfg = env.rimz_home().join("config.toml");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cfg, "[agents]\nisolation = \"scoped\"\n").unwrap();
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
     let unit = env.store().paths().temp_unit_dir(Some("planner"));
     std::fs::create_dir_all(&unit).unwrap();
     let expected_host = std::fs::canonicalize(&unit).unwrap();
-    let mut command = crate::common::wait::agent_wait(&env);
-    command
-        .env("RIMZ_ISOLATION", "scoped")
-        .args(["mcp", "serve"]);
-    let mut server = McpServer::spawn(command);
-    server.initialize();
-    let (booked, is_error) = server.answer(
-        1,
-        "schedule",
-        json!({
-            "name": "scoped-cwd",
-            "trigger": "at",
-            "value": "10m",
-            "tool": "agent",
-            "arguments": {"profile": "worker", "prompt": "go", "cwd": "/tmp"},
-        }),
+
+    let shims = env.home_root.join("scoped-schedule-shims");
+    let mcp_out = env.project_root.join("mcp.out");
+    let mcp_err = env.project_root.join("mcp.err");
+    let mcp_refusal = env.project_root.join("mcp-refusal.out");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+mcp_call() {
+  out="$1"; err="$2"; req="$3"; shift 3
+  fifo="/tmp/mcp-in-$$.fifo"
+  rm -f "$fifo"; mkfifo "$fifo"
+  "$@" "$RIMZ_TEST_BIN" mcp serve < "$fifo" > "$out" 2> "$err" &
+  srv=$!
+  exec 3> "$fifo"
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' >&3
+  printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
+  printf '%s\n' "$req" >&3
+  i=0
+  while [ "$i" -lt 200 ]; do
+    grep -q '"id":2' "$out" 2>/dev/null && break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  exec 3>&-
+  wait "$srv"
+  rm -f "$fifo"
+}
+mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"schedule","arguments":{"name":"scoped-cwd","trigger":"at","value":"10m","tool":"agent","arguments":{"profile":"worker","prompt":"go","cwd":"/tmp"}}}}'
+mcp_call "$RIMZ_TEST_MCP_REFUSAL" /dev/null \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent","arguments":{"profile":"worker","prompt":"go"}}}' \
+  env -u RIMZ_HOST_RELAY
+"#,
     );
-    assert!(!is_error, "{booked}");
-    server.close();
+
+    let mut request = rimz::harness::launch::ExecRequest::bare_launch(
+        rimz::ids::AgentKind::new_unchecked("claude"),
+        vec![],
+    );
+    request.identity.launch_id = Some("launch-session".into());
+    request.identity.name = Some("planner".into());
+
+    let mut command = env.rimz();
+    command
+        .args(crate::common::exec_args(&env, &request))
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("RIMZ_TEST_MCP_OUT", &mcp_out)
+        .env("RIMZ_TEST_MCP_ERR", &mcp_err)
+        .env("RIMZ_TEST_MCP_REFUSAL", &mcp_refusal)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                shims.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+    let output = command.bounded_output().unwrap();
+    assert!(
+        output.status.success(),
+        "scoped exec wrapper failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mcp_lines = std::fs::read_to_string(&mcp_out).unwrap();
+    let reply = mcp_lines
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|msg| msg["id"] == 2)
+        .unwrap_or_else(|| {
+            panic!(
+                "missing MCP schedule response; stdout={mcp_lines} stderr={}",
+                std::fs::read_to_string(&mcp_err).unwrap_or_default()
+            )
+        });
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+
     let instances = loop_instances(&env).0;
     let row = &instances["scoped-cwd"];
     let expected_flag = format!("--cwd={}", expected_host.display());
@@ -7995,6 +8068,33 @@ fn a_scoped_callers_schedule_cwd_stores_the_host_temp_unit() {
         row.args.contains(&expected_flag),
         "expected {expected_flag} in {:?}",
         row.args
+    );
+
+    // An MCP refusal from an unrelayed view prints its error sentence once and carries the restart hint.
+    let refusal_lines = std::fs::read_to_string(&mcp_refusal).unwrap();
+    let refusal = refusal_lines
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|msg| msg["id"] == 2)
+        .unwrap_or_else(|| panic!("missing MCP refusal response: {refusal_lines}"));
+    assert_eq!(refusal["result"]["isError"], true, "{refusal}");
+    let body = &refusal["result"]["structuredContent"];
+    let error = body["error"].as_str().unwrap_or("");
+    let hint = body["hint"].as_str().unwrap_or("");
+    assert!(
+        error.contains("started before RimZ ran pane launches on the host"),
+        "missing refusal error: {refusal}"
+    );
+    assert_eq!(
+        error
+            .matches("started before RimZ ran pane launches on the host")
+            .count(),
+        1,
+        "MCP refusal must not double-print its error sentence: {error}"
+    );
+    assert!(
+        hint.contains("rimz agents restart @planner"),
+        "missing restart hint with handle: {refusal}"
     );
 }
 
