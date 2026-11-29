@@ -2476,8 +2476,8 @@ fn prompt_rewrite_reaches_every_prompt_channel_and_keeps_unmodified_author_files
     )
     .unwrap();
 
-    // An on-disk `rimz-ask` skill switches native asking off only while the model can call it,
-    // on an authored profile: a launch with none keeps the provider's own.
+    // An on-disk `rimz-ask` skill never switches native asking off on an authored profile, whether
+    // the model can call it or it is user-only.
     let ask_dir = home.join(".rimz/skills/rimz-ask");
     std::fs::create_dir_all(&ask_dir).unwrap();
     let mut asker: crate::config::MachineConfig = toml::from_str(&switches(true, false)).unwrap();
@@ -2502,7 +2502,7 @@ fn prompt_rewrite_reaches_every_prompt_channel_and_keeps_unmodified_author_files
             native_ask_denied("---\nname: rimz-ask\n---\nAsk.\n"),
             native_ask_denied("---\nname: rimz-ask\ndisable-model-invocation: true\n---\nAsk.\n"),
         ],
-        [true, false]
+        [false, false]
     );
     std::fs::remove_dir_all(&ask_dir).unwrap();
 
@@ -3458,12 +3458,14 @@ fn seat_added_rimz_message_reads_trusted_project_env() {
 }
 
 /// A launch on a built-in kind base, as a definition with no home or pack base or as a bare kind
-/// launch, keeps the provider's question tool and native delegation on every kind, as the
-/// official program does; one on a home kind base loses both where `rimz-ask` is served and a
-/// child is launchable, unless the base's tools list names the native tool, which then outranks
-/// RimZ's serve-everything default and warns once per compile.
+/// launch, keeps native delegation on every kind, as the official program does; one on a home
+/// kind base loses native delegation where a child is launchable, unless the base's tools list
+/// names `Agent`, which then outranks RimZ's serve-everything default and warns once per compile.
+/// Every launch outside a launched subagent or a non-leader team seat keeps the provider's own
+/// question picker beside `rimz-ask` (where its tools list does not omit it), with no warning;
+/// subagents and non-leader seats lose the picker on every base.
 #[test]
-fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
+fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask() {
     let native = |plan: &LaunchPlan, kind: &str| -> (bool, bool) {
         let argv = &plan.process().provider_argv;
         match kind {
@@ -3607,6 +3609,17 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
         ("agents/codex.md", "tools: [Bash, Read, Skill]"),
         ("agents/antigravity.md", "tools: [Read]"),
     ];
+    let open_home_bases = [
+        (
+            "agents/claude.md",
+            "tools: [Bash, Read, AskUserQuestion, Skill]",
+        ),
+        (
+            "agents/codex.md",
+            "tools: [Bash, Read, AskUserQuestion, Skill]",
+        ),
+        ("agents/antigravity.md", "tools: [Read, AskUserQuestion]"),
+    ];
     let naming_bases = [
         (
             "agents/claude.md",
@@ -3629,36 +3642,57 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
     for kind in ["claude", "codex", "antigravity"] {
         let worker = format!("worker-{kind}");
         let (lead, coder) = (format!("crew-{kind}.lead"), format!("crew-{kind}.coder"));
-        // Codex's base names neither tool, so its tools list switches both off itself.
-        let named = if kind == "codex" {
+        // On a home base whose tools list omits AskUserQuestion, Antigravity renders `tools:` in
+        // its agent file without `ask_question`. For Claude and Codex, `compile_with` does not put
+        // rendered tool argv into `provider_argv`, so `native` measures only
+        // `disable_native_ask_args` (subagents and non-leader seats); in production a `tools:` list
+        // without `AskUserQuestion` renders no picker on either kind.
+        let home_kept = if kind == "antigravity" {
             (false, false)
+        } else {
+            (true, false)
+        };
+        // Codex's naming base omits `Agent`, so native delegation is disabled while the picker
+        // stays un-disabled.
+        let named = if kind == "codex" {
+            (true, false)
         } else {
             (true, true)
         };
         let seat_named = (false, named.1);
-        let warned = |kept: (bool, bool)| usize::from(kept.0) + usize::from(kept.1);
-        for (case, bases, spec, subagent, kept) in [
-            ("bare", &[][..], None, false, (true, true)),
+        for (case, bases, spec, subagent, kept, owed) in [
+            ("bare", &[][..], None, false, (true, true), 0),
             (
                 "built-in base",
                 &[][..],
                 Some(worker.as_str()),
                 false,
                 (true, true),
+                0,
+            ),
+            (
+                "open home base",
+                &open_home_bases[..],
+                Some(worker.as_str()),
+                false,
+                (true, false),
+                0,
             ),
             (
                 "home base",
                 &home_bases[..],
                 Some(worker.as_str()),
                 false,
-                (false, false),
+                home_kept,
+                0,
             ),
             (
                 "bare on home base",
                 &home_bases[..],
                 Some(kind),
                 false,
-                (false, false),
+                home_kept,
+                0,
             ),
             // A launched subagent puts its question in its result and cannot delegate, so it
             // loses both native tools on every base.
@@ -3668,6 +3702,7 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
                 Some(worker.as_str()),
                 true,
                 (false, false),
+                0,
             ),
             // Only the leader reaches the user, so a seat beside it loses its own question
             // tool on every base.
@@ -3677,6 +3712,15 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
                 Some(lead.as_str()),
                 false,
                 (true, true),
+                0,
+            ),
+            (
+                "leader on open home base",
+                &open_home_bases[..],
+                Some(lead.as_str()),
+                false,
+                (true, false),
+                0,
             ),
             (
                 "seat on built-in base",
@@ -3684,6 +3728,7 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
                 Some(coder.as_str()),
                 false,
                 (false, true),
+                0,
             ),
             (
                 "seat on home base",
@@ -3691,6 +3736,7 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
                 Some(coder.as_str()),
                 false,
                 (false, false),
+                0,
             ),
             (
                 "home base naming the native tools",
@@ -3698,6 +3744,7 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
                 Some(worker.as_str()),
                 false,
                 named,
+                usize::from(named.1),
             ),
             (
                 "bare on home base naming the native tools",
@@ -3705,6 +3752,7 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
                 Some(kind),
                 false,
                 named,
+                usize::from(named.1),
             ),
             (
                 "subagent on home base naming the native tools",
@@ -3712,6 +3760,7 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
                 Some(worker.as_str()),
                 true,
                 (false, false),
+                0,
             ),
             (
                 "seat on home base naming the native tools",
@@ -3719,12 +3768,11 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
                 Some(coder.as_str()),
                 false,
                 seat_named,
+                usize::from(seat_named.1),
             ),
         ] {
             let plan = compile(bases, spec, kind, subagent);
-            let on_home = !bases.is_empty() && bases[0].1.contains("AskUserQuestion");
             actual.push((kind, case, native(&plan, kind), native_wins(&plan)));
-            let owed = if on_home { warned(kept) } else { 0 };
             expected.push((kind, case, kept, owed));
         }
     }
@@ -3738,25 +3786,37 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
             })
             .collect()
     };
-    // A bare launch on a kind base whose own `capabilities:` settled the contest warns in its words.
+    // `ask` beside `rimz` in `capabilities:` keeps the picker and serves `rimz-ask` with no
+    // warning.
     let granted = compile(
         &[("agents/claude.md", "capabilities: [read, ask, rimz]")],
         Some("claude"),
         "claude",
         false,
     );
-    let [message] = messages(&granted).try_into().unwrap();
+    assert_eq!(messages(&granted), Vec::<String>::new());
+    assert!(native(&granted, "claude").0);
+    // A bare launch on a kind base whose own `tools:` names `Agent` beside default `mcps` warns
+    // in its words.
+    let agent_base = compile(
+        &[("agents/claude.md", "tools: [Bash, Read, Agent, Skill]")],
+        Some("claude"),
+        "claude",
+        false,
+    );
+    let [message] = messages(&agent_base).try_into().unwrap();
     assert!(
-        message
-            .contains("/.rimz/agents/claude.md lists `ask` in `capabilities:` and gets `rimz-ask`"),
+        message.contains(
+            "/.rimz/agents/claude.md lists `Agent` in `tools:` and gets `rimz-subagents`"
+        ),
         "{message}"
     );
-    assert!(native(&granted, "claude").0);
-    // A blanket that reaches `rimz-ask` neither served nor as a skill keeps the native tool
+    assert!(native(&agent_base, "claude").1);
+    // A blanket that reaches `rimz-subagents` neither served nor as a skill keeps `Agent`
     // without a warning.
     for (tools, warned) in [
-        ("tools: [Bash, Read, AskUserQuestion]", 0),
-        ("tools: [Bash, Read, AskUserQuestion, Skill]", 1),
+        ("tools: [Bash, Read, Agent]", 0),
+        ("tools: [Bash, Read, Agent, Skill]", 1),
     ] {
         let plan = compile_with(
             &[("agents/claude.md", tools)],
@@ -3766,7 +3826,7 @@ fn only_launches_on_a_built_in_kind_base_keep_native_ask_and_delegation() {
             false,
         );
         assert_eq!(
-            (native(&plan, "claude").0, messages(&plan).len()),
+            (native(&plan, "claude").1, messages(&plan).len()),
             (true, warned),
             "{tools}"
         );

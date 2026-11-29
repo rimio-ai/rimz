@@ -902,18 +902,6 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         adapter.skills_home(&skill_env).as_deref(),
         crate::agents::skills::SkillChain::from_env(&skill_env).as_ref(),
     );
-    // A user-only `rimz-ask` gives the model no way to ask, so it cannot replace the native tool.
-    let ask = crate::mcp::catalog::Capability::Ask.name();
-    if reminders.rimz_skills.contains(ask)
-        && !crate::agents::skills::is_model_callable_on_disk(
-            ask,
-            adapter,
-            &skill_env,
-            request.skills.as_deref().unwrap_or_default(),
-        )
-    {
-        reminders.rimz_skills.remove(ask);
-    }
     warnings.extend(native_tool_warnings(
         &request,
         inputs.effective,
@@ -1568,7 +1556,7 @@ fn reminders(
 /// (`ExecRequest::yields_to_native`) where its blanket grant would otherwise reach it
 /// (`LaunchReminders::reached_past_native`, with `serves` saying RimZ's server is on for the
 /// kind): in the words of the definition, or the bare launch's kind base, whose own lists settled
-/// it, else in the shape the request carries. A launched subagent keeps neither native tool, so
+/// it, else in the shape the request carries. A launched subagent keeps no native delegation, so
 /// none warns.
 fn native_tool_warnings(
     request: &ExecRequest,
@@ -1622,7 +1610,6 @@ fn native_tool_warnings(
                         request.kind.as_str(),
                         capability,
                         &blanket_source(request),
-                        request.rimz_capabilities.is_some(),
                         source.map(|source| (source.path(), source.chain())),
                         source.and_then(|source| source.base_path(request.kind.as_str())),
                     )
@@ -1634,12 +1621,9 @@ fn native_tool_warnings(
         .collect()
 }
 
-/// The blanket grant a launch reaches its RimZ capabilities through, as a warning names it: `rimz`
-/// in its grant, the `*` or `rimz` entry of its `mcps`, or RimZ's default with no `mcps`.
+/// The blanket grant a launch reaches its RimZ capabilities through, as a warning names it: the
+/// `*` or `rimz` entry of its `mcps`, or RimZ's default with no `mcps`.
 fn blanket_source(request: &ExecRequest) -> String {
-    if request.rimz_capabilities.is_some() {
-        return "`rimz` in `capabilities:`".to_owned();
-    }
     request
         .mcps
         .iter()

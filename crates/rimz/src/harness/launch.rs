@@ -912,25 +912,13 @@ impl ExecRequest {
             == Some(crate::agents::Contest::NativeWins)
     }
 
-    /// How the request's lists reach `capability`: its grant names it or holds `rimz`, or with
-    /// no grant its `mcps` or `skills` name it, or its `mcps` holds `*` or `rimz` or is absent.
+    /// How the request's lists reach `capability`: its `mcps` or `skills` name it, or its `mcps`
+    /// holds `*` or `rimz` or is absent.
     fn rimz_claim(
         &self,
         capability: crate::mcp::catalog::Capability,
     ) -> Option<crate::agents::RimzClaim> {
         use crate::agents::RimzClaim;
-        if let Some(grant) = &self.rimz_capabilities {
-            if grant
-                .iter()
-                .any(|entry| entry.capability() == Some(capability))
-            {
-                return Some(RimzClaim::Named);
-            }
-            return grant
-                .iter()
-                .any(crate::config::RimzEntry::is_server)
-                .then_some(RimzClaim::Blanket);
-        }
         let mcps = self.mcps.as_deref();
         if mcps
             .unwrap_or_default()

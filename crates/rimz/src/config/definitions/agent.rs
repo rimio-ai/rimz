@@ -1661,12 +1661,7 @@ fn finish_profile(
                     ));
                 }
             }
-            Some(lower_capabilities(
-                path,
-                kind,
-                written,
-                fm.skills.as_deref(),
-            )?)
+            Some(lower_capabilities(path, written, fm.skills.as_deref())?)
         }
         None => None,
     };
@@ -2126,7 +2121,7 @@ pub(super) fn auto_compact(path: &Path, value: &str) -> Result<String, Definitio
 }
 
 /// The words of a `capabilities:` list, each with the tool bases it lowers to.
-pub(super) const WORDS: [(&str, &[&str]); 5] = [
+const WORDS: [(&str, &[&str]); 5] = [
     ("bash", &["Bash"]),
     ("read", &["Read", "Grep", "Glob", "LS"]),
     ("write", &["Edit", "Write"]),
@@ -2150,13 +2145,11 @@ const RETIRED_WAIT: &str = "rimz-wait";
 /// Lowers a resolved `capabilities:` list to the tools value it stands for: each word's tool
 /// bases in written order, then `Skill` where [`skill_implied`], carrying each listed
 /// capability with its own mark as the RimZ grant. `rimz` adds every capability of
-/// `Capability::LISTED` left unlisted whose native tool the words do not name, since a named tool
-/// outranks it (`crate::agents::contest`), then itself with its mark, which marks each capability
+/// `Capability::LISTED` left unlisted, then itself with its mark, which marks each capability
 /// that has none of its own (`ExecRequest::served_marks`) and reaches a provider's MCP code as it
 /// does from `mcps`.
 fn lower_capabilities(
     path: &Path,
-    kind: &str,
     written: &[String],
     skills: Option<&[String]>,
 ) -> Result<ToolSet, DefinitionErr> {
@@ -2261,11 +2254,6 @@ fn lower_capabilities(
         let rest = Capability::LISTED
             .into_iter()
             .filter(|capability| !listed.iter().any(|(name, _)| *name == capability.name()))
-            .filter(|capability| {
-                let native = agents::native_claim(kind, &bases, *capability);
-                agents::contest(native, Some(agents::RimzClaim::Blanket))
-                    != Some(agents::Contest::NativeWins)
-            })
             .map(|capability| crate::config::RimzEntry::new(capability, None));
         grant.extend(rest);
         grant.push(crate::config::RimzEntry::server(mark));
@@ -2456,4 +2444,26 @@ pub(super) fn skill_policy(
         skills.push(skill);
     }
     Ok(Some(skills))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The launch-time and offline contest paths assume a `capabilities:` grant never yields to a
+    /// native tool; this guards that premise whenever `WORDS` or `agents::native_tool` changes.
+    #[test]
+    fn no_capabilities_word_lowers_to_a_paired_native_tool() {
+        for (word, tools) in WORDS {
+            for capability in Capability::LISTED {
+                if let Some(native) = agents::native_tool(capability) {
+                    assert!(
+                        !tools.contains(&native),
+                        "capabilities word `{word}` lowers to paired native tool `{native}` for {}",
+                        capability.name()
+                    );
+                }
+            }
+        }
+    }
 }

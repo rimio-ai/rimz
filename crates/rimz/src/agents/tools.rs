@@ -245,10 +245,10 @@ pub(crate) fn tools_required(kind: &str) -> bool {
 /// How a profile's lists reach a RimZ capability that also has a native tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RimzClaim {
-    /// An entry names the capability, in `capabilities:`, `mcps`, or `skills`, or for
-    /// `rimz-subagents` any `subagents:` list.
+    /// An entry names the capability, in `mcps` or `skills`, or for `rimz-subagents` any
+    /// `subagents:` list.
     Named,
-    /// Only `rimz` in `capabilities:`, an `mcps` holding `*` or `rimz`, or no `mcps` at all.
+    /// Only an `mcps` holding `*` or `rimz`, or no `mcps` at all.
     Blanket,
 }
 
@@ -262,12 +262,11 @@ pub(crate) enum Contest {
     Refused,
 }
 
-/// The provider tool `capability` stands in for: `AskUserQuestion` for `rimz-ask`, `Agent` for
-/// `rimz-subagents`; `None` for every other capability.
+/// The provider tool `capability` stands in for: `Agent` for `rimz-subagents`; `None` for every
+/// other capability.
 pub(crate) fn native_tool(capability: crate::mcp::catalog::Capability) -> Option<&'static str> {
     use crate::mcp::catalog::Capability;
     match capability {
-        Capability::Ask => Some("AskUserQuestion"),
         Capability::Subagents => Some("Agent"),
         _ => None,
     }
