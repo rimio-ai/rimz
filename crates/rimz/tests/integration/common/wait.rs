@@ -97,6 +97,21 @@ pub fn seed_signal_wait(env: &Env, name: &str, signal: &str, repeat: bool) {
 /// lock with no row as a run in flight, so a read or the next signal waits for its exit.
 #[cfg(target_os = "linux")]
 pub fn wait_for_loop_runs_to_exit(env: &Env, task: &str) {
+    wait_for_commands_to_exit(env, &["loop", "run", task]);
+}
+
+/// Waits until no process in `env`'s sandbox runs a `rimz workflow` command on `run`: its
+/// pass (`workflow advance`) or a step's command host (`workflow host`). The one that ends a
+/// shell task's run appends the task's row, then queues the booker's message once its lock is
+/// down, so a read of the queue waits for their exit.
+#[cfg(target_os = "linux")]
+pub fn wait_for_workflow_run_to_exit(env: &Env, run: &str) {
+    wait_for_commands_to_exit(env, &["workflow", run]);
+}
+
+/// Waits until no process in `env`'s sandbox has every one of `words` in its argv.
+#[cfg(target_os = "linux")]
+fn wait_for_commands_to_exit(env: &Env, words: &[&str]) {
     let spec = rimz::testkit::sandbox::SandboxSpec {
         home_root: env.home_root.clone(),
         runtime_root: env.runtime_root.clone(),
@@ -105,15 +120,12 @@ pub fn wait_for_loop_runs_to_exit(env: &Env, task: &str) {
     while rimz::testkit::sandbox::sandbox_processes(&spec)
         .into_iter()
         .filter_map(rimz::proc::argv)
-        .any(|argv| {
-            ["loop", "run", task]
-                .iter()
-                .all(|word| argv.iter().any(|arg| arg == word))
-        })
+        .any(|argv| words.iter().all(|word| argv.iter().any(|arg| arg == word)))
     {
         assert!(
             std::time::Instant::now() < deadline,
-            "`rimz loop run {task}` did not exit"
+            "`rimz {}` did not exit",
+            words.join(" ")
         );
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
