@@ -8,7 +8,6 @@ How to run the live tiers, report a failure you leave unfixed, and reproduce, fo
 - Run `-P live` with the profile's configured retries. A test that passes on a retry is reported as flaky, with its first panic line. Only a test that fails every retry is a failure, and only a failure gets compared against trunk.
 - Before you treat a trunk-comparison failure as the branch's, check that the test runs the changed code: `git diff --stat origin/main...HEAD -- <paths the test exercises>`. A fixture on `sidebar_stub_alive_for` runs no sidebar host code, for example.
 - Compare at least 6 `--retries 0` runs per side. 3 runs cannot tell a 1-in-3 flake from a regression.
-- CI runs tests as root (the `rimz-ci` image built from `ci/Dockerfile` sets no `USER`), so a permission fixture (`chmod`) skips itself there and proves nothing. To make an atomic cache write fail for any uid, put a directory at its destination path. The final rename then fails with `EISDIR`, root included.
 - A set `CI` variable turns colour on in a spawned `rimz` even under `TERM=dumb`. A PTY test that matches plain text removes it from the child (`cmd.env_remove("CI")`). A change that adds such a test runs its module once as `CI=true cargo xtask test -E 'binary(integration) & test(/^<module>::/)'`, since the local gate runs without `CI`.
 
 ## Reporting a failure you leave unfixed
