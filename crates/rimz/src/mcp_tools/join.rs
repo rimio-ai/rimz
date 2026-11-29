@@ -277,7 +277,8 @@ fn join_workflow(
         if let Some(step) = crate::launcher::workflow_start::waiting_on_user(&room.store, &record) {
             return Ok(Joined {
                 hint: Some(format!(
-                    "step {step} of the run waits on the user; `rimz workflow show {run}` shows it"
+                    "step {step} of the run waits on the user; call `tasks` with `full: true` to \
+                     read the open steps, or tell the user `rimz workflow show {run}`"
                 )),
                 ..Joined::new(id, "running")
             });
