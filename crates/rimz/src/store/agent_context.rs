@@ -129,7 +129,8 @@ pub fn attach_child_display_context<'a>(
 /// a `false` result leaves the sidecar untouched. When a write leaves a stored
 /// waiting settle (`NativeWait` or `PlanProposed`) cleared or non-waiting, this
 /// stamps `context.wait_released_at` monotonically with `observed_at` and
-/// carries any existing stamp across writes that replace the context.
+/// carries any existing stamp (including one recorded via `record_wait_release`)
+/// across writes that replace the context.
 pub fn update_record(
     runtime: &RuntimePaths,
     kind: &str,
@@ -301,6 +302,30 @@ pub fn merge_locally_priced_cost(
     let observed_at = Timestamp::now();
     update_record(runtime, kind, agent_id, observed_at, |record, _| {
         record.apply_locally_priced_turn(kind, priced, observed_at)
+    })
+}
+
+/// Record that a watched wait for `(kind, agent_id)` ended at `released_at`.
+/// Keeps `wait_released_at` monotonic (an existing stamp at or after
+/// `released_at` is a no-op that leaves the sidecar untouched) and changes no
+/// other field on an existing record; when no sidecar exists yet, writes a
+/// minimal record carrying the stamp so live readers see it on the same pass.
+pub(crate) fn record_wait_release(
+    runtime: &RuntimePaths,
+    kind: &str,
+    agent_id: &str,
+    released_at: Timestamp,
+) -> Result<bool, atomic::AtomicErr> {
+    update_record(runtime, kind, agent_id, released_at, |record, _| {
+        if record
+            .context
+            .wait_released_at
+            .is_some_and(|existing| existing >= released_at)
+        {
+            return false;
+        }
+        record.context.wait_released_at = Some(released_at);
+        true
     })
 }
 

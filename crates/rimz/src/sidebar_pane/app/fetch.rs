@@ -490,7 +490,7 @@ struct FetchWorker {
     diag: crate::diag::DiagSink,
     cursor: RollupCursor,
     producer: PaneProducer,
-    last_projection: Option<crate::sidebar::agent_projection::AgentProjectionPublication>,
+    projection_state: crate::sidebar::agent_projection::AgentProjectionState,
     producer_cadence: ProducerCadence,
     notifications: NotificationState,
     remind: super::remind::RemindState,
@@ -804,7 +804,9 @@ impl FetchWorker {
             diag,
             cursor: RollupCursor::new(),
             producer,
-            last_projection,
+            projection_state: crate::sidebar::agent_projection::AgentProjectionState::seeded(
+                last_projection,
+            ),
             producer_cadence: ProducerCadence::default(),
             notifications: NotificationState::default(),
             remind: super::remind::RemindState::default(),
@@ -1011,7 +1013,7 @@ impl FetchWorker {
                 &self.runtime,
                 &opts,
                 &mut self.producer,
-                &mut self.last_projection,
+                &mut self.projection_state,
                 &mut inputs,
             )
         });

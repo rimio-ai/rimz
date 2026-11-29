@@ -661,8 +661,9 @@ fn open_turn_request(agent: &AgentState) -> Option<Timestamp> {
 }
 
 /// The latest hookless wait release known for `agent`: the asking cell's completion while a
-/// permission proof answers its open settleable ask, or the sidecar observation time when a
-/// waiting settle marker (`NativeWait` or `PlanProposed`) left the sidecar.
+/// permission proof answers its open settleable ask, or `AgentContext::wait_released_at`
+/// (stamped when a waiting settle marker leaves the sidecar or when a watched local-session
+/// `Waiting` observation ends on a sidebar producer pass).
 fn wait_released_at(agent: &AgentState) -> Option<Timestamp> {
     let context = agent.context.as_ref()?;
     waiting_permission_settled_at(agent, Some(context)).max(context.wait_released_at)
