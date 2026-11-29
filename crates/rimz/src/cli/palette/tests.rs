@@ -211,7 +211,7 @@ fn parse_launch(args: &[String]) -> Parsed {
         launch.get_one::<String>("worktree").cloned(),
         launch.get_flag("from_trunk"),
         launch.get_one::<PathBuf>("cwd").cloned(),
-        launch.get_one::<String>("prompt").cloned(),
+        launch.get_one::<String>("prompt_flag").cloned(),
     )
 }
 
@@ -287,6 +287,14 @@ fn walks() -> Vec<Walk> {
             name: "",
             prompt: "two words",
             parsed: parsed(Some(""), true, None, Some("two words")),
+        },
+        Walk {
+            checkout: Some("/project"),
+            new_worktree: false,
+            place: 0,
+            name: "",
+            prompt: "- Review --dry-run",
+            parsed: parsed(None, false, None, Some("- Review --dry-run")),
         },
     ]
 }
@@ -1028,7 +1036,10 @@ fn launch_step_keys_step_back_on_empty_fields_and_keep_mode_characters_as_text()
     state.advance();
     type_text(&mut state, "> #x");
     assert_eq!(state.mode(), Mode::New);
-    assert_eq!(state.footer(), "$ rimz agents launch reviewer '> #x'");
+    assert_eq!(
+        state.footer(),
+        "$ rimz agents launch reviewer --prompt '> #x'"
+    );
     for _ in 0..4 {
         state.backspace();
     }

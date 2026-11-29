@@ -82,12 +82,10 @@ pub(super) fn reconcile_cohort_launch(
                             projection.agents.iter().find(|agent| &agent.agent_id == id)
                         })
                         .map(|member| {
-                            shell_command([
-                                "rimz",
-                                "message",
+                            message_member_hint(
                                 &crate::address::agent_handle(member, &peers, true),
                                 prompt,
-                            ])
+                            )
                         })
                         .collect::<Vec<_>>()
                         .join("; ");
@@ -279,9 +277,34 @@ fn launch_fresh(
     Ok(Reconciled::Continue)
 }
 
+fn message_member_hint(handle: &str, prompt: &str) -> String {
+    let mut args = vec!["rimz", "message", handle];
+    if prompt.starts_with('-') {
+        args.push("--");
+    }
+    args.push(prompt);
+    shell_command(args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_member_hint_escapes_hyphen_prompts() {
+        assert_eq!(
+            message_member_hint("@reviewer#topic", "try again"),
+            "rimz message '@reviewer#topic' 'try again'"
+        );
+        assert_eq!(
+            message_member_hint("@reviewer#topic", "--steer"),
+            "rimz message '@reviewer#topic' -- --steer"
+        );
+        assert_eq!(
+            message_member_hint("@reviewer#topic", "- Review"),
+            "rimz message '@reviewer#topic' -- '- Review'"
+        );
+    }
 
     #[test]
     fn running_cohorts_name_a_team_address_or_an_inline_spec_and_worktree() {

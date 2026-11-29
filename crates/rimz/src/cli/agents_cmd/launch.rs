@@ -74,7 +74,7 @@ pub(super) fn launch_layout(
             &effective,
             rimz::config::effective::ProfileScope::Agents,
             launch.spec.as_deref(),
-            launch.prompt.as_deref(),
+            launch.prompt(),
             &LaunchOverrideArgs::default(),
             launch.cohort.budget,
             launch.max_turns,
@@ -112,7 +112,7 @@ pub(super) fn launch_layout(
     let overrides = typed_overrides(&launch.overrides)?;
     let layout = rimz::launcher::LayoutLaunch {
         spec: launch.spec.take(),
-        prompt: launch.prompt.take(),
+        prompt: launch.take_prompt(),
         name: launch.name.take(),
         cwd: launch.cwd.take(),
         cohort: rimz::launcher::CohortRequest {

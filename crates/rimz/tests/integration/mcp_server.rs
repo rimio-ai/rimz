@@ -6409,6 +6409,24 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
             json!({"team": "forge", "prompt": "ship", "timeout": "4h"}),
             Some("timed-crew"),
         ),
+        (
+            11,
+            "to-flag-agent",
+            "cron",
+            "0 9 * * mon",
+            "agent",
+            json!({"profile": "worker", "prompt": "--neon -w now"}),
+            None,
+        ),
+        (
+            12,
+            "to-flag-team",
+            "cron",
+            "0 9 * * mon",
+            "team",
+            json!({"team": "forge", "prompt": "--neon -w now"}),
+            Some("flag-team"),
+        ),
     ] {
         let mut arguments = json!({
             "name": name,
@@ -6433,12 +6451,15 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
     // so a fire meeting the closed worktree an earlier fire left is not refused; one booked
     // without a worktree carries no `--fresh`.
     for (name, args) in [
-        ("to-agent", vec!["- Review the changes"]),
-        ("to-builder", vec!["--fresh", "- Review the changes"]),
-        ("to-builder-fresh", vec!["--fresh", "go"]),
+        ("to-agent", vec!["--prompt=- Review the changes"]),
+        (
+            "to-builder",
+            vec!["--fresh", "--prompt=- Review the changes"],
+        ),
+        ("to-builder-fresh", vec!["--fresh", "--prompt=go"]),
         (
             "to-crew",
-            vec!["--fresh", "--description=- daily crew", "- ship it"],
+            vec!["--fresh", "--description=- daily crew", "--", "- ship it"],
         ),
         (
             "to-resting",
@@ -6446,10 +6467,15 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
                 "--stay=10m",
                 r#"--schema={"properties":{"ok":{"type":"boolean"}},"type":"object"}"#,
                 "--timeout=4h",
-                "go",
+                "--prompt=go",
             ],
         ),
-        ("to-timed-crew", vec!["--fresh", "--timeout=4h", "ship"]),
+        (
+            "to-timed-crew",
+            vec!["--fresh", "--timeout=4h", "--", "ship"],
+        ),
+        ("to-flag-agent", vec!["--prompt=--neon -w now"]),
+        ("to-flag-team", vec!["--fresh", "--", "--neon -w now"]),
     ] {
         assert_eq!(
             rows[name]["args"],
@@ -6460,11 +6486,11 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
     }
     let once_team = &instances["to-once-team"];
     assert_eq!(once_team.target.as_deref(), Some("forge"));
-    assert_eq!(once_team.args, vec!["--fresh", "ship once"]);
+    assert_eq!(once_team.args, vec!["--fresh", "--", "ship once"]);
     assert_eq!(once_team.worktree.as_deref(), Some("once"));
     let once_seat = &instances["to-once-seat"];
     assert_eq!(once_seat.target.as_deref(), Some("forge.coder"));
-    assert_eq!(once_seat.args, vec!["ship once seat"]);
+    assert_eq!(once_seat.args, vec!["--prompt=ship once seat"]);
     assert_eq!(once_seat.worktree, None);
     for (name, flag, row) in [
         ("to-once-team", "--team", once_team),
@@ -6495,6 +6521,8 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
         ("to-workflow", "--workflow"),
         ("to-resting", "--agent"),
         ("to-timed-crew", "--team"),
+        ("to-flag-agent", "--agent"),
+        ("to-flag-team", "--team"),
     ] {
         let row = rows[name].as_table().unwrap();
         let tail: Vec<&str> = row
@@ -7327,12 +7355,6 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
             json!({"name": "bad", "trigger": "at", "value": "soon", "tool": "agent", "arguments": agent}),
             "invalid arguments: `value`: `soon` is neither a delay above zero (`30m`, `2h`) nor \
              a clock time (`HH:MM`, `<weekday> HH:MM`, or `YYYY-MM-DD HH:MM`)"
-                .to_owned(),
-        ),
-        (
-            json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "agent",
-                   "arguments": {"profile": "worker", "prompt": "-w now"}}),
-            "invalid arguments: `arguments.prompt` starts with `-`, which a fire's launch reads as a flag"
                 .to_owned(),
         ),
         (

@@ -387,11 +387,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "arguments.profile",
         ),
         (
-            "agent flag prompt",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "-w now"}}),
-            "arguments.prompt",
-        ),
-        (
             "team flag name",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "team", "arguments": {"team": "-nightly", "prompt": "go"}}),
             "arguments.team",

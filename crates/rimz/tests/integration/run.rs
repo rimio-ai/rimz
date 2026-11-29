@@ -4594,27 +4594,40 @@ fn multi_cell_print_name_reports_print_cardinality() {
 #[test]
 fn print_stream_json_input_refuses_a_positional_prompt() {
     let env = Env::new();
-    let out = env
-        .rimz()
-        .args([
+    for args in [
+        &[
             "agents",
             "codex",
             "summarize",
             "-p",
             "--input-format",
             "stream-json",
-        ])
-        .output()
-        .expect("spawn agents print stream-json input");
-    assert!(
-        !out.status.success(),
-        "stream-json input plus a positional prompt should be rejected"
-    );
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("drop the positional PROMPT"),
-        "stderr should name the conflict\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+        ][..],
+        &[
+            "agents",
+            "codex",
+            "--prompt",
+            "summarize",
+            "-p",
+            "--input-format",
+            "stream-json",
+        ],
+    ] {
+        let out = env
+            .rimz()
+            .args(args)
+            .output()
+            .expect("spawn agents print stream-json input");
+        assert!(
+            !out.status.success(),
+            "stream-json input plus a prompt should be rejected ({args:?})"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("drop PROMPT or --prompt"),
+            "stderr should name the conflict ({args:?})\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]

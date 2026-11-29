@@ -933,7 +933,6 @@ impl Booked for Agent {
                     )
                 })
             })
-            .or_else(|| text_flag_refusal("arguments.prompt", &self.prompt))
             .or_else(|| nul_refusal("arguments.prompt", Some(&self.prompt)))
             .or_else(|| nul_refusal("arguments.description", self.description.as_deref()))
             .or_else(|| nul_refusal("arguments.name", self.name.as_deref()))
@@ -960,7 +959,6 @@ impl Booked for Team {
                         .to_owned()
                 })
             })
-            .or_else(|| text_flag_refusal("arguments.prompt", &self.prompt))
             .or_else(|| nul_refusal("arguments.prompt", Some(&self.prompt)))
             .or_else(|| nul_refusal("arguments.description", self.description.as_deref()))
     }
@@ -1008,16 +1006,6 @@ pub(crate) fn flag_refusal(field: &str, value: &str) -> Option<String> {
     value
         .starts_with('-')
         .then(|| format!("`{field}` starts with `-`, which a fire's launch reads as a flag"))
-}
-
-/// A free-text positional takes a leading `- `, as a bulleted prompt has; any other leading `-`
-/// parses as an option.
-fn text_flag_refusal(field: &str, value: &str) -> Option<String> {
-    let rest = value.strip_prefix('-')?;
-    if rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    flag_refusal(field, value)
 }
 
 pub(crate) fn nul_refusal(field: &str, value: Option<&str>) -> Option<String> {

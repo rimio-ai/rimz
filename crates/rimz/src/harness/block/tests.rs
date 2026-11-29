@@ -551,11 +551,6 @@ fn the_tool_refusals_hold_for_both_callers() {
         ),
         (
             BlockName::Schedule,
-            booking(json!({ "arguments": { "profile": "p", "prompt": "-w now" } })),
-            "`arguments.prompt` starts with `-`, which a fire's launch reads as a flag",
-        ),
-        (
-            BlockName::Schedule,
             booking(json!({ "arguments": { "profile": "p", "prompt": "x", "name": "a\u{0}b" } })),
             "`arguments.name` holds a NUL character, which a fire's launch cannot pass",
         ),
@@ -586,6 +581,36 @@ fn the_tool_refusals_hold_for_both_callers() {
         .map(|(_, _, refusal)| (Some((*refusal).to_owned()), Some((*refusal).to_owned())))
         .collect();
     assert_eq!(got, want);
+    let hyphen_prompts: Vec<_> = ["-w now", "--neon", "- Review the changes"]
+        .into_iter()
+        .flat_map(|prompt| {
+            [
+                (
+                    "agent",
+                    prompt,
+                    booking(json!({ "arguments": { "profile": "p", "prompt": prompt } })),
+                ),
+                (
+                    "team",
+                    prompt,
+                    booking(json!({ "tool": "team", "worktree": "w", "arguments": { "team": "t", "prompt": prompt } })),
+                ),
+            ]
+        })
+        .map(|(tool, prompt, object)| {
+            (
+                tool,
+                prompt,
+                by_name(BlockName::Schedule, object.clone(), Caller::Tool),
+                by_name(BlockName::Schedule, object, Caller::Script),
+            )
+        })
+        .collect();
+    let want_ok: Vec<_> = hyphen_prompts
+        .iter()
+        .map(|(tool, prompt, _, _)| (*tool, *prompt, None, None))
+        .collect();
+    assert_eq!(hyphen_prompts, want_ok);
 }
 
 #[test]

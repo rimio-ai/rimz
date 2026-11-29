@@ -261,9 +261,10 @@ pub fn relaunch_commands(
         }
     };
     if let Some(prompt) = prompt {
-        if team.is_some() && prompt.starts_with('-') {
-            resume.push("--");
-            fresh.push("--");
+        if prompt.starts_with('-') {
+            let escape = if team.is_some() { "--" } else { "--prompt" };
+            resume.push(escape);
+            fresh.push(escape);
         }
         resume.push(prompt);
         fresh.push(prompt);

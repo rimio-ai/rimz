@@ -346,6 +346,8 @@ mod tests {
             (Some("forge"), "review 'this' and $(that)"),
             (None, "review 'this' and $(that)"),
             (Some("forge"), "--fresh"),
+            (None, "--fresh"),
+            (None, "- Review the changes"),
         ] {
             let (resume, fresh) = relaunch_commands(
                 "topic",
@@ -360,7 +362,8 @@ mod tests {
                 let words = shlex::split(&command).unwrap();
                 assert_eq!(words.last().map(String::as_str), Some(prompt));
                 if prompt.starts_with('-') {
-                    assert_eq!(words[words.len() - 2], "--");
+                    let escape = if team.is_some() { "--" } else { "--prompt" };
+                    assert_eq!(words[words.len() - 2], escape, "{command}");
                 }
             }
         }

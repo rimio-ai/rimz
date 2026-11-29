@@ -215,7 +215,7 @@ pub(super) fn launch_args(profile: &str, place: &Place, name: &str, prompt: &str
         }
     }
     if !prompt.trim().is_empty() {
-        args.push(prompt.to_owned());
+        args.extend(["--prompt".to_owned(), prompt.to_owned()]);
     }
     args
 }

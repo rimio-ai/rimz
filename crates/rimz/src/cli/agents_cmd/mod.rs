@@ -408,6 +408,56 @@ impl SessionResumeOverrides {
     }
 }
 
+mod prompt_arg {
+    use clap::Args;
+
+    use super::parse_agent_prompt;
+
+    #[derive(Debug, Default, Args)]
+    pub(crate) struct AgentPromptArgs {
+        /// Prompt delivered to the layout's leader agent (a team's declared `leader`;
+        /// otherwise the first agent cell).
+        /// On resume, queued as a user message after reopening.
+        #[arg(value_name = "PROMPT", allow_hyphen_values = true, value_parser = parse_agent_prompt)]
+        prompt: Option<String>,
+        /// Prompt delivered to the layout's leader agent; accepts text starting with `-`.
+        #[arg(
+            long = "prompt",
+            value_name = "TEXT",
+            allow_hyphen_values = true,
+            conflicts_with = "prompt"
+        )]
+        prompt_flag: Option<String>,
+    }
+
+    impl PartialEq for AgentPromptArgs {
+        fn eq(&self, other: &Self) -> bool {
+            self.as_deref() == other.as_deref()
+        }
+    }
+
+    impl AgentPromptArgs {
+        pub(crate) fn from_prompt(prompt: Option<String>) -> Self {
+            Self {
+                prompt,
+                prompt_flag: None,
+            }
+        }
+
+        pub(crate) fn as_deref(&self) -> Option<&str> {
+            self.prompt.as_deref().or(self.prompt_flag.as_deref())
+        }
+
+        pub(crate) fn as_mut(&mut self) -> Option<&mut String> {
+            self.prompt.as_mut().or(self.prompt_flag.as_mut())
+        }
+
+        pub(crate) fn take(&mut self) -> Option<String> {
+            self.prompt.take().or_else(|| self.prompt_flag.take())
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Args)]
 pub(crate) struct AgentLaunchArgs {
     /// Resume an exact provider session; omit the id to request its session picker.
@@ -417,7 +467,7 @@ pub(crate) struct AgentLaunchArgs {
         num_args = 0..=1,
         value_parser = clap::builder::NonEmptyStringValueParser::new(),
         conflicts_with_all = [
-            "continue_cohort", "prompt", "channel", "description", "budget",
+            "continue_cohort", "prompt", "prompt_flag", "channel", "description", "budget",
             "worktree", "fresh", "detach", "cwd", "name", "print", "account",
             "system_prompt_file", "append_system_prompt_files", "passthrough"
         ]
@@ -443,11 +493,8 @@ pub(crate) struct AgentLaunchArgs {
         add = clap_complete::ArgValueCandidates::new(crate::cli::complete::agent_specs)
     )]
     pub(crate) spec: Option<String>,
-    /// Prompt delivered to the layout's leader agent (a team's declared `leader`;
-    /// otherwise the first agent cell).
-    /// On resume, queued as a user message after reopening.
-    #[arg(value_name = "PROMPT", allow_hyphen_values = true, value_parser = parse_agent_prompt)]
-    pub(crate) prompt: Option<String>,
+    #[command(flatten)]
+    pub(crate) prompt_arg: prompt_arg::AgentPromptArgs,
     #[command(flatten)]
     pub(crate) cohort: CohortLaunchArgs,
     /// Durable name for a single launched agent.
@@ -476,7 +523,7 @@ pub(crate) struct AgentLaunchArgs {
     /// matches by recorded lane, and refusals name teams-scene commands.
     #[arg(skip)]
     pub(crate) teams_scene: bool,
-    /// Read stdin to EOF as prompt content. With a positional prompt, the
+    /// Read stdin to EOF as prompt content. With `PROMPT` or `--prompt`, the
     /// instruction goes first and stdin follows inside `<stdin>` tags.
     #[arg(long, conflicts_with_all = ["resume", "continue_cohort"])]
     pub(crate) stdin: bool,
@@ -511,7 +558,7 @@ pub(crate) struct AgentLaunchArgs {
     /// How `--print` renders the supervised run (text, json, stream-json).
     #[arg(long, value_name = "FORMAT", requires = "print")]
     pub(crate) output_format: Option<OutputFormat>,
-    /// How a `-p` or `--stay false` run reads the prompt (text positional plus explicit stdin,
+    /// How a `-p` or `--stay false` run reads the prompt (text prompt plus explicit stdin,
     /// or stream-json on stdin).
     #[arg(long, value_name = "FORMAT", conflicts_with_all = ["resume", "continue_cohort"])]
     pub(crate) input_format: Option<InputFormat>,
@@ -533,11 +580,30 @@ pub(crate) struct AgentLaunchArgs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "kebab-case")]
 pub(super) enum InputFormat {
-    /// The positional `PROMPT` argument plus stdin when `--stdin` is passed.
+    /// `PROMPT` or `--prompt`, plus stdin when `--stdin` is passed.
     #[default]
     Text,
     /// Stream-json user messages read from stdin until EOF.
     StreamJson,
+}
+
+impl AgentLaunchArgs {
+    pub(crate) fn prompt(&self) -> Option<&str> {
+        self.prompt_arg.as_deref()
+    }
+
+    pub(crate) fn prompt_mut(&mut self) -> Option<&mut String> {
+        self.prompt_arg.as_mut()
+    }
+
+    pub(crate) fn take_prompt(&mut self) -> Option<String> {
+        self.prompt_arg.take()
+    }
+
+    pub(crate) fn with_prompt(mut self, prompt: Option<String>) -> Self {
+        self.prompt_arg = prompt_arg::AgentPromptArgs::from_prompt(prompt);
+        self
+    }
 }
 
 impl AgentsArgs {
@@ -1309,8 +1375,7 @@ fn append_fire_trigger(
 ) {
     if let Some(trigger) = fire.and_then(|fire| fire.trigger.as_deref())
         && let Some(prompt) = launch
-            .prompt
-            .as_mut()
+            .prompt_mut()
             .filter(|prompt| !prompt.trim().is_empty())
     {
         prompt.push_str("\n\n");
@@ -1350,8 +1415,7 @@ fn validate_detach(launch: &AgentLaunchArgs) -> Result<()> {
         );
     }
     if launch
-        .prompt
-        .as_deref()
+        .prompt()
         .is_none_or(|prompt| prompt.trim().is_empty())
     {
         bail!(
@@ -1394,8 +1458,7 @@ fn call_options(launch: &AgentLaunchArgs) -> Result<Option<rimz::harness::call::
         )));
     }
     let prompted = launch
-        .prompt
-        .as_deref()
+        .prompt()
         .is_some_and(|prompt| !prompt.trim().is_empty())
         || launch.stdin
         || launch.input_format == Some(InputFormat::StreamJson);
@@ -1512,7 +1575,7 @@ pub(super) fn check_loop_launch(
         &effective,
         scope,
         launch.spec.as_deref(),
-        launch.prompt.as_deref(),
+        launch.prompt(),
         &launch_resolve::typed_overrides(&launch.overrides)?,
         launch.cohort.budget,
         launch.max_turns,
@@ -1522,8 +1585,7 @@ pub(super) fn check_loop_launch(
     Ok(crate::cli::loop_launch::LoopLaunch {
         worktree: launch.cohort.worktree.clone(),
         prompt: launch
-            .prompt
-            .as_deref()
+            .prompt()
             .is_some_and(|prompt| !prompt.trim().is_empty()),
         print: launch.print,
         stay: launch.stay.unwrap_or_default(),
@@ -1617,7 +1679,7 @@ fn into_supervised_request(
                 args.launch.spec.as_deref().unwrap_or("<spec>"),
                 None,
                 None,
-                args.launch.prompt.as_deref(),
+                args.launch.prompt(),
                 Some(input),
                 args.launch.subagent_profile,
             )
@@ -1738,13 +1800,13 @@ fn resolve_print_prompt(args: &AgentsArgs, input_format: InputFormat) -> Result<
                 None
             };
             crate::cli::send::combine_text_prompt(
-                args.launch.prompt.as_deref(),
+                args.launch.prompt(),
                 piped.as_deref(),
             )
                 .ok_or_else(|| {
                     let spelling = if args.launch.print { "-p" } else { "--stay false" };
                     anyhow::anyhow!(
-                        "expected a prompt for `rimz agents <spec> {spelling}` (positional PROMPT or `--stdin`)"
+                        "expected a prompt for `rimz agents <spec> {spelling}` (PROMPT, `--prompt`, or `--stdin`)"
                     )
                 })
         }
@@ -1752,14 +1814,9 @@ fn resolve_print_prompt(args: &AgentsArgs, input_format: InputFormat) -> Result<
             if args.launch.stdin {
                 bail!("--input-format stream-json already reads stdin; drop --stdin");
             }
-            if args
-                .launch
-                .prompt
-                .as_deref()
-                .is_some_and(|p| !p.trim().is_empty())
-            {
+            if args.launch.prompt().is_some_and(|p| !p.trim().is_empty()) {
                 bail!(
-                    "--input-format stream-json reads the prompt from stdin; drop the positional PROMPT"
+                    "--input-format stream-json reads the prompt from stdin; drop PROMPT or --prompt"
                 );
             }
             let prompt = supervised::read_stream_json_prompt(std::io::stdin().lock())
@@ -1848,14 +1905,14 @@ impl AgentsArgs {
         Self {
             launch: AgentLaunchArgs {
                 spec: Some(spec),
-                prompt,
                 cohort: CohortLaunchArgs {
                     worktree,
                     channel,
                     ..Default::default()
                 },
                 ..Default::default()
-            },
+            }
+            .with_prompt(prompt),
             ..Default::default()
         }
     }
