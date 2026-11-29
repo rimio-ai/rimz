@@ -1025,6 +1025,7 @@ fn app_server_context(app_at: Timestamp) -> AgentContext {
         turn_error: None,
         settle: None,
         permission_settle: None,
+        wait_released_at: None,
         observed_at: app_at,
     }
 }

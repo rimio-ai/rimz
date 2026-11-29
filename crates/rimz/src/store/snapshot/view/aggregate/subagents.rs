@@ -565,6 +565,10 @@ fn project_sub_agent(
         finished_at,
         rested_at,
         last_activity: child.last_activity,
+        quiet_since: {
+            let quiet_since = child.quiet_since();
+            (quiet_since > child.last_activity).then_some(quiet_since)
+        },
         registered_at: child.registered_at,
     }
 }

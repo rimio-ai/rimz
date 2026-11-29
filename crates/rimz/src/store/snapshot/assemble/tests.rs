@@ -566,8 +566,23 @@ fn pre_reached_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_workflow_lines_contract_is_version_126() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 126);
+fn snapshot_subagent_quiet_since_contract_is_version_127() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 127);
+}
+
+#[test]
+fn pre_127_subagent_quiet_since_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(126);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before subagents carried quiet_since must refold"
+    );
 }
 
 #[test]

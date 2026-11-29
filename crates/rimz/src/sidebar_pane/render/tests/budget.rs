@@ -53,6 +53,7 @@ pub(super) fn sub_agent(parent: &str, index: usize) -> SidebarSubAgent {
         elapsed_secs: Some(90 + index as i64),
         started_at: Some(now),
         last_activity: now,
+        quiet_since: None,
         registered_at: Some(now),
     }
 }

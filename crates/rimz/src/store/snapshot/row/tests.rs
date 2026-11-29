@@ -1067,6 +1067,7 @@ fn context_with_cost(total_cost_usd: f64) -> AgentContext {
         turn_error: None,
         settle: None,
         permission_settle: None,
+        wait_released_at: None,
         observed_at: row_time(),
     }
 }

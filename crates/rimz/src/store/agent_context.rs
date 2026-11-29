@@ -126,7 +126,10 @@ pub fn attach_child_display_context<'a>(
 
 /// Mutate one session record against the latest published bytes while holding
 /// its per-record lock. The closure receives whether valid prior bytes existed;
-/// a `false` result leaves the sidecar untouched.
+/// a `false` result leaves the sidecar untouched. When a write leaves a stored
+/// waiting settle (`NativeWait` or `PlanProposed`) cleared or non-waiting, this
+/// stamps `context.wait_released_at` monotonically with `observed_at` and
+/// carries any existing stamp across writes that replace the context.
 pub fn update_record(
     runtime: &RuntimePaths,
     kind: &str,
@@ -140,7 +143,21 @@ pub fn update_record(
         kind,
         agent_id,
         || AgentContextRecord::new(kind, agent_id, AgentContext::new(kind, observed_at)),
-        update,
+        |record, existed| {
+            let had_waiting_settle = record.context.has_waiting_settle();
+            let prior_wait_released_at = record.context.wait_released_at;
+            if !update(record, existed) {
+                return false;
+            }
+            let released = had_waiting_settle && !record.context.has_waiting_settle();
+            let carried = record.context.wait_released_at.max(prior_wait_released_at);
+            record.context.wait_released_at = if released {
+                carried.max(Some(observed_at))
+            } else {
+                carried
+            };
+            true
+        },
     )
 }
 

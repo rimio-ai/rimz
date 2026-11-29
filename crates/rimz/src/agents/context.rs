@@ -227,6 +227,12 @@ pub struct AgentContext {
     /// The asking Code Mode cell's terminal result, keyed to the permission ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_settle: Option<PermissionSettle>,
+    /// Observation time of the latest sidecar write that ended a waiting settle
+    /// (`NativeWait` or `PlanProposed`), stamped and carried across writes by
+    /// [`crate::store::agent_context::update_record`]. Restarts the shared
+    /// silence clock (`quiet_since`) when a native wait clears without a hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_released_at: Option<Timestamp>,
     /// When the producer observed this record. Snapshot liveness comes from
     /// the rollup row; a sidecar without a surviving row is not joined.
     pub observed_at: Timestamp,
@@ -326,6 +332,7 @@ impl Default for AgentContext {
             turn_error: None,
             settle: None,
             permission_settle: None,
+            wait_released_at: None,
             observed_at: Timestamp::UNIX_EPOCH,
         }
     }
@@ -358,6 +365,17 @@ impl AgentContext {
             .map(|settle| settle.at);
         let errored = self.turn_error.as_ref().map(|error| error.at);
         self.unstopped_rest_at.max(settled).max(errored)
+    }
+
+    /// Whether the stored settle marker is a waiting outcome (`NativeWait` or
+    /// `PlanProposed`).
+    pub(crate) fn has_waiting_settle(&self) -> bool {
+        self.settle.is_some_and(|settle| {
+            matches!(
+                settle.outcome,
+                TurnSettleOutcome::NativeWait | TurnSettleOutcome::PlanProposed
+            )
+        })
     }
 }
 

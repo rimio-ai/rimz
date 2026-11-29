@@ -1524,6 +1524,11 @@ pub struct SidebarSubAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rested_at: Option<Timestamp>,
     pub last_activity: Timestamp,
+    /// When quietness began when later than `last_activity` (a recorded
+    /// open-turn request or a hookless wait release). Absent otherwise; read
+    /// through [`Self::effective_quiet_since`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<Timestamp>,
     /// The child's registration instant, copied from `AgentState.registered_at`.
     /// This is the spawn-order sort key: present from first observation and
     /// stable across refreshes, unlike the enrichment-fed `started_at`.
@@ -1534,6 +1539,13 @@ pub struct SidebarSubAgent {
 impl SidebarSubAgent {
     pub fn holds_parent_turn(&self) -> bool {
         self.status == AgentStatus::Running
+    }
+
+    /// The instant this child's quiet clock counts from, matching
+    /// `AgentState::quiet_since`.
+    pub fn effective_quiet_since(&self) -> Timestamp {
+        self.quiet_since
+            .map_or(self.last_activity, |at| at.max(self.last_activity))
     }
 
     pub(crate) fn context_gauge_percent(&self) -> Option<u8> {

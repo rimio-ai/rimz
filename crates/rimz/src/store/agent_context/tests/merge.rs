@@ -1162,6 +1162,315 @@ fn observed_context() -> AgentContext {
         turn_error: None,
         settle: None,
         permission_settle: None,
+        wait_released_at: None,
         observed_at: observed_at(),
     }
+}
+
+type SidecarWrite = fn(&RuntimePaths, &str, &str);
+type TimedSidecarWrite = fn(&RuntimePaths, &str, &str, Timestamp);
+
+fn ts(seconds: i64) -> Timestamp {
+    Timestamp::from_second(seconds).unwrap()
+}
+
+#[track_caller]
+fn stored_wait_released_at(
+    runtime: &RuntimePaths,
+    kind: &str,
+    agent_id: &str,
+) -> Option<Timestamp> {
+    read_one(runtime, kind, agent_id)
+        .expect("sidecar record should exist")
+        .context
+        .wait_released_at
+}
+
+fn local_settle_refresh(patch: FieldPatch<TurnSettle>) -> LocalContextRefresh {
+    LocalContextRefresh {
+        context: LocalContextPatch {
+            settle: patch,
+            ..LocalContextPatch::authoritative_current()
+        },
+        ..LocalContextRefresh::default()
+    }
+}
+
+#[test]
+fn wait_released_at_omits_when_empty_and_decodes_older_records() {
+    let legacy = serde_json::to_value(AgentContext::new("droid", ts(100))).unwrap();
+    assert!(
+        legacy.get("wait_released_at").is_none(),
+        "empty wait_released_at must be omitted from JSON"
+    );
+    let decoded: AgentContext = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.wait_released_at, None);
+
+    let populated = AgentContext {
+        wait_released_at: Some(ts(300)),
+        ..AgentContext::new("droid", ts(300))
+    };
+    let wire = serde_json::to_value(&populated).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AgentContext>(wire)
+            .unwrap()
+            .wait_released_at,
+        Some(ts(300))
+    );
+}
+
+#[test]
+fn waiting_settle_release_stamps_observation_time_across_write_shapes() {
+    let cases: [(&str, &str, TurnSettleOutcome, Timestamp, TimedSidecarWrite); 5] = [
+        (
+            "local_patch_clear",
+            "droid",
+            TurnSettleOutcome::NativeWait,
+            ts(300),
+            |rt, kind, id, at| {
+                merge_local_context(
+                    rt,
+                    spec(kind),
+                    id,
+                    local_settle_refresh(FieldPatch::Clear),
+                    at,
+                )
+                .unwrap();
+            },
+        ),
+        (
+            "whole_record_drop",
+            "antigravity",
+            TurnSettleOutcome::NativeWait,
+            ts(310),
+            |rt, kind, id, at| {
+                write(rt, kind, id, &AgentContext::new(kind, at), None, false).unwrap();
+            },
+        ),
+        (
+            "local_patch_replaced_non_waiting",
+            "codex",
+            TurnSettleOutcome::PlanProposed,
+            ts(320),
+            |rt, kind, id, at| {
+                let patch =
+                    FieldPatch::Set(TurnSettle::new(ts(250), TurnSettleOutcome::Interrupted));
+                merge_local_context(rt, spec(kind), id, local_settle_refresh(patch), at).unwrap();
+            },
+        ),
+        (
+            "observed_merge_replaced_non_waiting",
+            "codex",
+            TurnSettleOutcome::NativeWait,
+            ts(330),
+            |rt, kind, id, at| {
+                merge_observed(
+                    rt,
+                    kind,
+                    id,
+                    AgentContext {
+                        settle: Some(TurnSettle::new(ts(210), TurnSettleOutcome::Interrupted)),
+                        ..AgentContext::new(kind, at)
+                    },
+                )
+                .unwrap();
+            },
+        ),
+        (
+            "custom_update_record_clear",
+            "codex",
+            TurnSettleOutcome::NativeWait,
+            ts(340),
+            |rt, kind, id, at| {
+                update_record(rt, kind, id, at, |record, _| {
+                    record.context.settle = None;
+                    record.context.observed_at = at;
+                    true
+                })
+                .unwrap();
+            },
+        ),
+    ];
+
+    let actual: Vec<(&str, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, kind, outcome, release_at, release)| {
+            let (_dir, rt) = runtime();
+            let waiting = local_settle_refresh(FieldPatch::Set(TurnSettle::new(ts(100), outcome)));
+            merge_local_context(&rt, spec(kind), name, waiting, ts(100)).unwrap();
+            release(&rt, kind, name, release_at);
+            (name, stored_wait_released_at(&rt, kind, name))
+        })
+        .collect();
+    let expected: Vec<(&str, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, _, _, release_at, _)| (name, Some(release_at)))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn non_release_writes_leave_wait_released_at_unset() {
+    let cases: [(&str, &str, SidecarWrite); 4] = [
+        ("no_prior_record_clear", "droid", |rt, kind, id| {
+            merge_local_context(
+                rt,
+                spec(kind),
+                id,
+                local_settle_refresh(FieldPatch::Clear),
+                ts(200),
+            )
+            .unwrap();
+        }),
+        ("non_waiting_settle_cleared", "codex", |rt, kind, id| {
+            let complete = local_settle_refresh(FieldPatch::Set(TurnSettle::new(
+                ts(100),
+                TurnSettleOutcome::Complete,
+            )));
+            merge_local_context(rt, spec(kind), id, complete, ts(100)).unwrap();
+            merge_local_context(
+                rt,
+                spec(kind),
+                id,
+                local_settle_refresh(FieldPatch::Clear),
+                ts(200),
+            )
+            .unwrap();
+        }),
+        ("local_wait_refreshed_in_place", "droid", |rt, kind, id| {
+            for at in [100, 150] {
+                let wait = local_settle_refresh(FieldPatch::Set(TurnSettle::new(
+                    ts(at),
+                    TurnSettleOutcome::NativeWait,
+                )));
+                merge_local_context(rt, spec(kind), id, wait, ts(at)).unwrap();
+            }
+        }),
+        (
+            "whole_record_wait_refreshed_in_place",
+            "antigravity",
+            |rt, kind, id| {
+                for at in [100, 150] {
+                    let ctx = AgentContext {
+                        settle: Some(TurnSettle::new(ts(at), TurnSettleOutcome::NativeWait)),
+                        ..AgentContext::new(kind, ts(at))
+                    };
+                    write(rt, kind, id, &ctx, None, false).unwrap();
+                }
+            },
+        ),
+    ];
+
+    let actual: Vec<(&str, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, kind, run)| {
+            let (_dir, rt) = runtime();
+            run(&rt, kind, name);
+            (name, stored_wait_released_at(&rt, kind, name))
+        })
+        .collect();
+    let expected: Vec<(&str, Option<Timestamp>)> =
+        cases.iter().map(|&(name, _, _)| (name, None)).collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn later_writes_preserve_wait_released_at_across_write_shapes() {
+    let cases: [(&str, &str, TimedSidecarWrite); 4] = [
+        ("local_patch_clear", "droid", |rt, kind, id, at| {
+            merge_local_context(
+                rt,
+                spec(kind),
+                id,
+                local_settle_refresh(FieldPatch::Clear),
+                at,
+            )
+            .unwrap();
+        }),
+        ("whole_record_push", "antigravity", |rt, kind, id, at| {
+            write(rt, kind, id, &AgentContext::new(kind, at), None, false).unwrap();
+        }),
+        ("observed_merge", "codex", |rt, kind, id, at| {
+            merge_observed(
+                rt,
+                kind,
+                id,
+                AgentContext {
+                    session_name: Some("updated".to_owned()),
+                    ..AgentContext::new(kind, at)
+                },
+            )
+            .unwrap();
+        }),
+        ("custom_update_record", "codex", |rt, kind, id, at| {
+            update_record(rt, kind, id, at, |record, _| {
+                record.context.observed_at = at;
+                true
+            })
+            .unwrap();
+        }),
+    ];
+
+    let actual: Vec<(&str, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, kind, follow_up)| {
+            let (_dir, rt) = runtime();
+            let waiting = local_settle_refresh(FieldPatch::Set(TurnSettle::new(
+                ts(100),
+                TurnSettleOutcome::NativeWait,
+            )));
+            merge_local_context(&rt, spec(kind), name, waiting, ts(100)).unwrap();
+            merge_local_context(
+                &rt,
+                spec(kind),
+                name,
+                local_settle_refresh(FieldPatch::Clear),
+                ts(300),
+            )
+            .unwrap();
+            follow_up(&rt, kind, name, ts(450));
+            (name, stored_wait_released_at(&rt, kind, name))
+        })
+        .collect();
+    let expected: Vec<(&str, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, _, _)| (name, Some(ts(300))))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn helper_and_producer_read_the_same_wait_released_at() {
+    let (_dir, rt) = runtime();
+    let waiting = local_settle_refresh(FieldPatch::Set(TurnSettle::new(
+        ts(100),
+        TurnSettleOutcome::NativeWait,
+    )));
+    merge_local_context(&rt, spec("droid"), "local-wait", waiting, ts(100)).unwrap();
+    merge_local_context(
+        &rt,
+        spec("droid"),
+        "local-wait",
+        local_settle_refresh(FieldPatch::Clear),
+        ts(300),
+    )
+    .unwrap();
+
+    let mut row = crate::agents::AgentState::stub("droid", "local-wait", AgentStatus::Running);
+    attach_rest_certificates(&rt, std::iter::once(&mut row));
+    let from_producer = read_for_keys_with_holds(&rt, [("droid", "local-wait", false)])
+        .into_iter()
+        .find(|record| record.agent_id.as_str() == "local-wait")
+        .expect("producer read should include the session")
+        .context
+        .wait_released_at;
+    let from_held_producer = read_for_keys_with_holds(&rt, [("droid", "local-wait", true)])
+        .into_iter()
+        .find(|record| record.agent_id.as_str() == "local-wait")
+        .expect("deferred producer read should hold the session")
+        .context
+        .wait_released_at;
+    assert_eq!(row.context.unwrap().wait_released_at, Some(ts(300)));
+    assert_eq!(from_producer, Some(ts(300)));
+    assert_eq!(from_held_producer, Some(ts(300)));
 }

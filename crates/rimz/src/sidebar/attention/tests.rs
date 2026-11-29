@@ -814,6 +814,7 @@ fn displayed_child_attention_and_missing_birth_use_the_snapshot_clock() {
             finished_at: None,
             rested_at: None,
             last_activity: at(12_000),
+            quiet_since: None,
             registered_at: Some(at(12_000)),
         });
     reconcile(&mut stamps, &mut snapshot);

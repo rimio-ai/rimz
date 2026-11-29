@@ -788,6 +788,7 @@ fn full_entry_has_a_stable_projection() {
                 elapsed_secs: Some(12),
                 started_at: None,
                 last_activity: now,
+                quiet_since: None,
                 registered_at: None,
             }],
             ..AgentCard::default()

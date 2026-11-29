@@ -571,8 +571,8 @@ impl ContextSeverity {
 /// actionable. The escalation self-heals: the next heartbeat readvances
 /// `last_activity`, [`is_stalled`] goes false, and the row leaves attention on
 /// the following snapshot with no human action. On a row, the clock is the card agent's
-/// [`quiet_since`], the one a child's silence check takes too, so a menu answered past the
-/// window reads running from its request.
+/// [`quiet_since`], the one a child's silence check takes too, so a menu or wait answered past the
+/// window restarts silence from the request or wait release instead of stalling immediately.
 ///
 /// A `running` agent that has merely delegated to subagents is *not* stalled — its work is the children's heartbeats, not its own — so the projection caller suppresses this while a child holds its delegated turn (see the sidebar's "waiting for subagents" derivation). A silent native or launched child no longer holds it; the child silence predicate also covers a prompted launched child whose first turn never started, without widening this root-row rule. A clean turn parked on background work settles to success in the sidebar projection before this predicate becomes relevant.
 fn is_stalled(
@@ -660,12 +660,24 @@ fn open_turn_request(agent: &AgentState) -> Option<Timestamp> {
         .filter(|at| *at >= opened || open_since.is_some_and(|closed| *at > closed))
 }
 
-/// The later of `last_activity` and the request `agent`'s provider recorded for its open turn
-/// ([`open_turn_request`]): the clock a row's stall rung and a child's silence check share. A
-/// request is progress the hooks never saw, since a menu answered past the stall window writes
-/// only the request line until the next hook.
+/// The latest hookless wait release known for `agent`: the asking cell's completion while a
+/// permission proof answers its open settleable ask, or the sidecar observation time when a
+/// waiting settle marker (`NativeWait` or `PlanProposed`) left the sidecar.
+fn wait_released_at(agent: &AgentState) -> Option<Timestamp> {
+    let context = agent.context.as_ref()?;
+    waiting_permission_settled_at(agent, Some(context)).max(context.wait_released_at)
+}
+
+/// The latest of `last_activity`, the request `agent`'s provider recorded for its open turn
+/// ([`open_turn_request`]), and its latest hookless wait release ([`wait_released_at`]): the
+/// clock a row's stall rung and a child's silence check share. A recorded request and a
+/// released wait are progress the hooks never saw, so a menu or wait answered past the stall
+/// window restarts silence from that moment instead of stalling immediately.
 fn quiet_since(agent: &AgentState, last_activity: Timestamp) -> Timestamp {
-    open_turn_request(agent).map_or(last_activity, |request| request.max(last_activity))
+    [open_turn_request(agent), wait_released_at(agent)]
+        .into_iter()
+        .flatten()
+        .fold(last_activity, Timestamp::max)
 }
 
 /// Whether a `running` agent has repeated one identical named tool call enough
@@ -737,12 +749,19 @@ fn waiting_turn_ended(context: Option<&AgentContext>, last_activity: Timestamp) 
         .is_some_and(|error| error.ended_turn)
 }
 
+fn waiting_permission_settled_at(
+    agent: &AgentState,
+    context: Option<&AgentContext>,
+) -> Option<Timestamp> {
+    let since = agent.settleable_permission_since()?;
+    context
+        .and_then(|context| context.permission_settle)
+        .filter(|proof| proof.answers(since))
+        .map(|proof| proof.at)
+}
+
 fn waiting_permission_settled(agent: &AgentState, context: Option<&AgentContext>) -> bool {
-    agent.settleable_permission_since().is_some_and(|since| {
-        context
-            .and_then(|context| context.permission_settle)
-            .is_some_and(|proof| proof.answers(since))
-    })
+    waiting_permission_settled_at(agent, context).is_some()
 }
 
 /// A `failed` row's terminal turn-error marker: it must fall inside the row's
@@ -3341,12 +3360,20 @@ impl AgentState {
         }
     }
 
+    /// The instant this row's silence clock counts from: the latest of
+    /// `last_activity`, an open-turn request recorded by its provider, and its
+    /// latest hookless wait release ([`quiet_since`]).
+    pub(crate) fn quiet_since(&self) -> Timestamp {
+        quiet_since(self, self.last_activity)
+    }
+
     /// Silence seconds and cause at the stall window for an open child: silent mid-turn, or a
     /// prompted launched child resting before its first turn. Raw `Idle`, no `last_prompt_at`,
     /// and no end clock distinguish the latter from a settled interrupt, a finished request, or a
     /// reopened child that a prompt had reached; the carried prompt excludes promptless launches.
     /// Effective status and displayed errors exclude sleep, pause, and errors. Silence runs from
-    /// [`quiet_since`], so a request recorded for the open turn counts as activity.
+    /// [`Self::quiet_since`], so an open-turn request record or a hookless wait release restarts
+    /// the silence window.
     pub(crate) fn silent_child_for(
         &self,
         now: Timestamp,
@@ -3372,9 +3399,7 @@ impl AgentState {
             }
             _ => return None,
         };
-        let silent_secs = now
-            .duration_since(quiet_since(self, self.last_activity))
-            .as_secs();
+        let silent_secs = now.duration_since(self.quiet_since()).as_secs();
         (silent_secs >= i64::from(stalled_after_secs)).then_some((silent_secs as u64, cause))
     }
 

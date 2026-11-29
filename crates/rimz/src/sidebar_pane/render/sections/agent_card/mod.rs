@@ -855,9 +855,10 @@ impl SubAgentGrid {
 /// optional still fast-mode bolt and compactions on a per-card column grid.
 /// Without effort, the bolt follows the model. A five-cell clock pins right:
 /// plain muted runtime, frozen on finish. A running child quiet for five
-/// minutes instead shows a face and quiet age heated over the configured stall
-/// window. A stalled child keeps that quiet clock in alarm. Children stay at
-/// the soft middle weight and indent past the parent's stats. The token glyph
+/// minutes (from [`SidebarSubAgent::effective_quiet_since`]) instead shows a
+/// face and quiet age heated over the configured stall window. A stalled child
+/// keeps that quiet clock in alarm. Children stay at the soft middle weight
+/// and indent past the parent's stats. The token glyph
 /// distinguishes current window occupancy from a whole-run total; unknown
 /// figures leave a blank slot. A metadata-free finished child degrades to its
 /// bare type line, its frozen runtime pinned ahead of its cost. Entry lines for
@@ -1232,10 +1233,10 @@ fn elapsed_cluster(theme: &Theme, secs: i64, ceiling: i64) -> String {
 }
 
 fn sub_agent_clock(ctx: &RowCtx<'_>, sub: &SidebarSubAgent) -> Option<Span<'static>> {
-    let quiet = age_secs(sub.last_activity, ctx.now);
+    let quiet_since = sub.effective_quiet_since();
+    let quiet = age_secs(quiet_since, ctx.now);
     if sub.stalled
-        || (sub.status == AgentStatus::Running
-            && activity_short(sub.last_activity, ctx.now).is_some())
+        || (sub.status == AgentStatus::Running && activity_short(quiet_since, ctx.now).is_some())
     {
         let ceiling = i64::from(ctx.stalled_after_secs);
         return Some(Span::styled(

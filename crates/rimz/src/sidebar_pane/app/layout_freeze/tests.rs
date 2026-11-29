@@ -415,6 +415,7 @@ fn a_childs_ask_holds_its_focused_parent_without_freezing_other_arrivals() {
             finished_at: None,
             rested_at: None,
             last_activity: now,
+            quiet_since: None,
             registered_at: Some(now),
         });
     rows.push(stamped_row(

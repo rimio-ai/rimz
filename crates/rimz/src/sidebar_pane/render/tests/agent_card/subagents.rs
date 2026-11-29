@@ -807,6 +807,90 @@ fn child_clock_uses_muted_runtime_until_quiet_and_the_configured_stall_scale() {
 }
 
 #[test]
+fn child_clock_follows_wait_release_and_matches_stall_label() {
+    let parent = agent(
+        "root",
+        "claude",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        None,
+        None,
+    );
+    let render_child_slots = |child: AgentState| {
+        let mut snapshot = snapshot_with(vec![parent.clone(), child]);
+        snapshot.attention.stalled_after_secs = std::num::NonZeroU32::new(1_800).unwrap();
+        let theme = Theme::fixed(false);
+        let lines = group_lines_paged(&snapshot, &theme, 0);
+        let text = line_texts(&lines).join("\n");
+        let metadata = lines
+            .iter()
+            .find(|line| line.spans.iter().any(|span| span.content == "Haiku"))
+            .unwrap();
+        let slot = metadata
+            .spans
+            .iter()
+            .rev()
+            .find(|span| span.content != "▐")
+            .unwrap()
+            .clone();
+        (theme, text, slot)
+    };
+
+    let make_child = |kind: &str| {
+        let mut child = agent(
+            "child",
+            kind,
+            AgentStatus::Running,
+            Some("/repo/main"),
+            None,
+            Some("Explore"),
+        );
+        child.parent_agent_id = Some("root".into());
+        child.parent_agent_kind = Some(crate::ids::AgentKind::new_unchecked("claude"));
+        child.launch_depth = Some(1);
+        child.subagent_started_at = Some(fixed_now() - Duration::from_secs(2 * 3_600));
+        child.last_activity = fixed_now() - Duration::from_secs(2 * 3_600);
+        child.turn_started_at = Some(child.last_activity);
+        child.model = Some("Haiku".to_owned());
+        child
+    };
+
+    // Wait released 60s ago with no hook: plain muted runtime, no quiet face.
+    let mut fresh_release = make_child("droid");
+    let mut ctx = crate::agents::AgentContext::new("droid", fixed_now() - Duration::from_secs(60));
+    ctx.wait_released_at = Some(fixed_now() - Duration::from_secs(60));
+    fresh_release.attach_context(Some(ctx));
+    let (theme, text, slot) = render_child_slots(fresh_release);
+    assert_eq!(slot.content, "   2h");
+    assert_eq!(slot.style.fg, theme.muted().fg);
+    assert!(!text.contains("silent "), "{text}");
+
+    // Wait released 32m ago past the 30m window: stalled label and clock both
+    // read 32m (not the 2h since last_activity).
+    let mut stale_release = make_child("droid");
+    let release_at = fixed_now() - Duration::from_secs(1_920);
+    let mut ctx = crate::agents::AgentContext::new("droid", release_at);
+    ctx.wait_released_at = Some(release_at);
+    stale_release.attach_context(Some(ctx));
+    let (theme, text, slot) = render_child_slots(stale_release);
+    assert!(text.contains("silent 32m"), "{text}");
+    assert_eq!(slot.content, "◉ 32m");
+    assert_eq!(slot.style.fg, theme.alarm(Modifier::empty()).fg);
+
+    // Claude child with a recorded open-turn request follows the same rule.
+    let mut claude_fresh = make_child("claude");
+    let request_at = fixed_now() - Duration::from_secs(60);
+    let mut ctx = crate::agents::AgentContext::new("claude", request_at);
+    ctx.agent_version = Some("2.1.300".to_owned());
+    ctx.recorded_request_at = Some(request_at);
+    claude_fresh.attach_context(Some(ctx));
+    let (theme, text, slot) = render_child_slots(claude_fresh);
+    assert_eq!(slot.content, "   2h");
+    assert_eq!(slot.style.fg, theme.muted().fg);
+    assert!(!text.contains("silent "), "{text}");
+}
+
+#[test]
 fn child_clock_shapes_survive_nerd_font_and_no_color() {
     let parent = agent(
         "root",

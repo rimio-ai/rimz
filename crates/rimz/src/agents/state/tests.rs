@@ -3269,3 +3269,192 @@ fn a_provider_native_subagent_never_takes_the_no_request_alert() {
         "a native child's requests are not the main thread's, so it never records one"
     );
 }
+
+#[test]
+fn permission_proof_restarts_the_child_stall_clock() {
+    let ts = |s| Timestamp::from_second(s).unwrap();
+    let mut child = auto_review_permission();
+    child.parent_agent_id = Some("parent".into());
+    child.launch_depth = Some(1);
+    let ask_at = child.last_activity;
+    let window = 1_800;
+
+    assert_eq!(
+        child.silent_child_for(ts(2_900), window),
+        None,
+        "held permission wait draws no stall"
+    );
+    child.context = Some(AgentContext {
+        permission_settle: Some(crate::agents::context::PermissionSettle {
+            ask_since: ask_at,
+            at: ts(2_900),
+        }),
+        ..AgentContext::new("codex", ts(2_900))
+    });
+    assert_eq!(child.silent_child_for(ts(2_900), window), None);
+    assert_eq!(child.silent_child_for(ts(4_699), window), None);
+    assert_eq!(
+        child.silent_child_for(ts(4_700), window),
+        Some((1_800, ChildStall::MidTurn))
+    );
+}
+
+#[test]
+fn wait_released_at_restarts_the_child_stall_clock() {
+    let ts = |s| Timestamp::from_second(s).unwrap();
+    let mut child = test_agent(AgentStatus::Running, 1_000);
+    child.parent_agent_id = Some("parent".into());
+    child.launch_depth = Some(1);
+    let window = 1_800;
+
+    for outcome in [
+        TurnSettleOutcome::NativeWait,
+        TurnSettleOutcome::PlanProposed,
+    ] {
+        child.context = Some(context_settle(Some(1_010), outcome));
+        assert_eq!(
+            child.silent_child_for(ts(2_900), window),
+            None,
+            "standing {outcome:?} wait draws no stall"
+        );
+    }
+
+    // `wait_released_at` is stamped by `store::agent_context::update_record` when a waiting
+    // settle leaves the sidecar; see
+    // `waiting_settle_release_stamps_observation_time_across_write_shapes`
+    // in `crates/rimz/src/store/agent_context/tests/merge.rs`.
+    child.context = Some(AgentContext {
+        wait_released_at: Some(ts(2_900)),
+        ..AgentContext::new("droid", ts(2_900))
+    });
+    assert_eq!(child.silent_child_for(ts(2_900), window), None);
+    assert_eq!(child.silent_child_for(ts(4_699), window), None);
+    assert_eq!(
+        child.silent_child_for(ts(4_700), window),
+        Some((1_800, ChildStall::MidTurn))
+    );
+}
+
+#[test]
+fn newer_activity_or_open_turn_request_outranks_wait_release_clock() {
+    let ts = |s| Timestamp::from_second(s).unwrap();
+    let window = 1_800;
+
+    // `wait_released_at` shape produced by
+    // `waiting_settle_release_stamps_observation_time_across_write_shapes`
+    // in `crates/rimz/src/store/agent_context/tests/merge.rs`.
+    let mut child = test_agent(AgentStatus::Running, 3_000);
+    child.parent_agent_id = Some("parent".into());
+    child.launch_depth = Some(1);
+    child.turn_started_at = Some(ts(1_000));
+    child.context = Some(AgentContext {
+        agent_version: Some("2.1.300".to_owned()),
+        wait_released_at: Some(ts(2_900)),
+        ..AgentContext::new("claude", ts(2_900))
+    });
+    assert_eq!(child.silent_child_for(ts(4_799), window), None);
+    assert_eq!(
+        child.silent_child_for(ts(4_800), window),
+        Some((1_800, ChildStall::MidTurn))
+    );
+
+    child.last_activity = ts(1_000);
+    child.context.as_mut().unwrap().recorded_request_at = Some(ts(3_200));
+    assert_eq!(child.silent_child_for(ts(4_999), window), None);
+    assert_eq!(
+        child.silent_child_for(ts(5_000), window),
+        Some((1_800, ChildStall::MidTurn))
+    );
+
+    let mut perm_child = auto_review_permission();
+    let ask_at = perm_child.last_activity;
+    perm_child.parent_agent_id = Some("parent".into());
+    perm_child.launch_depth = Some(1);
+    perm_child.last_activity = ts(3_000);
+    perm_child.context = Some(AgentContext {
+        permission_settle: Some(crate::agents::context::PermissionSettle {
+            ask_since: ask_at,
+            at: ts(2_900),
+        }),
+        ..AgentContext::new("codex", ts(2_900))
+    });
+    assert_eq!(perm_child.silent_child_for(ts(4_799), window), None);
+    assert_eq!(
+        perm_child.silent_child_for(ts(4_800), window),
+        Some((1_800, ChildStall::MidTurn))
+    );
+}
+
+#[test]
+fn permission_in_review_leaves_the_stall_clock_at_the_ask() {
+    let ts = |s| Timestamp::from_second(s).unwrap();
+    let mut child = auto_review_permission();
+    child.parent_agent_id = Some("parent".into());
+    child.launch_depth = Some(1);
+
+    assert_eq!(
+        child.silent_child_for(ts(1_030), 20),
+        Some((30, ChildStall::MidTurn)),
+        "InReview does not move the silence clock off the ask timestamp"
+    );
+}
+
+#[test]
+fn project_display_stall_rung_takes_the_wait_release_clock() {
+    let ts = |s| Timestamp::from_second(s).unwrap();
+    let window = 1_800;
+
+    let mut perm_root = auto_review_permission();
+    let ask_at = perm_root.last_activity;
+    perm_root.context = Some(AgentContext {
+        permission_settle: Some(crate::agents::context::PermissionSettle {
+            ask_since: ask_at,
+            at: ts(2_900),
+        }),
+        ..AgentContext::new("codex", ts(2_900))
+    });
+
+    // `wait_released_at` shape produced by
+    // `waiting_settle_release_stamps_observation_time_across_write_shapes`
+    // in `crates/rimz/src/store/agent_context/tests/merge.rs`.
+    let mut released_root = test_agent(AgentStatus::Running, 1_000);
+    released_root.context = Some(AgentContext {
+        wait_released_at: Some(ts(2_900)),
+        ..AgentContext::new("droid", ts(2_900))
+    });
+
+    let project_at = |agent: &AgentState, now: Timestamp| {
+        let mut status = agent.status;
+        let mut phase = agent.phase;
+        let (mut label, mut overlay, mut detail, mut extra, mut wait) = (None, None, None, 0, None);
+        project_display(
+            Some(agent),
+            Some(agent),
+            &mut status,
+            &mut phase,
+            &mut label,
+            &mut overlay,
+            &mut detail,
+            &mut extra,
+            &mut wait,
+            agent.context.as_ref(),
+            agent.last_activity,
+            None,
+            false,
+            None,
+            None,
+            &ParkDemotion::default(),
+            now,
+            window,
+            60,
+            20,
+        );
+        status
+    };
+
+    for agent in [&perm_root, &released_root] {
+        assert_eq!(project_at(agent, ts(2_900)), AgentStatus::Running);
+        assert_eq!(project_at(agent, ts(4_699)), AgentStatus::Running);
+        assert_eq!(project_at(agent, ts(4_700)), AgentStatus::Failed);
+    }
+}

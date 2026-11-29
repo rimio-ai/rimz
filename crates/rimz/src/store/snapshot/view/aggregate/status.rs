@@ -47,7 +47,7 @@ pub(super) fn project_display_status(
             .map(|(status, label)| (*status, label.as_str()));
         let delegated_wait = delegated_waits.get(&key);
         // A launched child rendered as its own row has no root source; only its turn start, the
-        // no-request rung, the stall rung's request clock, and the refusal step read its own
+        // no-request rung, the stall rung's quiet clock, and the refusal step read its own
         // state, and every other rung keeps what it sees without one.
         project_display(
             source_agent,

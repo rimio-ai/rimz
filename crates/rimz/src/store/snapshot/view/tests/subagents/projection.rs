@@ -257,6 +257,62 @@ fn silent_launched_child_is_labelled_and_recovers_on_a_fresh_heartbeat() {
 }
 
 #[test]
+fn projected_subagent_quiet_since_tracks_wait_release_and_open_turn_request() {
+    // Wait release later than last_activity projects quiet_since while keeping
+    // last_activity raw.
+    let mut released = child_state("root", "droid-child", AgentStatus::Running, 2_400);
+    released.kind = AgentKind::new_unchecked("droid");
+    released.launch_depth = Some(1);
+    let release_at = ago(60);
+    let mut released_ctx = crate::agents::AgentContext::new("droid", release_at);
+    released_ctx.wait_released_at = Some(release_at);
+    released.attach_context(Some(released_ctx));
+    let projected = sub_agent_from_state(&released, epoch(), false, 1_800);
+    assert_eq!(projected.quiet_since, Some(release_at));
+    assert_eq!(projected.effective_quiet_since(), release_at);
+    assert_eq!(projected.last_activity, ago(2_400));
+    assert!(!projected.stalled);
+
+    // Claude child with a recorded open-turn request projects quiet_since at
+    // that request while keeping last_activity raw.
+    let mut claude = child_state("root", "claude-child", AgentStatus::Running, 2_400);
+    claude.launch_depth = Some(1);
+    claude.turn_started_at = Some(ago(2_400));
+    let request_at = ago(120);
+    let mut claude_ctx = crate::agents::AgentContext::new("claude", request_at);
+    claude_ctx.agent_version = Some("2.1.300".to_owned());
+    claude_ctx.recorded_request_at = Some(request_at);
+    claude.attach_context(Some(claude_ctx));
+    let projected = sub_agent_from_state(&claude, epoch(), false, 1_800);
+    assert_eq!(projected.quiet_since, Some(request_at));
+    assert_eq!(projected.effective_quiet_since(), request_at);
+    assert_eq!(projected.last_activity, ago(2_400));
+    assert!(!projected.stalled);
+
+    // Plain child with neither carries no quiet_since field and omits it on
+    // the wire; an older wait_released_at likewise stays omitted.
+    let mut plain = child_state("root", "plain-child", AgentStatus::Running, 60);
+    plain.launch_depth = Some(1);
+    let projected = sub_agent_from_state(&plain, epoch(), false, 1_800);
+    assert_eq!(projected.quiet_since, None);
+    assert_eq!(projected.effective_quiet_since(), ago(60));
+    assert!(
+        serde_json::to_value(&projected)
+            .unwrap()
+            .get("quiet_since")
+            .is_none()
+    );
+
+    let mut older_release = plain;
+    let mut older_ctx = crate::agents::AgentContext::new("droid", ago(300));
+    older_ctx.wait_released_at = Some(ago(300));
+    older_release.attach_context(Some(older_ctx));
+    let projected = sub_agent_from_state(&older_release, epoch(), false, 1_800);
+    assert_eq!(projected.quiet_since, None);
+    assert_eq!(projected.effective_quiet_since(), ago(60));
+}
+
+#[test]
 fn never_started_launched_child_uses_the_same_stall_label_and_window() {
     let parent = agent("claude", "root", AgentStatus::Running, 0)
         .worktree("/repo/main")
