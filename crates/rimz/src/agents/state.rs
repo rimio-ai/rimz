@@ -1151,13 +1151,13 @@ fn project_refusal(
 /// child folds; the budget park and the alert come from `source`, and the
 /// fallback when no rung decides is the source's own `rested_status` on its
 /// own clock, so a parent kept fresh by a finished child does not stall on
-/// its own silence. The stall rung runs before the display-only lift of wait
-/// and shell work. `card_agent` is the root source or a promoted launched
-/// child's own state: waiting resolution (when `source` is absent), a
-/// promoted child's turn start, the no-request rung, the stall rung's quiet
-/// clock, the model refusal, and a promoted child's raised ask read it, and
-/// the refusal decides before a waiting subagent can turn the card to
-/// `waiting`.
+/// its own silence, or the walked status when there is no source. The stall
+/// rung runs before the display-only lift of wait and shell work.
+/// `card_agent` is the root source or a promoted launched child's own state:
+/// waiting resolution (when `source` is absent), a promoted child's turn
+/// start, the no-request rung, the stall rung's quiet clock, the model
+/// refusal, and a promoted child's raised ask read it, and the refusal
+/// decides before a waiting subagent can turn the card to `waiting`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each slot is a card field the projection writes in place, and the row facts \
