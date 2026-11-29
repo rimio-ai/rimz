@@ -92,7 +92,10 @@ declare function agent(block: Agent & { schema: object }): Promise<any>;
 declare function agent(block: Agent): Promise<AgentResult>;
 
 interface Agent {
-  /** Agent profile (from `rimz agents profiles`) or bare model; one seat, never a team. */
+  /**
+   * Agent profile, registered provider kind or launch variant, or `team.role`; one seat,
+   * never a team.
+   */
   profile: string;
   /** The brief: the agent's first turn. */
   prompt: string;
@@ -156,7 +159,7 @@ interface AgentResult {
 declare function team(block: Team): Promise<TeamResult>;
 
 interface Team {
-  /** Configured team to launch (from `rimz teams list`). */
+  /** Configured team to launch. */
   team: string;
   /** The brief, delivered to the team's leader. */
   prompt: string;

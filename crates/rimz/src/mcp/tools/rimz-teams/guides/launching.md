@@ -2,7 +2,7 @@
 
 ## Picking a team
 
-Take the team the user names. Otherwise `rimz teams list` shows the configured teams. In the crew pack, `forge` (coder, scout, reviewer) is the default for a real implementation whose direction is clear; step down to `spot` (coder, reviewer) for a small fix the brief pins down, and up to `recon` (planner, scout, coder, reviewer) when the change still needs design. `mill` is a behavior-preserving pass over working code, and `trim` cuts an accreted test suite. Unsure between two, take `forge`, whose leader asks the user about an open choice.
+Take the team the user names; an unrecognized team fails with the closest match and the configured teams. In the crew pack, `forge` (coder, scout, reviewer) is the default for a real implementation whose direction is clear; step down to `spot` (coder, reviewer) for a small fix the brief pins down, and up to `recon` (planner, scout, coder, reviewer) when the change still needs design. `mill` is a behavior-preserving pass over working code, and `trim` cuts an accreted test suite. Unsure between two, take `forge`, whose leader asks the user about an open choice.
 
 ## Worktree details
 

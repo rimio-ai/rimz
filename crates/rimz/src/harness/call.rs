@@ -83,7 +83,8 @@ pub enum SeatRefusal {
     #[error("`{spec}` is a team; launch it with `team`")]
     Team { spec: String },
     #[error(
-        "`{spec}` is not an agent profile; `rimz agents profiles` lists the launchable profiles"
+        "`{spec}` is not an agent profile; pass a configured profile, a provider kind, or a team \
+         role"
     )]
     NotAgentProfile { spec: String },
     #[error(

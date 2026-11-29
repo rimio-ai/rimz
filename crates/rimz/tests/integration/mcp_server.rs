@@ -9061,3 +9061,123 @@ fn join_deadline_hint_reflects_whether_a_message_will_reach_the_caller() {
         seat.wait().ok();
     }
 }
+
+/// Unknown `agent` profiles and `team` names share one sentence shape naming the closest match
+/// when any lies within two edits and listing every valid choice, never listing teams, commands,
+/// or `term` for `agent`.
+#[cfg(unix)]
+#[test]
+fn unknown_agent_and_team_names_suggest_closest_and_list_valid_choices() {
+    let room = LayoutRoom::new();
+    crate::common::write_definition(
+        &room.env,
+        "agents",
+        "reviewer",
+        "description: Reviewer\nagent: claude\ntools: []",
+        "",
+    );
+    let mut config = std::fs::read_to_string(room.env.rimz_home().join("config.toml")).unwrap();
+    config.push_str("\n[commands]\nbuild = \"cargo build\"\n");
+    std::fs::write(room.env.rimz_home().join("config.toml"), config).unwrap();
+
+    let mut server = room.serve("parent-launch");
+
+    // 1. `agent` (stay: true) with a typo near `worker`: suggests `worker`, lists valid profiles,
+    //    kinds, and team roles, notes launch variants, and never lists teams, commands, or `term`.
+    let (near_agent, is_error) =
+        server.answer(1, "agent", json!({"profile": "workr", "prompt": "hi"}));
+    assert!(is_error, "{near_agent}");
+    let err = near_agent["error"].as_str().unwrap();
+    assert!(
+        err.starts_with("unknown profile `workr`; did you mean: worker; valid profiles: "),
+        "{err}"
+    );
+    let suffix = ", plus `<kind>-<mode>` and `-fast` variants";
+    let list = err
+        .split("valid profiles: ")
+        .nth(1)
+        .unwrap()
+        .strip_suffix(suffix)
+        .unwrap_or_else(|| panic!("expected variant clause `{suffix}` in: {err}"));
+    let choices: Vec<&str> = list.split(", ").collect();
+    assert!(choices.contains(&"worker"), "{err}");
+    assert!(choices.contains(&"reviewer"), "{err}");
+    assert!(choices.contains(&"claude"), "{err}");
+    assert!(choices.contains(&"solo.lead"), "{err}");
+    assert!(!choices.contains(&"solo"), "must not list team: {err}");
+    assert!(!choices.contains(&"peer"), "must not list team: {err}");
+    assert!(!choices.contains(&"build"), "must not list command: {err}");
+    assert!(!choices.contains(&"term"), "must not list term: {err}");
+
+    // 1b. `agent` with a typo of a launch variant (`claude-yol`): suggests `claude-yolo` even
+    //     though the list keeps only profiles, kinds, and roles plus the variant clause.
+    let (variant_agent, is_error) =
+        server.answer(5, "agent", json!({"profile": "claude-yol", "prompt": "hi"}));
+    assert!(is_error, "{variant_agent}");
+    let err = variant_agent["error"].as_str().unwrap();
+    assert!(
+        err.starts_with(
+            "unknown profile `claude-yol`; did you mean: claude-yolo; valid profiles: "
+        ),
+        "{err}"
+    );
+    assert!(err.ends_with(suffix), "{err}");
+
+    // 2. `agent` (stay: false) with no near match: omits `did you mean`, omits team roles too.
+    let (far_worker, is_error) = server.answer(
+        2,
+        "agent",
+        json!({"profile": "zzzzz", "prompt": "hi", "stay": false}),
+    );
+    assert!(is_error, "{far_worker}");
+    let err = far_worker["error"].as_str().unwrap();
+    assert!(
+        err.starts_with("unknown profile `zzzzz`; valid profiles: "),
+        "{err}"
+    );
+    assert!(!err.contains("did you mean"), "{err}");
+    let list = err
+        .split("valid profiles: ")
+        .nth(1)
+        .unwrap()
+        .strip_suffix(suffix)
+        .unwrap_or_else(|| panic!("expected variant clause `{suffix}` in: {err}"));
+    let choices: Vec<&str> = list.split(", ").collect();
+    assert!(choices.contains(&"worker"), "{err}");
+    assert!(choices.contains(&"claude"), "{err}");
+    assert!(
+        !choices.contains(&"solo.lead"),
+        "stay: false omits roles: {err}"
+    );
+    assert!(!choices.contains(&"solo"), "{err}");
+    assert!(!choices.contains(&"build"), "{err}");
+    assert!(!choices.contains(&"term"), "{err}");
+
+    // 3. `team` with a typo near `solo`: same sentence shape with `did you mean` + full list.
+    let (near_team, is_error) = server.answer(
+        3,
+        "team",
+        json!({"team": "sol", "prompt": "hi", "worktree": "demo"}),
+    );
+    assert!(is_error, "{near_team}");
+    assert_eq!(
+        near_team["error"],
+        json!("unknown team `sol`; did you mean: solo; configured teams: peer, solo"),
+        "{near_team}"
+    );
+
+    // 4. `team` with no near match: omits `did you mean`, lists all configured teams.
+    let (far_team, is_error) = server.answer(
+        4,
+        "team",
+        json!({"team": "zzzzz", "prompt": "hi", "worktree": "demo"}),
+    );
+    assert!(is_error, "{far_team}");
+    assert_eq!(
+        far_team["error"],
+        json!("unknown team `zzzzz`; configured teams: peer, solo"),
+        "{far_team}"
+    );
+
+    server.close();
+}
