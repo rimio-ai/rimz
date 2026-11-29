@@ -41,7 +41,9 @@ const DEPTH: usize = 8;
 
 type Settlers = (Persistent<Function<'static>>, Persistent<Function<'static>>);
 
-/// What the block functions and the rejection tracker share with the pass.
+/// What the block functions and the rejection tracker share with the pass. None of it is in the
+/// engine's heap, so the allocator never counts it: a field that keeps a copy of what the script
+/// passed charges the copy's bytes through `Heap::hold`, as `mark` and `keep` do.
 #[derive(Default)]
 struct State {
     calls: Vec<Call>,
@@ -93,6 +95,17 @@ impl State {
             replayed: self.covered.is_some_and(|covered| self.used <= covered),
             progress,
         });
+        Ok(())
+    }
+
+    /// Keep `call` as a call of the pass. The pass keeps it outside the engine's heap, so its
+    /// bytes, its object's included, count against the heap's cap.
+    fn keep(&mut self, heap: &Heap, call: Call) -> rquickjs::Result<()> {
+        let bytes = std::mem::size_of::<Call>() + json_bytes(&call.object) + call.digest.len();
+        if !heap.hold(bytes) {
+            return Err(rquickjs::Error::Allocation);
+        }
+        self.calls.push(call);
         Ok(())
     }
 
@@ -794,20 +807,23 @@ fn call<'js, B: Block>(
         };
         held.halt = Some(pass_failure(Cause::Replay, reason, Some(number)));
     }
+    let phase = held.phases.get(&parent).cloned();
+    held.keep(
+        heap,
+        Call {
+            number,
+            block: B::NAME,
+            object,
+            digest,
+            parent,
+            phase,
+        },
+    )?;
     let settlers = (
         Persistent::save(ctx, resolve),
         Persistent::save(ctx, reject),
     );
     held.open.insert(number, settlers);
-    let phase = held.phases.get(&parent).cloned();
-    held.calls.push(Call {
-        number,
-        block: B::NAME,
-        object,
-        digest,
-        parent,
-        phase,
-    });
     drop(held);
     if B::NAME == BlockName::Workflow {
         start_called(ctx, state, heap, number)?;
@@ -1008,6 +1024,25 @@ fn json_of<'js>(ctx: &Ctx<'js>, value: JsValue<'js>) -> Result<Value, String> {
     text.map_or(Ok(Value::Null), |text| {
         serde_json::from_str(&text).map_err(|error| format!("the value is not JSON: {error}"))
     })
+}
+
+/// About the bytes `value` holds beyond its own slot: its text, and the slots of its items and
+/// entries with what each of them holds.
+fn json_bytes(value: &Value) -> usize {
+    let slot = std::mem::size_of::<Value>();
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::String(text) => text.capacity(),
+        Value::Array(items) => {
+            items.capacity() * slot + items.iter().map(json_bytes).sum::<usize>()
+        }
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| {
+                std::mem::size_of::<String>() + key.capacity() + slot + json_bytes(value)
+            })
+            .sum(),
+    }
 }
 
 /// The script and line of the first stack frame in one of the scripts `names`.

@@ -33,7 +33,7 @@ pub struct Caps {
     /// Wall time, through the engine's interrupt handler.
     pub time: Duration,
     /// The engine's own heap, in bytes (not the process's RSS), counted by its allocator, with the
-    /// marks the pass keeps.
+    /// calls and marks the pass keeps.
     pub memory: usize,
 }
 
