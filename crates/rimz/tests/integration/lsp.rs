@@ -4978,6 +4978,50 @@ fn lsp_query_revives_lost_broker_with_its_leases() {
     );
 }
 
+/// Status revives a lost row whose holder lives as a query does, reporting the respawned
+/// broker dormant without starting its server.
+#[test]
+fn lsp_status_revives_lost_broker_dormant_with_its_leases() {
+    let env = Env::new();
+    let (directory, request, previous) = lost_stub_broker(&env);
+    write_unreserved_config(&env, &request);
+    let output = env
+        .rimz()
+        .args(["lsp", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(status["broker_pid"], previous["broker_pid"], "{status}");
+    assert!(status["state"].get("dormant").is_some(), "{status}");
+    assert!(status["server_pid"].is_null(), "{status}");
+    assert!(
+        status["leases"]
+            .as_array()
+            .unwrap()
+            .contains(&previous["leases"][0]),
+        "revival must keep the holder's lease: {status}"
+    );
+    env.rimz()
+        .args(["lsp", "status"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("not started"));
+    let entry = editor_rpc(&directory, json!({"op":"status"}));
+    assert_eq!(entry["broker_pid"], status["broker_pid"]);
+    assert!(
+        entry["server_pid"].is_null(),
+        "status starts no server: {entry}"
+    );
+    let records = lsp_records(&env, "revived");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["details"]["broker_pid"], previous["broker_pid"]);
+    editor_rpc(
+        &directory,
+        json!({"op":"stop", "reason":"checkout removed"}),
+    );
+}
+
 #[test]
 fn lsp_query_does_not_revive_unleased_lost_broker() {
     let env = Env::new();
@@ -5004,6 +5048,53 @@ fn lsp_query_does_not_revive_unleased_lost_broker() {
         .code(3)
         .stderr(predicates::str::contains("not running"));
     assert!(!directory.exists(), "a query must not spawn a broker");
+}
+
+/// Status, like a query, leaves a lost row no holder leases to the sweep.
+#[test]
+fn lsp_status_does_not_revive_unleased_lost_broker() {
+    let env = Env::new();
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    let (mut broker, directory, request) = start_stub_broker(&env, env.project_root.clone());
+    write_unreserved_config(&env, &request);
+    let killed = broker.id();
+    broker.kill().unwrap();
+    broker.wait().unwrap();
+    env.rimz()
+        .args(["lsp", "status"])
+        .assert()
+        .code(3)
+        .stderr(predicates::str::contains("(not running); use grep"));
+    assert!(
+        !directory.exists(),
+        "status must spawn no broker for a swept row"
+    );
+    let swept = lsp_records(&env, "swept");
+    assert_eq!(swept.len(), 1, "{swept:?}");
+    assert_eq!(swept[0]["details"]["broker_pid"], killed);
+    assert!(lsp_records(&env, "revived").is_empty());
+}
+
+/// A lost row status cannot revive fails status with the cause, not as `not running`.
+#[test]
+fn lsp_status_reports_a_failed_revive() {
+    let env = Env::new();
+    let (directory, request, _) = lost_stub_broker(&env);
+    write_unreserved_config(&env, &request);
+    let shared = env.runtime_root.join("rimz/shared");
+    let _ = std::fs::remove_dir_all(&shared);
+    std::fs::write(&shared, "").unwrap();
+    let output = env.rimz().args(["lsp", "status"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("error: io error preparing ")
+            && stderr.ends_with("/rimz/shared: File exists (os error 17)\n")
+            && !stderr.contains("not running"),
+        "{output:?}"
+    );
+    assert!(lsp_records(&env, "revived").is_empty());
+    assert!(directory.join("entry.json").exists(), "the lost row stays");
 }
 
 #[test]
