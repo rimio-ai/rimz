@@ -626,20 +626,24 @@ fn both_child_entry_lines_select_the_parent_and_focus_the_child() {
         .iter()
         .position(|line| line.to_string().contains("live-child"))
         .unwrap();
-    assert!(composed.lines[closed + 1].to_string().contains("Haiku"));
+    assert!(
+        composed
+            .lines
+            .get(closed + 1)
+            .is_none_or(|line| !line.to_string().contains("Haiku")),
+        "finished child is one line without model metadata"
+    );
     pane_ui.interactions = composed.interactions;
     remember_roster(&mut ui, &mut pane_ui, &snapshot);
-    for line in [closed, closed + 1] {
-        assert_eq!(
-            handle_mouse_click(10, line as u16, &mut ui, &mut pane_ui, &snapshot),
-            InputOutcome {
-                redraw: true,
-                effects: vec![InputEffect::Focus(parent.clone())]
-            }
-        );
-        assert_eq!(ui.selected_pane, Some(parent.clone()));
-        assert_eq!(ui.selected_index, Some(0));
-    }
+    assert_eq!(
+        handle_mouse_click(10, closed as u16, &mut ui, &mut pane_ui, &snapshot),
+        InputOutcome {
+            redraw: true,
+            effects: vec![InputEffect::Focus(parent.clone())]
+        }
+    );
+    assert_eq!(ui.selected_pane, Some(parent.clone()));
+    assert_eq!(ui.selected_index, Some(0));
 }
 
 /// A fired booking with a live launch focuses that pane from its entry line, and every
@@ -1041,7 +1045,7 @@ fn delegation_line_click_toggles_entries_and_focuses_parent() {
     let opened = compose(&ui, &pane_ui);
     assert_eq!(opened.scroll_offset, collapsed.scroll_offset);
     assert!(shows(&opened.lines, "live-child"));
-    assert!(shows(&opened.lines, "▸ +1 done"));
+    assert!(shows(&opened.lines, "old-child"));
     click_delegation_header(
         &mut ui,
         &mut pane_ui,
@@ -1083,7 +1087,7 @@ fn delegation_line_click_toggles_entries_and_focuses_parent() {
     );
     let reopened = compose(&ui, &pane_ui);
     assert!(shows(&reopened.lines, "live-child"));
-    assert!(shows(&reopened.lines, "▸ +1 done"));
+    assert!(shows(&reopened.lines, "old-child"));
     let mut ordinals = (0..reopened.interactions.line_count())
         .filter_map(|line| reopened.interactions.row_at_line(line))
         .collect::<Vec<_>>();
@@ -3438,7 +3442,7 @@ fn prior_children_snapshot(count: usize) -> (SidebarSnapshot, String) {
 
 #[test]
 fn the_done_pager_pages_by_click_and_enter_without_moving_focus() {
-    let (snapshot, row0_id) = prior_children_snapshot(12);
+    let (snapshot, row0_id) = prior_children_snapshot(22);
     let mut view = ViewState::default();
     let mut ui = UiState::default();
     reconcile_selection(&mut view, &snapshot, Some(pane_of(&snapshot, 0)));
@@ -3464,10 +3468,10 @@ fn the_done_pager_pages_by_click_and_enter_without_moving_focus() {
 
     let reopen = |n: usize| EntryCursor::ReopenSubAgent(format!("prior-{n}"));
 
-    // With nothing in flight the open section lists the first five unasked, and the cursor
+    // With an empty current round the open section lists the first ten unasked, and the cursor
     // walks them, newest first, then the pager.
     assert_eq!(pages(&view), None);
-    for n in 1..=5 {
+    for n in 1..=10 {
         handle_key(KeyAction::Down, &mut view, &mut ui, &snapshot);
         assert_eq!(view.entry_cursor, Some(reopen(n)));
     }
@@ -3478,7 +3482,7 @@ fn the_done_pager_pages_by_click_and_enter_without_moving_focus() {
     assert!(handle_key(KeyAction::Enter, &mut entered, &mut entered_ui, &snapshot).redraw);
     assert_eq!(pages(&entered), Some(2));
 
-    // The first click shows entries six to ten, keeps the card's selection, and moves no
+    // The first click shows entries eleven to twenty, keeps the card's selection, and moves no
     // focus.
     let (at, next) = pager(&ui).expect("pager line");
     assert_eq!(
@@ -3494,7 +3498,7 @@ fn the_done_pager_pages_by_click_and_enter_without_moving_focus() {
     let stops = view.entry_stops(&snapshot, 0);
     assert_eq!(
         stops,
-        (1..=10)
+        (1..=20)
             .map(reopen)
             .chain([EntryCursor::DelegationPage])
             .collect::<Vec<_>>()
@@ -3510,12 +3514,12 @@ fn the_done_pager_pages_by_click_and_enter_without_moving_focus() {
     assert!(pager(&ui).is_none());
     assert_ne!(view.entry_cursor, Some(EntryCursor::DelegationPage));
     let stops = view.entry_stops(&snapshot, 0);
-    assert!(stops.contains(&reopen(12)));
+    assert!(stops.contains(&reopen(22)));
 }
 
 #[test]
 fn enter_pages_a_pager_the_wheel_scrolled_off_screen_from_its_painted_count() {
-    for (count, wheel_down) in [(17, false), (8, false), (17, true), (8, true)] {
+    for (count, wheel_down) in [(27, false), (13, false), (27, true), (13, true)] {
         let (mut snapshot, row0_id) = prior_children_snapshot(count);
         // Cards below the selected one give the wheel room to carry its pager above the top edge.
         let below = snapshot_with_panes(
@@ -3533,7 +3537,7 @@ fn enter_pages_a_pager_the_wheel_scrolled_off_screen_from_its_painted_count() {
         let mut ui = UiState::default();
         reconcile_selection(&mut view, &snapshot, Some(pane_of(&snapshot, 0)));
         paint(&mut view, &mut ui, &snapshot, 16);
-        for _ in 0..6 {
+        for _ in 0..11 {
             entry_step(&mut view, &mut ui, &snapshot);
         }
         assert_eq!(view.entry_cursor, Some(EntryCursor::DelegationPage));
@@ -3593,9 +3597,9 @@ fn enter_pages_a_pager_the_wheel_scrolled_off_screen_from_its_painted_count() {
         );
         paint(&mut view, &mut ui, &started, 16);
         // The done pile ends the card, and the paint after the Enter brings the card's last line
-        // to the bottom edge, the page above it: two pages list ten, so the pager still ends a
+        // to the bottom edge, the page above it: two pages list twenty, so the pager still ends a
         // longer pile, and the oldest entry ends a shorter one.
-        let card_end = if count > 10 {
+        let card_end = if count > 20 {
             pager_row(&ui)
         } else {
             ui.interactions
@@ -3668,5 +3672,87 @@ fn delegation_pages_reset_when_the_parent_turn_moves_or_the_section_closes() {
     assert!(
         !draw(&snapshot, &mut view),
         "a selection leaving the card closes the pages"
+    );
+}
+
+#[test]
+fn enter_and_click_reopen_closed_launched_peer_and_skip_inert_entries() {
+    let (mut snapshot, _) = prior_children_snapshot(0);
+    let base = snapshot.now;
+    let row0 = &mut std::sync::Arc::make_mut(
+        &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+    )[0];
+    let card = row0.as_agent_mut().unwrap();
+    card.prompt = Some("coordinate".to_owned());
+    card.user_turn_started_at = Some(base);
+    card.sub_agents.clear();
+    card.launched = vec![
+        serde_json::from_value(serde_json::json!({
+            "starts": {"kind": "profile", "name": "reviewer"},
+            "description": "review parser",
+            "launches": ["l-reopen"],
+            "at": base - Duration::from_secs(600),
+            "finished_at": base - Duration::from_secs(60),
+            "prior_turn": false,
+            "verdict": "success",
+            "reopen_session": "peer-sess-1",
+            "pr": {"pr": "unread"},
+        }))
+        .unwrap(),
+        serde_json::from_value(serde_json::json!({
+            "starts": {"kind": "profile", "name": "gone"},
+            "description": "missing cwd",
+            "launches": ["l-gone"],
+            "at": base - Duration::from_secs(900),
+            "finished_at": base - Duration::from_secs(120),
+            "prior_turn": false,
+            "verdict": "success",
+            "reopen_session": null,
+            "pr": {"pr": "unread"},
+        }))
+        .unwrap(),
+        serde_json::from_value(serde_json::json!({
+            "starts": {"kind": "team", "name": "forge"},
+            "launches": ["l-team"],
+            "at": base - Duration::from_secs(1200),
+            "finished_at": base - Duration::from_secs(180),
+            "prior_turn": false,
+            "verdict": "success",
+            "reopen_session": null,
+            "pr": {"pr": "unread"},
+        }))
+        .unwrap(),
+    ];
+    let mut view = ViewState::default();
+    let mut ui = UiState::default();
+    reconcile_selection(&mut view, &snapshot, Some(pane_of(&snapshot, 0)));
+    paint(&mut view, &mut ui, &snapshot, 30);
+
+    // Only the reopenable peer is a cursor stop; closed non-reopenable solo and closed team
+    // are skipped.
+    assert_eq!(
+        view.entry_stops(&snapshot, 0),
+        vec![EntryCursor::ReopenSubAgent("peer-sess-1".to_owned())]
+    );
+    handle_key(KeyAction::Down, &mut view, &mut ui, &snapshot);
+    assert_eq!(
+        view.entry_cursor,
+        Some(EntryCursor::ReopenSubAgent("peer-sess-1".to_owned()))
+    );
+    let enter_outcome = handle_key(KeyAction::Enter, &mut view, &mut ui, &snapshot);
+    assert_eq!(
+        enter_outcome.effects,
+        vec![InputEffect::ReopenSubAgent("peer-sess-1".to_owned())]
+    );
+
+    // Clicking the reopenable peer produces ReopenSubAgent too.
+    let pos = ui
+        .interactions
+        .line_for_target(&HitTarget::ReopenSubAgent("peer-sess-1".to_owned()))
+        .expect("reopenable launched peer hit target");
+    let click_outcome = handle_mouse_click(pos.0, pos.1, &mut view, &mut ui, &snapshot);
+    assert_eq!(
+        click_outcome.effects,
+        vec![InputEffect::ReopenSubAgent("peer-sess-1".to_owned())]
     );
 }

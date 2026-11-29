@@ -72,12 +72,12 @@ pub(super) enum CardSlot {
     Gauge,
     Tokens,
     Cache,
-    /// The in-flight children with their cost, armed waits, live launched entries, and
-    /// unfinished bookings, each counted; with nothing in flight, the done title on a card
-    /// that opens it, and empty otherwise.
+    /// The current round's subagents (with every child's cost), armed waits, the current
+    /// round's launched entries, and unfinished bookings, each counted; with the current
+    /// round empty, the done title on a card that opens it, and empty otherwise.
     Delegation,
-    /// Every in-flight entry, the paged finished entries, and the `▸ +N done` /
-    /// `+M more` line over the finished entries still hidden.
+    /// Working entries, the current round's first ten finished entries, any paged finished
+    /// entries, and the `▸ +N done` / `+M more` line over the finished entries still hidden.
     DelegationEntries,
     /// The booked line alone, on a shape without `Delegation` whose card holds an
     /// unfinished booked plan.

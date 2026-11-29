@@ -718,7 +718,7 @@ impl ViewState {
     /// Drop the delegation pages of every card that no longer resolves with pages shown:
     /// its row gone from the visible roster, its section closed by a pin or by the
     /// selection leaving, no finished entry left, or the parent's user turn moved, which
-    /// a card with nothing in flight still shows its first page through.
+    /// a card with an empty current round still shows its first page through.
     pub(super) fn prune_delegation_pages(&mut self, snapshot: &SidebarSnapshot) {
         if self.toggles.delegation_pages.is_empty() {
             return;

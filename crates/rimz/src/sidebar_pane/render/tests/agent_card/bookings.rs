@@ -154,7 +154,7 @@ fn every_booking_state_draws_in_band_order_and_pages_its_finished_entries() {
         "▷ writer · document the lane readers",
         "after forge#lane-readers",
         "– coder · try the parser",
-        "ended 10m ago · no PR",
+        "no PR",
         "▷ writer · document the language",
         "pr[workflow-language]: #1640 open",
         "▷ coder ",
@@ -199,14 +199,21 @@ fn every_booking_state_draws_in_band_order_and_pages_its_finished_entries() {
     ] {
         assert!(!entries.contains(name), "{name}: {text}");
     }
-    let runtime = text
-        .lines()
-        .find(|line| line.contains("ended 10m ago"))
-        .unwrap();
+    let spike_at = line_of("– coder · try the parser");
     assert!(
-        runtime.trim_end_matches('▐').trim_end().ends_with("30m"),
-        "frozen at the end: {runtime}"
+        lines[spike_at]
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("no PR"),
+        "PR reading pins right on the one-line ended entry: {}",
+        lines[spike_at]
     );
+    assert!(
+        lines[spike_at + 1].contains("▷ writer · document the language"),
+        "ended booking has no second line: {}",
+        lines[spike_at + 1]
+    );
+    assert!(!text.contains("ended 10m ago"), "{text}");
 
     let cost_rolls = CostRolls::default();
     let pages = all_paged(&snapshot);
@@ -237,7 +244,7 @@ fn every_booking_state_draws_in_band_order_and_pages_its_finished_entries() {
     let mut from = paged.find("once at 2026-11-14 03:00").unwrap();
     for needle in [
         "– coder · fix the store",
-        "ended 5m ago · #1630 merged",
+        "#1630 merged",
         "spike the old parser",
     ] {
         let at = paged[from..]
@@ -245,6 +252,7 @@ fn every_booking_state_draws_in_band_order_and_pages_its_finished_entries() {
             .unwrap_or_else(|| panic!("{needle:?} newest finish first:\n{paged}"));
         from += at + needle.len();
     }
+    assert!(!paged.contains("ended 5m ago"), "{paged}");
     assert!(!paged.contains("▸ +"), "{paged}");
 }
 
@@ -562,9 +570,9 @@ fn a_sibling_still_starting_reads_starting_in_the_after_text() {
     assert!(!text.contains("after forge"), "{text}");
 }
 
-/// A fire whose launch has no row yet and no end stamp reads `starting`, never `ended`.
+/// A fire whose launch has no row yet and no end stamp reads `▷ coder · starting` on one line.
 #[test]
-fn a_starting_fire_reads_starting_on_its_second_line() {
+fn a_starting_fire_reads_starting_on_its_one_line() {
     let theme = Theme::fixed(false);
     let mut plan = pick(&["spike"]);
     let BookingState::Fired(fire) = &mut plan[0].state else {
@@ -574,13 +582,13 @@ fn a_starting_fire_reads_starting_on_its_second_line() {
     fire.pr = BookingPr::Unread;
     fire.starting = true;
     let snapshot = planner_snapshot(plan, 60);
-    let text = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 46)).join("\n");
-    let entry = text
-        .find("coder · try the parser")
-        .expect("the entry is drawn");
-    let second = text[entry..].lines().nth(1).unwrap();
-    let second = second.trim_start_matches('▌').trim_start();
-    assert!(second.starts_with("starting"), "{text}");
+    let lines = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 46));
+    let text = lines.join("\n");
+    let at = lines
+        .iter()
+        .position(|line| line.contains("▷ coder · starting"))
+        .unwrap_or_else(|| panic!("starting booking line missing:\n{text}"));
+    assert_eq!(at, lines.len() - 1, "starting booking is one line:\n{text}");
     assert!(!text.contains("ended"), "{text}");
 }
 
@@ -737,4 +745,166 @@ fn a_running_team_booking_clips_its_lane_and_keeps_its_stage() {
             "{width}: {line}"
         );
     }
+}
+
+#[test]
+fn ended_and_starting_fired_bookings_draw_one_line_and_brighten_when_depended_on() {
+    let theme = Theme::fixed(false);
+
+    // 1. Fired starting booking: one line `▷ coder · starting`, no `ended`.
+    let mut starting_plan = pick(&["spike"]);
+    if let BookingState::Fired(fire) = &mut starting_plan[0].state {
+        fire.ended_at = None;
+        fire.pr = BookingPr::Unread;
+        fire.starting = true;
+    }
+    let start_snap = planner_snapshot(starting_plan, 60);
+    let start_lines = line_texts(&group_lines_at_width(&start_snap, &theme, 0, 46));
+    let start_idx = start_lines
+        .iter()
+        .position(|line| line.contains("▷ coder · starting"))
+        .unwrap_or_else(|| {
+            panic!(
+                "starting booking must be one line:\n{}",
+                start_lines.join("\n")
+            )
+        });
+    assert_eq!(
+        start_idx,
+        start_lines.len() - 1,
+        "no second line under starting booking:\n{}",
+        start_lines.join("\n")
+    );
+    assert!(!start_lines.join("\n").contains("ended"));
+
+    // 2. Fired ended booking in-flight with `depended_on: true`: one line, BOTH text and
+    // right-side reading (`no PR`) take `theme.body()`.
+    let ended_snap = planner_snapshot(plan_with_an_ended_upstream(), 60);
+    let ended_raw = group_lines_at_width(&ended_snap, &theme, 0, 60);
+    let ended_lines = line_texts(&ended_raw);
+    let ended_text = ended_lines.join("\n");
+    assert!(
+        !ended_text.contains("ended 53m ago") && !ended_text.contains("ended 10m ago"),
+        "ended age text is gone:\n{ended_text}"
+    );
+    let dep_idx = ended_lines
+        .iter()
+        .position(|line| line.contains("– team forge#lane-readers"))
+        .unwrap_or_else(|| panic!("missing depended-on ended team:\n{ended_text}"));
+    assert!(
+        ended_lines[dep_idx]
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("no PR"),
+        "{}",
+        ended_lines[dep_idx]
+    );
+    assert!(
+        !ended_lines
+            .get(dep_idx + 1)
+            .is_some_and(|line| line.starts_with("▌      ")),
+        "no second line under ended booking:\n{ended_text}"
+    );
+    let dep_pr_span = ended_raw[dep_idx]
+        .spans
+        .iter()
+        .find(|s| s.content == "no PR")
+        .unwrap();
+    assert_eq!(
+        dep_pr_span.style.fg,
+        theme.body().fg,
+        "depended-on reading takes body tone"
+    );
+
+    // 3. Un-depended ended booking (`spike`): one line, muted text and muted `no PR`.
+    let spike_idx = ended_lines
+        .iter()
+        .position(|line| line.contains("– coder · try the parser"))
+        .unwrap_or_else(|| panic!("missing spike:\n{ended_text}"));
+    assert!(
+        ended_lines[spike_idx]
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("no PR"),
+        "{}",
+        ended_lines[spike_idx]
+    );
+    let spike_pr_span = ended_raw[spike_idx]
+        .spans
+        .iter()
+        .find(|s| s.content == "no PR")
+        .unwrap();
+    assert_eq!(spike_pr_span.style.fg, theme.muted().fg);
+    let spike_desc_span = ended_raw[spike_idx]
+        .spans
+        .iter()
+        .find(|s| s.content == "try the parser")
+        .unwrap();
+    assert_eq!(spike_desc_span.style.fg, theme.muted().fg);
+
+    // 4. Paged finished booking (`landed`) with merged PR: one line, `#1630 merged` pinned right.
+    let landed_snap = planner_snapshot(pick(&["landed"]), 60);
+    let landed_lines = line_texts(&group_lines_at_width(&landed_snap, &theme, 0, 54));
+    let landed_idx = landed_lines
+        .iter()
+        .position(|line| line.contains("– coder · fix the store"))
+        .unwrap_or_else(|| panic!("missing landed:\n{}", landed_lines.join("\n")));
+    assert!(
+        landed_lines[landed_idx]
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("#1630 merged"),
+        "{}",
+        landed_lines[landed_idx]
+    );
+    assert_eq!(
+        landed_idx,
+        landed_lines.len() - 1,
+        "paged finished booking is one line:\n{}",
+        landed_lines.join("\n")
+    );
+
+    // 5. Ended booking with unread PR and no `ended_at`: empty right side.
+    let mut bare_plan = pick(&["landed"]);
+    if let BookingState::Fired(fire) = &mut bare_plan[0].state {
+        fire.pr = BookingPr::Unread;
+        fire.ended_at = None;
+    }
+    let bare_snap = planner_snapshot(bare_plan, 60);
+    let bare_line = line_texts(&group_lines_at_width(&bare_snap, &theme, 0, 54))
+        .into_iter()
+        .find(|line| line.contains("– coder · fix the store"))
+        .unwrap();
+    assert_eq!(
+        bare_line
+            .trim_start_matches('▌')
+            .trim_end_matches('▐')
+            .trim(),
+        "– coder · fix the store"
+    );
+
+    // 6. Drop width ± 1 for one-line ended booked launch with PR reading pinned right.
+    let drawn = |width: usize| {
+        line_texts(&group_lines_at_width(&landed_snap, &theme, 0, width))
+            .into_iter()
+            .find(|line| line.contains("– coder"))
+            .unwrap()
+            .trim_start_matches('▌')
+            .trim_end_matches('▐')
+            .trim()
+            .to_owned()
+    };
+    let drop = (26..60)
+        .find(|&width| drawn(width).contains("coder · f"))
+        .unwrap();
+    assert!(
+        drawn(drop + 1).contains("coder · fi"),
+        "{}",
+        drawn(drop + 1)
+    );
+    let below = drawn(drop - 1);
+    assert!(
+        below.starts_with("– coder") && below.ends_with("#1630 merged") && !below.contains('·'),
+        "below drop width omits headline and seam: {below:?}"
+    );
 }

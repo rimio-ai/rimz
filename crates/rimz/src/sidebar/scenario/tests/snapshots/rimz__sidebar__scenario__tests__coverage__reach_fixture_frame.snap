@@ -14,14 +14,14 @@ expression: rendered
 ▌  approve firewall rule change                      ▐
 ▌  ▣ ━━━━━━━━━━━━╺━╺───────────────────── 23.0% ◔ 24m▐
 ▌  ▤ 236k · ◌ 203k ◍ 23k ↘ 9k ↗ 29k                  ▐
-▌  ⧉ subagents (1)                              $0.46▐
+▌  ⧉ subagents (2)                              $0.46▐
 ▌    ⠁ Plan · run focused nextest               $0.12▐
 ▌      ▤ 18k · Haiku · xhigh                       3m▐
-▌    ▸ +1 done                                       ▐
+▌    ✓ Explore · audit auth watcher changes     $0.34▐
 ▎⢄ pi-2 · GPT 5.5 · xhigh · 272k                $6.24🮇
 ▎  debug jump-host DNS                               🮇
 ▎  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╺━─── 92.0% ◕ 51m🮇
-▎  ⧉ subagents (1)                                   🮇
+▎  ⧉ subagents (2)                                   🮇
 ▎⏸︎ claude-2 · Opus 4.8 · xhigh · 1M            $10.76🮇
 
  ─── Claude ──── Codex ──── Pi ──── Open Code ───────

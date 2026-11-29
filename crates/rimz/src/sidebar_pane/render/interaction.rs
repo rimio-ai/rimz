@@ -11,9 +11,10 @@ use crate::sidebar_pane::view::BodyFilter;
 pub(in crate::sidebar_pane) enum HitTarget {
     Row(usize),
     SubAgentPane(crate::ids::PaneId),
-    /// A paneless reopenable launched child; activating it runs `rimz agents resume <id>`.
+    /// A paneless reopenable launched child or closed reopenable launched agent; activating
+    /// it runs `rimz agents resume <id>`.
     ReopenSubAgent(String),
-    /// The `▸ +N done` / `+M more` line of an open delegation section: shows five
+    /// The `▸ +N done` / `+M more` line of an open delegation section: shows ten
     /// more of its finished entries. `pages` is the record activating it stores, read from
     /// the paint that drew it.
     PageDelegation {

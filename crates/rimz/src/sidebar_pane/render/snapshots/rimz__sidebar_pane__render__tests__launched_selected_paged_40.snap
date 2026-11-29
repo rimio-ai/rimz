@@ -14,13 +14,13 @@ expression: screen
 ▌  Split the store                     ▐
 ▌  ▣ ╸───────────────────────────  1.0%▐
 ▌  ▤ 0                                 ▐
-▌  ▶ 2                                 ▐
+▌  ▶ 3                                 ▐
 ▌    ⣾ coder#feat-x · store refac   25m▐
 ▌    ⣾ team forge#lane… · ◉ Build    3h▐
-▌    – reviewer · review the parser    ▐
-▌      ended 10m ago · #12 open     30m▐
-▌    – writer · document the lanes     ▐
-▌      ended 2h ago                  2h▐
+▌    ✓ reviewer · review the p #12 open▐
+▌    – writer · document the lane    2h▐
+
+
 
 
 

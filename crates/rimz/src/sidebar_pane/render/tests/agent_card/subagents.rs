@@ -50,8 +50,7 @@ fn child_headlines_are_muted_exactly_when_the_entry_has_no_live_pane() {
         let metadata = block
             .lines
             .iter()
-            .position(|line| line.to_string().contains("Haiku"))
-            .unwrap();
+            .position(|line| line.to_string().contains("Haiku"));
         let target_kind = |line| match block.interactions.target_at(1, line as u16) {
             Some(HitTarget::SubAgentPane(_)) => "pane",
             Some(HitTarget::ReopenSubAgent(_)) => "reopen",
@@ -61,7 +60,7 @@ fn child_headlines_are_muted_exactly_when_the_entry_has_no_live_pane() {
             headline.style.fg,
             headline.style.add_modifier.contains(Modifier::ITALIC),
             target_kind(line_index),
-            target_kind(metadata),
+            metadata.map(target_kind),
         ));
         let inert = !live && (native || !reopenable);
         let expected_fg = if inert {
@@ -78,7 +77,13 @@ fn child_headlines_are_muted_exactly_when_the_entry_has_no_live_pane() {
         } else {
             "none"
         };
-        expected.push((expected_fg, error, expected_target, expected_target));
+        let finished = matches!(status, AgentStatus::Success | AgentStatus::Failed);
+        expected.push((
+            expected_fg,
+            error,
+            expected_target,
+            (!finished).then_some(expected_target),
+        ));
     }
     assert_eq!(actual, expected);
 }
@@ -206,14 +211,12 @@ fn fast_child_snapshot(status: AgentStatus, stalled: bool) -> SidebarSnapshot {
 }
 
 #[test]
-fn fast_child_bolt_is_bold_and_still_in_every_status_and_absent_without_a_model() {
+fn fast_child_bolt_is_bold_and_still_while_working_and_absent_without_a_model_or_when_finished() {
     for no_color in [false, true] {
         let theme = Theme::fixed(no_color);
         for (status, stalled) in [
             (AgentStatus::Running, false),
             (AgentStatus::Idle, false),
-            (AgentStatus::Success, false),
-            (AgentStatus::Failed, false),
             (AgentStatus::Failed, true),
         ] {
             let snapshot = fast_child_snapshot(status, stalled);
@@ -242,6 +245,15 @@ fn fast_child_bolt_is_bold_and_still_in_every_status_and_absent_without_a_model(
                 assert_eq!(bolt.style.add_modifier, expected.add_modifier);
                 assert_eq!(bolt.style.sub_modifier, expected.sub_modifier);
             }
+        }
+        for status in [AgentStatus::Success, AgentStatus::Failed] {
+            let snapshot = fast_child_snapshot(status, false);
+            assert!(
+                !group_lines_paged(&snapshot, &theme, 0)
+                    .iter()
+                    .any(|line| line.to_string().contains(theme.glyph(GlyphRole::CardFast))),
+                "finished {status:?} drops its second line and fast bolt"
+            );
         }
         let mut snapshot = fast_child_snapshot(AgentStatus::Running, false);
         fast_children_mut(&mut snapshot)[0].model = None;
@@ -405,7 +417,7 @@ fn fast_child_adds_no_animation_cadence_at_rest_or_while_running() {
 }
 
 #[test]
-fn child_compaction_count_uses_the_child_record_for_live_and_finished_entries() {
+fn child_compaction_count_uses_the_child_record_while_working_and_drops_when_finished() {
     for status in [AgentStatus::Running, AgentStatus::Success] {
         for count in [0, 1, 12] {
             let mut parent = agent("parent", "claude", AgentStatus::Running, None, None, None);
@@ -426,12 +438,19 @@ fn child_compaction_count_uses_the_child_record_for_live_and_finished_entries() 
             let snapshot = snapshot_with(vec![parent, child]);
             let theme = Theme::fixed(false);
             let lines = group_lines_paged(&snapshot, &theme, 0);
+            let glyph = theme.glyph(GlyphRole::TokensCompaction);
+            if status == AgentStatus::Success {
+                assert!(
+                    !lines.iter().any(|line| line.to_string().contains("Haiku")),
+                    "finished child omits its second line and compaction count"
+                );
+                continue;
+            }
             let metadata = lines
                 .iter()
                 .find(|line| line.to_string().contains("Haiku"))
                 .unwrap();
             let text = metadata.to_string();
-            let glyph = theme.glyph(GlyphRole::TokensCompaction);
             assert_eq!(
                 text.contains(glyph),
                 count > 0,
@@ -569,12 +588,12 @@ fn child_type_uses_its_own_provider_tone_and_keeps_the_model_muted() {
 }
 
 #[test]
-fn completed_compactions_keep_an_otherwise_metadata_free_finished_child_second_line() {
+fn completed_compactions_keep_an_otherwise_metadata_free_working_child_second_line() {
     let parent = agent("parent", "claude", AgentStatus::Running, None, None, None);
     let mut child = agent(
         "child",
         "claude",
-        AgentStatus::Success,
+        AgentStatus::Running,
         None,
         None,
         Some("Explore"),
@@ -772,7 +791,6 @@ fn child_clock_uses_muted_runtime_until_quiet_and_the_configured_stall_scale() {
         (AgentStatus::Running, 2_400, 1_800, "◉ 40m"),
         (AgentStatus::Paused, 480, 1_800, "   1h"),
         (AgentStatus::Waiting, 480, 1_800, "   1h"),
-        (AgentStatus::Success, 480, 1_800, "   1h"),
     ] {
         child.status = status;
         child.last_activity = fixed_now() - Duration::from_secs(quiet);
@@ -804,6 +822,17 @@ fn child_clock_uses_muted_runtime_until_quiet_and_the_configured_stall_scale() {
             assert_eq!(slot.style.fg, theme.alarm(Modifier::empty()).fg);
         }
     }
+    child.status = AgentStatus::Success;
+    child.last_activity = fixed_now() - Duration::from_secs(480);
+    let snapshot = snapshot_with(vec![parent, child]);
+    let lines = line_texts(&group_lines_paged(&snapshot, &Theme::fixed(false), 0));
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("Haiku") || line.contains("1h")),
+        "finished child omits metadata and runtime:\n{}",
+        lines.join("\n")
+    );
 }
 
 #[test]
@@ -1152,7 +1181,7 @@ fn pin_delegation(ui: &mut ViewState, row: &SidebarRow, open: bool) {
 }
 
 #[test]
-fn delegation_lists_in_flight_children_and_pages_every_finished_one_behind_the_done_line() {
+fn delegation_lists_current_round_children_and_pages_prior_ones_behind_the_done_line() {
     let mut parent = agent(
         "parent",
         "claude",
@@ -1164,8 +1193,9 @@ fn delegation_lists_in_flight_children_and_pages_every_finished_one_behind_the_d
     parent.user_turn_started_at = Some(fixed_now() - Duration::from_secs(3_600));
     let mut agents = vec![parent];
     // Spawn order task-0..task-8, all inside the parent's turn. task-1 and
-    // task-4 still run; seven finished out of spawn order and wait behind the
-    // done line with the prior-turn child.
+    // task-4 still run; seven finished out of spawn order and list unasked
+    // below the waits (up to ten), while the prior-turn child waits behind
+    // the done line.
     let landed_secs_ago = [300, 0, 60, 780, 0, 600, 1_200, 180, 420];
     for (index, ago) in landed_secs_ago.into_iter().enumerate() {
         let running = matches!(index, 1 | 4);
@@ -1190,8 +1220,8 @@ fn delegation_lists_in_flight_children_and_pages_every_finished_one_behind_the_d
         child.subagent_cost_usd = Some(0.10);
         agents.push(child);
     }
-    // Finished before the parent's turn: retained by the projection and paged with
-    // the other finished children, and like them uncounted while its cost prices the line.
+    // Finished before the parent's turn: retained by the projection and paged behind the
+    // done line, uncounted in the current round while its cost still prices the line.
     let mut prior = agent(
         "child-prior",
         "claude",
@@ -1248,9 +1278,9 @@ fn delegation_lists_in_flight_children_and_pages_every_finished_one_behind_the_d
         let rendered =
             snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &UiState::default(), 54, 44);
         assert!(
-            rendered.lines().any(|line| line.contains("subagents (2)")
+            rendered.lines().any(|line| line.contains("subagents (9)")
                 && line.trim_end_matches(['▐', ' ']).ends_with(" $5.90")),
-            "the line counts the in-flight children and prices every child:\n{rendered}"
+            "the line counts every current-round child and prices every child:\n{rendered}"
         );
         assert!(!rendered.contains("task-prior"), "{rendered}");
         assert_snapshot(name, rendered.clone());
@@ -1272,7 +1302,13 @@ fn delegation_lists_in_flight_children_and_pages_every_finished_one_behind_the_d
     };
     assert_eq!(section_line(selected), section_line(unselected));
     assert_eq!(section_line(selected), section_line(closed));
-    assert_eq!(entries(selected), ["task-1", "task-4"]);
+    assert_eq!(
+        entries(selected),
+        [
+            "task-1", "task-4", "task-2", "task-7", "task-0", "task-8", "task-5", "task-3",
+            "task-6",
+        ]
+    );
     let position = |screen: &str, needle: &str| {
         screen
             .lines()
@@ -1280,69 +1316,52 @@ fn delegation_lists_in_flight_children_and_pages_every_finished_one_behind_the_d
             .unwrap_or_else(|| panic!("{needle} in\n{screen}"))
     };
     assert!(position(selected, "task-4") < position(selected, "deploy"));
-    assert!(position(selected, "deploy") < position(selected, "▸ +8 done"));
+    assert!(position(selected, "deploy") < position(selected, "task-2"));
+    assert!(position(selected, "task-6") < position(selected, "▸ +1 done"));
     for screen in [unselected, closed] {
         assert!(entries(screen).is_empty(), "{screen}");
         assert!(!screen.contains("▸ +"), "{screen}");
     }
-    // Each page shows the next five finished children, newest finish first, under the
-    // in-flight entries and the waits.
-    for (pages, listed, line) in [
-        (
-            1,
-            vec![
-                "task-1", "task-4", "task-2", "task-7", "task-0", "task-8", "task-5",
-            ],
-            Some("▸ +3 more"),
-        ),
-        (
-            2,
-            vec![
-                "task-1",
-                "task-4",
-                "task-2",
-                "task-7",
-                "task-0",
-                "task-8",
-                "task-5",
-                "task-3",
-                "task-6",
-                "task-prior",
-            ],
-            None,
-        ),
-    ] {
-        let ui = ViewState {
-            selected_index: Some(0),
-            toggles: PresentationToggles {
-                delegation_pages: std::collections::BTreeMap::from([paged(row, pages)]),
-                ..Default::default()
-            },
+    // Paging brings in the prior-turn child and removes the pager line.
+    let ui = ViewState {
+        selected_index: Some(0),
+        toggles: PresentationToggles {
+            delegation_pages: std::collections::BTreeMap::from([paged(row, 1)]),
             ..Default::default()
-        };
-        let rendered =
-            snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &UiState::default(), 54, 60);
-        assert_eq!(entries(&rendered), listed, "{pages} pages:\n{rendered}");
-        assert!(position(&rendered, "deploy") < position(&rendered, "task-2"));
-        match line {
-            Some(line) => assert!(
-                position(&rendered, "task-5") < position(&rendered, line),
-                "{rendered}"
-            ),
-            None => assert!(
-                !rendered.contains("more") && !rendered.contains("▸ +"),
-                "{rendered}"
-            ),
-        }
-        for removed in ["more finished", "earlier", "later", "more ended"] {
-            assert!(!rendered.contains(removed), "{removed}:\n{rendered}");
-        }
+        },
+        ..Default::default()
+    };
+    let rendered =
+        snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &UiState::default(), 54, 60);
+    assert_eq!(
+        entries(&rendered),
+        [
+            "task-1",
+            "task-4",
+            "task-2",
+            "task-7",
+            "task-0",
+            "task-8",
+            "task-5",
+            "task-3",
+            "task-6",
+            "task-prior",
+        ],
+        "1 page:\n{rendered}"
+    );
+    assert!(position(&rendered, "deploy") < position(&rendered, "task-2"));
+    assert!(
+        !rendered.contains("more") && !rendered.contains("▸ +"),
+        "{rendered}"
+    );
+    for removed in ["more finished", "earlier", "later", "more ended"] {
+        assert!(!rendered.contains(removed), "{removed}:\n{rendered}");
     }
 }
 
 #[test]
-fn render_selected_card_keeps_finished_metadata_and_frozen_runtime() {
-    // Finished and running children keep metadata and plain runtime, not a landed age.
+fn render_selected_card_keeps_working_metadata_and_draws_finished_on_one_line() {
+    // Working children keep metadata and runtime; finished children draw one line with cost only.
     let mut parent = agent(
         "claude-1",
         "claude",
@@ -1403,8 +1422,8 @@ fn render_selected_card_keeps_finished_metadata_and_frozen_runtime() {
     );
 
     assert!(
-        rendered.contains("⧉ subagents (1)"),
-        "the line counts the running child alone:\n{rendered}"
+        rendered.contains("⧉ subagents (2)"),
+        "the line counts every current-round child:\n{rendered}"
     );
     assert!(
         rendered.contains("Explore · locate the render seam"),
@@ -1425,7 +1444,7 @@ fn render_selected_card_keeps_finished_metadata_and_frozen_runtime() {
         "a reasoning child wears the thinking head:\n{rendered}"
     );
     assert!(
-        rendered.contains("◇  3k · Haiku 4.5"),
+        rendered.contains("◇ 3k · Haiku 4.5"),
         "the running child carries its token spend and model:\n{rendered}"
     );
     assert!(
@@ -1434,22 +1453,12 @@ fn render_selected_card_keeps_finished_metadata_and_frozen_runtime() {
             .any(|line| line.contains("Haiku 4.5") && line.ends_with("  <1m▐")),
         "the running child reads plain sub-minute runtime:\n{rendered}"
     );
+    let section = &rendered[rendered.find("⧉ subagents").unwrap()..];
     assert!(
-        rendered
-            .lines()
-            .any(|line| line.contains("▤ 12k · Opus 4.8") && line.contains("· high")),
-        "the finished child retains exact metadata:\n{rendered}"
+        !section.contains("Opus 4.8") && !section.contains("↻ 2") && !section.contains("12k"),
+        "the finished child drops its metadata line:\n{rendered}"
     );
-    let finished_line = rendered
-        .lines()
-        .find(|line| line.contains("▤ 12k"))
-        .expect("finished child metadata line");
-    assert!(finished_line.contains("↻ 2"), "{finished_line}");
-    assert!(
-        finished_line.ends_with("   1m▐"),
-        "the finished child's frozen runtime pins right on line 2:\n{rendered}"
-    );
-    // Both metadata-bearing children render a second line.
+    // Only the working child renders a second line.
     let subagent_metadata_rows = rendered
         .lines()
         .filter(|line| {
@@ -1461,8 +1470,8 @@ fn render_selected_card_keeps_finished_metadata_and_frozen_runtime() {
         })
         .count();
     assert_eq!(
-        subagent_metadata_rows, 2,
-        "both metadata-bearing children carry a token row:\n{rendered}"
+        subagent_metadata_rows, 1,
+        "only the working child carries a token row:\n{rendered}"
     );
     assert_snapshot("subagent_two_line_entry", rendered);
 }
@@ -1519,7 +1528,7 @@ fn launched_subagent_renders_profile_cost_and_parent_rollup() {
     });
     child.context = Some(child_context);
 
-    let snapshot = snapshot_with(vec![parent, child]);
+    let snapshot = snapshot_with(vec![parent.clone(), child.clone()]);
     let rendered = snapshot_to_screen_with_alert_and_ui(
         &snapshot,
         None,
@@ -1544,19 +1553,33 @@ fn launched_subagent_renders_profile_cost_and_parent_rollup() {
         "the child cost pins on its line:\n{rendered}"
     );
     assert!(
-        rendered.lines().any(|line| line.contains("⧉ subagents ")
-            && line
-                .trim_end_matches(['▐', '🮇', ' '])
-                .ends_with("✓ done (1)  $0.42")),
-        "the done title prices the finished child after its count:\n{rendered}"
+        rendered.lines().any(|line| line.contains("⧉ subagents (1)")
+            && line.trim_end_matches(['▐', '🮇', ' ']).ends_with("$0.42")),
+        "the section line counts and prices the current-round finished child:\n{rendered}"
     );
     assert!(
-        rendered.contains("▤ 12k"),
-        "the child metadata prefers window occupancy over session tokens:\n{rendered}"
+        !rendered.contains("▤ 12k"),
+        "a finished child omits its token metadata line:\n{rendered}"
     );
     assert!(
         rendered.lines().any(|line| line.contains("$0.52")),
         "the parent cost includes delegated spend:\n{rendered}"
+    );
+
+    // While working, the child metadata prefers window occupancy over session tokens.
+    child.status = AgentStatus::Running;
+    let working_snapshot = snapshot_with(vec![parent, child]);
+    let working = snapshot_to_screen_with_alert_and_ui(
+        &working_snapshot,
+        None,
+        &paged_view(&working_snapshot, 0),
+        &UiState::default(),
+        60,
+        20,
+    );
+    assert!(
+        working.contains("▤ 12k"),
+        "the working child metadata prefers window occupancy over session tokens:\n{working}"
     );
 }
 
@@ -1714,33 +1737,39 @@ fn waits_keep_the_line_and_entries_without_a_current_child() {
 }
 
 #[test]
-fn resting_unreached_cards_count_and_price_only_an_in_flight_current_child() {
-    for (status, running) in [
-        (AgentStatus::Idle, true),
-        (AgentStatus::Success, true),
-        (AgentStatus::Success, false),
+fn resting_unreached_cards_count_and_price_current_round_children_until_prior_turn() {
+    for (status, running, prior_turn, expected) in [
+        (AgentStatus::Idle, true, false, true),
+        (AgentStatus::Success, true, false, true),
+        (AgentStatus::Success, false, false, true),
+        (AgentStatus::Success, false, true, false),
     ] {
         let mut snapshot = prior_turn_child_snapshot(status);
         let row = &mut std::sync::Arc::make_mut(
             &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
         )[0];
         let card = row.as_agent_mut().unwrap();
-        card.sub_agents[0].prior_turn = false;
+        card.sub_agents[0].prior_turn = prior_turn;
         if running {
             card.sub_agents[0].status = AgentStatus::Running;
             card.sub_agents[0].finished_at = None;
         }
         let lines = line_texts(&group_lines(&snapshot, &Theme::fixed(false), usize::MAX));
         let text = lines.join("\n");
-        // A child finished in the current turn leaves the line and its spend with it.
+        // A current-round child stays counted and priced on the resting card until the
+        // next prompt retires it to an earlier round.
         assert_eq!(
             lines
                 .iter()
                 .any(|line| line.contains("⧉ subagents (1)") && line.contains("$0.42")),
-            running,
-            "{status:?}:\n{text}"
+            expected,
+            "{status:?} running={running} prior_turn={prior_turn}:\n{text}"
         );
-        assert_eq!(text.contains('⧉'), running, "{status:?}:\n{text}");
+        assert_eq!(
+            text.contains('⧉'),
+            expected,
+            "{status:?} running={running} prior_turn={prior_turn}:\n{text}"
+        );
         assert!(!text.contains("map sidebar"), "{status:?}:\n{text}");
     }
 }
@@ -1799,9 +1828,9 @@ fn prior_turn_children_do_not_widen_the_entry_grid() {
 }
 
 #[test]
-fn an_open_card_with_nothing_in_flight_lists_its_current_finished_children_unasked() {
-    // Every child finished inside the parent's turn: the open section titles them with
-    // their done count and lists the first page with no activation.
+fn an_open_card_with_only_current_finished_children_keeps_its_round_count_and_lists_them_unasked() {
+    // Every child finished inside the parent's turn: the open section keeps its current
+    // round count and lists them unasked with no pager.
     let mut parent = agent(
         "claude-root",
         "claude",
@@ -1835,18 +1864,18 @@ fn an_open_card_with_nothing_in_flight_lists_its_current_finished_children_unask
     let row = &snapshot.worktree_groups[0].rows[0];
     pin_delegation(&mut ui, row, true);
     let unpaged = snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &pane_ui, 54, 30);
-    assert!(
-        unpaged.contains("⧉ subagents") && unpaged.contains("✓ done (3)"),
-        "{unpaged}"
-    );
-    assert!(!unpaged.contains("subagents ("), "{unpaged}");
+    assert!(unpaged.contains("⧉ subagents (3)"), "{unpaged}");
+    assert!(!unpaged.contains("✓ done"), "{unpaged}");
     assert!(!unpaged.contains("▸ +"), "{unpaged}");
     for index in 0..3 {
         assert!(unpaged.contains(&format!("task-{index}")), "{unpaged}");
     }
     ui.toggles.delegation_pages = std::collections::BTreeMap::from([paged(row, 1)]);
     let text = snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &pane_ui, 54, 30);
-    assert_eq!(text, unpaged, "the first page is the one shown unasked");
+    assert_eq!(
+        text, unpaged,
+        "all current-round children already show unasked"
+    );
 }
 
 #[test]
@@ -1954,8 +1983,10 @@ fn metadata_free_finished_subagent_stays_one_line() {
         "metadata-free completion stays one line:\n{rendered}"
     );
     assert!(
-        lines[child_line].ends_with("   9m $0.42▐") && !lines[child_line].contains('◔'),
-        "with no line 2, frozen runtime pins ahead of cost:\n{rendered}"
+        lines[child_line].ends_with(" $0.42▐")
+            && !lines[child_line].contains("9m")
+            && !lines[child_line].contains('◔'),
+        "finished subagent keeps cost only on line 1, with no runtime:\n{rendered}"
     );
 }
 #[test]
@@ -2529,7 +2560,7 @@ fn prior_child(
 }
 
 #[test]
-fn the_done_title_lists_a_first_page_and_each_activation_shows_five_more_until_none_remain() {
+fn the_done_title_lists_a_first_page_and_each_activation_shows_ten_more_until_none_remain() {
     let mut snapshot = snapshot_with(vec![agent(
         "parent",
         "claude",
@@ -2546,16 +2577,16 @@ fn the_done_title_lists_a_first_page_and_each_activation_shows_five_more_until_n
     let card = row.as_agent_mut().unwrap();
     card.prompt = Some("build feature".to_owned());
     card.user_turn_started_at = Some(base);
-    // 12 prior children with distinct rest instants out of order; newest first they run
-    // p12, p11, ..., p01.
-    card.sub_agents = (1..=12)
+    // 22 prior children with distinct rest instants out of order; newest first they run
+    // p22, p21, ..., p01.
+    card.sub_agents = (1..=22)
         .map(|n| {
             let secs = if n % 2 == 0 { n * 10 } else { n * 10 - 5 };
             let rested = Timestamp::from_second(base.as_second() - 1_000 + secs).unwrap();
             prior_child(
                 &format!("p{n:02}"),
                 &format!("worker-{n:02}"),
-                if n == 11 {
+                if n == 21 {
                     AgentStatus::Failed
                 } else {
                     AgentStatus::Success
@@ -2579,7 +2610,7 @@ fn the_done_title_lists_a_first_page_and_each_activation_shows_five_more_until_n
         (block, text)
     };
     let workers = |text: &[String]| -> Vec<usize> {
-        let mut listed: Vec<(usize, usize)> = (1..=12)
+        let mut listed: Vec<(usize, usize)> = (1..=22)
             .filter_map(|n| {
                 text.iter()
                     .position(|line| line.contains(&format!("worker-{n:02}")))
@@ -2589,13 +2620,13 @@ fn the_done_title_lists_a_first_page_and_each_activation_shows_five_more_until_n
         listed.sort_unstable();
         listed.into_iter().map(|(_, n)| n).collect()
     };
-    // With nothing in flight the first page lists with no activation, so no stored pages
-    // and one stored page draw alike.
+    // With an empty current round the first page lists with no activation, so no stored
+    // pages and one stored page draw alike.
     for (pages, listed, line) in [
-        (0, (8..=12).rev().collect::<Vec<_>>(), Some("▸ +7 more")),
-        (1, (8..=12).rev().collect(), Some("▸ +7 more")),
-        (2, (3..=12).rev().collect(), Some("▸ +2 more")),
-        (3, (1..=12).rev().collect(), None),
+        (0, (13..=22).rev().collect::<Vec<_>>(), Some("▸ +12 more")),
+        (1, (13..=22).rev().collect(), Some("▸ +12 more")),
+        (2, (3..=22).rev().collect(), Some("▸ +2 more")),
+        (3, (1..=22).rev().collect(), None),
     ] {
         let (block, text) = block_at(pages);
         let joined = text.join("\n");
@@ -2604,7 +2635,7 @@ fn the_done_title_lists_a_first_page_and_each_activation_shows_five_more_until_n
             text.iter().any(|line| line.contains("  ⧉ subagents ")
                 && line
                     .trim_end_matches(['▐', '🮇', ' '])
-                    .ends_with("✓ done (12)")),
+                    .ends_with("✓ done (22)")),
             "{pages} pages: the done title counts the whole pile:\n{joined}"
         );
         assert!(!joined.contains("subagents ("), "{pages} pages:\n{joined}");
@@ -2644,7 +2675,7 @@ fn the_done_title_lists_a_first_page_and_each_activation_shows_five_more_until_n
     );
     assert_snapshot("delegation_paged_with_more", paged_screen);
 
-    // A paged prior-turn child shares the current children's grid, and a paneless one that
+    // Paged prior-turn children draw on one line without metadata, and a paneless one that
     // cannot reopen stays inert.
     let mut small = snapshot;
     let small_card =
@@ -2702,19 +2733,15 @@ fn the_done_title_lists_a_first_page_and_each_activation_shows_five_more_until_n
         Some(theme.component(Component::SubagentInert))
     );
     assert!(inert_span.style.add_modifier.contains(Modifier::DIM));
-    let prior_meta = small_text
-        .iter()
-        .find(|line| line.contains("Haiku"))
-        .expect("prior-turn entry metadata line");
-    let current_meta = small_text
-        .iter()
-        .find(|line| line.contains("Opus 4.8"))
-        .expect("current entry metadata line");
-    let column = |line: &str, needle: &str| line.find(needle).map(|at| line[..at].chars().count());
-    assert_eq!(
-        column(prior_meta, "Haiku"),
-        column(current_meta, "Opus 4.8"),
-        "one grid: {prior_meta:?} vs {current_meta:?}"
+    assert!(
+        !small_text.iter().any(|line| line.contains("Haiku")),
+        "finished prior-turn entries omit their second line:\n{}",
+        small_text.join("\n")
+    );
+    assert!(
+        small_text.iter().any(|line| line.contains("Opus 4.8")),
+        "working entry keeps its metadata line:\n{}",
+        small_text.join("\n")
     );
     paged_view.toggles.delegation_pages = small_map;
     let small_screen = snapshot_to_screen_with_alert_and_ui(
@@ -3019,7 +3046,7 @@ fn card_heights_hold_across_pages_and_in_flight_flips() {
     let card = row.as_agent_mut().unwrap();
     card.prompt = Some("build feature".to_owned());
     card.user_turn_started_at = Some(base);
-    card.sub_agents = (1..=7)
+    card.sub_agents = (1..=12)
         .map(|n| {
             prior_child(
                 &format!("p{n}"),
@@ -3090,7 +3117,7 @@ fn card_heights_hold_across_pages_and_in_flight_flips() {
     assert_eq!(
         first_page,
         in_flight + 8,
-        "five two-line entries above the pager replace the running child's two lines"
+        "ten one-line entries above the pager replace the running child's two lines"
     );
     assert_eq!(
         warm(&mut height, &snapshot, &view, "the last child finishing"),
@@ -3102,8 +3129,8 @@ fn card_heights_hold_across_pages_and_in_flight_flips() {
     let second_page = warm(&mut height, &snapshot, &view, "a stored page");
     assert_eq!(
         second_page,
-        first_page + 3,
-        "two more entries, and the pager goes"
+        first_page + 1,
+        "two more one-line entries, and the pager goes"
     );
     let paged_in_flight = warm(&mut height, &running, &view, "pages over a running child");
     assert!(
@@ -3122,5 +3149,222 @@ fn card_heights_hold_across_pages_and_in_flight_flips() {
     assert_eq!(
         warm(&mut height, &snapshot, &view, "closed at rest"),
         closed
+    );
+}
+
+#[test]
+fn finished_subagent_draws_one_line_with_lead_name_text_and_cost_only() {
+    let mut parent = agent(
+        "parent",
+        "claude",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("coordinate"),
+    );
+    parent.prompt = Some("coordinate".to_owned());
+    let mut done_meta = agent(
+        "done-meta",
+        "claude",
+        AgentStatus::Success,
+        None,
+        None,
+        Some("Explore"),
+    );
+    done_meta.parent_agent_id = Some("parent".into());
+    done_meta.subagent_description = Some("locate the render seam".to_owned());
+    done_meta.subagent_cost_usd = Some(0.42);
+    done_meta.subagent_started_at = Some(fixed_now() - Duration::from_secs(90));
+    done_meta.last_activity = fixed_now() - Duration::from_secs(30);
+    done_meta.last_seen = done_meta.last_activity;
+    done_meta.usage.fresh_input_tokens = Some(12_400);
+    done_meta.model = Some("claude-opus-4-8".to_owned());
+    done_meta.effort = Some("high".to_owned());
+    done_meta.compaction_count = 2;
+
+    let mut done_bare = agent(
+        "done-bare",
+        "claude",
+        AgentStatus::Success,
+        None,
+        None,
+        Some("cleanup"),
+    );
+    done_bare.parent_agent_id = Some("parent".into());
+    done_bare.subagent_started_at = Some(fixed_now() - Duration::from_secs(600));
+    done_bare.last_activity = fixed_now() - Duration::from_secs(60);
+    done_bare.last_seen = done_bare.last_activity;
+    done_bare.subagent_cost_usd = Some(0.15);
+
+    let mut working = agent(
+        "working",
+        "claude",
+        AgentStatus::Running,
+        None,
+        None,
+        Some("review"),
+    );
+    working.parent_agent_id = Some("parent".into());
+    working.subagent_description = Some("audit trust".to_owned());
+    working.subagent_started_at = Some(fixed_now() - Duration::from_secs(30));
+    working.usage.run_total_tokens = Some(3_100);
+    working.model = Some("claude-haiku-4-5".to_owned());
+
+    let mut parked = agent(
+        "parked",
+        "claude",
+        AgentStatus::Success,
+        None,
+        None,
+        Some("bg-runner"),
+    );
+    parked.parent_agent_id = Some("parent".into());
+    parked.phase = crate::agents::TurnPhase::Parked;
+    parked.subagent_description = Some("wait for build".to_owned());
+    parked.subagent_started_at = Some(fixed_now() - Duration::from_secs(120));
+    parked.model = Some("claude-sonnet-4-5".to_owned());
+
+    let mut stalled = agent(
+        "stalled",
+        "claude",
+        AgentStatus::Running,
+        None,
+        None,
+        Some("stuck"),
+    );
+    stalled.parent_agent_id = Some("parent".into());
+    stalled.subagent_description = Some("hanging probe".to_owned());
+    stalled.subagent_started_at = Some(fixed_now() - Duration::from_secs(900));
+    stalled.last_activity = fixed_now() - Duration::from_secs(900);
+    stalled.last_seen = stalled.last_activity;
+    stalled.model = Some("claude-haiku-4-5".to_owned());
+
+    let mut snapshot = snapshot_with(vec![parent, done_meta, done_bare, working, parked, stalled]);
+    // Mark `stalled` explicitly stalled in the card row.
+    for sub in &mut snapshot
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .sub_agents
+    {
+        if sub.name == "stuck" {
+            sub.stalled = true;
+        }
+        if sub.name == "Explore" {
+            sub.fast = true;
+        }
+    }
+    let theme = Theme::fixed(false);
+    let lines = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 54));
+    let text = lines.join("\n");
+
+    // Counts every current-round subagent (working + parked + stalled + 2 finished = 5).
+    assert!(
+        text.contains("⧉ subagents (5)"),
+        "counts every subagent of the current round:\n{text}"
+    );
+    // Finished subagents keep lead, name, text, cost on ONE line; tokens/model/effort/bolt/
+    // compactions/runtime all go.
+    let meta_idx = lines
+        .iter()
+        .position(|line| line.contains("✓ Explore · locate the render seam"))
+        .unwrap_or_else(|| panic!("missing finished meta child:\n{text}"));
+    assert!(
+        lines[meta_idx]
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("$0.42"),
+        "{}",
+        lines[meta_idx]
+    );
+    assert!(
+        !lines
+            .get(meta_idx + 1)
+            .is_some_and(|line| line.starts_with("▌      ")),
+        "finished child has no metadata line:\n{text}"
+    );
+    assert!(
+        !text.contains("12k") && !text.contains("Opus 4.8") && !text.contains("↻ 2"),
+        "finished child's tokens/model/compactions are dropped:\n{text}"
+    );
+
+    let bare_idx = lines
+        .iter()
+        .position(|line| line.contains("✓ cleanup"))
+        .unwrap_or_else(|| panic!("missing finished bare child:\n{text}"));
+    assert!(
+        lines[bare_idx]
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("$0.15")
+            && !lines[bare_idx].contains("9m"),
+        "metadata-free finished child drops runtime too:\n{}",
+        lines[bare_idx]
+    );
+
+    // Working, parked, and stalled children each keep their second line.
+    for needle in [
+        "review · audit trust",
+        "bg-runner · wait for build",
+        "stuck · silent 15m",
+    ] {
+        let idx = lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle}:\n{text}"));
+        assert!(
+            lines
+                .get(idx + 1)
+                .is_some_and(|line| line.starts_with("▌      ")),
+            "{needle} keeps its second line:\n{text}"
+        );
+    }
+
+    // Width drop test: finished subagent headline + seam drops at exact drop width ± 1.
+    let mut single_parent = agent(
+        "parent",
+        "claude",
+        AgentStatus::Success,
+        Some("/repo/main"),
+        Some("main"),
+        Some("coordinate"),
+    );
+    single_parent.prompt = Some("coordinate".to_owned());
+    let mut single_done = agent(
+        "done-one",
+        "claude",
+        AgentStatus::Success,
+        None,
+        None,
+        Some("Explore"),
+    );
+    single_done.parent_agent_id = Some("parent".into());
+    single_done.subagent_description = Some("locate seam".to_owned());
+    single_done.subagent_cost_usd = Some(0.42);
+    let single_snap = snapshot_with(vec![single_parent, single_done]);
+    let drawn = |width: usize| {
+        line_texts(&group_lines_at_width(&single_snap, &theme, 0, width))
+            .into_iter()
+            .find(|line| line.contains("✓ Explore"))
+            .unwrap()
+            .trim_start_matches('▌')
+            .trim_end_matches('▐')
+            .trim()
+            .to_owned()
+    };
+    let drop = (23..50)
+        .find(|&width| drawn(width).contains("Explore · l"))
+        .unwrap();
+    assert!(
+        drawn(drop + 1).contains("Explore · lo"),
+        "{}",
+        drawn(drop + 1)
+    );
+    let below = drawn(drop - 1);
+    assert!(
+        below.starts_with("✓ Explore") && below.ends_with("$0.42") && !below.contains('·'),
+        "below drop width omits headline and seam: {below:?}"
     );
 }

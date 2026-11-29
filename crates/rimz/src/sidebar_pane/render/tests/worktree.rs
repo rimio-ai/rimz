@@ -1164,12 +1164,12 @@ fn selecting_named_team_member_keeps_teammates_resting() {
     );
     assert_eq!(
         rendered.matches("subagents (1)").count(),
-        1,
-        "only the card with a child in flight counts one: {rendered}"
+        3,
+        "every card with a current-round child counts it: {rendered}"
     );
     assert!(
-        rendered.contains("  ⧖ waits (1)") && !rendered.contains("after 3m idle"),
-        "the unselected done card counts its waits and keeps their entries hidden: {rendered}"
+        rendered.contains("  ⧉ subagents (1) · ⧖ waits (1)") && !rendered.contains("after 3m idle"),
+        "the unselected done card counts its current round and waits and keeps their entries hidden: {rendered}"
     );
     assert_snapshot("named_team_selection_keeps_teammates_resting", rendered);
     assert_named_teammates_keep_resting_shape(false);

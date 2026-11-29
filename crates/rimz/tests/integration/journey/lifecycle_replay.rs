@@ -392,22 +392,24 @@ fn subagent_child_row_appears_and_moves_to_the_done_pile() {
         );
 
         room.agent_hook(agent.source(), &subagent_stop(agent.session(), &child_id));
-        let done = |s: &str| s.contains("done (1)") && !s.contains("⧉ 1");
-        let screen = room.wait_for(done, SETTLE);
+        let finished_in_round =
+            |s: &str| s.contains("⧉ 1") && s.contains("✓ review") && !s.contains("done (1)");
+        let screen = room.wait_for(finished_in_round, SETTLE);
         assert!(
-            done(&screen),
-            "subagent stop moves the finished child into the done pile:\n{screen}"
+            finished_in_round(&screen),
+            "subagent stop keeps the finished child in the current round:\n{screen}"
         );
 
-        // The standing delegation line counts in-flight children only, so the next
-        // prompt brings no `⧉ 1` back, and the prior turn's child stays in the pile.
+        // A finished child stays counted in the current round until the next prompt
+        // opens a new round, which retires it into the done pile.
         room.agent_hook(agent.source(), &agent.prompt("next parent turn"));
+        let done = |s: &str| s.contains("done (1)") && !s.contains("⧉ 1");
         let next_turn_in_the_pile =
             |screen: &str| screen.contains("next parent turn") && done(screen);
         let screen = room.wait_for(next_turn_in_the_pile, SETTLE);
         assert!(
             next_turn_in_the_pile(&screen),
-            "next parent turn keeps the prior turn's child in the done pile:\n{screen}"
+            "next parent turn retires the prior round's child into the done pile:\n{screen}"
         );
     }
 }

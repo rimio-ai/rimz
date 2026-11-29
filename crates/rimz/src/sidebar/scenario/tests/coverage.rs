@@ -111,7 +111,7 @@ fn fixture_frames_are_deterministic() {
 }
 
 #[test]
-fn clock_fixtures_separate_runtime_and_quiet_durations_and_page_finished_children() {
+fn clock_fixtures_separate_runtime_and_quiet_durations_and_list_round_finished_children() {
     for (state, markers) in [
         (
             "clocks",
@@ -122,11 +122,20 @@ fn clock_fixtures_separate_runtime_and_quiet_durations_and_page_finished_childre
                 "◑  8m▐",
                 "silent 30m",
                 "◉ 30m▐",
-                " +3 done",
+                "subagents (6)",
+                "map sidebar serve supervisor",
                 "●  4h▐",
             ],
         ),
-        ("clocks-done", vec!["Done", "4h51m🮇", " done (3)"]),
+        (
+            "clocks-done",
+            vec![
+                "Done",
+                "4h51m🮇",
+                "subagents (3)",
+                "map sidebar serve supervisor",
+            ],
+        ),
         (
             "clocks-nerd-font",
             vec![
@@ -134,17 +143,26 @@ fn clock_fixtures_separate_runtime_and_quiet_durations_and_page_finished_childre
                 "4h51m🮇",
                 "   2h▐",
                 "silent 30m",
-                " +3 done",
+                "subagents (6)",
+                "map sidebar serve supervisor",
             ],
         ),
-        ("clocks-done-nerd-font", vec!["Done", "4h51m🮇", " done (3)"]),
+        (
+            "clocks-done-nerd-font",
+            vec![
+                "Done",
+                "4h51m🮇",
+                "subagents (3)",
+                "map sidebar serve supervisor",
+            ],
+        ),
     ] {
         let snapshot = scenario_snapshot(state).unwrap();
         let mut ansi = Vec::new();
         crate::sidebar_pane::render::render_fixed_line_ansi(&mut ansi, &snapshot, 54, 34).unwrap();
         let frame = strip_sgr(&ansi);
-        // A finished child's frozen clock waits behind the done line while a child runs,
-        // and lists under the done title once none does.
+        // Working children show live runtime and quiet clocks on line 2; current-round
+        // finished children list unasked on one line with their cost.
         for marker in markers {
             assert!(frame.contains(marker), "{marker} absent:\n{frame}");
         }

@@ -1640,9 +1640,138 @@ fn reopen_subagent_spawns_once_while_inflight_and_clears_on_wakeup_pane_or_bound
 }
 
 #[test]
+fn clicking_reopenable_launched_peer_spawns_resume_holds_mark_and_ignores_second_click() {
+    let mut rig = Rig::new();
+    let mut snapshot = agent_snapshot(&rig.ws);
+    let base = snapshot.now;
+    let attach_launched = |snap: &mut SidebarSnapshot, live_pane: Option<PaneId>| {
+        let row0 = &mut std::sync::Arc::make_mut(
+            &mut std::sync::Arc::make_mut(&mut snap.worktree_groups)[0].rows,
+        )[0];
+        let card = row0.as_agent_mut().unwrap();
+        card.prompt = Some("coordinate".to_owned());
+        card.user_turn_started_at = Some(base);
+        let is_closed = live_pane.is_none();
+        card.launched = vec![
+            serde_json::from_value(serde_json::json!({
+                "starts": {"kind": "profile", "name": "reviewer"},
+                "description": "review parser",
+                "launches": ["launch-peer-1"],
+                "at": base - Duration::from_secs(600),
+                "live": live_pane.map(|pane| serde_json::json!({
+                    "status": "running",
+                    "pane": pane,
+                })),
+                "finished_at": base - Duration::from_secs(60),
+                "prior_turn": false,
+                "verdict": if is_closed { serde_json::json!("success") } else { serde_json::Value::Null },
+                "reopen_session": if is_closed { serde_json::json!("peer-sess-7") } else { serde_json::Value::Null },
+                "pr": {"pr": "unread"},
+            }))
+            .unwrap(),
+        ];
+    };
+    attach_launched(&mut snapshot, None);
+    let parent_pane = snapshot
+        .rows()
+        .next()
+        .and_then(|row| row.pane.as_ref())
+        .map(|pane| pane.pane_id.clone());
+    snapshot.focused_pane = parent_pane;
+    rig.fold(snapshot.clone(), SnapshotSource::Produced);
+    rig.watch();
+    let _ = super::super::super::key_spawn::take_spawned();
+
+    let click_reopen = |rig: &mut Rig| {
+        rig.state.pane.dirty = true;
+        let now = rig.state.pane.clock.now();
+        rig.state.paint_now(&mut rig.terminal, now).unwrap();
+        rig.state.pane.click_guard = None;
+        let pos = rig
+            .state
+            .pane
+            .ui
+            .interactions
+            .line_for_target(&render::HitTarget::ReopenSubAgent("peer-sess-7".to_owned()))
+            .expect("reopenable launched peer hit target");
+        rig.state
+            .on_wakeup(
+                &mut rig.terminal,
+                Wakeup::MouseClick {
+                    column: pos.0,
+                    row: pos.1,
+                },
+            )
+            .unwrap();
+    };
+    let marked = |rig: &mut Rig| rig.view().ui().reopening.contains_key("peer-sess-7");
+
+    // First click spawns `agents resume peer-sess-7` and sets in-flight mark.
+    click_reopen(&mut rig);
+    assert!(marked(&mut rig), "reopening mark set on activation");
+    assert_eq!(
+        super::super::super::key_spawn::take_spawned(),
+        vec![vec![
+            "agents".to_owned(),
+            "resume".to_owned(),
+            "peer-sess-7".to_owned(),
+        ]]
+    );
+
+    // Subsequent paint while still closed retains the reopening mark and a second click
+    // spawns nothing.
+    click_reopen(&mut rig);
+    assert!(
+        marked(&mut rig),
+        "reopening mark survives paint while peer stays closed"
+    );
+    assert!(
+        super::super::super::key_spawn::take_spawned().is_empty(),
+        "second activation while in flight spawns nothing"
+    );
+
+    // Helper error clears mark and surfaces pane notice.
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::ReopenFinished {
+                id: "peer-sess-7".to_owned(),
+                notice: Some("cannot resume @reviewer: conversation missing".to_owned()),
+            },
+        )
+        .unwrap();
+    assert!(!marked(&mut rig));
+    assert_eq!(
+        rig.view().ui().notice.as_deref(),
+        Some("cannot resume @reviewer: conversation missing")
+    );
+
+    // Re-activating then gaining a live pane clears the mark on paint.
+    click_reopen(&mut rig);
+    assert!(marked(&mut rig));
+    let _ = super::super::super::key_spawn::take_spawned();
+    let mut bound = snapshot.clone();
+    attach_launched(
+        &mut bound,
+        Some(PaneId::from_parts(MuxName::Zellij, "terminal_peer_live")),
+    );
+    rig.view().ctx().current = bound;
+    let now = rig.state.pane.clock.now();
+    rig.state.paint_now(&mut rig.terminal, now).unwrap();
+    assert!(!marked(&mut rig), "gaining a live pane clears the mark");
+}
+
+#[test]
 fn the_pager_pages_from_the_painted_count_when_a_child_starts_before_the_input() {
     for by_enter in [false, true] {
         let mut rig = Rig::new();
+        rig.terminal = Terminal::with_options(
+            PaneBackend::headless(std::io::sink()),
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 54, 34)),
+            },
+        )
+        .unwrap();
         let mut snapshot = agent_snapshot(&rig.ws);
         let base = snapshot.now;
         let row0 = &mut std::sync::Arc::make_mut(
@@ -1652,7 +1781,7 @@ fn the_pager_pages_from_the_painted_count_when_a_child_starts_before_the_input()
         let card = row0.as_agent_mut().unwrap();
         card.prompt = Some("coordinate".to_owned());
         card.user_turn_started_at = Some(base);
-        card.sub_agents = (1..=7)
+        card.sub_agents = (1..=12)
             .map(|n| {
                 let rested = base - Duration::from_secs(60 * n);
                 serde_json::from_value(serde_json::json!({
@@ -1661,6 +1790,7 @@ fn the_pager_pages_from_the_painted_count_when_a_child_starts_before_the_input()
                     "name": "coder",
                     "status": "success",
                     "last_activity": rested,
+                    "prior_turn": true,
                     "reopenable": true,
                     "rested_at": rested,
                 }))
@@ -1693,8 +1823,8 @@ fn the_pager_pages_from_the_painted_count_when_a_child_starts_before_the_input()
         rig.fold(snapshot, SnapshotSource::Produced);
         rig.watch();
         if by_enter {
-            // Five implicit entries, then the pager.
-            for _ in 0..6 {
+            // Ten implicit entries, then the pager.
+            for _ in 0..11 {
                 rig.input(KeyAction::Down);
             }
             assert_eq!(

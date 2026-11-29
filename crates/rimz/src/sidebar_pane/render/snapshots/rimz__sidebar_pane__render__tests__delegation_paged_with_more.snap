@@ -14,18 +14,18 @@ expression: screen
 ▌  build feature                                     ▐
 ▌  ▢ ────────────────────────────────────  0.0%      ▐
 ▌  ▤ 0                                               ▐
-▌  ⧉ subagents                            ✓ done (12)▐
-▌    ✓ worker-12 · task p12                          ▐
-▌      Haiku                                         ▐
-▌    ! worker-11 · task p11                          ▐
-▌      Haiku                                         ▐
-▌    ✓ worker-10 · task p10                          ▐
-▌      Haiku                                         ▐
-▌    ✓ worker-09 · task p09                          ▐
-▌      Haiku                                         ▐
-▌    ✓ worker-08 · task p08                          ▐
-▌      Haiku                                         ▐
-▌    ▸ +7 more                                       ▐
+▌  ⧉ subagents                            ✓ done (22)▐
+▌    ✓ worker-22 · task p22                          ▐
+▌    ! worker-21 · task p21                          ▐
+▌    ✓ worker-20 · task p20                          ▐
+▌    ✓ worker-19 · task p19                          ▐
+▌    ✓ worker-18 · task p18                          ▐
+▌    ✓ worker-17 · task p17                          ▐
+▌    ✓ worker-16 · task p16                          ▐
+▌    ✓ worker-15 · task p15                          ▐
+▌    ✓ worker-14 · task p14                          ▐
+▌    ✓ worker-13 · task p13                          ▐
+▌    ▸ +12 more                                      ▐
 
 
 
