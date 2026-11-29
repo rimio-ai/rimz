@@ -263,10 +263,10 @@ fn launch(
     if let Some(worktree) = &args.worktree {
         crate::worktree::parse_requested_name(worktree).map_err(anyhow::Error::from)?;
     }
-    // A fire meeting the closed worktree an earlier fire's agent or team left launches fresh
-    // there; without `--fresh` an unattended launch refuses it. Emit it once even if the caller
-    // also set `arguments.fresh`.
-    let fresh = args.worktree.as_ref().map(|_| "--fresh".to_owned());
+    // A fire meeting an existing worktree an earlier fire's agent or team left launches fresh
+    // there; without `--existing` a tree holding work is refused. Emit it once even if the caller
+    // also set `arguments.existing`.
+    let existing = args.worktree.as_ref().map(|_| "--existing".to_owned());
     match &booking.target {
         ScheduleTarget::Agent(agent) => {
             let profile = agent.profile.trim();
@@ -361,7 +361,7 @@ fn launch(
                 agent.name.is_some(),
             )?;
             let mut tail = Vec::new();
-            tail.extend(fresh);
+            tail.extend(existing);
             if let Some(description) = &agent.description {
                 tail.push(format!("--description={description}"));
             }
@@ -421,7 +421,7 @@ fn launch(
                 return Err(Failure::new(format!("unknown team `{team_name}`")));
             }
             let mut tail = Vec::new();
-            tail.extend(fresh);
+            tail.extend(existing);
             if let Some(description) = &team.description {
                 tail.push(format!("--description={description}"));
             }

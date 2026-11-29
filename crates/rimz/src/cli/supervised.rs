@@ -33,7 +33,7 @@ pub(in crate::cli) enum OutputFormat {
 pub(in crate::cli) struct SupervisedPresentation {
     pub(in crate::cli) output_format: OutputFormat,
     pub(in crate::cli) stream_text: bool,
-    pub(in crate::cli) worktree_fresh_command: Option<String>,
+    pub(in crate::cli) worktree_existing_command: Option<String>,
 }
 
 static RUN_INTERRUPT_SIGNAL_RECEIVED: OnceLock<RunCancellation> = OnceLock::new();

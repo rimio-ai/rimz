@@ -1,6 +1,6 @@
-use super::worktree_entry::{self, cohort_subject, relaunch_commands};
+use super::worktree_entry::{self, RefusalCommands, cohort_subject};
 use super::*;
-use super::{ClosedCohort, CohortChoice, Interaction, Notice, Unattended, context};
+use super::{Interaction, Notice, context};
 use crate::harness::ancestry::LaunchFocus;
 use crate::message::dispatch::{DispatchMode, DispatchRequest};
 use crate::store::message::DeliveryGate;
@@ -10,15 +10,11 @@ pub(super) enum Reconciled {
     Continue,
     Done,
     PromptDispatched,
-    Resume(PathBuf),
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reconcile_cohort_launch(
     workspace: &crate::ResolvedWorkspace,
-    machine_config: &crate::config::MachineConfig,
-    root: Option<&Path>,
-    mux: Option<crate::ids::MuxName>,
     backend: &dyn crate::mux::MuxBackend,
     store: &crate::Store,
     name: &str,
@@ -28,7 +24,7 @@ pub(super) fn reconcile_cohort_launch(
     cells: &[crate::harness::plan::CohortCell],
     leader_index: Option<usize>,
     prompt: Option<&str>,
-    fresh: bool,
+    existing: bool,
     focus: LaunchFocus,
     task_step: bool,
     subagent_profile: bool,
@@ -161,53 +157,22 @@ pub(super) fn reconcile_cohort_launch(
             let Some(marker) = crate::worktree::read_marker_for_worktree(path)? else {
                 return Ok(Reconciled::Continue);
             };
-            if fresh {
-                return launch_fresh(name, &subject, interaction);
-            }
-            let facts = worktree_entry::inspect(store, path, &marker)?;
-            let (resume_command, fresh_command) = relaunch_commands(
+            worktree_entry::enter_marked(
+                store,
+                path,
+                &marker,
                 name,
                 spec_display,
                 team,
-                channel.as_ref().map(crate::ids::LaneName::as_str),
                 prompt,
-                None,
+                existing,
                 subagent_profile,
-            );
-            // A task-started workflow step refuses with guidance even when fired from a terminal.
-            let mut unattended = Unattended;
-            let interaction: &mut dyn Interaction = if task_step {
-                &mut unattended
-            } else {
-                interaction
-            };
-            match interaction.closed_cohort(ClosedCohort {
-                name,
-                subject: &subject,
-                facts: &facts,
-                resume_command: resume_command.as_deref(),
-                fresh_command: &fresh_command,
-            })? {
-                CohortChoice::Fresh => launch_fresh(name, &subject, interaction),
-                CohortChoice::Resume => Ok(Reconciled::Resume(path.to_owned())),
-                CohortChoice::Recreate => {
-                    worktree_entry::remove(
-                        workspace,
-                        machine_config,
-                        root,
-                        mux,
-                        store,
-                        name,
-                        path,
-                        &subject,
-                        interaction,
-                    )?;
-                    Ok(Reconciled::Continue)
-                }
-                CohortChoice::Cancel => {
-                    worktree_entry::canceled(resume_command.as_deref(), &fresh_command)
-                }
-            }
+                RefusalCommands::Cohort {
+                    channel: channel.as_ref().map(crate::ids::LaneName::as_str),
+                },
+                interaction,
+            )?;
+            Ok(Reconciled::Continue)
         }
     }
 }
@@ -266,15 +231,6 @@ fn focus_existing(
         pane.pane_id,
     )?;
     Ok(true)
-}
-
-fn launch_fresh(
-    name: &str,
-    subject: &str,
-    interaction: &mut dyn Interaction,
-) -> Result<Reconciled> {
-    worktree_entry::launch_fresh(name, subject, interaction)?;
-    Ok(Reconciled::Continue)
 }
 
 fn message_member_hint(handle: &str, prompt: &str) -> String {

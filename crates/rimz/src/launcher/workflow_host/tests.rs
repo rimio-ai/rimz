@@ -279,7 +279,7 @@ fn a_runs_launch_starts_fresh_in_a_closed_checkout() {
         ),
     ] {
         let launch = layout_launch(block, &object, Path::new("/repo")).unwrap();
-        assert!(launch.cohort.fresh, "{}", block.as_str());
+        assert!(launch.cohort.existing, "{}", block.as_str());
     }
 }
 

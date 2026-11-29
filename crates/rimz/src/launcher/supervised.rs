@@ -22,7 +22,7 @@ pub(super) fn prepare_run_layout(
     supervised
         .worktree
         .clone_from(&request.launch.cohort.worktree);
-    supervised.fresh = request.launch.cohort.fresh;
+    supervised.existing = request.launch.cohort.existing;
     supervised
         .channel
         .clone_from(&request.launch.cohort.channel);
@@ -45,7 +45,7 @@ pub(super) fn prepare_run_layout(
     supervised.call.clone_from(&request.launch.call);
     let context = SupervisedContext {
         root: Some(request.context.workspace.project_root.clone()),
-        worktree_fresh_command: None,
+        worktree_existing_command: None,
         machine: request.context.machine.clone(),
         mux: request.context.mux,
         recovery: crate::room::AttendedRecovery::RequireExplicitReset,
@@ -500,8 +500,8 @@ fn prepare(
             &request.spec,
             team_name.as_deref(),
             None,
-            request.fresh,
-            context.worktree_fresh_command.as_deref(),
+            request.existing,
+            context.worktree_existing_command.as_deref(),
             request.subagent_profile,
             interaction,
         )?;

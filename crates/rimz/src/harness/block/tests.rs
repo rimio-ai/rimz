@@ -457,19 +457,31 @@ fn the_tool_refusals_hold_for_both_callers() {
         ),
         (
             BlockName::Agent,
+            with(agent.clone(), "existing", json!(true)),
+            "`existing` needs `worktree`",
+        ),
+        (
+            BlockName::Agent,
             with(agent.clone(), "fresh", json!(true)),
-            "`fresh` needs `worktree`",
+            "unknown field `fresh`, expected one of `profile`, `prompt`, `description`, `name`, \
+             `agent`, `worktree`, `existing`, `cwd`, `stay`, `schema`, `timeout`",
         ),
         (
             BlockName::Agent,
             with(agent, "from_pr", json!("1")),
             "unknown field `from_pr`, expected one of `profile`, `prompt`, `description`, `name`, \
-             `agent`, `worktree`, `fresh`, `cwd`, `stay`, `schema`, `timeout`",
+             `agent`, `worktree`, `existing`, `cwd`, `stay`, `schema`, `timeout`",
         ),
         (
             BlockName::Team,
             json!({ "team": "t", "prompt": "x" }),
             "missing field `worktree`",
+        ),
+        (
+            BlockName::Team,
+            json!({ "team": "t", "prompt": "x", "worktree": "w", "fresh": true }),
+            "unknown field `fresh`, expected one of `team`, `prompt`, `worktree`, `existing`, \
+             `description`, `timeout`",
         ),
         (
             BlockName::Shell,

@@ -72,7 +72,6 @@ mod workflow;
 mod workflow_view;
 mod workspace;
 mod worktree;
-mod worktree_entry;
 mod worktree_protection;
 use std::ffi::OsString;
 use std::io::Write;

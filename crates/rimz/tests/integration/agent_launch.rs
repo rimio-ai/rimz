@@ -1032,7 +1032,7 @@ fn different_team_board_hold_refuses_launch() {
 #[test]
 fn different_team_done_board_allows_launch() {
     assert_launch_focus(
-        &["teams", "solo", "-w", "review", "--fresh"],
+        &["teams", "solo", "-w", "review", "--existing"],
         true,
         "hold-done",
     );
@@ -10200,7 +10200,7 @@ fn worktree_launch_checks_the_dashed_lane_name() {
 #[test]
 fn worktree_launch_reuses_an_existing_tree_despite_a_live_lane() {
     assert_worktree_launch_lane_admission(
-        &["agents", "claude", "-p", "hi", "-w", "demo", "--fresh"],
+        &["agents", "claude", "-p", "hi", "-w", "demo", "--existing"],
         "demo",
         true,
     );
@@ -10453,10 +10453,11 @@ pub(crate) fn launch_team_worktree(env: &Env, args: &[&str]) -> std::process::Ou
 }
 
 /// One profile is one cell, so a flagged launch into a closed worktree holding its recorded
-/// agent takes the entry check: the refusal names no resume, and its fresh command keeps the flag.
+/// agent takes the entry check: the refusal names no resume, and its `--existing` command keeps
+/// the flag.
 #[cfg(unix)]
 #[test]
-fn subagent_profile_launch_into_a_closed_worktree_offers_only_a_flagged_fresh() {
+fn subagent_profile_launch_into_a_closed_worktree_refuses_with_existing_and_no_resume() {
     let env = team_worktree_launch_env();
     crate::common::write_definition(
         &env,
@@ -10499,7 +10500,7 @@ fn subagent_profile_launch_into_a_closed_worktree_offers_only_a_flagged_fresh() 
     for (args, command) in [
         (
             vec!["agents", "scout", "--subagent-profile", "-w", "demo"],
-            "launch fresh with `rimz agents scout --subagent-profile -w demo --fresh`",
+            "launch fresh with `rimz agents scout --subagent-profile -w demo --existing`",
         ),
         (
             vec![
@@ -10513,7 +10514,7 @@ fn subagent_profile_launch_into_a_closed_worktree_offers_only_a_flagged_fresh() 
                 "--timeout",
                 "1s",
             ],
-            "launch fresh with `rimz agents scout --subagent-profile -p -w demo --fresh ship`",
+            "launch fresh with `rimz agents scout --subagent-profile -p -w demo --existing ship`",
         ),
     ] {
         let output = launch_team_worktree(&env, &args);
@@ -10532,9 +10533,8 @@ fn subagent_profile_launch_into_a_closed_worktree_offers_only_a_flagged_fresh() 
     }
 }
 
-/// A tree holding work, an uncommitted file or a commit only it has, asks before a launch
-/// enters it, so a launch with nobody to answer refuses and leaves the tree and roster as they
-/// were.
+/// A tree holding work, an uncommitted file or a commit only it has, refuses entry unless
+/// `--existing` is passed, leaving the tree and roster as they were.
 #[cfg(unix)]
 #[test]
 fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
@@ -10542,13 +10542,13 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
         (
             vec!["agents", "claude", "-w", "demo"],
             1,
-            "rimz agents claude -w demo --fresh",
+            "rimz agents claude -w demo --existing",
             true,
         ),
         (
             vec!["agents", "claude", "-w", "demo"],
             1,
-            "rimz agents claude -w demo --fresh",
+            "rimz agents claude -w demo --existing",
             false,
         ),
         (
@@ -10563,14 +10563,35 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
                 "1s",
             ],
             2,
-            "rimz agents claude -p -w demo --fresh ship",
+            "rimz agents claude -p -w demo --existing ship",
             true,
         ),
         (
             vec!["teams", "solo#demo"],
             1,
-            "rimz teams 'solo#demo' --fresh",
+            "rimz teams 'solo#demo' --existing",
             false,
+        ),
+        (
+            vec!["agents", "solo.lead", "-w", "demo"],
+            1,
+            "rimz agents solo.lead -w demo --existing",
+            true,
+        ),
+        (
+            vec![
+                "agents",
+                "solo.lead",
+                "-p",
+                "ship",
+                "-w",
+                "demo",
+                "--timeout",
+                "1s",
+            ],
+            2,
+            "rimz agents solo.lead -p -w demo --existing ship",
+            true,
         ),
         (
             vec![
@@ -10582,7 +10603,7 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
                 "demo",
             ],
             1,
-            "rimz agents claude -w demo --fresh ship",
+            "rimz agents claude -w demo --existing ship",
             true,
         ),
     ];
@@ -10669,9 +10690,10 @@ fn existing_worktree_without_work_is_entered_without_asking() {
     }
 }
 
-/// A tree `rimz worktree new --from-pr` made is entered without `--fresh` while its `HEAD` is the
+/// A tree `rimz worktree new --from-pr` made is entered without `--existing` while its `HEAD` is the
 /// PR head, whichever way it was checked out: same-repository, fork, review-only, or external
-/// after `--allow-external`. A commit only the tree has makes each ask first.
+/// after `--allow-external`. A commit only the tree has makes each refuse until `--existing` is
+/// passed.
 #[cfg(unix)]
 #[test]
 fn a_pr_tree_at_its_head_is_entered_without_asking() {
@@ -10737,12 +10759,12 @@ fn a_pr_tree_at_its_head_is_entered_without_asking() {
             let launch = [launch, &[name]].concat();
             let (fresh, notice) = if launch[0] == "teams" {
                 (
-                    format!("rimz teams 'solo#{tree_name}' --fresh"),
+                    format!("rimz teams 'solo#{tree_name}' --existing"),
                     format!("launching team `solo` fresh in worktree `{tree_name}`"),
                 )
             } else {
                 (
-                    format!("rimz agents claude -w {tree_name} --fresh"),
+                    format!("rimz agents claude -w {tree_name} --existing"),
                     format!("launching `claude` fresh in worktree `{tree_name}`"),
                 )
             };
@@ -10778,7 +10800,7 @@ fn a_pr_tree_at_its_head_is_entered_without_asking() {
 
 #[cfg(unix)]
 #[test]
-fn explicit_fresh_enters_existing_worktree_without_reseeding() {
+fn existing_flag_enters_existing_worktree_without_reseeding() {
     let env = team_worktree_launch_env();
     env.rimz()
         .args(["worktree", "new", "demo"])
@@ -10790,7 +10812,7 @@ fn explicit_fresh_enters_existing_worktree_without_reseeding() {
     let before = rimz::worktree::read_marker_for_worktree(&tree)
         .unwrap()
         .unwrap();
-    let output = launch_team_worktree(&env, &["agents", "claude", "-w", "demo", "--fresh"]);
+    let output = launch_team_worktree(&env, &["agents", "claude", "-w", "demo", "--existing"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
@@ -10809,6 +10831,240 @@ fn explicit_fresh_enters_existing_worktree_without_reseeding() {
         "keep this\n"
     );
     assert!(!env.store().snapshot_cached().unwrap().agents.is_empty());
+}
+
+/// `-w NAME --existing` when no tree named NAME exists creates the tree and launches.
+#[cfg(unix)]
+#[test]
+fn existing_flag_creates_a_missing_worktree_and_launches() {
+    let env = team_worktree_launch_env();
+    let tree = env.home_root.join("project-worktrees/brand-new");
+    assert!(!tree.exists());
+    crate::common::trust_claude_project(&env, &tree);
+    let output = launch_team_worktree(
+        &env,
+        &["agents", "claude", "-w", "brand-new", "--existing", "ship"],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        tree.is_dir(),
+        "expected worktree created at {}",
+        tree.display()
+    );
+    assert!(
+        rimz::worktree::read_marker_for_worktree(&tree)
+            .unwrap()
+            .is_some(),
+        "expected RimZ worktree marker"
+    );
+    assert!(!env.store().snapshot_cached().unwrap().agents.is_empty());
+}
+
+/// A closed team cohort in a tree holding no work is entered with new sessions and no flag;
+/// once the tree holds work, both a regular launch and a loop fire refuse with the facts,
+/// resume command, and `--existing` command without touching checkout or roster, and `--existing`
+/// enters it. A single-agent loop fire still skips the entry check.
+#[cfg(unix)]
+#[test]
+fn closed_team_cohort_and_loop_fire_follow_the_holds_work_rule() {
+    let env = team_worktree_launch_env();
+    env.rimz()
+        .args(["worktree", "new", "demo"])
+        .assert()
+        .success();
+    let tree = env.home_root.join("project-worktrees/demo");
+    crate::common::trust_claude_project(&env, &tree);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let seed_closed_solo = |id: &str| {
+        for (signal, source) in [
+            (LifecycleSignal::Registered, "test"),
+            (LifecycleSignal::Ended, "rimz.agent-ended"),
+        ] {
+            let mut observation = AgentLifecycleObservation::new(Some(id.into()), signal);
+            observation.worktree_path = Some(tree.display().to_string());
+            observation.launch = LaunchParams {
+                profile: Some("worker".to_owned()),
+                team: Some("solo".to_owned()),
+                role: Some("lead".to_owned()),
+                lane: Some(rimz::worktree::own_lane(&env.project_root, &tree)),
+                ..LaunchParams::default()
+            };
+            env.store()
+                .append_event(&EventEnvelope::agent_lifecycle(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    "claude",
+                    source,
+                    &observation,
+                ))
+                .unwrap();
+        }
+    };
+    let launch_under_fire = |args: &[&str]| {
+        let shim = write_env_dump_shim(&env, "claude");
+        let fire = rimz::ids::FireId::new(&rimz::ids::TaskId::new());
+        crate::common::room::seed_live_zellij_room(
+            &env.runtime_paths(),
+            &workspace.session_name,
+            serde_json::from_str(crate::common::room::MATERIALIZED_ROOM_PANES).unwrap(),
+        );
+        env.rimz()
+            .args(["--mux", "zellij"])
+            .args(args)
+            .env("SHELL", write_fake_login_shell(&env, "rimz-test-sh", &[]))
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("PATH", path_with_front(&shim))
+            .env("RIMZ_TEST_AGENT_ENV_DUMP", env.home_root.join("agent-env"))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"))
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_CLIENTS",
+                "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_3 claude\n",
+            )
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_PANES",
+                r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"sh"},{"id":3,"is_plugin":false,"tab_id":2,"title":"claude","pane_command":"claude"}]"#,
+            )
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .env("RIMZ_LOOP_TASK", "nightly")
+            .env("RIMZ_LOOP_FIRE", fire.as_str())
+            .bounded_output()
+            .unwrap()
+    };
+
+    seed_closed_solo("closed-solo-1");
+
+    // 1. Clean tree with a closed cohort: entered without `--existing`!
+    let clean_open = launch_team_worktree(&env, &["teams", "solo#demo"]);
+    let clean_stderr = String::from_utf8_lossy(&clean_open.stderr);
+    assert!(clean_open.status.success(), "{clean_stderr}");
+    assert!(
+        clean_stderr.contains("launching team `solo` fresh in worktree `demo`"),
+        "{clean_stderr}"
+    );
+
+    // End the newly launched member so the cohort is closed again.
+    for agent in env.store().snapshot_cached().unwrap().agents.iter() {
+        if agent.ended_at.is_none() {
+            let mut observation = AgentLifecycleObservation::new(
+                Some(agent.agent_id.clone()),
+                LifecycleSignal::Ended,
+            );
+            observation.worktree_path = agent.worktree_path.clone();
+            env.store()
+                .append_event(&EventEnvelope::agent_lifecycle(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    agent.kind.as_str(),
+                    "rimz.agent-ended",
+                    &observation,
+                ))
+                .unwrap();
+        }
+    }
+
+    // 2. Dirty tree with a closed cohort: both normal launch and loop fire refuse without
+    // `--existing`, listing resume and `--existing` commands and leaving roster untouched.
+    std::fs::write(tree.join("unfinished.txt"), "keep this\n").unwrap();
+    let before = serde_json::to_value(env.store().snapshot_cached().unwrap().agents).unwrap();
+    for (label, output) in [
+        ("human", launch_team_worktree(&env, &["teams", "solo#demo"])),
+        (
+            "loop-fire",
+            launch_under_fire(&["teams", "launch", "solo", "-w", "demo"]),
+        ),
+    ] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{label}: {stderr}");
+        assert!(
+            stderr.contains(
+                "worktree `demo` has work in progress; resume with `rimz teams resume 'solo#demo'`, or launch fresh with `rimz teams 'solo#demo' --existing`\n"
+            ),
+            "{label}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("rimz worktree remove demo"),
+            "{label}: {stderr}"
+        );
+        assert_eq!(
+            serde_json::to_value(env.store().snapshot_cached().unwrap().agents).unwrap(),
+            before,
+            "{label}: roster changed on refusal"
+        );
+    }
+
+    // 2b. A single team seat into the dirty closed cohort prints seat commands, never the whole
+    // team's, and leaves the roster untouched.
+    let seat_refused = launch_team_worktree(&env, &["agents", "solo.lead", "-w", "demo"]);
+    let seat_refused_stderr = String::from_utf8_lossy(&seat_refused.stderr);
+    assert_eq!(seat_refused.status.code(), Some(1), "{seat_refused_stderr}");
+    assert!(
+        seat_refused_stderr.contains(
+            "worktree `demo` has work in progress; resume with `rimz agents solo.lead -w demo --continue`, or launch fresh with `rimz agents solo.lead -w demo --existing`\n"
+        ),
+        "{seat_refused_stderr}"
+    );
+    assert!(
+        !seat_refused_stderr.contains("rimz teams"),
+        "{seat_refused_stderr}"
+    );
+    assert_eq!(
+        serde_json::to_value(env.store().snapshot_cached().unwrap().agents).unwrap(),
+        before,
+        "seat refusal changed roster"
+    );
+
+    // 3. Single-agent loop fire skips the entry check even while the tree holds work.
+    let agent_fire = launch_under_fire(&["agents", "claude", "-w", "demo"]);
+    let agent_fire_stderr = String::from_utf8_lossy(&agent_fire.stderr);
+    assert!(agent_fire.status.success(), "{agent_fire_stderr}");
+
+    // 4. Single team seat with `--existing` enters the dirty closed cohort naming the seat spec.
+    let seat_enter =
+        launch_team_worktree(&env, &["agents", "solo.lead", "-w", "demo", "--existing"]);
+    let seat_enter_stderr = String::from_utf8_lossy(&seat_enter.stderr);
+    assert!(seat_enter.status.success(), "{seat_enter_stderr}");
+    assert!(
+        seat_enter_stderr.contains("launching `solo.lead` fresh in worktree `demo`"),
+        "{seat_enter_stderr}"
+    );
+    for agent in env.store().snapshot_cached().unwrap().agents.iter() {
+        if agent.ended_at.is_none() && agent.team.as_deref() == Some("solo") {
+            let mut observation = AgentLifecycleObservation::new(
+                Some(agent.agent_id.clone()),
+                LifecycleSignal::Ended,
+            );
+            observation.worktree_path = agent.worktree_path.clone();
+            env.store()
+                .append_event(&EventEnvelope::agent_lifecycle(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    agent.kind.as_str(),
+                    "rimz.agent-ended",
+                    &observation,
+                ))
+                .unwrap();
+        }
+    }
+
+    // 5. Team loop fire with `--existing` enters the dirty closed cohort.
+    let team_fire = launch_under_fire(&["teams", "launch", "solo", "-w", "demo", "--existing"]);
+    let team_fire_stderr = String::from_utf8_lossy(&team_fire.stderr);
+    assert!(team_fire.status.success(), "{team_fire_stderr}");
+    assert!(
+        team_fire_stderr.contains("launching team `solo` fresh in worktree `demo`"),
+        "{team_fire_stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("unfinished.txt")).unwrap(),
+        "keep this\n"
+    );
 }
 
 #[cfg(unix)]
@@ -10851,7 +11107,7 @@ fn an_occupied_worktree_still_launches_without_an_entry_prompt() {
     let output = launch_team_worktree(&env, &["agents", "claude", "-w", "demo"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    assert!(!stderr.contains("--fresh"), "{stderr}");
+    assert!(!stderr.contains("--existing"), "{stderr}");
     assert_eq!(env.store().snapshot_cached().unwrap().agents.len(), 2);
 }
 
@@ -10980,7 +11236,7 @@ fn unreadable_machine_config_blocks_worktree_launch_before_store_events() {
         .stderr(contains("single agent cell"));
     for args in [
         vec!["agents", "claude", "-p", "test hook", "-w", "demo"],
-        vec!["agents", "claude", "-w", "demo", "--fresh"],
+        vec!["agents", "claude", "-w", "demo", "--existing"],
     ] {
         env.rimz()
             .args(args)
@@ -11016,17 +11272,17 @@ fn failed_created_hook_blocks_launch_before_store_events() {
 
 #[cfg(unix)]
 #[test]
-fn fresh_launch_requires_a_named_worktree_before_side_effects() {
+fn existing_launch_requires_a_named_worktree_before_side_effects() {
     let env = Env::new();
     for args in [
-        vec!["agents", "claude,codex", "--fresh"],
-        vec!["agents", "claude,codex", "--fresh", "-w"],
+        vec!["agents", "claude,codex", "--existing"],
+        vec!["agents", "claude,codex", "--existing", "-w"],
     ] {
         env.rimz()
             .args(args)
             .assert()
             .failure()
-            .stderr(contains("--fresh needs a named worktree (-w NAME)"));
+            .stderr(contains("--existing needs a named worktree (-w NAME)"));
     }
     assert!(!env.state_path_for(&env.project_root).events_log.exists());
     assert!(!env.home_root.join("project-worktrees").exists());

@@ -154,7 +154,7 @@ fn launch_creation_signals_once_and_reuse_is_silent() {
         let mut command = env.rimz();
         command.args(["agents", "claude", "-p", "test signal", "-w", "demo"]);
         if attempt == 1 {
-            command.arg("--fresh");
+            command.arg("--existing");
         }
         let output = command
             .env("SHELL", &shell)
@@ -4995,11 +4995,10 @@ fn entry_read_combines_git_history_activity_and_takeover_occupancy() {
             entry.last_activity,
             entry.created_at,
             entry.status.changed_files,
-            entry.removable,
         )
     });
     let expected_facts =
-        [Some(ended.last_activity), None].map(|activity| (activity, marker.created_at, 0, true));
+        [Some(ended.last_activity), None].map(|activity| (activity, marker.created_at, 0));
     let nested = rimz::worktree::create(
         &env.project_root,
         &rimz::config::WorktreeConfig {

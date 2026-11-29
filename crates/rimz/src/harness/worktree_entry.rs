@@ -16,8 +16,6 @@ use crate::worktree::{self, WorktreeErr, WorktreeMarker, WorktreeStatus};
 pub struct WorktreeEntry {
     pub created_at: Timestamp,
     pub status: WorktreeStatus,
-    /// Whether a non-force removal would take the tree once nothing holds it.
-    pub removable: bool,
     pub last_activity: Option<Timestamp>,
 }
 
@@ -44,17 +42,16 @@ pub fn read(
     audit: &[AgentState],
 ) -> Result<WorktreeEntry, WorktreeErr> {
     let memo = worktree::LandedMemo::load(path);
-    let state = worktree::inspect(path, marker, &Default::default(), &memo);
+    let status = worktree::status(path, marker, &memo);
     memo.save();
-    let state = state?;
+    let status = status?;
     let checkouts = std::iter::once(path.to_path_buf())
         .chain(path.canonicalize().ok())
         .map(|path| normalize_path_lexical(&path))
         .collect::<Vec<_>>();
     Ok(WorktreeEntry {
         created_at: marker.created_at,
-        removable: state.removable(),
-        status: state.status,
+        status,
         last_activity: last_activity(audit, &checkouts),
     })
 }

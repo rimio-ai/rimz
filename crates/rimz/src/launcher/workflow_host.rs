@@ -873,7 +873,7 @@ fn layout_launch(
                 cohort: super::CohortRequest {
                     worktree: agent.worktree,
                     description: agent.description,
-                    fresh: true,
+                    existing: true,
                     bg: true,
                     new_tab: true,
                     ..Default::default()
@@ -900,7 +900,7 @@ fn layout_launch(
                 cohort: super::CohortRequest {
                     worktree: Some(team.worktree),
                     description: team.description,
-                    fresh: true,
+                    existing: true,
                     bg: true,
                     new_tab: true,
                     ..Default::default()

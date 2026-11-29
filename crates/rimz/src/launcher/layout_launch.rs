@@ -9,7 +9,7 @@ pub struct LayoutEntry<'a> {
     pub mux: Option<crate::ids::MuxName>,
     pub machine: Arc<crate::config::MachineConfig>,
     pub worktree: Option<&'a str>,
-    pub fresh: bool,
+    pub existing: bool,
     pub cwd: Option<&'a Path>,
     /// A launch under a loop fire resolves no caller.
     pub under_fire: bool,
@@ -31,7 +31,7 @@ pub struct LayoutRoom {
 impl LayoutRoom {
     /// Refuse what cannot launch, before anything opens, and open the existing room.
     pub fn enter(entry: LayoutEntry<'_>) -> Result<Self> {
-        require_named_worktree(entry.fresh, entry.worktree)?;
+        require_named_worktree(entry.existing, entry.worktree)?;
         if entry.worktree.is_some() {
             entry.machine.require_readable_core("create a worktree")?;
         }
@@ -79,10 +79,10 @@ fn open_existing_store(workspace: &crate::ResolvedWorkspace) -> Result<crate::St
     crate::Store::open_existing(paths, runtime).with_context(no_room)
 }
 
-/// `--fresh` replaces a named worktree's closed cohort, so it needs the name.
-pub fn require_named_worktree(fresh: bool, worktree: Option<&str>) -> Result<()> {
-    if fresh && worktree.is_none_or(|name| name.trim().is_empty()) {
-        bail!("--fresh needs a named worktree (-w NAME)");
+/// `--existing` enters a named worktree that already holds work, so it needs the name.
+pub fn require_named_worktree(existing: bool, worktree: Option<&str>) -> Result<()> {
+    if existing && worktree.is_none_or(|name| name.trim().is_empty()) {
+        bail!("--existing needs a named worktree (-w NAME)");
     }
     Ok(())
 }

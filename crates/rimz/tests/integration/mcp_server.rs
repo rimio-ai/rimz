@@ -1287,8 +1287,8 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
 }
 
 /// A worktree whose cohort has closed is entered again while it holds no work. Once it holds an
-/// uncommitted file a plain launch is refused, and the hint names what the called tool offers:
-/// `agent` has `fresh`, which then launches, and `team` does not.
+/// uncommitted file a plain launch is refused, and the hint names `existing` on both `agent` and
+/// `team`, which then launches; `fresh` is refused as an unknown field on both.
 ///
 /// The seat never goes live, so the entry and the refusal come from `worktree_entry::check`.
 #[cfg(unix)]
@@ -1307,12 +1307,23 @@ fn a_closed_worktree_refusal_hints_in_the_called_tools_terms() {
     assert!(is_error, "{refused}");
     assert_eq!(
         refused["hint"],
-        json!("set `fresh` to start a new session in this worktree"),
+        json!("set `existing` to start a new session in this worktree"),
         "{refused}"
     );
-    let mut fresh = call;
-    fresh["fresh"] = json!(true);
-    let (relaunched, is_error) = server.answer(3, "agent", fresh);
+    let mut old_flag = call.clone();
+    old_flag["fresh"] = json!(true);
+    let (unknown, is_error) = server.answer(21, "agent", old_flag);
+    assert!(is_error, "{unknown}");
+    assert!(
+        unknown["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field `fresh`"),
+        "{unknown}"
+    );
+    let mut existing = call;
+    existing["existing"] = json!(true);
+    let (relaunched, is_error) = server.answer(3, "agent", existing);
     assert!(!is_error, "{relaunched}");
 
     let call = json!({"team": "solo", "prompt": "p", "worktree": "closed-team"});
@@ -1321,13 +1332,28 @@ fn a_closed_worktree_refusal_hints_in_the_called_tools_terms() {
     let (entered, is_error) = server.answer(41, "team", call.clone());
     assert!(!is_error, "{entered}");
     std::fs::write(worktrees.join("closed-team/unfinished.txt"), "keep\n").unwrap();
-    let (refused, is_error) = server.answer(5, "team", call);
+    let (refused, is_error) = server.answer(5, "team", call.clone());
     assert!(is_error, "{refused}");
     assert_eq!(
         refused["hint"],
-        json!("name another `worktree`"),
+        json!("set `existing` to start new sessions in this worktree"),
         "{refused}"
     );
+    let mut old_flag = call.clone();
+    old_flag["fresh"] = json!(true);
+    let (unknown, is_error) = server.answer(51, "team", old_flag);
+    assert!(is_error, "{unknown}");
+    assert!(
+        unknown["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field `fresh`"),
+        "{unknown}"
+    );
+    let mut existing = call;
+    existing["existing"] = json!(true);
+    let (relaunched, is_error) = server.answer(6, "team", existing);
+    assert!(!is_error, "{relaunched}");
 }
 
 /// A `team` call enters an external PR tree `rimz worktree new --from-pr` made while its `HEAD` is
@@ -1376,7 +1402,7 @@ fn a_team_call_enters_an_external_pr_tree_at_its_head() {
     );
     assert_eq!(
         refused["hint"],
-        json!("name another `worktree`"),
+        json!("set `existing` to start new sessions in this worktree"),
         "{refused}"
     );
     git(&tree, &["reset", "-q", "--hard", "HEAD~1"]);
@@ -6640,7 +6666,7 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
             "cron",
             "0 9 * * mon",
             "agent",
-            json!({"profile": "worker", "prompt": "go", "fresh": true}),
+            json!({"profile": "worker", "prompt": "go", "existing": true}),
             Some("build-fresh"),
         ),
         (
@@ -6749,19 +6775,24 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
     // Targets are trimmed when stored.
     assert_eq!(rows["to-agent"]["target"].as_str(), Some("worker"));
     assert_eq!(rows["to-crew"]["target"].as_str(), Some("forge"));
-    // An agent or team booked in a worktree launches fresh there (once even when `fresh: true`),
+    // An agent or team booked in a worktree passes `--existing` (once even when `existing: true`),
     // so a fire meeting the closed worktree an earlier fire left is not refused; one booked
-    // without a worktree carries no `--fresh`.
+    // without a worktree carries no `--existing`.
     for (name, args) in [
         ("to-agent", vec!["--prompt=- Review the changes"]),
         (
             "to-builder",
-            vec!["--fresh", "--prompt=- Review the changes"],
+            vec!["--existing", "--prompt=- Review the changes"],
         ),
-        ("to-builder-fresh", vec!["--fresh", "--prompt=go"]),
+        ("to-builder-fresh", vec!["--existing", "--prompt=go"]),
         (
             "to-crew",
-            vec!["--fresh", "--description=- daily crew", "--", "- ship it"],
+            vec![
+                "--existing",
+                "--description=- daily crew",
+                "--",
+                "- ship it",
+            ],
         ),
         (
             "to-resting",
@@ -6774,10 +6805,10 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
         ),
         (
             "to-timed-crew",
-            vec!["--fresh", "--timeout=4h", "--", "ship"],
+            vec!["--existing", "--timeout=4h", "--", "ship"],
         ),
         ("to-flag-agent", vec!["--prompt=--neon -w now"]),
-        ("to-flag-team", vec!["--fresh", "--", "--neon -w now"]),
+        ("to-flag-team", vec!["--existing", "--", "--neon -w now"]),
     ] {
         assert_eq!(
             rows[name]["args"],
@@ -6788,7 +6819,7 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
     }
     let once_team = &instances["to-once-team"];
     assert_eq!(once_team.target.as_deref(), Some("forge"));
-    assert_eq!(once_team.args, vec!["--fresh", "--", "ship once"]);
+    assert_eq!(once_team.args, vec!["--existing", "--", "ship once"]);
     assert_eq!(once_team.worktree.as_deref(), Some("once"));
     let once_seat = &instances["to-once-seat"];
     assert_eq!(once_seat.target.as_deref(), Some("forge.coder"));

@@ -684,6 +684,106 @@ fn a_fresh_worktree_row_refuses_with_the_re_add_message() {
     );
 }
 
+/// An older agent or team launch row whose `args` carry `--fresh` before `--` is refused at decode
+/// (setting `refused` so its trigger fails and it never fires) and through `from_entry` with the
+/// re-add message naming `--existing`. Arguments after `--`, a hand-written `agents resume` row,
+/// shell rows, and workflow rows are left alone.
+#[test]
+fn a_launch_row_with_fresh_arg_refuses_with_the_re_add_message() {
+    let refused = [
+        (
+            "agent-fresh",
+            "kind='agent'\ntarget='worker'\nworktree='demo'\nargs=['--fresh', 'go']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "team-fresh",
+            "kind='team'\ntarget='forge'\nworktree='demo'\nargs=['--fresh', 'ship']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "agent-fresh-eq",
+            "kind='agent'\ntarget='worker'\nworktree='demo'\nargs=['--fresh=1', 'go']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "agent-prompt-and-fresh",
+            "kind='agent'\ntarget='worker'\nworktree='demo'\nargs=['--prompt', '--fresh', '--fresh']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "team-fresh-before-terminator",
+            "kind='team'\ntarget='forge'\nworktree='demo'\nargs=['--fresh', '--', 'ship']\nroot='/r'\ncron='0 * * * *'",
+        ),
+    ]
+    .map(|(name, raw)| {
+        let entry: TaskEntry = toml::from_str(raw).unwrap();
+        let message = TaskAction::from_entry(name, &entry)
+            .err()
+            .map(|err| err.to_string());
+        let trigger_err = parse_trigger(name, &entry).err().map(|err| err.to_string());
+        let expected = format!(
+            "loop task `{name}` is not a row this RimZ takes (`args` carries `--fresh`; use `--existing` instead); delete the task and re-add it with `rimz loop add`"
+        );
+        (
+            name,
+            entry.refused.is_some()
+                && message.as_deref() == Some(expected.as_str())
+                && trigger_err.as_deref() == Some(expected.as_str()),
+            message,
+            trigger_err,
+        )
+    });
+    assert!(
+        refused.iter().all(|(_, ok, _, _)| *ok),
+        "expected every old `--fresh` launch row to refuse at decode, action, and trigger: {refused:#?}"
+    );
+
+    let accepted = [
+        (
+            "after-terminator",
+            "kind='agent'\ntarget='worker'\nargs=['go', '--', '--fresh']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "team-after-terminator",
+            "kind='team'\ntarget='forge'\nargs=['--', '--fresh']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "agent-prompt-eq-fresh",
+            "kind='agent'\ntarget='worker'\nargs=['--prompt=--fresh']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "agent-prompt-fresh",
+            "kind='agent'\ntarget='worker'\nargs=['--prompt', '--fresh']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "agent-resume-fresh",
+            "kind='agent'\ntarget='resume'\nargs=['#demo', '--fresh']\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "shell-row",
+            "args=['echo', '--fresh']\ntimeout='1m'\nroot='/r'\ncron='0 * * * *'",
+        ),
+        (
+            "workflow-row",
+            "kind='workflow'\ntarget='ship'\nargs=['--fresh']\nroot='/r'\ncron='0 * * * *'",
+        ),
+    ]
+    .map(|(name, raw)| {
+        let entry: TaskEntry = toml::from_str(raw).unwrap();
+        (
+            name,
+            entry.refused.clone(),
+            TaskAction::from_entry(name, &entry).err(),
+            parse_trigger(name, &entry).err(),
+        )
+    });
+    assert!(
+        accepted
+            .iter()
+            .all(|(_, refused, action, trigger)| refused.is_none()
+                && action.is_none()
+                && trigger.is_none()),
+        "expected non-launch, resume, and post-terminator `--fresh` rows to load: {accepted:#?}"
+    );
+}
+
 /// A launch row's `worktree` reaches its launch as one `-w` right after the target, ahead of
 /// the tail; a shell row keeps it for its own fire. A delivery row and an each-worktree row
 /// refuse it, since each is placed otherwise.

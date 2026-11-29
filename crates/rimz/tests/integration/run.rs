@@ -6736,7 +6736,7 @@ fn scenes_without_a_verb_or_launch_target_refuse_with_their_list_command() {
         (&["subagents", " "], "rimz subagents list"),
         (&["teams"], "rimz teams list"),
         (&["teams", "--json"], "rimz teams list --json"),
-        (&["teams", "--fresh"], "rimz teams list"),
+        (&["teams", "--existing"], "rimz teams list"),
         (&["teams", ""], "rimz teams list"),
     ] {
         // Outside any room: the refusal needs no workspace, store, or caller.

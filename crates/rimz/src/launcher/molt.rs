@@ -319,12 +319,6 @@ impl<F: FnMut(String) -> std::io::Result<()>> super::Interaction for Reported<'_
     fn unmanaged_checkout(&mut self, name: &str, cwd: &std::path::Path) -> anyhow::Result<bool> {
         super::Unattended.unmanaged_checkout(name, cwd)
     }
-    fn closed_cohort(
-        &mut self,
-        cohort: super::ClosedCohort<'_>,
-    ) -> anyhow::Result<super::CohortChoice> {
-        super::Unattended.closed_cohort(cohort)
-    }
     fn notice(&mut self, notice: super::Notice<'_>) -> anyhow::Result<()> {
         if let Some(line) = notice.line() {
             (self.0)(line)?;

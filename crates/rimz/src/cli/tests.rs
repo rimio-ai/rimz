@@ -968,6 +968,42 @@ fn passthrough_launches_replace_the_stock_double_dash_tip_with_prompt() {
             &["rimz", "teams", "launch", "forge", "--resume"],
             "use --continue to reopen a cohort",
         ),
+        (
+            &["rimz", "agents", "claude", "--fresh"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
+        (
+            &["rimz", "agents", "claude", "--fresh=1"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
+        (
+            &["rimz", "agents", "claude", "ship", "--fresh"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
+        (
+            &["rimz", "agents", "claude", "--fresh", "ship"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
+        (
+            &["rimz", "agents", "launch", "claude", "--fresh"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
+        (
+            &["rimz", "teams", "forge", "--fresh"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
+        (
+            &["rimz", "teams", "forge", "--fresh=1"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
+        (
+            &["rimz", "teams", "forge", "ship", "--fresh"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
+        (
+            &["rimz", "teams", "launch", "forge", "--fresh", "ship"],
+            "use --existing to launch new sessions into an existing worktree that holds work",
+        ),
     ] {
         match try_parse_cli_from(argv) {
             Err(err) if err.kind() == ErrorKind::UnknownArgument => {
@@ -985,12 +1021,20 @@ fn passthrough_launches_replace_the_stock_double_dash_tip_with_prompt() {
         (rimz::config::LaunchKind::Agent, "claude"),
         (rimz::config::LaunchKind::Team, "forge"),
     ] {
-        for tail in [
-            vec!["--from-pr=42".to_owned()],
-            vec!["--from-pr".to_owned(), "42".to_owned()],
+        for (tail, expected) in [
+            (
+                vec!["--from-pr=42".to_owned()],
+                "rimz worktree new --from-pr <PR>",
+            ),
+            (
+                vec!["--from-pr".to_owned(), "42".to_owned()],
+                "rimz worktree new --from-pr <PR>",
+            ),
+            (vec!["--fresh".to_owned()], "--existing"),
+            (vec!["--fresh=1".to_owned()], "--existing"),
         ] {
             match loop_launch::check(kind, Some(target), &tail, &place) {
-                Err(err) if err.to_string().contains("rimz worktree new --from-pr <PR>") => {}
+                Err(err) if err.to_string().contains(expected) => {}
                 other => failures.push(format!(
                     "loop_launch retired {kind:?} {tail:?}: got {other:?}"
                 )),
@@ -998,10 +1042,11 @@ fn passthrough_launches_replace_the_stock_double_dash_tip_with_prompt() {
         }
     }
 
-    // Real `rimz agents --resume` stays untouched.
+    // Real `rimz agents --resume` and `rimz agents resume --fresh` stay untouched.
     for argv in [
         &["rimz", "agents", "claude", "--resume", "sess-1"][..],
         &["rimz", "agents", "claude", "--resume"],
+        &["rimz", "agents", "resume", "#docs", "--fresh"],
     ] {
         if let Err(err) = try_parse_cli_from(argv) {
             failures.push(format!("{argv:?} should still parse: {err}"));

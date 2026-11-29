@@ -500,16 +500,60 @@ fn all_team_launch_doorways_parse_the_same_cohort_payload() {
         );
     }
     let agents = AgentsHarness::try_parse_from([
-        "rimz", "forge", "ship", "-w", "feat-x", "--budget", "20", "--bg", "--fresh",
+        "rimz",
+        "forge",
+        "ship",
+        "-w",
+        "feat-x",
+        "--budget",
+        "20",
+        "--bg",
+        "--existing",
     ])
     .expect("parse agents launch")
     .args;
     let bare = parse_teams(&[
-        "rimz", "forge", "ship", "-w", "feat-x", "--budget", "20", "--bg", "--fresh",
+        "rimz",
+        "forge",
+        "ship",
+        "-w",
+        "feat-x",
+        "--budget",
+        "20",
+        "--bg",
+        "--existing",
     ]);
     let verb = parse_teams(&[
-        "rimz", "launch", "forge", "ship", "-w", "feat-x", "--budget", "20", "--bg", "--fresh",
+        "rimz",
+        "launch",
+        "forge",
+        "ship",
+        "-w",
+        "feat-x",
+        "--budget",
+        "20",
+        "--bg",
+        "--existing",
     ]);
+    for argv in [
+        &["rimz", "forge", "--fresh"][..],
+        &["rimz", "forge", "--fresh=1"],
+        &["rimz", "forge", "ship", "--fresh"],
+        &["rimz", "forge", "--fresh", "ship"],
+        &["rimz", "launch", "forge", "--fresh"],
+        &["rimz", "launch", "forge", "ship", "--fresh=x"],
+    ] {
+        let error = TeamsHarness::try_parse_from(argv).expect_err("--fresh must not parse");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{argv:?}: {error}"
+        );
+        assert!(
+            error.to_string().contains("--existing"),
+            "{argv:?}: {error}"
+        );
+    }
 
     assert_eq!(agents.launch.spec.as_deref(), Some("forge"));
     assert_eq!(agents.launch.prompt(), Some("ship"));
@@ -612,8 +656,8 @@ fn fused_team_lane_feeds_the_canonical_worktree_argument() {
     let show = parse_teams(&["rimz", "show", "forge#feat-x"]);
     let stop = parse_teams(&["rimz", "stop", "forge#feat-x"]);
     let resume = parse_teams(&["rimz", "resume", "forge#feat-x"]);
-    let bare = parse_teams(&["rimz", "forge#feat-x", "ship", "--fresh"]);
-    assert!(bare.launch.fresh);
+    let bare = parse_teams(&["rimz", "forge#feat-x", "ship", "--existing"]);
+    assert!(bare.launch.existing);
 
     let Some(TeamsSubcmd::Show { name, worktree, .. }) = show.command else {
         panic!("show verb");

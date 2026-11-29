@@ -184,7 +184,7 @@ pub struct SupervisedRunRequest {
     pub worktree: Option<String>,
     /// Cut a created worktree with `LaunchBase::Team` rather than `LaunchBase::Configured`.
     pub from_trunk: bool,
-    pub fresh: bool,
+    pub existing: bool,
     pub cwd: Option<PathBuf>,
     pub add_dirs: Vec<PathBuf>,
     pub empty_dir: bool,
@@ -271,7 +271,7 @@ impl SupervisedRunRequest {
             description: None,
             worktree: None,
             from_trunk: false,
-            fresh: false,
+            existing: false,
             cwd: None,
             add_dirs: Vec::new(),
             empty_dir: false,
