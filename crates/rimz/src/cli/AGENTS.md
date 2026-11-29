@@ -8,18 +8,13 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 - Domain code reports warnings as returned values and the handler prints them: the CLI owns every write to stdout and stderr.
 - Concrete typed structs and functions are the default shape here. A generic service trait earns its place once a second real caller needs the seam, never in anticipation of one.
 
-## Presentation
-
-- Human colors come from `render::palette` accessors, state tones from typed `render::status` helpers, and provider names and handles from `palette::identity`. Agent prose reaches a human through `render::prose::Prose`: markdown on a styled stdout and raw text when piped; one-line previews stay snippets. JSON, hook stdout, pane capture, scripting values, and streaming protocols stay raw. Which `println!` sites are legal is in [Stdout and tracing](../../../../docs/contributing/rust-conventions.md#stdout-and-tracing).
-
 ## Stores
 
-- Participants open through `open_existing_store`, directly or through `Ctx`, and refuse when the room has no readable workspace record. Identity-only and read-only maintenance commands may tolerate an absent room; none creates its state tree or re-records its identity.
+- A command that creates no store opens its own through `open_existing_store`, directly or through `Ctx`, and refuses when it finds no room; only identity-only and read-only maintenance commands may run without one ([The workspace store](../../../../docs/internals/store.md#the-workspace-store)).
 - **Invariant.** Only room-choosing commands create stores: `start`, `attach`, `reset`, and `workspace migrate`; the sessions picker and `web` reuse room preparation, and library birth, rebirth, and the launcher's supervised preparation (including a spawning `loop fire`) and checkout creation own their creation. `cargo xtask invariants` (`ensure_room_creators`) rejects a creating store open in any file outside its closed creator list; extending that list is a deliberate decision.
 
 ## Command boundaries
 
-- The CLI is a module of the binary, declared in `main.rs`, not of the library: it calls the library as `rimz::` and reaches only `pub` items.
 - A command module's internals are private: one command never imports another command's functions or types. Shared logic moves to the domain module that owns the knowledge, or, when it is pure presentation, to a shared CLI-layer module: `ctx`, `render/`, `usage`, `send`, `address`, `spinner`, `wake_view`, `workflow_view`, `ask_commands`, `launch_interaction`, `worktree_protection`, `profile_report`, `loop_timer`, and the target-resolution helpers in `mod.rs`.
 - The entries one command publishes to another are a closed list; add no other. Admitted: `loop_launch.rs`, through which `rimz loop add` hands a task's parsed launch tail to the `check_loop_launch` of the command it names, and `supervised` run rendering (used by `subagents`). Migration debt, not a shape to copy: `room` attach execution (used by `remote`), `hooks` install UX (used by `room` start and `setup`), the `supervised` run driver (used by `agents_cmd`, `subagents`, and `loop_cmd`), and `agents_cmd` resolved lifecycle operations and resume preconditions (used by `teams`, `subagents`, `workflow`, and `loop_cmd`).
 
@@ -27,6 +22,7 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 
 Before a change of one of these kinds, read the section named beside it and do what it asks. No gate catches a skipped one.
 
+- A write to stdout or stderr, a color, or agent prose shown to a human: [Stdout and tracing](../../../../docs/contributing/rust-conventions.md#stdout-and-tracing).
 - A clap parser shape, a free-text positional, a mode that refuses flags another mode accepts, a `value_parser` refusal, a command that starts refusing or asking where it proceeded, or a flag renamed or removed: [CLI shape](../../../../docs/contributing/rust-conventions.md#cli-shape).
 - A clap command or flag, or a top-level command's one-line help: [Snapshot tests](../../../../docs/contributing/rust-conventions.md#snapshot-tests).
 - Human rendering, a `doctor` row, a finding or notice built from a template, or a command a view prints for the user to copy: [Changing rendered output](../../../../docs/contributing/cli-scenes.md#changing-rendered-output).
