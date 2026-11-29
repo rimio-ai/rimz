@@ -1474,3 +1474,99 @@ fn helper_and_producer_read_the_same_wait_released_at() {
     assert_eq!(from_producer, Some(ts(300)));
     assert_eq!(from_held_producer, Some(ts(300)));
 }
+
+#[test]
+fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing_other_fields() {
+    let (_dir, rt) = runtime();
+    assert!(
+        record_wait_release(&rt, "cursor", "fresh-session", ts(300)).unwrap(),
+        "missing sidecar should be created with the release stamp"
+    );
+    let created = read_one(&rt, "cursor", "fresh-session").expect("minimal sidecar written");
+    assert_eq!(created.context.source, "cursor");
+    assert_eq!(created.context.observed_at, ts(300));
+    assert_eq!(created.context.wait_released_at, Some(ts(300)));
+    assert!(created.context.model_id.is_none());
+    assert!(created.context.rate_limits.is_none());
+
+    // A later full statusline write preserves the release stamp and still
+    // floors first best-effort windows at `owner_started_at`.
+    let statusline = AgentContext {
+        model_id: Some("claude-4".to_owned()),
+        rate_limits: Some(AgentRateLimits {
+            windows: vec![RateLimitWindow {
+                used_percentage: Some(40),
+                resets_at: None,
+                duration_mins: Some(300),
+                observed_at: None,
+                source: WindowSource::BestEffort,
+                ..Default::default()
+            }],
+        }),
+        ..AgentContext::new("cursor", ts(360))
+    };
+    write(
+        &rt,
+        "cursor",
+        "fresh-session",
+        &statusline,
+        Some(ts(100)),
+        false,
+    )
+    .unwrap();
+    let merged = read_one(&rt, "cursor", "fresh-session").expect("sidecar after statusline");
+    assert_eq!(merged.context.wait_released_at, Some(ts(300)));
+    assert_eq!(merged.context.model_id.as_deref(), Some("claude-4"));
+    assert_eq!(
+        merged.context.rate_limits.unwrap().windows[0].observed_at,
+        Some(ts(100))
+    );
+
+    // On an existing sidecar, `record_wait_release` changes only
+    // `wait_released_at`, never touches `observed_at` or other fields, and
+    // skips writes for equal or earlier stamps.
+    let (_dir2, rt2) = runtime();
+    let rich = AgentContext {
+        model_id: Some("gpt-5".to_owned()),
+        cost: Some(AgentCost {
+            total_cost_usd: Some(2.5),
+            ..Default::default()
+        }),
+        ..AgentContext::new("cursor", ts(100))
+    };
+    write(&rt2, "cursor", "existing", &rich, None, false).unwrap();
+    let before = read_one(&rt2, "cursor", "existing").expect("pre-existing sidecar");
+
+    assert!(record_wait_release(&rt2, "cursor", "existing", ts(300)).unwrap());
+    let after = read_one(&rt2, "cursor", "existing").expect("updated sidecar");
+    let mut expected = before.clone();
+    expected.context.wait_released_at = Some(ts(300));
+    assert_eq!(after, expected);
+
+    let sidecar_path = path_for(&rt2, "cursor", "existing");
+    let stamp_at_300 = crate::disk::parse_cache::FileStamp::from_metadata(
+        &std::fs::metadata(&sidecar_path).unwrap(),
+    );
+    let bytes_at_300 = std::fs::read(&sidecar_path).unwrap();
+
+    assert!(
+        !record_wait_release(&rt2, "cursor", "existing", ts(250)).unwrap(),
+        "an earlier release must not overwrite a newer stamp"
+    );
+    assert!(
+        !record_wait_release(&rt2, "cursor", "existing", ts(300)).unwrap(),
+        "an equal release must not rewrite the sidecar"
+    );
+    assert_eq!(
+        crate::disk::parse_cache::FileStamp::from_metadata(
+            &std::fs::metadata(&sidecar_path).unwrap()
+        ),
+        stamp_at_300
+    );
+    assert_eq!(std::fs::read(&sidecar_path).unwrap(), bytes_at_300);
+
+    assert!(record_wait_release(&rt2, "cursor", "existing", ts(400)).unwrap());
+    let advanced = read_one(&rt2, "cursor", "existing").expect("advanced sidecar");
+    expected.context.wait_released_at = Some(ts(400));
+    assert_eq!(advanced, expected);
+}

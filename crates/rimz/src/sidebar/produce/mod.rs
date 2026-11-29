@@ -24,7 +24,8 @@ use std::sync::Arc;
 
 use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
 use crate::sidebar::agent_projection::{
-    AgentProjection, AgentProjectionPublication, LocalSessionInputs, WiredAgentProjection,
+    AgentProjection, AgentProjectionPublication, AgentProjectionState, LocalSessionInputs,
+    WiredAgentProjection,
 };
 use crate::sidebar::consumer::{RollupCursor, fold_workspace, rollup_snapshot};
 use crate::sidebar::enrich::{FoldOpts, WorkspaceSnapshot, enrich, enrich_workspace};
@@ -150,7 +151,7 @@ pub(crate) fn publish_test_pane_frame(
 #[cfg(feature = "testkit")]
 pub struct SnapshotProducer {
     panes: PaneProducer,
-    projection: Option<AgentProjectionPublication>,
+    projection: AgentProjectionState,
 }
 
 #[cfg(feature = "testkit")]
@@ -158,7 +159,7 @@ impl SnapshotProducer {
     pub fn seeded(runtime: &RuntimePaths, session: &str) -> Self {
         Self {
             panes: PaneProducer::seeded(runtime, session),
-            projection: None,
+            projection: AgentProjectionState::default(),
         }
     }
 
@@ -211,7 +212,7 @@ pub(crate) fn produce_workspace_snapshot(
     runtime: &RuntimePaths,
     opts: &ProduceOptions,
     producer: &mut PaneProducer,
-    last_projection: &mut Option<AgentProjectionPublication>,
+    projection_state: &mut AgentProjectionState,
     inputs: &mut Option<HostInputs>,
 ) -> Result<ProducedWorkspaceSnapshot> {
     producer.hibernated_panes.clone_from(&opts.hibernated_panes);
@@ -226,7 +227,12 @@ pub(crate) fn produce_workspace_snapshot(
     )?;
     let retained = inputs.get_or_insert_with(|| HostInputs {
         frame: Arc::clone(&frame),
-        projection: Arc::new(last_projection.clone().unwrap_or_default()),
+        projection: Arc::new(
+            projection_state
+                .last_published()
+                .cloned()
+                .unwrap_or_default(),
+        ),
     });
     retained.frame = frame;
     let snapshot = rollup_snapshot(state, cursor)?;
@@ -241,15 +247,55 @@ pub(crate) fn produce_workspace_snapshot(
         &pane_demands,
         &config,
     );
-    crate::sidebar::agent_projection::publish_if_changed(runtime, &projection, last_projection);
+    let workspace = apply_probed_projection(
+        snapshot,
+        state,
+        runtime,
+        opts,
+        config,
+        projection,
+        projection_state,
+        retained,
+    );
+    Ok(ProducedWorkspaceSnapshot {
+        workspace,
+        inputs: retained.clone(),
+    })
+}
+
+/// The producer's step from a probed projection to its fold. Ended waits are recorded and
+/// the watched-wait memory is replaced before publishing or folding, so this pass's fold
+/// and any reader that opens the publication before sidecars see the wait release beside
+/// the cleared observation, and the memory advances regardless of publish outcome.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "producer step inputs assembled once in produce_workspace_snapshot"
+)]
+fn apply_probed_projection(
+    snapshot: SidebarSnapshot,
+    state: &StatePaths,
+    runtime: &RuntimePaths,
+    opts: &ProduceOptions,
+    config: Arc<crate::config::MachineConfig>,
+    projection: AgentProjectionPublication,
+    projection_state: &mut AgentProjectionState,
+    retained: &mut HostInputs,
+) -> WorkspaceSnapshot {
+    crate::sidebar::agent_projection::record_ended_waits(
+        runtime,
+        projection_state,
+        &projection,
+        snapshot.now,
+    );
+    crate::sidebar::agent_projection::publish_if_changed(runtime, &projection, projection_state);
     retained.projection = Arc::new(projection);
     let store = Store::open_existing(state.clone(), runtime.clone());
     let roots = producer_roots(&snapshot, runtime, opts.min_pane_cache_ms);
     let agent_projection = crate::sidebar::agent_projection::project_published(
         &retained.projection,
-        &LocalSessionInputs::from_panes(&panes),
+        &retained.projection.inputs,
     );
-    let workspace = enrich_workspace(
+    enrich_workspace(
         snapshot,
         Some(&retained.frame),
         state,
@@ -263,11 +309,7 @@ pub(crate) fn produce_workspace_snapshot(
             agent_projection,
         },
         &opts.diag,
-    );
-    Ok(ProducedWorkspaceSnapshot {
-        workspace,
-        inputs: retained.clone(),
-    })
+    )
 }
 
 pub(crate) fn live_roster_from_snapshot(
@@ -634,302 +676,4 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agents::{AgentContext, AgentState, AgentStatus, AgentTurnError, TurnErrorClass};
-    use crate::ids::WorkspaceId;
-    use crate::pane::RuntimeOwnerKind;
-    use crate::sidebar::frame::assemble_frame;
-    use jiff::Timestamp;
-
-    #[test]
-    fn host_fold_counts_calls_on_only_the_calling_thread() {
-        use crate::testkit::host_pass::{Counter, thread_counters};
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = WorkspaceId::from_project_root(dir.path());
-        let state = StatePaths::under(workspace.clone(), dir.path()).unwrap();
-        let runtime = RuntimePaths::under(workspace, dir.path()).unwrap();
-        state.ensure_dirs().unwrap();
-        runtime.ensure_dirs().unwrap();
-        let counts = thread_counters();
-        counts.reset();
-        let worker = std::thread::spawn(move || {
-            HostInputs::fold(None, &mut RollupCursor::new(), &state, &runtime).unwrap();
-            thread_counters()
-        })
-        .join()
-        .unwrap();
-        assert_eq!(worker.get(Counter::HostFold), 1);
-        assert_eq!(counts.get(Counter::HostFold), 0);
-    }
-
-    #[test]
-    fn inspection_refolds_held_context_after_its_refresh() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = WorkspaceId::from_project_root(dir.path());
-        let state = StatePaths::under(workspace.clone(), dir.path()).unwrap();
-        let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
-        state.ensure_dirs().unwrap();
-        runtime.ensure_dirs().unwrap();
-        let at = Timestamp::from_second(100).unwrap();
-        let agent = crate::testkit::agent_state("claude", "held", at);
-        crate::store::hibernate::record(
-            &state,
-            crate::store::hibernate::Entry {
-                kind: agent.kind.clone(),
-                agent_id: agent.agent_id.clone(),
-                pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_1"),
-                scope: dir.path().join("scope"),
-                provider_pid: 100,
-                frozen_at: at,
-                reclaimed_bytes: 0,
-                anon_at_freeze: 0,
-                step: 0,
-                wake_error: None,
-            },
-        )
-        .unwrap();
-        let write_cost = |usd| {
-            crate::store::agent_context::write(
-                &runtime,
-                "claude",
-                "held",
-                &AgentContext {
-                    cost: Some(crate::agents::AgentCost {
-                        total_cost_usd: Some(usd),
-                        ..Default::default()
-                    }),
-                    ..AgentContext::new("claude", at)
-                },
-                None,
-                false,
-            )
-            .unwrap();
-        };
-        write_cost(1.0);
-        let refreshed = enrich_with_refresh(
-            SidebarSnapshot::build_with_agents(workspace, vec![agent], at),
-            None,
-            &state,
-            &runtime,
-            &InspectOptions {
-                target: None,
-                exclude: None,
-                min_pane_cache_ms: None,
-            },
-            |folded, _, _| {
-                assert!(folded.agents[0].hibernation.is_some());
-                assert_eq!(
-                    folded.agents[0]
-                        .context
-                        .as_ref()
-                        .unwrap()
-                        .cost
-                        .as_ref()
-                        .unwrap()
-                        .total_cost_usd,
-                    Some(1.0)
-                );
-                write_cost(20.0);
-                crate::sidebar::refresh::RefreshedLanes {
-                    spending: Default::default(),
-                    accounts: Default::default(),
-                    pr_states: Default::default(),
-                    branch_ci: Default::default(),
-                }
-            },
-        );
-        assert_eq!(
-            refreshed.agents[0]
-                .context
-                .as_ref()
-                .unwrap()
-                .cost
-                .as_ref()
-                .unwrap()
-                .total_cost_usd,
-            Some(20.0),
-            "the post-refresh fold must reread even held sidecars"
-        );
-    }
-
-    #[test]
-    fn resolution_frame_folds_bound_and_lazy_panes_without_render_spine() {
-        let dir = tempfile::tempdir().expect("runtime root");
-        let workspace = WorkspaceId::from_project_root(std::path::Path::new("/repo/main"));
-        let runtime = RuntimePaths::under(workspace.clone(), dir.path()).expect("runtime paths");
-        let now = Timestamp::from_second(1_750_000_000).expect("fixed timestamp");
-        let bound_pane = test_support::pane("bound", Some("claude"), Some("/repo/main"));
-        let lazy_pane = test_support::pane("lazy", Some("codex"), Some("/repo/lazy"));
-        let mut bound_agent = agent("claude", "sess-bound", now);
-        bound_agent.pane = Some(bound_pane.clone());
-        bound_agent.worktree_path = Some("/repo/main".to_owned());
-        let snapshot = SidebarSnapshot::build_with_agents(workspace, vec![bound_agent], now);
-        let frame = assemble_frame(vec![bound_pane, lazy_pane], 123, "rimz-test".to_owned());
-
-        let snapshot = fold_resolution_frame(
-            snapshot,
-            frame,
-            None,
-            WiredAgentProjection {
-                kinds: vec!["codex".to_owned()],
-                default_models: std::collections::BTreeMap::new(),
-                untracked: std::collections::BTreeMap::new(),
-            },
-            &runtime,
-        );
-
-        let bound = snapshot
-            .agent_panes
-            .iter()
-            .find(|pane| pane.agent_id.as_deref() == Some("sess-bound"))
-            .expect("bound pane");
-        assert_eq!(bound.kind.as_str(), "claude");
-        assert_eq!(bound.pane_id.raw(), "bound");
-        let lazy = snapshot
-            .agent_panes
-            .iter()
-            .find(|pane| pane.agent_id.is_none())
-            .expect("sessionless pane");
-        assert_eq!(lazy.kind.as_str(), "codex");
-        assert_eq!(lazy.pane_id.raw(), "lazy");
-        assert_eq!(snapshot.panes_produced_at_ms, Some(123));
-        assert_eq!(snapshot.panes_observed_at_ms, Some(123));
-        assert!(snapshot.providers.is_empty());
-        assert!(snapshot.value_tally.is_none());
-        assert!(snapshot.workspace_value_tally.is_none());
-        assert!(snapshot.today_spend_live_usd.is_none());
-        assert!(snapshot.worktree_roots.is_empty());
-    }
-
-    #[test]
-    fn resolution_frame_uses_rest_certificates_before_selecting_the_pane_owner() {
-        let dir = tempfile::tempdir().expect("runtime root");
-        let workspace = WorkspaceId::from_project_root(std::path::Path::new("/repo/main"));
-        let runtime = RuntimePaths::under(workspace.clone(), dir.path()).expect("runtime paths");
-        let older_at = Timestamp::from_second(1_750_000_000).expect("older timestamp");
-        let error_at = Timestamp::from_second(1_750_000_001).expect("error timestamp");
-        let newer_at = Timestamp::from_second(1_750_000_002).expect("newer timestamp");
-        let live_pane = test_support::pane("shared", Some("codex"), Some("/repo/main"));
-        let mut dead_owner = agent("codex", "dead-owner", older_at);
-        dead_owner.pane = Some(live_pane.clone());
-        dead_owner.worktree_path = Some("/repo/main".to_owned());
-        let mut successor = agent("codex", "successor", newer_at);
-        successor.status = AgentStatus::Success;
-        successor.pane = Some(live_pane.clone());
-        successor.worktree_path = Some("/repo/main".to_owned());
-        let context = AgentContext {
-            turn_error: Some(AgentTurnError {
-                model: None,
-                ended_turn: false,
-                class: TurnErrorClass::PausedOverloaded,
-                at: error_at,
-                label: Some("server_overloaded".to_owned()),
-                refill_at: None,
-            }),
-            ..AgentContext::new("codex", error_at)
-        };
-        crate::store::agent_context::write(&runtime, "codex", "dead-owner", &context, None, false)
-            .expect("write rest certificate");
-        let snapshot =
-            SidebarSnapshot::build_with_agents(workspace, vec![dead_owner, successor], newer_at);
-        let frame = assemble_frame(vec![live_pane], 123, "rimz-test".to_owned());
-
-        let snapshot = fold_resolution_frame(
-            snapshot,
-            frame,
-            None,
-            WiredAgentProjection::default(),
-            &runtime,
-        );
-
-        assert_eq!(snapshot.agent_panes.len(), 1);
-        assert_eq!(
-            snapshot.agent_panes[0].agent_id.as_deref(),
-            Some("successor")
-        );
-    }
-
-    #[test]
-    fn live_roster_keeps_pane_backed_full_sessions() {
-        let now = Timestamp::now();
-        let live_pane = test_support::pane("live", Some("claude"), Some("/repo/live"));
-        let daemon_pane = test_support::pane("daemon", Some("codex"), Some("/repo/daemon"));
-        let provisional_pane =
-            test_support::pane("provisional", Some("codex"), Some("/repo/provisional"));
-        let empty_pane = test_support::pane("empty", Some("codex"), Some("/repo/empty"));
-        let wired_pane = test_support::pane("wired", Some("pi"), Some("/repo/wired"));
-        let launched_pane = test_support::pane("launched", Some("codex"), Some("/repo/launched"));
-        let mut live = agent("claude", "live", now);
-        live.pane = Some(live_pane.clone());
-        let unknown = agent("codex", "unknown", now);
-        let mut daemon = agent("codex", "daemon", now);
-        daemon.pane = Some(daemon_pane.clone());
-        daemon.runtime_owner = Some(crate::store::runtime::current_process_owner(
-            RuntimeOwnerKind::Daemon,
-            "daemon",
-        ));
-        let mut paneless_daemon = agent("codex", "paneless-daemon", now);
-        paneless_daemon.runtime_owner = Some(crate::store::runtime::current_process_owner(
-            RuntimeOwnerKind::Daemon,
-            "paneless-daemon",
-        ));
-        let mut child = agent("claude", "child", now);
-        child.parent_agent_id = Some("live".into());
-        let mut launched = agent("codex", "launched", now);
-        launched.parent_agent_id = Some("live".into());
-        launched.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
-        launched.launch_depth = Some(1);
-        launched.pane = Some(launched_pane.clone());
-        let mut provisional = agent("codex", "launch_abc", now);
-        provisional.pane = Some(provisional_pane.clone());
-        let mut empty = agent("codex", "", now);
-        empty.pane = Some(empty_pane.clone());
-        let mut snapshot = SidebarSnapshot::build_with_agents(
-            WorkspaceId::from_project_root(std::path::Path::new("/repo")),
-            vec![
-                live,
-                unknown,
-                daemon,
-                paneless_daemon,
-                child,
-                launched,
-                provisional,
-                empty,
-            ],
-            now,
-        );
-        snapshot.wired_kinds.push("pi".to_owned());
-        let snapshot = snapshot.with_live_panes(
-            vec![
-                live_pane,
-                daemon_pane,
-                provisional_pane,
-                empty_pane,
-                wired_pane,
-                launched_pane,
-            ],
-            None,
-        );
-
-        let roster = live_roster_from_snapshot(&snapshot);
-
-        assert_eq!(
-            roster,
-            [
-                (AgentKind::new_unchecked("claude"), "live".into()),
-                (AgentKind::new_unchecked("codex"), "daemon".into()),
-                (AgentKind::new_unchecked("codex"), "launched".into()),
-            ]
-            .into_iter()
-            .collect()
-        );
-    }
-
-    fn agent(kind: &str, id: &str, now: Timestamp) -> AgentState {
-        AgentState {
-            status: AgentStatus::Running,
-            ..crate::testkit::agent_state(kind, id, now)
-        }
-    }
-}
+mod tests;

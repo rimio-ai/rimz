@@ -227,10 +227,13 @@ pub struct AgentContext {
     /// The asking Code Mode cell's terminal result, keyed to the permission ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_settle: Option<PermissionSettle>,
-    /// Observation time of the latest sidecar write that ended a waiting settle
-    /// (`NativeWait` or `PlanProposed`), stamped and carried across writes by
-    /// [`crate::store::agent_context::update_record`]. Restarts the shared
-    /// silence clock (`quiet_since`) when a native wait clears without a hook.
+    /// Latest hookless wait-release timestamp stamped by
+    /// [`crate::store::agent_context::update_record`]: either the observation
+    /// time of a sidecar write that ended a waiting settle (`NativeWait` or
+    /// `PlanProposed`), or the sidebar producer's pass time when a watched
+    /// local-session `Waiting` observation ended (`record_wait_release`).
+    /// Carried monotonically across writes and read by `quiet_since` to
+    /// restart the shared silence clock when a wait clears without a hook.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_released_at: Option<Timestamp>,
     /// When the producer observed this record. Snapshot liveness comes from

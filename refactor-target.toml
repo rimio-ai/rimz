@@ -4412,7 +4412,8 @@ path = "crates/rimz/src/sidebar"
 # HostingRead::pane_owner and PaneUnlisted give every card close its owner from its own read,
 # not the host's lagging fold (+2).
 # `cache::fresh_pane_focused` shares the fresh pane-frame and focus-anchor check with the subagent wrapper's idle-close duty (+1).
-surface-budget = 271
+# `agent_projection::AgentProjectionState` and `seeded` keep producer-owned watched-wait memory separate from the disk-seeded publish cache (+2).
+surface-budget = 273
 
 [[verdict]]
 kind = "item"
@@ -4930,7 +4931,8 @@ path = "crates/rimz/src/store"
 # less the old sidebar node types (+9 net).
 # `workflow_run::Record::holds` is the one reading of a held step, for the engine sweep and relaunches (+1).
 # `raised::withdraw_audited` withdraws a raised ask and appends its `ask.withdrawn` audit event for both `rimz asks withdraw` and the MCP `stop` tool (+1).
-surface-budget = 654
+# `store::agent_context::record_wait_release` records monotonic wait releases from the sidebar producer when watched local-session waits end (+1).
+surface-budget = 655
 
 [[verdict]]
 kind = "item"
@@ -13115,3 +13117,13 @@ reason = "Every accounts.json writer re-reads and merges under one classed machi
 kind = "item"
 key = "store::snapshot::view::SidebarSnapshot::gather_live_windows"
 reason = "The producer's rate-limit step gathers live session windows into panels before publishing them to the cache, the only way they reach the display."
+
+[[verdict]]
+kind = "item"
+key = "store::agent_context::record_wait_release"
+reason = "The sidebar producer stamps monotonic wait_released_at through update_record when a watched local-session wait ends, before publishing agent-projection.json or folding."
+
+[[verdict]]
+kind = "item"
+key = "sidebar::agent_projection::AgentProjectionState"
+reason = "Holds the producer's publish cache beside its separate, startup-empty watched-wait memory across FetchWorker, SnapshotProducer, and the producer step without growing argument lists."

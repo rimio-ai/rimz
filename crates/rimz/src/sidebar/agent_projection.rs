@@ -7,14 +7,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::session::PaneSessionDemand;
-use crate::agents::{LocalSessionDiscovery, LocalSessionObservation};
+use crate::agents::{
+    AgentStatus, LocalSessionDiscovery, LocalSessionObservation, LocalSessionProjection,
+};
 use crate::config::MachineConfig;
 use crate::disk::parse_cache::ParseCache;
 use crate::disk::paths::{RuntimePaths, StatePaths};
-use crate::ids::AgentKind;
+use crate::ids::{AgentKind, AgentSessionId};
 use crate::pane::PaneRef;
 use crate::store::snapshot::SidebarSnapshot;
 
@@ -311,6 +314,44 @@ pub(crate) struct AgentProjectionPublication {
     pub(super) observations: Vec<LocalSessionObservation>,
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct WatchedWait {
+    kind: AgentKind,
+    session_id: AgentSessionId,
+    workspace: PathBuf,
+}
+
+/// Producer-side state persisted between local-session projection passes:
+/// the publish cache (which may be seeded from disk so restarts skip an
+/// identical rewrite) and this producer's own memory of watched `Waiting`
+/// observations (always empty at startup and replaced on every pass
+/// regardless of publish outcome).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AgentProjectionState {
+    last_published: Option<AgentProjectionPublication>,
+    watched_waits: BTreeSet<WatchedWait>,
+}
+
+impl AgentProjectionState {
+    /// Seed the publish cache from a prior on-disk publication while keeping
+    /// the watched-wait memory empty for this producer's first pass.
+    pub(crate) fn seeded(last_published: Option<AgentProjectionPublication>) -> Self {
+        Self {
+            last_published,
+            watched_waits: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn last_published(&self) -> Option<&AgentProjectionPublication> {
+        self.last_published.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_published_for_test(&self) -> Option<&AgentProjectionPublication> {
+        self.last_published.as_ref()
+    }
+}
+
 thread_local! {
     static AGENT_PROJECTION_PARSE_CACHE: ParseCache<AgentProjectionPublication> = const { ParseCache::new() };
 }
@@ -332,12 +373,100 @@ pub(super) fn probe(
     }
 }
 
+/// Record a sidecar wait release for every local-session observation watched
+/// as `Waiting` on this producer's previous pass whose `(kind, workspace)`
+/// this pass probed and that is absent or not `Waiting` on this pass, then
+/// replace the watched-wait memory with this pass's `Waiting` observations.
+/// Matches observations by `(kind, session_id)` rather than bound rows so
+/// unbound observations (such as launched Cursor children) still refresh
+/// their sidecar; runs before `publish_if_changed` and the fold so the
+/// memory moves whatever publishing returns and readers opening the
+/// publication before sidecars see the release beside the cleared wait.
+/// Posts one `StoreDelta` wake when at least one sidecar write succeeds.
+pub(super) fn record_ended_waits(
+    runtime: &RuntimePaths,
+    state: &mut AgentProjectionState,
+    current: &AgentProjectionPublication,
+    released_at: Timestamp,
+) {
+    let previous = std::mem::replace(&mut state.watched_waits, watched_waits(current));
+    let mut wrote_any = false;
+    for (kind, session_id) in ended_wait_sessions(&previous, &state.watched_waits, &current.inputs)
+    {
+        match crate::store::agent_context::record_wait_release(
+            runtime,
+            kind.as_str(),
+            session_id.as_str(),
+            released_at,
+        ) {
+            Ok(wrote) => wrote_any |= wrote,
+            Err(err) => {
+                tracing::warn!(
+                    kind = kind.as_str(),
+                    session = %session_id,
+                    tags.operation = "session.wait_release",
+                    error = &err as &dyn std::error::Error,
+                    "sidebar: failed to record wait release",
+                );
+            }
+        }
+    }
+    if wrote_any {
+        let _ = crate::wakeup::wake_store_delta(runtime, None, None);
+    }
+}
+
+fn ended_wait_sessions<'a>(
+    previous: &'a BTreeSet<WatchedWait>,
+    current: &BTreeSet<WatchedWait>,
+    inputs: &LocalSessionInputs,
+) -> BTreeSet<(&'a AgentKind, &'a AgentSessionId)> {
+    if previous.is_empty() {
+        return BTreeSet::new();
+    }
+    let probed = inputs.normalized_keys();
+    let still_waiting: BTreeSet<_> = current
+        .iter()
+        .map(|wait| (&wait.kind, &wait.session_id))
+        .collect();
+    previous
+        .iter()
+        .filter(|wait| {
+            probed.contains(&(wait.kind.clone(), wait.workspace.clone()))
+                && !still_waiting.contains(&(&wait.kind, &wait.session_id))
+        })
+        .map(|wait| (&wait.kind, &wait.session_id))
+        .collect()
+}
+
+fn watched_waits(publication: &AgentProjectionPublication) -> BTreeSet<WatchedWait> {
+    publication
+        .observations
+        .iter()
+        .filter(|observation| {
+            matches!(
+                &observation.projection,
+                LocalSessionProjection::Lifecycle(state) if state.status == AgentStatus::Waiting
+            )
+        })
+        .map(|observation| WatchedWait {
+            kind: observation.kind.clone(),
+            session_id: observation.session_id.clone(),
+            workspace: crate::utils::path::normalize_path_lexical(&observation.workspace),
+        })
+        .collect()
+}
+
 pub(super) fn publish_if_changed(
     runtime: &RuntimePaths,
     fresh: &AgentProjectionPublication,
-    last_published: &mut Option<AgentProjectionPublication>,
+    state: &mut AgentProjectionState,
 ) {
-    if let Err(err) = publish_with(&runtime.agent_projection_path(), fresh, last_published) {
+    if let Err(err) = publish_with(
+        &runtime.agent_projection_path(),
+        fresh,
+        &mut state.last_published,
+    ) {
         tracing::debug!(
             workspace = %runtime.workspace_id,
             error = %err,

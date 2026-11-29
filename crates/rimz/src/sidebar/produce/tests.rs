@@ -1,0 +1,1413 @@
+use std::os::unix::net::UnixDatagram;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use super::*;
+use crate::agents::lifecycle::TurnPhase;
+use crate::agents::{
+    AgentContext, AgentState, AgentStatus, AgentTurnError, LocalSessionObservation,
+    LocalSessionProjection, LocalSessionState, PermissionMode, TurnErrorClass,
+};
+use crate::disk::parse_cache::FileStamp;
+use crate::harness::park_notice::Continuation;
+use crate::harness::stall_notice::unnoticed_stall;
+use crate::ids::{SidebarInstanceId, WorkspaceId};
+use crate::pane::RuntimeOwnerKind;
+use crate::sidebar::frame::assemble_frame;
+use crate::store::run::{RunRecord, RunStatus};
+use crate::store::snapshot::SidebarRow;
+use crate::wakeup::events::{SidebarEvent, SidebarEventEnvelope};
+use jiff::Timestamp;
+use tracing_subscriber::layer::SubscriberExt;
+
+#[test]
+fn host_fold_counts_calls_on_only_the_calling_thread() {
+    use crate::testkit::host_pass::{Counter, thread_counters};
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let state = StatePaths::under(workspace.clone(), dir.path()).unwrap();
+    let runtime = RuntimePaths::under(workspace, dir.path()).unwrap();
+    state.ensure_dirs().unwrap();
+    runtime.ensure_dirs().unwrap();
+    let counts = thread_counters();
+    counts.reset();
+    let worker = std::thread::spawn(move || {
+        HostInputs::fold(None, &mut RollupCursor::new(), &state, &runtime).unwrap();
+        thread_counters()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(worker.get(Counter::HostFold), 1);
+    assert_eq!(counts.get(Counter::HostFold), 0);
+}
+
+#[test]
+fn inspection_refolds_held_context_after_its_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let state = StatePaths::under(workspace.clone(), dir.path()).unwrap();
+    let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
+    state.ensure_dirs().unwrap();
+    runtime.ensure_dirs().unwrap();
+    let at = Timestamp::from_second(100).unwrap();
+    let agent = crate::testkit::agent_state("claude", "held", at);
+    crate::store::hibernate::record(
+        &state,
+        crate::store::hibernate::Entry {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_1"),
+            scope: dir.path().join("scope"),
+            provider_pid: 100,
+            frozen_at: at,
+            reclaimed_bytes: 0,
+            anon_at_freeze: 0,
+            step: 0,
+            wake_error: None,
+        },
+    )
+    .unwrap();
+    let write_cost = |usd| {
+        crate::store::agent_context::write(
+            &runtime,
+            "claude",
+            "held",
+            &AgentContext {
+                cost: Some(crate::agents::AgentCost {
+                    total_cost_usd: Some(usd),
+                    ..Default::default()
+                }),
+                ..AgentContext::new("claude", at)
+            },
+            None,
+            false,
+        )
+        .unwrap();
+    };
+    write_cost(1.0);
+    let refreshed = enrich_with_refresh(
+        SidebarSnapshot::build_with_agents(workspace, vec![agent], at),
+        None,
+        &state,
+        &runtime,
+        &InspectOptions {
+            target: None,
+            exclude: None,
+            min_pane_cache_ms: None,
+        },
+        |folded, _, _| {
+            assert!(folded.agents[0].hibernation.is_some());
+            assert_eq!(
+                folded.agents[0]
+                    .context
+                    .as_ref()
+                    .unwrap()
+                    .cost
+                    .as_ref()
+                    .unwrap()
+                    .total_cost_usd,
+                Some(1.0)
+            );
+            write_cost(20.0);
+            crate::sidebar::refresh::RefreshedLanes {
+                spending: Default::default(),
+                accounts: Default::default(),
+                pr_states: Default::default(),
+                branch_ci: Default::default(),
+            }
+        },
+    );
+    assert_eq!(
+        refreshed.agents[0]
+            .context
+            .as_ref()
+            .unwrap()
+            .cost
+            .as_ref()
+            .unwrap()
+            .total_cost_usd,
+        Some(20.0),
+        "the post-refresh fold must reread even held sidecars"
+    );
+}
+
+#[test]
+fn resolution_frame_folds_bound_and_lazy_panes_without_render_spine() {
+    let dir = tempfile::tempdir().expect("runtime root");
+    let workspace = WorkspaceId::from_project_root(std::path::Path::new("/repo/main"));
+    let runtime = RuntimePaths::under(workspace.clone(), dir.path()).expect("runtime paths");
+    let now = Timestamp::from_second(1_750_000_000).expect("fixed timestamp");
+    let bound_pane = test_support::pane("bound", Some("claude"), Some("/repo/main"));
+    let lazy_pane = test_support::pane("lazy", Some("codex"), Some("/repo/lazy"));
+    let mut bound_agent = agent("claude", "sess-bound", now);
+    bound_agent.pane = Some(bound_pane.clone());
+    bound_agent.worktree_path = Some("/repo/main".to_owned());
+    let snapshot = SidebarSnapshot::build_with_agents(workspace, vec![bound_agent], now);
+    let frame = assemble_frame(vec![bound_pane, lazy_pane], 123, "rimz-test".to_owned());
+
+    let snapshot = fold_resolution_frame(
+        snapshot,
+        frame,
+        None,
+        WiredAgentProjection {
+            kinds: vec!["codex".to_owned()],
+            default_models: std::collections::BTreeMap::new(),
+            untracked: std::collections::BTreeMap::new(),
+        },
+        &runtime,
+    );
+
+    let bound = snapshot
+        .agent_panes
+        .iter()
+        .find(|pane| pane.agent_id.as_deref() == Some("sess-bound"))
+        .expect("bound pane");
+    assert_eq!(bound.kind.as_str(), "claude");
+    assert_eq!(bound.pane_id.raw(), "bound");
+    let lazy = snapshot
+        .agent_panes
+        .iter()
+        .find(|pane| pane.agent_id.is_none())
+        .expect("sessionless pane");
+    assert_eq!(lazy.kind.as_str(), "codex");
+    assert_eq!(lazy.pane_id.raw(), "lazy");
+    assert_eq!(snapshot.panes_produced_at_ms, Some(123));
+    assert_eq!(snapshot.panes_observed_at_ms, Some(123));
+    assert!(snapshot.providers.is_empty());
+    assert!(snapshot.value_tally.is_none());
+    assert!(snapshot.workspace_value_tally.is_none());
+    assert!(snapshot.today_spend_live_usd.is_none());
+    assert!(snapshot.worktree_roots.is_empty());
+}
+
+#[test]
+fn resolution_frame_uses_rest_certificates_before_selecting_the_pane_owner() {
+    let dir = tempfile::tempdir().expect("runtime root");
+    let workspace = WorkspaceId::from_project_root(std::path::Path::new("/repo/main"));
+    let runtime = RuntimePaths::under(workspace.clone(), dir.path()).expect("runtime paths");
+    let older_at = Timestamp::from_second(1_750_000_000).expect("older timestamp");
+    let error_at = Timestamp::from_second(1_750_000_001).expect("error timestamp");
+    let newer_at = Timestamp::from_second(1_750_000_002).expect("newer timestamp");
+    let live_pane = test_support::pane("shared", Some("codex"), Some("/repo/main"));
+    let mut dead_owner = agent("codex", "dead-owner", older_at);
+    dead_owner.pane = Some(live_pane.clone());
+    dead_owner.worktree_path = Some("/repo/main".to_owned());
+    let mut successor = agent("codex", "successor", newer_at);
+    successor.status = AgentStatus::Success;
+    successor.pane = Some(live_pane.clone());
+    successor.worktree_path = Some("/repo/main".to_owned());
+    let context = AgentContext {
+        turn_error: Some(AgentTurnError {
+            model: None,
+            ended_turn: false,
+            class: TurnErrorClass::PausedOverloaded,
+            at: error_at,
+            label: Some("server_overloaded".to_owned()),
+            refill_at: None,
+        }),
+        ..AgentContext::new("codex", error_at)
+    };
+    crate::store::agent_context::write(&runtime, "codex", "dead-owner", &context, None, false)
+        .expect("write rest certificate");
+    let snapshot =
+        SidebarSnapshot::build_with_agents(workspace, vec![dead_owner, successor], newer_at);
+    let frame = assemble_frame(vec![live_pane], 123, "rimz-test".to_owned());
+
+    let snapshot = fold_resolution_frame(
+        snapshot,
+        frame,
+        None,
+        WiredAgentProjection::default(),
+        &runtime,
+    );
+
+    assert_eq!(snapshot.agent_panes.len(), 1);
+    assert_eq!(
+        snapshot.agent_panes[0].agent_id.as_deref(),
+        Some("successor")
+    );
+}
+
+#[test]
+fn live_roster_keeps_pane_backed_full_sessions() {
+    let now = Timestamp::now();
+    let live_pane = test_support::pane("live", Some("claude"), Some("/repo/live"));
+    let daemon_pane = test_support::pane("daemon", Some("codex"), Some("/repo/daemon"));
+    let provisional_pane =
+        test_support::pane("provisional", Some("codex"), Some("/repo/provisional"));
+    let empty_pane = test_support::pane("empty", Some("codex"), Some("/repo/empty"));
+    let wired_pane = test_support::pane("wired", Some("pi"), Some("/repo/wired"));
+    let launched_pane = test_support::pane("launched", Some("codex"), Some("/repo/launched"));
+    let mut live = agent("claude", "live", now);
+    live.pane = Some(live_pane.clone());
+    let unknown = agent("codex", "unknown", now);
+    let mut daemon = agent("codex", "daemon", now);
+    daemon.pane = Some(daemon_pane.clone());
+    daemon.runtime_owner = Some(crate::store::runtime::current_process_owner(
+        RuntimeOwnerKind::Daemon,
+        "daemon",
+    ));
+    let mut paneless_daemon = agent("codex", "paneless-daemon", now);
+    paneless_daemon.runtime_owner = Some(crate::store::runtime::current_process_owner(
+        RuntimeOwnerKind::Daemon,
+        "paneless-daemon",
+    ));
+    let mut child = agent("claude", "child", now);
+    child.parent_agent_id = Some("live".into());
+    let mut launched = agent("codex", "launched", now);
+    launched.parent_agent_id = Some("live".into());
+    launched.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    launched.launch_depth = Some(1);
+    launched.pane = Some(launched_pane.clone());
+    let mut provisional = agent("codex", "launch_abc", now);
+    provisional.pane = Some(provisional_pane.clone());
+    let mut empty = agent("codex", "", now);
+    empty.pane = Some(empty_pane.clone());
+    let mut snapshot = SidebarSnapshot::build_with_agents(
+        WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+        vec![
+            live,
+            unknown,
+            daemon,
+            paneless_daemon,
+            child,
+            launched,
+            provisional,
+            empty,
+        ],
+        now,
+    );
+    snapshot.wired_kinds.push("pi".to_owned());
+    let snapshot = snapshot.with_live_panes(
+        vec![
+            live_pane,
+            daemon_pane,
+            provisional_pane,
+            empty_pane,
+            wired_pane,
+            launched_pane,
+        ],
+        None,
+    );
+
+    let roster = live_roster_from_snapshot(&snapshot);
+
+    assert_eq!(
+        roster,
+        [
+            (AgentKind::new_unchecked("claude"), "live".into()),
+            (AgentKind::new_unchecked("codex"), "daemon".into()),
+            (AgentKind::new_unchecked("codex"), "launched".into()),
+        ]
+        .into_iter()
+        .collect()
+    );
+}
+
+fn agent(kind: &str, id: &str, now: Timestamp) -> AgentState {
+    AgentState {
+        status: AgentStatus::Running,
+        ..crate::testkit::agent_state(kind, id, now)
+    }
+}
+
+struct ProducerWaitRig {
+    _dir: tempfile::TempDir,
+    workspace: WorkspaceId,
+    state: StatePaths,
+    runtime: RuntimePaths,
+    opts: ProduceOptions,
+    config: Arc<crate::config::MachineConfig>,
+    panes: Vec<crate::pane::PaneRef>,
+    projection_state: AgentProjectionState,
+    retained: HostInputs,
+}
+
+impl ProducerWaitRig {
+    fn new(panes: Vec<crate::pane::PaneRef>) -> Self {
+        let dir = tempfile::tempdir().expect("temp workspace root");
+        let workspace = WorkspaceId::from_project_root(std::path::Path::new("/repo/main"));
+        let state = StatePaths::under(workspace.clone(), &dir.path().join("state")).unwrap();
+        let runtime = RuntimePaths::under(workspace.clone(), &dir.path().join("runtime")).unwrap();
+        state.ensure_dirs().unwrap();
+        runtime.ensure_dirs().unwrap();
+        let session = "rimz-test".to_owned();
+        let frame = assemble_frame(panes.clone(), 123, session.clone());
+        let opts = ProduceOptions {
+            mux: MuxName::Zellij,
+            session_name: session.clone(),
+            exclude: None,
+            min_pane_cache_ms: None,
+            hibernated_panes: HashSet::new(),
+            agent_panes: HashSet::new(),
+            diag: crate::diag::DiagSink::disabled(),
+        };
+        Self {
+            _dir: dir,
+            workspace,
+            state,
+            runtime,
+            opts,
+            config: Arc::new(crate::config::MachineConfig::default()),
+            panes,
+            projection_state: AgentProjectionState::default(),
+            retained: HostInputs {
+                frame: Arc::new(frame),
+                projection: Arc::new(AgentProjectionPublication {
+                    session_name: session,
+                    ..Default::default()
+                }),
+            },
+        }
+    }
+
+    fn seed_published_projection(&mut self, publication: AgentProjectionPublication) {
+        crate::disk::atomic::write_temp_then_rename_cache(
+            &self.runtime.agent_projection_path(),
+            &publication,
+        )
+        .unwrap();
+        self.projection_state = AgentProjectionState::seeded(Some(publication.clone()));
+        self.retained.projection = Arc::new(publication);
+    }
+
+    fn set_panes(&mut self, panes: Vec<crate::pane::PaneRef>) {
+        self.panes = panes.clone();
+        self.retained.frame = Arc::new(assemble_frame(panes, 123, self.opts.session_name.clone()));
+    }
+
+    fn block_publish(&self) {
+        let pub_path = self.runtime.agent_projection_path();
+        if pub_path.is_file() {
+            std::fs::remove_file(&pub_path).unwrap();
+        }
+        if !pub_path.is_dir() {
+            std::fs::create_dir(&pub_path).unwrap();
+        }
+    }
+
+    fn pass(
+        &mut self,
+        agents: Vec<AgentState>,
+        observations: Vec<LocalSessionObservation>,
+        now: Timestamp,
+    ) -> SidebarSnapshot {
+        let snapshot = SidebarSnapshot::build_with_agents(self.workspace.clone(), agents, now);
+        let inputs = LocalSessionInputs::from_panes(&self.panes);
+        let projection = AgentProjectionPublication {
+            session_name: self.opts.session_name.clone(),
+            wiring: WiredAgentProjection::default(),
+            inputs,
+            observations,
+        };
+        let workspace = apply_probed_projection(
+            snapshot,
+            &self.state,
+            &self.runtime,
+            &self.opts,
+            Arc::clone(&self.config),
+            projection,
+            &mut self.projection_state,
+            &mut self.retained,
+        );
+        crate::sidebar::enrich::project_local(workspace, Some(&self.retained.frame), None)
+    }
+}
+
+fn default_stall_secs() -> u64 {
+    u64::from(
+        crate::config::MachineConfig::default()
+            .agents
+            .attention
+            .stalled_after_secs
+            .get(),
+    )
+}
+
+fn fixed_epoch() -> Timestamp {
+    Timestamp::from_second(1_750_000_000).expect("fixed timestamp")
+}
+
+fn cursor_durable_root(
+    pane: &crate::pane::PaneRef,
+    session_id: &str,
+    now: Timestamp,
+    stall: u64,
+) -> AgentState {
+    let last_hook = now - Duration::from_secs(stall + 120);
+    let mut durable = agent("cursor", session_id, last_hook);
+    durable.pane = Some(pane.clone());
+    durable.worktree_path = Some("/repo/main".to_owned());
+    durable.turn_started_at = Some(last_hook);
+    durable.last_activity = last_hook;
+    durable.last_seen = last_hook;
+    durable.transcript_path = Some(format!("/cursor/public/{session_id}.jsonl"));
+    durable
+}
+
+fn cursor_observation(
+    session_id: &str,
+    now: Timestamp,
+    stall: u64,
+    status: AgentStatus,
+) -> LocalSessionObservation {
+    let created_at = now - Duration::from_secs(stall + 200);
+    let wait_at = now - Duration::from_secs(stall + 100);
+    LocalSessionObservation {
+        login: None,
+        kind: AgentKind::new_unchecked("cursor"),
+        session_id: AgentSessionId::from(session_id),
+        workspace: PathBuf::from("/repo/main"),
+        transcript_path: PathBuf::from(format!("/cursor/public/{session_id}.jsonl")),
+        created_at,
+        fresh_binding_at: None,
+        first_event_at: Some(created_at),
+        last_activity: wait_at,
+        projection: LocalSessionProjection::Lifecycle(LocalSessionState {
+            status,
+            phase: if status == AgentStatus::Waiting {
+                TurnPhase::Idle
+            } else {
+                TurnPhase::Reasoning
+            },
+            latest_prompt: None,
+            native_prompt_detail: Some("Which color?".to_owned()),
+            waiting_since: (status == AgentStatus::Waiting).then_some(wait_at),
+            context_pct: None,
+        }),
+    }
+}
+
+#[track_caller]
+fn row_by_id<'a>(snapshot: &'a SidebarSnapshot, id: &str) -> &'a SidebarRow {
+    snapshot
+        .rows()
+        .find(|row| row.id == id)
+        .unwrap_or_else(|| panic!("row `{id}` missing from snapshot"))
+}
+
+#[track_caller]
+fn agent_by_id<'a>(snapshot: &'a SidebarSnapshot, id: &str) -> &'a AgentState {
+    snapshot
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == id)
+        .unwrap_or_else(|| panic!("agent `{id}` missing from snapshot"))
+}
+
+#[test]
+fn cursor_wait_answered_past_stall_window_restarts_silence_clock_from_producer_pass() {
+    let stall = default_stall_secs();
+    let at_wait = fixed_epoch();
+    let at_answer = at_wait + Duration::from_secs(5);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-session", at_wait, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    let waiting = rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-session",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+    assert_eq!(
+        row_by_id(&waiting, "cursor-session").status(),
+        Some(AgentStatus::Waiting),
+        "the open AskQuestion holds the row"
+    );
+    assert!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-session").is_none(),
+        "an open wait writes no sidecar on the producer's first pass"
+    );
+
+    // Once answered, Cursor emits no observation and no hook fires immediately.
+    let answered = rig.pass(vec![durable.clone()], Vec::new(), at_answer);
+    assert_eq!(
+        (
+            row_by_id(&answered, "cursor-session").status(),
+            agent_by_id(&answered, "cursor-session").effective_status(answered.now),
+        ),
+        (Some(AgentStatus::Running), AgentStatus::Running),
+        "(row, rollup) right after the answer, no hook since"
+    );
+    let sidecar = crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-session")
+        .expect("ended wait writes wait_released_at sidecar");
+    assert_eq!(sidecar.context.wait_released_at, Some(at_answer));
+
+    // The silence clock restarts at `at_answer`: still Running just before the
+    // window lapses, then Failed once the full window elapses without a hook.
+    let before_window = rig.pass(
+        vec![durable.clone()],
+        Vec::new(),
+        at_answer + Duration::from_secs(stall - 1),
+    );
+    assert_eq!(
+        row_by_id(&before_window, "cursor-session").status(),
+        Some(AgentStatus::Running),
+        "silence stays under the window until stall seconds after the release pass"
+    );
+
+    let at_window = rig.pass(
+        vec![durable],
+        Vec::new(),
+        at_answer + Duration::from_secs(stall),
+    );
+    assert_eq!(
+        row_by_id(&at_window, "cursor-session").status(),
+        Some(AgentStatus::Failed),
+        "silence stalls again once a full stall window passes after the release"
+    );
+}
+
+#[test]
+fn producer_pass_reads_updated_sidecar_through_parse_cache_when_wait_ends() {
+    let stall = default_stall_secs();
+    let at_wait = fixed_epoch();
+    let at_answer = at_wait + Duration::from_secs(5);
+    let pre_wait = at_wait - Duration::from_secs(stall + 100);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-cached", at_wait, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    let existing = AgentContext {
+        model_id: Some("claude-4".to_owned()),
+        ..AgentContext::new("cursor", pre_wait)
+    };
+    crate::store::agent_context::write(
+        &rig.runtime,
+        "cursor",
+        "cursor-cached",
+        &existing,
+        None,
+        false,
+    )
+    .unwrap();
+    let sidecar_path =
+        crate::store::agent_context::path_for(&rig.runtime, "cursor", "cursor-cached");
+    let before_bytes = std::fs::read(&sidecar_path).unwrap();
+
+    // Pass 1 warms the thread-local sidecar parse cache with the pre-release record.
+    let waiting = rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-cached",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+    assert_eq!(
+        row_by_id(&waiting, "cursor-cached").status(),
+        Some(AgentStatus::Waiting)
+    );
+    assert_eq!(
+        std::fs::read(&sidecar_path).unwrap(),
+        before_bytes,
+        "an open wait leaves existing sidecar bytes untouched"
+    );
+
+    // Pass 2 runs on the same thread immediately: the atomic rename gives a new
+    // inode/stamp so the parse cache misses and the same pass reads the release.
+    let answered = rig.pass(vec![durable], Vec::new(), at_answer);
+    assert_eq!(
+        row_by_id(&answered, "cursor-cached").status(),
+        Some(AgentStatus::Running),
+        "same-pass fold must read the release stamp past the sidecar parse cache"
+    );
+    let attached = agent_by_id(&answered, "cursor-cached")
+        .context
+        .as_ref()
+        .expect("context attached");
+    assert_eq!(attached.wait_released_at, Some(at_answer));
+    assert_eq!(attached.model_id.as_deref(), Some("claude-4"));
+    assert_eq!(attached.observed_at, pre_wait);
+}
+
+#[test]
+fn ended_wait_sidecar_lands_before_published_projection_drops_observation() {
+    let stall = default_stall_secs();
+    let at_wait = fixed_epoch();
+    let at_answer = at_wait + Duration::from_secs(5);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-ordered", at_wait, stall);
+
+    // Ordering proof: observe the sidecar synchronously from inside the failing
+    // `publish_if_changed` call via its existing `tracing::debug!` event, so
+    // writing the sidecar after the publish fails this test.
+    struct PublishOrder {
+        runtime: RuntimePaths,
+        seen: Arc<Mutex<Vec<Option<Timestamp>>>>,
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PublishOrder {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _context: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            event.record(
+                &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    if field.name() == "message"
+                        && format!("{value:?}").contains("agent-projection publication failed")
+                    {
+                        let release = crate::store::agent_context::read_one(
+                            &self.runtime,
+                            "cursor",
+                            "cursor-ordered",
+                        )
+                        .and_then(|record| record.context.wait_released_at);
+                        self.seen.lock().unwrap().push(release);
+                    }
+                },
+            );
+        }
+    }
+
+    let mut blocked_rig = ProducerWaitRig::new(vec![pane.clone()]);
+    blocked_rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-ordered",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+    blocked_rig.block_publish();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::registry().with(PublishOrder {
+        runtime: blocked_rig.runtime.clone(),
+        seen: Arc::clone(&seen),
+    });
+    tracing::subscriber::with_default(subscriber, || {
+        blocked_rig.pass(vec![durable.clone()], Vec::new(), at_answer);
+    });
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![Some(at_answer)],
+        "wait_released_at must already be on disk when publish_if_changed runs"
+    );
+
+    // Passive-consumer proof: after a normal pass publishes the observation-free
+    // projection, a consumer reading only published files sees Running, not Failed.
+    let mut rig = ProducerWaitRig::new(vec![pane.clone()]);
+    rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-ordered",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+    rig.pass(vec![durable.clone()], Vec::new(), at_answer);
+    let published = crate::sidebar::agent_projection::read_published(
+        &rig.runtime,
+        &rig.opts.session_name,
+        &rig.panes,
+    );
+    assert!(
+        published.local_sessions.is_empty(),
+        "published projection dropped the ended wait"
+    );
+    let consumer_ws = crate::sidebar::consumer::fold_workspace(
+        SidebarSnapshot::build_with_agents(rig.workspace.clone(), vec![durable], at_answer),
+        Some(&rig.retained.frame),
+        published,
+        &rig.state,
+        &rig.runtime,
+    );
+    let consumer =
+        crate::sidebar::enrich::project_local(consumer_ws, Some(&rig.retained.frame), None);
+    assert_eq!(
+        row_by_id(&consumer, "cursor-ordered").status(),
+        Some(AgentStatus::Running),
+        "passive consumer reading the published projection must see the release stamp"
+    );
+}
+
+#[test]
+fn launched_cursor_child_ended_wait_stamps_sidecar_and_clears_helper_stall() {
+    let stall = default_stall_secs();
+    let stall_u32 = u32::try_from(stall).unwrap();
+    let at_wait = fixed_epoch();
+    let at_answer = at_wait + Duration::from_secs(5);
+    let parent_pane = test_support::pane("1", Some("claude"), Some("/repo/main"));
+    let child_pane = test_support::pane("2", Some("cursor-agent"), Some("/repo/main"));
+    let mut parent = agent("claude", "parent-session", at_wait);
+    parent.status = AgentStatus::Idle;
+    parent.pane = Some(parent_pane.clone());
+    parent.worktree_path = Some("/repo/main".to_owned());
+
+    let mut child = cursor_durable_root(&child_pane, "cursor-child", at_wait, stall);
+    child.name = Some("calm-lark".to_owned());
+    child.parent_agent_id = Some(parent.agent_id.clone());
+    child.parent_agent_kind = Some(parent.kind.clone());
+    child.launch_depth = Some(1);
+    child.prompt = Some("check".to_owned());
+
+    let mut rig = ProducerWaitRig::new(vec![parent_pane, child_pane]);
+    let mut run = RunRecord::new(
+        rig.workspace.clone(),
+        child.kind.clone(),
+        PermissionMode::Auto,
+        "check".to_owned(),
+        "/repo/main".into(),
+    );
+    run.subagent = true;
+    run.status = RunStatus::Running;
+    run.agent_id = Some(child.agent_id.clone());
+    run.agent_name = Some("calm-lark".to_owned());
+
+    // Pass 1: the child's observation is present on the observation list, does
+    // not bind to the child row (root-only keys + fresh_binding_at: None), and
+    // leaves no sidecar yet; the detached helper reads the child as silent.
+    let during_wait = rig.pass(
+        vec![parent.clone(), child.clone()],
+        vec![cursor_observation(
+            "cursor-child",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+    assert_eq!(
+        agent_by_id(&during_wait, "cursor-child").status,
+        AgentStatus::Running,
+        "Cursor child observation does not bind to the child row while open"
+    );
+    let mut helper_before = vec![parent.clone(), child.clone()];
+    crate::store::agent_context::attach_rest_certificates(&rig.runtime, helper_before.iter_mut());
+    assert!(
+        unnoticed_stall(&run, &helper_before, at_wait, stall_u32, |_| {
+            Continuation::Off
+        })
+        .is_some(),
+        "before the wait ends, the helper reads the child as silent"
+    );
+
+    // Pass 2: the child's observation disappears. Because the edge is read from
+    // the observation list by `(kind, session_id)`, the sidecar is stamped anyway.
+    let after_answer = rig.pass(vec![parent.clone(), child.clone()], Vec::new(), at_answer);
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-child")
+            .and_then(|record| record.context.wait_released_at),
+        Some(at_answer),
+        "ended wait on an unbound child observation still stamps the child sidecar"
+    );
+
+    // Helper view: durable rows plus sidecars, no local observations.
+    let mut helper_after = vec![parent.clone(), child.clone()];
+    crate::store::agent_context::attach_rest_certificates(&rig.runtime, helper_after.iter_mut());
+    assert!(
+        helper_after[1]
+            .silent_child_for(at_answer, stall_u32)
+            .is_none(),
+        "child is no longer silent right after its watched wait ended"
+    );
+    assert!(
+        unnoticed_stall(&run, &helper_after, at_answer, stall_u32, |_| {
+            Continuation::Off
+        })
+        .is_none(),
+        "detached stall-notice helper queues no SubagentStalled after the release"
+    );
+
+    // Parent card's sidebar child entry also clears its stalled mark on the same pass.
+    let parent_row = row_by_id(&after_answer, "parent-session")
+        .as_agent()
+        .expect("parent card");
+    let nested = parent_row
+        .sub_agents
+        .iter()
+        .find(|entry| entry.id == "cursor-child")
+        .expect("launched child nested under parent");
+    assert_eq!(nested.status, AgentStatus::Running);
+    assert!(!nested.stalled);
+    assert_eq!(nested.effective_quiet_since(), at_answer);
+
+    // Silence resumes counting from `at_answer`.
+    assert!(
+        unnoticed_stall(
+            &run,
+            &helper_after,
+            at_answer + Duration::from_secs(stall),
+            stall_u32,
+            |_| Continuation::Off,
+        )
+        .is_some(),
+        "child stalls again once a full stall window passes after the release"
+    );
+}
+
+#[test]
+fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
+    let stall = default_stall_secs();
+    let t0 = fixed_epoch();
+    let t1 = t0 + Duration::from_secs(5);
+    let t2 = t1 + Duration::from_secs(5);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let waiting_agent = cursor_durable_root(&pane, "waiting-sess", t0, stall);
+    let running_agent = cursor_durable_root(&pane, "running-sess", t0, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    let pre = AgentContext::new("cursor", t0 - Duration::from_secs(10));
+    crate::store::agent_context::write(&rig.runtime, "cursor", "waiting-sess", &pre, None, false)
+        .unwrap();
+    crate::store::agent_context::write(&rig.runtime, "cursor", "running-sess", &pre, None, false)
+        .unwrap();
+    let wait_path = crate::store::agent_context::path_for(&rig.runtime, "cursor", "waiting-sess");
+    let run_path = crate::store::agent_context::path_for(&rig.runtime, "cursor", "running-sess");
+    let wait_stamp = FileStamp::from_metadata(&std::fs::metadata(&wait_path).unwrap());
+    let run_stamp = FileStamp::from_metadata(&std::fs::metadata(&run_path).unwrap());
+    let wait_bytes = std::fs::read(&wait_path).unwrap();
+    let run_bytes = std::fs::read(&run_path).unwrap();
+
+    // Pass 1 (producer's first pass): waiting + running observations, plus a
+    // session with no sidecar (`no-sidecar-wait`). None should write a sidecar.
+    rig.pass(
+        vec![waiting_agent.clone(), running_agent.clone()],
+        vec![
+            cursor_observation("waiting-sess", t0, stall, AgentStatus::Waiting),
+            cursor_observation("no-sidecar-wait", t0, stall, AgentStatus::Waiting),
+            cursor_observation("running-sess", t0, stall, AgentStatus::Running),
+        ],
+        t0,
+    );
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&wait_path).unwrap()),
+        wait_stamp,
+        "first pass must not rewrite existing waiting sidecar"
+    );
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&run_path).unwrap()),
+        run_stamp,
+        "first pass must not rewrite existing non-waiting sidecar"
+    );
+    assert!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait").is_none(),
+        "first pass must not create a sidecar"
+    );
+
+    // Pass 2: waiting sessions stay open; running session disappears.
+    // Still no ended wait edge -> every sidecar stays byte- and stamp-identical.
+    rig.pass(
+        vec![waiting_agent.clone(), running_agent.clone()],
+        vec![
+            cursor_observation("waiting-sess", t1, stall, AgentStatus::Waiting),
+            cursor_observation("no-sidecar-wait", t1, stall, AgentStatus::Waiting),
+        ],
+        t1,
+    );
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&wait_path).unwrap()),
+        wait_stamp,
+        "a wait that stays open must not touch the sidecar"
+    );
+    assert_eq!(std::fs::read(&wait_path).unwrap(), wait_bytes);
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&run_path).unwrap()),
+        run_stamp,
+        "a non-waiting observation disappearing must not touch the sidecar"
+    );
+    assert_eq!(std::fs::read(&run_path).unwrap(), run_bytes);
+    assert!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait").is_none(),
+        "a wait that stays open must not create a sidecar"
+    );
+
+    // Positive control on Pass 3: once the waiting observations end, both
+    // waiting sessions get stamped while the never-waited session stays untouched.
+    rig.pass(vec![waiting_agent, running_agent], Vec::new(), t2);
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "waiting-sess")
+            .and_then(|record| record.context.wait_released_at),
+        Some(t2)
+    );
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait")
+            .and_then(|record| record.context.wait_released_at),
+        Some(t2)
+    );
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&run_path).unwrap()),
+        run_stamp,
+        "never-waited session remains untouched when other waits end"
+    );
+}
+
+#[test]
+fn wait_transitioning_from_waiting_to_running_observation_records_release() {
+    let stall = default_stall_secs();
+    let at_wait = fixed_epoch();
+    let at_answer = at_wait + Duration::from_secs(5);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-transition", at_wait, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-transition",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+    // Observation remains present but is no longer Waiting, with an old last_activity.
+    let answered = rig.pass(
+        vec![durable],
+        vec![cursor_observation(
+            "cursor-transition",
+            at_wait,
+            stall,
+            AgentStatus::Running,
+        )],
+        at_answer,
+    );
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-transition")
+            .and_then(|record| record.context.wait_released_at),
+        Some(at_answer)
+    );
+    assert_eq!(
+        row_by_id(&answered, "cursor-transition").status(),
+        Some(AgentStatus::Running)
+    );
+}
+
+#[test]
+fn failed_wait_release_sidecar_write_warns_and_does_not_fail_producer_pass() {
+    let stall = default_stall_secs();
+    let at_wait = fixed_epoch();
+    let at_answer = at_wait + Duration::from_secs(5);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-err", at_wait, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-err",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+
+    // Block sidecar writes with a regular file where the sidecar directory belongs.
+    std::fs::remove_dir_all(&rig.runtime.agent_context_dir).unwrap();
+    std::fs::write(&rig.runtime.agent_context_dir, b"not a directory").unwrap();
+
+    let logs = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(logs.reopen().unwrap()))
+        .finish();
+    let folded = tracing::subscriber::with_default(subscriber, || {
+        rig.pass(vec![durable], Vec::new(), at_answer)
+    });
+
+    // The pass still completes and publishes the observation-free projection.
+    assert!(
+        folded.rows().any(|row| row.id == "cursor-err"),
+        "failed sidecar write must not drop the pass or row"
+    );
+    assert!(
+        crate::sidebar::agent_projection::read_published(
+            &rig.runtime,
+            &rig.opts.session_name,
+            &rig.panes,
+        )
+        .local_sessions
+        .is_empty()
+    );
+    let log_text = std::fs::read_to_string(logs.path()).unwrap();
+    assert!(
+        log_text.contains("WARN")
+            && log_text.contains("session.wait_release")
+            && log_text.contains("sidebar: failed to record wait release"),
+        "expected structured warning for failed sidecar write, got:\n{log_text}"
+    );
+}
+
+#[test]
+fn seeded_waiting_publication_writes_no_sidecar_on_first_pass() {
+    let stall = default_stall_secs();
+    let at_prior = fixed_epoch();
+    let at_restart = at_prior + Duration::from_secs(3600);
+    let pane_a = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let pane_b = test_support::pane("2", Some("cursor-agent"), Some("/repo/main"));
+    let with_sidecar = cursor_durable_root(&pane_a, "seeded-existing", at_restart, stall);
+    let no_sidecar = cursor_durable_root(&pane_b, "seeded-missing", at_restart, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane_a, pane_b]);
+
+    let pre = AgentContext::new("cursor", at_prior);
+    crate::store::agent_context::write(
+        &rig.runtime,
+        "cursor",
+        "seeded-existing",
+        &pre,
+        None,
+        false,
+    )
+    .unwrap();
+    let existing_path =
+        crate::store::agent_context::path_for(&rig.runtime, "cursor", "seeded-existing");
+    let before_bytes = std::fs::read(&existing_path).unwrap();
+    let before_stamp = FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap());
+
+    let seeded = AgentProjectionPublication {
+        session_name: rig.opts.session_name.clone(),
+        wiring: WiredAgentProjection::default(),
+        inputs: LocalSessionInputs::from_panes(&rig.panes),
+        observations: vec![
+            cursor_observation("seeded-existing", at_prior, stall, AgentStatus::Waiting),
+            cursor_observation("seeded-missing", at_prior, stall, AgentStatus::Waiting),
+        ],
+    };
+    rig.seed_published_projection(seeded);
+
+    let first = rig.pass(vec![with_sidecar, no_sidecar], Vec::new(), at_restart);
+    assert_eq!(
+        row_by_id(&first, "seeded-existing").status(),
+        Some(AgentStatus::Failed),
+        "first pass after restart must not stamp a release from a disk-seeded publication"
+    );
+    assert_eq!(std::fs::read(&existing_path).unwrap(), before_bytes);
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap()),
+        before_stamp
+    );
+    assert!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "seeded-missing").is_none(),
+        "first pass after restart must not create a sidecar from a disk-seeded publication"
+    );
+}
+
+#[test]
+fn blocked_publish_stamps_ended_wait_once_without_restamping_later_passes() {
+    let stall = default_stall_secs();
+    let at_wait = fixed_epoch();
+    let at_answer = at_wait + Duration::from_secs(5);
+    let at_later = at_answer + Duration::from_secs(10);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-blocked-after", at_wait, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-blocked-after",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+    rig.block_publish();
+
+    rig.pass(vec![durable.clone()], Vec::new(), at_answer);
+    let sidecar_path =
+        crate::store::agent_context::path_for(&rig.runtime, "cursor", "cursor-blocked-after");
+    let after_release_bytes = std::fs::read(&sidecar_path).unwrap();
+    let after_release_stamp = FileStamp::from_metadata(&std::fs::metadata(&sidecar_path).unwrap());
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-blocked-after")
+            .and_then(|record| record.context.wait_released_at),
+        Some(at_answer)
+    );
+
+    // Next pass with publishing still blocked must not move the stamp or rewrite bytes.
+    rig.pass(vec![durable.clone()], Vec::new(), at_later);
+    assert_eq!(
+        std::fs::read(&sidecar_path).unwrap(),
+        after_release_bytes,
+        "pass after the release pass must leave sidecar bytes untouched even while publish fails"
+    );
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&sidecar_path).unwrap()),
+        after_release_stamp
+    );
+
+    // Once the stall window elapses from `at_answer`, the row stalls even if publish stays blocked.
+    let stalled = rig.pass(
+        vec![durable],
+        Vec::new(),
+        at_answer + Duration::from_secs(stall),
+    );
+    assert_eq!(
+        row_by_id(&stalled, "cursor-blocked-after").status(),
+        Some(AgentStatus::Failed)
+    );
+}
+
+#[test]
+fn blocked_publish_while_wait_opens_still_stamps_release_when_wait_ends() {
+    let stall = default_stall_secs();
+    let at_wait = fixed_epoch();
+    let at_answer = at_wait + Duration::from_secs(5);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-blocked-open", at_wait, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    rig.block_publish();
+    let waiting = rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-blocked-open",
+            at_wait,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        at_wait,
+    );
+    assert_eq!(
+        row_by_id(&waiting, "cursor-blocked-open").status(),
+        Some(AgentStatus::Waiting)
+    );
+
+    let answered = rig.pass(vec![durable], Vec::new(), at_answer);
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-blocked-open")
+            .and_then(|record| record.context.wait_released_at),
+        Some(at_answer),
+        "a wait watched while publishing failed must still stamp on answer"
+    );
+    assert_eq!(
+        row_by_id(&answered, "cursor-blocked-open").status(),
+        Some(AgentStatus::Running)
+    );
+}
+
+#[test]
+fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
+    let stall = default_stall_secs();
+    let t0 = fixed_epoch();
+    let t1 = t0 + Duration::from_secs(5);
+    let t2 = t1 + Duration::from_secs(5);
+    let t3 = t2 + Duration::from_secs(5);
+    let t4 = t3 + Duration::from_secs(5);
+    let cursor_main = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let claude_main = test_support::pane("2", Some("claude"), Some("/repo/main"));
+    let cursor_other = test_support::pane("3", Some("cursor-agent"), Some("/repo/other"));
+
+    let with_sidecar = cursor_durable_root(&cursor_main, "unprobed-existing", t0, stall);
+    let no_sidecar = cursor_durable_root(&cursor_main, "unprobed-missing", t0, stall);
+    let mut rig = ProducerWaitRig::new(vec![cursor_main.clone()]);
+
+    let pre = AgentContext::new("cursor", t0 - Duration::from_secs(10));
+    crate::store::agent_context::write(
+        &rig.runtime,
+        "cursor",
+        "unprobed-existing",
+        &pre,
+        None,
+        false,
+    )
+    .unwrap();
+    let existing_path =
+        crate::store::agent_context::path_for(&rig.runtime, "cursor", "unprobed-existing");
+    let before_bytes = std::fs::read(&existing_path).unwrap();
+    let before_stamp = FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap());
+
+    // Pass 1: `(cursor, /repo/main)` is probed with two open waits (one with an
+    // unnormalized workspace path to verify lexical normalization matches).
+    let mut existing_obs = cursor_observation("unprobed-existing", t0, stall, AgentStatus::Waiting);
+    existing_obs.workspace = PathBuf::from("/repo/main/.");
+    rig.pass(
+        vec![with_sidecar.clone(), no_sidecar.clone()],
+        vec![
+            existing_obs,
+            cursor_observation("unprobed-missing", t0, stall, AgentStatus::Waiting),
+        ],
+        t0,
+    );
+
+    // Pass 2: `(cursor, /repo/main)` is no longer probed (only another kind in
+    // `/repo/main` and a Cursor pane in `/repo/other` remain). Neither wait is stamped.
+    rig.set_panes(vec![claude_main, cursor_other]);
+    rig.pass(
+        vec![with_sidecar.clone(), no_sidecar.clone()],
+        Vec::new(),
+        t1,
+    );
+    assert_eq!(
+        std::fs::read(&existing_path).unwrap(),
+        before_bytes,
+        "unprobed workspace must leave existing sidecar bytes untouched"
+    );
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap()),
+        before_stamp
+    );
+    assert!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-missing").is_none(),
+        "unprobed workspace must not create a sidecar"
+    );
+
+    // Pass 3: `(cursor, /repo/main)` returns to inputs with the waits already gone.
+    // The forgotten waits must not be stamped now either.
+    rig.set_panes(vec![cursor_main]);
+    rig.pass(
+        vec![with_sidecar.clone(), no_sidecar.clone()],
+        Vec::new(),
+        t2,
+    );
+    assert_eq!(
+        std::fs::read(&existing_path).unwrap(),
+        before_bytes,
+        "waits dropped when their workspace left inputs must stay forgotten when it returns"
+    );
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap()),
+        before_stamp
+    );
+    assert!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-missing").is_none()
+    );
+
+    // Positive control: a fresh wait observed once the workspace is probed again
+    // IS stamped when it ends on the next probed pass.
+    let mut fresh_obs = cursor_observation("unprobed-existing", t3, stall, AgentStatus::Waiting);
+    fresh_obs.workspace = PathBuf::from("/repo/sub/../main");
+    rig.pass(vec![with_sidecar.clone()], vec![fresh_obs], t3);
+    rig.pass(vec![with_sidecar], Vec::new(), t4);
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-existing")
+            .and_then(|record| record.context.wait_released_at),
+        Some(t4)
+    );
+}
+
+#[test]
+fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
+    let stall = default_stall_secs();
+    let t0 = fixed_epoch();
+    let t1 = t0 + Duration::from_secs(5);
+    let t2 = t1 + Duration::from_secs(5);
+    let t3 = t2 + Duration::from_secs(5);
+    let t4 = t3 + Duration::from_secs(5);
+    let t5 = t4 + Duration::from_secs(5);
+    let t6 = t5 + Duration::from_secs(5);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-wake", t0, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    let sock_path = rig._dir.path().join("wake.sock");
+    let listener = UnixDatagram::bind(&sock_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let instance = SidebarInstanceId::new();
+    crate::wakeup::heartbeat::write_heartbeat(
+        &rig.runtime,
+        rig.workspace.clone(),
+        &instance,
+        rig.opts.mux,
+        &rig.opts.session_name,
+        &sock_path,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let drain = |sock: &UnixDatagram| -> Vec<SidebarEventEnvelope> {
+        let mut events = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match sock.recv(&mut buf) {
+                Ok(n) => events.push(serde_json::from_slice(&buf[..n]).unwrap()),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(err) => panic!("unexpected wake recv error: {err}"),
+            }
+        }
+        events
+    };
+
+    // Pass 1: open wait writes no sidecar -> no wake.
+    rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-wake",
+            t0,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        t0,
+    );
+    assert!(drain(&listener).is_empty(), "open wait must post no wake");
+
+    // Pass 2: ended wait writes sidecar -> one StoreDelta wake.
+    rig.pass(vec![durable.clone()], Vec::new(), t1);
+    let wakes = drain(&listener);
+    assert_eq!(wakes.len(), 1, "ended wait release must post one wake");
+    assert_eq!(
+        wakes[0].event,
+        SidebarEvent::StoreDelta {
+            event_method: None,
+            agent_signal: None,
+        }
+    );
+
+    // Pass 3: no ended wait -> no wake.
+    rig.pass(vec![durable.clone()], Vec::new(), t2);
+    assert!(
+        drain(&listener).is_empty(),
+        "pass with no ended wait must post no wake"
+    );
+
+    // Monotonic no-op: stored wait_released_at already postdates release pass -> no wake.
+    let newer = t4 + Duration::from_secs(60);
+    assert!(
+        crate::store::agent_context::record_wait_release(
+            &rig.runtime,
+            "cursor",
+            "cursor-wake",
+            newer
+        )
+        .unwrap()
+    );
+    rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-wake",
+            t3,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        t3,
+    );
+    rig.pass(vec![durable.clone()], Vec::new(), t4);
+    assert!(
+        drain(&listener).is_empty(),
+        "monotonic no-op that writes no sidecar must post no wake"
+    );
+
+    // Failed sidecar write -> no wake.
+    rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-wake",
+            t5,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        t5,
+    );
+    std::fs::remove_dir_all(&rig.runtime.agent_context_dir).unwrap();
+    std::fs::write(&rig.runtime.agent_context_dir, b"not a directory").unwrap();
+    rig.pass(vec![durable], Vec::new(), t6);
+    assert!(
+        drain(&listener).is_empty(),
+        "failed sidecar write must post no wake"
+    );
+}
