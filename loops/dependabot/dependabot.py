@@ -332,8 +332,8 @@ def launch(plan, timeout=300):
     prompt += "\n\nDependency repair plan (JSON):\n" + json.dumps(plan)
     # No shell: titles, prompts, paths, and PR metadata remain argv data. The prompt goes last,
     # after `--`, so text that starts with `-` is never read as a flag.
-    # --fresh: open_checkout just cut this tree, so there is no earlier work to ask about.
-    argv = ["rimz", "teams", "launch", "spot", "-w", plan["branch"], "--fresh", "--bg", "--", prompt]
+    # --existing: enter the checkout open_checkout prepared even if a launch check sees work.
+    argv = ["rimz", "teams", "launch", "spot", "-w", plan["branch"], "--existing", "--bg", "--", prompt]
     # A launch under a fire carries the fire's id, so `rimz loop show` lists it and `rimz loop
     # stop` stops it (docs/guide/loops.md). This coordinator owns the lane itself
     # (occupied_repair_lane, stop_finished_lanes, reclaim_idle_checkouts), so it hands the team
