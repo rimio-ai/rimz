@@ -3260,7 +3260,8 @@ path = "crates/rimz/src/launcher"
 # lookup, the script and target checks, and `waiting_on_user`, which the CLI and MCP tools call (+7).
 # workflow_start::refuse_embedded_trees gives `rimz workflow validate` the sentence a path start
 # of a folder holding embedded definition trees meets at the seal (+1).
-surface-budget = 218
+# `checkout::caller_host_path` removed in favor of `sandbox::map_caller_path` (-1).
+surface-budget = 217
 
 [[verdict]]
 kind = "item"
@@ -3510,11 +3511,6 @@ reason = "CLI cohort resume validates unsupported launch overrides."
 [[verdict]]
 kind = "item"
 key = "launcher::checkout::resolve_launch_checkout"
-reason = "Layout, supervised and checkout callers share admission, settlement and verified host-path facts."
-
-[[verdict]]
-kind = "item"
-key = "launcher::checkout::caller_host_path"
 reason = "Layout, supervised and checkout callers share admission, settlement and verified host-path facts."
 
 [[verdict]]
@@ -4399,9 +4395,9 @@ allowed-dependencies = [
 # Hook mapping consumes the launch mount plan's identity binds and captured pin (+2).
 # BindGuard, BindGuardErr, BindRestore, their launch/handoff methods, the helper,
 # and SandboxPlan::guarded_entries share live protected-bind repair (+8).
-# Mount-view detection, CallerView path mapping, ForwardedSession, and the host-relay
-# wire/listener/client API cross the sandbox/CLI/MCP seam (+52).
-surface-budget = 84
+# CallerView path mapping, ForwardedSession, and the host-relay wire/listener/client API
+# cross the sandbox/CLI/MCP seam (+45).
+surface-budget = 77
 
 [[module]]
 path = "crates/rimz/src/room"
@@ -6216,8 +6212,7 @@ allowed-dependencies = [
 # agent_temp_owner shares the launch ownership rule with the caller-supplied GC resolver (+1).
 # AgentTempOwners and its constructor/lookup share indexed batch ownership (+3).
 # LaunchPlan::state is gone with the headless executor; its slack stays.
-# `prepare_exec_with_relay` lets `agents exec` pin its per-launch host relay socket (+1).
-surface-budget = 19
+surface-budget = 18
 
 [[module]]
 path = "crates/rimz/src/harness/run.rs"

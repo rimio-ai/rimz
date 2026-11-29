@@ -257,10 +257,15 @@ pub fn resolve_launch_prompt_file(path: Option<&Path>, flag: &str) -> Result<Opt
     let Some(path) = path else {
         return Ok(None);
     };
-    let absolute = std::env::current_dir()
-        .context("reading the caller cwd")?
-        .join(path);
-    let resolved = super::checkout::caller_host_path(&absolute, None)?
+    let mapped = crate::sandbox::map_caller_path(path);
+    let host = if mapped.is_absolute() {
+        mapped
+    } else {
+        std::env::current_dir()
+            .context("reading the caller cwd")?
+            .join(mapped)
+    };
+    let resolved = host
         .canonicalize()
         .with_context(|| format!("reading {flag} `{}`", path.display()))?;
     if !resolved.is_file() {

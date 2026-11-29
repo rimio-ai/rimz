@@ -242,8 +242,8 @@ impl RoomContext {
             self.record_terminal_path()?;
         }
         if !pre_existed {
-            if Isolation::ambient(&crate::agents::ambient_env()).is_some_and(Isolation::is_scoped) {
-                bail!("this pane runs inside a RimZ scoped view; start the room from a host shell");
+            if Isolation::process_in_mount_view() {
+                bail!("this pane runs inside a RimZ mount view; start the room from a host shell");
             }
             // Every team-notes reader accepts the legacy layout, so a failed move
             // costs only the dated path and must not keep the room from opening.

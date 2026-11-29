@@ -3521,7 +3521,44 @@ fn scoped_config_enables_definition_skill_library_checks() {
 }
 
 #[test]
-fn scoped_ambient_skips_definition_skill_library_checks() {
+fn in_mount_view_requires_host_paths_and_differing_or_absent_namespace() {
+    let empty = BTreeMap::new();
+    assert!(!Isolation::in_mount_view_with(&empty, Some("5:100")));
+
+    let isolation_only = BTreeMap::from([(Isolation::ENV.to_owned(), "scoped".to_owned())]);
+    assert!(!Isolation::in_mount_view_with(
+        &isolation_only,
+        Some("5:100")
+    ));
+
+    let legacy_view =
+        BTreeMap::from([(Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned())]);
+    assert_eq!(
+        Isolation::in_mount_view_with(&legacy_view, Some("5:100")),
+        cfg!(target_os = "linux")
+    );
+
+    let same_ns = BTreeMap::from([
+        (Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned()),
+        (Isolation::HOST_MNT_NS_ENV.to_owned(), "5:100".to_owned()),
+    ]);
+    assert!(!Isolation::in_mount_view_with(&same_ns, Some("5:100")));
+
+    let diff_ns = BTreeMap::from([
+        (Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned()),
+        (Isolation::HOST_MNT_NS_ENV.to_owned(), "5:999".to_owned()),
+    ]);
+    assert_eq!(
+        Isolation::in_mount_view_with(&diff_ns, Some("5:100")),
+        cfg!(target_os = "linux")
+    );
+
+    let ns_only = BTreeMap::from([(Isolation::HOST_MNT_NS_ENV.to_owned(), "5:999".to_owned())]);
+    assert!(!Isolation::in_mount_view_with(&ns_only, Some("5:100")));
+}
+
+#[test]
+fn only_a_mount_view_skips_definition_skill_library_checks() {
     let dir = tempdir().unwrap();
     write_definition(
         dir.path(),
@@ -3532,16 +3569,12 @@ fn scoped_ambient_skips_definition_skill_library_checks() {
     std::fs::create_dir_all(dir.path().join("skills")).unwrap();
     std::os::unix::fs::symlink("gone", dir.path().join("skills/missing")).unwrap();
     let path = write(&dir, "[agents]\nisolation = 'scoped'\n");
+
+    // `RIMZ_ISOLATION=scoped` alone on the host is not a mount view, so skill checks still run.
     let mut env = BTreeMap::from([
         ("HOME".to_owned(), dir.path().display().to_string()),
         (Isolation::ENV.to_owned(), "scoped".to_owned()),
     ]);
-    let (config, _) =
-        MachineConfig::load_from_with_agent_spec_sources(&path, dir.path(), &env).unwrap();
-    assert!(config.notices.definition_errors.is_empty());
-    assert!(config.agents.profiles.0.contains_key("worker"));
-
-    env.insert(Isolation::ENV.to_owned(), "host".to_owned());
     let (config, _) =
         MachineConfig::load_from_with_agent_spec_sources(&path, dir.path(), &env).unwrap();
     assert!(
@@ -3551,6 +3584,33 @@ fn scoped_ambient_skips_definition_skill_library_checks() {
             .contains("missing")
     );
     assert!(!config.agents.profiles.0.contains_key("worker"));
+
+    // Inside a mount view (`RIMZ_SANDBOX_HOST_PATHS` with a differing or absent `RIMZ_HOST_MNT_NS`),
+    // definition skill-library checks are skipped on Linux.
+    env.insert(Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned());
+    env.insert(Isolation::HOST_MNT_NS_ENV.to_owned(), "0:0".to_owned());
+    let (config, _) =
+        MachineConfig::load_from_with_agent_spec_sources(&path, dir.path(), &env).unwrap();
+    if cfg!(target_os = "linux") {
+        assert!(config.notices.definition_errors.is_empty());
+        assert!(config.agents.profiles.0.contains_key("worker"));
+    } else {
+        assert!(config.definition_failure_for("worker").is_some());
+    }
+
+    // With a matching `RIMZ_HOST_MNT_NS` (a host hook-apply child's env), skill checks run.
+    if let Some(current_ns) = Isolation::current_mount_namespace() {
+        env.insert(Isolation::HOST_MNT_NS_ENV.to_owned(), current_ns);
+        let (config, _) =
+            MachineConfig::load_from_with_agent_spec_sources(&path, dir.path(), &env).unwrap();
+        assert!(
+            config
+                .definition_failure_for("worker")
+                .unwrap()
+                .contains("missing")
+        );
+        assert!(!config.agents.profiles.0.contains_key("worker"));
+    }
 }
 
 #[test]

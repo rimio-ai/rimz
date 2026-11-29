@@ -384,7 +384,7 @@ pub fn prepare_exec(
     host_relay: Option<&Path>,
 ) -> ExecPreparation {
     let ambient_env = crate::agents::ambient_env();
-    let host_mnt_ns = sandbox::current_mount_namespace();
+    let host_mnt_ns = Isolation::current_mount_namespace();
     prepare_exec_in(
         envelope,
         cwd,

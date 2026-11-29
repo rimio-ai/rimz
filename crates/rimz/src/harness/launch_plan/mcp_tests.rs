@@ -388,13 +388,13 @@ fn codex_entry_names_the_spawn_env_and_approval_follows_the_switch() {
             .iter()
             .map(|name| name.as_str().unwrap())
             .collect();
-        for name in plan
-            .process()
-            .env
-            .keys()
-            .map(String::as_str)
-            .chain(["RIMZ_MCP_PROBE", "HOME"])
-        {
+        for name in plan.process().env.keys().map(String::as_str).chain([
+            "RIMZ_MCP_PROBE",
+            "HOME",
+            crate::config::Isolation::SCOPED_HOST_PATHS_ENV,
+            crate::config::Isolation::HOST_MNT_NS_ENV,
+            crate::sandbox::HOST_RELAY_ENV,
+        ]) {
             assert!(names.contains(&name), "{name} missing from {names:?}");
         }
     }

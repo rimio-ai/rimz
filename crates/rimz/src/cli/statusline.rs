@@ -255,13 +255,14 @@ fn append_rest_report(
 ) -> Result<()> {
     use rimz::config::Isolation;
     use rimz::harness::hook_drain;
-    let host_drainer = if Isolation::ambient(env).is_some_and(Isolation::is_scoped) {
-        anyhow::ensure!(
-            env.contains_key(Isolation::SCOPED_HOST_PATHS_ENV),
-            "this sandbox view carries no host paths to reach the host drainer"
-        );
+    let host_drainer = if Isolation::in_mount_view(env) {
         Some(hook_drain::Connection::connect(store).context("reaching the host drainer")?)
     } else {
+        anyhow::ensure!(
+            env.get(Isolation::ENV).map(String::as_str) != Some("scoped")
+                || env.contains_key(Isolation::SCOPED_HOST_PATHS_ENV),
+            "this sandbox view carries no host paths to reach the host drainer"
+        );
         None
     };
     let frame = rimz::store::ingress::HookIngress {

@@ -270,9 +270,6 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
         adapter.manual_skill(),
     )?;
     let ambient_env = rimz::agents::ambient_env();
-    if Isolation::ambient(&ambient_env).is_some_and(Isolation::is_scoped) {
-        warnings.push("the rendered skill view is planned from this pane's scoped view and can differ from the host's".to_owned());
-    }
     let plan = launch_plan::compile(LaunchPlanInputs {
         recorded_system_prompt_digest: system_prompt_digest.as_deref(),
         request: &request,

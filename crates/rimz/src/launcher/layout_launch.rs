@@ -51,7 +51,7 @@ impl LayoutRoom {
         if entry.caller_repo && anchored {
             workspace = workspace.at_launch_dir(&workspace.worktree_root.clone())?;
         }
-        let cwd = checkout::resolve_launch_cwd(entry.cwd, store.paths())?;
+        let cwd = checkout::resolve_launch_cwd(entry.cwd)?;
         Ok(Self {
             workspace,
             store,

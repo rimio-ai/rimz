@@ -1187,14 +1187,10 @@ fn skill_check(
     env: &std::collections::BTreeMap<String, String>,
     machine_isolation: Isolation,
 ) -> SkillCheck<'_> {
-    if Isolation::ambient(env).is_some_and(Isolation::is_scoped) {
-        SkillCheck::Skip
-    } else {
-        SkillCheck::Check {
-            env,
-            machine_isolation,
-            cwd: None,
-        }
+    SkillCheck::Check {
+        env,
+        machine_isolation,
+        cwd: None,
     }
 }
 

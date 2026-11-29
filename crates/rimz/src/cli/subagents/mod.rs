@@ -425,11 +425,10 @@ fn fanout_children(args: FanoutArgs, globals: &GlobalFlags) -> Result<()> {
     };
     let launches = parse_fanout_launches(&raw, &args)
         .with_context(|| format!("validating fanout tasks from {source}"))?;
-    let ctx = Ctx::open(globals)?;
     for launch in &launches {
-        rimz::launcher::checkout::resolve_launch_cwd(launch.cwd.as_deref(), ctx.store.paths())?;
+        rimz::launcher::checkout::resolve_launch_cwd(launch.cwd.as_deref())?;
         for dir in &launch.add_dirs {
-            rimz::launcher::checkout::resolve_launch_cwd(Some(dir), ctx.store.paths())
+            rimz::launcher::checkout::resolve_launch_cwd(Some(dir))
                 .context("resolving --add-dir")?;
         }
     }
