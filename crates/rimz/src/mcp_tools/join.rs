@@ -31,6 +31,12 @@ const BY_MESSAGE: &str = "its outcome comes to you as a message; join does not w
 /// What a booker hears of a schedule's fires: each one's outcome, as a message.
 const EACH_FIRE: &str = "a message comes after each fire; join does not wait for it";
 const QUEUED: &str = "a message waits for you: read it, then join again";
+/// At a join deadline when a message to the caller is certain however the item ends.
+const WILL_REPORT: &str = "a message will reach you when it ends; you can keep working or end \
+     your turn instead of joining again";
+/// At a join deadline when no message is guaranteed to reach the caller on every outcome.
+const NO_REPORT: &str =
+    "no message is guaranteed to reach you when it ends; check `tasks` or `join` again later";
 /// A shell's outcome a fire sent before the join's claim landed.
 const ALSO_SENT: &str = "this outcome also came to you as a message";
 /// A shell canceled before its command exited.
@@ -79,9 +85,14 @@ impl Joined {
 
     /// Still running when the join stopped early: at the deadline, on the call's cancel, or on a
     /// message queued for the caller.
-    fn stopped(id: &str, why: Option<Interrupt>) -> Self {
+    fn stopped(id: &str, why: Option<Interrupt>, will_report: bool) -> Self {
+        let hint = match why {
+            Some(Interrupt::Queued) => Some(QUEUED.to_owned()),
+            Some(Interrupt::Cancelled) => None,
+            None => Some(if will_report { WILL_REPORT } else { NO_REPORT }.to_owned()),
+        };
         Self {
-            hint: matches!(why, Some(Interrupt::Queued)).then(|| QUEUED.to_owned()),
+            hint,
             ..Self::new(id, "running")
         }
     }
@@ -155,7 +166,8 @@ pub(super) fn join(
             match crate::harness::schedule::wait::ShellJoin::open(&root, name)? {
                 Some(mut shell) => {
                     let claims = owners.wakes_caller(shell.target());
-                    join_shell(id, &mut shell, timeout, claims, &mut interrupt)?
+                    let will_report = shell_reports_to_caller(claims, shell_on(&root, name));
+                    join_shell(id, &mut shell, timeout, claims, will_report, &mut interrupt)?
                 }
                 None => ended_shell(&owners, &root, id, name)?,
             }
@@ -167,6 +179,7 @@ pub(super) fn join(
         Named::Agent { row, live } => join_agent(
             &room,
             &snapshot,
+            caller,
             id,
             (row, live, owned::agent_name(owners.rows(), row)),
             timeout,
@@ -200,6 +213,12 @@ pub(super) fn join(
                 &mut interrupt,
                 &mut |_| Ok(()),
             )?;
+            let will_report = || {
+                crate::harness::run::open_team_run_for(room.store.paths(), &cohort.instance)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|run| team_reports_to_caller(Some(&run), &cohort.members, caller))
+            };
             match joined {
                 team_join::Joined::Finished { status, .. } => {
                     let result = (status == RunStatus::Completed)
@@ -218,11 +237,13 @@ pub(super) fn join(
                     };
                     Joined::done(id, result, detail)
                 }
-                team_join::Joined::Interrupted(why) => Joined::stopped(id, Some(why)),
-                team_join::Joined::StillRunning => Joined::stopped(id, None),
+                team_join::Joined::Interrupted(why) => Joined::stopped(id, Some(why), false),
+                team_join::Joined::StillRunning => Joined::stopped(id, None, will_report()),
             }
         }
-        Named::Workflow { id: run, .. } => join_workflow(&room, id, &run, timeout, &mut interrupt)?,
+        Named::Workflow { id: run, .. } => {
+            join_workflow(&room, caller, id, &run, timeout, &mut interrupt)?
+        }
         Named::Ask(_) => return Err(refuse_ask()),
     };
     Ok(Answer::data(&joined))
@@ -231,6 +252,7 @@ pub(super) fn join(
 /// Wait on the script run `run` until it ends, a step of it waits on the user, or the join stops.
 fn join_workflow(
     room: &Room,
+    caller: &AgentState,
     id: &str,
     run: &crate::ids::WorkflowRunId,
     timeout: Duration,
@@ -261,10 +283,11 @@ fn join_workflow(
             });
         }
         if let Some(why) = interrupt() {
-            return Ok(Joined::stopped(id, Some(why)));
+            return Ok(Joined::stopped(id, Some(why), false));
         }
         if std::time::Instant::now() >= deadline {
-            return Ok(Joined::stopped(id, None));
+            let will_report = workflow_reports_to_caller(&record, caller);
+            return Ok(Joined::stopped(id, None, will_report));
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -308,6 +331,7 @@ fn join_shell(
     seam: &mut dyn ShellSeam,
     timeout: Duration,
     claims: bool,
+    will_report: bool,
     interrupt: &mut dyn FnMut() -> Option<Interrupt>,
 ) -> anyhow::Result<Joined> {
     let mut deadline = std::time::Instant::now() + timeout;
@@ -324,7 +348,7 @@ fn join_shell(
         let at_deadline = std::time::Instant::now() >= deadline;
         if present && (why.is_some() || at_deadline) {
             if !claims || seam.claim(None)? {
-                return Ok(Joined::stopped(id, why));
+                return Ok(Joined::stopped(id, why, will_report));
             }
             present = false;
             if at_deadline {
@@ -333,7 +357,7 @@ fn join_shell(
             continue;
         }
         if !present && matches!(why, Some(Interrupt::Cancelled)) {
-            return Ok(Joined::stopped(id, why));
+            return Ok(Joined::stopped(id, why, false));
         }
         if !present && at_deadline {
             return Ok(Joined {
@@ -444,6 +468,7 @@ fn own_run(run: &crate::store::run::RunRecord, row: &AgentState) -> bool {
 fn join_agent(
     room: &Room,
     snapshot: &SidebarSnapshot,
+    caller: &AgentState,
     id: &str,
     (row, live, name): (&AgentState, Option<&AgentState>, String),
     timeout: Duration,
@@ -464,7 +489,7 @@ fn join_agent(
         ))
     };
     let reader = current_channel(&room.workspace, Some(store)).address_context();
-    let target = match run {
+    let (target, will_report) = match run {
         Some(run)
             if !run.status.is_terminal()
                 || live.is_none()
@@ -472,12 +497,16 @@ fn join_agent(
                 || own_run(&run, row)
                 || latest_turn(&run)? =>
         {
-            WaitTarget::Run {
-                run_id: run.run_id,
-                name,
-                typed_reference: id.to_owned(),
-                reason: None,
-            }
+            let reports = agent_reports_to_caller(Some(&run), row, caller);
+            (
+                WaitTarget::Run {
+                    run_id: run.run_id,
+                    name,
+                    typed_reference: id.to_owned(),
+                    reason: None,
+                },
+                reports,
+            )
         }
         _ => {
             let Some(live) = live else {
@@ -486,14 +515,17 @@ fn join_agent(
                     ..Joined::new(id, "ended")
                 });
             };
-            WaitTarget::Agent {
-                reference: crate::address::paste_address(live, snapshot, &reader),
-                typed_reference: id.to_owned(),
-                name,
-                reason: None,
-                kind: live.kind.clone(),
-                completed_seen_at: None,
-            }
+            (
+                WaitTarget::Agent {
+                    reference: crate::address::paste_address(live, snapshot, &reader),
+                    typed_reference: id.to_owned(),
+                    name,
+                    reason: None,
+                    kind: live.kind.clone(),
+                    completed_seen_at: None,
+                },
+                false,
+            )
         }
     };
     let mut waits = WaitSet::new(vec![target], false, Some(timeout));
@@ -538,10 +570,76 @@ fn join_agent(
                 },
             }
         }
-        agent_join::Joined::StillRunning { .. } => Joined::stopped(id, None),
-        agent_join::Joined::Interrupted { answer, .. } => Joined::stopped(id, Some(answer)),
+        agent_join::Joined::StillRunning { .. } => Joined::stopped(id, None, will_report),
+        agent_join::Joined::Interrupted { answer, .. } => Joined::stopped(id, Some(answer), false),
     };
     Ok(answer)
+}
+
+/// Whether joining `row`'s open run guarantees a message to `caller` however it ends.
+fn agent_reports_to_caller(
+    run: Option<&crate::store::run::RunRecord>,
+    row: &AgentState,
+    caller: &AgentState,
+) -> bool {
+    run.is_some_and(|run| crate::harness::fleet::run_reports_to_caller(run, row, caller))
+}
+
+/// Whether joining a team's open run guarantees a message to `caller` however it ends.
+fn team_reports_to_caller(
+    run: Option<&crate::store::run::RunRecord>,
+    members: &[&AgentState],
+    caller: &AgentState,
+) -> bool {
+    let Some(run) = run else {
+        return false;
+    };
+    let Some(team) = &run.team else {
+        return false;
+    };
+    let Some(leader) =
+        crate::address::launch_row(members.iter().copied(), &run.kind, &team.launch_id)
+    else {
+        return false;
+    };
+    crate::harness::fleet::run_reports_to_caller(run, leader, caller)
+}
+
+/// Whether a workflow run's record still owes a message to `caller` however the run ends.
+fn workflow_reports_to_caller(
+    record: &crate::store::workflow_run::Record,
+    caller: &AgentState,
+) -> bool {
+    use crate::config::CheckOn;
+    use crate::store::workflow_run::Starter;
+    if !record.report || !record.starter.owed() {
+        return false;
+    }
+    match &record.starter {
+        Starter::Hand => false,
+        Starter::Agent { .. } => record.starter.is_agent(caller),
+        Starter::Task { booked_by, on, .. } => {
+            matches!(on, Some(CheckOn::Any) | None)
+                && booked_by.first().is_some_and(|to| {
+                    caller.launch_id.as_ref() == Some(&to.agent_id)
+                        || (caller.kind == to.kind && caller.answers_to(&to.agent_id))
+                })
+        }
+    }
+}
+
+/// Read the shell entry's `on` filter from the room's catalog; `None` if unreadable or absent.
+fn shell_on(root: &Path, name: &str) -> Option<Option<crate::config::CheckOn>> {
+    TaskCatalog::load(Some(root))
+        .ok()
+        .and_then(|catalog| catalog.visible().get(name).map(|task| task.entry().on))
+}
+
+/// Whether a shell's outcome is certain to reach the caller as a message after the join drops its
+/// claim at the deadline: it must wake the caller, its catalog entry must be readable, and `on`
+/// must keep every outcome.
+fn shell_reports_to_caller(claims: bool, on: Option<Option<crate::config::CheckOn>>) -> bool {
+    claims && matches!(on, Some(Some(crate::config::CheckOn::Any) | None))
 }
 
 #[cfg(test)]
@@ -629,7 +727,10 @@ mod tests {
         timeout: Duration,
         interrupt: Option<Interrupt>,
     ) -> serde_json::Value {
-        let joined = join_shell("shell:otter", fake, timeout, claims, &mut || interrupt).unwrap();
+        let joined = join_shell("shell:otter", fake, timeout, claims, claims, &mut || {
+            interrupt
+        })
+        .unwrap();
         serde_json::to_value(joined).unwrap()
     }
 
@@ -772,12 +873,222 @@ mod tests {
         let mut running = Fake::new(true, vec![true; 100], Vec::new());
         assert_eq!(
             join(&mut running, true, Duration::from_millis(400), None),
-            serde_json::json!({"id": "shell:otter", "status": "running"})
+            serde_json::json!({"id": "shell:otter", "status": "running", "hint": WILL_REPORT})
         );
         assert_eq!(running.claims, [true, false]);
         assert_eq!(
             running.early_reads, 0,
             "history is read only once the row is gone"
+        );
+        let mut other = Fake::new(true, vec![true; 100], Vec::new());
+        assert_eq!(
+            join(&mut other, false, Duration::from_millis(400), None),
+            serde_json::json!({"id": "shell:otter", "status": "running", "hint": NO_REPORT})
+        );
+    }
+
+    #[test]
+    fn deadline_hint_predicates_cover_every_kind_and_edge_case() {
+        use crate::agents::{AgentStatus, LaunchedBy, PermissionMode};
+        use crate::config::CheckOn;
+        use crate::ids::{AgentKind, AgentSessionId, FireId, TaskId, WorkspaceId};
+        use crate::store::run::{ReportTo, RunRecord, TeamRun};
+        use crate::store::workflow_run::Starter;
+
+        let claude = AgentKind::new_unchecked("claude");
+        let mut caller = AgentState::stub("claude", "caller-session", AgentStatus::Running);
+        caller.launch_id = Some(AgentSessionId::from("launch-caller"));
+        let mut other = AgentState::stub("claude", "other-session", AgentStatus::Running);
+        other.launch_id = Some(AgentSessionId::from("launch-other"));
+
+        // Subagent / agent cases.
+        let mut child = AgentState::stub("claude", "child-session", AgentStatus::Running);
+        child.launch_id = Some(AgentSessionId::from("launch-child"));
+        child.parent_agent_id = Some(AgentSessionId::from("launch-caller"));
+        child.parent_agent_kind = Some(claude.clone());
+        child.launch_depth = Some(1);
+
+        let mut run = RunRecord::new(
+            WorkspaceId::from_project_root(Path::new("/repo")),
+            claude.clone(),
+            PermissionMode::Auto,
+            "work".into(),
+            Path::new("/repo").to_path_buf(),
+        );
+        run.report_to = ReportTo::Launcher;
+        assert!(agent_reports_to_caller(Some(&run), &child, &caller));
+        assert!(!agent_reports_to_caller(None, &child, &caller));
+        assert!(!agent_reports_to_caller(Some(&run), &child, &other));
+
+        let mut detached = run.clone();
+        detached.report_to = ReportTo::Nobody;
+        assert!(!agent_reports_to_caller(Some(&detached), &child, &caller));
+
+        // Booked agent with `loop_on`: only `None`/`Any` guarantees a message on every outcome.
+        let mut booked = AgentState::stub("claude", "booked-session", AgentStatus::Running);
+        booked.launch_id = Some(AgentSessionId::from("launch-booked"));
+        booked.loop_fire = Some(FireId::new(&TaskId::new()));
+        booked.loop_booked_by = vec![LaunchedBy {
+            kind: claude.clone(),
+            agent_id: AgentSessionId::from("launch-caller"),
+        }];
+        booked.loop_on = None;
+        assert!(agent_reports_to_caller(Some(&run), &booked, &caller));
+        booked.loop_on = Some(CheckOn::Any);
+        assert!(agent_reports_to_caller(Some(&run), &booked, &caller));
+        booked.loop_on = Some(CheckOn::Fail);
+        assert!(!agent_reports_to_caller(Some(&run), &booked, &caller));
+        booked.loop_on = Some(CheckOn::Success);
+        assert!(!agent_reports_to_caller(Some(&run), &booked, &caller));
+
+        // Team cases.
+        let mut leader = AgentState::stub("claude", "lead-session", AgentStatus::Running);
+        leader.launch_id = Some(AgentSessionId::from("launch-lead"));
+        leader.launched_by = Some(LaunchedBy {
+            kind: claude.clone(),
+            agent_id: AgentSessionId::from("launch-caller"),
+        });
+        let mut team_run = run.clone();
+        team_run.team = Some(TeamRun {
+            launch_id: AgentSessionId::from("launch-lead"),
+            instance: "forge#main".parse().unwrap(),
+        });
+        assert!(team_reports_to_caller(Some(&team_run), &[&leader], &caller));
+        assert!(!team_reports_to_caller(None, &[&leader], &caller));
+        assert!(!team_reports_to_caller(Some(&team_run), &[&leader], &other));
+        assert!(!team_reports_to_caller(Some(&team_run), &[], &caller));
+        let mut detached_team = team_run.clone();
+        detached_team.report_to = ReportTo::Nobody;
+        assert!(!team_reports_to_caller(
+            Some(&detached_team),
+            &[&leader],
+            &caller
+        ));
+
+        // Workflow cases.
+        let wf_record = |starter: Starter, report: bool| {
+            let mut record = crate::store::workflow_run::Record::sample(
+                crate::ids::WorkflowRunId::new(),
+                Path::new("/repo"),
+            );
+            record.starter = starter;
+            record.report = report;
+            record
+        };
+        assert!(!workflow_reports_to_caller(
+            &wf_record(Starter::Hand, false),
+            &caller
+        ));
+        assert!(workflow_reports_to_caller(
+            &wf_record(
+                Starter::Agent {
+                    kind: claude.clone(),
+                    launch: AgentSessionId::from("launch-caller"),
+                    detach: false,
+                },
+                true,
+            ),
+            &caller
+        ));
+        // An agent-started resumed run sets `report` back to true, so a message is still owed;
+        // once `report` is false, no message will come.
+        assert!(!workflow_reports_to_caller(
+            &wf_record(
+                Starter::Agent {
+                    kind: claude.clone(),
+                    launch: AgentSessionId::from("launch-caller"),
+                    detach: false,
+                },
+                false,
+            ),
+            &caller
+        ));
+        assert!(!workflow_reports_to_caller(
+            &wf_record(
+                Starter::Agent {
+                    kind: claude.clone(),
+                    launch: AgentSessionId::from("launch-caller"),
+                    detach: true,
+                },
+                false,
+            ),
+            &caller
+        ));
+        assert!(!workflow_reports_to_caller(
+            &wf_record(
+                Starter::Agent {
+                    kind: claude.clone(),
+                    launch: AgentSessionId::from("launch-other"),
+                    detach: false,
+                },
+                true,
+            ),
+            &caller
+        ));
+        let task_starter = |on: Option<CheckOn>, to: &str| Starter::Task {
+            task: "nightly".into(),
+            fire: FireId::new(&TaskId::new()),
+            evidence: None,
+            facts: serde_json::Value::Null,
+            manual: false,
+            booked_by: vec![LaunchedBy {
+                kind: claude.clone(),
+                agent_id: AgentSessionId::from(to),
+            }],
+            on,
+        };
+        assert!(workflow_reports_to_caller(
+            &wf_record(task_starter(None, "launch-caller"), true),
+            &caller
+        ));
+        assert!(workflow_reports_to_caller(
+            &wf_record(task_starter(Some(CheckOn::Any), "launch-caller"), true),
+            &caller
+        ));
+        // A resumed task-started run keeps `report: false`, so no message will reach the booker.
+        assert!(!workflow_reports_to_caller(
+            &wf_record(task_starter(None, "launch-caller"), false),
+            &caller
+        ));
+        assert!(!workflow_reports_to_caller(
+            &wf_record(task_starter(Some(CheckOn::Fail), "launch-caller"), true),
+            &caller
+        ));
+        assert!(!workflow_reports_to_caller(
+            &wf_record(task_starter(Some(CheckOn::Success), "launch-caller"), true),
+            &caller
+        ));
+        assert!(!workflow_reports_to_caller(
+            &wf_record(task_starter(None, "launch-other"), true),
+            &caller
+        ));
+
+        // Shell cases.
+        assert!(shell_reports_to_caller(true, Some(None)));
+        assert!(shell_reports_to_caller(true, Some(Some(CheckOn::Any))));
+        assert!(!shell_reports_to_caller(true, Some(Some(CheckOn::Fail))));
+        assert!(!shell_reports_to_caller(true, Some(Some(CheckOn::Success))));
+        assert!(!shell_reports_to_caller(true, None));
+        assert!(!shell_reports_to_caller(false, Some(None)));
+
+        // Queued prompt overrides deadline hint; cancel carries no hint.
+        assert_eq!(
+            Joined::stopped("subagent:x", Some(Interrupt::Queued), true)
+                .hint
+                .as_deref(),
+            Some(QUEUED)
+        );
+        assert_eq!(
+            Joined::stopped("subagent:x", Some(Interrupt::Cancelled), true).hint,
+            None
+        );
+        assert_eq!(
+            Joined::stopped("subagent:x", None, true).hint.as_deref(),
+            Some(WILL_REPORT)
+        );
+        assert_eq!(
+            Joined::stopped("subagent:x", None, false).hint.as_deref(),
+            Some(NO_REPORT)
         );
     }
 }
