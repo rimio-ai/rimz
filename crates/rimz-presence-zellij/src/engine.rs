@@ -263,7 +263,16 @@ impl RoomState {
     }
 
     fn close_pane(&mut self, pane: ProjectedPaneId) -> bool {
-        self.panes.remove(&pane.into()).is_some()
+        let Some(removed) = self.panes.remove(&pane.into()) else {
+            return false;
+        };
+        let closed_tab = removed.tab();
+        for state in self.panes.values_mut() {
+            if closed_tab.is_none() || state.tab() == closed_tab {
+                state.clear_geometry();
+            }
+        }
+        true
     }
 
     fn published_panes(&self) -> Vec<PaneFields> {
@@ -312,6 +321,13 @@ impl PaneState {
 
     fn apply_manifest(&mut self, pane: PaneFields) {
         self.manifest = Some(pane);
+    }
+
+    fn clear_geometry(&mut self) {
+        if let Some(manifest) = self.manifest.as_mut() {
+            manifest.pane_x = None;
+            manifest.pane_columns = None;
+        }
     }
 
     fn tab(&self) -> Option<usize> {
@@ -801,8 +817,9 @@ impl Engine {
         self.mark_granted(now, host, &mut effects);
         let changed = self.room.close_pane(pane);
         if changed {
-            // A close followed by same-shaped pane ID reuse has the same raw hash;
-            // force the replacement manifest through the canonical reducer.
+            // A close clears survivor rectangles and can be followed by
+            // same-shaped pane ID reuse with the same raw hash; force the next
+            // manifest through the canonical reducer to refill both.
             self.last_raw_stable_hash = None;
             self.focus.invalidate_client_sample(now);
             self.signal_change(now);
@@ -1041,7 +1058,8 @@ impl Engine {
 
     /// Zellij's `MovePane Left` partner is the pane whose right edge meets the
     /// focused pane's left edge, with no wrap-around; the sidebar docks at the
-    /// left edge at full height, so only `Left` can reach it.
+    /// left edge at full height, so only `Left` can reach it. Unknown geometry
+    /// on either pane blocks the swap until the next manifest places both.
     fn sidebar_meets_left_edge(
         &self,
         focused: &PaneFields,
@@ -1053,11 +1071,17 @@ impl Engine {
             .filter_map(|state| state.manifest.as_ref())
             .filter(|pane| pane.tab_position == focused.tab_position && is_sidebar(pane))
             .any(|sidebar| {
-                sidebar
-                    .pane_x
-                    .zip(sidebar.pane_columns)
-                    .map(|(x, columns)| x + columns)
-                    == focused.pane_x
+                match (
+                    sidebar.pane_x,
+                    sidebar.pane_columns,
+                    focused.pane_x,
+                    focused.pane_columns,
+                ) {
+                    (Some(x), Some(columns), Some(focused_x), Some(_)) => {
+                        x.saturating_add(columns) == focused_x
+                    }
+                    _ => true,
+                }
             })
     }
 
