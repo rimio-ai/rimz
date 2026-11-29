@@ -555,6 +555,8 @@ pub struct TaskReading {
     pub unmet: Vec<String>,
     /// The fire mark that holds a fired task's checkout.
     pub launch: Option<FireMark>,
+    /// Relative wording for the task's next fire once any condition trigger is observed.
+    pub next_fire: Option<String>,
 }
 
 /// The facts a reader cannot take from the room's paths.
@@ -697,6 +699,7 @@ pub fn read_catalog(
                 blocking,
                 unmet,
                 launch: launch.filter(|_| fired).cloned(),
+                next_fire: timing.next_fire_text(now.timestamp()),
             };
             (name.clone(), reading)
         })

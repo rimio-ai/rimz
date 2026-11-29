@@ -434,6 +434,32 @@ pub enum Work {
     },
 }
 
+impl Work {
+    /// What an open step waits on, in a phrase.
+    pub fn waits_on(&self) -> String {
+        match self {
+            Self::Due => "its start".into(),
+            Self::Held {
+                hold: Hold::Parallel,
+                ..
+            } => "the run's parallel cap".into(),
+            Self::Held {
+                hold: Hold::Room { reason, .. },
+                ..
+            } => format!("the room: {reason}"),
+            Self::Starting { .. } => "a start in progress".into(),
+            Self::Command { .. } => "its command".into(),
+            Self::Launch {
+                handle: Some(handle),
+                ..
+            } => format!("agent {handle}"),
+            Self::Launch { launches, .. } => format!("launch {}", launches.join(", ")),
+            Self::Watch => "its watch".into(),
+            Self::Workflow { .. } => "the called workflow".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Hold {

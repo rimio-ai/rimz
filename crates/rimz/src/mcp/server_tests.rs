@@ -47,7 +47,14 @@ impl Runner for Flaky {
 fn a_call_that_panics_answers_a_failure_and_the_next_call_succeeds() {
     let runner = Flaky;
     assert_eq!(
-        run_isolated(&runner, Call::Tasks(TasksArgs { kind: None }), &|| false),
+        run_isolated(
+            &runner,
+            Call::Tasks(TasksArgs {
+                kind: None,
+                full: false
+            }),
+            &|| false
+        ),
         Answer::Failure(Failure::new("the call panicked: boom"))
     );
     let mut notes = Map::new();

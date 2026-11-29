@@ -652,8 +652,7 @@ fn task_next_fire_text(
         arming,
         now,
     )
-    .next_timestamp()
-    .map(|next| ui::rel_until(next, now.timestamp()))
+    .next_fire_text(now.timestamp())
 }
 
 fn finish_project_mutation(

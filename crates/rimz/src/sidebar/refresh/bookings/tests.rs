@@ -63,6 +63,7 @@ fn reading() -> TaskReading {
         blocking: None,
         unmet: Vec::new(),
         launch: None,
+        next_fire: None,
     }
 }
 

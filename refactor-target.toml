@@ -2767,7 +2767,9 @@ path = "crates/rimz/src/harness"
 # by the loop views and started by the launcher the binary registers; `run_log::report_text`, the
 # words of a run's ending its agent starter and its fire's booker are sent (+3 net).
 # `run::held_step_run` is the one reading of the step a relaunch carries, for restart, molt, and resume (+1).
-surface-budget = 1420
+# `schedule::TaskTiming::next_fire_text` shares next-fire relative wording between CLI and MCP `tasks` (+1).
+# `schedule::run_log::{QuietFires::summary, LoopRunRecord::exit_detail}` share quiet-fire and exit wording between CLI and MCP `tasks` (+2).
+surface-budget = 1423
 
 [[verdict]]
 kind = "item"
@@ -4936,7 +4938,8 @@ path = "crates/rimz/src/store"
 # `workflow_run::Record::holds` is the one reading of a held step, for the engine sweep and relaunches (+1).
 # `raised::withdraw_audited` withdraws a raised ask and appends its `ask.withdrawn` audit event for both `rimz asks withdraw` and the MCP `stop` tool (+1).
 # `store::agent_context::record_wait_release` records monotonic wait releases from the sidebar producer when watched local-session waits end (+1).
-surface-budget = 655
+# `workflow_run::Work::waits_on` shares an open step's waits-on wording between CLI and MCP `tasks` (+1).
+surface-budget = 656
 
 [[verdict]]
 kind = "item"

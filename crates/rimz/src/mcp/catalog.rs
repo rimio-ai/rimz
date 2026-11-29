@@ -1117,6 +1117,9 @@ pub enum StartedKind {
 pub struct TasksArgs {
     /// List only things of this kind.
     pub kind: Option<StartedKind>,
+    /// Include open steps for workflow runs, and next fire, strikes, and recent runs for schedules.
+    #[serde(default)]
+    pub full: bool,
 }
 
 impl ToolArgs for TasksArgs {}
@@ -1364,6 +1367,24 @@ fn message_schema() -> Value {
 
 /// One row per thing the caller started, by `tasks`.
 fn tasks_schema() -> Value {
+    let open_step = object(
+        serde_json::json!({
+            "step": { "type": "integer" },
+            "block": string(),
+            "summary": string(),
+            "waits_on": string(),
+            "waiting_on_user": { "type": "boolean" },
+        }),
+        &["step", "block", "waits_on"],
+    );
+    let recent_run = object(
+        serde_json::json!({
+            "at": string(),
+            "result": string(),
+            "detail": string(),
+        }),
+        &["at", "result"],
+    );
     let row = object(
         serde_json::json!({
             "id": string(),
@@ -1373,6 +1394,11 @@ fn tasks_schema() -> Value {
             "age": string(),
             "about": string(),
             "detail": string(),
+            "open_steps": array_of(open_step),
+            "next_fire": string(),
+            "strikes": { "type": "integer" },
+            "strike_threshold": { "type": "integer" },
+            "recent_runs": array_of(recent_run),
         }),
         &["id", "kind", "status", "on_your_stop"],
     );

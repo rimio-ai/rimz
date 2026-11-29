@@ -1063,6 +1063,12 @@ impl TaskTiming {
         }
     }
 
+    /// Relative wording for the next scheduled fire, matching `rimz loop show`.
+    pub fn next_fire_text(&self, now: Timestamp) -> Option<String> {
+        self.next_timestamp()
+            .map(|next| crate::theme::fmt::rel_until(next, now))
+    }
+
     /// Parsed schedule occurrence independent of trust and arming display overlays.
     pub const fn scheduled_next_timestamp(&self) -> Option<Timestamp> {
         self.scheduled_next
