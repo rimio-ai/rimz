@@ -555,7 +555,9 @@ upward-dependencies = [
 # LaunchCapability::inherit_model and AgentContext::model_provider carry per-kind `model: inherit`
 # mapping and Pi's selected model provider across the agents seam (+1 past prior headroom).
 # AgentContext::resting_marker shares producer-recorded open local-session waits (`wait_observed_at`) across projection and harness readers (+1).
-surface-budget = 1435
+# AgentState::rest_instant and AgentState::is_at_rest share the launched-child rest test and
+# rest instant with launched peers (+2).
+surface-budget = 1437
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -4978,7 +4980,8 @@ path = "crates/rimz/src/store"
 # `store::agent_context::record_wait_release` records monotonic wait releases from the sidebar producer when watched local-session waits end (+1).
 # `workflow_run::Work::waits_on` shares an open step's waits-on wording between CLI and MCP `tasks` (+1).
 # `store::agent_context::record_wait_observed` converges `wait_observed_at` from the sidebar producer for open and cleared local-session waits (+1).
-surface-budget = 657
+# LaunchedVerdict carries a closed launched entry's verdict from the launched lane to the renderer (+1).
+surface-budget = 658
 
 [[verdict]]
 kind = "item"

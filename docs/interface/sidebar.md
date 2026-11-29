@@ -632,7 +632,7 @@ An agent or team that an agent launched itself, with [`rimz agents`](../referenc
 
 `▶ launched (N)` counts the entries running or starting, a finished one joining the done pile, and reads `▶ N` below 46 columns. It sits after the waits half and before the booked half, and with either of them on the line every half takes its short form whenever the long forms would not fit beside the booked half and the cost.
 
-An entry lists while anything it launched is alive, or while its agent is registered but its card has not landed yet; then, when it ran in a RimZ worktree, until its branch's pull request merges or its checkout is removed, and otherwise for 15 minutes after its end. Its runtime counts from its first registration and freezes at its end.
+An entry lists while anything it launched is alive, while its agent is registered and its card has not landed yet, and after it closes for as long as its launching agent lives and the room's records still hold its row. Its runtime counts from its first registration and freezes at its end.
 
 | entry | lead | type · headline | second line |
 |-------|------|-----------------|-------------|

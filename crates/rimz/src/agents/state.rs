@@ -2544,6 +2544,63 @@ impl AgentState {
                 .is_some_and(|path| !path.is_empty())
     }
 
+    /// The instant this agent entered rest for round classification: its finish clock,
+    /// else an end recorded mid-prompted-turn (reaper end), else the latest of turn end
+    /// and last prompt, else registration.
+    pub(crate) fn rest_instant(&self) -> Option<Timestamp> {
+        if let Some(finished) = self.finished_at {
+            return Some(finished);
+        }
+        // A row that ended while the turn its last prompt opened was still open and
+        // has not registered at rest since (the reaper's end that rests a working
+        // row at Idle) rests at `ended_at`. A later registration at rest moves
+        // `turn_started_at` past `last_prompt_at`, distinguishing a reopened
+        // row's subsequent idle close from a reaped turn.
+        let ended_mid_prompted_turn = self.last_prompt_at.is_some_and(|prompted| {
+            self.turn_ended_at.is_none_or(|ended| ended < prompted)
+                && self
+                    .turn_started_at
+                    .is_none_or(|started| started <= prompted)
+        });
+        if ended_mid_prompted_turn && let Some(ended) = self.ended_at {
+            return Some(ended);
+        }
+        match (self.turn_ended_at, self.last_prompt_at) {
+            (Some(ended), Some(prompted)) => Some(ended.max(prompted)),
+            (Some(ended), None) => Some(ended),
+            (None, Some(prompted)) => Some(prompted),
+            (None, None) => self.registered_at,
+        }
+    }
+
+    /// Whether a launched child or peer is at rest for round classification, given its
+    /// displayed state (`status`, `phase`, `compacting`, `stalled`) and its resolved
+    /// verdict finish clock (`finished_at`, carrying a kept verdict's clock at `Idle`).
+    /// A live row that has never started a turn is not at rest.
+    pub(crate) fn is_at_rest(
+        &self,
+        status: AgentStatus,
+        phase: TurnPhase,
+        compacting: bool,
+        stalled: bool,
+        finished_at: Option<Timestamp>,
+    ) -> bool {
+        let live_never_started = self.ended_at.is_none()
+            && self.last_prompt_at.is_none()
+            && self.turn_ended_at.is_none()
+            && finished_at.is_none();
+        !matches!(
+            status,
+            AgentStatus::Running
+                | AgentStatus::Waiting
+                | AgentStatus::Paused
+                | AgentStatus::Sleeping
+        ) && phase != TurnPhase::Parked
+            && !compacting
+            && !stalled
+            && !live_never_started
+    }
+
     /// Whether the exec wrapper stamped this row resumed and its provider has reported no
     /// lifecycle since: the stamp stands until the provider's own session start (or any later
     /// hook). Only a kind whose resume reports that start before its first prompt

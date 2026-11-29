@@ -30,7 +30,10 @@ fn entry(starts: BookingStarts, lane: Option<&str>, at: u64) -> SidebarLaunched 
         at: ago(at),
         live: None,
         starting: false,
-        ended_at: None,
+        finished_at: None,
+        prior_turn: false,
+        verdict: None,
+        reopen_session: None,
         pr: BookingPr::Unread,
         team: None,
     }
@@ -64,13 +67,13 @@ fn launches() -> Vec<SidebarLaunched> {
         },
         SidebarLaunched {
             description: Some("review the parser".to_owned()),
-            ended_at: Some(ago(10 * 60)),
+            finished_at: Some(ago(10 * 60)),
             pr: BookingPr::Open { number: Some(12) },
             ..entry(BookingStarts::Profile("reviewer".to_owned()), None, 40 * 60)
         },
         SidebarLaunched {
             description: Some("document the lanes".to_owned()),
-            ended_at: Some(ago(2 * 3_600)),
+            finished_at: Some(ago(2 * 3_600)),
             ..entry(BookingStarts::Profile("writer".to_owned()), None, 4 * 3_600)
         },
     ]

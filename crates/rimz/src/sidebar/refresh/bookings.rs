@@ -183,8 +183,8 @@ pub(super) fn refresh_bookings_for(
 }
 
 /// How long a consumed entry whose launch runs in no worktree stays after its end: a
-/// data-plane lifetime, not a display setting. A launched peer's entry keeps the same one.
-pub(super) const CONSUMED_TREELESS_SECS: u64 = 15 * 60;
+/// data-plane lifetime, not a display setting.
+const CONSUMED_TREELESS_SECS: u64 = 15 * 60;
 
 /// The room one pass reads.
 struct Lane<'a> {
@@ -526,10 +526,7 @@ impl Fired {
             .iter()
             .filter(|agent| launched_by(agent, &mark.fire))
             .collect();
-        let row_tree = rows
-            .iter()
-            .find_map(|agent| agent.worktree_path.as_deref())
-            .map(PathBuf::from);
+        let row_tree = row_checkout(&rows);
         let marked = row_tree.as_deref().and_then(|tree| {
             crate::worktree::read_marker_from_checkout_metadata(tree)
                 .ok()
@@ -658,19 +655,19 @@ fn in_lifetime(
     .holds(now, window_secs)
 }
 
-/// What a launch's lifetime reads: a booked fire's or a launched peer's.
-pub(super) struct Lifetime<'a> {
-    /// When the launch began: a fire's time, a peer's registration.
-    pub at: Timestamp,
+/// What a booked fire's launch lifetime reads.
+struct Lifetime<'a> {
+    /// When the launch began (the fire's time).
+    at: Timestamp,
     /// The newest end its records hold.
-    pub ended_at: Option<Timestamp>,
+    ended_at: Option<Timestamp>,
     /// Something it launched is alive.
-    pub alive: bool,
+    alive: bool,
     /// The checkout of a launch known to run in a worktree; `None` for one that runs in
     /// none or whose tree is not known.
-    pub checkout: Option<&'a Path>,
+    checkout: Option<&'a Path>,
     /// The pull request of its own branch.
-    pub pr: BookingPr,
+    pr: BookingPr,
 }
 
 impl Lifetime<'_> {
@@ -678,7 +675,7 @@ impl Lifetime<'_> {
     /// after it began (it is starting); after that, one with a known checkout until its
     /// pull request merges or the checkout is gone, and one without for `window_secs`
     /// after its end.
-    pub(super) fn holds(&self, now: Timestamp, window_secs: u64) -> bool {
+    fn holds(&self, now: Timestamp, window_secs: u64) -> bool {
         let within = |stamp: Timestamp| {
             now.duration_since(stamp).as_secs() <= i64::try_from(window_secs).unwrap_or(i64::MAX)
         };
@@ -716,9 +713,19 @@ fn published_end(prior: &BookingsCache, fire: &FireId) -> Option<Timestamp> {
         .ended_at
 }
 
+/// The launch checkout of `rows`: the first row's immutable lane checkout
+/// (`AgentState::lane_checkout`, decided once at launch and never moved by hook `cwd`s),
+/// else the first row's recorded working directory (`worktree_path`).
+pub(super) fn row_checkout(rows: &[&AgentState]) -> Option<PathBuf> {
+    rows.iter()
+        .find_map(|agent| agent.lane_checkout())
+        .or_else(|| rows.iter().find_map(|agent| agent.worktree_path.as_deref()))
+        .map(PathBuf::from)
+}
+
 /// Whether a launched team's board in its launch checkout reads `Done`; `None` while the
 /// board cannot be read.
-fn team_done(checkout: Option<&Path>) -> Option<bool> {
+pub(super) fn team_done(checkout: Option<&Path>) -> Option<bool> {
     crate::harness::scratch::board_stage(checkout?)
         .map(|stage| stage.name == crate::config::DONE_STAGE)
 }

@@ -229,32 +229,6 @@ fn newest_by_id<'a>(
     newest
 }
 
-fn child_rest_instant(child: &AgentState) -> Option<Timestamp> {
-    if let Some(finished) = child.finished_at {
-        return Some(finished);
-    }
-    // A row that ended while the turn its last prompt opened was still open and
-    // has not registered at rest since (the reaper's end that rests a working
-    // child at Idle) rests at `ended_at`. A later registration at rest moves
-    // `turn_started_at` past `last_prompt_at`, distinguishing a reopened
-    // child's subsequent idle close from a reaped turn.
-    let ended_mid_prompted_turn = child.last_prompt_at.is_some_and(|prompted| {
-        child.turn_ended_at.is_none_or(|ended| ended < prompted)
-            && child
-                .turn_started_at
-                .is_none_or(|started| started <= prompted)
-    });
-    if ended_mid_prompted_turn && let Some(ended) = child.ended_at {
-        return Some(ended);
-    }
-    match (child.turn_ended_at, child.last_prompt_at) {
-        (Some(ended), Some(prompted)) => Some(ended.max(prompted)),
-        (Some(ended), None) => Some(ended),
-        (None, Some(prompted)) => Some(prompted),
-        (None, None) => child.registered_at,
-    }
-}
-
 fn provider_child_is_current(
     child: &AgentState,
     parent_user_turn_started_at: Option<Timestamp>,
@@ -401,17 +375,13 @@ fn project_sub_agent_for_parent(
         stalled_after_secs,
         no_request_after_secs,
     );
-    let live_never_started = child.ended_at.is_none()
-        && child.last_prompt_at.is_none()
-        && child.turn_ended_at.is_none()
-        && entry.finished_at.is_none();
-    let at_rest = !matches!(
+    let at_rest = child.is_at_rest(
         entry.status,
-        AgentStatus::Running | AgentStatus::Waiting | AgentStatus::Paused | AgentStatus::Sleeping
-    ) && entry.phase != TurnPhase::Parked
-        && !entry.compacting
-        && !entry.stalled
-        && !live_never_started;
+        entry.phase,
+        entry.compacting,
+        entry.stalled,
+        entry.finished_at,
+    );
     entry.prior_turn = at_rest
         && parent_user_turn_started_at
             .is_some_and(|started| entry.rested_at.is_some_and(|rest| started > rest));
@@ -510,9 +480,9 @@ fn project_sub_agent(
     });
     let rested_at = if child.is_launched_child() {
         kept.and_then(|kept| kept.finished_at)
-            .or_else(|| child_rest_instant(child))
+            .or_else(|| child.rest_instant())
     } else {
-        child_rest_instant(child).or(Some(child.last_activity))
+        child.rest_instant().or(Some(child.last_activity))
     };
     let elapsed_secs = started_at.map(|started| {
         let until = if child.status == AgentStatus::Running

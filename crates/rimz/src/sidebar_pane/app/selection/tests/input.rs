@@ -854,7 +854,10 @@ fn launched_entry_whose_agent_card_is_filtered_focuses_the_launching_card() {
             pane: Some(launched.clone()),
         }),
         starting: false,
-        ended_at: None,
+        finished_at: None,
+        prior_turn: false,
+        verdict: None,
+        reopen_session: None,
         pr: crate::store::snapshot::BookingPr::Unread,
         team: None,
     }];

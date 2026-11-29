@@ -35,7 +35,7 @@ impl Finished<'_> {
                     .or(child.rested_at)
                     .unwrap_or(child.last_activity),
             ),
-            Self::Launched(launched) => launched.ended_at,
+            Self::Launched(launched) => launched.finished_at,
             Self::Booking(booking) => super::bookings::fire(booking)?.ended_at,
         }
     }
@@ -336,7 +336,7 @@ mod tests {
                 "starts": {"kind": "profile", "name": "coder"},
                 "launches": [launch],
                 "at": now() - SignedDuration::from_hours(1),
-                "ended_at": ended_secs_ago.map(|ago| now() - SignedDuration::from_secs(ago)),
+                "finished_at": ended_secs_ago.map(|ago| now() - SignedDuration::from_secs(ago)),
                 "pr": {"pr": "unread"},
             }))
             .expect("minimal launched entry")
