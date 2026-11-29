@@ -1207,6 +1207,22 @@ mod pane_exec {
     }
 
     #[test]
+    fn exit_hint_names_the_workflow_of_an_embedded_profile_instead_of_a_command() {
+        let mut request = bare_exec_args();
+        request.identity.params.profile = Some("land~triager".to_owned());
+        let status = exit_status(0);
+        let advice = "profile `triager` launches only from workflow `land`";
+        assert_eq!(
+            exit_hint(&request, &status, false, false, None, None),
+            format!("rimz: agent `codex` exited ({status}); {advice}\r\n")
+        );
+        assert_eq!(
+            exit_hint(&request, &status, true, false, None, None),
+            format!("rimz: agent `codex` failed to start ({status}); {advice}\r\n")
+        );
+    }
+
+    #[test]
     fn exit_hint_teaches_resume_for_a_redeemable_session() {
         let mut request = bare_exec_args();
         request.identity.params.team = Some("forge".into());

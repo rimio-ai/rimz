@@ -505,7 +505,13 @@ fn agent_row(
             agent.name.as_deref(),
         ))
         .dash(),
-        render::cell(agent.profile.as_deref().unwrap_or("-")).dash(),
+        render::cell(
+            agent
+                .profile
+                .as_deref()
+                .map_or("-", rimz::config::display_profile_name),
+        )
+        .dash(),
         render::cell(
             agent
                 .login

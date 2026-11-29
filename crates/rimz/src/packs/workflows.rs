@@ -189,6 +189,53 @@ pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
     Err(format!("{}: no {SCRIPT} here", dir.display()))
 }
 
+/// Refuse a workflow folder that holds `agents/` or `subagents/` when it is not the root of a
+/// run started by a safe installed name.
+pub(crate) fn refuse_embedded_trees(
+    dir: &Path,
+    installed_name: Option<&str>,
+    nested: bool,
+) -> Result<(), String> {
+    if installed_name.is_some_and(super::safe_name) {
+        return Ok(());
+    }
+    let mut trees = Vec::new();
+    if dir.join("agents").is_dir() {
+        trees.push("`agents/`");
+    }
+    if dir.join("subagents").is_dir() {
+        trees.push("`subagents/`");
+    }
+    if trees.is_empty() {
+        return Ok(());
+    }
+    let trees = if trees.len() == 1 {
+        format!("embedded definition tree {}", trees[0])
+    } else {
+        format!("embedded definition trees {}", trees.join(" and "))
+    };
+    if let Some(name) = installed_name {
+        Err(format!(
+            "{} holds {trees}, and workflow folder name {name:?} cannot hold embedded \
+             definitions; rename the workflow directory to use only ASCII letters, digits, `_`, \
+             and `-`",
+            dir.display()
+        ))
+    } else if nested {
+        Err(format!(
+            "{} holds {trees}; embedded definitions work only when the workflow is started directly",
+            dir.display()
+        ))
+    } else {
+        let workflows = crate::disk::paths::workflows_dir_under(&crate::disk::paths::agents_home());
+        Err(format!(
+            "{} holds {trees}; install this folder under {} or in a pack and start it by name",
+            dir.display(),
+            workflows.display()
+        ))
+    }
+}
+
 /// The workflow name a directory entry carries: none for a dot entry or a name that is not
 /// UTF-8.
 fn workflow_name(path: &Path) -> Option<String> {

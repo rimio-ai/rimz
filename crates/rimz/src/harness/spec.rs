@@ -3785,7 +3785,7 @@ fn cell_names(profiles: &ProfilesConfig, commands: &CommandsConfig) -> BTreeSet<
         }
     }
     values.extend(commands.0.keys().cloned());
-    values.extend(profiles.0.keys().cloned());
+    values.extend(profiles.nameable().map(|(name, _)| name.clone()));
     values
 }
 
@@ -3796,9 +3796,9 @@ fn valid_agent_overrides_in(
     let mut values = crate::agents::runtime_names()
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
-    values.extend(profiles.0.keys().cloned());
+    values.extend(profiles.nameable().map(|(name, _)| name.clone()));
     if let Some(fallback) = fallback {
-        values.extend(fallback.0.keys().cloned());
+        values.extend(fallback.nameable().map(|(name, _)| name.clone()));
     }
     values.into_iter().collect::<Vec<_>>().join(", ")
 }
@@ -3808,7 +3808,7 @@ fn cell_candidates(profiles: &ProfilesConfig, commands: &CommandsConfig) -> Vec<
     for name in commands.0.keys() {
         candidates.insert(name.clone(), SpecKind::Command);
     }
-    for (name, profile) in &profiles.0 {
+    for (name, profile) in profiles.nameable() {
         if crate::agents::find_runtime(name).is_none() {
             candidates.entry(name.clone()).or_insert_with(|| {
                 let mut listed = profile.clone();

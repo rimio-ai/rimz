@@ -89,7 +89,7 @@ fn launched_entry(ctx: &RowCtx<'_>, launched: &SidebarLaunched, focused: bool) -
         BookingStarts::Profile(name) => agent_who(
             theme,
             Span::styled(
-                name.clone(),
+                crate::config::display_profile_name(name).to_owned(),
                 theme.styled(Component::EntryAgentName, Modifier::empty()),
             ),
             lane,

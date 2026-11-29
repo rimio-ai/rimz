@@ -83,6 +83,14 @@ pub fn require_script(dir: &Path) -> Result<PathBuf> {
     crate::packs::require_script(dir).map_err(|refusal| anyhow!("{refusal}"))
 }
 
+/// Refuses the workflow directory `dir` when it holds `agents/` or `subagents/` under a path
+/// start (`installed_name` is `None`) or an unsafe installed name (`Some(name)`), with the
+/// sentence a start meets.
+pub fn refuse_embedded_trees(dir: &Path, installed_name: Option<&str>) -> Result<()> {
+    crate::packs::refuse_embedded_trees(dir, installed_name, false)
+        .map_err(|refusal| anyhow!("{refusal}"))
+}
+
 /// Where a start's target leads: a target of one bare path component is an installed name,
 /// and any other the directory or script file it spells.
 pub fn resolve_target(target: &Path) -> Result<Origin> {

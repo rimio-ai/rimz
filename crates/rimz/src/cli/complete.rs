@@ -200,7 +200,7 @@ fn launch_specs_from(
     for kind in rimz::agents::known_kinds() {
         suffix_bases.push(kind.to_owned());
     }
-    for (name, profile) in &profiles.0 {
+    for (name, profile) in profiles.nameable() {
         let label = if !profile.agent.is_empty() {
             format!("profile · {}", profile.agent)
         } else if profile.inherit_model {
@@ -640,7 +640,16 @@ mod tests {
             "reviewer".to_owned(),
             toml::from_str(r#"agent = "codex""#).expect("profile fixture"),
         );
+        config.subagents.profiles.0.insert(
+            "land~helper".to_owned(),
+            toml::from_str(r#"agent = "codex""#).expect("profile fixture"),
+        );
         let candidates = launch_specs_from(&config, &config.subagents.profiles);
+        assert!(
+            !candidates
+                .iter()
+                .any(|candidate| candidate.get_value().to_string_lossy().contains('~'))
+        );
 
         assert!(
             candidates

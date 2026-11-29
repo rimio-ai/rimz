@@ -5111,6 +5111,10 @@ fn hook_trust_fix_keeps_team_members_out_of_solo_resume() {
         hook_trust_fix(&agent.kind, Some("sol"), None),
         "rimz agents sol"
     );
+    assert_eq!(
+        hook_trust_fix(&agent.kind, Some("land~triager"), None),
+        "rimz agents codex"
+    );
 }
 
 #[test]

@@ -1024,7 +1024,9 @@ fn tier_matches<'a, C: Candidate<'a>>(
             candidate.name_explicit() && candidate.name() == Some(value.as_str())
         }
         (SelectorTier::Profile, AgentSelector::NameOrSession(value)) => {
-            candidate.profile() == Some(value.as_str())
+            candidate.profile().is_some_and(|profile| {
+                profile == value || crate::config::display_profile_name(profile) == value
+            })
         }
         (SelectorTier::Name, AgentSelector::NameOrSession(value)) => {
             candidate.name() == Some(value.as_str())
@@ -1814,7 +1816,7 @@ fn candidate_handle_base<'a, C: Candidate<'a>>(
         return Some(format!("@{name}"));
     }
     if launch_occupant
-        && let Some(profile) = agent.profile()
+        && let Some(profile) = agent.profile().map(crate::config::display_profile_name)
         && resolves_in(profile, launch_occupants)
     {
         return Some(format!("@{profile}"));
@@ -1862,10 +1864,15 @@ fn absent_agent_handle_base(
     {
         return format!("@{name}");
     }
-    if let Some(profile) = agent.profile.as_deref() {
+    if let Some(stored) = agent.profile.as_deref() {
+        let profile = crate::config::display_profile_name(stored);
         let profile_rivals = scoped_peers
             .iter()
-            .filter(|peer| peer.profile.as_deref() == Some(profile))
+            .filter(|peer| {
+                peer.profile
+                    .as_deref()
+                    .is_some_and(|peer| crate::config::display_profile_name(peer) == profile)
+            })
             .count();
         let shadowed_by_name = scoped_peers
             .iter()

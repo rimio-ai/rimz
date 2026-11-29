@@ -27,7 +27,7 @@ pub(crate) fn sender_label<'a>(
 ) -> Option<&'a str> {
     let label = profile
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| kind.as_str());
+        .map_or_else(|| kind.as_str(), crate::config::display_profile_name);
     let base = handle.strip_prefix('@').unwrap_or(handle);
     let base = base.split_once('#').map_or(base, |(base, _)| base);
     // Team names cannot contain dots, but role names can. Split at the first dot,
@@ -178,6 +178,8 @@ mod tests {
             ),
             ("@calm-fox", None, Some("claude")),
             ("@claude#docs", Some(""), None),
+            ("@triager", Some("land~triager"), None),
+            ("@calm-fox", Some("land~triager"), Some("triager")),
         ] {
             assert_eq!(sender_label(handle, profile, &kind), expected);
         }

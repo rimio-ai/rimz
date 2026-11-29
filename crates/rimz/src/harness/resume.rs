@@ -1843,6 +1843,7 @@ fn plan_closed_lane(
         DetailedResumePlan {
             skipped: flat_agents
                 .iter()
+                .filter(|agent| !launches_only_from_its_workflow(agent))
                 .filter_map(|agent| {
                     let place = if lane.path
                         != crate::utils::path::normalize_path_lexical(request.project_root)
@@ -4248,9 +4249,20 @@ pub fn relaunch_spec(
     }
 }
 
+/// Whether `agent` runs a workflow-embedded profile, which no typed launch spec reaches: a
+/// suggestion to relaunch it by hand would be refused.
+fn launches_only_from_its_workflow(agent: &AgentState) -> bool {
+    agent
+        .profile
+        .as_deref()
+        .and_then(crate::config::split_embedded_profile)
+        .is_some()
+}
+
 /// Distinct relaunch specs for the closed, resume-capable full members of a
-/// scoped roster, newest first. When an explicit `--continue` spec matches
-/// nothing, these name what the same scope can actually resume.
+/// scoped roster, newest first, leaving out members on a workflow-embedded
+/// profile. When an explicit `--continue` spec matches nothing, these name
+/// what the same scope can actually resume.
 pub fn closed_cohort_specs(
     agents: &[AgentState],
     liveness: impl Fn(&AgentState) -> AgentLiveness,
@@ -4261,6 +4273,7 @@ pub fn closed_cohort_specs(
         .filter(|agent| !agent.agent_id.is_empty())
         .filter(|agent| !matches!(liveness(agent), AgentLiveness::Live { .. }))
         .filter(|agent| agent.resumable())
+        .filter(|agent| !launches_only_from_its_workflow(agent))
         .collect::<Vec<_>>();
     members.sort_by(|left, right| {
         newest_cmp(

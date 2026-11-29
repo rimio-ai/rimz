@@ -385,7 +385,9 @@ pub(super) fn matching_identities<'a>(
             (identity.base_handle == wanted_handle
                 || key.0.as_str() == selector
                 || identity.name.as_deref() == Some(selector)
-                || identity.profile.as_deref() == Some(selector)
+                || identity.profile.as_deref().is_some_and(|profile| {
+                    profile == selector || rimz::config::display_profile_name(profile) == selector
+                })
                 || identity.role.as_deref() == Some(selector)
                 || key.1.as_str() == selector
                 || key.1.as_str().starts_with(selector))

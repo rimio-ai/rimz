@@ -506,7 +506,7 @@ fn render_agent_section(w: &mut impl Write, agent: &AgentReportEntry) -> std::io
             .map_or_else(|| agent.kind.to_string(), ToString::to_string),
     ];
     if let Some(profile) = &agent.profile {
-        facts.push(profile.clone());
+        facts.push(rimz::config::display_profile_name(profile).to_owned());
     }
     if let Some(model) = &agent.model.human_label {
         let mut model = model.clone();

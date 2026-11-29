@@ -468,7 +468,7 @@ impl PaneAgent {
             .as_deref()
             .filter(|profile| !profile.is_empty())
         {
-            return profile.to_owned();
+            return crate::config::display_profile_name(profile).to_owned();
         }
         if let Some(name) = self.name.as_deref().filter(|name| !name.is_empty()) {
             return name.to_owned();
@@ -568,11 +568,12 @@ pub struct AgentCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<u64>,
     /// The agent's display handle — the team role it launched as (`planner`,
-    /// `coder`), else its explicit name, else its profile, copied from the
-    /// rollup. The card and notification labels render this in the provider
-    /// brand color instead of the bare kind; `None` (a bare-kind launch) falls
-    /// back to the kind. The kind stays on `SidebarRow::name` for brand lookup,
-    /// spend attribution, and subagent nesting.
+    /// `coder`), else its explicit name, else its profile (a workflow-embedded
+    /// profile by its bare name), copied from the rollup. The card and
+    /// notification labels render this in the provider brand color instead of
+    /// the bare kind; `None` (a bare-kind launch) falls back to the kind. The
+    /// kind stays on `SidebarRow::name` for brand lookup, spend attribution,
+    /// and subagent nesting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
     /// The launch team copied from the rollup. Row sorting treats it as the
@@ -1115,7 +1116,10 @@ impl AgentCard {
                 .role
                 .clone()
                 .or_else(|| agent.name_explicit.then(|| agent.name.clone()).flatten())
-                .or_else(|| agent.profile.clone()),
+                .or_else(|| {
+                    let profile = agent.profile.as_deref()?;
+                    Some(crate::config::display_profile_name(profile).to_owned())
+                }),
             team: agent.team.clone(),
             launch_group: agent.launch_group.clone(),
             launch_ordinal: agent.launch_ordinal,

@@ -92,7 +92,9 @@ path = "crates/rimz/src/address.rs"
 # TeamCohort::in_worktree and board_checkout give the team CLI and the blackboard tools one
 # board-checkout rule (+2).
 surface-budget = 61
-allowed-dependencies = ["agents", "ids", "store", "utils::path"]
+# config: handles show a workflow-embedded profile by its bare name through
+# config::display_profile_name, the one reading of the stored `<workflow>~<name>` form.
+allowed-dependencies = ["agents", "config", "ids", "store", "utils::path"]
 
 [[verdict]]
 kind = "item"
@@ -3251,7 +3253,9 @@ path = "crates/rimz/src/launcher"
 # child_resume::reopen_child and ReopenChildOutcome reopen an ended launched child without a message (+2).
 # The workflow facade (`workflow_start`): start, advance, wake, cancel, resume, host, the installed
 # lookup, the script and target checks, and `waiting_on_user`, which the CLI and MCP tools call (+7).
-surface-budget = 217
+# workflow_start::refuse_embedded_trees gives `rimz workflow validate` the sentence a path start
+# of a folder holding embedded definition trees meets at the seal (+1).
+surface-budget = 218
 
 [[verdict]]
 kind = "item"

@@ -428,10 +428,10 @@ fn project_sub_agent(
     no_request_after_secs: u32,
 ) -> SidebarSubAgent {
     let name = if child.is_launched_child() {
-        child
-            .profile
-            .clone()
-            .unwrap_or_else(|| child.kind.as_str().to_owned())
+        child.profile.as_deref().map_or_else(
+            || child.kind.as_str().to_owned(),
+            |profile| crate::config::display_profile_name(profile).to_owned(),
+        )
     } else {
         child
             .name_explicit
