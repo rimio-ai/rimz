@@ -139,7 +139,7 @@ fn provider_resume_consumes_id_instead_of_prompt() {
                 Some(AgentsSubcmd::Launch(args)) => *args,
                 _ => args.launch,
             };
-            assert_eq!(launch.prompt, None);
+            assert_eq!(launch.prompt(), None);
             assert_eq!(
                 launch.resume,
                 Some((suffix != ["--resume"]).then(|| "session-id".to_owned()))
@@ -382,7 +382,7 @@ fn create_args_for_current_channel(
     .unwrap();
     let args = create_launch_args(create, "@codex", None, None, &current, "hi");
     assert_eq!(args.launch.spec.as_deref(), Some("codex"));
-    assert_eq!(args.launch.prompt.as_deref(), Some("hi"));
+    assert_eq!(args.launch.prompt(), Some("hi"));
     args
 }
 
@@ -586,6 +586,179 @@ fn compact_accepts_hyphen_instruction_and_flags() {
 }
 
 #[test]
+fn prompt_flag_carries_hyphen_text_and_respects_conflicts() {
+    use clap::error::ErrorKind;
+
+    let mut failures = Vec::new();
+    for verb in [false, true] {
+        for prompt in [
+            "-x",
+            "--dry-run first",
+            "- bullet",
+            "--model",
+            "-h",
+            "--help",
+            "--prompt",
+            "",
+            "   ",
+        ] {
+            for form in [
+                vec!["--prompt".to_owned(), prompt.to_owned()],
+                vec![format!("--prompt={prompt}")],
+            ] {
+                let mut argv = vec!["rimz".to_owned(), "agents".to_owned()];
+                if verb {
+                    argv.push("launch".to_owned());
+                }
+                argv.extend(["claude".to_owned(), "--model".to_owned(), "opus".to_owned()]);
+                argv.extend(form.clone());
+                argv.extend(["--".to_owned(), "--extra".to_owned(), "1".to_owned()]);
+                match crate::cli::Cli::try_parse_from(&argv) {
+                    Ok(cli) => {
+                        let Some(crate::cli::Subcmd::Agents(args)) = cli.subcommand else {
+                            failures.push(format!("{argv:?}: not agents"));
+                            continue;
+                        };
+                        let launch = match args.command {
+                            Some(AgentsSubcmd::Launch(launch)) => *launch,
+                            None => args.launch,
+                            other => {
+                                failures.push(format!("{argv:?}: unexpected {other:?}"));
+                                continue;
+                            }
+                        };
+                        if launch.prompt() != Some(prompt)
+                            || launch.overrides.model.as_deref() != Some("opus")
+                            || launch.overrides.passthrough != ["--extra", "1"]
+                        {
+                            failures.push(format!(
+                                "{argv:?}: got prompt={:?} model={:?} passthrough={:?}",
+                                launch.prompt(),
+                                launch.overrides.model,
+                                launch.overrides.passthrough,
+                            ));
+                        }
+                    }
+                    Err(err) => failures.push(format!("{argv:?}: parse failed: {err}")),
+                }
+            }
+        }
+    }
+    for conflict in [
+        &["rimz", "agents", "claude", "--prompt", "hi", "pos"][..],
+        &["rimz", "agents", "claude", "pos", "--prompt", "hi"],
+        &[
+            "rimz", "agents", "launch", "claude", "--prompt", "hi", "pos",
+        ],
+        &[
+            "rimz", "agents", "claude", "--resume", "sess-1", "--prompt", "hi",
+        ],
+        &["rimz", "agents", "claude", "--resume", "--prompt", "hi"],
+    ] {
+        match crate::cli::Cli::try_parse_from(conflict) {
+            Err(err) if err.kind() == ErrorKind::ArgumentConflict => {}
+            other => failures.push(format!(
+                "{conflict:?}: expected ArgumentConflict, got {other:?}"
+            )),
+        }
+    }
+    // Modes treat `--prompt` identically to positional PROMPT.
+    let parsed_stay_ok =
+        AgentsHarness::try_parse_from(["rimz", "claude", "--stay", "false", "--prompt", "go"]);
+    match parsed_stay_ok {
+        Ok(h) => {
+            if let Err(err) = call_options(&h.args.launch) {
+                failures.push(format!(
+                    "--stay false --prompt go failed call_options: {err}"
+                ));
+            }
+        }
+        Err(err) => failures.push(format!("--stay false --prompt go failed parse: {err}")),
+    }
+    let parsed_stay_blank =
+        AgentsHarness::try_parse_from(["rimz", "claude", "--stay", "false", "--prompt", "   "]);
+    match parsed_stay_blank {
+        Ok(h) => {
+            if call_options(&h.args.launch).is_ok() {
+                failures.push("--stay false --prompt '   ' should refuse blank prompt".to_owned());
+            }
+        }
+        Err(err) => failures.push(format!("--stay false --prompt '   ' failed parse: {err}")),
+    }
+    let parsed_detach_ok =
+        AgentsHarness::try_parse_from(["rimz", "claude", "--detach", "--prompt", "go"]);
+    match parsed_detach_ok {
+        Ok(h) => {
+            if let Err(err) = validate_detach(&h.args.launch) {
+                failures.push(format!(
+                    "--detach --prompt go failed validate_detach: {err}"
+                ));
+            }
+        }
+        Err(err) => failures.push(format!("--detach --prompt go failed parse: {err}")),
+    }
+    let parsed_stream_json = AgentsHarness::try_parse_from([
+        "rimz",
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--prompt",
+        "go",
+    ]);
+    match parsed_stream_json {
+        Ok(h) => match resolve_print_prompt(&h.args, InputFormat::StreamJson) {
+            Err(err) => {
+                let text = err.to_string();
+                if !text.contains("--prompt") || text.contains("positional PROMPT") {
+                    failures.push(format!("stream-json refusal wording wrong: {text}"));
+                }
+            }
+            Ok(p) => failures.push(format!("stream-json accepted --prompt: {p:?}")),
+        },
+        Err(err) => failures.push(format!("stream-json --prompt failed parse: {err}")),
+    }
+    let missing_prompt = AgentsHarness::try_parse_from(["rimz", "claude", "-p"]).unwrap();
+    let missing_err = resolve_print_prompt(&missing_prompt.args, InputFormat::Text)
+        .unwrap_err()
+        .to_string();
+    if !missing_err.contains("--prompt") {
+        failures.push(format!(
+            "missing prompt error should name --prompt: {missing_err}"
+        ));
+    }
+    // `rimz loop add`'s check sees `--prompt` right after `Cli::try_parse_from`.
+    let dir = tempfile::tempdir().unwrap();
+    let place = crate::cli::loop_launch::LoopLaunchPlace {
+        project_root: dir.path(),
+        each_worktree: false,
+        worktree: None,
+    };
+    let tail = vec!["--stay=false".to_owned(), "--prompt=--neon".to_owned()];
+    match crate::cli::loop_launch::check(
+        rimz::config::LaunchKind::Agent,
+        Some("claude"),
+        &tail,
+        &place,
+    ) {
+        Ok(checked) => {
+            if !checked.prompt {
+                failures.push(format!("loop_launch::check missed --prompt: {checked:?}"));
+            }
+        }
+        Err(err) => failures.push(format!("loop_launch::check rejected --prompt: {err}")),
+    }
+    // Sibling `agents explain --prompt` remains its boolean flag.
+    let explain = parse_agents(&["rimz", "explain", "claude", "--prompt"]);
+    assert!(matches!(explain.command, Some(AgentsSubcmd::Explain(_))));
+    assert!(
+        AgentsHarness::try_parse_from(["rimz", "explain", "claude", "--prompt", "not-a-value"])
+            .is_err()
+    );
+    assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
+}
+
+#[test]
 fn launch_accepts_hyphen_prompt_and_flags() {
     for prompt in ["--dry-run first", "-x", "-"] {
         for argv in [
@@ -594,13 +767,13 @@ fn launch_accepts_hyphen_prompt_and_flags() {
         ] {
             let args = parse_agents(&argv);
             assert_eq!(args.launch.spec.as_deref(), Some("claude"));
-            assert_eq!(args.launch.prompt.as_deref(), Some(prompt));
+            assert_eq!(args.launch.prompt(), Some(prompt));
             assert_eq!(args.launch.overrides.model.as_deref(), Some("opus"));
         }
     }
     for prompt in ["--model", "-h", "--help"] {
         let args = parse_agents(&["rimz", "claude", "--", prompt]);
-        assert!(args.launch.prompt.is_none());
+        assert!(args.launch.prompt().is_none());
         assert_eq!(args.launch.overrides.passthrough, [prompt]);
     }
 }
@@ -1111,7 +1284,7 @@ mod parse {
         assert_eq!(
             [
                 args.launch.spec.as_deref(),
-                args.launch.prompt.as_deref(),
+                args.launch.prompt(),
                 args.launch.cohort.worktree.as_deref()
             ],
             [Some("claude,codex+term"), Some("fix-tests"), Some("docs")]
@@ -1125,7 +1298,7 @@ mod parse {
         assert_eq!(
             (
                 args.launch.spec.as_deref(),
-                args.launch.prompt.as_deref(),
+                args.launch.prompt(),
                 args.launch.cohort.worktree.as_deref(),
                 args.launch.overrides.model.as_deref(),
                 args.launch.cohort.description.as_deref(),
@@ -1323,7 +1496,7 @@ mod parse {
             (
                 bare.launch.cohort.worktree.as_deref(),
                 bare.launch.from_trunk,
-                bare.launch.prompt.as_deref(),
+                bare.launch.prompt(),
             ),
             (Some(""), true, Some("fix it"))
         );
@@ -1792,7 +1965,7 @@ mod parse {
             let mut args = parse_agents(argv);
             append_fire_trigger(&mut args.launch, fire);
             validate_detach(&args.launch).unwrap();
-            (args.launch.prompt, args.launch.print)
+            (args.launch.take_prompt(), args.launch.print)
         };
         let evidence = Some("fix\n\nRule `ship` fired here. pr.state: merged".to_owned());
         for argv in [
@@ -2082,15 +2255,17 @@ mod launch_options {
             (true, false, false, true),
             (false, true, true, true),
         ] {
-            let args = AgentsArgs::from_launch(AgentLaunchArgs {
-                spec: Some("codex".to_owned()),
-                prompt: Some("fix-it".to_owned()),
-                print: !background,
-                stay: background.then_some(rimz::harness::block::Stay::TurnEnd),
-                self_cleanup_on_completion: caller_owned,
-                subagent,
-                ..Default::default()
-            });
+            let args = AgentsArgs::from_launch(
+                AgentLaunchArgs {
+                    spec: Some("codex".to_owned()),
+                    print: !background,
+                    stay: background.then_some(rimz::harness::block::Stay::TurnEnd),
+                    self_cleanup_on_completion: caller_owned,
+                    subagent,
+                    ..Default::default()
+                }
+                .with_prompt(Some("fix-it".to_owned())),
+            );
 
             let (request, _) = into_supervised_request(args).expect("build supervised request");
 
@@ -2150,7 +2325,7 @@ mod launch_options {
             &effective,
             rimz::config::effective::ProfileScope::Agents,
             args.launch.spec.as_deref(),
-            args.launch.prompt.as_deref(),
+            args.launch.prompt(),
             &args.launch.overrides,
             args.launch.cohort.budget,
             args.launch.max_turns,
@@ -2423,7 +2598,7 @@ mod launch_options {
             &effective,
             rimz::config::effective::ProfileScope::Agents,
             args.launch.spec.as_deref(),
-            args.launch.prompt.as_deref(),
+            args.launch.prompt(),
             &args.launch.overrides,
             args.launch.cohort.budget,
             args.launch.max_turns,

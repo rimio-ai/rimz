@@ -330,9 +330,10 @@ def require_seat_skills():
 def launch(plan, timeout=300):
     prompt = (TASK_DIR / "prompt.md").read_text()
     prompt += "\n\nDependency repair plan (JSON):\n" + json.dumps(plan)
-    # No shell: titles, prompts, paths, and PR metadata remain argv data.
+    # No shell: titles, prompts, paths, and PR metadata remain argv data. The prompt goes last,
+    # after `--`, so text that starts with `-` is never read as a flag.
     # --fresh: open_checkout just cut this tree, so there is no earlier work to ask about.
-    argv = ["rimz", "teams", "launch", "spot", prompt, "-w", plan["branch"], "--fresh", "--bg"]
+    argv = ["rimz", "teams", "launch", "spot", "-w", plan["branch"], "--fresh", "--bg", "--", prompt]
     # A launch under a fire carries the fire's id, so `rimz loop show` lists it and `rimz loop
     # stop` stops it (docs/guide/loops.md). This coordinator owns the lane itself
     # (occupied_repair_lane, stop_finished_lanes, reclaim_idle_checkouts), so it hands the team

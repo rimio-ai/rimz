@@ -436,7 +436,7 @@ fn all_team_launch_doorways_parse_the_same_cohort_payload() {
     ]);
 
     assert_eq!(agents.launch.spec.as_deref(), Some("forge"));
-    assert_eq!(agents.launch.prompt.as_deref(), Some("ship"));
+    assert_eq!(agents.launch.prompt(), Some("ship"));
     assert_eq!(bare.name.as_deref(), Some("forge"));
     assert_eq!(bare.prompt.as_deref(), Some("ship"));
     assert_eq!(bare.launch, agents.launch.cohort);
@@ -487,7 +487,7 @@ fn all_team_launch_doorways_parse_the_same_cohort_payload() {
     let args = args.into_agents_args();
     assert_eq!(args.launch.spec.as_deref(), Some("forge"));
     assert!(args.launch.cohort.continue_cohort);
-    assert_eq!(args.launch.prompt.as_deref(), Some("ship"));
+    assert_eq!(args.launch.prompt(), Some("ship"));
     assert_eq!(args.launch.overrides.agent.as_deref(), Some("reviewer"));
     assert_eq!(args.launch.overrides.model.as_deref(), Some("opus[1m]"));
     assert_eq!(args.launch.overrides.effort.as_deref(), Some("high"));

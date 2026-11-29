@@ -192,30 +192,32 @@ struct ResumeArgs {
 
 impl ResumeArgs {
     fn into_agents_args(self) -> agents_cmd::AgentsArgs {
-        agents_cmd::AgentsArgs::from_launch(agents_cmd::AgentLaunchArgs {
-            spec: Some(self.name),
-            prompt: self.prompt,
-            teams_scene: true,
-            cohort: agents_cmd::CohortLaunchArgs {
-                worktree: self.worktree,
-                continue_cohort: true,
-                bg: self.bg,
+        agents_cmd::AgentsArgs::from_launch(
+            agents_cmd::AgentLaunchArgs {
+                spec: Some(self.name),
+                teams_scene: true,
+                cohort: agents_cmd::CohortLaunchArgs {
+                    worktree: self.worktree,
+                    continue_cohort: true,
+                    bg: self.bg,
+                    ..Default::default()
+                },
+                overrides: agents_cmd::LaunchOverrideArgs {
+                    isolation: self.isolation,
+                    model: self.model,
+                    effort: self.effort,
+                    fast: self.fast,
+                    no_fast: self.no_fast,
+                    agent: self.agent,
+                    tier: self.tier,
+                    ask: self.ask,
+                    yolo: self.yolo,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            overrides: agents_cmd::LaunchOverrideArgs {
-                isolation: self.isolation,
-                model: self.model,
-                effort: self.effort,
-                fast: self.fast,
-                no_fast: self.no_fast,
-                agent: self.agent,
-                tier: self.tier,
-                ask: self.ask,
-                yolo: self.yolo,
-                ..Default::default()
-            },
-            ..Default::default()
-        })
+            }
+            .with_prompt(self.prompt),
+        )
     }
 }
 
@@ -476,18 +478,20 @@ fn launch_team(
     launch.worktree = worktree;
     ensure_launch_defined(&name, globals)?;
     agents_cmd::run(
-        agents_cmd::AgentsArgs::launch_verb(agents_cmd::AgentLaunchArgs {
-            spec: Some(name),
-            prompt,
-            teams_scene: true,
-            cohort: launch,
-            overrides: agents_cmd::LaunchOverrideArgs {
-                isolation,
+        agents_cmd::AgentsArgs::launch_verb(
+            agents_cmd::AgentLaunchArgs {
+                spec: Some(name),
+                teams_scene: true,
+                cohort: launch,
+                overrides: agents_cmd::LaunchOverrideArgs {
+                    isolation,
+                    ..Default::default()
+                },
+                timeout,
                 ..Default::default()
-            },
-            timeout,
-            ..Default::default()
-        }),
+            }
+            .with_prompt(prompt),
+        ),
         globals,
     )
 }

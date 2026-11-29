@@ -391,7 +391,7 @@ fn launch(
             if let Some(timeout) = &agent.timeout {
                 tail.push(format!("--timeout={timeout}"));
             }
-            tail.push(agent.prompt.clone());
+            tail.push(format!("--prompt={}", agent.prompt));
             Ok(Launch {
                 kind: LaunchKind::Agent,
                 target: profile.to_owned(),
@@ -428,6 +428,7 @@ fn launch(
             if let Some(timeout) = &team.timeout {
                 tail.push(format!("--timeout={timeout}"));
             }
+            tail.push("--".to_owned());
             tail.push(team.prompt.clone());
             Ok(Launch {
                 kind: LaunchKind::Team,

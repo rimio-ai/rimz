@@ -112,6 +112,105 @@ fn detach_refuses_every_launch_form_with_a_peer_run_pointer() {
 }
 
 #[test]
+fn prompt_flag_carries_hyphen_text_and_respects_conflicts() {
+    use clap::error::ErrorKind;
+
+    let mut failures = Vec::new();
+    for verb in [false, true] {
+        for prompt in [
+            "-x",
+            "--dry-run first",
+            "- bullet",
+            "--model",
+            "-h",
+            "--help",
+        ] {
+            for form in [
+                vec!["--prompt".to_owned(), prompt.to_owned()],
+                vec![format!("--prompt={prompt}")],
+            ] {
+                let mut argv = vec!["rimz".to_owned()];
+                if verb {
+                    argv.push("launch".to_owned());
+                }
+                argv.extend(["claude".to_owned(), "--model".to_owned(), "opus".to_owned()]);
+                argv.extend(form);
+                argv.extend(["--".to_owned(), "--extra".to_owned()]);
+                match Harness::try_parse_from(&argv) {
+                    Ok(parsed) => {
+                        let launch_args = match parsed.args.command {
+                            Some(SubagentsSubcmd::Launch(args)) => args.launch,
+                            None => parsed.args.launch,
+                            other => {
+                                failures.push(format!("{argv:?}: unexpected {other:?}"));
+                                continue;
+                            }
+                        };
+                        match launch_args.into_agent_launch() {
+                            Ok(launch) => {
+                                if launch.prompt() != Some(prompt)
+                                    || launch.overrides.model.as_deref() != Some("opus")
+                                    || launch.overrides.passthrough != ["--extra"]
+                                {
+                                    failures.push(format!(
+                                        "{argv:?}: got prompt={:?} model={:?} passthrough={:?}",
+                                        launch.prompt(),
+                                        launch.overrides.model,
+                                        launch.overrides.passthrough,
+                                    ));
+                                }
+                            }
+                            Err(err) => {
+                                failures.push(format!("{argv:?}: into_agent_launch: {err}"))
+                            }
+                        }
+                    }
+                    Err(err) => failures.push(format!("{argv:?}: parse failed: {err}")),
+                }
+            }
+        }
+    }
+    for conflict in [
+        &["rimz", "claude", "--prompt", "hi", "pos"][..],
+        &["rimz", "claude", "pos", "--prompt", "hi"],
+        &["rimz", "launch", "claude", "--prompt", "hi", "pos"],
+        &["rimz", "claude", "--prompt-file", "p.md", "--prompt", "hi"],
+        &["rimz", "claude", "--prompt", "hi", "--prompt-file", "p.md"],
+    ] {
+        match Harness::try_parse_from(conflict) {
+            Err(err) if err.kind() == ErrorKind::ArgumentConflict => {}
+            other => failures.push(format!(
+                "{conflict:?}: expected ArgumentConflict, got {other:?}"
+            )),
+        }
+    }
+    match Harness::try_parse_from(["rimz", "claude", "--prompt", "   "]) {
+        Ok(parsed) => match parsed.args.launch.into_agent_launch() {
+            Err(err) => {
+                let text = err.to_string();
+                if !text.contains("--prompt") {
+                    failures.push(format!("blank --prompt error should name --prompt: {text}"));
+                }
+            }
+            Ok(_) => failures.push("blank --prompt should be refused".to_owned()),
+        },
+        Err(err) => failures.push(format!("blank --prompt failed parse: {err}")),
+    }
+    match Harness::try_parse_from(["rimz", "claude", "--wait", "--prompt", "5m"]) {
+        Ok(parsed) => match parsed.args.launch.into_agent_launch() {
+            Ok(launch) => {
+                if launch.prompt() != Some("5m") {
+                    failures.push(format!("--wait --prompt 5m got {:?}", launch.prompt()));
+                }
+            }
+            Err(err) => failures.push(format!("--wait --prompt 5m refused: {err}")),
+        },
+        Err(err) => failures.push(format!("--wait --prompt 5m failed parse: {err}")),
+    }
+    assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
+}
+
+#[test]
 fn launch_accepts_hyphen_prompt_and_flags() {
     for verb in [false, true] {
         for prompt in ["--dry-run first", "-x", "-"] {
@@ -177,7 +276,7 @@ fn launch_implies_supervised_background_defaults() {
     let mut agents = agents;
     agents.launch.self_cleanup_on_completion = true;
     assert!(launch.subagent);
-    assert_eq!(launch.prompt.as_deref(), Some("review this"));
+    assert_eq!(launch.prompt(), Some("review this"));
     agents.launch.subagent = true;
     assert_eq!(launch, agents.launch);
 }
@@ -193,7 +292,7 @@ fn waited_launch_still_desugars_to_a_background_run() {
     let mut agents = agents;
     agents.launch.self_cleanup_on_completion = true;
     assert!(launch.subagent);
-    assert_eq!(launch.prompt.as_deref(), Some("review this"));
+    assert_eq!(launch.prompt(), Some("review this"));
     agents.launch.subagent = true;
     assert_eq!(launch, agents.launch);
 }
@@ -321,7 +420,7 @@ fn fanout_task_matches_the_single_launch_surface() {
     agents.launch.add_dirs = vec!["/one".into(), "/two".into()];
     agents.launch.empty_dir = true;
     assert!(launches[0].subagent);
-    assert_eq!(launches[0].prompt.as_deref(), Some("review this"));
+    assert_eq!(launches[0].prompt(), Some("review this"));
     agents.launch.subagent = true;
     assert_eq!(launches, vec![agents.launch]);
 }
@@ -549,7 +648,7 @@ fn prompt_files_resolve_for_single_launch_and_fanout() {
 
     let args = parse(&["rimz", "codex", "--prompt-file", &prompt_path]);
     let launch = args.launch.into_agent_launch().expect("file-backed launch");
-    assert_eq!(launch.prompt.as_deref(), Some("review the parser"));
+    assert_eq!(launch.prompt(), Some("review the parser"));
 
     let Some(SubagentsSubcmd::Fanout(fanout)) = parse(&["rimz", "fanout"]).command else {
         panic!("fanout command");
@@ -559,7 +658,7 @@ fn prompt_files_resolve_for_single_launch_and_fanout() {
         serde_json::to_string(prompt_path.as_ref()).expect("json path")
     );
     let launches = parse_fanout_launches(&raw, &fanout).expect("file-backed fanout");
-    assert_eq!(launches[0].prompt.as_deref(), Some("review the parser"));
+    assert_eq!(launches[0].prompt(), Some("review the parser"));
 
     assert!(
         Harness::try_parse_from([

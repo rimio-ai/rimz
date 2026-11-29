@@ -187,8 +187,20 @@ struct SubagentLaunchArgs {
     /// Complete task prompt supplied by the parent agent.
     #[arg(value_name = "PROMPT", allow_hyphen_values = true)]
     prompt: Option<String>,
+    /// Complete task prompt supplied by the parent agent; accepts text starting with `-`.
+    #[arg(
+        long = "prompt",
+        value_name = "TEXT",
+        allow_hyphen_values = true,
+        conflicts_with = "prompt"
+    )]
+    prompt_flag: Option<String>,
     /// File whose contents become the child's prompt.
-    #[arg(long = "prompt-file", value_name = "PATH", conflicts_with = "prompt")]
+    #[arg(
+        long = "prompt-file",
+        value_name = "PATH",
+        conflicts_with_all = ["prompt", "prompt_flag"]
+    )]
     prompt_file: Option<PathBuf>,
     /// Model for the child.
     #[arg(long, value_name = "MODEL", conflicts_with = "tier")]
@@ -532,6 +544,7 @@ impl FanoutTask {
             empty_dir: self.empty_dir,
             profile: self.profile,
             prompt: self.prompt,
+            prompt_flag: None,
             prompt_file: self.prompt_file,
             model: self.model,
             tier: self.tier,
@@ -572,14 +585,14 @@ impl SubagentLaunchArgs {
                 );
             }
         }
-        let prompt = match (self.prompt, self.prompt_file) {
+        let prompt = match (self.prompt.or(self.prompt_flag), self.prompt_file) {
             (Some(prompt), None) if !prompt.trim().is_empty() => prompt,
             (None, Some(path)) => crate::cli::send::read_prompt_file(&path)?,
             (Some(_), Some(_)) => {
                 bail!("a subagent task cannot set both `prompt` and `prompt_file`")
             }
             _ => bail!(
-                "a subagent needs its prompt from the parent via `PROMPT`, `--prompt-file`, or `prompt_file`"
+                "a subagent needs its prompt from the parent via `PROMPT`, `--prompt`, `--prompt-file`, or `prompt_file`"
             ),
         };
         Ok(agents_cmd::AgentLaunchArgs {
@@ -587,7 +600,6 @@ impl SubagentLaunchArgs {
             add_dirs: self.add_dirs,
             empty_dir: self.empty_dir,
             spec: Some(profile),
-            prompt: Some(prompt),
             cohort: agents_cmd::CohortLaunchArgs {
                 description: self.description,
                 bg: true,
@@ -614,7 +626,8 @@ impl SubagentLaunchArgs {
             keep: self.keep,
             max_turns: self.max_turns,
             ..Default::default()
-        })
+        }
+        .with_prompt(Some(prompt)))
     }
 }
 
