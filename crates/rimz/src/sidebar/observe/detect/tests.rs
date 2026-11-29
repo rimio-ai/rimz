@@ -533,6 +533,7 @@ fn provider_child_attention_matches_declared_status_count() {
             elapsed_secs: None,
             started_at: None,
             last_activity: now,
+            quiet_since: None,
             registered_at: None,
         });
     let mut group = worktree_group(path, vec![parent]);

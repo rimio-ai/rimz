@@ -550,6 +550,7 @@ fn claude_context(now: Timestamp) -> AgentContext {
         turn_error: None,
         settle: None,
         permission_settle: None,
+        wait_released_at: None,
         observed_at: now,
     }
 }
@@ -602,6 +603,7 @@ fn codex_context(now: Timestamp) -> AgentContext {
         turn_error: None,
         settle: None,
         permission_settle: None,
+        wait_released_at: None,
         observed_at: now,
     }
 }

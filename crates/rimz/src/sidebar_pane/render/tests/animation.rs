@@ -1212,6 +1212,7 @@ fn selected_pet_action_follows_the_focused_card() {
         elapsed_secs: None,
         started_at: None,
         last_activity: fixed_now(),
+        quiet_since: None,
         registered_at: Some(fixed_now()),
     });
     assert_eq!(

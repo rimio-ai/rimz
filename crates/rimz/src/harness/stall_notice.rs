@@ -95,7 +95,9 @@ pub fn unnoticed_stall<'a>(
 /// error is not a provider limit and that nothing will retry: one displayed as
 /// failed, or paused on an overload whose auto-continue is off or spent. The
 /// park notice owns limit pauses, and auto-continue owns an overload pause
-/// with retries left.
+/// with retries left. Silence runs from [`AgentState::quiet_since`], so an
+/// answered wait or an error that cleared a waiting settle marker restarts the
+/// window from that moment.
 fn stopped_for(
     child: &AgentState,
     now: Timestamp,
@@ -110,7 +112,7 @@ fn stopped_for(
         TurnErrorClass::PausedOverloaded => continuation(child) != Continuation::On,
         TurnErrorClass::Failed | TurnErrorClass::Unknown | TurnErrorClass::NotEntitled => true,
     };
-    let silent_secs = now.duration_since(child.last_activity).as_secs();
+    let silent_secs = now.duration_since(child.quiet_since()).as_secs();
     (stopped && silent_secs >= i64::from(stalled_after_secs)).then_some(silent_secs as u64)
 }
 
@@ -215,10 +217,13 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::agents::context::PermissionSettle;
     use crate::agents::{
-        AgentContext, AgentStatus, AgentTurnError, PendingWait, PendingWaitTrigger, PermissionMode,
-        TurnErrorClass,
+        AgentContext, AgentStatus, AgentTurnError, AskKind, FieldPatch, LocalContextPatch,
+        LocalContextRefresh, OpenAsk, PendingWait, PendingWaitTrigger, PermissionMode,
+        TurnErrorClass, TurnSettle, TurnSettleOutcome, spec_by_kind,
     };
+    use crate::ids::AskId;
     use crate::store::run::{ReportTo, RunStatus};
 
     fn now() -> Timestamp {
@@ -576,6 +581,134 @@ mod tests {
                 now()
             )
             .contains("Its run stays open. RimZ will not stop it:")
+        );
+    }
+
+    fn codex_auto_permission_wait() -> (Vec<AgentState>, RunRecord, Timestamp) {
+        let (mut agents, run) = silent();
+        let ask_at = agents[1].last_activity;
+        agents[1].status = AgentStatus::Waiting;
+        agents[1].mode = Some(PermissionMode::Auto);
+        agents[1].waiting_since = Some(ask_at);
+        agents[1].open_ask = Some(OpenAsk {
+            extra_questions: 0,
+            id: AskId::parse("ask_0123456789abcdef").unwrap(),
+            kind: AskKind::Permission,
+            detail: Some("Run command?".to_owned()),
+            native_key: None,
+            since: ask_at,
+        });
+        (agents, run, ask_at)
+    }
+
+    fn assert_window_restarts_from(
+        run: &RunRecord,
+        agents: &[AgentState],
+        release_at: Timestamp,
+        first_check_at: Timestamp,
+        expected_cause: Cause,
+    ) {
+        for at in [first_check_at, release_at + Duration::from_secs(1_799)] {
+            let notice = unnoticed_stall(run, agents, at, 1_800, |_| Continuation::Off);
+            assert!(
+                notice.is_none(),
+                "false stall notice at {at} ({:?}s silent)",
+                notice.map(|stall| stall.silent_secs)
+            );
+        }
+        let stall = unnoticed_stall(
+            run,
+            agents,
+            release_at + Duration::from_secs(1_800),
+            1_800,
+            |_| Continuation::Off,
+        )
+        .expect("full window after release owes a notice");
+        assert_eq!(stall.cause, expected_cause);
+        assert_eq!(stall.silent_secs, 1_800);
+    }
+
+    #[test]
+    fn codex_auto_permission_proof_restarts_the_stall_clock() {
+        let (mut agents, run, ask_at) = codex_auto_permission_wait();
+        assert!(unnoticed_stall(&run, &agents, now(), 1_800, |_| Continuation::Off).is_none());
+
+        let release_at = now();
+        let mut context = AgentContext::new("codex", release_at);
+        context.permission_settle = Some(PermissionSettle {
+            ask_since: ask_at,
+            at: release_at,
+        });
+        agents[1].attach_context(Some(context));
+        assert_window_restarts_from(
+            &run,
+            &agents,
+            release_at,
+            release_at,
+            Cause::Silent(ChildStall::MidTurn),
+        );
+    }
+
+    #[test]
+    fn codex_auto_permission_proof_restarts_the_stopped_notice_clock() {
+        let (mut agents, run, ask_at) = codex_auto_permission_wait();
+        let release_at = now();
+        let error_at = release_at + Duration::from_secs(5);
+        let mut context = AgentContext::new("codex", error_at);
+        context.permission_settle = Some(PermissionSettle {
+            ask_since: ask_at,
+            at: release_at,
+        });
+        context.turn_error = Some(AgentTurnError {
+            model: None,
+            ended_turn: true,
+            class: TurnErrorClass::PausedOverloaded,
+            at: error_at,
+            label: Some("server_overloaded".to_owned()),
+            refill_at: None,
+        });
+        agents[1].attach_context(Some(context));
+        assert_window_restarts_from(&run, &agents, release_at, error_at, Cause::Stopped);
+    }
+
+    #[test]
+    fn cleared_native_wait_marker_restarts_the_stall_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut agents, mut run) = silent();
+        let runtime = RuntimePaths::under(run.workspace_id.clone(), dir.path()).unwrap();
+        agents[1].kind = crate::ids::AgentKind::new_unchecked("droid");
+        run.kind = agents[1].kind.clone();
+        let ask_at = agents[1].last_activity + Duration::from_secs(5);
+        let droid = spec_by_kind("droid").unwrap();
+
+        let wait = LocalContextRefresh {
+            context: LocalContextPatch {
+                settle: FieldPatch::Set(TurnSettle::new(ask_at, TurnSettleOutcome::NativeWait)),
+                ..LocalContextPatch::authoritative_current()
+            },
+            ..LocalContextRefresh::default()
+        };
+        crate::store::agent_context::merge_local_context(&runtime, droid, "child", wait, ask_at)
+            .unwrap();
+        crate::store::agent_context::attach_rest_certificates(&runtime, agents.iter_mut());
+        assert!(unnoticed_stall(&run, &agents, now(), 1_800, |_| Continuation::Off).is_none());
+
+        let release_at = now();
+        let clear = LocalContextRefresh {
+            context: LocalContextPatch::authoritative_current(),
+            ..LocalContextRefresh::default()
+        };
+        crate::store::agent_context::merge_local_context(
+            &runtime, droid, "child", clear, release_at,
+        )
+        .unwrap();
+        crate::store::agent_context::attach_rest_certificates(&runtime, agents.iter_mut());
+        assert_window_restarts_from(
+            &run,
+            &agents,
+            release_at,
+            release_at,
+            Cause::Silent(ChildStall::MidTurn),
         );
     }
 }

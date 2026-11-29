@@ -68,6 +68,7 @@ fn child_entry(agent: &AgentState, prior_turn: bool) -> SidebarSubAgent {
         started_at: None,
         rested_at: None,
         last_activity: now(),
+        quiet_since: None,
         registered_at: None,
     }
 }

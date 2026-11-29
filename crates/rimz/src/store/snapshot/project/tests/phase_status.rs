@@ -356,6 +356,7 @@ fn keyed_open_ask_holds_through_a_turn_end_parked_on_background_work() {
     let closed = reduce_agent_states(&[start, waiting, parked, answered.clone()]);
     let row = &closed[0];
     assert_eq!(row.status, AgentStatus::Running);
+    assert_eq!(row.last_activity, answered.timestamp);
     assert!(row.open_ask.is_none());
     assert!(row.waiting_since.is_none());
     assert!(!row.is_awaiting_input());
@@ -431,8 +432,22 @@ fn keyed_open_ask_survives_a_parallel_sibling_completion() {
         Some("ask-call")
     );
 
-    let closed = reduce_agent_states(&[start, waiting, matching]);
+    let closed = reduce_agent_states(&[start.clone(), waiting.clone(), matching.clone()]);
     assert_eq!(closed[0].status, AgentStatus::Running);
+    assert_eq!(closed[0].last_activity, matching.timestamp);
     assert!(closed[0].waiting_since.is_none());
     assert!(closed[0].open_ask.is_none());
+
+    let resolved = raw_lifecycle_at(
+        "pi",
+        6,
+        serde_json::json!({
+            "agent_id": "sess-1",
+            "signal": { "signal": "ask_resolved", "native_key": "ask-call" },
+        }),
+    );
+    let closed_by_resolve = reduce_agent_states(&[start, waiting, resolved.clone()]);
+    assert_eq!(closed_by_resolve[0].status, AgentStatus::Running);
+    assert_eq!(closed_by_resolve[0].last_activity, resolved.timestamp);
+    assert!(closed_by_resolve[0].waiting_since.is_none());
 }

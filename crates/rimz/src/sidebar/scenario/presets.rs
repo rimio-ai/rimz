@@ -2460,6 +2460,7 @@ fn sub_agent(spec: SubAgentSpec<'_>, now: jiff::Timestamp) -> SidebarSubAgent {
         started_at: Some(registered_at),
         rested_at: None,
         last_activity,
+        quiet_since: None,
         registered_at: Some(registered_at),
     }
 }

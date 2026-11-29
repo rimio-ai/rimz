@@ -208,6 +208,7 @@ fn sub_agents(count: usize, text: &str) -> Vec<SidebarSubAgent> {
             elapsed_secs: Some(idx as i64),
             started_at: Some(fixed_now()),
             last_activity: fixed_now(),
+            quiet_since: None,
             registered_at: Some(fixed_now()),
         })
         .collect()

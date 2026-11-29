@@ -5356,191 +5356,369 @@ fn user_shell_launches_a_subagent_profile_as_a_top_level_agent() {
 }
 
 #[cfg(unix)]
-#[test]
-fn silent_child_tells_its_parent_once_and_records_the_queued_assist() {
-    use rimz::harness::assist_log::AssistRecord;
-    use rimz::harness::stall_notice::StallNoticeRequest;
-    use rimz::store::message::{DeliveryGate, MessageSender};
+struct SilentChildFixture {
+    env: Env,
+    workspace: rimz::ResolvedWorkspace,
+    store: rimz::Store,
+    parent_id: AgentSessionId,
+    child_kind: AgentKind,
+    child_id: AgentSessionId,
+    run: rimz::store::run::RunRecord,
+    now: jiff::Timestamp,
+}
 
-    let env = Env::new();
-    let workspace = env.resolve_workspace(&env.project_root);
-    let store = env.store();
-    store.record_workspace(&workspace).unwrap();
-    let parent_kind = AgentKind::new_unchecked("claude");
-    let parent_id = AgentSessionId::from("planner-session");
-    let child_kind = AgentKind::new_unchecked("codex");
-    let child_id = AgentSessionId::from("child-session");
-    let now = jiff::Timestamp::now();
-    for (kind, id, name, launch) in [
-        (&parent_kind, &parent_id, "planner", LaunchParams::default()),
-        (
-            &child_kind,
-            &child_id,
-            "still-silver",
-            LaunchParams {
-                parent_agent_id: Some(parent_id.clone()),
-                parent_agent_kind: Some(parent_kind.clone()),
-                launch_depth: Some(1),
-                ..Default::default()
-            },
-        ),
-    ] {
-        let mut event = EventEnvelope::agent_launched(
+#[cfg(unix)]
+impl SilentChildFixture {
+    fn new(child_kind: &str, turn_age_secs: u64) -> Self {
+        let env = Env::new();
+        let workspace = env.resolve_workspace(&env.project_root);
+        let store = env.store();
+        store.record_workspace(&workspace).unwrap();
+        let parent_kind = AgentKind::new_unchecked("claude");
+        let parent_id = AgentSessionId::from("planner-session");
+        let child_kind = AgentKind::new_unchecked(child_kind);
+        let child_id = AgentSessionId::from("child-session");
+        let now = jiff::Timestamp::now();
+        let turn_started = now - std::time::Duration::from_secs(turn_age_secs);
+        for (kind, id, name, launch) in [
+            (&parent_kind, &parent_id, "planner", LaunchParams::default()),
+            (
+                &child_kind,
+                &child_id,
+                "still-silver",
+                LaunchParams {
+                    parent_agent_id: Some(parent_id.clone()),
+                    parent_agent_kind: Some(parent_kind.clone()),
+                    launch_depth: Some(1),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let mut event = EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                kind,
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: id.clone(),
+                    launch_id: None,
+                    agent_name: name.to_owned(),
+                    agent_name_explicit: true,
+                    launch,
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(env.project_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            );
+            event.timestamp = turn_started;
+            store.append_event(&event).expect("seed live agent");
+        }
+        let mut event = EventEnvelope::agent_lifecycle(
             workspace.workspace_id.clone(),
             &workspace.session_name,
-            kind,
-            AgentLaunchPayload {
-                system_prompt_digest: None,
-                agent_id: id.clone(),
-                launch_id: None,
-                agent_name: name.to_owned(),
-                agent_name_explicit: true,
-                launch,
-                state: AgentLaunchState::Bound,
-                run_id: None,
-                pane_id: None,
-                runtime_owner: None,
-                worktree_path: Some(env.project_root.display().to_string()),
-                worktree_branch: None,
-                prompt: None,
-                description: None,
-            },
+            child_kind.as_str(),
+            "UserPromptSubmit",
+            &AgentLifecycleObservation::new(
+                Some(child_id.clone()),
+                LifecycleSignal::TurnStarted { turn_id: None },
+            ),
         );
-        event.timestamp = now - std::time::Duration::from_secs(3_600);
-        store.append_event(&event).expect("seed live agent");
+        event.timestamp = turn_started;
+        store
+            .append_event(&event)
+            .expect("start a silent child turn");
+        let mut run = rimz::store::run::RunRecord::new(
+            workspace.workspace_id.clone(),
+            child_kind.clone(),
+            rimz::agents::PermissionMode::Auto,
+            "gate the release".to_owned(),
+            env.project_root.clone(),
+        );
+        run.agent_id = Some(child_id.clone());
+        run.subagent = true;
+        run.status = rimz::store::run::RunStatus::Running;
+        rimz::harness::run::create(store.paths(), &run).unwrap();
+        Self {
+            env,
+            workspace,
+            store,
+            parent_id,
+            child_kind,
+            child_id,
+            run,
+            now,
+        }
     }
-    let mut event = EventEnvelope::agent_lifecycle(
-        workspace.workspace_id.clone(),
-        &workspace.session_name,
-        child_kind.as_str(),
-        "UserPromptSubmit",
-        &AgentLifecycleObservation::new(
-            Some(child_id.clone()),
-            LifecycleSignal::TurnStarted { turn_id: None },
-        ),
-    );
-    event.timestamp = now - std::time::Duration::from_secs(3_600);
-    store
-        .append_event(&event)
-        .expect("start a silent child turn");
-    let mut run = rimz::store::run::RunRecord::new(
-        workspace.workspace_id.clone(),
-        child_kind.clone(),
-        rimz::agents::PermissionMode::Auto,
-        "gate the release".to_owned(),
-        env.project_root.clone(),
-    );
-    run.agent_id = Some(child_id.clone());
-    run.subagent = true;
-    run.status = rimz::store::run::RunStatus::Running;
-    rimz::harness::run::create(store.paths(), &run).unwrap();
-    let notify = |window| {
-        env.rimz()
+
+    #[track_caller]
+    fn notify(&self, window: u32) {
+        self.env
+            .rimz()
             .args(rimz::child_process::agent_helper_argv(
                 "stall-notice",
-                &StallNoticeRequest {
-                    workspace_id: workspace.workspace_id.clone(),
-                    run_id: run.run_id.clone(),
+                &rimz::harness::stall_notice::StallNoticeRequest {
+                    workspace_id: self.workspace.workspace_id.clone(),
+                    run_id: self.run.run_id.clone(),
                     stalled_after_secs: window,
                     continuation: rimz::harness::park_notice::Continuation::Off,
                 },
             ))
             .assert()
             .success();
-    };
-    let notices = || {
-        store
+    }
+
+    fn notices(&self) -> Vec<rimz::store::message::MessageRecord> {
+        self.store
             .list_messages()
             .unwrap()
             .into_iter()
             .filter(|message| {
                 serde_json::to_value(&message.sender).unwrap()["notice"] == "subagent_stalled"
             })
-            .collect::<Vec<_>>()
-    };
+            .collect()
+    }
+
+    #[track_caller]
+    fn stats_assists(&self) -> serde_json::Value {
+        let stats = self
+            .env
+            .rimz()
+            .args(["stats", "--assists", "--all", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            stats.status.success(),
+            "stats --assists failed: {}",
+            String::from_utf8_lossy(&stats.stderr)
+        );
+        serde_json::from_slice(&stats.stdout).unwrap()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn silent_child_tells_its_parent_once_and_records_the_queued_assist() {
+    use rimz::harness::assist_log::AssistRecord;
+    use rimz::store::message::{DeliveryGate, MessageSender};
+
+    let fixture = SilentChildFixture::new("codex", 3_600);
     rimz::agent_activity::touch(
-        &env.runtime_paths(),
-        child_kind.as_str(),
-        child_id.as_str(),
+        &fixture.env.runtime_paths(),
+        fixture.child_kind.as_str(),
+        fixture.child_id.as_str(),
         rimz::agent_activity::ToolRun::Reset,
         true,
         jiff::Timestamp::now(),
     )
     .unwrap();
-    notify(1_800);
+    fixture.notify(1_800);
     assert!(
-        notices().is_empty(),
+        fixture.notices().is_empty(),
         "a fresh heartbeat suppresses the stale lifecycle clock"
     );
-    let heartbeat_path = std::fs::read_dir(&env.runtime_paths().agent_activity_dir)
+    let heartbeat_path = std::fs::read_dir(&fixture.env.runtime_paths().agent_activity_dir)
         .unwrap()
         .next()
         .unwrap()
         .unwrap()
         .path();
     let heartbeat = rimz::agent_activity::AgentActivity {
-        kind: child_kind.clone(),
-        agent_id: child_id.clone(),
-        at: now - std::time::Duration::from_secs(1_920),
+        kind: fixture.child_kind.clone(),
+        agent_id: fixture.child_id.clone(),
+        at: fixture.now - std::time::Duration::from_secs(1_920),
         tool_at: None,
         repeat: None,
     };
     rimz::disk::atomic::write_temp_then_rename_cache(&heartbeat_path, &heartbeat).unwrap();
-    notify(3_000);
+    fixture.notify(3_000);
     assert!(
-        notices().is_empty(),
+        fixture.notices().is_empty(),
         "helper uses the request's window and the folded heartbeat"
     );
-    notify(1_800);
-    notify(1_800);
-    let queued = notices();
+    fixture.notify(1_800);
+    fixture.notify(1_800);
+    let queued = fixture.notices();
     assert_eq!(queued.len(), 1, "one notice per run");
-    assert_eq!(queued[0].agent_id, parent_id);
-    assert_eq!(queued[0].about_run, Some(run.run_id.clone()));
+    assert_eq!(queued[0].agent_id, fixture.parent_id);
+    assert_eq!(queued[0].about_run, Some(fixture.run.run_id.clone()));
     assert_eq!(queued[0].gate, DeliveryGate::Done);
     assert!(matches!(queued[0].sender, MessageSender::Harness { .. }));
     assert_eq!(
         queued[0].text,
         "@still-silver has been silent for 32m and is still running; its pane is open. Its run stays open. RimZ will not stop it: look with `rimz pane capture @still-silver`, stop it with `rimz subagents stop @still-silver`, or relaunch the task elsewhere."
     );
-    let stamped = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
+    let stamped = rimz::harness::run::load(fixture.store.paths(), &fixture.run.run_id).unwrap();
     assert!(stamped.stall_noticed_at.is_some());
     assert_eq!(stamped.status, rimz::store::run::RunStatus::Running);
-    let stats = env
-        .rimz()
-        .args(["stats", "--assists", "--all", "--json"])
-        .output()
-        .unwrap();
-    assert!(
-        stats.status.success(),
-        "{}",
-        String::from_utf8_lossy(&stats.stderr)
-    );
-    let stats: serde_json::Value = serde_json::from_slice(&stats.stdout).unwrap();
+    let stats = fixture.stats_assists();
     assert_eq!(stats["rollup"]["stall_notices"], 1, "{stats}");
     let assist: AssistRecord = serde_json::from_value(serde_json::json!({
         "at": stats["events"][0]["at"], "assist": "stall_notice", "kind": "codex",
-        "agent_id": child_id, "label": "@still-silver", "parent": "@planner",
+        "agent_id": fixture.child_id, "label": "@still-silver", "parent": "@planner",
         "silent_secs": stats["events"][0]["silent_secs"], "message_id": queued[0].message_id,
         "delivered": false
     }))
     .unwrap();
     assert_eq!(stats["events"][0], serde_json::to_value(assist).unwrap());
     rimz::agent_activity::touch(
-        &env.runtime_paths(),
-        child_kind.as_str(),
-        child_id.as_str(),
+        &fixture.env.runtime_paths(),
+        fixture.child_kind.as_str(),
+        fixture.child_id.as_str(),
         rimz::agent_activity::ToolRun::Reset,
         true,
         jiff::Timestamp::now(),
     )
     .unwrap();
     rimz::disk::atomic::write_temp_then_rename_cache(&heartbeat_path, &heartbeat).unwrap();
-    notify(1_800);
+    fixture.notify(1_800);
     assert_eq!(
-        notices().len(),
+        fixture.notices().len(),
         1,
         "recovery and another stall do not rearm the run"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn released_native_wait_restarts_the_stall_notice_helper_clock() {
+    use rimz::agents::{
+        FieldPatch, LocalContextPatch, LocalContextRefresh, TurnSettle, TurnSettleOutcome,
+        spec_by_kind,
+    };
+    use rimz::store::message::{DeliveryGate, MessageSender};
+
+    let release_native_wait = |fixture: &SilentChildFixture, release_at: jiff::Timestamp| {
+        let runtime = fixture.env.runtime_paths();
+        let droid = spec_by_kind("droid").expect("droid spec");
+        let ask_at = fixture.now - std::time::Duration::from_secs(7_195);
+        let wait = LocalContextRefresh {
+            context: LocalContextPatch {
+                settle: FieldPatch::Set(TurnSettle::new(ask_at, TurnSettleOutcome::NativeWait)),
+                ..LocalContextPatch::default()
+            },
+            ..LocalContextRefresh::default()
+        };
+        rimz::store::agent_context::merge_local_context(
+            &runtime,
+            droid,
+            fixture.child_id.as_str(),
+            wait,
+            ask_at,
+        )
+        .unwrap();
+        let clear = LocalContextRefresh {
+            context: LocalContextPatch {
+                settle: FieldPatch::Clear,
+                ..LocalContextPatch::default()
+            },
+            ..LocalContextRefresh::default()
+        };
+        rimz::store::agent_context::merge_local_context(
+            &runtime,
+            droid,
+            fixture.child_id.as_str(),
+            clear,
+            release_at,
+        )
+        .unwrap();
+    };
+
+    // Fresh fixture 1: native wait held past the 1800s window (7200s since ask) and cleared just
+    // now with no lifecycle hook. The helper must claim nothing, queue nothing, and log no assist.
+    let fresh = SilentChildFixture::new("droid", 7_200);
+    release_native_wait(&fresh, jiff::Timestamp::now());
+    fresh.notify(1_800);
+    let fresh_run = rimz::harness::run::load(fresh.store.paths(), &fresh.run.run_id).unwrap();
+    let fresh_notices = fresh.notices();
+    let fresh_stats = fresh.stats_assists();
+    assert!(
+        fresh_run.stall_noticed_at.is_none(),
+        "released-just-now run must not be claimed; run={fresh_run:?}, notices={fresh_notices:?}"
+    );
+    assert!(
+        fresh_notices.is_empty(),
+        "released-just-now wait must queue no SUBAGENT_STALLED; notices={fresh_notices:?}"
+    );
+    assert_eq!(
+        fresh_stats["rollup"]["stall_notices"], 0,
+        "released-just-now wait must record no stall_notice assist; stats={fresh_stats}"
+    );
+
+    // Fresh fixture 2: native wait held past the window (7200s since ask) and cleared 1920s (32m)
+    // ago with no lifecycle hook. The helper claims once, and silence counts from the release.
+    let stale = SilentChildFixture::new("droid", 7_200);
+    release_native_wait(&stale, stale.now - std::time::Duration::from_secs(1_920));
+    stale.notify(1_800);
+    stale.notify(1_800);
+    let stale_notices = stale.notices();
+    assert_eq!(
+        stale_notices.len(),
+        1,
+        "expected one SUBAGENT_STALLED notice after a full post-release window; notices={stale_notices:?}"
+    );
+    assert_eq!(
+        stale_notices[0].agent_id, stale.parent_id,
+        "notice target mismatch; notice={:?}",
+        stale_notices[0]
+    );
+    assert_eq!(
+        stale_notices[0].about_run,
+        Some(stale.run.run_id.clone()),
+        "notice run link mismatch; notice={:?}",
+        stale_notices[0]
+    );
+    assert_eq!(
+        stale_notices[0].gate,
+        DeliveryGate::Done,
+        "notice gate mismatch; notice={:?}",
+        stale_notices[0]
+    );
+    assert!(
+        matches!(stale_notices[0].sender, MessageSender::Harness { .. }),
+        "notice sender mismatch; notice={:?}",
+        stale_notices[0]
+    );
+    let stale_run = rimz::harness::run::load(stale.store.paths(), &stale.run.run_id).unwrap();
+    assert!(
+        stale_run.stall_noticed_at.is_some(),
+        "stale post-release run must be claimed; run={stale_run:?}"
+    );
+    assert_eq!(
+        stale_run.status,
+        rimz::store::run::RunStatus::Running,
+        "stall notice must leave the run open; run={stale_run:?}"
+    );
+    let stale_stats = stale.stats_assists();
+    assert_eq!(
+        stale_stats["rollup"]["stall_notices"], 1,
+        "expected one stall_notice assist; stats={stale_stats}"
+    );
+    let assist_silent_secs = stale_stats["events"][0]["silent_secs"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("missing numeric silent_secs in assist; stats={stale_stats}"));
+    assert!(
+        (1_920..3_600).contains(&assist_silent_secs),
+        "assist silent_secs must count from release (>=1920s) and stay well below ask age (7200s); silent_secs={assist_silent_secs}, stats={stale_stats}"
+    );
+    let expected_minutes = assist_silent_secs / 60;
+    assert_eq!(
+        stale_notices[0].text,
+        format!(
+            "@still-silver has been silent for {expected_minutes}m and is still running; its pane is open. Its run stays open. RimZ will not stop it: look with `rimz pane capture @still-silver`, stop it with `rimz subagents stop @still-silver`, or relaunch the task elsewhere."
+        ),
+        "silence must count from the release ({expected_minutes}m), not the ask (2h); notice={:?}",
+        stale_notices[0]
+    );
+    assert_eq!(
+        stale_stats["events"][0]["message_id"],
+        stale_notices[0].message_id.to_string(),
+        "assist must link to the queued notice; stats={stale_stats}, notice={:?}",
+        stale_notices[0]
     );
 }
 
