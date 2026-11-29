@@ -152,11 +152,11 @@ pub(super) fn has_finished(agent: &AgentCard) -> bool {
     bands::has_finished(&agent.sub_agents, &agent.launched, &agent.bookings)
 }
 
-/// Whether the card holds an entry its section line counts: an in-flight child, launched
-/// entry or booking, or a wait.
-pub(super) fn has_in_flight(agent: &AgentCard, now: jiff::Timestamp) -> bool {
+/// Whether the card holds an entry its section line counts: a current-round subagent or
+/// launched entry, a wait, or an unfinished booking.
+pub(super) fn has_current_round(agent: &AgentCard, now: jiff::Timestamp) -> bool {
     wait_count(agent, now) > 0
-        || bands::has_in_flight(&agent.sub_agents, &agent.launched, &agent.bookings)
+        || bands::has_current_round(&agent.sub_agents, &agent.launched, &agent.bookings)
 }
 
 fn sub_agent_cursor(child: &SidebarSubAgent) -> Option<EntryCursor> {
@@ -228,8 +228,7 @@ pub(in crate::sidebar_pane::render) fn delegation_entry_stops(
             entries
                 .launched
                 .iter()
-                .filter_map(|launched| launched.live_pane().cloned())
-                .map(EntryCursor::SubAgent),
+                .filter_map(|launched| launched::launched_cursor(launched)),
         );
         stops.extend(
             entries
@@ -241,9 +240,7 @@ pub(in crate::sidebar_pane::render) fn delegation_entry_stops(
         stops.extend(entries.shown.iter().filter_map(|entry| {
             match entry {
                 Finished::SubAgent(child) => sub_agent_cursor(child),
-                Finished::Launched(launched) => {
-                    launched.live_pane().cloned().map(EntryCursor::SubAgent)
-                }
+                Finished::Launched(launched) => launched::launched_cursor(launched),
                 Finished::Booking(booking) => bookings::booking_pane(booking)
                     .cloned()
                     .map(EntryCursor::SubAgent),
@@ -383,8 +380,9 @@ pub(super) fn row_lines(
                 }
                 CardSlot::Cache => inner.extend(cache_line(ctx, row).map(CardLine::from)),
                 CardSlot::Delegation => {
-                    // With nothing in flight, a card its selection or density opens keeps the
-                    // done title while a pin closes the section, so the title can reopen it.
+                    // With the current round empty, a card its selection or density opens
+                    // keeps the done title while a pin closes the section, so the title
+                    // can reopen it.
                     let titled = expanded.delegation
                         || expanded.reach.opens_card()
                         || ctx.card_density == CardDensityMode::Expanded;
@@ -418,16 +416,9 @@ pub(super) fn row_lines(
                         &agent.bookings,
                         expanded.pages,
                     );
-                    // Every current child and each paged prior-turn one share one grid, so
-                    // the columns hold while current children finish out of the list.
-                    let grid: Vec<_> = agent
-                        .current_sub_agents()
-                        .chain(entries.shown.iter().filter_map(|entry| match entry {
-                            Finished::SubAgent(child) if child.prior_turn => Some(*child),
-                            _ => None,
-                        }))
-                        .collect();
-                    let grid = SubAgentGrid::measure(ctx.theme, &grid);
+                    // Only working, parked, stalled, and background-work children draw a
+                    // metadata second line, so they share one column grid.
+                    let grid = SubAgentGrid::measure(ctx.theme, &entries.children);
                     inner.extend(sub_agent_entry_lines(
                         ctx,
                         grid,
@@ -635,18 +626,19 @@ fn subagents_cost(theme: &Theme, agent: &AgentCard) -> Vec<Span<'static>> {
         .unwrap_or_default()
 }
 
-/// The standing delegation line names each kind with something in flight, with its count:
-/// the current turn's children without a verdict, armed waits with background shells, the
-/// launched entries still alive, and the booked half last over the unfinished bookings,
-/// with the cost of every subagent pinned right. It reads no selection or section state, so
-/// opening the card only appends entries. `None` while nothing is in flight.
+/// The standing delegation line names each kind present in the current round, with its
+/// count: every subagent of the current round (working or finished), armed waits with
+/// background shells, every launched entry of the current round, and the booked half last
+/// over the unfinished bookings, with the cost of every subagent pinned right. It reads no
+/// selection or section state, so opening the card only appends entries. `None` while the
+/// current round is empty.
 fn delegation_line(ctx: &RowCtx<'_>, agent: &AgentCard) -> Option<Line<'static>> {
-    let children = bands::in_flight_children(&agent.sub_agents).count();
+    let children = agent.current_sub_agents().count();
     let wait_count = wait_count(agent, ctx.now);
     let launched = agent
         .launched
         .iter()
-        .filter(|entry| !entry.is_finished())
+        .filter(|entry| !entry.prior_turn)
         .count();
     let booked = bookings::open_plan(agent);
     if children == 0 && wait_count == 0 && launched == 0 && !booked {
@@ -685,7 +677,7 @@ fn delegation_line(ctx: &RowCtx<'_>, agent: &AgentCard) -> Option<Line<'static>>
     Some(bookings::finish_line(ctx, agent, left, right, long))
 }
 
-/// The section's title while nothing is in flight: the kinds its finished entries hold, in
+/// The section's title while the current round is empty: the kinds its finished entries hold, in
 /// the line's order and uncounted, long at the long tier where the title fits, and the
 /// dimmed `✓ done (N)` pinned right, followed by the subagents' cost when one is known.
 /// The kinds shorten to their glyphs, then drop, then the cost drops, before the done count
@@ -812,13 +804,13 @@ fn delegation_halves(
     left
 }
 
-/// The metadata lines of a card's children form one grid: the token figure
-/// right-aligns to the widest sibling and the model label pads to the widest
-/// sibling label, excluding the fast bolt, so the `·` seams, models, and
-/// efforts stack into columns across children (the clock already stacks via
-/// its fixed right-pinned slot). A column exists only while some child carries
-/// the field; a child missing a carried field blank-fills the slot. Finished
-/// metadata-free children render no second row.
+/// The metadata lines of a card's working, parked, stalled, and background-work children
+/// form one grid: the token figure right-aligns to the widest sibling and the model label
+/// pads to the widest sibling label, excluding the fast bolt, so the `·` seams, models,
+/// and efforts stack into columns across children (the clock already stacks via its fixed
+/// right-pinned slot). A column exists only while some child carries the field; a child
+/// missing a carried field blank-fills the slot. Finished children render one line with
+/// lead, name, text, and cost only.
 #[derive(Clone, Copy)]
 struct SubAgentGrid {
     token_col: usize,
@@ -846,24 +838,19 @@ impl SubAgentGrid {
     }
 }
 
-/// Up to two indented lines for each visible child. Line 1 leads with the same
-/// live cell an agent row wears — the thinking head while the child reasons,
-/// the working fill while it acts, or the static `✓`/`!` verdict once it
-/// finishes — then its type, description, and an optional `⋯ bg` marker when
-/// its turn parked on background work, with its known cost pinned right.
-/// Line 2 carries the typed token figure, model, reasoning effort, then the
-/// optional still fast-mode bolt and compactions on a per-card column grid.
-/// Without effort, the bolt follows the model. A five-cell clock pins right:
-/// plain muted runtime, frozen on finish. A running child quiet for five
-/// minutes (from [`SidebarSubAgent::effective_quiet_since`]) instead shows a
-/// face and quiet age heated over the configured stall window. A stalled child
-/// keeps that quiet clock in alarm. Children stay at the soft middle weight
-/// and indent past the parent's stats. The token glyph
-/// distinguishes current window occupancy from a whole-run total; unknown
-/// figures leave a blank slot. A metadata-free finished child degrades to its
-/// bare type line, its frozen runtime pinned ahead of its cost. Entry lines for
-/// `rows`, laid on one card's metadata `grid`, so the columns hold while finished
-/// rows cut in and out of the list.
+/// Indented lines for each child in `rows`: two lines for working, parked, stalled, and
+/// background-work children, and one line for finished children. Line 1 leads with the same
+/// live cell an agent row wears — the thinking head while the child reasons, the working fill
+/// while it acts, or the static `✓`/`!` verdict once it finishes — then its type,
+/// description, and an optional `⋯ bg` marker when its turn parked on background work, with
+/// its known cost pinned right. For non-finished children (`!bands::finished_child`), line 2
+/// carries the typed token figure, model, reasoning effort, then the optional still fast-mode
+/// bolt and compactions on the card's `grid` (measured over working children only). Without
+/// effort, the bolt follows the model. A five-cell clock pins right: plain muted runtime
+/// (frozen at the turn end while parked on background work), or, for a running child quiet
+/// for five minutes (from [`SidebarSubAgent::effective_quiet_since`]) or a stalled child, a
+/// face and quiet age heated over the configured stall window. Finished children omit line 2
+/// and render lead, name, text, and cost only.
 fn sub_agent_entry_lines(
     ctx: &RowCtx<'_>,
     grid: SubAgentGrid,
@@ -909,22 +896,17 @@ fn sub_agent_entry_lines(
                 .first_prompt
                 .as_deref()
                 .filter(|detail| *detail != sub.name));
-        // The clock rides line 2; a metadata-free landed child has no line 2,
-        // so it pins its frozen runtime ahead of its cost instead.
-        let detail_line = sub_agent_metadata_line(ctx, sub, token_col, model_col, focused);
-        let mut right = Vec::new();
-        if detail_line.is_none() && sub_agent_finished(sub) {
-            right.extend(sub_agent_clock(ctx, sub));
-        }
-        if let Some(usd) = sub.cost_usd.filter(|usd| *usd >= 0.005) {
-            if !right.is_empty() {
-                right.push(Span::raw(" "));
-            }
-            right.push(Span::styled(
-                dollars2(usd),
-                theme.money_style(Modifier::empty()),
-            ));
-        }
+        // Finished subagents draw one line of lead, name, text, and cost only; working,
+        // parked, stalled, and background-work children keep their metadata second line.
+        let detail_line = (!bands::finished_child(sub))
+            .then(|| sub_agent_metadata_line(ctx, sub, token_col, model_col, focused))
+            .flatten();
+        let right = sub
+            .cost_usd
+            .filter(|usd| *usd >= 0.005)
+            .map(|usd| Span::styled(dollars2(usd), theme.money_style(Modifier::empty())))
+            .into_iter()
+            .collect();
         let mut entry_lines = Vec::new();
         let headline_style = if sub.pane.is_some() {
             theme.body()
@@ -1024,7 +1006,6 @@ fn sub_agent_metadata_line(
 ) -> Option<Line<'static>> {
     let theme = ctx.theme;
     let tokens = sub_agent_tokens(sub);
-    let finished = sub_agent_finished(sub);
     let clock = sub_agent_clock(ctx, sub);
     let left_width = content_width(ctx.width)
         .saturating_sub(clock.as_ref().map_or(0, |clock| clock.width() + 1));
@@ -1034,7 +1015,7 @@ fn sub_agent_metadata_line(
         && model.is_none()
         && effort.is_none()
         && sub.compaction_count == 0
-        && (finished || clock.is_none())
+        && clock.is_none()
     {
         return None;
     }

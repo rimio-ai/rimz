@@ -16,10 +16,8 @@ expression: screen
 ▌  ▤ 0                                       ▐
 ▌  ▷ booked (7)    1 running · 2 ended, no PR▐
 ▌    ⣾ coder · type the workflow langua    1h▐
-▌    – team forge#lane-readers               ▐
-▌      ended 53m ago · no PR               3h▐
-▌    – coder · try the parser                ▐
-▌      ended 10m ago · no PR              30m▐
+▌    – team forge#lane-readers          no PR▐
+▌    – coder · try the parser           no PR▐
 ▌    ▷ writer · document the lane readers    ▐
 ▌      forge#lane-readers ended · no PR      ▐
 ▌    ▷ writer · document the language        ▐
@@ -29,6 +27,8 @@ expression: screen
 ▌    ▷ coder · release the language          ▐
 ▌      after writer                          ▐
 ▌    ▸ +1 done                               ▐
+
+
 
 
  ────────────────────────────────────────────

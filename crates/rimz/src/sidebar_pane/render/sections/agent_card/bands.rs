@@ -1,11 +1,13 @@
-//! The in-flight split and the paging rule of a delegation section. Every in-flight entry
-//! counts on the section line and lists, unpaged: a subagent of the current turn without a
-//! verdict (a stalled one and one parked on background work included) in spawn order, a
-//! launched entry with something alive in launch order, and a booking not finished in its
-//! draw order. Every other subagent, launched entry and booking is finished: none draws
-//! until the section's `▸ +N done` line is activated, or the section opens with nothing in
-//! flight, and each page shows [`PAGE_SIZE`] more, newest finish first across the groups,
-//! ties kept in group order.
+//! The working/finished split and the paging rule of a delegation section. Every working
+//! entry lists unpaged: a subagent of the current round without a verdict (a stalled one
+//! and one parked on background work included) in spawn order, a launched entry still
+//! working or starting in launch order, and a booking not finished in its draw order. The
+//! current round's finished subagents and launched entries follow, newest finish first, up
+//! to [`PAGE_SIZE`] unasked. Every other finished entry (the round's overflow, earlier
+//! rounds, and finished bookings) sits behind the section's `▸ +N done` line, and each
+//! activation lists [`PAGE_SIZE`] more, newest finish first across the groups, ties kept in
+//! group order; with the current round empty, the open section lists the pile's first
+//! [`PAGE_SIZE`] unasked.
 
 use jiff::Timestamp;
 
@@ -13,8 +15,9 @@ use crate::store::snapshot::{SidebarBooking, SidebarLaunched, SidebarSubAgent};
 
 use super::sub_agent_finished;
 
-/// The finished entries one page of the section's done pile shows.
-const PAGE_SIZE: usize = 5;
+/// The finished entries one page of the section shows (and the unasked cap for the current
+/// round's finished entries).
+const PAGE_SIZE: usize = 10;
 
 /// A finished entry of a delegation section.
 pub(super) enum Finished<'a> {
@@ -24,9 +27,10 @@ pub(super) enum Finished<'a> {
 }
 
 impl Finished<'_> {
-    /// When the entry finished, `None` for one finished with no end stamp yet: a
-    /// subagent's verdict instant, else its rest instant, else its last activity, a
-    /// launched entry's last seat's end, and a booking's end stamp.
+    /// When the entry finished, `None` for one finished with no finish stamp yet: a
+    /// subagent's verdict instant, else its rest instant, else its last activity; a
+    /// launched entry's rest instant (or close when closed without resting, `finished_at`);
+    /// and a booking's end stamp.
     fn finished_at(&self) -> Option<Timestamp> {
         match self {
             Self::SubAgent(child) => Some(
@@ -42,19 +46,21 @@ impl Finished<'_> {
 }
 
 pub(super) struct DelegationEntries<'a> {
-    /// The in-flight subagents, in the projection's spawn order.
+    /// The working subagents (current round without a verdict, stalled and parked
+    /// included), in the projection's spawn order.
     pub(super) children: Vec<&'a SidebarSubAgent>,
-    /// The in-flight launched entries, in launch order.
+    /// The working or starting launched entries, in launch order.
     pub(super) launched: Vec<&'a SidebarLaunched>,
-    /// The in-flight bookings, in the card's draw order.
+    /// The unfinished bookings, in the card's draw order.
     pub(super) bookings: Vec<&'a SidebarBooking>,
-    /// The finished entries the section's pages show, newest finish first.
+    /// The current round's first [`PAGE_SIZE`] finished entries unasked, then any
+    /// paged finished entries from the done pile, each group newest finish first.
     pub(super) shown: Vec<Finished<'a>>,
     /// The finished entries behind the section's pager line.
     pub(super) hidden: usize,
 }
 
-fn finished_child(child: &SidebarSubAgent) -> bool {
+pub(super) fn finished_child(child: &SidebarSubAgent) -> bool {
     child.prior_turn || sub_agent_finished(child)
 }
 
@@ -81,14 +87,6 @@ pub(super) fn has_finished(
     finished_kinds(children, launched, bookings).contains(&true)
 }
 
-/// A card's in-flight `children`, in spawn order, over the split [`delegation_entries`]
-/// draws.
-pub(super) fn in_flight_children(
-    children: &[SidebarSubAgent],
-) -> impl Iterator<Item = &SidebarSubAgent> {
-    children.iter().filter(|child| !finished_child(child))
-}
-
 /// How many of a card's `children`, `launched` and `bookings` are finished: the done
 /// pile [`delegation_entries`] pages, counted without collecting or sorting it.
 pub(super) fn finished_count(
@@ -110,19 +108,28 @@ pub(super) fn finished_count(
             .count()
 }
 
-/// Whether a card's `children`, `launched` or `bookings` hold an in-flight entry.
-pub(super) fn has_in_flight(
+/// Whether a card's `children`, `launched` or `bookings` hold an entry of the current
+/// round: any current-round subagent or launched entry, or any unfinished booking.
+pub(super) fn has_current_round(
     children: &[SidebarSubAgent],
     launched: &[SidebarLaunched],
     bookings: &[SidebarBooking],
 ) -> bool {
-    children.iter().any(|child| !finished_child(child))
-        || launched.iter().any(|launched| !launched.is_finished())
+    children.iter().any(|child| !child.prior_turn)
+        || launched.iter().any(|launched| !launched.prior_turn)
         || bookings.iter().any(|booking| !booking.is_finished())
 }
 
-/// A card's delegation entries over its `children`, `launched` and `bookings`, with
-/// `pages` pages of finished entries shown.
+fn sort_newest_first(entries: &mut [Finished<'_>]) {
+    entries.sort_by_key(|entry| {
+        let at = entry.finished_at();
+        std::cmp::Reverse((at.is_none(), at))
+    });
+}
+
+/// A card's delegation entries over its `children`, `launched` and `bookings`, with the
+/// current round's first [`PAGE_SIZE`] finished entries unasked and `pages` pages of the
+/// remaining finished entries shown.
 pub(super) fn delegation_entries<'a>(
     children: &'a [SidebarSubAgent],
     launched: &'a [SidebarLaunched],
@@ -135,26 +142,39 @@ pub(super) fn delegation_entries<'a>(
         launched.iter().partition(|launched| launched.is_finished());
     let (finished_bookings, bookings): (Vec<_>, Vec<_>) =
         bookings.iter().partition(|booking| booking.is_finished());
-    let mut finished: Vec<Finished<'_>> = finished_children
+    let (round_children, prior_children): (Vec<_>, Vec<_>) = finished_children
+        .into_iter()
+        .partition(|child| !child.prior_turn);
+    let (round_launched, prior_launched): (Vec<_>, Vec<_>) = finished_launched
+        .into_iter()
+        .partition(|launched| !launched.prior_turn);
+    let mut round_finished: Vec<Finished<'_>> = round_children
         .into_iter()
         .map(Finished::SubAgent)
-        .chain(finished_launched.into_iter().map(Finished::Launched))
-        .chain(finished_bookings.into_iter().map(Finished::Booking))
+        .chain(round_launched.into_iter().map(Finished::Launched))
         .collect();
-    let shown = finished.len().min(pages.saturating_mul(PAGE_SIZE));
-    let hidden = finished.len() - shown;
-    if shown > 0 {
-        finished.sort_by_key(|entry| {
-            let at = entry.finished_at();
-            std::cmp::Reverse((at.is_none(), at))
-        });
+    sort_newest_first(&mut round_finished);
+    let unasked = round_finished.len().min(PAGE_SIZE);
+    let mut rest = round_finished.split_off(unasked);
+    rest.extend(
+        prior_children
+            .into_iter()
+            .map(Finished::SubAgent)
+            .chain(prior_launched.into_iter().map(Finished::Launched))
+            .chain(finished_bookings.into_iter().map(Finished::Booking)),
+    );
+    let paged = rest.len().min(pages.saturating_mul(PAGE_SIZE));
+    let hidden = rest.len() - paged;
+    if paged > 0 {
+        sort_newest_first(&mut rest);
     }
-    finished.truncate(shown);
+    rest.truncate(paged);
+    round_finished.extend(rest);
     DelegationEntries {
         children,
         launched,
         bookings,
-        shown: finished,
+        shown: round_finished,
         hidden,
     }
 }
@@ -240,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_child_stays_in_flight_however_old() {
+    fn a_stalled_child_stays_working_however_old() {
         let stalled = child("silent", AgentStatus::Failed, 86_400);
         let mut wire = serde_json::to_value(stalled).unwrap();
         wire["stalled"] = serde_json::json!(true);
@@ -250,37 +270,34 @@ mod tests {
         ];
         let entries = delegation_entries(&children, &[], &[], 0);
         assert_eq!(ids(&entries.children), ["silent"]);
-        assert_eq!(entries.hidden, 1);
+        assert_eq!(shown(&entries), ["failed"]);
+        assert_eq!(entries.hidden, 0);
     }
 
     #[test]
-    fn in_flight_children_keep_spawn_order_and_finished_ones_wait_for_a_page() {
+    fn working_children_keep_spawn_order_and_round_finished_list_newest_first() {
         let children = roster();
-        let closed = delegation_entries(&children, &[], &[], 0);
-        assert_eq!(ids(&closed.children), ["b", "d"]);
-        assert!(closed.shown.is_empty());
-        assert_eq!(closed.hidden, 4);
-        let paged = delegation_entries(&children, &[], &[], 1);
-        assert_eq!(ids(&paged.children), ["b", "d"]);
-        assert_eq!(shown(&paged), ["c", "f", "e", "a"]);
-        assert_eq!(paged.hidden, 0);
+        let entries = delegation_entries(&children, &[], &[], 0);
+        assert_eq!(ids(&entries.children), ["b", "d"]);
+        assert_eq!(shown(&entries), ["c", "f", "e", "a"]);
+        assert_eq!(entries.hidden, 0);
     }
 
     #[test]
-    fn each_page_shows_five_more_newest_first_and_in_flight_entries_are_never_paged() {
-        let mut children: Vec<_> = (0..12)
+    fn each_page_shows_ten_more_newest_first_and_working_entries_are_never_paged() {
+        let mut children: Vec<_> = (0..22)
             .map(|index| child(&format!("f{index}"), AgentStatus::Success, index * 60))
             .collect();
         children.extend((0..12).map(|index| child(&format!("r{index}"), AgentStatus::Running, 0)));
-        for (pages, listed, hidden) in [(0, 0, 12), (1, 5, 7), (2, 10, 2), (3, 12, 0), (9, 12, 0)] {
+        for (pages, listed, hidden) in [(0, 10, 12), (1, 20, 2), (2, 22, 0), (9, 22, 0)] {
             let entries = delegation_entries(&children, &[], &[], pages);
             assert_eq!(entries.children.len(), 12, "{pages} pages");
             assert_eq!(entries.shown.len(), listed, "{pages} pages");
             assert_eq!(entries.hidden, hidden, "{pages} pages");
         }
-        let two = delegation_entries(&children, &[], &[], 2);
-        let expected: Vec<String> = (0..10).map(|index| format!("f{index}")).collect();
-        assert_eq!(shown(&two), expected);
+        let one = delegation_entries(&children, &[], &[], 1);
+        let expected: Vec<String> = (0..20).map(|index| format!("f{index}")).collect();
+        assert_eq!(shown(&one), expected);
     }
 
     #[test]
@@ -298,11 +315,13 @@ mod tests {
     }
 
     #[test]
-    fn finished_bookings_interleave_by_end_and_an_unstamped_end_reads_newest() {
-        let children = vec![
-            child("sub-old", AgentStatus::Success, 900),
-            child("sub-tie", AgentStatus::Success, 300),
-        ];
+    fn finished_bookings_interleave_in_the_pile_by_end_and_an_unstamped_end_reads_newest() {
+        let prior = |id: &str, secs: i64| -> SidebarSubAgent {
+            let mut wire = serde_json::to_value(child(id, AgentStatus::Success, secs)).unwrap();
+            wire["prior_turn"] = serde_json::json!(true);
+            serde_json::from_value(wire).unwrap()
+        };
+        let children = vec![prior("sub-old", 900), prior("sub-tie", 300)];
         let bookings = vec![
             booking("open", Some(60), false),
             booking("tie", Some(300), true),
@@ -327,8 +346,8 @@ mod tests {
         assert!(!has_finished(&[], &[], &bookings[..1]));
     }
 
-    /// A launched entry with nothing alive is finished at its last seat's end, between a
-    /// subagent and a booking on a tie; a running one lists in flight.
+    /// A finished launched entry sorts by its `finished_at`, between a subagent and a
+    /// booking on a tie; a working one lists in the working band.
     #[test]
     fn finished_launched_entries_interleave_by_end_between_subagents_and_bookings() {
         let launched = |launch: &str, ended_secs_ago: Option<i64>| -> SidebarLaunched {
@@ -386,16 +405,99 @@ mod tests {
     }
 
     #[test]
-    fn a_parked_child_stays_in_flight_above_the_finished_pages() {
+    fn a_parked_child_stays_working_above_the_finished_pages() {
         let mut parked = child("parked", AgentStatus::Success, 1_200);
         parked.phase = crate::agents::TurnPhase::Parked;
-        let mut children: Vec<_> = (0..6)
+        let mut children: Vec<_> = (0..12)
             .map(|index| child(&format!("f{index}"), AgentStatus::Success, index * 60))
             .collect();
         children.push(parked);
-        let entries = delegation_entries(&children, &[], &[], 1);
+        let entries = delegation_entries(&children, &[], &[], 0);
         assert_eq!(ids(&entries.children), ["parked"]);
-        assert_eq!(shown(&entries), ["f0", "f1", "f2", "f3", "f4"]);
-        assert_eq!(entries.hidden, 1);
+        assert_eq!(
+            shown(&entries),
+            ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"]
+        );
+        assert_eq!(entries.hidden, 2);
+    }
+
+    #[test]
+    fn round_finished_lists_first_ten_unasked_and_pages_overflow_earlier_and_bookings_ten_at_a_time()
+     {
+        let launched = |launch: &str, ended_secs_ago: i64, prior_turn: bool| -> SidebarLaunched {
+            serde_json::from_value(serde_json::json!({
+                "starts": {"kind": "profile", "name": "coder"},
+                "launches": [launch],
+                "at": now() - SignedDuration::from_hours(2),
+                "finished_at": now() - SignedDuration::from_secs(ended_secs_ago),
+                "prior_turn": prior_turn,
+                "pr": {"pr": "unread"},
+            }))
+            .expect("minimal launched entry")
+        };
+        let prior_child = |id: &str, landed_secs_ago: i64| -> SidebarSubAgent {
+            let mut wire = serde_json::to_value(child(id, AgentStatus::Success, landed_secs_ago))
+                .expect("child wire");
+            wire["prior_turn"] = serde_json::json!(true);
+            serde_json::from_value(wire).expect("prior child")
+        };
+        // 1 working child, 7 current-round finished children, 5 current-round finished
+        // launched (12 current-round finished total -> 10 unasked, 2 overflow), plus 5
+        // earlier-round children, 4 earlier-round launched, and 3 finished bookings (14
+        // hidden at pages=0).
+        let mut children = vec![child("run", AgentStatus::Running, 0)];
+        for i in 0..7 {
+            children.push(child(
+                &format!("rc{i}"),
+                AgentStatus::Success,
+                (i * 2 + 1) * 10,
+            ));
+        }
+        for i in 0..5 {
+            children.push(prior_child(&format!("pc{i}"), 1_000 + i * 10));
+        }
+        let mut launched_rows = Vec::new();
+        for i in 0..5 {
+            launched_rows.push(launched(&format!("rl{i}"), (i * 2 + 2) * 10, false));
+        }
+        for i in 0..4 {
+            launched_rows.push(launched(&format!("pl{i}"), 2_000 + i * 10, true));
+        }
+        let bookings = vec![
+            booking("bk0", Some(500), true),
+            booking("bk1", Some(1_500), true),
+            booking("bk2", Some(2_500), true),
+        ];
+
+        let p0 = delegation_entries(&children, &launched_rows, &bookings, 0);
+        assert_eq!(ids(&p0.children), ["run"]);
+        // First 10 of the current round's 12 finished entries, newest finish first:
+        // 10(rc0), 20(rl0), 30(rc1), 40(rl1), 50(rc2), 60(rl2), 70(rc3), 80(rl3), 90(rc4), 100(rl4).
+        // Overflow: 110(rc5), 130(rc6).
+        assert_eq!(
+            shown(&p0),
+            [
+                "rc0", "rl0", "rc1", "rl1", "rc2", "rl2", "rc3", "rl3", "rc4", "rl4"
+            ]
+        );
+        assert_eq!(
+            p0.hidden, 14,
+            "2 overflow + 9 earlier + 3 finished bookings"
+        );
+
+        let p1 = delegation_entries(&children, &launched_rows, &bookings, 1);
+        assert_eq!(p1.shown.len(), 20, "10 unasked + 10 from first activation");
+        assert_eq!(p1.hidden, 4);
+        assert_eq!(
+            shown(&p1)[10..],
+            [
+                "rc5", "rc6", "bk0", "pc0", "pc1", "pc2", "pc3", "pc4", "bk1", "pl0"
+            ]
+        );
+
+        let p2 = delegation_entries(&children, &launched_rows, &bookings, 2);
+        assert_eq!(p2.shown.len(), 24);
+        assert_eq!(p2.hidden, 0);
+        assert_eq!(shown(&p2)[20..], ["pl1", "pl2", "pl3", "bk2"]);
     }
 }

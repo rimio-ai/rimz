@@ -4,7 +4,7 @@
 //! module adds no ordering or health rule, and an entry takes `⚠` exactly when the loop
 //! gave it a reason; which entries list is the section's paging rule. Only the `⚠` segment
 //! of the section line takes the warning tone. A fired entry with a live pane targets that
-//! pane on both lines; every other entry selects the card.
+//! pane on each of its lines; every other entry selects the card.
 
 use crate::store::snapshot::{
     BookingBand, BookingBlocker, BookingFire, BookingPr, BookingSibling, BookingStarts,
@@ -250,9 +250,10 @@ fn own_pr_words(pr: BookingPr) -> Option<String> {
 }
 
 /// One entry per booking, named for what it starts (`coder#lane`, `team forge#lane`) and
-/// what it is doing: a running launch on one line with its runtime pinned right, an agent
-/// its card's text and a team its board stage; any other entry the booking's text over a
-/// second line saying what blocks it, that it is starting, or when it ended. An entry
+/// what it is doing: a fired launch on one line (live with its card's text or board stage
+/// and runtime, starting with `starting` in the headline position, or ended with its pull
+/// request reading else frozen runtime pinned right); a waiting booking or one needing a
+/// fix over its second line saying what blocks it or the loop's reason. Only an entry
 /// needing a fix names its task.
 pub(super) fn booking_entry_lines(
     ctx: &RowCtx<'_>,
@@ -329,22 +330,39 @@ fn booking_entry(ctx: &RowCtx<'_>, booking: &SidebarBooking, focused: bool) -> E
                 .as_deref()
                 .or(booking.description.as_deref()),
         ),
+        (None, None, _) if fired.is_some_and(|fire| fire.starting) => {
+            vec![Span::styled("starting", theme.muted())]
+        }
         (None, None, _) => text(booking.description.as_deref()),
     };
-    let one_line = booking.needs_fix.is_none() && live.is_some();
+    let one_line = booking.needs_fix.is_none() && fired.is_some();
     let team = matches!(booking.starts, BookingStarts::Team(_));
+    let right = fired
+        .filter(|_| one_line)
+        .and_then(|fire| {
+            if fire.live.is_some() {
+                runtime(ctx, fire)
+            } else if fire.starting {
+                None
+            } else {
+                let style = if fire.depended_on {
+                    theme.body()
+                } else {
+                    theme.muted()
+                };
+                finished_right(ctx, fire.at, fire.ended_at, fire.pr, style)
+            }
+        })
+        .into_iter()
+        .collect();
     Entry {
         focused,
         lead,
         who,
         headline,
         marker: Vec::new(),
-        clip_who: team && one_line,
-        right: fired
-            .filter(|_| one_line)
-            .and_then(|fire| runtime(ctx, fire))
-            .into_iter()
-            .collect(),
+        clip_who: team && booking.needs_fix.is_none() && live.is_some(),
+        right,
         detail: (!one_line)
             .then(|| detail_line(ctx, booking, focused))
             .flatten(),
@@ -391,6 +409,22 @@ pub(super) fn runtime_since(
     ))
 }
 
+/// A finished launch's right-side reading: its pull request reading when read (`no PR`
+/// included), else its frozen runtime since `at`, styled with `style`; `None` when neither
+/// is known.
+pub(super) fn finished_right(
+    ctx: &RowCtx<'_>,
+    at: jiff::Timestamp,
+    finished_at: Option<jiff::Timestamp>,
+    pr: BookingPr,
+    style: Style,
+) -> Option<Span<'static>> {
+    if let Some(pr) = own_pr_words(pr) {
+        return Some(Span::styled(pr, style));
+    }
+    runtime_since(ctx, at, false, finished_at).map(|span| Span::styled(span.content, style))
+}
+
 fn detail_text(
     ctx: &RowCtx<'_>,
     booking: &SidebarBooking,
@@ -409,7 +443,7 @@ fn detail_text(
                 .as_deref()
                 .map(|timing| (ellipsize(timing, budget), theme.muted()))
         }
-        BookingState::Fired(fire) => Some(fired_text(ctx, fire, budget)),
+        BookingState::Fired(_) => None,
     }
 }
 
@@ -461,35 +495,4 @@ fn sibling_who(sibling: &BookingSibling) -> String {
         Some(lane) => format!("{name}#{lane}"),
         None => name.clone(),
     }
-}
-
-fn fired_text(ctx: &RowCtx<'_>, fire: &BookingFire, budget: usize) -> (String, Style) {
-    let theme = ctx.theme;
-    if fire.starting {
-        return (ellipsize("starting", budget), theme.muted());
-    }
-    let style = if fire.depended_on {
-        theme.body()
-    } else {
-        theme.muted()
-    };
-    (ended_text(ctx, fire.ended_at, fire.pr, budget), style)
-}
-
-/// `ended 10m ago · #12 open` within `budget`: the age gives way before the reading,
-/// which never clips.
-pub(super) fn ended_text(
-    ctx: &RowCtx<'_>,
-    ended_at: Option<jiff::Timestamp>,
-    pr: BookingPr,
-    budget: usize,
-) -> String {
-    let pr = own_pr_words(pr)
-        .map(|pr| format!("{}{pr}", value_seam(ctx.theme)))
-        .unwrap_or_default();
-    let text = ended_at
-        .map(|at| format!("ended {} ago{pr}", elapsed_label(age_secs(at, ctx.now))))
-        .filter(|text| text_width(text) <= budget)
-        .unwrap_or_else(|| format!("ended{pr}"));
-    ellipsize(&text, budget)
 }

@@ -1,4 +1,4 @@
-//! Type-led wait entries share the subagent layout and pin armed age right. Agents the card awaits outside its subagents list come first, one entry each named by profile and named lane, else `agent`: a live one behind its own state lead, a click target and cursor stop for its pane, and a settled run still reporting or an agent with no row behind the static signal lead. Shell waits and background shells carry their command on line 2 when one is known, and signals carry a deadline there when present. Timer, condition, and team waits take one line; a team wait names the team and lane its wait names, then its stage, which never clips. Live watches retain the working animation; timers, signals, and teams use static leads. Waits precede background shells and then scripts shown past their threshold, which draw as shells labelled with the script description (else `script`), with signals last and a pending idle stop after them. Subagent waits draw only through the card's awaited list, so a child with its own entry is not listed twice, and a team wait on a team the card launched draws only under launched.
+//! Type-led wait entries share the subagent layout and pin armed age right. Agents the card awaits outside its subagents list come first, one entry each named by profile and named lane, else `agent`: a live one behind its own state lead, a click target and cursor stop for its pane, and a settled run still reporting or an agent with no row behind the static signal lead. Shell waits and background shells carry their command on line 2 when one is known, and signals carry a deadline there when present. Timer, condition, and team waits take one line; a team wait names the team and lane its wait names, then its stage, which never clips. Live watches retain the working animation; timers, signals, and teams use static leads. Waits precede background shells and then scripts shown past their threshold, which draw as shells labelled with the script description (else `script`), with signals last and a pending idle stop after them. Subagent waits draw only through the card's awaited list, so a child with its own entry is not listed twice, and a team wait on a current-round team the card launched draws only under launched.
 
 use jiff::Timestamp;
 
@@ -14,8 +14,8 @@ use crate::store::snapshot::{CardScript, SidebarAwaitedAgent, SidebarLaunched};
 use super::*;
 
 /// The waits drawn as wait entries: no `Subagent` wait, which draws through the card's
-/// awaited list, and no `Team` wait on a team the card launched, which lists under
-/// launched.
+/// awaited list, and no `Team` wait on a current-round team the card launched, which lists
+/// under launched.
 pub(super) fn visible_waits<'a>(
     waits: &'a [PendingWait],
     launched: &'a [SidebarLaunched],
@@ -23,10 +23,10 @@ pub(super) fn visible_waits<'a>(
     waits.iter().filter(|wait| match wait.trigger {
         PendingWaitTrigger::Subagent { .. } => false,
         PendingWaitTrigger::Team { .. } => !launched.iter().any(|entry| {
-            entry
-                .team
-                .as_ref()
-                .is_some_and(|team| wait.name.parse::<TeamInstanceId>().ok().as_ref() == Some(team))
+            !entry.prior_turn
+                && entry.team.as_ref().is_some_and(|team| {
+                    wait.name.parse::<TeamInstanceId>().ok().as_ref() == Some(team)
+                })
         }),
         _ => true,
     })

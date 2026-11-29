@@ -1,13 +1,14 @@
 //! Launched peers on an agent card: the `▶ launched (N)` half of the section line and one
-//! entry per agent or team the card's agent launched directly, drawn as a fired booking's
-//! entry is. A running entry reads on one line, an agent its card's text and a team its
-//! board stage, its runtime pinned right, and targets its pane; one whose card has not
-//! landed reads its own text over `starting`, and a finished one its own text over when it
-//! ended and its pull request. Which entries list is the section's paging rule.
+//! single-line entry per agent or team the card's agent launched directly. A live entry
+//! reads an agent's card text or a team's board stage and targets its pane; a starting
+//! entry reads `starting` in the headline position; a finished entry pins its pull request
+//! reading when read (`no PR` included), else its frozen runtime. A closed reopenable solo
+//! agent keeps its verdict mark and name tone, mutes its text, and reopens on click or
+//! `Enter`; a closed team or non-reopenable agent draws dimmed and inert.
 
-use crate::store::snapshot::{BookingStarts, SidebarLaunched};
+use crate::store::snapshot::{BookingStarts, LaunchedVerdict, SidebarLaunched};
 
-use super::bookings::{ended_text, runtime_since};
+use super::bookings::{finished_right, runtime_since};
 use super::*;
 
 /// A running entry whose lead is working, for the fast animation grid.
@@ -34,7 +35,31 @@ pub(super) fn launched_half(theme: &Theme, count: usize, long: bool) -> [Span<'s
     ]
 }
 
-/// One entry per launch in `rows`, named for what it starts (`coder#lane`,
+pub(super) fn launched_cursor(launched: &SidebarLaunched) -> Option<EntryCursor> {
+    launched
+        .live_pane()
+        .map(|pane| EntryCursor::SubAgent(pane.clone()))
+        .or_else(|| {
+            launched
+                .reopen_session
+                .as_ref()
+                .map(|session| EntryCursor::ReopenSubAgent(session.to_string()))
+        })
+}
+
+fn launched_target(launched: &SidebarLaunched) -> Option<HitTarget> {
+    launched
+        .live_pane()
+        .map(|pane| HitTarget::SubAgentPane(pane.clone()))
+        .or_else(|| {
+            launched
+                .reopen_session
+                .as_ref()
+                .map(|session| HitTarget::ReopenSubAgent(session.to_string()))
+        })
+}
+
+/// One single-line entry per launch in `rows`, named for what it starts (`coder#lane`,
 /// `team forge#lane`).
 pub(super) fn launched_entry_lines(
     ctx: &RowCtx<'_>,
@@ -43,19 +68,31 @@ pub(super) fn launched_entry_lines(
 ) -> Vec<CardLine> {
     let mut lines = Vec::new();
     for launched in rows {
-        let pane = launched.live_pane();
+        let target = launched_target(launched);
+        let closed_inert =
+            launched.live.is_none() && !launched.starting && launched.reopen_session.is_none();
         let focused = selected
-            && pane
-                .is_some_and(|pane| ctx.entry_cursor == Some(&EntryCursor::SubAgent(pane.clone())));
+            && launched_cursor(launched)
+                .as_ref()
+                .is_some_and(|stop| ctx.entry_cursor == Some(stop));
         let mut entry_lines = Vec::new();
         push_entry(
             ctx,
             &mut entry_lines,
             launched_entry(ctx, launched, focused),
         );
+        if closed_inert {
+            let inert_style = ctx.theme.styled(Component::LaunchedInert, Modifier::DIM);
+            for line in &mut entry_lines {
+                for span in &mut line.spans {
+                    span.style.fg = inert_style.fg;
+                    span.style = span.style.add_modifier(Modifier::DIM);
+                }
+            }
+        }
         lines.extend(entry_lines.into_iter().map(|line| CardLine {
             line,
-            target: pane.cloned().map(HitTarget::SubAgentPane),
+            target: target.clone(),
         }));
     }
     lines
@@ -73,10 +110,20 @@ fn launched_entry(ctx: &RowCtx<'_>, launched: &SidebarLaunched, focused: bool) -
             theme.glyph(GlyphRole::CardLaunched).to_owned(),
             theme.styled(Component::LaunchedStarting, Modifier::empty()),
         ),
-        None => Span::styled(
-            theme.glyph(GlyphRole::CardBookingEnded).to_owned(),
-            theme.styled(Component::LaunchedEnded, Modifier::empty()),
-        ),
+        None => match launched.verdict {
+            Some(LaunchedVerdict::Success) => Span::styled(
+                theme.glyph(GlyphRole::StatusDone).to_owned(),
+                theme.styled(Component::LaunchedSuccess, Modifier::empty()),
+            ),
+            Some(LaunchedVerdict::Failed) => Span::styled(
+                theme.glyph(GlyphRole::StatusAttention).to_owned(),
+                theme.styled(Component::LaunchedFailed, Modifier::empty()),
+            ),
+            None => Span::styled(
+                theme.glyph(GlyphRole::CardBookingEnded).to_owned(),
+                theme.styled(Component::LaunchedEnded, Modifier::empty()),
+            ),
+        },
     };
     let headline_style = if live.is_some_and(|live| live.pane.is_some()) {
         theme.body()
@@ -101,6 +148,7 @@ fn launched_entry(ctx: &RowCtx<'_>, launched: &SidebarLaunched, focused: bool) -
             .collect::<Vec<_>>()
     };
     let headline = match (live, &launched.starts) {
+        (None, _) if launched.starting => vec![Span::styled("starting", theme.muted())],
         (Some(live), BookingStarts::Team(_)) => match &live.stage {
             Some(stage) => stage_spans(theme, &stage.stage, stage.done),
             None => vec![Span::styled("stage unknown", theme.muted())],
@@ -112,7 +160,19 @@ fn launched_entry(ctx: &RowCtx<'_>, launched: &SidebarLaunched, focused: bool) -
         ),
         (None, _) => text(launched.description.as_deref()),
     };
-    let clock = runtime_since(ctx, launched.at, live.is_some(), launched.finished_at);
+    let right = if launched.is_finished() {
+        finished_right(
+            ctx,
+            launched.at,
+            launched.finished_at,
+            launched.pr,
+            theme.muted(),
+        )
+    } else if live.is_some() {
+        runtime_since(ctx, launched.at, true, None)
+    } else {
+        None
+    };
     Entry {
         focused,
         lead,
@@ -120,36 +180,7 @@ fn launched_entry(ctx: &RowCtx<'_>, launched: &SidebarLaunched, focused: bool) -
         headline,
         marker: Vec::new(),
         clip_who: live.is_some() && matches!(launched.starts, BookingStarts::Team(_)),
-        right: clock
-            .clone()
-            .filter(|_| live.is_some())
-            .into_iter()
-            .collect(),
-        detail: live
-            .is_none()
-            .then(|| ended_line(ctx, launched, clock, focused)),
+        right: right.into_iter().collect(),
+        detail: None,
     }
-}
-
-/// A second line under an entry with nothing alive: `starting`, else when it ended and its
-/// pull request with its frozen runtime pinned right.
-fn ended_line(
-    ctx: &RowCtx<'_>,
-    launched: &SidebarLaunched,
-    clock: Option<Span<'static>>,
-    focused: bool,
-) -> Line<'static> {
-    let theme = ctx.theme;
-    let width = content_width(ctx.width);
-    let mut left = entry_indent(theme, focused);
-    left.push(Span::raw("  "));
-    let budget = width
-        .saturating_sub(spans_width(&left) + clock.as_ref().map_or(0, |clock| clock.width() + 1));
-    let text = if launched.starting {
-        ellipsize("starting", budget)
-    } else {
-        ended_text(ctx, launched.finished_at, launched.pr, budget)
-    };
-    left.push(Span::styled(text, theme.muted()));
-    pin_right(left, clock.into_iter().collect(), width)
 }

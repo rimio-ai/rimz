@@ -21,14 +21,14 @@ The sidebar stacks three zones and a footer. The [cockpit](#the-cockpit) at the 
 ▌  store refactor                                      ▐    ← what the session is on
 ▌  ▣ ━━━━━━━━━━━━╺━╺─────────────────────── 38.2% ◔  7m▐    ← context meter and own quiet age
 ▌  ▤ 76k · ◌ 68k ◍ 6k ↘ 1k ↗ 2k                        ▐    ← selected card's tokens in the window
-▌  ⧉ subagents (1) · ⧖ waits (3)                  $0.42▐    ← subagents and waits line: work in flight, every child's cost
+▌  ⧉ subagents (1) · ⧖ waits (3)                  $0.42▐    ← subagents and waits line: current round and waits, every child's cost
 ▌    ⠁ Explore · audit the trust hash                  ▐    ← running subagent
 ▌      ▤ 3k · Opus 4.8                               3m▐    ← its tokens, model, muted runtime
 ▌    ◷ timer · in 12m                             ◔ 18m▐    ← timer wait, time since it was armed
 ▌    ⣾ shell · Run the test suite                 ◔  4m▐    ← background shell
 ▌      cargo test                                      ▐    ← its command
 ▌    ⌁ signal · pr.merged                         ◔  5m▐    ← signal wait
-▌    ▸ +1 done                                         ▐    ← done pile: a finished subagent, five more per click
+▌    ▸ +1 done                                         ▐    ← done pile: earlier rounds and overflow, ten more per click
 ▎○ zsh                                                 🮇    ← process row
 
  ──────────────────────────────────────────────────────
@@ -147,16 +147,16 @@ Each declared stage gets one dot; `Done` has no separate slot. These roles live 
 
 | mark | meaning |
 |------|---------|
-| `⧉` | subagents: on the section line, the current turn's in flight; on the done title, finished ones of any turn |
+| `⧉` | subagents: on the section line, every child of the current round; on the done title, finished ones of earlier rounds |
 | `⧖` | waits the agent has armed |
 | `◷` | a timer wait |
 | `⌁` | a signal wait, or an awaited agent whose run ended and is reporting or that has no card |
 | working spinner, in violet | a running shell, a background shell, or a background script |
-| `▸ +3 done` / `▸ +3 more` | the last line of an open subagents and waits section, holding its finished subagents, launched agents and teams, and booked launches; each activation lists five more, newest finish first |
-| `✓ done (N)` | dimmed, on the section's title once nothing is in flight, at the right end or left of the subagents' cost: how many finished entries the section holds |
-| `▷` (Nerd Font: `󰃰`) | a booked launch that will start: the `▷ booked (N)` half, its mark in the violet of `⧉` and `⧖`, and each unfired entry, muted |
-| `▶` | an agent or team the card's agent launched: the `▶ launched (N)` half, its mark in the violet of `⧉` and `⧖` |
-| `–` | a fired booked launch, or a launched agent or team, with nothing left alive |
+| `▸ +3 done` / `▸ +3 more` | the last line of an open subagents and waits section, holding current-round finished entries past ten, entries from earlier rounds, and finished booked launches; each activation lists ten more, newest finish first |
+| `✓ done (N)` | dimmed, on the section's title once the current round is empty (no current-round subagent or launched entry, no wait, no unfinished booking), at the right end or left of the subagents' cost: how many finished entries the section holds |
+| `▷` (Nerd Font: `󰃰`) | a booked launch that will start: the `▷ booked (N)` half, its mark in the violet of `⧉` and `⧖`, and each unfired or `starting` entry, muted |
+| `▶` | an agent or team the card's agent launched: the `▶ launched (N)` half (counting every current-round launch, live or finished), its mark in the violet of `⧉` and `⧖`, and a `starting` entry, muted |
+| `–` | a fired booked launch with nothing left alive, a closed launched solo without a `✓` or `!` verdict, or a closed launched team whose board did not reach `Done` |
 | `⚠`, in the warning tone | a booked launch that needs a fix, with the loop's reason |
 
 ### Dashboard glyphs
@@ -194,9 +194,9 @@ Each declared stage gets one dot; `Done` has no separate slot. These roles live 
 | `↑ 2 need you` / `↓ 2 need you` | the card that most needs you is above / below the view |
 | `▌` ... `▐` | the selected card's left and right spines |
 | `▏` inside an entry's indent | the selected child entry; held when the sidebar takes focus |
-| muted subagent headline | paneless child entry: a reopenable launched child opens its pane on click; error labels keep their italic emphasis |
-| dimmed subagent entry | provider-native child or paneless child whose recorded session cannot resume: inert, click falls through to the parent card |
-| muted in-flight subagent entry | paneless reopenable child while `rimz agents resume` is opening its pane; ignores a second activation until the pane lands or the command finishes |
+| muted subagent or launched headline | paneless reopenable child or closed reopenable launched solo: opens its pane on click; error labels keep their italic emphasis |
+| dimmed subagent or launched entry | provider-native child, paneless child whose recorded session cannot resume, closed non-reopenable launched solo, or closed launched team: inert, click falls through to the parent card |
+| muted in-flight reopen entry | paneless reopenable child or closed reopenable launched solo while `rimz agents resume` is opening its pane; ignores a second activation until the pane lands or the command finishes |
 | `▎` ... `🮇` | the selection lane: every row of the group that holds the selection |
 | `┄` | the dotted seal on the selected group's header |
 | `┄ external ┄` | panes with no channel or known containing place |
@@ -315,7 +315,7 @@ The selected card includes its stats line:
 | context meter | Progress toward the effective auto-compaction point when known (including Codex's own point when RimZ sets none, OpenCode's predicted default point, and a RimZ-enforced ceiling such as Antigravity's when below the model window and any provider point); otherwise the percent of the session's usable window in use. The label shows one decimal, except for `<0.1%` below a tenth and `100%` at the ceiling. A compaction-scaled track ends in `┤`, reserved inside the existing bar width. Fill and percentage stop at 100%, reaching but never covering the wall. The fill shows where the context went: a run of cache reads first, then a segment each for cache writes and fresh input, each starting with `╺`. The bar runs from green toward red as the selected scale fills, at the stops set in [`[theme.display.context_meter]`](../guide/theme.md#display). Once the prompt cache expires, the fill becomes one solid greyed-red run with no segments or caps; the measured fraction and percent stay the same, and `▣` wears the same expired-cache tone. A no-cache card never takes the expired-cache tone. After a compaction completes, `↻` stays until the first real context reading from a model call. A provider-reported compacted size fills the track as a flat estimate with a percentage and the glyph in the fill's tone; a positive estimate below 0.1% reads `<0.1%` with a sliver, while a zero estimate reads `0.0%` with no fill. Without an estimate, the glyph is green and the empty track stays muted, with no percentage. The wall stays through both states. An agent that reports no context usage keeps this state after its first compaction. For measured usage, `▢` means exactly empty, while any positive fraction uses `▣`. An engaged card without a usage reading keeps `▢` and `0.0%`; a fresh, never-prompted card has no meter. |
 | stats line | On a selected or held engaged card, or under `expanded` density: `▤` tokens in the window, the latest API call's cache-read, cache-write, and fresh input added together, which is the amount the meter's percent measures. Then the same split in numbers, the session cache hit, `↻ N` compactions, and `⟲ N` repeated tool calls. Hidden entirely between a compaction and its first real reading, even when the meter shows an estimate; the reading restores it, including `↻ N`. From 46 columns the age is on the meter; below that it pins right on this line, or stays on the meter while the line is hidden if the card has a cache. |
 | cache line | On a selected or held engaged card, or under `expanded` density, below the meter and any stats: a countdown once the cache warning band starts, then the expired-cache notice and available rebuild estimate. Hidden on no-cache cards. |
-| subagents and waits | Present while a subagent of the current turn or a wait is in flight. A card with launched agents or teams in flight adds the `▶ launched (N)` half after the waits, and a card with unfinished booked launches adds the `▷ booked (N)` half last. With nothing in flight, a card that opens its section draws the done title instead. See [Subagents and waits](#subagents-and-waits). |
+| subagents and waits | Present while the current round holds any subagent, wait, launched entry, or unfinished booked launch (`⧉ subagents (N)`, `⧖ waits (N)`, `▶ launched (N)`, `▷ booked (N)`). With an empty current round, a card that opens its section draws the done title instead. See [Subagents and waits](#subagents-and-waits). |
 | booked | On a card holding an unfinished plan of booked launches whose shape has no subagents and waits line: the `▷ booked (N)` line alone, on every shape, stale included. See [Booked launches](#booked-launches). |
 
 With native compaction configured at 372k on a 1M model, this [58-column frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__compaction_unicode_color_measured.snap) measures 279k as 75.0% toward the wall. The stats line still counts the occupied tokens:
@@ -463,10 +463,10 @@ The count includes queued and claimed messages whose schedule has arrived, whose
 ### Subagents and waits
 
 ```
-▌  ⧉ subagents (1)                              $0.42▐
-▌    ⠁ review · audit the trust hash            $0.42▐
-▌      ◇  3k · Haiku 4.5                          <1m▐
-▌    ▸ +1 done                                       ▐
+▌  ⧉ subagents (2)                              $0.42▐
+▌    ⠁ review · audit the trust hash                 ▐
+▌      ◇ 3k · Haiku 4.5                           <1m▐
+▌    ✓ Explore · locate the render seam         $0.42▐
 ```
 
 A card with waits uses the same entry layout:
@@ -480,15 +480,15 @@ A card with waits uses the same entry layout:
 ▌    ◷ stop · after 3m idle, in 1m              ◔  2m▐
 ```
 
-`⧉ subagents (N)` counts the children of the agent's current turn still in flight (without a verdict), both the provider's native subagents and children launched with [`rimz subagents`](../reference/cli/subagents.md). A child belongs to the current turn when it was active since your latest prompt to the agent, or is a launched child still running. The turn ends when you send the agent a new prompt or run `/clear` or `/compact`; messages from other agents and RimZ's own deliveries leave it running, and so does a prompt sent while the agent's finished turn still has background work running. A child that finishes, and every child of an earlier turn, leaves the count for the done pile behind the section's `▸ +N done` line. The known cost of every child on the card, of any turn, running or finished, sits on the right wherever the line draws, so a line holding only waits, launches, or bookings still prices the finished children. It leaves the line only when a booked launch's [fix segment](#booked-launches) needs its room. The card's cost on the identity line already includes it, so do not add the two. `⧖ waits (N)` counts armed one-shot waits (the agent's [shells](../reference/cli/shell.md) and [watches](../reference/cli/watch.md), one-shot signals, and timers), the agents it waits on that have no entry under `⧉` or `▶` (a peer another agent launched, a child of an earlier turn), a pending [`stop --when-idle`](../reference/cli/agents.md#stop) request, the [workflow runs](../reference/cli/workflow.md) it started that have not yet reported their end, and, for Claude and Antigravity, the shell commands they left running in the background. Either half shows alone when only one applies, and below 46 columns the line shortens to `⧉ N · ⧖ M`. A card whose agent [launched agents or teams](#launched-agents-and-teams) adds `▶ launched (N)` after the waits, and a card with [booked launches](#booked-launches) adds `▷ booked (N)` last, `▷ N` below 46 columns.
+`⧉ subagents (N)` counts every child of the agent's current round, working or finished, both the provider's native subagents and children launched with [`rimz subagents`](../reference/cli/subagents.md). A child belongs to the current round when it was active since your latest prompt to the agent, or is a launched child still running. The round ends when you send the agent a new prompt or run `/clear` or `/compact`; messages from other agents and RimZ's own deliveries leave it running, and so does a prompt sent while the agent's finished turn still has background work running. Every child of an earlier round leaves the count for the done pile behind the section's `▸ +N done` line. The known cost of every child on the card, of any round, running or finished, sits on the right wherever the line draws, so a line holding only waits, launches, or bookings still prices the finished children. It leaves the line only when a booked launch's [fix segment](#booked-launches) needs its room. The card's cost on the identity line already includes it, so do not add the two. `⧖ waits (N)` counts armed one-shot waits (the agent's [shells](../reference/cli/shell.md) and [watches](../reference/cli/watch.md), one-shot signals, and timers), the agents it waits on that have no entry under `⧉` or `▶` (a peer another agent launched, a child of an earlier round), a pending [`stop --when-idle`](../reference/cli/agents.md#stop) request, the [workflow runs](../reference/cli/workflow.md) it started that have not yet reported their end, and, for Claude and Antigravity, the shell commands they left running in the background. Either half shows alone when only one applies, and below 46 columns the line shortens to `⧉ N · ⧖ M`. A card whose agent [launched agents or teams](#launched-agents-and-teams) adds `▶ launched (N)` after the waits, and a card with [booked launches](#booked-launches) adds `▷ booked (N)` last, `▷ N` below 46 columns.
 
-Selecting a card opens the section. Clicking the line opens or closes it and focuses the card's own live pane, even when one of its child panes is focused. The open or closed choice outranks selection and `card_density` until the agent's current turn ends, while the client view is retained, and follows the client view between tabs; then the section returns to its default, open when selected, held, or under `expanded` density. A card with no children, waits, launched agents or teams, or booked launches has no section, whatever was chosen. Every count on the line is of work in flight, and the line reads the same open or closed. With nothing in flight, a card draws no line unless its section is open, it is selected or held, or `expanded` density opens it; the line is then the done title: the kinds of work the done pile holds, in the line's order and with no counts, then the dimmed `✓ done (N)` pile size and, when one is known, the same subagents' cost the line carries, pinned right. At 46 columns and wider, where they fit, the kinds read `⧉ subagents · ▶ launched · ▷ booked`; otherwise they read `⧉ ▶ ▷`. Where even those do not fit they drop, then the cost drops, and `✓ done (N)` clips last. A selected, held, or `expanded` card whose section a click closed keeps the done title, so a click reopens it. In `compact` density, select the card first.
+Selecting a card opens the section. Clicking the line opens or closes it and focuses the card's own live pane, even when one of its child panes is focused. The open or closed choice outranks selection and `card_density` until the agent's current round ends, while the client view is retained, and follows the client view between tabs; then the section returns to its default, open when selected, held, or under `expanded` density. A card with no children, waits, launched agents or teams, or booked launches has no section, whatever was chosen. The section line draws while the current round holds any subagent, wait, launched entry, or unfinished booked launch, and reads the same open or closed. Once the current round is empty, a card draws no line unless its section is open, it is selected or held, or `expanded` density opens it; the line is then the done title: the kinds of work the done pile holds, in the line's order and with no counts, then the dimmed `✓ done (N)` pile size and, when one is known, the same subagents' cost the line carries, pinned right. At 46 columns and wider, where they fit, the kinds read `⧉ subagents · ▶ launched · ▷ booked`; otherwise they read `⧉ ▶ ▷`. Where even those do not fit they drop, then the cost drops, and `✓ done (N)` clips last. A selected, held, or `expanded` card whose section a click closed keeps the done title, so a click reopens it. In `compact` density, select the card first.
 
-Click either line of a launched child's entry (listed in flight or paged in) to focus its live pane, across tabs when needed. A launched child without a live pane whose recorded session can resume (a real session id rather than a launch placeholder, a recorded worktree, and a provider that resumes that id) is also a click target and a cursor stop: clicking it or pressing `Enter` runs `rimz agents resume <session id>` in a detached helper to reopen it in its parent's subagent zone, painting the entry in a static in-flight tone and ignoring a second activation until its pane lands, the helper exits, or the in-flight bound passes, and showing the first stderr line as the pane notice on failure. Provider-native children and paneless children whose recorded session cannot resume draw dimmed and inert, with no click target and no cursor stop, so a click falls through to the parent card. A current waiting child turns a non-actionable parent card to `?` (`waiting`), naming the child on the second line (`@<child>: <detail>` or `@<child>: waiting for input`), opening an unread episode and notification, and counting the parent in the cockpit's `?` bucket. When the parent's `waiting` status comes from a waiting launched child with a live pane, `n`/`N` (without a committed search) focuses that child's live pane; with no such pane it focuses the parent. The parent's own waiting or failed status takes precedence. Focusing a child selects its parent card and puts the entry cursor on that child when its entry is open. The light `▏` in the indent marks that cursor on both entry lines; it stays when the sidebar gains focus. The parent keeps its selection band, and moving to the parent card or another card removes the entry mark; with the section closed, only the parent band shows. Focusing the waiting child's answering pane or dwelling on a tab that shows it marks the parent read; while a waiting launched child has a live pane, focusing the parent's own pane or dwelling on the parent's tab does not mark the parent read, and focusing a non-waiting child does not mark the parent read either. Without such a pane-backed wait, the parent clears when you focus it or dwell on a tab that shows its pane.
+Click a launched child's entry (either line while working, or its one line once finished, whether listed unasked or paged in) to focus its live pane, across tabs when needed. A launched child without a live pane whose recorded session can resume (a real session id rather than a launch placeholder, a recorded worktree, and a provider that resumes that id) is also a click target and a cursor stop: clicking it or pressing `Enter` runs `rimz agents resume <session id>` in a detached helper to reopen it in its parent's subagent zone, painting the entry in a static in-flight tone and ignoring a second activation until its pane lands, the helper exits, or the in-flight bound passes, and showing the first stderr line as the pane notice on failure. Provider-native children and paneless children whose recorded session cannot resume draw dimmed and inert, with no click target and no cursor stop, so a click falls through to the parent card. A current waiting child turns a non-actionable parent card to `?` (`waiting`), naming the child on the second line (`@<child>: <detail>` or `@<child>: waiting for input`), opening an unread episode and notification, and counting the parent in the cockpit's `?` bucket. When the parent's `waiting` status comes from a waiting launched child with a live pane, `n`/`N` (without a committed search) focuses that child's live pane; with no such pane it focuses the parent. The parent's own waiting or failed status takes precedence. Focusing a child selects its parent card and puts the entry cursor on that child when its entry is open. The light `▏` in the indent marks that cursor on the entry's line or lines; it stays when the sidebar gains focus. The parent keeps its selection band, and moving to the parent card or another card removes the entry mark; with the section closed, only the parent band shows. Focusing the waiting child's answering pane or dwelling on a tab that shows it marks the parent read; while a waiting launched child has a live pane, focusing the parent's own pane or dwelling on the parent's tab does not mark the parent read, and focusing a non-waiting child does not mark the parent read either. Without such a pane-backed wait, the parent clears when you focus it or dwell on a tab that shows its pane.
 
-With the sidebar focused, `j`/`k` and the arrows walk each card, then its interactive delegation entries in the order they draw (live-pane subagents, reopenable paneless subagents, live-pane awaited agents, live-pane launched agents and teams, live-pane booked launches, then the finished ones paged in), then the `▸ +N done` line. Other waits and dimmed inert entries are skipped. `Enter`/`l` focuses a live child, reopens a paneless reopenable child, or, on the `▸ +N done` line, lists five more finished entries without moving focus; once the last page lists, the line goes and the cursor returns to the card. Worktree, end, page, screen-edge, digit, needs-you and search motions remain card-level and clear the entry cursor; `m` still marks the parent.
+With the sidebar focused, `j`/`k` and the arrows walk each card, then its interactive delegation entries in the order they draw (live-pane subagents, live-pane awaited agents, live-pane launched agents and teams, live-pane booked launches, then listed finished entries that hold a live pane or can reopen), then the `▸ +N done` line. Other waits and dimmed inert entries are skipped. `Enter`/`l` focuses a live entry, reopens a closed reopenable subagent or launched solo, or, on the `▸ +N done` line, lists ten more finished entries without moving focus; once the last page lists, the line goes and the cursor returns to the card. Worktree, end, page, screen-edge, digit, needs-you and search motions remain card-level and clear the entry cursor; `m` still marks the parent.
 
-Each entry starts with its live state or wait icon, then who or what it names and a ` · ` separator before the headline. An agent, a subagent included, is named by its launch profile, else its kind (an awaited agent with no known profile reads `agent`), then `#lane` when it runs in a named lane (`coder#feat-x`); its handle never shows. A team is named by the muted `team` tag, its name and its `#lane` (`team forge#feat-x`), where trunk's lane and `external` show no lane. A wait of any other kind is named by its type word. A live or reopenable subagent's type word wears its own provider's brand color at the soft weight of a calm card's handle, even when it runs on a different provider from its parent; inert subagent entries (provider-native, or paneless with a recorded session that cannot resume) dim every span to the faint tone, and wait type words keep the body tone. Without a headline, the separator disappears too. A subagent's headline uses its description, else task, else first usable prompt, skipping each when it repeats the type. An ordinary headline on a paneless reopenable entry is muted. A launched child's displayed error label replaces that headline in body-tone italics, for both paused and failed states. Detail sits on an indented second line. A model name's series word wears its dim brand tone (plain dim for a series no adapter declares), and the rest of the name stays muted. A launched child in fast mode adds a still, bold amber bolt one space after its effort, or after its model when it has no effort, in every state. Without a model, there is no bolt. The model column reserves no bolt cells, so a non-fast sibling has no blank bolt slot and effort columns remain aligned. Compactions follow the bolt and drop before it as the line narrows. The bolt drops whole if it cannot fit before the clock, without shortening the model or effort. Provider-native children never show a bolt.
+Each entry starts with its live state or wait icon, then who or what it names and a ` · ` separator before the headline. An agent, a subagent included, is named by its launch profile, else its kind (an awaited agent with no known profile reads `agent`), then `#lane` when it runs in a named lane (`coder#feat-x`); its handle never shows. A team is named by the muted `team` tag, its name and its `#lane` (`team forge#feat-x`), where trunk's lane and `external` show no lane. A wait of any other kind is named by its type word. A live or reopenable subagent's type word wears its own provider's brand color at the soft weight of a calm card's handle, even when it runs on a different provider from its parent; inert subagent entries (provider-native, or paneless with a recorded session that cannot resume) dim every span to the faint tone, and wait type words keep the body tone. Without a headline, the separator disappears too. A subagent's headline uses its description, else task, else first usable prompt, skipping each when it repeats the type. An ordinary headline on a paneless reopenable entry is muted. A launched child's displayed error label replaces that headline in body-tone italics, for both paused and failed states. Detail sits on an indented second line for working subagents, shells, and unfired or needs-fix bookings; finished subagents, every launched entry, and fired bookings stay on one line. A model name's series word wears its dim brand tone (plain dim for a series no adapter declares), and the rest of the name stays muted. A working launched child in fast mode adds a still, bold amber bolt one space after its effort, or after its model when it has no effort. Without a model, there is no bolt. The model column reserves no bolt cells, so a non-fast sibling has no blank bolt slot and effort columns remain aligned. Compactions follow the bolt and drop before it as the line narrows. The bolt drops whole if it cannot fit before the clock, without shortening the model or effort. Provider-native children never show a bolt.
 
 | entry | lead | type · headline | right side | second line |
 |-------|------|------|------------|-------------|
@@ -497,7 +497,7 @@ Each entry starts with its live state or wait icon, then who or what it names an
 | parked subagent | `⏸︎`, or `!` once it can no longer resume | launch profile or kind · limit label in italics, else description, task, or first usable prompt | cost, when known | tokens, model, effort with its optional fast-mode bolt, then `↻ N` completed compactions when above zero, dropped whole when the line is too narrow; plain muted runtime pins right, counting while parked and frozen once failed |
 | stalled subagent | `!` | launch profile or kind · `silent Nm` | cost, when known | tokens, model, effort with its optional fast-mode bolt, then `↻ N` completed compactions when above zero, dropped whole when the line is too narrow; quiet age (counting from the same silence clock as `silent Nm`) pins right with a face, in alarm at and past the stall threshold |
 | subagent with background work | `✓` once its turn ended (or its live `running` or `sleeping` glyph when a listed shell, script, or wait lifts it) | launch profile or kind · description, else task, else first usable prompt, followed by `⋯ bg` (description clips and drops before `⋯ bg` does; without a headline, `⋯ bg` follows the type) | cost, when known | tokens, model, effort with its optional fast-mode bolt, then `↻ N` completed compactions when above zero, dropped whole when the line is too narrow; plain muted runtime pins right, frozen at the turn end while `✓` and counting while sleeping; a running one takes the running subagent's clock |
-| finished subagent | `✓` or `!` | launch profile or kind · description, else task, else first usable prompt; each skipped if it repeats the type | cost, when known, after frozen runtime when there is no second line | tokens, model, effort with its optional fast-mode bolt, then `↻ N` completed compactions when above zero, dropped whole when the line is too narrow; plain muted runtime pins right, frozen at the child's finish |
+| finished subagent | `✓` or `!` | launch profile or kind · description, else task, else first usable prompt; each skipped if it repeats the type | cost, when known | never |
 | awaited agent | its live state glyph, animating as a subagent's does, or `▇` while it condenses its context, unless it is waiting, failed, or paused; `⌁` once its run ended and its report is on the way, or when it has no card | `coder#feat-x · store refactor`: the agent's profile, its named lane, and its card's activity text; `reviewer · completed, reporting` once its run ended; the profile alone without activity text, and `agent` alone when it has no card | time since its run started | never |
 | team | `⌁` | `team forge#feat-x · ◉ Review`: the team's lane clips before its name, and the stage never clips; `stage unknown` when its board is unavailable, and the `team` tag alone when the wait names no team instance | time since armed | never |
 | timer | `◷` | `timer · in 12m`, or `timer · due` once the time passes | time since armed | never |
@@ -510,57 +510,60 @@ Each entry starts with its live state or wait icon, then who or what it names an
 
 Entries list in a fixed order:
 
-1. Subagents in flight: the current turn's children without a verdict, including paused, stalled, and background-work (`⋯ bg`) children, in the order they started. They are never paged. A child whose turn ended cleanly with background work still running stays in flight with `✓`, `⋯ bg`, and its runtime frozen at that turn end; ending its session finishes it at that finish instant, while reaping it rests it at idle in flight.
+1. Working subagents: the current round's children without a verdict, including paused, stalled, and background-work (`⋯ bg`) children, in the order they started. They are never paged. A child whose turn ended cleanly with background work still running stays here with `✓`, `⋯ bg`, and its runtime frozen at that turn end; ending its session finishes it at that finish instant, while reaping it rests it at idle.
 2. Waits: the agents the card waits on, in wait order, then timers by due time, then shells, then background shells, then background scripts, then signals and watches. A wait leaves the list when it fires or its job ends.
+3. Working launched agents and teams, as [launched agents and teams](#launched-agents-and-teams) lists them.
+4. Booked launches not yet finished, as [booked launches](#booked-launches) lists them.
+5. Current-round finished subagents and launched entries, newest finish first, the first ten unasked, then any paged entries from the done pile, then the `▸ +N done` line while anything stays hidden.
 
-3. Launched agents and teams still running, as [launched agents and teams](#launched-agents-and-teams) lists them.
-4. Booked launches in flight, as [booked launches](#booked-launches) lists them.
-5. Finished entries paged in, newest finish first: the current turn's finished subagents, every subagent of an earlier turn, finished launched agents and teams, and finished booked launches together, then the `▸ +N done` line.
-
-Every finished entry joins the done pile behind the muted `▸ +N done` line, the last line of the open section. While anything is in flight the pile stays hidden until asked for; with nothing in flight, the open section lists its first five under the done title unasked. Each click on it, or `Enter` with the cursor on it, lists above it the five that finished most recently among those still hidden; the line then reads `▸ +M more` for the rest and leaves once none remain. A subagent's finish is its verdict's instant, else the instant it came to rest; a launched entry's or booked launch's is its end, and a booked launch not yet stamped reads newest. A child that finishes leaves the in-flight entries, and on a paged card it lists first among the finished ones. Paging starts over when the parent's next prompt starts a new turn and whenever the section closes. Paged entries keep their recorded status and share the in-flight children's token and model columns. The line from [the selected bands frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__delegation_bands_selected.snap), under two running children and a wait:
+The current round's finished subagents and launched entries list newest finish first right below the working bands, the first ten unasked. Current-round finished entries past ten, every entry from earlier rounds, and finished booked launches join one done pile behind the muted `▸ +N done` line, the last line of the open section. With an empty current round, the open section lists the pile's first ten under the done title unasked. Each click on the pager line, or `Enter` with the cursor on it, lists above it the ten that finished most recently among those still hidden; the line then reads `▸ +M more` for the rest and leaves once none remain. A subagent's finish is its verdict's instant, else the instant it came to rest; a launched entry's is the instant it came to rest (for a team, the latest rest instant of its members with its board at `Done`), or its close when it closed without resting, pane open or closed; a booked launch's is its end; and an unstamped finish reads newest. A child that finishes leaves the working entries and lists first among the current round's finished entries, and nothing else moves. Paging starts over when the parent's next prompt starts a new round and whenever the section closes. Working subagents share one token and model column grid; finished subagents draw on one line with lead, name, text, and cost only, so they need no metadata columns. The line from [the selected bands frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__delegation_bands_selected.snap), under two running children, a wait, seven current-round finished children, and one earlier-round child:
 
 ```text
-▌  ⧉ subagents (2) · ⧖ waits (1)                $5.90▐
+▌  ⧉ subagents (9) · ⧖ waits (1)                $5.90▐
 ▌    ⣾ task-1                                   $0.10▐
 ▌                                                 21m▐
 ▌    ⣾ task-4                                   $0.10▐
 ▌                                                 21m▐
 ▌    ⌁ signal · deploy.done                     ◔ <1m▐
-▌    ▸ +8 done                                       ▐
+▌    ✓ task-2                                   $0.10▐
+▌    ✓ task-7                                   $0.10▐
+▌    ✓ task-0                                   $0.10▐
+▌    ✓ task-8                                   $0.10▐
+▌    ✓ task-5                                   $0.10▐
+▌    ✓ task-3                                   $0.10▐
+▌    ✓ task-6                                   $0.10▐
+▌    ▸ +1 done                                       ▐
 ```
 
-The first page under the done title, on a card with nothing in flight (from [the paged frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__delegation_paged_with_more.snap)):
+The first page under the done title, on a card with an empty current round (from [the paged frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__delegation_paged_with_more.snap)):
 
 ```text
-▌  ⧉ subagents                            ✓ done (12)▐
-▌    ✓ worker-12 · task p12                          ▐
-▌      Haiku                                         ▐
-▌    ! worker-11 · task p11                          ▐
-▌      Haiku                                         ▐
-▌    ✓ worker-10 · task p10                          ▐
-▌      Haiku                                         ▐
-▌    ✓ worker-09 · task p09                          ▐
-▌      Haiku                                         ▐
-▌    ✓ worker-08 · task p08                          ▐
-▌      Haiku                                         ▐
-▌    ▸ +7 more                                       ▐
+▌  ⧉ subagents                            ✓ done (22)▐
+▌    ✓ worker-22 · task p22                          ▐
+▌    ! worker-21 · task p21                          ▐
+▌    ✓ worker-20 · task p20                          ▐
+▌    ✓ worker-19 · task p19                          ▐
+▌    ✓ worker-18 · task p18                          ▐
+▌    ✓ worker-17 · task p17                          ▐
+▌    ✓ worker-16 · task p16                          ▐
+▌    ✓ worker-15 · task p15                          ▐
+▌    ✓ worker-14 · task p14                          ▐
+▌    ✓ worker-13 · task p13                          ▐
+▌    ▸ +12 more                                      ▐
 ```
 
-Paged in beside a running child, on its column grid (from [the paged inert frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__delegation_paged_with_inert.snap)):
+Paged in beside a running child (from [the paged inert frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__delegation_paged_with_inert.snap)):
 
 ```text
 ▌  ⧉ subagents (1)                                   ▐
 ▌    ⣾ current · task cur-wide                       ▐
 ▌      ◇ 1M · Opus 4.8                               ▐
 ▌    ✓ worker-03 · task p03                          ▐
-▌             Haiku                                  ▐
 ▌    ✓ worker-02 · task p02                          ▐
-▌             Haiku                                  ▐
 ▌    ✓ worker-01 · task p01                          ▐
-▌             Haiku                                  ▐
 ```
 
-A subagent's `▤` glyph heats from green to red on the worse of window percent and window tokens when the child reports its window size, using the same bands as a card's context line. Without a reported window size, it heats on tokens alone. A running subagent's clock keeps its own quiet-age ramp over the configured stall window, counting from the latest of the child's activity, the request its provider recorded for the open turn, and your answer to a wait it raised, the clock its `silent Nm` label reads. A finished subagent's clock stays muted, and so does a wait's, since a wait is pending by design. A wait has no clock when its arm time is unknown. A subagent without metadata shows a single line; a shell shows its command on a second line. Subagents never get a card of their own while their parent's card is visible. Which fields each provider reports for a child is in [sidebar internals](../internals/sidebar/sidebar.md#sub-agent-lists).
+A working subagent's `▤` glyph heats from green to red on the worse of window percent and window tokens when the child reports its window size, using the same bands as a card's context line. Without a reported window size, it heats on tokens alone. A running subagent's clock keeps its own quiet-age ramp over the configured stall window, counting from the latest of the child's activity, the request its provider recorded for the open turn, and your answer to a wait it raised, the clock its `silent Nm` label reads. A wait's clock stays muted, since a wait is pending by design, and a wait has no clock when its arm time is unknown. A finished subagent always draws on one line without metadata or runtime; a shell shows its command on a second line. Subagents never get a card of their own while their parent's card is visible. Which fields each provider reports for a child is in [sidebar internals](../internals/sidebar/sidebar.md#sub-agent-lists).
 
 ### Booked launches
 
@@ -569,10 +572,8 @@ A booked launch is a one-off [loop task](../reference/cli/loop.md) that an agent
 ```text
 ▌  ▷ booked (7)    1 running · 2 ended, no PR▐
 ▌    ⣾ coder · type the workflow langua    1h▐
-▌    – team forge#lane-readers               ▐
-▌      ended 53m ago · no PR               3h▐
-▌    – coder · try the parser                ▐
-▌      ended 10m ago · no PR              30m▐
+▌    – team forge#lane-readers          no PR▐
+▌    – coder · try the parser           no PR▐
 ▌    ▷ writer · document the lane readers    ▐
 ▌      forge#lane-readers ended · no PR      ▐
 ▌    ▷ writer · document the language        ▐
@@ -597,53 +598,53 @@ A fired launch is finished once its branch's pull request merged; once its team'
 
 A timed or one-shot booking (`--at`, or a `--when` without `--repeat`) leaves the loop's task list when it fires, and its entry stays: while anything it launched is alive, or, while its launch has registered nothing and has no end, for 15 minutes after its fire; then, for a launch into a worktree, until its pull request merges or its checkout is removed (an ended launch with no pull request stays as `ended, no PR`), and for a launch with no worktree, for 15 minutes after its end. A booking removed with `rimz loop remove` before it fires has no entry. When every launch is finished, the line goes; the entries still list in the open section.
 
-Entries follow the subagents and waits and use the same layout. A waiting launch has no right side; a fired launch's runtime counts from its fire and freezes at its end.
+Entries follow the subagents and waits and use the same layout. A waiting launch has no right side; a fired launch is one line in every state, with runtime counting while alive and its pull request reading (else frozen runtime) pinned right once nothing is alive.
 
-| entry | lead | type · headline | second line |
-|-------|------|-----------------|-------------|
-| needs a fix | `⚠`, warning tone | profile or team · task | the loop's reason |
-| waiting on a sibling launch | `▷` | profile or team · text | `after <sibling>`, `<sibling> starting` while nothing its fire launched has registered yet, or `<sibling> ended` once it ended, then the blocking term's reading (`#1640 open`, `no PR`) and ` +N` for further unmet terms |
-| waiting on any other term | `▷` | profile or team · text | the term as written, then its reading: `pr[workflow-language]: #1640 open` |
-| waiting on a time | `▷` | profile or team · text | the loop's timing words: `once at 2026-11-14 03:00` |
-| fired, starting | `▷` | profile or team · text | `starting`, until the launched agent's first row or the launch's end |
-| fired, a team running | the team member's state, including its `?` or `!` | `team forge#lane-readers · ◉ Build`: the board stage behind its mark, or `stage unknown`; runtime pinned right | none |
-| fired, an agent running | the agent's state, including its `?` or `!` | `coder#lane · ` the launched card's activity text, else the booking's text; runtime pinned right | none |
-| fired, nothing alive | `–` | profile or team · text | `ended 53m ago · ` and its branch's pull request reading (`no PR`, `#1630 merged`), or `ended` without an end stamp |
+| entry | lead | type · headline | right side | second line |
+|-------|------|-----------------|------------|-------------|
+| needs a fix | `⚠`, warning tone | profile or team · task | none | the loop's reason |
+| waiting on a sibling launch | `▷` | profile or team · text | none | `after <sibling>`, `<sibling> starting` while nothing its fire launched has registered yet, or `<sibling> ended` once it ended, then the blocking term's reading (`#1640 open`, `no PR`) and ` +N` for further unmet terms |
+| waiting on any other term | `▷` | profile or team · text | none | the term as written, then its reading: `pr[workflow-language]: #1640 open` |
+| waiting on a time | `▷` | profile or team · text | none | the loop's timing words: `once at 2026-11-14 03:00` |
+| fired, starting | `▷` | profile or team · `starting` (until the launched agent's first row or the launch's end) | none | none |
+| fired, a team running | the team member's state, including its `?` or `!` | `team forge#lane-readers · ◉ Build`: the board stage behind its mark, or `stage unknown` | runtime | none |
+| fired, an agent running | the agent's state, including its `?` or `!` | `coder#lane · ` the launched card's activity text, else the booking's text | runtime | none |
+| fired, nothing alive | `–` | profile or team · text | its branch's pull request reading (`#1630 merged`, `no PR`), else frozen runtime, empty with neither | none |
 
-A booking's text is its task's label, else the `--description` its launch passes before any `--`, on one line; with neither, or with blank text, the entry names what it starts alone. A booked agent shows its lane once its fire launched it into a named lane, and a booked team the lane its cohort runs in, else, until a member registers, the lane its target types. Only an entry needing a fix names its task. A sibling is named as its own entry names it, without a team's tag: `after writer`, `forge#lane-readers ended`. A headline stays muted unless the launch needs a fix, has something alive, or ended while a waiting launch depends on it. Who an entry names keeps the body tone. The line keeps one layout at every width: an entry's text clips from its tail before who it names, except a running team's, whose lane clips before its name while its stage and runtime never clip. Below 32 columns `after` drops before a sibling's name; an ended launch drops its age before its pull request reading whenever it does not fit. A blocking term whose reading the loop has not made yet shows without one.
+A booking's text is its task's label, else the `--description` its launch passes before any `--`, on one line; with neither, or with blank text, the entry names what it starts alone. A booked agent shows its lane once its fire launched it into a named lane, and a booked team the lane its cohort runs in, else, until a member registers, the lane its target types. Only an entry needing a fix names its task. A sibling is named as its own entry names it, without a team's tag: `after writer`, `forge#lane-readers ended`. A headline stays muted unless the launch needs a fix, has something alive, or ended while a waiting launch depends on it (when depended on, both its text and its right-side reading brighten to the body tone). Who an entry names keeps the body tone. The line keeps one layout at every width: an entry's text clips from its tail before who it names, except a running team's, whose lane clips before its name while its stage and runtime never clip. Below 32 columns `after` drops before a sibling's name. A blocking term whose reading the loop has not made yet shows without one.
 
-Booked launches in flight list after the waits in the order the loop gives them: needing a fix, fired in fire order, then waiting to fire, a launch booked behind one that has not fired included. A finished launch joins the done pile behind the section's `▸ +N done` line and pages in with the finished subagents by its end ([subagents and waits](#subagents-and-waits)).
+Booked launches not yet finished list after the working launched entries in the order the loop gives them: needing a fix, fired in fire order, then waiting to fire, a launch booked behind one that has not fired included. A finished launch joins the done pile behind the section's `▸ +N done` line and pages in with earlier rounds and overflow by its end ([subagents and waits](#subagents-and-waits)).
 
 Click a fired entry with something alive to focus the launched pane, across tabs when needed: the agent's own pane, or the team member the team's focus rule picks (`rimz teams focus`). That selects the launched agent's own card. Every other booked entry focuses the card's own pane. A click never writes, fires, or cancels a booking. `j`/`k` stop on entries with a live pane, as for subagents. A booked launch never counts as a wait: it changes neither `⧖ waits (N)`, the card's displayed status, nor the needs-you counts; a launched team member asking counts on its own card.
 
 ### Launched agents and teams
 
-An agent or team that an agent launched itself, with [`rimz agents`](../reference/cli/agents.md) or [`rimz teams`](../reference/cli/teams.md), shows on the launching agent's card while that agent lives, following it across a swap, as the `▶ launched (N)` half of the subagents and waits line and as entries after the waits. A team lists once for all its members, and an agent once across a molt or swap. A subagent and a booked launch's fire never list here: they have their own entries. This [46-column frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__launched_selected_paged_46.snap) shows a selected card with two launches running and two ended, paged in:
+An agent or team that an agent launched itself, with [`rimz agents`](../reference/cli/agents.md) or [`rimz teams`](../reference/cli/teams.md), shows on the launching agent's card while that agent lives, following it across a swap, as the `▶ launched (N)` half of the subagents and waits line and as one-line entries in the section. A team lists once for all its members, and an agent once across a molt or swap. A subagent and a booked launch's fire never list here: they have their own entries. This [46-column frame](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__launched_selected_paged_46.snap) shows a selected card with two launches working, one finished in the current round, and one from an earlier round paged in:
 
 ```text
-▌  ▶ launched (2)                            ▐
+▌  ▶ launched (3)                            ▐
 ▌    ⣾ coder#feat-x · store refactor      25m▐
 ▌    ⣾ team forge#lane-reade… · ◉ Build    3h▐
-▌    – reviewer · review the parser          ▐
-▌      ended 10m ago · #12 open           30m▐
-▌    – writer · document the lanes           ▐
-▌      ended 2h ago                        2h▐
+▌    ✓ reviewer · review the parser  #12 open▐
+▌    – writer · document the lanes         2h▐
 ```
 
-`▶ launched (N)` counts the entries running or starting, a finished one joining the done pile, and reads `▶ N` below 46 columns. It sits after the waits half and before the booked half, and with either of them on the line every half takes its short form whenever the long forms would not fit beside the booked half and the cost.
+`▶ launched (N)` counts every current-round launched entry, live or finished, and reads `▶ N` below 46 columns. Earlier-round entries leave the count for the done pile. It sits after the waits half and before the booked half, and with either of them on the line every half takes its short form whenever the long forms would not fit beside the booked half and the cost.
 
-An entry lists while anything it launched is alive, while its agent is registered and its card has not landed yet, and after it closes for as long as its launching agent lives and the room's records still hold its row. Its runtime counts from its first registration and freezes at its end.
+An entry lists while anything it launched is alive, while it is registered with no turn begun and its card has not landed yet, and after it closes for as long as its launching agent lives and the room's records still hold its row. Its runtime counts from its first registration and freezes at the instant it came to rest (at `Done` for a team), or at its close when it closed without resting; closing a resting pane moves none of its runtime, its round, or its place in the list. Every launched entry draws on one line in every state:
 
-| entry | lead | type · headline | second line |
-|-------|------|-----------------|-------------|
-| an agent running | the agent's state, including its `?` or `!` | `coder#feat-x · ` the agent's card text, else its launch description; runtime pinned right | none |
-| a team running | the team member's state, including its `?` or `!` | `team forge#lane-readers · ◉ Build`: the board stage behind its mark, or `stage unknown`; runtime pinned right | none |
-| starting: registered, its card not landed yet | `▶`, muted | profile or team · the agent's launch description | `starting` |
-| nothing alive | `–`, muted | profile or team · the agent's launch description | `ended 10m ago`, then its branch's pull request reading (`#12 open`, `no PR`) when it ran in a worktree; frozen runtime pinned right |
+| entry | lead | type · headline | right side |
+|-------|------|-----------------|------------|
+| starting: registered, nothing it started has begun a turn, and its card has not landed yet | `▶`, muted | profile or team · `starting` | none |
+| an agent working | the agent's state, including its `?` or `!` | `coder#feat-x · ` the agent's card text, else its launch description | runtime |
+| a team working | the team member's state, including its `?` or `!` | `team forge#lane-readers · ◉ Build`: the board stage behind its mark, or `stage unknown` | runtime |
+| live at rest (pane still open, solo turn finished or team at `Done` with no working seat) | the agent's or team member's state (`✓`, `!`, `○`) | `coder#feat-x · ` the agent's card text, else its launch description; or `team forge#lane-readers · ● Done`, the `Done` stage behind its mark | its branch's pull request reading (`#12 open`, `no PR`), else frozen runtime, empty with neither |
+| closed reopenable solo | `✓` in green, `!` in red, or `–` muted | profile and lane in their normal tone · muted launch description | pull request reading, else frozen runtime, empty with neither |
+| closed non-reopenable solo, or closed team | `✓` (team at `Done`), `!`, or `–`, dimmed | profile and lane · launch description for a solo, or team and lane alone for a team, every span dimmed | pull request reading, else frozen runtime, empty with neither |
 
-An agent's lane shows when it was launched into a named lane, and a team's when its members run in one other than trunk's. A headline stays muted unless the entry has a pane. Running entries list after the waits in launch order; a finished one joins the done pile behind the section's `▸ +N done` line and pages in with the finished subagents and booked launches by its end ([subagents and waits](#subagents-and-waits)).
+An agent's lane shows when it was launched into a named lane, and a team's when its members run in one other than trunk's. Working entries list after the waits in launch order; current-round finished entries list newest finish first alongside the current round's finished subagents (the first ten unasked), and overflow past ten plus earlier rounds join the done pile behind the section's `▸ +N done` line ([subagents and waits](#subagents-and-waits)).
 
-An agent or team the card waits on that also lists here lists only here: it leaves the waits and their count. Click a running entry to focus its pane, across tabs when needed: the agent's own pane, or the team member the team's focus rule picks (`rimz teams focus`). That selects the launched agent's own card. Every other entry focuses the card's own pane. `j`/`k` stop on entries with a live pane, as for subagents. A launched entry changes neither the card's displayed status nor the needs-you counts; a launched agent asking counts on its own card.
+An agent or team the card waits on that also lists here in the current round lists only here: it leaves the waits and their count; once that entry moves to an earlier round, a remaining wait draws under waits and counts. Click a live entry (working or at rest with a pane open) to focus its pane, across tabs when needed: the agent's own pane, or the team member the team's focus rule picks (`rimz teams focus`). That selects the launched agent's own card. Click a closed reopenable solo, or press `Enter` on its stop, to run `rimz agents resume <session id>` in a detached helper and reopen it in a new tab without rejoining its original run, painting the entry in the static in-flight tone and ignoring a second activation until its pane lands, the helper exits, or the in-flight bound passes, and showing the first stderr line as the pane notice on failure. Closed non-reopenable solos and closed teams draw dimmed and inert, with no click target and no cursor stop, so a click falls through to the parent card. `j`/`k` stop on live entries and closed reopenable solos, as for subagents. A launched entry changes neither the card's displayed status nor the needs-you counts; a launched agent asking counts on its own card.
 
 ### Unread and attention marks
 
@@ -948,7 +949,7 @@ Click anywhere on the chip, or press `z i`, to peek at the first 10 inactive gro
 
 If more inactive groups remain undrawn, a muted `+K older` line follows the last drawn one at the end of the body. Click it to reveal the next 10 without moving the viewport or selection. Focused, held, individually expanded, and process-only groups also draw beyond the page, and K counts only undrawn groups. Closing and reopening starts at 10 again.
 
-The counts are groups, not agents. `M unlanded` is information, not a filter, and is omitted when M is zero. Every cell of the line toggles the same peek. A focused or held group stays visible below the closed chip without changing the count; process-only groups also stay visible. Any filter or a search suppresses the chip and reveals matching cards uncollapsed, but the done lens never matches inactive groups. Unread results there remain reachable through `f u`; `n` and `N` skip hidden cards, while the actionable `↑/↓ N need you` banner is unchanged. `rimz sidebar frame` starts closed; `--expand` opens the chip and every card without a page cut or older tail; each card still lists at most five finished subagents. On narrow panes the breakdown drops first, then the label, preserving `[ ▸ N ]`; at widths too small for that frame, only the count remains.
+The counts are groups, not agents. `M unlanded` is information, not a filter, and is omitted when M is zero. Every cell of the line toggles the same peek. A focused or held group stays visible below the closed chip without changing the count; process-only groups also stay visible. Any filter or a search suppresses the chip and reveals matching cards uncollapsed, but the done lens never matches inactive groups. Unread results there remain reachable through `f u`; `n` and `N` skip hidden cards, while the actionable `↑/↓ N need you` banner is unchanged. `rimz sidebar frame` starts closed; `--expand` opens the chip and every card without a page cut or older tail; each card still lists at most ten finished delegation entries (subagents, launched entries, and, with an empty current round, finished booked launches). On narrow panes the breakdown drops first, then the label, preserving `[ ▸ N ]`; at widths too small for that frame, only the count remains.
 
 A folded inactive group hides its pipeline line and puts the stage after the team name on the roster line:
 
@@ -1256,7 +1257,7 @@ These keys work while the sidebar has focus. With native room style, `Alt+p` foc
 | `Ctrl+f` / `Ctrl+b`, `PageDown` / `PageUp` | move a page; under tmux's default prefix `Ctrl+b` never arrives, so use `PageUp` |
 | `Ctrl+d` / `Ctrl+u` | move half a page |
 | `H` / `M` / `L` | select the first, middle, or last row on screen; when that row has left the room since the last paint, the nearest row on screen inward that is still listed, and nothing when none is |
-| `Enter`, `l` | focus the selected card or live child, reopen a paneless reopenable child (`rimz agents resume <session id>`), or list five more finished entries from the `▸ +N done` line without moving focus, scrolling the end of the pile to the bottom edge, the new entries above it, when the wheel moved that line off screen |
+| `Enter`, `l` | focus the selected card or live entry, reopen a closed reopenable subagent or launched solo (`rimz agents resume <session id>`), or list ten more finished entries from the `▸ +N done` line without moving focus, scrolling the end of the pile to the bottom edge, the new entries above it, when the wheel moved that line off screen |
 | `1` to `9` | select and focus that room-wide card slot, even if a filter or fold hides it; an empty slot shows a notice |
 | `Tab` | select and focus the card you focused before this one; a notice says when there is none or it left the room |
 | `n` / `N` | with a committed text search, select and focus the next or previous matching card, wrapping; otherwise jump to the next or previous card that needs you: unread cards oldest first, then read `?` and `!` cards oldest first; a parent turned `waiting` by a subagent targets the live pane of the child its second line names, otherwise the parent's pane |
@@ -1335,11 +1336,11 @@ Every printable key pressed without `Ctrl` or `Alt` enters the draft, including 
 | click `↑ N need you` / `↓ N need you` | reveal the lead card where it sits, or scroll to the top if the filter hides it |
 | click `↑ <name>` / `↓ <name>` | reveal the focused card without changing selection |
 | click a subagents and waits line | toggle its entries, select the card and focus its own live pane |
-| click `▸ +N done` / `▸ +M more` | list five more of the card's finished subagents, launched agents and teams, and booked launches, newest finish first, without moving focus, keeping the card's selection |
+| click `▸ +N done` / `▸ +M more` | list ten more of the card's overflow, earlier-round, and finished booked entries, newest finish first, without moving focus, keeping the card's selection |
 | click either line of a subagent entry | focus the child's live pane (selecting the parent card), reopen a paneless reopenable launched child with `rimz agents resume <session id>` (ignoring a second click while in flight), or fall through to the parent card when dimmed and inert |
 | click an awaited agent's entry | focus that agent's live pane, selecting its card; when the sidebar does not show that card (a filter, a search, a folded group), select and focus the card that waits on it; without a pane, act as a click on any other wait entry |
 | click any line of a booked launch entry | focus the launched agent's or team's live pane, selecting its card, else select the card and focus its own pane; never writes |
-| click any line of a launched agent or team entry | focus its live pane, selecting its card, else select the card and focus its own pane |
+| click a launched agent or team entry | focus its live pane (selecting its card), reopen a closed reopenable solo with `rimz agents resume <session id>` in a new tab without rejoining its original run (ignoring a second click while in flight), or fall through to the parent card when dimmed and inert |
 | click `+K more`, `− less` | expand or cap the group without moving focus; an unfold survives focus changes |
 | click a member's name or status glyph on a folded inactive group's first receipt line | show its cards and focus that member's live pane, revealing its card |
 | click a folded inactive group's header or any other receipt cell | show its cards and focus the first receipt member's live pane, revealing its card |

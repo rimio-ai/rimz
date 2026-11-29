@@ -137,8 +137,16 @@ pub(crate) enum Component {
     BookedHeader,
     /// The `▶` launched-peers header glyph.
     LaunchedHeader,
-    /// The `–` lead of a launched entry with nothing alive.
+    /// The `–` lead of a closed launched entry with no recorded verdict.
     LaunchedEnded,
+    /// The `✓` lead of a closed launched entry whose last record succeeded (or a team whose
+    /// board read `Done`).
+    LaunchedSuccess,
+    /// The `!` lead of a closed launched entry whose last record failed.
+    LaunchedFailed,
+    /// A closed launched entry that cannot be reopened (a team, or a solo agent whose
+    /// session cannot resume or whose working directory is gone).
+    LaunchedInert,
     /// The `▶` lead of a launched entry whose card has not landed yet.
     LaunchedStarting,
     /// The `▷` lead of a booking that has not fired.
@@ -286,6 +294,9 @@ impl Component {
         Component::BookedHeader,
         Component::LaunchedHeader,
         Component::LaunchedEnded,
+        Component::LaunchedSuccess,
+        Component::LaunchedFailed,
+        Component::LaunchedInert,
         Component::LaunchedStarting,
         Component::BookingWaiting,
         Component::BookingEnded,
@@ -343,11 +354,10 @@ impl Component {
             WorktreeHeader | BranchDelta | WorkflowState | StallWord | NotTrackedFix
             | EntryAgentName => palette.body,
             WorktreePristine | WindowSmall | StallSeparator | BudgetSpent | UploadTrack
-            | EntryParkedBg | SubagentInert => palette.faint,
+            | EntryParkedBg | SubagentInert | LaunchedInert => palette.faint,
             WorktreePrConflict | StallLeadActive | StallFigure | RoomModeMark => palette.caution,
-            ProcMem | CacheRead | RemoteControl | WorktreeCiPassing | PipelinePassed => {
-                palette.good
-            }
+            ProcMem | CacheRead | RemoteControl | WorktreeCiPassing | PipelinePassed
+            | LaunchedSuccess => palette.good,
             WorktreeReconciling | Compaction | WorktreeCiPending | PipelineRevisited
             | ThrottleNotice | WorkflowParked | PaneNotice | BookingFix | UploadFailed => {
                 palette.warn
@@ -356,9 +366,8 @@ impl Component {
             | MessageQueued => palette.cool,
             TeamLabel | SubagentHeader | WaitHeader | BookedHeader | LaunchedHeader | ProcIo
             | CacheWrite | CompactionPoint | WorkflowBadge | EntryTeamName => palette.meta,
-            RemoteControlDown | WorktreePrClosed | WorktreeCiFailing | HookDrainLag => {
-                palette.alarm
-            }
+            RemoteControlDown | WorktreePrClosed | WorktreeCiFailing | HookDrainLag
+            | LaunchedFailed => palette.alarm,
             Input => palette.expense,
             CacheExpired => palette.cache_expired,
             BudgetExhausted => palette.budget_exhausted,

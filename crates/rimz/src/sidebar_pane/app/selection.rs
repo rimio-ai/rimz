@@ -934,7 +934,7 @@ fn set_delegation_open(ui: &mut ViewState, snapshot: &SidebarSnapshot, row_id: S
     anchor_selection(ui, snapshot);
 }
 
-/// Store the pages a pager's activation asks for, five more finished delegation entries than
+/// Store the pages a pager's activation asks for, ten more finished delegation entries than
 /// the paint that composed it drew, without moving focus or the card's selection. Pages
 /// stamped with an earlier user turn of the parent are inert, so paging starts over.
 fn page_delegation(

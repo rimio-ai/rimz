@@ -16,10 +16,8 @@ expression: screen
 ▌  ▤ 0                     ▐
 ▌  ▷ 7        1 ⣾ · 2 no PR▐
 ▌    ⣾ coder · type t    1h▐
-▌    – team forge#lane-read▐
-▌      ended · no PR     3h▐
-▌    – coder · try the pars▐
-▌      ended · no PR    30m▐
+▌    – team forge#lan no PR▐
+▌    – coder · try th no PR▐
 ▌    ▷ writer · document th▐
 ▌      forge… ended · no PR▐
 ▌    ▷ writer · document th▐
@@ -29,6 +27,8 @@ expression: screen
 ▌    ▷ coder · release the ▐
 ▌      writer              ▐
 ▌    ▸ +1 done             ▐
+
+
 
 
  ──────────────────────────

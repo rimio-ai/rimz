@@ -2517,11 +2517,23 @@ impl LoopState {
             let reopening_marks = v.state.reopening.len();
             v.state.reopening.retain(|id, until_ms| {
                 *until_ms > now_ms
-                    && current
+                    && (current
                         .rows()
                         .flat_map(|row| row.sub_agents().iter())
                         .find(|child| child.id == *id)
                         .is_some_and(|child| child.pane.is_none())
+                        || current
+                            .rows()
+                            .filter_map(crate::store::snapshot::SidebarRow::as_agent)
+                            .any(|agent| {
+                                agent.launched.iter().any(|launched| {
+                                    launched.live.is_none()
+                                        && launched
+                                            .reopen_session
+                                            .as_ref()
+                                            .is_some_and(|session| session.as_str() == id)
+                                })
+                            }))
             });
             state.dirty |=
                 v.state.closing.len() != marks || v.state.reopening.len() != reopening_marks;

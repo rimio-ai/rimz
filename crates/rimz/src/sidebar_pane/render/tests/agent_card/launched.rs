@@ -4,7 +4,8 @@ use crate::agents::BackgroundShell;
 use crate::sidebar_pane::render::layout::text_width;
 use crate::sidebar_pane::render::theme::Component;
 use crate::store::snapshot::{
-    BookingLive, BookingPr, BookingStage, BookingStarts, SidebarBooking, SidebarLaunched,
+    BookingLive, BookingPr, BookingStage, BookingStarts, LaunchedVerdict, SidebarBooking,
+    SidebarLaunched,
 };
 
 fn ago(secs: u64) -> Timestamp {
@@ -43,8 +44,8 @@ fn coder() -> BookingStarts {
     BookingStarts::Profile("coder".to_owned())
 }
 
-/// A running peer, a running team at its board stage, a reviewer that ended ten minutes ago
-/// with its pull request open, and a writer that ended two hours ago.
+/// A running peer, a running team at its board stage, a current-round reviewer that ended ten
+/// minutes ago with its pull request open, and an earlier-round writer that ended two hours ago.
 fn launches() -> Vec<SidebarLaunched> {
     vec![
         SidebarLaunched {
@@ -68,15 +69,26 @@ fn launches() -> Vec<SidebarLaunched> {
         SidebarLaunched {
             description: Some("review the parser".to_owned()),
             finished_at: Some(ago(10 * 60)),
+            verdict: Some(LaunchedVerdict::Success),
+            reopen_session: Some("reviewer-session".into()),
             pr: BookingPr::Open { number: Some(12) },
             ..entry(BookingStarts::Profile("reviewer".to_owned()), None, 40 * 60)
         },
         SidebarLaunched {
             description: Some("document the lanes".to_owned()),
             finished_at: Some(ago(2 * 3_600)),
+            prior_turn: true,
             ..entry(BookingStarts::Profile("writer".to_owned()), None, 4 * 3_600)
         },
     ]
+}
+
+fn prior_launches() -> Vec<SidebarLaunched> {
+    let mut entries = launches().split_off(2);
+    for entry in &mut entries {
+        entry.prior_turn = true;
+    }
+    entries
 }
 
 fn lead_snapshot(launched: Vec<SidebarLaunched>) -> SidebarSnapshot {
@@ -129,11 +141,9 @@ fn launched_cards_render_at_46_40_and_28_columns() {
     }
 }
 
-/// A running entry draws on one line, named by profile and lane or by team and lane, with
-/// its card's text or its board stage and its runtime; it sits after the waits and before
-/// the booked entries, and a click on it focuses its pane. A finished one waits behind the
-/// done line, and paged in draws its own text over when it ended and its pull request,
-/// newest end first among every group's finished entries.
+/// Every launched entry draws on one line: running entries sit after the waits and before
+/// the booked entries, current-round finished entries list unasked below them (up to ten),
+/// and earlier-round entries wait behind the done line until paged in.
 #[test]
 fn launched_entries_list_between_waits_and_booked_and_page_when_finished() {
     let mut snapshot = lead_snapshot(launches());
@@ -159,21 +169,21 @@ fn launched_entries_list_between_waits_and_booked_and_page_when_finished() {
     let team = format!("team forge#lane-readers · {current} Build");
     let mut from = 0;
     for needle in [
-        "▶ launched (2)",
+        "▶ launched (3)",
         "cargo test",
         "coder#feat-x · store refactor",
         &team,
         "scribe · write the docs",
-        "▸ +2 done",
+        "✓ reviewer · review the parser",
+        "#12 open",
+        "▸ +1 done",
     ] {
         let at = text[from..]
             .find(needle)
             .unwrap_or_else(|| panic!("{needle:?} after byte {from}:\n{text}"));
         from += at + needle.len();
     }
-    for hidden in ["reviewer", "writer"] {
-        assert!(!text.contains(hidden), "{hidden}: {text}");
-    }
+    assert!(!text.contains("writer"), "{text}");
     let runtime = text
         .lines()
         .find(|line| line.contains("store refactor"))
@@ -181,6 +191,17 @@ fn launched_entries_list_between_waits_and_booked_and_page_when_finished() {
     assert!(
         runtime.trim_end_matches('▐').trim_end().ends_with("25m"),
         "the runtime pins on line 1: {runtime}"
+    );
+    let reviewer_line = text
+        .lines()
+        .find(|line| line.contains("✓ reviewer · review the parser"))
+        .unwrap();
+    assert!(
+        reviewer_line
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("#12 open"),
+        "PR reading pins right on the one-line finished entry: {reviewer_line}"
     );
 
     let cost_rolls = CostRolls::default();
@@ -202,19 +223,23 @@ fn launched_entries_list_between_waits_and_booked_and_page_when_finished() {
             "%9"
         )))
     );
+    assert_eq!(
+        target("review the parser"),
+        Some(HitTarget::ReopenSubAgent("reviewer-session".to_owned()))
+    );
     let paged = lines.join("\n");
-    let mut from = paged.find("scribe · write the docs").unwrap();
-    for needle in [
-        "– reviewer · review the parser",
-        "ended 10m ago · #12 open",
-        "– writer · document the lanes",
-        "ended 2h ago",
-    ] {
-        let at = paged[from..]
-            .find(needle)
-            .unwrap_or_else(|| panic!("{needle:?} newest end first:\n{paged}"));
-        from += at + needle.len();
-    }
+    let writer_line = paged
+        .lines()
+        .find(|line| line.contains("– writer · document the lanes"))
+        .unwrap_or_else(|| panic!("writer missing:\n{paged}"));
+    assert!(
+        writer_line.trim_end_matches('▐').trim_end().ends_with("2h"),
+        "frozen runtime pins right on line 1: {writer_line}"
+    );
+    assert!(
+        !paged.contains("ended 10m ago") && !paged.contains("ended 2h ago"),
+        "{paged}"
+    );
     assert!(!paged.contains("▸ +"), "{paged}");
     let selected = ViewState {
         selected_index: Some(0),
@@ -225,17 +250,19 @@ fn launched_entries_list_between_waits_and_booked_and_page_when_finished() {
         [
             EntryCursor::SubAgent(PaneId::from_parts(MuxName::Tmux, "%9")),
             EntryCursor::SubAgent(PaneId::from_parts(MuxName::Tmux, "%10")),
+            EntryCursor::ReopenSubAgent("reviewer-session".to_owned()),
             EntryCursor::DelegationPage,
         ]
     );
 }
 
-/// The `▶` header wears the section headers' tone. The half counts the entries still alive
-/// and reads the same unselected, selected, held, under `expanded` density, and pinned open
-/// or closed, with no subagents half for a card whose children all finished. With every
-/// entry finished the line drops it, and an opened card titles the pile instead.
+/// The `▶` header wears the section headers' tone. The half counts every current-round entry
+/// (live or finished) and reads the same unselected, selected, held, under `expanded` density,
+/// and pinned open or closed, with no subagents half for a card whose children are all from
+/// earlier rounds. With an empty current round the line drops it, and an opened card titles the
+/// pile instead.
 #[test]
-fn the_launched_half_counts_live_entries_alike_in_every_open_state() {
+fn the_launched_half_counts_current_round_entries_alike_in_every_open_state() {
     let theme = Theme::fixed(false);
     let rolls = CostRolls::default();
     let mut running = lead_snapshot(vec![launches().remove(0), launches().remove(2)]);
@@ -262,7 +289,7 @@ fn the_launched_half_counts_live_entries_alike_in_every_open_state() {
     };
     let unselected = section(&ctx(usize::MAX));
     assert!(
-        unselected.starts_with("  ▶ launched (1) ") && !unselected.contains('⧉'),
+        unselected.starts_with("  ▶ launched (2) ") && !unselected.contains('⧉'),
         "{unselected:?}"
     );
     let mut held_ctx = ctx(usize::MAX);
@@ -287,7 +314,7 @@ fn the_launched_half_counts_live_entries_alike_in_every_open_state() {
             .into_iter()
             .find(|line| line.contains('▶'))
     };
-    let finished = lead_snapshot(launches().split_off(2));
+    let finished = lead_snapshot(prior_launches());
     assert_eq!(half(&finished, usize::MAX), None);
     let open = half(&finished, 0).expect("the open section's title");
     assert!(
@@ -311,13 +338,13 @@ fn the_launched_half_counts_live_entries_alike_in_every_open_state() {
 }
 
 /// A pin closing a selected card's section keeps its done title and the toggle that reopens
-/// it, with no entry under it, while the card holds only finished launched entries or only
+/// it, with no entry under it, while the card holds only earlier-round launched entries or only
 /// finished bookings.
 #[test]
 fn a_pin_closed_selected_section_keeps_its_line_over_finished_entries() {
     let theme = Theme::fixed(false);
     let rolls = CostRolls::default();
-    let launched = lead_snapshot(launches().split_off(2));
+    let launched = lead_snapshot(prior_launches());
     let mut booked = lead_snapshot(Vec::new());
     booked
         .rows_mut()
@@ -361,14 +388,14 @@ fn a_pin_closed_selected_section_keeps_its_line_over_finished_entries() {
     }
 }
 
-/// With nothing in flight the done title names the pile's kinds, `⧉ · ▶ · ▷`, long where
+/// With an empty current round the done title names the pile's kinds, `⧉ · ▶ · ▷`, long where
 /// the long tier fits the whole title and as glyphs one column narrower; the kinds drop
 /// one column past their own fit, then the subagents' cost, and only then does `✓ done (N)`
 /// lose a cell.
 #[test]
 fn the_done_title_shortens_then_drops_its_kinds_before_the_done_count_clips() {
     let theme = Theme::fixed(false);
-    let mut snapshot = lead_snapshot(launches().split_off(2));
+    let mut snapshot = lead_snapshot(prior_launches());
     let mut prior = super::super::budget::sub_agent("lead", 0);
     prior.prior_turn = true;
     prior.status = AgentStatus::Success;
@@ -522,8 +549,9 @@ fn a_one_kind_done_title_takes_its_long_label_exactly_from_the_long_tier() {
     );
 }
 
-/// A team the card launched and waits on lists once, under launched, and its wait neither
-/// draws nor counts in `⧖ waits`; a wait on a team the card did not launch still does.
+/// A current-round team the card launched and waits on lists once, under launched, and its
+/// wait neither draws nor counts in `⧖ waits`; once that launched team moves to an earlier
+/// round (or for a team the card did not launch), the wait draws under waits and counts.
 #[test]
 fn a_team_the_card_launched_and_waits_on_lists_once_under_launched() {
     let theme = Theme::fixed(false);
@@ -552,6 +580,17 @@ fn a_team_the_card_launched_and_waits_on_lists_once_under_launched() {
     assert!(
         other.contains("⧖ waits (1)") && other.contains("forge#other"),
         "{other}"
+    );
+    // Once the launched team moves to an earlier round, a remaining wait on it draws under
+    // waits and counts.
+    let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
+    card.launched[1].prior_turn = true;
+    let prior = text(&snapshot);
+    assert!(
+        prior.contains("⧖ waits (2)")
+            && prior.contains("team forge#lane-readers")
+            && prior.contains("forge#other"),
+        "wait on earlier-round launched team must draw under waits and count:\n{prior}"
     );
 }
 
@@ -586,14 +625,521 @@ fn the_launched_half_sits_between_waits_and_booked_and_shortens_at_its_drop_widt
             .find(|line| line.contains('⧉'))
             .unwrap()
     };
-    let long = "  ⧉ subagents (2) · ⧖ waits (1) · ▶ launched (2) · ▷ booked (1)";
+    let long = "  ⧉ subagents (2) · ⧖ waits (1) · ▶ launched (3) · ▷ booked (1)";
     let drop = text_width(long) + 2;
     assert!(line(drop + 1).contains(long), "{}", line(drop + 1));
     assert!(line(drop).contains(long), "{}", line(drop));
     let short = line(drop - 1);
     assert!(
-        short.contains("  ⧉ 2 · ⧖ 1 · ▶ 2 · ▷ 1 "),
+        short.contains("  ⧉ 2 · ⧖ 1 · ▶ 3 · ▷ 1 "),
         "short labels one column narrower: {short}"
     );
     assert_eq!(drop, 65, "{long}");
+}
+
+#[test]
+fn launched_entries_draw_one_line_in_every_state_at_46_40_and_28_columns() {
+    use crate::store::snapshot::LaunchedVerdict;
+
+    let theme = Theme::fixed(false);
+    let rolls = CostRolls::default();
+    let live_pane_working = PaneId::from_parts(MuxName::Tmux, "%9");
+    let live_pane_rest = PaneId::from_parts(MuxName::Tmux, "%11");
+    let live_pane_rest_pr = PaneId::from_parts(MuxName::Tmux, "%12");
+    let launched = vec![
+        // 1. starting
+        SidebarLaunched {
+            starting: true,
+            description: Some("hidden while starting".to_owned()),
+            ..entry(coder(), None, 5)
+        },
+        // 2. working agent
+        SidebarLaunched {
+            live: Some(live(AgentStatus::Running, "%9", Some("store refactor"))),
+            ..entry(coder(), Some("feat-x"), 25 * 60)
+        },
+        // 3. working team
+        SidebarLaunched {
+            live: Some(BookingLive {
+                stage: Some(BookingStage {
+                    stage: "Build".to_owned(),
+                    done: false,
+                }),
+                ..live(AgentStatus::Running, "%10", None)
+            }),
+            ..entry(
+                BookingStarts::Team("forge".to_owned()),
+                Some("lane-readers"),
+                3 * 3_600,
+            )
+        },
+        // 4. live at rest with pane open + PR reading
+        SidebarLaunched {
+            live: Some(live(AgentStatus::Success, "%12", Some("review parser"))),
+            finished_at: Some(ago(10 * 60)),
+            pr: BookingPr::Open { number: Some(12) },
+            ..entry(BookingStarts::Profile("reviewer".to_owned()), None, 40 * 60)
+        },
+        // 5. live at rest with pane open, no PR -> frozen runtime (4h - 2h = 2h, not 4h)
+        SidebarLaunched {
+            live: Some(live(AgentStatus::Success, "%11", Some("draft docs"))),
+            finished_at: Some(ago(2 * 3_600)),
+            ..entry(BookingStarts::Profile("writer".to_owned()), None, 4 * 3_600)
+        },
+        // 6. closed reopenable solo: Success + PR none ("no PR")
+        SidebarLaunched {
+            description: Some("audit cache".to_owned()),
+            finished_at: Some(ago(5 * 60)),
+            verdict: Some(LaunchedVerdict::Success),
+            reopen_session: Some("sess-ok".into()),
+            pr: BookingPr::None,
+            ..entry(BookingStarts::Profile("auditor".to_owned()), None, 35 * 60)
+        },
+        // 7. closed reopenable solo: Failed + frozen runtime (no PR)
+        SidebarLaunched {
+            description: Some("fix flaky test".to_owned()),
+            finished_at: Some(ago(15 * 60)),
+            verdict: Some(LaunchedVerdict::Failed),
+            reopen_session: Some("sess-fail".into()),
+            ..entry(BookingStarts::Profile("fixer".to_owned()), None, 45 * 60)
+        },
+        // 8. closed reopenable solo: no verdict, no description, no PR, no finished_at
+        SidebarLaunched {
+            verdict: None,
+            reopen_session: Some("sess-none".into()),
+            ..entry(BookingStarts::Profile("bare".to_owned()), None, 50 * 60)
+        },
+        // 9. closed non-reopenable solo: dimmed inert, no target
+        SidebarLaunched {
+            description: Some("gone checkout".to_owned()),
+            finished_at: Some(ago(20 * 60)),
+            verdict: Some(LaunchedVerdict::Success),
+            reopen_session: None,
+            ..entry(BookingStarts::Profile("gone".to_owned()), None, 60 * 60)
+        },
+        // 10. closed team done: ✓ dimmed inert
+        SidebarLaunched {
+            finished_at: Some(ago(25 * 60)),
+            verdict: Some(LaunchedVerdict::Success),
+            pr: BookingPr::Merged { number: Some(99) },
+            ..entry(BookingStarts::Team("ship".to_owned()), Some("v2"), 90 * 60)
+        },
+        // 11. closed team not done: – dimmed inert
+        SidebarLaunched {
+            finished_at: Some(ago(30 * 60)),
+            verdict: None,
+            ..entry(BookingStarts::Team("abort".to_owned()), None, 120 * 60)
+        },
+    ];
+    let snapshot = lead_snapshot(launched);
+    let ctx = test_row_ctx(&snapshot, &theme, 54, 0, 0, &rolls);
+    let block = worktree_group_block(&ctx, &snapshot.worktree_groups[0], false, None);
+    let lines = line_texts(&block.lines);
+    let text = lines.join("\n");
+
+    // 11 current-round launched entries: 3 working/starting + 8 finished (all <= 10, unasked).
+    assert!(
+        text.contains("▶ launched (11)"),
+        "counts every current-round launched entry:\n{text}"
+    );
+    assert!(!text.contains("ended "), "no `ended N ago` text:\n{text}");
+    assert!(
+        !text.contains("hidden while starting"),
+        "starting replaces launch description:\n{text}"
+    );
+
+    let line_idx = |needle: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?}:\n{text}"))
+    };
+    let check_line = |needle: &str| lines[line_idx(needle)].as_str();
+
+    // Starting: one line, muted `starting`, no target.
+    let start_idx = line_idx("▶ coder · starting");
+    assert_eq!(
+        block.interactions.target_at(8, start_idx as u16),
+        Some(HitTarget::Row(0))
+    );
+    // Live at rest with PR and with frozen runtime (2h, not 4h).
+    let rest_pr_idx = line_idx("✓ reviewer · review parser");
+    assert!(
+        check_line("✓ reviewer · review parser")
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("#12 open"),
+        "{}",
+        check_line("✓ reviewer · review parser")
+    );
+    assert_eq!(
+        block.interactions.target_at(8, rest_pr_idx as u16),
+        Some(HitTarget::SubAgentPane(live_pane_rest_pr.clone()))
+    );
+    let rest_clock_idx = line_idx("✓ writer · draft docs");
+    assert!(
+        check_line("✓ writer · draft docs")
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("2h"),
+        "resting clock freezes at rest instant (2h, not 4h): {}",
+        check_line("✓ writer · draft docs")
+    );
+    assert_eq!(
+        block.interactions.target_at(8, rest_clock_idx as u16),
+        Some(HitTarget::SubAgentPane(live_pane_rest.clone()))
+    );
+
+    // Closed reopenable solo: marks, name tone kept, muted text, right side, reopen targets.
+    let ok_idx = line_idx("✓ auditor · audit cache");
+    assert!(
+        lines[ok_idx]
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("no PR"),
+        "{}",
+        lines[ok_idx]
+    );
+    assert_eq!(
+        block.interactions.target_at(8, ok_idx as u16),
+        Some(HitTarget::ReopenSubAgent("sess-ok".to_owned()))
+    );
+    let ok_lead = block.lines[ok_idx]
+        .spans
+        .iter()
+        .find(|s| s.content == "✓")
+        .unwrap();
+    assert_eq!(
+        ok_lead.style.fg,
+        Some(theme.component(Component::LaunchedSuccess))
+    );
+    let ok_name = block.lines[ok_idx]
+        .spans
+        .iter()
+        .find(|s| s.content == "auditor")
+        .unwrap();
+    assert_eq!(
+        ok_name.style.fg,
+        Some(theme.component(Component::EntryAgentName))
+    );
+    let ok_desc = block.lines[ok_idx]
+        .spans
+        .iter()
+        .find(|s| s.content == "audit cache")
+        .unwrap();
+    assert_eq!(ok_desc.style.fg, theme.muted().fg);
+
+    let fail_idx = line_idx("! fixer · fix flaky test");
+    assert!(
+        lines[fail_idx]
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("30m"),
+        "{}",
+        lines[fail_idx]
+    );
+    assert_eq!(
+        block.interactions.target_at(8, fail_idx as u16),
+        Some(HitTarget::ReopenSubAgent("sess-fail".to_owned()))
+    );
+    let fail_lead = block.lines[fail_idx]
+        .spans
+        .iter()
+        .find(|s| s.content == "!")
+        .unwrap();
+    assert_eq!(
+        fail_lead.style.fg,
+        Some(theme.component(Component::LaunchedFailed))
+    );
+
+    let bare_idx = line_idx("– bare");
+    assert!(
+        !lines[bare_idx].contains('·'),
+        "no separator when description is absent: {}",
+        lines[bare_idx]
+    );
+    assert_eq!(
+        lines[bare_idx]
+            .trim_start_matches('▌')
+            .trim_end_matches('▐')
+            .trim(),
+        "– bare",
+        "empty right side when neither PR nor end stamp: {}",
+        lines[bare_idx]
+    );
+    assert_eq!(
+        block.interactions.target_at(8, bare_idx as u16),
+        Some(HitTarget::ReopenSubAgent("sess-none".to_owned()))
+    );
+
+    // Closed inert (non-reopenable solo, closed team done, closed team not done): dimmed in
+    // LaunchedInert + DIM, no target (falls through to Row(0)).
+    let inert_fg = theme.component(Component::LaunchedInert);
+    for needle in ["✓ gone · gone checkout", "✓ team ship#v2", "– team abort"] {
+        let idx = line_idx(needle);
+        assert_eq!(
+            block.interactions.target_at(8, idx as u16),
+            Some(HitTarget::Row(0)),
+            "{needle} falls through to card"
+        );
+        let content_spans: Vec<_> = block.lines[idx]
+            .spans
+            .iter()
+            .skip(1)
+            .take(block.lines[idx].spans.len().saturating_sub(2))
+            .filter(|s| !s.content.trim().is_empty())
+            .collect();
+        assert!(!content_spans.is_empty(), "{needle}");
+        for span in content_spans {
+            assert_eq!(span.style.fg, Some(inert_fg), "{needle}: {span:?}");
+            assert!(
+                span.style.add_modifier.contains(Modifier::DIM),
+                "{needle}: {span:?}"
+            );
+        }
+    }
+    assert!(
+        check_line("✓ team ship#v2")
+            .trim_end_matches('▐')
+            .trim_end()
+            .ends_with("#99 merged"),
+        "{}",
+        check_line("✓ team ship#v2")
+    );
+
+    // Every launched entry is strictly one line: total lines after header == 11.
+    let header_idx = line_idx("▶ launched (11)");
+    assert_eq!(
+        lines.len() - (header_idx + 1),
+        11,
+        "11 launched entries must take exactly 11 lines:\n{text}"
+    );
+
+    // Cursor stops include live panes and reopenable closed solo agents, skipping starting
+    // and closed inert entries.
+    let view = ViewState {
+        selected_index: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        view.entry_stops(&snapshot, 0),
+        vec![
+            EntryCursor::SubAgent(live_pane_working),
+            EntryCursor::SubAgent(PaneId::from_parts(MuxName::Tmux, "%10")),
+            EntryCursor::ReopenSubAgent("sess-none".to_owned()),
+            EntryCursor::ReopenSubAgent("sess-ok".to_owned()),
+            EntryCursor::SubAgent(live_pane_rest_pr),
+            EntryCursor::ReopenSubAgent("sess-fail".to_owned()),
+            EntryCursor::SubAgent(live_pane_rest),
+        ]
+    );
+
+    // Mid-reopen paints the entry in SubagentReopening without shifting any line.
+    let reopening = std::collections::HashMap::from([("sess-ok".to_owned(), 99_000)]);
+    let mut inflight_ctx = test_row_ctx(&snapshot, &theme, 54, 0, 0, &rolls);
+    inflight_ctx.reopening = &reopening;
+    let inflight = worktree_group_block(&inflight_ctx, &snapshot.worktree_groups[0], false, None);
+    assert_eq!(line_texts(&inflight.lines), lines);
+    let reopen_fg = theme.component(Component::SubagentReopening);
+    let span = inflight.lines[ok_idx]
+        .spans
+        .iter()
+        .find(|s| s.content == "audit cache")
+        .unwrap();
+    assert_eq!(span.style.fg, Some(reopen_fg));
+
+    // Fits cleanly at 46, 40, and 28 columns, 11 lines for 11 entries.
+    for width in [46, 40, 28] {
+        let rendered = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width));
+        let start = rendered
+            .iter()
+            .position(|line| line.contains('▶'))
+            .unwrap_or_else(|| panic!("width {width}:\n{}", rendered.join("\n")));
+        assert_eq!(
+            rendered.len() - (start + 1),
+            11,
+            "width {width}: every entry stays one line:\n{}",
+            rendered.join("\n")
+        );
+        for line in &rendered[start + 1..] {
+            assert_eq!(text_width(line), width, "width {width}: {line:?}");
+        }
+    }
+}
+
+#[test]
+fn one_line_launched_entries_drop_headline_and_seam_at_exact_width() {
+    use crate::store::snapshot::LaunchedVerdict;
+
+    let theme = Theme::fixed(false);
+    // Closed entry with PR reading pinned right: headline + seam drops at exact drop width.
+    let closed_snap = lead_snapshot(vec![SidebarLaunched {
+        description: Some("review the parser".to_owned()),
+        finished_at: Some(ago(10 * 60)),
+        verdict: Some(LaunchedVerdict::Success),
+        reopen_session: Some("sess-rev".into()),
+        pr: BookingPr::Open { number: Some(12) },
+        ..entry(BookingStarts::Profile("reviewer".to_owned()), None, 40 * 60)
+    }]);
+    let line = |snap: &SidebarSnapshot, width: usize, needle: &str| {
+        line_texts(&group_lines_at_width(snap, &theme, 0, width))
+            .into_iter()
+            .find(|line| line.contains(needle))
+            .map(|line| {
+                line.trim_start_matches('▌')
+                    .trim_end_matches('▐')
+                    .trim()
+                    .to_owned()
+            })
+            .unwrap_or_default()
+    };
+    // Exact width where `✓ reviewer · r` fits before ` #12 open`:
+    // indent(4) + `✓ reviewer · r`(14) + gap(1) + `#12 open`(8) + gutter(2) = 29.
+    let drop = (20..60)
+        .find(|&width| {
+            let l = line(&closed_snap, width, "reviewer");
+            l.contains("✓ reviewer · r") && l.ends_with("#12 open")
+        })
+        .expect("closed entry should draw `✓ reviewer · r` with `#12 open` pinned right");
+    assert!(
+        line(&closed_snap, drop + 1, "reviewer").contains("reviewer · re"),
+        "{}",
+        line(&closed_snap, drop + 1, "reviewer")
+    );
+    let below = line(&closed_snap, drop - 1, "reviewer");
+    assert!(
+        below.starts_with("✓ reviewer") && below.ends_with("#12 open") && !below.contains('·'),
+        "one column below drop width omits headline and seam: {below:?}"
+    );
+
+    // Starting entry: `▶ coder · starting` drops `· s` at exact drop width.
+    let starting_snap = lead_snapshot(vec![SidebarLaunched {
+        starting: true,
+        ..entry(coder(), None, 5)
+    }]);
+    let start_drop = (10..40)
+        .find(|&width| line(&starting_snap, width, "coder").contains("coder · s"))
+        .unwrap();
+    assert!(
+        line(&starting_snap, start_drop + 1, "coder").contains("coder · st"),
+        "{}",
+        line(&starting_snap, start_drop + 1, "coder")
+    );
+    let start_below = line(&starting_snap, start_drop - 1, "coder");
+    assert_eq!(start_below, "▶ coder");
+}
+
+#[test]
+fn resting_card_keeps_round_count_through_finished_entries_and_clears_on_next_round() {
+    use crate::config::CardDensityMode;
+    use crate::store::snapshot::LaunchedVerdict;
+
+    let theme = Theme::fixed(false);
+    let rolls = CostRolls::default();
+
+    // Finished current-round launched entries keep the counted line unselected & pinned closed.
+    let mut finished_launched = lead_snapshot(vec![
+        SidebarLaunched {
+            description: Some("review".to_owned()),
+            finished_at: Some(ago(60)),
+            verdict: Some(LaunchedVerdict::Success),
+            reopen_session: Some("s1".into()),
+            ..entry(BookingStarts::Profile("reviewer".to_owned()), None, 600)
+        },
+        SidebarLaunched {
+            description: Some("docs".to_owned()),
+            finished_at: Some(ago(120)),
+            verdict: Some(LaunchedVerdict::Success),
+            reopen_session: Some("s2".into()),
+            ..entry(BookingStarts::Profile("writer".to_owned()), None, 900)
+        },
+    ]);
+    finished_launched
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .status = AgentStatus::Success;
+
+    let rest_text = line_texts(&group_lines_at_width(
+        &finished_launched,
+        &theme,
+        usize::MAX,
+        46,
+    ))
+    .join("\n");
+    assert!(
+        rest_text.contains("▶ launched (2)") && !rest_text.contains("✓ done"),
+        "resting unselected card keeps current-round launched count:\n{rest_text}"
+    );
+
+    // Pinning the section closed on a card whose only current-round entries are finished
+    // still keeps the counted line.
+    let row_id = finished_launched.worktree_groups[0].rows[0].id.clone();
+    let pins = std::collections::BTreeMap::from([(
+        row_id.clone(),
+        DelegationPin {
+            open: false,
+            turn: None,
+        },
+    )]);
+    let mut closed_ctx = test_row_ctx(&finished_launched, &theme, 46, 0, 0, &rolls);
+    closed_ctx.delegation_overrides = &pins;
+    let closed_text = line_texts(
+        &worktree_group_block(
+            &closed_ctx,
+            &finished_launched.worktree_groups[0],
+            false,
+            None,
+        )
+        .lines,
+    )
+    .join("\n");
+    assert!(
+        closed_text.contains("▶ launched (2)") && !closed_text.contains("review"),
+        "pin-closed section keeps counted line:\n{closed_text}"
+    );
+
+    // Stale and compact unselected cards gain no counted delegation line (Choice 4).
+    let mut stale = finished_launched.clone();
+    stale.rows_mut().next().unwrap().last_activity = ago(172_800);
+    let stale_text = line_texts(&group_lines_at_width(&stale, &theme, usize::MAX, 46)).join("\n");
+    assert!(
+        !stale_text.contains("launched"),
+        "stale one-line card gains no section line:\n{stale_text}"
+    );
+    let mut compact = finished_launched.clone();
+    compact.theme.display.card_density = CardDensityMode::Compact;
+    let compact_text =
+        line_texts(&group_lines_at_width(&compact, &theme, usize::MAX, 46)).join("\n");
+    assert!(
+        !compact_text.contains("launched"),
+        "compact unselected card gains no section line:\n{compact_text}"
+    );
+
+    // Moving the round boundary (prior_turn = true) clears the count & resting line,
+    // and shows the done title when opened.
+    let mut next_round = finished_launched;
+    for entry in &mut next_round
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .launched
+    {
+        entry.prior_turn = true;
+    }
+    let next_rest =
+        line_texts(&group_lines_at_width(&next_round, &theme, usize::MAX, 46)).join("\n");
+    assert!(
+        !next_rest.contains("▶") && !next_rest.contains("done ("),
+        "earlier-round entries clear the resting line:\n{next_rest}"
+    );
+    let next_open = line_texts(&group_lines_at_width(&next_round, &theme, 0, 46)).join("\n");
+    assert!(
+        next_open.contains("  ▶ launched ") && next_open.contains("✓ done (2)"),
+        "done title draws once round is empty:\n{next_open}"
+    );
 }

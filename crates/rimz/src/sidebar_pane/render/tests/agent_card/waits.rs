@@ -1088,16 +1088,11 @@ fn pending_waits_line_counts_armed_waits() {
     let theme = Theme::fixed(false);
     let collapsed = group_lines(&snapshot, &theme, usize::MAX);
     let collapsed_text = line_texts(&collapsed);
-    // The finished child leaves the line's count, while its spend still prices the line.
+    // The current round's finished child stays counted alongside the armed waits.
     let stats = collapsed_text
         .iter()
-        .position(|line| line.contains("  ⧖ waits (2)"))
+        .position(|line| line.contains("  ⧉ subagents (1) · ⧖ waits (2)"))
         .unwrap();
-    assert!(
-        !collapsed_text[stats].contains('⧉'),
-        "{}",
-        collapsed_text[stats]
-    );
     let summary = &collapsed[stats];
     let mark = summary
         .spans
@@ -1154,19 +1149,18 @@ fn pending_waits_line_counts_armed_waits() {
     assert!(expanded[stats].contains("▤ 0"));
     let selected_stats = stats + 1;
     assert!(
-        expanded[selected_stats].contains("  ⧖ waits (2)")
+        expanded[selected_stats].contains("  ⧉ subagents (1) · ⧖ waits (2)")
             && expanded[selected_stats].contains("$0.42")
     );
     assert!(expanded[selected_stats + 1].contains("◷ timer · in 12m"));
     assert!(expanded[selected_stats + 2].contains(&shell_lead(&theme, "shell · make")));
     assert!(expanded[selected_stats + 3].contains("      make check"));
-    // The finished child pages in below the waits.
+    // The current-round finished child lists unasked on one line below the waits.
     assert!(expanded[selected_stats + 4].contains("inspect the renderer"));
-    assert!(expanded[selected_stats + 5].contains("12k"));
     assert_eq!(
         expanded.len(),
-        selected_stats + 6,
-        "a command wait always carries its command on line 2"
+        selected_stats + 5,
+        "a command wait carries its command on line 2 and the finished child stays one line"
     );
 
     for width in [24, 30, 36, 45, 46] {
@@ -1175,9 +1169,9 @@ fn pending_waits_line_counts_armed_waits() {
         let line = narrow_text[selected_stats].strip_suffix('▐').unwrap();
         let counts = line.strip_suffix("$0.42").unwrap_or(line).trim_end();
         let expected = if width < 46 {
-            "▌  ⧖ 2"
+            "▌  ⧉ 1 · ⧖ 2"
         } else {
-            "▌  ⧖ waits (2)"
+            "▌  ⧉ subagents (1) · ⧖ waits (2)"
         };
         assert_eq!(counts, expected, "pane width {width}");
         assert!(line.ends_with(" $0.42"), "pane width {width}: {line}");
@@ -1235,14 +1229,31 @@ fn pending_waits_line_counts_armed_waits() {
             .all(|line| !line.contains(theme.glyph(GlyphRole::CardWaits)))
     );
 
-    std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows)
-        [0]
+    let card = std::sync::Arc::make_mut(
+        &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+    )[0]
+    .as_agent_mut()
+    .unwrap();
+    card.pending_waits.clear();
+    // With the waits gone, the current-round finished child keeps `⧉ subagents (1)`.
+    let cleared = line_texts(&group_lines_paged(&snapshot, &theme, 0));
+    assert!(
+        cleared[stats].contains("  ⧉ subagents (1)")
+            && cleared[stats].trim_end_matches('▐').ends_with("$0.42"),
+        "{}",
+        cleared[stats]
+    );
+    assert!(!cleared.iter().any(|line| line.contains("⧖")));
+
+    // Once that child belongs to an earlier round, the done title names its kind and keeps
+    // its cost.
+    std::sync::Arc::make_mut(
+        &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+    )[0]
     .as_agent_mut()
     .unwrap()
-    .pending_waits
-    .clear();
-    // With the waits gone nothing is in flight: the done title names the child's kind and
-    // keeps its cost.
+    .sub_agents[0]
+        .prior_turn = true;
     let cleared = line_texts(&group_lines_paged(&snapshot, &theme, 0));
     assert!(
         cleared[stats].contains("  ⧉ subagents ")
@@ -1252,7 +1263,6 @@ fn pending_waits_line_counts_armed_waits() {
         "{}",
         cleared[stats]
     );
-    assert!(!cleared.iter().any(|line| line.contains("⧖")));
     let narrow = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 36));
     assert!(
         narrow[stats].starts_with("▌  ⧉ ")
