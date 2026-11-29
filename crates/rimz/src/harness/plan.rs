@@ -580,7 +580,7 @@ impl std::fmt::Display for ClampSource {
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "a subagent never runs looser than its parent: --isolation {requested} is unavailable under a {parent} parent; launch it from a {requested} agent or a host shell"
+    "a subagent of a {parent} parent stays in {parent}: --isolation {requested} is unavailable; launch it from a {requested} agent or a host shell"
 )]
 pub struct ChildIsolationErr {
     requested: crate::config::Isolation,
@@ -595,6 +595,12 @@ pub fn cap_child_isolation(
 ) -> Result<ChildIsolation, ChildIsolationErr> {
     use crate::config::Isolation;
     let parent = parent.unwrap_or_default();
+    if parent != Isolation::Sandbox {
+        return Ok(ChildIsolation {
+            isolation: child_override,
+            clamped: None,
+        });
+    }
     let requested = Isolation::resolve(child_override, child_default, machine);
     if requested >= parent {
         return Ok(ChildIsolation {
@@ -1224,11 +1230,11 @@ pub struct SupervisedLaunch {
     /// The lane a bare team role was qualified in; set only when qualification
     /// rewrote the spec.
     pub inferred_lane: Option<LaneName>,
-    /// Why a subagent's isolation was capped at its scoped parent's.
+    /// Why a subagent's isolation was capped at its sandbox parent's.
     pub clamped: Option<ClampSource>,
     /// A higher default permission grant lowered to the caller's recorded mode.
     pub permission_clamp: Option<PermissionClamp>,
-    /// A yolo child needs the scoped view's sudo/setuid note, with a usable host override.
+    /// A yolo child resolves to scoped isolation and needs the view's sudo/setuid note.
     pub yolo_sandbox: bool,
 }
 
@@ -1465,7 +1471,6 @@ pub fn plan_supervised_launch(
     }
     let yolo_sandbox = request.subagent
         && cell.launch.mode == Some(PermissionMode::Yolo)
-        && !parent_isolation.is_some_and(crate::config::Isolation::is_scoped)
         && crate::config::Isolation::resolve(
             cell.launch.isolation,
             cell.isolation_default,

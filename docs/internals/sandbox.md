@@ -33,14 +33,14 @@ The exec wrapper stamps `effective_isolation` on `agent.attached` before the pro
 
 ### The subagent cap
 
-A subagent launched without its own `--isolation` inherits its parent's recorded override, not its profile default. Without one, it follows its own definition, then machine policy. `harness::plan::cap_child_isolation` then caps the choice at the parent's ambient isolation, ordered host < scoped < sandbox, at supervised child launch and at parent-message child resume:
+A subagent launched without its own `--isolation` inherits its parent's recorded override, not its profile default. Without one, it follows its own definition, then machine policy. Under a `sandbox` parent, `crates/rimz/src/harness/plan.rs::cap_child_isolation` caps a looser choice (`host` or `scoped`) to `sandbox`, at supervised child launch and at parent-message child resume:
 
 | Source of a looser level | Result |
 | --- | --- |
 | Explicit `--isolation`, or a recorded override | Refused. |
-| Profile default, or machine policy | Clamped to the parent's level, with a note naming both levels and the source. The clamped level is recorded as the override, so restart and resume keep it. |
+| Profile default, or machine policy | Clamped to `sandbox`, with a note naming both levels and the source. The clamped level is recorded as the override, so restart and resume keep it. |
 
-A host parent, or a parent with no ambient isolation, imposes no cap. The cap keeps an agent tree consistent and is not containment: ordinary agent launches, teams, forks, and loops are outside it. Each scoped child opens its own pane through the multiplexer, builds its own view from its own profile, and shares the parent's temp unit.
+A host or scoped parent, or a parent with no ambient isolation, imposes no isolation cap: the child's own resolution stands, untouched and unrecorded. The cap keeps a sandboxed agent tree consistent and is not containment: ordinary agent launches, teams, forks, and loops are outside it. Each scoped child opens its own pane through the multiplexer, builds its own view from its own profile, and shares the parent's temp unit.
 
 The same planner caps the child's permission mode and notes a yolo child that resolves to scoped isolation. Both rules, and the launches outside either cap, are in [subagents.md](./harness/subagents.md#the-parent-caps-a-childs-posture).
 

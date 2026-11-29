@@ -760,13 +760,11 @@ fn sandbox_wrapper_holds_the_same_drainer_across_the_park_handoff() {
     );
 }
 
-fn child_cap_launch(explicit_host: bool) {
+#[track_caller]
+fn child_cap_launch(parent_isolation: Isolation, explicit_host: bool) {
     use rimz::agents::LaunchParams;
     use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
 
-    if !explicit_host && !available() {
-        return;
-    }
     let env = Env::new();
     env.record(&env.project_root);
     crate::common::write_definition(
@@ -778,9 +776,15 @@ fn child_cap_launch(explicit_host: bool) {
     );
     env.install_agent_hooks("claude");
     let store = env.store();
-    // The caller's `/tmp` is its own temp unit.
-    let cwd = store.paths().temp_unit_dir(Some("parent")).join("clean");
-    std::fs::create_dir_all(&cwd).unwrap();
+    let maps_scoped_tmp = parent_isolation == Isolation::Scoped && !explicit_host;
+    // A scoped caller's `/tmp` maps to its own temp unit.
+    let cwd = if maps_scoped_tmp {
+        let dir = store.paths().temp_unit_dir(Some("parent")).join("clean");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    } else {
+        env.project_root.clone()
+    };
     crate::common::trust_claude_project(&env, &cwd);
     let workspace = env.resolve_workspace(&env.project_root);
     store
@@ -826,11 +830,11 @@ fn child_cap_launch(explicit_host: bool) {
     command.args(["--mux", "zellij", "subagents", "sysadmin", "work"]);
     if explicit_host {
         command.args(["--isolation", "host"]);
-    } else {
+    } else if maps_scoped_tmp {
         command.args(["--cwd", "/tmp/clean"]);
     }
     command
-        .env("RIMZ_ISOLATION", "scoped")
+        .env("RIMZ_ISOLATION", parent_isolation.to_string())
         .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
         .env(rimz::harness::launch::ENV_AGENT_ID, "parent-launch")
         .env(rimz::harness::launch::ENV_AGENT_NAME, "parent")
@@ -851,12 +855,13 @@ fn child_cap_launch(explicit_host: bool) {
             "RIMZ_TEST_ZELLIJ_LIST_PANES",
             crate::common::room::MATERIALIZED_ROOM_PANES,
         );
+    let expect_refusal = parent_isolation == Isolation::Sandbox && explicit_host;
     let launched = std::sync::atomic::AtomicBool::new(false);
     let trace = env.project_root.join("mux.log");
     let output = std::thread::scope(|scope| {
         scope.spawn(|| {
-            if explicit_host {
-                return; // A scoped parent cannot launch a host child.
+            if expect_refusal {
+                return;
             }
             crate::common::room::bind_child_panes(
                 &store,
@@ -871,30 +876,56 @@ fn child_cap_launch(explicit_host: bool) {
     })
     .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if explicit_host {
+    if expect_refusal {
         assert!(!output.status.success(), "{stderr}");
         assert!(
-            stderr.contains("launch it from a host agent or a host shell"),
+            stderr.contains("sandbox parent")
+                && stderr.contains("--isolation host")
+                && stderr.contains("launch it from a host agent or a host shell")
+                && !stderr.contains("a subagent never runs looser than its parent"),
             "{stderr}"
         );
-        assert_eq!(store.read_events().unwrap().len(), 1);
-    } else {
-        assert!(output.status.success(), "{stderr}");
+        let events = store.read_events().unwrap();
+        assert_eq!(events.len(), 1, "events={events:?}");
+        return;
+    }
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "sysadmin runs in auto mode: its definition asks for yolo, and a subagent never runs looser than its parent"
+        ),
+        "{stderr}"
+    );
+    let agents = store.snapshot().unwrap().agents;
+    let child = agents
+        .iter()
+        .find(|agent| agent.profile.as_deref() == Some("sysadmin"))
+        .unwrap();
+    assert_eq!(child.mode, Some(rimz::agents::PermissionMode::Auto));
+    let runs = rimz::harness::run::list(store.paths()).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].permission_mode, rimz::agents::PermissionMode::Auto);
+    if parent_isolation == Isolation::Sandbox {
         assert!(
-            stderr.contains("sysadmin runs scoped: its definition asks for host isolation"),
+            stderr.lines().any(|line| {
+                line.contains("sysadmin runs sandbox: its definition asks for host isolation")
+                    && !line.contains("a subagent never runs looser than its parent")
+            }),
             "{stderr}"
         );
-        assert!(stderr.contains("sysadmin runs in auto mode: its definition asks for yolo, and a subagent never runs looser than its parent"), "{stderr}");
-        let agents = store.snapshot().unwrap().agents;
-        let child = agents
-            .iter()
-            .find(|agent| agent.profile.as_deref() == Some("sysadmin"))
-            .unwrap();
-        assert_eq!(child.isolation, Some(Isolation::Scoped));
-        assert_eq!(child.mode, Some(rimz::agents::PermissionMode::Auto));
-        let runs = rimz::harness::run::list(store.paths()).unwrap();
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].permission_mode, rimz::agents::PermissionMode::Auto);
+        assert_eq!(child.isolation, Some(Isolation::Sandbox));
+    } else {
+        assert!(
+            !stderr.contains("isolation"),
+            "scoped parent must emit no isolation clamp notice: {stderr}"
+        );
+        assert_eq!(
+            child.isolation,
+            explicit_host.then_some(Isolation::Host),
+            "scoped parent must leave child isolation unrecorded unless explicit"
+        );
+    }
+    if maps_scoped_tmp {
         assert_eq!(child.worktree_path.as_deref(), cwd.to_str());
         let trace = std::fs::read_to_string(env.project_root.join("mux.log")).unwrap();
         assert!(
@@ -905,13 +936,19 @@ fn child_cap_launch(explicit_host: bool) {
 }
 
 #[test]
-fn scoped_parent_refuses_explicit_host_subagent_without_launch_event() {
-    child_cap_launch(true);
+fn sandbox_parent_refuses_explicit_host_subagent_without_launch_event() {
+    child_cap_launch(Isolation::Sandbox, true);
 }
 
 #[test]
-fn scoped_parent_clamps_host_profile_subagent_and_records_override() {
-    child_cap_launch(false);
+fn sandbox_parent_clamps_host_profile_subagent_and_records_override() {
+    child_cap_launch(Isolation::Sandbox, false);
+}
+
+#[test]
+fn scoped_parent_launches_host_subagent_without_clamping() {
+    child_cap_launch(Isolation::Scoped, false);
+    child_cap_launch(Isolation::Scoped, true);
 }
 
 fn permission_cap_command(env: &Env, mode: rimz::agents::PermissionMode) -> std::process::Command {
@@ -1071,6 +1108,112 @@ fn parent_message_refuses_to_resume_a_child_above_its_current_mode() {
             .iter()
             .all(|event| event.method != "agent.launched")
     );
+}
+
+#[test]
+fn parent_message_isolation_cap_applies_only_under_sandbox_parent() {
+    use rimz::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal, PermissionMode};
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let cases = [
+        (Isolation::Sandbox, Some(Isolation::Host), true, false),
+        (Isolation::Sandbox, None, false, true),
+        (Isolation::Scoped, Some(Isolation::Host), false, false),
+        (Isolation::Scoped, None, false, false),
+    ];
+    let mut outcomes = Vec::new();
+    for (parent_isolation, child_isolation, _, _) in cases {
+        let env = Env::new();
+        let shim = crate::common::write_failing_agent_shim(&env, "claude", 1);
+        let mut command = permission_cap_command(&env, PermissionMode::Auto);
+        command
+            .env("RIMZ_ISOLATION", parent_isolation.to_string())
+            .env("PATH", path_with_front(&shim));
+        let store = env.store();
+        let workspace = env.resolve_workspace(&env.project_root);
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                env.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "child-session".into(),
+                    launch_id: Some("child-launch".into()),
+                    agent_name: "otter".into(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        mode: Some(PermissionMode::Auto),
+                        isolation: child_isolation,
+                        parent_agent_id: Some("parent-session".into()),
+                        parent_agent_kind: Some(AgentKind::new_unchecked("claude")),
+                        launch_depth: Some(1),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(env.project_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                env.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "test-ended",
+                &AgentLifecycleObservation::new(
+                    Some("child-session".into()),
+                    LifecycleSignal::Ended,
+                ),
+            ))
+            .unwrap();
+        let before = store.read_events().unwrap().len();
+        let output = command
+            .args(["message", "@otter", "Follow up."])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        let refused_on_isolation = stderr.contains("sandbox parent")
+            && stderr.contains("--isolation host")
+            && !stderr.contains("a subagent never runs looser than its parent");
+        let clamped_to_sandbox = stderr
+            .contains("runs sandbox: machine policy asks for host isolation")
+            && !stderr.contains("a subagent never runs looser than its parent");
+        if !refused_on_isolation {
+            assert!(
+                !stderr.contains("is unavailable"),
+                "unexpected isolation refusal for ({parent_isolation}, {child_isolation:?}): {stderr}"
+            );
+            if !clamped_to_sandbox {
+                assert!(
+                    !stderr.contains("isolation"),
+                    "unexpected isolation note for ({parent_isolation}, {child_isolation:?}): {stderr}"
+                );
+            }
+        }
+        let after = store.read_events().unwrap();
+        assert!(
+            after[before..]
+                .iter()
+                .all(|event| event.method != "agent.launched"),
+            "events={:?}",
+            &after[before..]
+        );
+        outcomes.push((
+            parent_isolation,
+            child_isolation,
+            refused_on_isolation,
+            clamped_to_sandbox,
+        ));
+    }
+    assert_eq!(outcomes, cases);
 }
 
 fn environment(env: &Env) -> BTreeMap<String, String> {
