@@ -957,12 +957,17 @@ fn agent_file_adapters_keep_subagent_reminder_out_of_user_prompt_only_with_promp
 
     let schema = serde_json::json!({ "type": "object" });
     let section = crate::harness::launch_reminders::answer_section(schema.as_object().unwrap());
-    let crate::harness::launch::ReminderSection::Answer(body) = &section else {
-        unreachable!("answer_section builds an Answer section");
-    };
     let in_prompt = format!(
         "agy\n\n{}",
-        crate::harness::launch_reminders::wrap_hook_context(&format!("### Answer\n\n{body}"))
+        crate::harness::launch_reminders::section_reminder(&section)
+    );
+    assert!(
+        in_prompt.contains("the `submit` tool") && in_prompt.contains("`rimz submit '<answer>'`"),
+        "prompt fallback names the tool first and the command as fallback: {in_prompt}"
+    );
+    assert!(
+        in_prompt.find("`submit`") < in_prompt.find("`rimz submit"),
+        "tool comes before command fallback: {in_prompt}"
     );
     let call = crate::harness::call::CallSpec {
         stay: crate::harness::block::Stay::TurnEnd,

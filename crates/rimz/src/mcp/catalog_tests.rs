@@ -573,6 +573,8 @@ fn capability_names_round_trip_and_become_only_arguments() {
         ["blackboard_flip", "blackboard_record"]
     );
     assert!(!Capability::Blackboard.starts_things() && !Capability::Blackboard.launches_agents());
+    assert_eq!(names(&[Capability::Submit]), ["submit"]);
+    assert!(!Capability::Submit.starts_things() && !Capability::Submit.launches_agents());
     assert_eq!(
         names(&[Capability::Lsp, Capability::Notes]),
         ["lsp", "notes"]

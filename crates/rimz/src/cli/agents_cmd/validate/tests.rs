@@ -1154,6 +1154,19 @@ fn a_grant_decides_which_rimz_capabilities_a_profile_reaches() {
         shut_out(&machine, "claude", &ungranted, false, "rimz-blackboard"),
         (seats_only, Vec::new())
     );
+    let schema_only =
+        vec!["RimZ serves rimz-submit to launches given an answer schema alone".to_owned()];
+    assert_eq!(
+        reasons("rimz-submit"),
+        (
+            schema_only.clone(),
+            vec!["its capabilities leave out rimz-submit".to_owned()]
+        )
+    );
+    assert_eq!(
+        shut_out(&machine, "claude", &ungranted, false, "rimz-submit"),
+        (schema_only, Vec::new())
+    );
     // A `rimz-*` skill alone is the skills list's to admit, whatever the grant names.
     let no_tools = vec!["rimz-reflect has no MCP tools".to_owned()];
     assert_eq!(

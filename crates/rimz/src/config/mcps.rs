@@ -43,7 +43,8 @@ impl McpName {
     }
 
     /// The group of the profile vocabulary (`Capability::LISTED`) the entry names; none for
-    /// `rimz-blackboard`, which an exec request an older build recorded may still carry.
+    /// `rimz-blackboard` or `rimz-submit`, which an exec request an older build recorded may
+    /// still carry.
     pub fn capability(&self) -> Option<Capability> {
         Capability::from_listed_name(&self.name)
     }
@@ -173,6 +174,8 @@ pub enum McpListErr {
     InvalidName(String),
     #[error("invalid mcps entry `{0}`: {BOARD_REFUSAL}")]
     BoardName(McpName),
+    #[error("invalid mcps entry `{0}`: {SUBMIT_REFUSAL}")]
+    SubmitName(McpName),
     #[error(
         "invalid mcps entry `{0}`: `+` entries add to an inherited list in Markdown definitions only; list the bare name"
     )]
@@ -192,14 +195,30 @@ fn listed_names() -> String {
 pub(crate) const BOARD_REFUSAL: &str = "RimZ serves the board tools to every role seat of a \
                                         staged team and to no other launch, so drop the entry";
 
+/// Why a profile list may not name `rimz-submit`.
+pub(crate) const SUBMIT_REFUSAL: &str = "RimZ serves `submit` to every launch given an answer \
+                                         schema and to no other launch, so drop the entry";
+
+/// Why a profile list may not name `capability`, for capabilities outside `Capability::LISTED`.
+pub(crate) fn unlisted_refusal(capability: Capability) -> Option<&'static str> {
+    match capability {
+        Capability::Blackboard => Some(BOARD_REFUSAL),
+        Capability::Submit => Some(SUBMIT_REFUSAL),
+        _ => None,
+    }
+}
+
 /// Adds `entry` to `entries`; `false` when the same entry is already there, and an error when
-/// the same name is there with another mark or the entry names `rimz-blackboard`.
+/// the same name is there with another mark or the entry names an unlisted capability
+/// (`rimz-blackboard`, `rimz-submit`).
 pub(crate) fn push_mcp_entry(
     entries: &mut Vec<McpName>,
     entry: McpName,
 ) -> Result<bool, McpListErr> {
-    if Capability::from_name(&entry.name) == Some(Capability::Blackboard) {
-        return Err(McpListErr::BoardName(entry));
+    match Capability::from_name(&entry.name) {
+        Some(Capability::Blackboard) => return Err(McpListErr::BoardName(entry)),
+        Some(Capability::Submit) => return Err(McpListErr::SubmitName(entry)),
+        _ => {}
     }
     match entries.iter().find(|earlier| earlier.name == entry.name) {
         Some(earlier) if *earlier == entry => Ok(false),
@@ -314,6 +333,14 @@ mod tests {
                 .to_string(),
             "invalid mcps entry `rimz-blackboard:deferred`: RimZ serves the board tools to every \
              role seat of a staged team and to no other launch, so drop the entry"
+        );
+        let submit_error = parse_mcp_list(&["rimz-submit:deferred".to_owned()])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            submit_error.contains("invalid mcps entry `rimz-submit:deferred`")
+                && submit_error.contains("schema"),
+            "{submit_error}"
         );
         // An exec request an older build recorded still decodes an entry naming the board.
         let recorded: McpName = "rimz-blackboard".parse().unwrap();

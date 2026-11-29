@@ -735,7 +735,8 @@ impl ProviderAccountState {
 #[serde(rename_all = "snake_case")]
 pub enum ReminderSection {
     Loop(String),
-    /// An `agent` call's `schema`, and how to hand in the answer.
+    /// An `agent` call's serialized `schema` JSON; `render_answer` writes how to hand in the
+    /// answer.
     Answer(String),
 }
 
@@ -874,12 +875,13 @@ impl ExecRequest {
     /// those `denied` it (`LaunchReminders::denied_capabilities`), less each it leaves to the
     /// provider's own tool (`Self::yields_to_native`), and less `rimz-loop` on a launch that
     /// cannot delegate: a booking's fire resolves no caller, so it would launch a top-level agent
-    /// past the child's refusal. A `board_seat` (`LaunchReminders::board_seat`) is served
-    /// `rimz-blackboard` too, which no list names.
+    /// past the child's refusal. Each capability in `forced`
+    /// (`LaunchReminders::forced_capabilities`: `rimz-blackboard` on a staged team's role seat,
+    /// `rimz-submit` on a schema-carrying launch) is served too, which no list names.
     pub(super) fn mcp_capabilities(
         &self,
         denied: &[crate::mcp::catalog::Capability],
-        board_seat: bool,
+        forced: &[crate::mcp::catalog::Capability],
     ) -> Vec<crate::mcp::catalog::Capability> {
         use crate::mcp::catalog::Capability;
         let mut capabilities: Vec<Capability> = self
@@ -893,8 +895,10 @@ impl ExecRequest {
         if self.cannot_delegate() {
             capabilities.retain(|capability| *capability != Capability::Loop);
         }
-        if board_seat {
-            capabilities.push(Capability::Blackboard);
+        for capability in forced {
+            if !capabilities.contains(capability) {
+                capabilities.push(*capability);
+            }
         }
         capabilities
     }
@@ -941,22 +945,18 @@ impl ExecRequest {
     }
 
     /// Each capability the grant, or else the `mcps` selection, serves, with its load mark: its
-    /// own entry's, else the `rimz` entry's; then, for a `board_seat`
-    /// (`LaunchReminders::board_seat`), `rimz-blackboard` marked `always`, which no list
-    /// can mark.
+    /// own entry's, else the `rimz` entry's; then each capability in `forced`
+    /// (`LaunchReminders::forced_capabilities`), marked `always`, which no list can mark.
     pub(super) fn served_marks(
         &self,
-        board_seat: bool,
+        forced: &[crate::mcp::catalog::Capability],
     ) -> Vec<(
         crate::mcp::catalog::Capability,
         Option<crate::mcp::catalog::LoadMode>,
     )> {
         let mut marks = self.listed_marks();
-        if board_seat {
-            marks.push((
-                crate::mcp::catalog::Capability::Blackboard,
-                Some(crate::mcp::catalog::LoadMode::Always),
-            ));
+        for capability in forced {
+            marks.push((*capability, Some(crate::mcp::catalog::LoadMode::Always)));
         }
         marks
     }
@@ -1921,6 +1921,7 @@ fn compile_agent_process_in(
         }
     }
     let mcps = request.mcp_list();
+    let up_front = reminders.up_front(request);
     let mcp = adapter
         .takes_mcp_servers()
         .then(|| crate::agents::capabilities::McpLaunch {
@@ -1931,7 +1932,7 @@ fn compile_agent_process_in(
             rendered_tools: request.tools.as_deref(),
             code_mode,
             served: &served,
-            always: reminders.up_front(request),
+            always: &up_front,
         });
     let env_warnings = adapter.finalize_launch_env(
         &skill_env,

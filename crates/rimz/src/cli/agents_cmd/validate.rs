@@ -520,9 +520,11 @@ fn shut_out(
         let reason = vec![format!("a subagent cannot launch {launched}")];
         return (reason.clone(), reason);
     }
-    // No list reaches the board's tools; its skill takes the path any other name's does.
+    // No list reaches RimZ-served tools; their skills take the path any other name's does.
     let board =
         || vec!["RimZ serves rimz-blackboard to a staged team's role seats alone".to_owned()];
+    let submit =
+        || vec!["RimZ serves rimz-submit to launches given an answer schema alone".to_owned()];
     let grant = profile
         .tools
         .as_ref()
@@ -534,6 +536,7 @@ fn shut_out(
         let reason = vec![format!("its capabilities leave out {name}")];
         let tool = match Capability::from_name(name) {
             Some(Capability::Blackboard) => board(),
+            Some(Capability::Submit) => submit(),
             _ => reason.clone(),
         };
         return (tool, reason);
@@ -551,6 +554,7 @@ fn shut_out(
     }
     let tool = match Capability::from_name(name) {
         Some(Capability::Blackboard) => board(),
+        Some(Capability::Submit) => submit(),
         None => vec![format!("{name} has no MCP tools")],
         Some(Capability::Loop) if subagent => {
             vec!["a subagent is not served the rimz-loop tools".to_owned()]
@@ -628,7 +632,7 @@ fn disk_skills<'a>(
 
 /// Each `rimz(x)`, `skill(x)`, and `subagent(x)` in a profile's resolved prompt sources that
 /// names an unknown target or one the profile cannot reach. A `skill(rimz-x)` for one of the
-/// thirteen MCP capabilities is judged as `rimz(x)`, never against `skills:`. `on_disk` gives a
+/// fourteen MCP capabilities is judged as `rimz(x)`, never against `skills:`. `on_disk` gives a
 /// kind's skills on disk, or `None` when the disk is not checked, and then only the lists judge.
 /// The launch only warns for unreachable capabilities, so these checks stay out of the
 /// definition loader, whose errors refuse a launch.

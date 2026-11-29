@@ -50,7 +50,7 @@ impl RimzEntry {
     }
 
     /// The capability a profile list may name (`Capability::LISTED`) the entry names; none for a
-    /// name an older build granted that is a skill alone or `rimz-blackboard`.
+    /// name an older build granted that is a skill alone, `rimz-blackboard`, or `rimz-submit`.
     pub(crate) fn capability(&self) -> Option<Capability> {
         Capability::from_listed_name(&self.name)
     }

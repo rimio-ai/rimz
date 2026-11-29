@@ -251,7 +251,7 @@ pub(super) fn check_agent_step(
             rimz::harness::call::submit(
                 &state,
                 run.launch_id.as_ref().unwrap(),
-                r#"{"ok":true}"#,
+                serde_json::json!({"ok": true}),
                 jiff::Timestamp::now(),
             )
             .unwrap();

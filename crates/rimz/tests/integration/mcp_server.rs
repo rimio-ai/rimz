@@ -15,7 +15,7 @@ use crate::common::Env;
 
 const REPLY_DEADLINE: Duration = Duration::from_secs(60);
 
-const ALL_TOOLS: [&str; 21] = [
+const ALL_TOOLS: [&str; 22] = [
     "lsp",
     "shell",
     "watch",
@@ -36,6 +36,7 @@ const ALL_TOOLS: [&str; 21] = [
     "notes",
     "blackboard_flip",
     "blackboard_record",
+    "submit",
     "guide",
 ];
 
@@ -1825,8 +1826,8 @@ fn launch_env_with_nothing_served_exits_at_once() {
         stderr.contains(
             "RIMZ_MCP_SERVE entry `github` is not a RimZ capability (rimz-lsp, rimz-shell, \
              rimz-watch, rimz-subagents, rimz-agents, rimz-teams, rimz-workflow, rimz-loop, \
-             rimz-message, rimz-ask, rimz-control, rimz-notes, rimz-blackboard) with an optional \
-             `:always` or `:deferred`, named once"
+             rimz-message, rimz-ask, rimz-control, rimz-notes, rimz-blackboard, rimz-submit) with \
+             an optional `:always` or `:deferred`, named once"
         ),
         "{stderr}"
     );
@@ -8158,5 +8159,122 @@ fn the_schedule_tool_books_nothing_for_a_caller_it_cannot_identify() {
         json!("booking a schedule is only available to an agent RimZ can identify")
     );
     assert!(loop_rows(&env).is_empty());
+    stranger.close();
+}
+
+#[test]
+fn submit_tool_stores_replaces_refuses_and_stays_scoped_to_caller() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+    let paths = env.state_path_for(&env.project_root);
+    let now = jiff::Timestamp::now();
+    let schema = serde_json::json!({"type": "object", "required": ["verdict"]})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let record = rimz::store::call::CallRecord {
+        launch_id: "launch-session".into(),
+        seats: Vec::new(),
+        stay: false,
+        rest_secs: None,
+        rest_booked_at: None,
+        schema: Some(schema),
+        created_at: now,
+        deadline: None,
+        answer: None,
+        asked: None,
+        timed_out_at: None,
+    };
+    rimz::store::call::create(&paths, &record).unwrap();
+
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+
+    // Misfit fails naming the first misfit and stores nothing.
+    let (misfit, is_error) = server.answer(1, "submit", json!({"answer": {"note": 1}}));
+    assert!(is_error, "{misfit}");
+    assert!(
+        misfit["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("lacks the required `verdict`")
+                && text.contains("nothing was stored")),
+        "{misfit}"
+    );
+    assert!(
+        rimz::store::call::load(&paths, &"launch-session".into())
+            .unwrap()
+            .unwrap()
+            .answer
+            .is_none()
+    );
+
+    // First fitting answer stores with replaced: false.
+    let (first, is_error) = server.answer(2, "submit", json!({"answer": {"verdict": "ok"}}));
+    assert!(!is_error, "{first}");
+    assert_eq!(first, json!({"stored": true, "replaced": false}));
+
+    // Second fitting answer replaces with replaced: true.
+    let (second, is_error) = server.answer(3, "submit", json!({"answer": {"verdict": "updated"}}));
+    assert!(!is_error, "{second}");
+    assert_eq!(second, json!({"stored": true, "replaced": true}));
+    let stored = rimz::store::call::load(&paths, &"launch-session".into())
+        .unwrap()
+        .unwrap()
+        .answer
+        .expect("stored answer");
+    assert_eq!(stored.value, json!({"verdict": "updated"}));
+    server.close();
+
+    // A child of that schema-carrying caller cannot submit onto its launcher's record.
+    crate::common::wait::register_agent(
+        &env,
+        "child-provider-session",
+        "child-launch",
+        "helper",
+        rimz::agents::LaunchParams {
+            parent_agent_id: Some("provider-session".into()),
+            parent_agent_kind: Some(rimz::ids::AgentKind::new_unchecked("claude")),
+            launch_depth: Some(1),
+            ..rimz::agents::LaunchParams::default()
+        },
+    );
+    let mut child_cmd = env.rimz();
+    child_cmd
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", "child-launch")
+        .env("RIMZ_AGENT_NAME", "helper")
+        .args(["mcp", "serve"]);
+    let mut child = McpServer::spawn(child_cmd);
+    child.initialize();
+    let (no_schema, is_error) = child.answer(1, "submit", json!({"answer": {"verdict": "hijack"}}));
+    assert!(is_error, "{no_schema}");
+    assert!(
+        no_schema["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("no `schema`") && text.contains("last message")),
+        "{no_schema}"
+    );
+    let still = rimz::store::call::load(&paths, &"launch-session".into())
+        .unwrap()
+        .unwrap()
+        .answer
+        .expect("parent answer untouched");
+    assert_eq!(still.value, json!({"verdict": "updated"}));
+    child.close();
+
+    // A caller RimZ did not launch fails with a sentence saying what to do instead.
+    let mut stranger_cmd = env.rimz();
+    stranger_cmd.args(["mcp", "serve"]);
+    let mut stranger = McpServer::spawn(stranger_cmd);
+    stranger.initialize();
+    let (outside, is_error) = stranger.answer(1, "submit", json!({"answer": {"verdict": "ok"}}));
+    assert!(is_error, "{outside}");
+    assert!(
+        outside["error"].as_str().is_some_and(
+            |text| text.contains("not an agent RimZ launched") && text.contains("last message")
+        ),
+        "{outside}"
+    );
     stranger.close();
 }

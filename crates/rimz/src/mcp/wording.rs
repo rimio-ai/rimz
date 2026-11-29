@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use super::catalog::{Capability, Purpose, TOOLS, Tool};
 
 /// Every built-in wording file, by its path relative to `tools/`.
-const BUILT_IN: [(&str, &str); 43] = [
+const BUILT_IN: [(&str, &str); 45] = [
     ("instructions.md", include_str!("tools/instructions.md")),
     ("guide.md", include_str!("tools/guide.md")),
     ("tasks.md", include_str!("tools/tasks.md")),
@@ -165,6 +165,14 @@ const BUILT_IN: [(&str, &str); 43] = [
     (
         "rimz-blackboard/blackboard_record.md",
         include_str!("tools/rimz-blackboard/blackboard_record.md"),
+    ),
+    (
+        "rimz-submit/instructions.md",
+        include_str!("tools/rimz-submit/instructions.md"),
+    ),
+    (
+        "rimz-submit/submit.md",
+        include_str!("tools/rimz-submit/submit.md"),
     ),
 ];
 

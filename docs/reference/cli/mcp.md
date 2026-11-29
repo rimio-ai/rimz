@@ -45,6 +45,7 @@ Each tool call but `guide`'s does the job of one `rimz` command, inside the serv
 | `rimz-notes` | `notes` | `kind`, `title`, and `body` or `file`, not both; optional `fence`, `meta{}` (keys without `=`) | `rimz notes add [flags] -- <kind> <title>` |
 | `rimz-blackboard` | `blackboard_flip` | `stage` and `note`, neither blank | `rimz teams flip <stage> <note>` on the caller's own cohort |
 | `rimz-blackboard` | `blackboard_record` | `section` (`goal`, `decisions`, `result`), `text`, not blank | `rimz teams record <section> <text>` on the caller's own cohort |
+| `rimz-submit` | `submit` | `answer` (one JSON value fitting the launch's `schema`) | `rimz submit <answer>` on the caller's own launch |
 | - | `guide` | `name`, `<capability>/<guide>` | None: the server answers from the guide files it read at its start |
 
 ## List the tools

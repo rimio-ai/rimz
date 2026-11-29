@@ -1593,6 +1593,36 @@ fn a_definition_naming_rimz_blackboard_is_refused_since_seats_are_served_the_boa
             );
         }
     }
+    let submit_reason = "RimZ serves `submit` to every launch given an answer schema and to no \
+                         other launch, so drop the entry";
+    for entry in ["rimz-submit", "rimz-submit:deferred"] {
+        let root = fixture();
+        definition(
+            root.path(),
+            "agents/probe.md",
+            &format!("agent: claude\ncapabilities: [read, '{entry}']"),
+            "",
+        );
+        assert_eq!(
+            refused(root.path()),
+            [format!(
+                "lists `{entry}` in `capabilities:`, but {submit_reason}"
+            )]
+        );
+        let root = fixture();
+        definition(
+            root.path(),
+            "agents/probe.md",
+            &format!("agent: claude\ncapabilities: [read]\nmcps: ['{entry}']"),
+            "",
+        );
+        assert_eq!(
+            refused(root.path()),
+            [format!(
+                "sets `capabilities:`, and its `mcps:` lists `{entry}`, but {submit_reason}"
+            )]
+        );
+    }
     let root = team_fixture();
     team_definition(
         root.path(),

@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use super::catalog::{Capability, LoadMode};
 
 /// The served capabilities by name, comma-separated, each with an optional `:always` or
-/// `:deferred`: the vocabulary of a profile's `mcps` list, and `rimz-blackboard` on a staged
-/// team's role seat. Always the explicit list; absent or empty serves nothing.
+/// `:deferred`: the vocabulary of a profile's `mcps` list, plus `rimz-blackboard` on a staged
+/// team's role seat and `rimz-submit` on a schema-carrying launch. Always the explicit list;
+/// absent or empty serves nothing.
 pub const ENV_SERVE: &str = "RIMZ_MCP_SERVE";
 
 /// The directory the agent launched in, where every tool call runs.
@@ -29,8 +30,8 @@ pub struct LaunchSelection {
 #[error(
     "{ENV_SERVE} entry `{0}` is not a RimZ capability (rimz-lsp, rimz-shell, rimz-watch, \
      rimz-subagents, rimz-agents, rimz-teams, rimz-workflow, rimz-loop, rimz-message, rimz-ask, \
-     rimz-control, rimz-notes, rimz-blackboard) with an optional `:always` or `:deferred`, named \
-     once"
+     rimz-control, rimz-notes, rimz-blackboard, rimz-submit) with an optional `:always` or \
+     `:deferred`, named once"
 )]
 pub struct LaunchEnvErr(String);
 
@@ -111,8 +112,8 @@ mod tests {
             LaunchEnvErr("rimz-x".to_owned()).to_string(),
             "RIMZ_MCP_SERVE entry `rimz-x` is not a RimZ capability (rimz-lsp, rimz-shell, \
              rimz-watch, rimz-subagents, rimz-agents, rimz-teams, rimz-workflow, rimz-loop, \
-             rimz-message, rimz-ask, rimz-control, rimz-notes, rimz-blackboard) with an optional \
-             `:always` or `:deferred`, named once"
+             rimz-message, rimz-ask, rimz-control, rimz-notes, rimz-blackboard, rimz-submit) with \
+             an optional `:always` or `:deferred`, named once"
         );
     }
 

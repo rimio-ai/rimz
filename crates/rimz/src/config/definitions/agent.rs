@@ -1736,16 +1736,16 @@ fn finish_profile(
                     .chain(added)
                     .flatten()
                     .map(|entry| entry.trim());
-                // No list may name the board, so its entry goes rather than into the grant.
-                if let Some(board) = entries.clone().find(|entry| {
-                    Capability::from_name(frontmatter::marked_name(entry))
-                        == Some(Capability::Blackboard)
+                // No list may name a RimZ-served capability (`rimz-blackboard`, `rimz-submit`), so
+                // its entry goes rather than into the grant.
+                if let Some((entry, refusal)) = entries.clone().find_map(|entry| {
+                    let capability = Capability::from_name(frontmatter::marked_name(entry))?;
+                    Some((entry, crate::config::unlisted_refusal(capability)?))
                 }) {
                     return Err(DefinitionErr::new(
                         path,
                         format!(
-                            "sets `capabilities:`, and its `{key}:` lists `{board}`, but {}",
-                            crate::config::BOARD_REFUSAL
+                            "sets `capabilities:`, and its `{key}:` lists `{entry}`, but {refusal}"
                         ),
                     ));
                 }
@@ -2341,13 +2341,11 @@ fn lower_capabilities(
                 ),
             ));
         }
-        if Capability::from_name(name) == Some(Capability::Blackboard) {
+        if let Some(refusal) = Capability::from_name(name).and_then(crate::config::unlisted_refusal)
+        {
             return Err(DefinitionErr::new(
                 path,
-                format!(
-                    "lists `{entry}` in `capabilities:`, but {}",
-                    crate::config::mcps::BOARD_REFUSAL
-                ),
+                format!("lists `{entry}` in `capabilities:`, but {refusal}"),
             ));
         }
         let Some(name) = parsed.filter(|_| marked_well) else {

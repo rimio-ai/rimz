@@ -69,6 +69,8 @@ pub(super) struct LaunchReminders {
     pub team: Option<TeamReminder>,
     /// The request's result file as the agent sees it; absent in preflight compiles.
     pub result_file: Option<PathBuf>,
+    /// The launch's call record carries a `schema`, so RimZ serves `rimz-submit` up front.
+    pub schema_call: bool,
 }
 
 /// The two Environment bullets naming where an agent writes files.
@@ -109,6 +111,7 @@ impl Default for LaunchReminders {
             system_prompt_file: None,
             team: None,
             result_file: None,
+            schema_call: false,
         }
     }
 }
@@ -120,7 +123,10 @@ impl LaunchReminders {
         if self.mcp_server.is_none() || self.mcp_switched_off.is_some() {
             return Vec::new();
         }
-        request.mcp_capabilities(&self.denied_capabilities(request), self.board_seat(request))
+        request.mcp_capabilities(
+            &self.denied_capabilities(request),
+            &self.forced_capabilities(request),
+        )
     }
 
     /// Whether the launch is a role seat of a staged team (`crate::config::Team::staged`): its
@@ -137,13 +143,29 @@ impl LaunchReminders {
                 .is_some_and(|reminder| reminder.team.staged())
     }
 
-    /// The capability the launch loads up front though no list marks it: `rimz-blackboard`
-    /// wherever the launch serves it, which only a board seat is (`Self::board_seat`).
-    pub(super) fn up_front(&self, request: &ExecRequest) -> Option<Capability> {
-        let board = Capability::Blackboard;
-        self.mcp_capabilities(request)
-            .contains(&board)
-            .then_some(board)
+    /// The capabilities RimZ serves on its own, outside the profile vocabulary, in
+    /// `Capability::ALL` order: `rimz-blackboard` on a staged team's role seat
+    /// (`Self::board_seat`), and `rimz-submit` on a launch whose call record carries a `schema`
+    /// (`Self::schema_call`).
+    pub(super) fn forced_capabilities(&self, request: &ExecRequest) -> Vec<Capability> {
+        let mut forced = Vec::new();
+        if self.board_seat(request) {
+            forced.push(Capability::Blackboard);
+        }
+        if self.schema_call {
+            forced.push(Capability::Submit);
+        }
+        forced
+    }
+
+    /// Each capability the launch loads up front though no list marks it: every forced
+    /// capability (`Self::forced_capabilities`) the launch actually serves.
+    pub(super) fn up_front(&self, request: &ExecRequest) -> Vec<Capability> {
+        let served = self.mcp_capabilities(request);
+        self.forced_capabilities(request)
+            .into_iter()
+            .filter(|capability| served.contains(capability))
+            .collect()
     }
 
     /// The launch gets no subagent surface (no `subagent` tool, no `rimz-subagents` skill, no
@@ -184,7 +206,7 @@ impl LaunchReminders {
     pub(super) fn mcp_served(&self, request: &ExecRequest) -> Vec<crate::mcp::launch_env::Served> {
         let served = self.mcp_capabilities(request);
         request
-            .served_marks(self.board_seat(request))
+            .served_marks(&self.forced_capabilities(request))
             .into_iter()
             .filter(|(capability, _)| served.contains(capability))
             .collect()
@@ -376,10 +398,10 @@ pub(super) struct PromptRewrite {
     pub unreachable: BTreeSet<String>,
 }
 
-/// Rewrite each `rimz(x)` and each `skill(rimz-x)` for one of the thirteen MCP
-/// capabilities in `text` to this launch's short form (`mcp(<tool>)` or
-/// `skill(<name>)`). Unreachable references stay written as the author wrote
-/// them and are recorded in `unreachable` as their short capability name `x`.
+/// Rewrite each `rimz(x)` and each `skill(rimz-x)` for one of the MCP capabilities
+/// in `text` to this launch's short form (`mcp(<tool>)` or `skill(<name>)`).
+/// Unreachable references stay written as the author wrote them and are recorded in
+/// `unreachable` as their short capability name `x`.
 pub(super) fn rewrite_prompt(text: &str, capabilities: &[(String, Reach)]) -> PromptRewrite {
     let references = crate::config::prompt_references(text);
     let mut out = String::with_capacity(text.len());
@@ -460,16 +482,48 @@ fn result_file_reminder_body(path: &Path) -> String {
     )
 }
 
-/// The Answer section of a launch given an answer `schema`.
+/// The Answer section of a launch given an answer `schema`: holds the serialized schema JSON so
+/// the reminder renderer chooses the submission channel the launch actually has (`submit` tool vs
+/// `rimz submit` command).
 pub fn answer_section(schema: &serde_json::Map<String, serde_json::Value>) -> ReminderSection {
-    let schema = serde_json::to_string(schema).unwrap_or_default();
-    ReminderSection::Answer(format!(
-        "Your launcher asked for an answer that fits this JSON Schema: `{}`. Once the task is \
-         done, hand the answer in as one JSON value with `rimz submit '<answer>'`. RimZ refuses \
-         an answer that does not fit, with the reason, and stores one that fits as this task's \
-         result in place of your last message; a later `rimz submit` replaces it.",
-        escape_reminder_text(&schema)
-    ))
+    ReminderSection::Answer(serde_json::to_string(schema).unwrap_or_default())
+}
+
+#[derive(Clone, Copy)]
+enum SubmitReach {
+    Tool,
+    Command,
+    ToolOrCommand,
+}
+
+fn render_answer(body: &str, reach: SubmitReach) -> String {
+    // An exec request recorded by an older build stores pre-rendered prose rather than JSON.
+    if !body.starts_with('{') {
+        return body.to_owned();
+    }
+    let schema = escape_reminder_text(body);
+    match reach {
+        SubmitReach::Tool => format!(
+            "Your launcher asked for an answer that fits this JSON Schema: `{schema}`. Once the \
+             task is done, hand the answer in as one JSON value with the `submit` tool. RimZ \
+             refuses an answer that does not fit, with the reason, and stores one that fits as \
+             this task's result in place of your last message; a later `submit` replaces it."
+        ),
+        SubmitReach::Command => format!(
+            "Your launcher asked for an answer that fits this JSON Schema: `{schema}`. Once the \
+             task is done, hand the answer in as one JSON value with `rimz submit '<answer>'`. \
+             RimZ refuses an answer that does not fit, with the reason, and stores one that fits \
+             as this task's result in place of your last message; a later `rimz submit` replaces \
+             it."
+        ),
+        SubmitReach::ToolOrCommand => format!(
+            "Your launcher asked for an answer that fits this JSON Schema: `{schema}`. Once the \
+             task is done, hand the answer in as one JSON value with the `submit` tool (or `rimz \
+             submit '<answer>'` if you do not have that tool). RimZ refuses an answer that does \
+             not fit, with the reason, and stores one that fits as this task's result in place of \
+             your last message; a later call replaces it."
+        ),
+    }
 }
 
 const SKILLS_REMINDER_BODY: &str = concat!(
@@ -496,15 +550,14 @@ pub fn subagent_reminder() -> String {
 /// `section` on its own, for a launch whose reminder has no channel to ride and so goes in the
 /// prompt.
 pub fn section_reminder(section: &ReminderSection) -> String {
-    wrap(&section_paragraph(section))
+    wrap(&section_paragraph(section, SubmitReach::ToolOrCommand))
 }
 
-fn section_paragraph(section: &ReminderSection) -> String {
-    let (heading, body) = match section {
-        ReminderSection::Loop(body) => ("Loop", body),
-        ReminderSection::Answer(body) => ("Answer", body),
-    };
-    format!("### {heading}\n\n{body}")
+fn section_paragraph(section: &ReminderSection, submit: SubmitReach) -> String {
+    match section {
+        ReminderSection::Loop(body) => format!("### Loop\n\n{body}"),
+        ReminderSection::Answer(body) => format!("### Answer\n\n{}", render_answer(body, submit)),
+    }
 }
 
 /// `shell` is the one the launch wrapper runs under, named when the
@@ -538,7 +591,15 @@ pub(super) fn render(
         paragraphs.push(model_line(params, request.identity.name.as_deref(), &model));
     }
     if let Some(section) = &request.reminder_section {
-        paragraphs.push(section_paragraph(section));
+        let submit = if reminders
+            .mcp_capabilities(request)
+            .contains(&Capability::Submit)
+        {
+            SubmitReach::Tool
+        } else {
+            SubmitReach::Command
+        };
+        paragraphs.push(section_paragraph(section, submit));
     }
     let lsp_servers = if reminders.lsp_callable(request) {
         reminders.lsp_servers.as_slice()

@@ -7196,7 +7196,7 @@ fn routine_rimz_settings_union_idempotence_and_refusal() {
                     rendered_tools: None,
                     code_mode: None,
                     served: &[],
-                    always: None,
+                    always: &[],
                 },
                 (root.path(), root.path()),
                 &mut args,

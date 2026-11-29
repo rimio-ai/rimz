@@ -4,7 +4,6 @@ use std::io::Write;
 
 use anyhow::{Result, anyhow};
 use clap::Args;
-use rimz::harness::call::SubmitErr;
 
 use super::{Ctx, GlobalFlags, render};
 
@@ -29,18 +28,12 @@ pub fn run(args: SubmitArgs, globals: &GlobalFlags) -> Result<()> {
     let agent =
         rimz::harness::ancestry::resolve_calling_agent(&snapshot.agents).map_err(|_| outside())?;
     let launch_id = agent.launch_id.as_ref().ok_or_else(outside)?;
-    match rimz::harness::call::submit(
-        ctx.store.paths(),
-        launch_id,
-        &args.answer,
-        jiff::Timestamp::now(),
-    ) {
-        Ok(_) => {}
-        Err(error @ SubmitErr::NotJson(_)) => {
-            return Err(super::usage::UsageError::new(error.to_string()).into());
-        }
-        Err(error) => return Err(error.into()),
-    }
+    let value: serde_json::Value = serde_json::from_str(&args.answer).map_err(|error| {
+        super::usage::UsageError::new(format!(
+            "the answer is not JSON: {error}; nothing was stored"
+        ))
+    })?;
+    rimz::harness::call::submit(ctx.store.paths(), launch_id, value, jiff::Timestamp::now())?;
     writeln!(
         render::out(),
         "answer accepted; it is this task's result once your turn ends"

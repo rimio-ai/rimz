@@ -716,8 +716,9 @@ pub struct Profile {
     /// The RimZ MCP capabilities and the user's own MCP servers a launch keeps;
     /// unset serves every capability a list may name (`Capability::LISTED`) and leaves the user's
     /// servers alone. A role seat of a staged team is also served `rimz-blackboard`
-    /// (`LaunchReminders::board_seat`). A subagent child is never served
-    /// `rimz-subagents`, `rimz-agents`, `rimz-teams`, or `rimz-loop`, and
+    /// (`LaunchReminders::board_seat`), and a launch whose call record carries an answer schema is
+    /// also served `rimz-submit` (`LaunchReminders::schema_call`). A subagent child is never
+    /// served `rimz-subagents`, `rimz-agents`, `rimz-teams`, or `rimz-loop`, and
     /// a launch whose profile sets `subagents = []` is never served `rimz-subagents`, nor a
     /// team seat other than its leader `rimz-ask`, whatever this holds. A blanket entry (`*`,
     /// `rimz`, or unset) does not serve `rimz-subagents` where the tools list names the

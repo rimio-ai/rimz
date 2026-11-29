@@ -38,10 +38,11 @@ pub enum Capability {
     Control,
     Notes,
     Blackboard,
+    Submit,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 13] = [
+    pub const ALL: [Capability; 14] = [
         Self::Lsp,
         Self::Shell,
         Self::Watch,
@@ -55,12 +56,13 @@ impl Capability {
         Self::Control,
         Self::Notes,
         Self::Blackboard,
+        Self::Submit,
     ];
 
     /// The groups a profile's `capabilities` or `mcps` entry may name, and what `rimz`, `*`,
-    /// and an absent `mcps` stand for there: every group but `rimz-blackboard`, which a launch
-    /// is served on a staged team's role seat alone (`LaunchReminders::board_seat`), whatever its
-    /// lists say.
+    /// and an absent `mcps` stand for there: every group but `rimz-blackboard` (a staged team's
+    /// role seat alone, `LaunchReminders::board_seat`) and `rimz-submit` (a launch whose call
+    /// record carries an answer `schema` alone), whatever its lists say.
     pub const LISTED: [Capability; 12] = [
         Self::Lsp,
         Self::Shell,
@@ -113,11 +115,12 @@ impl Capability {
             Self::Control => "rimz-control",
             Self::Notes => "rimz-notes",
             Self::Blackboard => "rimz-blackboard",
+            Self::Submit => "rimz-submit",
         }
     }
 
-    /// The group of [`Self::ALL`] named `name`, `rimz-blackboard` included, which no profile
-    /// list may name.
+    /// The group of [`Self::ALL`] named `name`, `rimz-blackboard` and `rimz-submit` included,
+    /// which no profile list may name.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -190,6 +193,7 @@ pub enum Call {
     Notes(NotesArgs),
     BlackboardFlip(BlackboardFlipArgs),
     BlackboardRecord(BlackboardRecordArgs),
+    Submit(SubmitArgs),
     Guide(GuideArgs),
 }
 
@@ -298,7 +302,7 @@ impl Tool {
     }
 }
 
-pub static TOOLS: [Tool; 21] = [
+pub static TOOLS: [Tool; 22] = [
     Tool {
         name: "lsp",
         capability: Some(Capability::Lsp),
@@ -553,6 +557,18 @@ pub static TOOLS: [Tool; 21] = [
         parse: |arguments| parse::<BlackboardRecordArgs>(arguments).map(Call::BlackboardRecord),
     },
     Tool {
+        name: "submit",
+        capability: Some(Capability::Submit),
+        purpose: Purpose::Submit,
+        read_only: false,
+        command: "submit",
+        declared: &[],
+        verbs: &[],
+        schema: schema::<SubmitArgs>,
+        output: Some(submit_schema),
+        parse: |arguments| parse::<SubmitArgs>(arguments).map(Call::Submit),
+    },
+    Tool {
         name: GUIDE,
         capability: None,
         purpose: Purpose::Guides,
@@ -580,6 +596,7 @@ pub enum Purpose {
     Yourself,
     Notes,
     Board,
+    Submit,
     Guides,
 }
 
@@ -598,6 +615,7 @@ impl Purpose {
             Self::Yourself => "manage yourself",
             Self::Notes => "keep notes",
             Self::Board => "write your team's board",
+            Self::Submit => "submit answers",
             Self::Guides => "load usage guides",
         }
     }
@@ -1276,6 +1294,15 @@ impl ToolArgs for BlackboardRecordArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SubmitArgs {
+    /// The answer: one JSON value that fits the schema your launch was given.
+    pub answer: Value,
+}
+
+impl ToolArgs for SubmitArgs {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GuideArgs {
     /// The guide, named as a tool description names it.
     pub name: String,
@@ -1463,6 +1490,18 @@ fn blackboard_flip_schema() -> Value {
     object(
         serde_json::json!({ "stage": string(), "owner": string() }),
         &["stage"],
+    )
+}
+
+/// What `submit` answers: that the answer is stored as this task's result once the turn ends,
+/// and whether it replaced an earlier answer.
+fn submit_schema() -> Value {
+    object(
+        serde_json::json!({
+            "stored": { "type": "boolean" },
+            "replaced": { "type": "boolean" },
+        }),
+        &["stored", "replaced"],
     )
 }
 

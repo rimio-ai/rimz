@@ -1338,12 +1338,13 @@ fn a_staged_seat_loads_the_board_tools_up_front_and_no_other_launch_is_served_th
     let board = ["--always", "rimz-blackboard"].map(str::to_owned);
     let up_front = |args: Vec<String>| serde_json::json!([args, board.to_vec()].concat());
     let listed: Vec<&str> = Capability::LISTED.map(Capability::name).into();
+    let with_board: Vec<&str> = listed.iter().copied().chain(["rimz-blackboard"]).collect();
     for (request, always_load, args) in [
-        (seat("claude", None), None, up_front(only(&[]))),
+        (seat("claude", None), None, up_front(only(&with_board))),
         (
             seat("claude", Some(&["rimz:deferred"])),
             None,
-            up_front(only(&[])),
+            up_front(only(&with_board)),
         ),
         (
             seat(
@@ -1351,7 +1352,7 @@ fn a_staged_seat_loads_the_board_tools_up_front_and_no_other_launch_is_served_th
                 Some(&["rimz:deferred", "rimz-blackboard:deferred"]),
             ),
             None,
-            up_front(only(&[])),
+            up_front(only(&with_board)),
         ),
         (
             seat("claude", Some(&["rimz-lsp"])),
@@ -1366,7 +1367,7 @@ fn a_staged_seat_loads_the_board_tools_up_front_and_no_other_launch_is_served_th
         (
             on_team(launch("claude", None, &[]), Some("staged")),
             None,
-            up_front(only(&[])),
+            up_front(only(&with_board)),
         ),
     ] {
         assert_eq!(
@@ -1810,6 +1811,38 @@ fn claude_marks_it_cannot_apply_reach_explain_and_never_warn() {
         [
             "the mcps entry `rimz-lsp:always` is not applied: Claude's code mode offers the model only REPL and Poll, so no MCP tool loads up front",
             "the `always` load a staged team's role seat gives `rimz-blackboard` is not applied: Claude's code mode offers the model only REPL and Poll, so no MCP tool loads up front",
+        ]
+    );
+
+    let schema = serde_json::json!({"type": "object", "required": ["verdict"]})
+        .as_object()
+        .cloned()
+        .unwrap();
+    crate::store::call::create(
+        &room.state,
+        &crate::store::call::CallRecord {
+            launch_id: "launch-coded-schema".into(),
+            seats: Vec::new(),
+            stay: false,
+            rest_secs: None,
+            rest_booked_at: None,
+            schema: Some(schema),
+            created_at: jiff::Timestamp::now(),
+            deadline: None,
+            answer: None,
+            asked: None,
+            timed_out_at: None,
+        },
+    )
+    .unwrap();
+    let mut coded_schema = launch("claude", Some(&[]), &[]);
+    coded_schema.identity.launch_id = Some("launch-coded-schema".into());
+    coded_schema.identity.params.code_mode = Some(true);
+    let plan = room.compile(&switches(true, true), &coded_schema);
+    assert_eq!(
+        unapplied(&plan),
+        [
+            "the `always` load a launch with an answer schema gives `rimz-submit` is not applied: Claude's code mode offers the model only REPL and Poll, so no MCP tool loads up front",
         ]
     );
 }
@@ -3829,6 +3862,154 @@ fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask
             (native(&plan, "claude").1, messages(&plan).len()),
             (true, warned),
             "{tools}"
+        );
+    }
+}
+
+/// A launch whose call record carries a `schema` is served `rimz-submit` up front on a fresh
+/// launch and on a resume, even with lists that name no RimZ group at all; launches without a
+/// schema record (none, timeout-only, fork with a new launch id, or a torn record) never get it
+/// and do not fail compile. The Answer reminder section names the `submit` tool alone when
+/// served and `rimz submit` alone when not.
+#[test]
+fn a_schema_launch_is_served_submit_up_front_and_its_reminder_names_only_the_way_it_has() {
+    use crate::mcp::catalog::Capability;
+    let room = Room::new();
+    let on = switches(true, true);
+    let off = switches(true, false);
+    let schema = serde_json::json!({"type": "object", "required": ["verdict"]})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let now = jiff::Timestamp::now();
+    let with_schema = crate::store::call::CallRecord {
+        launch_id: "launch-schema".into(),
+        seats: Vec::new(),
+        stay: false,
+        rest_secs: None,
+        rest_booked_at: None,
+        schema: Some(schema.clone()),
+        created_at: now,
+        deadline: None,
+        answer: None,
+        asked: None,
+        timed_out_at: None,
+    };
+    crate::store::call::create(&room.state, &with_schema).unwrap();
+    let timeout_only = crate::store::call::CallRecord {
+        launch_id: "launch-timeout-only".into(),
+        schema: None,
+        deadline: Some(now + std::time::Duration::from_secs(600)),
+        ..with_schema.clone()
+    };
+    crate::store::call::create(&room.state, &timeout_only).unwrap();
+    std::fs::write(
+        room.state.calls_dir.join("launch-torn.json"),
+        b"{\"launch_id\":",
+    )
+    .unwrap();
+
+    // Fresh launch with empty mcps list still serves rimz-submit up front and names `submit` alone.
+    let mut fresh = launch("claude", Some(&[]), &[]);
+    fresh.identity.launch_id = Some("launch-schema".into());
+    fresh.reminder_section = Some(crate::harness::launch_reminders::answer_section(&schema));
+    let plan = room.compile(&on, &fresh);
+    assert_eq!(plan.mcp_capabilities, vec![Capability::Submit]);
+    let (entry, _) = claude_entry(&plan.process().provider_argv).expect("rimz server entry");
+    assert_eq!(
+        entry["args"],
+        serde_json::json!([
+            "mcp",
+            "serve",
+            "--only",
+            "rimz-submit",
+            "--always",
+            "rimz-submit"
+        ])
+    );
+    let reminder = &plan.process().reminder;
+    assert!(
+        reminder.contains("the `submit` tool") && !reminder.contains("rimz submit"),
+        "served Answer reminder names the tool alone: {reminder}"
+    );
+
+    // Resume keeps the launch id and so keeps rimz-submit up front even with mcps = [].
+    let mut resumed = request(
+        "claude",
+        ExecAction::Resume {
+            session_id: "sess-1".into(),
+            extra_args: Vec::new(),
+        },
+    );
+    resumed.mcps = Some(Vec::new());
+    resumed.identity.launch_id = Some("launch-schema".into());
+    let plan = room.compile(&on, &resumed);
+    assert_eq!(plan.mcp_capabilities, vec![Capability::Submit]);
+
+    // Server off: not served rimz-submit, Answer reminder names `rimz submit` alone.
+    let plan = room.compile(&off, &fresh);
+    assert!(plan.mcp_capabilities.is_empty());
+    let reminder = &plan.process().reminder;
+    assert!(
+        reminder.contains("`rimz submit '<answer>'`")
+            && !reminder.contains("the `submit` tool")
+            && !reminder.contains("later `submit`"),
+        "unserved Answer reminder names the command alone: {reminder}"
+    );
+
+    // Kind without MCP server: Answer reminder names `rimz submit` alone.
+    let mut no_mcp = launch("qwen", None, &[]);
+    no_mcp.identity.launch_id = Some("launch-schema".into());
+    no_mcp.reminder_section = Some(crate::harness::launch_reminders::answer_section(&schema));
+    let plan = room.compile(&on, &no_mcp);
+    assert!(plan.mcp_capabilities.is_empty());
+    let reminder = &plan.process().reminder;
+    assert!(
+        reminder.contains("`rimz submit '<answer>'`") && !reminder.contains("the `submit` tool"),
+        "non-MCP kind Answer reminder names the command alone: {reminder}"
+    );
+
+    // A staged team's role seat that also carries an answer schema is served both rimz-blackboard
+    // and rimz-submit up front, even with mcps = [].
+    let mut seated_schema = seat("claude", Some(&[]));
+    seated_schema.identity.launch_id = Some("launch-schema".into());
+    let plan = room.compile_config(&teams(true, true), &seated_schema, Isolation::Host);
+    assert_eq!(
+        plan.mcp_capabilities,
+        vec![Capability::Blackboard, Capability::Submit]
+    );
+    let (entry, _) = claude_entry(&plan.process().provider_argv).expect("rimz server entry");
+    assert_eq!(
+        entry["args"],
+        serde_json::json!([
+            "mcp",
+            "serve",
+            "--only",
+            "rimz-blackboard",
+            "--only",
+            "rimz-submit",
+            "--always",
+            "rimz-blackboard",
+            "--always",
+            "rimz-submit"
+        ])
+    );
+
+    // Launches with no schema record (none, timeout-only, fork new id, torn record) never get it
+    // and never fail compile.
+    for id in [
+        None,
+        Some("launch-timeout-only"),
+        Some("launch-fork-new"),
+        Some("launch-torn"),
+    ] {
+        let mut req = launch("claude", Some(&[]), &[]);
+        req.identity.launch_id = id.map(str::to_owned);
+        let plan = room.compile(&on, &req);
+        assert!(
+            !plan.mcp_capabilities.contains(&Capability::Submit),
+            "launch {id:?} must not serve rimz-submit: {:?}",
+            plan.mcp_capabilities
         );
     }
 }

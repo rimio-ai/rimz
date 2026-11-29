@@ -1,0 +1,1 @@
+Hand in your structured answer for the `schema` in your launch reminder. RimZ checks `answer` against that schema: a misfit fails naming the first mismatch and stores nothing; a fitting answer is stored as this task's result in place of your last message once your turn ends. Calling `submit` again replaces the earlier answer (`replaced: true`).
