@@ -785,8 +785,8 @@ fn terminal_turn_error(
 
 /// How a turn came to rest when the lifecycle state machine never saw its end,
 /// or `None` when no marker applies. Reads `AgentContext::resting_marker`
-/// (`NativeWait` at `wait_observed_at` while it postdates `wait_released_at`
-/// and any stored `settle`, otherwise the stored `settle`): the marker must
+/// (`NativeWait` at `wait_observed_at` when `settle` is absent or earlier than
+/// it, otherwise the stored `settle`): the marker must
 /// postdate the agent's `last_activity`, and the row's status must admit the
 /// outcome: only a `running` row can complete, propose a plan, or open a
 /// native wait, while an interruption also settles a `waiting` row whose

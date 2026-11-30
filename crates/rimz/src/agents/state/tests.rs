@@ -3485,21 +3485,18 @@ fn wait_observed_at_resting_marker_precedence_and_admission() {
     assert!(running.is_awaiting_input());
     assert_eq!(running.effective_status(ts(2_000)), AgentStatus::Waiting);
 
-    // Ignored when wait_released_at >= wait_observed_at; stands when earlier.
-    let earlier_release = make_ctx(Some(1_500), Some(1_499), None);
-    assert_eq!(
-        settled_outcome(AgentStatus::Running, Some(&earlier_release), ts(1_000)),
-        Some(TurnSettleOutcome::NativeWait)
-    );
-    for released in [1_500, 1_501] {
+    // Stands regardless of wait_released_at (earlier, equal, or later):
+    // releases clear wait_observed_at at the write instead of vetoing reads.
+    for released in [1_499, 1_500, 1_501] {
         let ctx = make_ctx(Some(1_500), Some(released), None);
         assert_eq!(
             settled_outcome(AgentStatus::Running, Some(&ctx), ts(1_000)),
-            None,
-            "release at {released} must outrank wait_observed_at 1500"
+            Some(TurnSettleOutcome::NativeWait),
+            "release at {released} must not veto wait_observed_at 1500"
         );
         running.context = Some(ctx);
-        assert!(!running.is_awaiting_input());
+        assert!(running.is_awaiting_input());
+        assert_eq!(running.effective_status(ts(2_000)), AgentStatus::Waiting);
     }
 
     // Beats an earlier settle; loses to a settle at the same or a later instant.

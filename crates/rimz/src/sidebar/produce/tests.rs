@@ -862,6 +862,133 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
 }
 
 #[test]
+fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
+    let stall = default_stall_secs();
+    let stall_u32 = u32::try_from(stall).unwrap();
+    let t1 = fixed_epoch();
+    let t2 = t1 + Duration::from_secs(5);
+    let t3 = t2 + Duration::from_secs(5);
+    let after_false_release_window = t2 + Duration::from_secs(stall);
+    let parent_pane = test_support::pane("1", Some("claude"), Some("/repo/main"));
+    let child_pane = test_support::pane("2", Some("cursor-agent"), Some("/repo/main"));
+    let mut parent = agent("claude", "parent-session", t1);
+    parent.status = AgentStatus::Idle;
+    parent.pane = Some(parent_pane.clone());
+    parent.worktree_path = Some("/repo/main".to_owned());
+
+    let mut child = cursor_durable_root(&child_pane, "cursor-child", t1, stall);
+    child.name = Some("calm-lark".to_owned());
+    child.parent_agent_id = Some(parent.agent_id.clone());
+    child.parent_agent_kind = Some(parent.kind.clone());
+    child.launch_depth = Some(1);
+    child.prompt = Some("check".to_owned());
+
+    let mut rig = ProducerWaitRig::new(vec![parent_pane, child_pane]);
+    let mut run = RunRecord::new(
+        rig.workspace.clone(),
+        child.kind.clone(),
+        PermissionMode::Auto,
+        "check".to_owned(),
+        "/repo/main".into(),
+    );
+    run.subagent = true;
+    run.status = RunStatus::Running;
+    run.agent_id = Some(child.agent_id.clone());
+    run.agent_name = Some("calm-lark".to_owned());
+
+    let wait_obs = cursor_observation("cursor-child", t1, stall, AgentStatus::Waiting);
+    let wait_at = wait_obs.last_activity;
+
+    // Pass 1: open wait observed at `wait_at`.
+    rig.pass(
+        vec![parent.clone(), child.clone()],
+        vec![wait_obs.clone()],
+        t1,
+    );
+
+    // Pass 2: discovery misses the wait for one pass in the probed workspace;
+    // Rule 3 stamps a false release at `t2` and clears `wait_observed_at`.
+    let during_miss = rig.pass(vec![parent.clone(), child.clone()], Vec::new(), t2);
+    let nested_miss = row_by_id(&during_miss, "parent-session")
+        .as_agent()
+        .expect("parent card")
+        .sub_agents
+        .iter()
+        .find(|entry| entry.id == "cursor-child")
+        .expect("launched child nested under parent");
+    assert_eq!(
+        (nested_miss.status, nested_miss.stalled),
+        (AgentStatus::Running, false)
+    );
+    assert!(
+        unnoticed_stall(&run, &during_miss.agents, t2, stall_u32, |_| {
+            Continuation::Off
+        })
+        .is_none(),
+        "false release restarts the silence clock on the missed pass"
+    );
+
+    // Pass 3: discovery reports the same open wait at the same `wait_at`
+    // (`wait_at < t2 < t3`). The child must read waiting again and never stall
+    // even once the false release's silence window expires.
+    let rediscovered = rig.pass(vec![parent.clone(), child.clone()], vec![wait_obs], t3);
+    let parent_rediscovered = row_by_id(&rediscovered, "parent-session")
+        .as_agent()
+        .expect("parent card");
+    let nested_rediscovered = parent_rediscovered
+        .sub_agents
+        .iter()
+        .find(|entry| entry.id == "cursor-child")
+        .expect("launched child nested under parent");
+    let spawner_stall = unnoticed_stall(
+        &run,
+        &rediscovered.agents,
+        after_false_release_window,
+        stall_u32,
+        |_| Continuation::Off,
+    )
+    .is_some();
+    let mut helper_agents = vec![parent, child];
+    crate::store::agent_context::attach_rest_certificates(&rig.runtime, helper_agents.iter_mut());
+    let helper_stall = unnoticed_stall(
+        &run,
+        &helper_agents,
+        after_false_release_window,
+        stall_u32,
+        |_| Continuation::Off,
+    )
+    .is_some();
+    assert_eq!(
+        (
+            nested_rediscovered.status,
+            nested_rediscovered.stalled,
+            parent_rediscovered
+                .delegated_wait
+                .as_ref()
+                .map(|wait| wait.child_id.as_str()),
+            spawner_stall,
+            helper_stall,
+        ),
+        (
+            AgentStatus::Waiting,
+            false,
+            Some("cursor-child"),
+            false,
+            false,
+        ),
+        "rediscovered Cursor child wait after a missed probe must read waiting without stalling in sidebar, parent rollup, spawner, and helper"
+    );
+    assert_eq!(parent_rediscovered.status, AgentStatus::Waiting);
+    assert_eq!(
+        parent_rediscovered
+            .delegated_wait
+            .as_ref()
+            .map(|wait| wait.start),
+        Some(crate::agents::DelegatedWaitStart::Refreshed(wait_at)),
+    );
+}
+
+#[test]
 fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
     let stall = default_stall_secs();
     let t0 = fixed_epoch();
@@ -1340,7 +1467,6 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     let t3 = t2 + Duration::from_secs(5);
     let t4 = t3 + Duration::from_secs(5);
     let t5 = t4 + Duration::from_secs(5);
-    let t6 = t5 + Duration::from_secs(5);
     let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
     let durable = cursor_durable_root(&pane, "cursor-wake", t0, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
@@ -1418,9 +1544,12 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     );
 
     // Rule 3 when wait_released_at already postdates the release pass:
-    // - with wait_observed_at still set, clears it (preserving newer release) and posts one wake;
+    // - a pass at or before wait_released_at skips writing wait_observed_at (Rule 1 exception);
+    // - with wait_observed_at set by a pass after wait_released_at, an earlier-clocked release
+    //   pass still clears it (preserving newer release) and posts one wake;
     // - when wait_observed_at is already cleared too, writes nothing and posts no wake.
     let newer = t4 + Duration::from_secs(60);
+    let after_newer = newer + Duration::from_secs(5);
     assert!(
         crate::store::agent_context::record_wait_release(
             &rig.runtime,
@@ -1440,10 +1569,24 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
         )],
         t3,
     );
+    assert!(
+        drain(&listener).is_empty(),
+        "pass at or before stored wait_released_at skips wait_observed_at write and posts no wake"
+    );
+    rig.pass(
+        vec![durable.clone()],
+        vec![cursor_observation(
+            "cursor-wake",
+            t3,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        after_newer,
+    );
     assert_eq!(
         drain(&listener).len(),
         1,
-        "recording wait_observed_at posts one wake"
+        "recording wait_observed_at after wait_released_at posts one wake"
     );
     rig.pass(vec![durable.clone()], Vec::new(), t4);
     assert_eq!(
@@ -1475,6 +1618,8 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     );
 
     // Failed sidecar write -> no wake.
+    let t5_after_newer = after_newer + Duration::from_secs(5);
+    let t6_after_newer = t5_after_newer + Duration::from_secs(5);
     rig.pass(
         vec![durable.clone()],
         vec![cursor_observation(
@@ -1483,16 +1628,71 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
             stall,
             AgentStatus::Waiting,
         )],
-        t5,
+        t5_after_newer,
     );
     assert_eq!(drain(&listener).len(), 1);
     std::fs::remove_dir_all(&rig.runtime.agent_context_dir).unwrap();
     std::fs::write(&rig.runtime.agent_context_dir, b"not a directory").unwrap();
-    rig.pass(vec![durable], Vec::new(), t6);
+    rig.pass(vec![durable], Vec::new(), t6_after_newer);
     assert!(
         drain(&listener).is_empty(),
         "failed sidecar write must post no wake"
     );
+}
+
+#[test]
+fn open_wait_skips_write_while_release_postdates_pass_then_records_on_later_pass() {
+    let stall = default_stall_secs();
+    let t0 = fixed_epoch();
+    let t1 = t0 + Duration::from_secs(5);
+    let t2 = t1 + Duration::from_secs(5);
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-raced-release", t0, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    // A release stamped at `t1` (for example a settle-driven clear that landed
+    // after `t0` sampled its pre-probe clock) holds `wait_released_at = Some(t1)`.
+    assert!(
+        crate::store::agent_context::record_wait_release(
+            &rig.runtime,
+            "cursor",
+            "cursor-raced-release",
+            t1,
+        )
+        .unwrap()
+    );
+    let sidecar_path =
+        crate::store::agent_context::path_for(&rig.runtime, "cursor", "cursor-raced-release");
+    let before_bytes = std::fs::read(&sidecar_path).unwrap();
+    let before_stamp = FileStamp::from_metadata(&std::fs::metadata(&sidecar_path).unwrap());
+
+    let wait_obs = cursor_observation("cursor-raced-release", t0, stall, AgentStatus::Waiting);
+    let wait_at = wait_obs.last_activity;
+
+    // Passes at `t0 < t1` and `t1 == t1` leave `wait_observed_at` unset without
+    // touching the sidecar bytes or stamp.
+    for pass_at in [t0, t1] {
+        rig.pass(vec![durable.clone()], vec![wait_obs.clone()], pass_at);
+        let record =
+            crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-raced-release")
+                .unwrap();
+        assert_eq!(record.context.wait_observed_at, None);
+        assert_eq!(record.context.wait_released_at, Some(t1));
+        assert_eq!(std::fs::read(&sidecar_path).unwrap(), before_bytes);
+        assert_eq!(
+            FileStamp::from_metadata(&std::fs::metadata(&sidecar_path).unwrap()),
+            before_stamp
+        );
+    }
+
+    // The next pass at `t2 > t1` (whose probe read strictly follows the release)
+    // records `wait_observed_at` even though `wait_at < t1`.
+    rig.pass(vec![durable], vec![wait_obs], t2);
+    let after =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-raced-release")
+            .unwrap();
+    assert_eq!(after.context.wait_observed_at, Some(wait_at));
+    assert_eq!(after.context.wait_released_at, Some(t1));
 }
 
 #[test]
@@ -1551,7 +1751,8 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
             &rig.runtime,
             "cursor",
             "idle-main",
-            Some(wait_v2)
+            Some(wait_v2),
+            t1,
         )
         .unwrap()
     );
@@ -1560,7 +1761,8 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
             &rig.runtime,
             "cursor",
             "running-other",
-            Some(wait_v2)
+            Some(wait_v2),
+            t1,
         )
         .unwrap()
     );

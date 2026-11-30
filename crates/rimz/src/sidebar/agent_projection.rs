@@ -379,7 +379,8 @@ pub(super) fn probe(
 ///
 /// 1. For each `Waiting` lifecycle observation whose `(kind, session_id)` has
 ///    a live row (`ended_at.is_none()`), converge `wait_observed_at` to the
-///    observation's `last_activity` (no-op when already equal).
+///    observation's `last_activity` (no-op when already equal, or when the
+///    stored `wait_released_at` is at or after the pre-probe pass clock `now`).
 /// 2. For each wait watched on this producer's previous pass whose probed
 ///    `(kind, workspace)` no longer reports it `Waiting`, stamp
 ///    `wait_released_at` at `now` and clear `wait_observed_at` in one write,
@@ -420,6 +421,7 @@ pub(super) fn reconcile_observed_waits(
             kind.as_str(),
             session_id.as_str(),
             Some(wait_at),
+            now,
         ) {
             Ok(wrote) => wrote_any |= wrote,
             Err(err) => {
@@ -477,6 +479,7 @@ pub(super) fn reconcile_observed_waits(
                 agent.kind.as_str(),
                 agent.agent_id.as_str(),
                 None,
+                now,
             ) {
                 Ok(wrote) => wrote_any |= wrote,
                 Err(err) => {

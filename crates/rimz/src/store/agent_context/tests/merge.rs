@@ -1574,7 +1574,7 @@ fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing
 
     // Rule 3: release clears wait_observed_at in the same write, even when
     // wait_released_at is already at or after released_at.
-    assert!(record_wait_observed(&rt2, "cursor", "existing", Some(ts(410))).unwrap());
+    assert!(record_wait_observed(&rt2, "cursor", "existing", Some(ts(410)), ts(410)).unwrap());
     assert!(
         record_wait_release(&rt2, "cursor", "existing", ts(350)).unwrap(),
         "clearing wait_observed_at under an already-newer wait_released_at must still write"
@@ -1612,11 +1612,11 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
     let (_dir, rt) = runtime();
 
     // Clearing a missing sidecar is a no-op and creates nothing.
-    assert!(!record_wait_observed(&rt, "cursor", "fresh", None).unwrap());
+    assert!(!record_wait_observed(&rt, "cursor", "fresh", None, ts(200)).unwrap());
     assert!(read_one(&rt, "cursor", "fresh").is_none());
 
     // Setting creates a minimal sidecar; repeating the same stamp is a byte-identical no-op.
-    assert!(record_wait_observed(&rt, "cursor", "fresh", Some(ts(200))).unwrap());
+    assert!(record_wait_observed(&rt, "cursor", "fresh", Some(ts(200)), ts(200)).unwrap());
     let created = read_one(&rt, "cursor", "fresh").expect("minimal sidecar written");
     assert_eq!(created.context.source, "cursor");
     assert_eq!(created.context.observed_at, ts(200));
@@ -1627,7 +1627,7 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
     let stamp =
         crate::disk::parse_cache::FileStamp::from_metadata(&std::fs::metadata(&path).unwrap());
     let bytes = std::fs::read(&path).unwrap();
-    assert!(!record_wait_observed(&rt, "cursor", "fresh", Some(ts(200))).unwrap());
+    assert!(!record_wait_observed(&rt, "cursor", "fresh", Some(ts(200)), ts(210)).unwrap());
     assert_eq!(
         crate::disk::parse_cache::FileStamp::from_metadata(&std::fs::metadata(&path).unwrap()),
         stamp
@@ -1646,17 +1646,189 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
     write_record(&rt2, &seed).unwrap();
     let before = read_one(&rt2, "cursor", "existing").unwrap();
 
-    assert!(record_wait_observed(&rt2, "cursor", "existing", Some(ts(250))).unwrap());
+    // Rule 1 exception: a pass at or before wait_released_at leaves wait_observed_at
+    // untouched (both via cache and locked write), and a later pass records it even
+    // when the observation's own timestamp predates wait_released_at.
+    let existing_path = path_for(&rt2, "cursor", "existing");
+    let existing_stamp = crate::disk::parse_cache::FileStamp::from_metadata(
+        &std::fs::metadata(&existing_path).unwrap(),
+    );
+    let existing_bytes = std::fs::read(&existing_path).unwrap();
+    for pass_at in [ts(140), ts(150)] {
+        assert!(
+            !record_wait_observed(&rt2, "cursor", "existing", Some(ts(120)), pass_at).unwrap(),
+            "pass at {pass_at} must not record wait_observed_at when wait_released_at is 150"
+        );
+    }
+    assert_eq!(
+        crate::disk::parse_cache::FileStamp::from_metadata(
+            &std::fs::metadata(&existing_path).unwrap(),
+        ),
+        existing_stamp
+    );
+    assert_eq!(std::fs::read(&existing_path).unwrap(), existing_bytes);
+    assert_eq!(read_one(&rt2, "cursor", "existing").unwrap(), before);
+
+    assert!(record_wait_observed(&rt2, "cursor", "existing", Some(ts(120)), ts(151)).unwrap());
     let after_set = read_one(&rt2, "cursor", "existing").unwrap();
     let mut expected = before.clone();
-    expected.context.wait_observed_at = Some(ts(250));
+    expected.context.wait_observed_at = Some(ts(120));
     assert_eq!(after_set, expected);
 
     // Clearing removes only wait_observed_at and leaves wait_released_at untouched.
-    assert!(record_wait_observed(&rt2, "cursor", "existing", None).unwrap());
+    assert!(record_wait_observed(&rt2, "cursor", "existing", None, ts(160)).unwrap());
     let after_clear = read_one(&rt2, "cursor", "existing").unwrap();
     assert_eq!(after_clear, before);
-    assert!(!record_wait_observed(&rt2, "cursor", "existing", None).unwrap());
+    assert!(!record_wait_observed(&rt2, "cursor", "existing", None, ts(160)).unwrap());
+}
+
+#[test]
+fn waiting_settle_release_clears_wait_observed_at_across_write_shapes() {
+    let cases: [(&str, &str, TurnSettleOutcome, Timestamp, TimedSidecarWrite); 6] = [
+        (
+            "local_patch_clear",
+            "droid",
+            TurnSettleOutcome::NativeWait,
+            ts(300),
+            |rt, kind, id, at| {
+                merge_local_context(
+                    rt,
+                    spec(kind),
+                    id,
+                    local_settle_refresh(FieldPatch::Clear),
+                    at,
+                )
+                .unwrap();
+            },
+        ),
+        (
+            "whole_record_drop",
+            "antigravity",
+            TurnSettleOutcome::NativeWait,
+            ts(310),
+            |rt, kind, id, at| {
+                write(rt, kind, id, &AgentContext::new(kind, at), None, false).unwrap();
+            },
+        ),
+        (
+            "local_patch_replaced_non_waiting",
+            "codex",
+            TurnSettleOutcome::PlanProposed,
+            ts(320),
+            |rt, kind, id, at| {
+                let patch =
+                    FieldPatch::Set(TurnSettle::new(ts(250), TurnSettleOutcome::Interrupted));
+                merge_local_context(rt, spec(kind), id, local_settle_refresh(patch), at).unwrap();
+            },
+        ),
+        (
+            "observed_merge_replaced_non_waiting",
+            "codex",
+            TurnSettleOutcome::NativeWait,
+            ts(330),
+            |rt, kind, id, at| {
+                merge_observed(
+                    rt,
+                    kind,
+                    id,
+                    AgentContext {
+                        settle: Some(TurnSettle::new(ts(210), TurnSettleOutcome::Interrupted)),
+                        ..AgentContext::new(kind, at)
+                    },
+                )
+                .unwrap();
+            },
+        ),
+        (
+            "mod_reading_replaced_non_waiting",
+            "claude",
+            TurnSettleOutcome::NativeWait,
+            ts(335),
+            |rt, kind, id, at| {
+                merge_mod_reading(
+                    rt,
+                    kind,
+                    id,
+                    AgentContext {
+                        settle: Some(TurnSettle::new(ts(220), TurnSettleOutcome::Interrupted)),
+                        ..AgentContext::new(kind, at)
+                    },
+                    None,
+                )
+                .unwrap();
+            },
+        ),
+        (
+            "custom_update_record_clear",
+            "codex",
+            TurnSettleOutcome::NativeWait,
+            ts(340),
+            |rt, kind, id, at| {
+                update_record(rt, kind, id, at, |record, _| {
+                    record.context.settle = None;
+                    record.context.observed_at = at;
+                    true
+                })
+                .unwrap();
+            },
+        ),
+    ];
+
+    let actual: Vec<(&str, Option<Timestamp>, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, kind, outcome, release_at, release)| {
+            let (_dir, rt) = runtime();
+            let waiting = local_settle_refresh(FieldPatch::Set(TurnSettle::new(ts(100), outcome)));
+            merge_local_context(&rt, spec(kind), name, waiting, ts(100)).unwrap();
+            assert!(record_wait_observed(&rt, kind, name, Some(ts(100)), ts(150)).unwrap());
+            release(&rt, kind, name, release_at);
+            let ctx = read_one(&rt, kind, name)
+                .expect("sidecar record should exist")
+                .context;
+            (name, ctx.wait_released_at, ctx.wait_observed_at)
+        })
+        .collect();
+    let expected: Vec<(&str, Option<Timestamp>, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, _, _, release_at, _)| (name, Some(release_at), None))
+        .collect();
+    assert_eq!(actual, expected);
+
+    // Negative controls: refreshing a waiting settle in place or clearing a
+    // non-waiting settle leaves wait_observed_at intact and stamps no release.
+    let (_dir, rt) = runtime();
+    let wait_1 = local_settle_refresh(FieldPatch::Set(TurnSettle::new(
+        ts(100),
+        TurnSettleOutcome::NativeWait,
+    )));
+    merge_local_context(&rt, spec("droid"), "in-place", wait_1, ts(100)).unwrap();
+    assert!(record_wait_observed(&rt, "droid", "in-place", Some(ts(100)), ts(120)).unwrap());
+    let wait_2 = local_settle_refresh(FieldPatch::Set(TurnSettle::new(
+        ts(150),
+        TurnSettleOutcome::NativeWait,
+    )));
+    merge_local_context(&rt, spec("droid"), "in-place", wait_2, ts(150)).unwrap();
+    let refreshed = read_one(&rt, "droid", "in-place").unwrap().context;
+    assert_eq!(refreshed.wait_released_at, None);
+    assert_eq!(refreshed.wait_observed_at, Some(ts(100)));
+
+    let complete = local_settle_refresh(FieldPatch::Set(TurnSettle::new(
+        ts(100),
+        TurnSettleOutcome::Complete,
+    )));
+    merge_local_context(&rt, spec("codex"), "non-wait", complete, ts(100)).unwrap();
+    assert!(record_wait_observed(&rt, "codex", "non-wait", Some(ts(120)), ts(120)).unwrap());
+    merge_local_context(
+        &rt,
+        spec("codex"),
+        "non-wait",
+        local_settle_refresh(FieldPatch::Clear),
+        ts(200),
+    )
+    .unwrap();
+    let cleared_non_wait = read_one(&rt, "codex", "non-wait").unwrap().context;
+    assert_eq!(cleared_non_wait.wait_released_at, None);
+    assert_eq!(cleared_non_wait.wait_observed_at, Some(ts(120)));
 }
 
 #[test]
@@ -1739,7 +1911,7 @@ fn later_writes_preserve_wait_observed_at_across_write_shapes() {
         .iter()
         .map(|&(name, kind, follow_up)| {
             let (_dir, rt) = runtime();
-            assert!(record_wait_observed(&rt, kind, name, Some(ts(300))).unwrap());
+            assert!(record_wait_observed(&rt, kind, name, Some(ts(300)), ts(300)).unwrap());
             follow_up(&rt, kind, name, ts(450));
             let observed = read_one(&rt, kind, name)
                 .expect("sidecar record should exist")
