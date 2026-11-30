@@ -4503,12 +4503,34 @@ fn join_on_a_shell_answers_its_outcome_and_no_message_comes() {
     );
 }
 
-/// Every process `pids` names (as a command wrote them, space separated) is gone or a zombie
-/// within the reply deadline.
+/// The two pids a command writes to `pids` (space separated), once the file names both: its
+/// redirect creates the file empty before the write.
 #[cfg(target_os = "linux")]
-fn assert_processes_gone(pids: &std::path::Path) {
+fn written_pids(pids: &std::path::Path) -> Vec<String> {
     let deadline = Instant::now() + REPLY_DEADLINE;
-    for pid in std::fs::read_to_string(pids).unwrap().split_whitespace() {
+    loop {
+        let written: Vec<String> = std::fs::read_to_string(pids)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if written.len() == 2 {
+            return written;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the command never wrote its pids to {}",
+            pids.display()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Every process in `pids` is gone or a zombie within the reply deadline.
+#[cfg(target_os = "linux")]
+fn assert_processes_gone(pids: &[String]) {
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    for pid in pids {
         let stat = format!("/proc/{pid}/stat");
         let running = || {
             std::fs::read_to_string(&stat).is_ok_and(|stat| {
@@ -4557,7 +4579,12 @@ fn a_shell_past_its_timeout_is_killed_whole_and_reads_timed_out() {
         env.record(&env.project_root);
         env.install_agent_hooks("claude");
         crate::common::wait::register_calling_agent(&env);
-        let mut server = serve_as_agent(&env);
+        let before_kill = crate::common::DeliveryRendezvous::new(&env, "before-kill");
+        let mut serve = crate::common::wait::agent_wait(&env);
+        serve
+            .args(["mcp", "serve"])
+            .env("RIMZ_TEST_CHECK_BEFORE_TIMEOUT_KILL", &before_kill.path);
+        let mut server = McpServer::spawn(serve);
         server.initialize();
         let pids = env.home_root.join("timed-out.pids");
         let command = format!(
@@ -4572,8 +4599,13 @@ fn a_shell_past_its_timeout_is_killed_whole_and_reads_timed_out() {
         assert!(!is_error, "{start}");
         let id = start["id"].as_str().unwrap().to_owned();
         let name = id.strip_prefix("shell:").unwrap().to_owned();
+        let mut held = before_kill
+            .arrive_timeout(REPLY_DEADLINE)
+            .expect("the timeout never came");
+        let written = written_pids(&pids);
+        held.write_all(&[0]).unwrap();
         wait_for_row_gone(&env, &name);
-        assert_processes_gone(&pids);
+        assert_processes_gone(&written);
         // The fire consumes the row before it appends the history `join` answers from.
         let deadline = Instant::now() + REPLY_DEADLINE;
         let joined = loop {
@@ -4633,11 +4665,12 @@ fn check_in_and_stop_work_on_a_shell_with_a_timeout() {
         assert!(Instant::now() < deadline, "no check-in came");
         std::thread::sleep(Duration::from_millis(50));
     }
+    let written = written_pids(&pids);
     let (stopped, is_error) = server.answer(2, "stop", json!({"id": id}));
     assert!(!is_error, "{stopped}");
     assert_eq!(stopped, json!({"id": id, "status": "stopped"}));
     wait_for_row_gone(&env, &name);
-    assert_processes_gone(&pids);
+    assert_processes_gone(&written);
     let messages = all_messages(&env);
     let [checkin] = messages.as_slice() else {
         panic!("only the check-in: {messages:?}");
@@ -4783,6 +4816,7 @@ fn a_cli_shell_takes_input_and_a_timeout() {
         seen.display(),
         pids.display()
     );
+    let before_kill = crate::common::DeliveryRendezvous::new(&env, "before-kill");
     let armed = crate::common::wait::agent_wait(&env)
         .args([
             "shell",
@@ -4794,6 +4828,7 @@ fn a_cli_shell_takes_input_and_a_timeout() {
             "--",
         ])
         .arg(&command)
+        .env("RIMZ_TEST_CHECK_BEFORE_TIMEOUT_KILL", &before_kill.path)
         .output()
         .unwrap();
     assert!(armed.status.success(), "{armed:?}");
@@ -4802,8 +4837,13 @@ fn a_cli_shell_takes_input_and_a_timeout() {
         .as_str()
         .expect("the shell's name")
         .to_owned();
+    let mut held = before_kill
+        .arrive_timeout(REPLY_DEADLINE)
+        .expect("the timeout never came");
+    let written = written_pids(&pids);
+    held.write_all(&[0]).unwrap();
     wait_for_row_gone(&env, &name);
-    assert_processes_gone(&pids);
+    assert_processes_gone(&written);
     let context: Value =
         serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).expect("context.json");
     assert_eq!(context, json!({"input": {"pr": 1}}));
