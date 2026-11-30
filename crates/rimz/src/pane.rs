@@ -296,6 +296,7 @@ pub fn command_is_launch_chrome(command: &str) -> bool {
             | "park-notice"
             | "stall-notice"
             | "stall-nudge"
+            | "stall-interrupt"
             | "run-timeout"
             | "call-timeout"
             | "orphan-subagent"

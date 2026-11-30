@@ -47,6 +47,7 @@ pub mod signal;
 pub mod soft_compact;
 pub mod spec;
 pub mod spend_ladder;
+pub mod stall_interrupt;
 pub mod stall_notice;
 pub mod stall_nudge;
 pub mod stop_booking;

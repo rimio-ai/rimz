@@ -507,9 +507,7 @@ fn a_hard_request_steers_the_command_into_a_busy_agent_and_continues_it_after() 
         "{kind}"
     );
     assert!(
-        fixture
-            .agent()
-            .ends_turn_for_compaction(jiff::Timestamp::now()),
+        fixture.agent().ends_turn_for_rimz(jiff::Timestamp::now()),
         "{kind}"
     );
     let trace = fixture.trace();
@@ -619,7 +617,7 @@ fn a_hard_request_stops_a_busy_agent_then_types_the_command_and_owes_its_continu
     );
     let row = fixture.agent();
     assert!(
-        row.ends_turn_for_compaction(jiff::Timestamp::now()) && !row.holds_open_turn(),
+        row.ends_turn_for_rimz(jiff::Timestamp::now()) && !row.holds_open_turn(),
         "RimZ's stop is a clean turn end that keeps the debt: {row:?}"
     );
     fixture.compact_and_continue(&continuation, None);
@@ -643,20 +641,12 @@ fn a_hard_request_types_the_command_unseen_stop_and_its_debt_closes_with_the_con
     assert!(escape.is_some() && typed > escape, "{trace:?}");
     assert_eq!(keys_after(&trace, typed.unwrap()), ["13"], "{trace:?}");
     let (_, continuation) = fixture.command_and_continue();
-    assert!(
-        fixture
-            .agent()
-            .ends_turn_for_compaction(jiff::Timestamp::now())
-    );
+    assert!(fixture.agent().ends_turn_for_rimz(jiff::Timestamp::now()));
 
     fixture.end_turn();
     fixture.compact_and_continue(&continuation, None);
     fixture.lifecycle(LifecycleSignal::TurnStarted { turn_id: None });
-    assert!(
-        !fixture
-            .agent()
-            .ends_turn_for_compaction(jiff::Timestamp::now())
-    );
+    assert!(!fixture.agent().ends_turn_for_rimz(jiff::Timestamp::now()));
     let stop = json!({
         "hook_event_name": "Interrupt",
         "session_id": fixture.request.agent_id.as_str(),
@@ -771,11 +761,7 @@ fn a_hard_stop_that_types_nothing_after_its_key_keeps_the_debt_while_its_command
             (MessageStatus::Queued, true),
             "{records:?}"
         );
-        assert!(
-            fixture
-                .agent()
-                .ends_turn_for_compaction(jiff::Timestamp::now())
-        );
+        assert!(fixture.agent().ends_turn_for_rimz(jiff::Timestamp::now()));
     }
 }
 
@@ -1027,11 +1013,7 @@ fn a_hard_request_joins_a_queued_compaction_and_types_it_now() {
             expected.insert(0, (MessageStatus::Canceled, false));
         }
         assert_eq!(continues, expected, "{records:?}");
-        assert!(
-            fixture
-                .agent()
-                .ends_turn_for_compaction(jiff::Timestamp::now())
-        );
+        assert!(fixture.agent().ends_turn_for_rimz(jiff::Timestamp::now()));
         let trace = fixture.trace();
         let typed = trace
             .iter()
@@ -2427,11 +2409,7 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
             (MessageStatus::Sent, MessageStatus::Queued, true)
         );
         assert!(command.premises.is_empty(), "{:?}", command.premises);
-        assert!(
-            fixture
-                .agent()
-                .ends_turn_for_compaction(jiff::Timestamp::now())
-        );
+        assert!(fixture.agent().ends_turn_for_rimz(jiff::Timestamp::now()));
         let stats = fixture.stats();
         assert_eq!(stats["rollup"]["compacts"], 1, "{stats}");
         fixture.lifecycle(LifecycleSignal::Compacting);

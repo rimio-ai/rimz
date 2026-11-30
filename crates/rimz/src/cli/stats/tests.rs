@@ -3255,6 +3255,40 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
         "stall nudges are assist records: {nudges:?}"
     );
     records.extend(nudges.into_iter().map(Result::unwrap));
+    let interrupts = [
+        serde_json::json!({
+            "at": ts(4_175), "assist": "stall_interrupt", "kind": "antigravity",
+            "agent_id": "session-3", "label": "@bold-pillar",
+            "silent_secs": 910, "message_id": "msg_int_1",
+            "outcome": "stop_confirmed",
+        }),
+        serde_json::json!({
+            "at": ts(4_176), "assist": "stall_interrupt", "kind": "codex",
+            "agent_id": "session-4", "label": "@coder",
+            "silent_secs": 920, "message_id": "msg_int_2",
+            "outcome": "stop_not_confirmed",
+        }),
+        serde_json::json!({
+            "at": ts(4_176), "assist": "stall_interrupt", "kind": "codex",
+            "agent_id": "session-4b", "label": "@reviewer",
+            "silent_secs": 925, "message_id": "msg_int_2b",
+            "outcome": { "stopped_not_typed": { "reason": "claim expired; sender gone" } },
+        }),
+        serde_json::json!({
+            "at": ts(4_177), "assist": "stall_interrupt", "kind": "claude",
+            "agent_id": "session-5", "label": "@planner",
+            "silent_secs": 930, "message_id": "msg_int_3",
+            "outcome": { "not_sent": { "reason": "someone is using the receiver's pane" } },
+        }),
+    ]
+    .into_iter()
+    .map(serde_json::from_value::<AssistRecord>)
+    .collect::<Result<Vec<_>, _>>();
+    assert!(
+        interrupts.is_ok(),
+        "stall interrupts are assist records: {interrupts:?}"
+    );
+    records.extend(interrupts.unwrap());
     let stats = AssistStats::from_records("7d", records);
 
     assert_eq!(
@@ -3267,6 +3301,7 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
             link_opens: 1,
             stall_notices: 0,
             stall_nudges: 1,
+            stall_interrupts: 3,
             resident_launches: 0,
             judge_declines: 0,
             model_aliases: 0,
@@ -3301,18 +3336,23 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
                 ("port_forwards", 1),
                 ("link_opens", 1),
                 ("soft_compacts", 1),
-                ("stall_nudges", 1)
+                ("stall_nudges", 1),
+                ("stall_interrupts", 1),
             ]
             .into(),
         }
     );
     assert_eq!(
         stats.events.len(),
-        17,
+        21,
         "every assist outcome stays forensic"
     );
-    assert_eq!(stats.timeline(0, false).0.len(), 11);
-    assert_eq!(stats.timeline(0, true).0.len(), 17);
+    assert_eq!(stats.timeline(0, false).0.len(), 14);
+    assert_eq!(stats.timeline(0, true).0.len(), 21);
+    assert_eq!(
+        serde_json::to_value(&stats.rollup).unwrap()["stall_interrupts"],
+        3
+    );
     assert_eq!(
         serde_json::to_value(&stats.rollup).unwrap()["soft_compacts"],
         2
@@ -3395,11 +3435,48 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
     assert!(lines.iter().any(|line| {
         line.contains("rebirth recovery — 2 agents restored after crash (@coder, @reviewer)")
     }));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("@bold-pillar silent 15m — stall interrupt")),
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|line| {
+        line.contains("@coder silent 15m — stall interrupt (stop not confirmed)")
+    }));
+    assert!(lines.iter().any(|line| {
+        line.contains(
+            "@reviewer silent 15m — stall interrupt (note not typed: claim expired; sender gone)",
+        )
+    }));
+    assert!(lines.iter().any(|line| {
+        line.contains(
+            "@planner silent 15m — stall interrupt not sent (someone is using the receiver's pane)",
+        )
+    }));
     let forensics = stats
         .events
         .iter()
         .map(|event| forensic_line(event, &zone))
         .collect::<Vec<_>>();
+    assert!(
+        forensics.iter().any(|line| {
+            line.contains("agent session-3 · message msg_int_1 · stop confirmed")
+        })
+    );
+    assert!(forensics.iter().any(|line| {
+        line.contains("agent session-4 · message msg_int_2 · stop not confirmed")
+    }));
+    assert!(forensics.iter().any(|line| {
+        line.contains(
+            "agent session-4b · message msg_int_2b · stop pressed, note not typed (claim expired; sender gone)"
+        )
+    }));
+    assert!(forensics.iter().any(|line| {
+        line.contains(
+            "agent session-5 · message msg_int_3 · not sent (someone is using the receiver's pane)",
+        )
+    }));
     assert!(
         forensics
             .iter()

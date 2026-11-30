@@ -2914,7 +2914,7 @@ fn a_rest_report_under_an_open_hard_compaction_debt_is_a_clean_turn_end() {
         let idle = || serde_json::json!({"agent_state": "idle"});
         start_antigravity_turn(&store, "child");
         let continue_id = queue_antigravity_continue(&store, "child", true);
-        assert!(antigravity_row(&store, "child").ends_turn_for_compaction(jiff::Timestamp::now()));
+        assert!(antigravity_row(&store, "child").ends_turn_for_rimz(jiff::Timestamp::now()));
 
         feed_antigravity_statusline_in(&store, "child", idle(), &env);
         assert!(
@@ -2940,7 +2940,7 @@ fn a_rest_report_under_an_open_hard_compaction_debt_is_a_clean_turn_end() {
             .cancel_message(&continue_id, "main", "test closes the debt")
             .unwrap();
         start_antigravity_turn(&store, "child");
-        assert!(!antigravity_row(&store, "child").ends_turn_for_compaction(jiff::Timestamp::now()));
+        assert!(!antigravity_row(&store, "child").ends_turn_for_rimz(jiff::Timestamp::now()));
         let frames = feed_antigravity_statusline_in(&store, "child", idle(), &env);
         assert!(matches!(
             antigravity_signals(&store, "child").last(),

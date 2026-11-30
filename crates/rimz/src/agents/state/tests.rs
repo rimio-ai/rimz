@@ -3145,14 +3145,10 @@ fn an_owed_continue_is_withdrawn_only_by_an_interrupt_settled_after_its_queue() 
             row.context = context.clone();
             let owed = owed || past_stop;
             assert_eq!(row.soft_compact_in_flight(), owed, "{label} {past_stop}");
-            assert_eq!(
-                row.ends_turn_for_compaction(queued_at),
-                past_stop,
-                "{label}"
-            );
+            assert_eq!(row.ends_turn_for_rimz(queued_at), past_stop, "{label}");
             let before = queued_at - std::time::Duration::from_secs(1);
             assert!(
-                !row.ends_turn_for_compaction(before),
+                !row.ends_turn_for_rimz(before),
                 "{label}: a stop before the request"
             );
             let shown = if owed {
@@ -3162,12 +3158,68 @@ fn an_owed_continue_is_withdrawn_only_by_an_interrupt_settled_after_its_queue() 
             };
             assert_eq!(row.display_rest_status(AgentStatus::Idle), shown, "{label}");
             row.ended_at = Some(queued_at);
-            assert!(!row.soft_compact_in_flight() && !row.ends_turn_for_compaction(queued_at));
+            assert!(!row.soft_compact_in_flight() && !row.ends_turn_for_rimz(queued_at));
             row.ended_at = None;
         }
     }
     row.soft_compact = None;
-    assert!(!row.ends_turn_for_compaction(Timestamp::now()), "no mark");
+    assert!(!row.ends_turn_for_rimz(Timestamp::now()), "no mark");
+}
+
+#[test]
+fn ends_turn_for_rimz_covers_stall_interrupt_from_queue_until_next_turn_starts() {
+    let ts = |s| Timestamp::from_second(s).unwrap();
+    let mut row = AgentState::stub("codex", "sess", AgentStatus::Running);
+    row.turn_started_at = Some(ts(100));
+    row.stall_interrupt = Some(StallInterruptMark {
+        message_id: crate::ids::MessageId::new(),
+        queued_at: ts(1_000),
+        typed_at: None,
+        settled_at: None,
+    });
+
+    assert!(
+        !row.ends_turn_for_rimz(ts(999)),
+        "a stop before the note was queued is the person's"
+    );
+    assert!(
+        row.ends_turn_for_rimz(ts(1_000)),
+        "holds from queuing onward while the stalled turn has not been replaced"
+    );
+    assert!(row.ends_turn_for_rimz(ts(1_005)));
+
+    row.stall_interrupt.as_mut().unwrap().settled_at = Some(ts(1_020));
+    assert!(
+        row.ends_turn_for_rimz(ts(1_019)),
+        "a late rest report of RimZ's own Escape landing before settlement still counts"
+    );
+    assert!(
+        !row.ends_turn_for_rimz(ts(1_020)),
+        "a stop at the note's terminal settlement instant is no longer RimZ's"
+    );
+    assert!(
+        !row.ends_turn_for_rimz(ts(1_025)),
+        "a later stop on the same turn after the note settled is the person's"
+    );
+    row.stall_interrupt.as_mut().unwrap().settled_at = None;
+
+    row.turn_started_at = Some(ts(1_001));
+    assert!(
+        !row.ends_turn_for_rimz(ts(1_005)),
+        "once a new turn starts on the note, a later Escape is the person's again even with the mark kept"
+    );
+
+    row.turn_started_at = None;
+    assert!(
+        row.ends_turn_for_rimz(ts(1_000)),
+        "holds when no turn_started_at is stamped yet"
+    );
+
+    row.ended_at = Some(ts(1_002));
+    assert!(
+        !row.ends_turn_for_rimz(ts(1_005)),
+        "ended cards never end turns for RimZ"
+    );
 }
 
 #[test]

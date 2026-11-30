@@ -358,7 +358,7 @@ fn join(
     }
     let restore =
         replaced.map(|follower| continue_record(workspace, agent, command_id, follower.text));
-    let Attempted::Untyped { pressed } =
+    let Attempted::Untyped { pressed, .. } =
         attempt(workspace, store, agent, command_id, pane_id, hard)?
     else {
         return Ok(Some(ReceiptOutcome::Sent { continues }));
@@ -499,7 +499,7 @@ pub fn send_compact(
             continues: request.hard && continuation.is_some(),
         })
     };
-    let Attempted::Untyped { pressed } = attempt(
+    let Attempted::Untyped { pressed, .. } = attempt(
         workspace,
         store,
         request.agent,

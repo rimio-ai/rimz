@@ -109,15 +109,17 @@ impl TurnWaitView {
     }
 
     /// A harness wake between its publication and the turn it opens. Every
-    /// reader counts `Wait` and `Signal`; a supervised run also counts the
-    /// fleet digest, team report or workflow report a starter is owed. A `Sent` wake remains in
-    /// flight throughout its receiver's open compaction bracket, regardless of
-    /// its deadline or the bounded display/delivery window.
+    /// reader counts `Wait`, `Signal`, and `StallInterrupt`; a supervised run
+    /// also counts the fleet digest, team report or workflow report a starter
+    /// is owed. A `Sent` wake remains in flight throughout its receiver's open
+    /// compaction bracket, regardless of its deadline or the bounded
+    /// display/delivery window.
     pub(crate) fn wake_in_flight(&self, agent: &AgentState, digest: bool) -> bool {
         self.messages.iter().any(|message| {
             let wake = match &message.sender {
                 MessageSender::Harness {
-                    notice: HarnessNotice::Wait | HarnessNotice::Signal,
+                    notice:
+                        HarnessNotice::Wait | HarnessNotice::Signal | HarnessNotice::StallInterrupt,
                 } => true,
                 MessageSender::Harness { notice } => {
                     digest

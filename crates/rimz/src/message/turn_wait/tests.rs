@@ -42,7 +42,11 @@ fn wake_in_flight_keeps_a_rested_agent_sleeping() {
         }
     };
     let wake = |notice| MessageSender::Harness { notice };
-    for notice in [HarnessNotice::Wait, HarnessNotice::Signal] {
+    for notice in [
+        HarnessNotice::Wait,
+        HarnessNotice::Signal,
+        HarnessNotice::StallInterrupt,
+    ] {
         for status in [
             MessageStatus::Queued,
             MessageStatus::Claimed,
@@ -503,7 +507,11 @@ fn overdue_sent_wake_releases_sleeping_without_reconciliation() {
     let workspace = WorkspaceId::from_project_root(std::path::Path::new("/repo"));
     for status in [AgentStatus::Success, AgentStatus::Idle] {
         agent.status = status;
-        for notice in [HarnessNotice::Wait, HarnessNotice::Signal] {
+        for notice in [
+            HarnessNotice::Wait,
+            HarnessNotice::Signal,
+            HarnessNotice::StallInterrupt,
+        ] {
             let mut message = MessageRecord::new(
                 workspace.clone(),
                 &agent,

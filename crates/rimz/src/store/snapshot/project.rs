@@ -10,7 +10,7 @@ use tracing::debug;
 
 use crate::agents::lifecycle::{self, Transition};
 use crate::agents::petname::valid_agent_name;
-use crate::agents::state::{OwedContinue, SoftCompactMark, TransitionMode};
+use crate::agents::state::{OwedContinue, SoftCompactMark, StallInterruptMark, TransitionMode};
 use crate::agents::{AgentLifecycleObservation, AgentUsageSummary, LaunchParams, SessionOrigin};
 use crate::agents::{AgentState, AgentStatus, KeptVerdict};
 use crate::ids::{AgentKind, AgentSessionId};
@@ -19,7 +19,9 @@ use crate::store::event::{
     self, AgentAttachPayload, AgentLaunchPayload, AgentLaunchState, AgentLifecyclePayload,
     EventEnvelope, EventKind, MessageEventMethod, MessageEventPayload,
 };
-use crate::store::message::{MessageBody, MessageStatus, SoftCompactStep};
+use crate::store::message::{
+    HarnessNotice, MessageBody, MessageSender, MessageStatus, SoftCompactStep,
+};
 
 mod identity;
 
@@ -902,7 +904,16 @@ pub(super) fn message_agent_key<'a>(
         }
         None => false,
     };
-    if !compact_command && !soft_compact {
+    let stall_interrupt = matches!(
+        payload.sender,
+        Some(MessageSender::Harness {
+            notice: HarnessNotice::StallInterrupt
+        })
+    ) && ((payload.status == MessageStatus::Queued
+        && payload.reason.is_none())
+        || payload.status == MessageStatus::Sent
+        || payload.status.is_terminal());
+    if !compact_command && !soft_compact && !stall_interrupt {
         return None;
     }
     let mut agents = agents;
@@ -978,6 +989,49 @@ fn stamp_message(
             }
         }
         _ => {}
+    }
+    if matches!(
+        payload.sender,
+        Some(MessageSender::Harness {
+            notice: HarnessNotice::StallInterrupt
+        })
+    ) {
+        match payload.status {
+            // First enqueue claims the turn's interrupt mark; a racing second
+            // attempt sees the mark and withdraws before delivery.
+            MessageStatus::Queued if enqueued && agent.stall_interrupt.is_none() => {
+                agent.stall_interrupt = Some(StallInterruptMark {
+                    message_id: payload.message_id.clone(),
+                    queued_at: timestamp,
+                    typed_at: None,
+                    settled_at: None,
+                });
+            }
+            MessageStatus::Sent => {
+                if let Some(mark) = &mut agent.stall_interrupt
+                    && mark.message_id == payload.message_id
+                    && mark.typed_at.is_none()
+                {
+                    mark.typed_at = Some(timestamp);
+                }
+            }
+            // An untyped ending drops the mark only when no interrupt key went;
+            // once the key was pressed or the note was typed, the mark stays
+            // spent and stamps `settled_at` so later stops on this turn are no
+            // longer RimZ's.
+            status if status.is_terminal() => {
+                if let Some(mark) = &mut agent.stall_interrupt
+                    && mark.message_id == payload.message_id
+                {
+                    if mark.typed_at.is_some() || payload.key_pressed {
+                        mark.settled_at.get_or_insert(timestamp);
+                    } else {
+                        agent.stall_interrupt = None;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     if payload.body != MessageBody::Command {
         return;
@@ -1055,6 +1109,7 @@ fn carried_base(
         state.compaction_count = prior.compaction_count;
         state.compacted_at = prior.compacted_at;
         state.soft_compact = prior.soft_compact.clone();
+        state.stall_interrupt = prior.stall_interrupt.clone();
         state.tool_calls = prior.tool_calls.clone();
         state.background_shells = prior.background_shells.clone();
         state.background_scripts = prior.background_scripts.clone();
@@ -1787,10 +1842,14 @@ fn fold_lifecycle(
     let completed_compaction =
         compaction_retires_usage(state.kind.as_str(), prior, &signal, mode, transition);
     state.compaction_count += u32::from(completed_compaction);
-    // A registration (`/clear`) drops the whole mark, so the reminder re-arms;
-    // an interrupt drops only the owed continue and leaves the epoch spent.
+    // A registration (`/clear`) drops both marks so the reminder and stall
+    // interrupt re-arm; an interrupt drops only the owed continue and leaves
+    // the compaction epoch spent.
     match signal {
-        lifecycle::LifecycleSignal::Registered => state.soft_compact = None,
+        lifecycle::LifecycleSignal::Registered => {
+            state.soft_compact = None;
+            state.stall_interrupt = None;
+        }
         lifecycle::LifecycleSignal::TurnInterrupted { .. } => clear_owed_continue(state),
         _ => {}
     }
@@ -1911,6 +1970,14 @@ fn fold_lifecycle(
         && !matches!(kind, lifecycle::TransitionKind::Ignored { .. })
     {
         clear_owed_continue(state);
+    }
+    // A real turn start carrying non-stall, non-keepalive prompt text re-arms
+    // the stall interrupt.
+    if turn_started
+        && !matches!(kind, lifecycle::TransitionKind::Ignored { .. })
+        && prompt.is_some_and(crate::store::message::prompt_rearms_stall_interrupt)
+    {
+        state.stall_interrupt = None;
     }
     if resets_context || ((opened_turn || turn_started) && !keepalive_turn) {
         state.keepalive_since = None;

@@ -129,6 +129,7 @@ fn first_section(prompt: &str) -> (Option<String>, Cow<'_, str>) {
             HarnessNotice::SubagentRestarted => "restarted".to_owned(),
             HarnessNotice::SubagentStalled => "stalled".to_owned(),
             HarnessNotice::TeamStalled => "nudge".to_owned(),
+            HarnessNotice::StallInterrupt => "interrupt".to_owned(),
             HarnessNotice::MessageUndelivered => "undelivered".to_owned(),
             HarnessNotice::MessageQueued => "queued".to_owned(),
             HarnessNotice::WorkflowReport => "workflow".to_owned(),
@@ -339,6 +340,12 @@ mod tests {
                 None,
                 "nudge",
                 "team quiet",
+            ),
+            (
+                "Type: STALL_INTERRUPT\nFrom: @rimz\nContent:\nturn quiet",
+                None,
+                "interrupt",
+                "turn quiet",
             ),
             (
                 "Type: MESSAGE_UNDELIVERED\nFrom: @rimz\nContent:\nmessage failed",

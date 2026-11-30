@@ -70,29 +70,36 @@ pub fn attempt_now(
     on_miss: DeliveryFailureDisposition,
     fallback_reason: &str,
 ) -> Result<bool> {
-    Ok(attempt_now_report(
-        workspace,
-        store,
-        message_id,
-        pane,
-        policy,
-        on_miss,
-        fallback_reason,
-    )? == Attempted::Typed)
+    Ok(matches!(
+        attempt_now_report(
+            workspace,
+            store,
+            message_id,
+            pane,
+            policy,
+            on_miss,
+            fallback_reason,
+        )?,
+        Attempted::Typed { .. }
+    ))
 }
 
 /// What one attempt of a queued record did ([`attempt_now_report`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Attempted {
-    Typed,
-    /// Nothing was typed; `pressed` when an interrupt pressed the receiver's key first.
+    Typed {
+        interrupt: super::InterruptConfirmation,
+    },
+    /// Nothing was typed; `pressed` when an interrupt pressed the receiver's key first,
+    /// and `reason` when the delivery report carried a refusal or withheld cause directly.
     Untyped {
         pressed: bool,
+        reason: Option<String>,
     },
 }
 
-/// [`attempt_now`], telling an untyped attempt that pressed the receiver's interrupt key from
-/// one that pressed none.
+/// [`attempt_now`], carrying stop confirmation when typed and telling an untyped attempt that
+/// pressed the receiver's interrupt key from one that pressed none.
 pub(super) fn attempt_now_report(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -109,8 +116,17 @@ pub(super) fn attempt_now_report(
         Ok(DeliveryReport::StoppedAfterKey
             | DeliveryReport::InterruptWithheld { pressed: true, .. })
     );
+    let report_reason = match &outcome {
+        Ok(DeliveryReport::Refused(verdict)) => Some(verdict.reason()),
+        Ok(DeliveryReport::InterruptWithheld { cause, .. }) => Some((*cause).to_owned()),
+        _ => None,
+    };
     let reason = match &outcome {
-        Ok(DeliveryReport::Sent { .. }) => return Ok(Attempted::Typed),
+        Ok(DeliveryReport::Sent { interrupt }) => {
+            return Ok(Attempted::Typed {
+                interrupt: *interrupt,
+            });
+        }
         Ok(DeliveryReport::Refused(deliver::DeliveryVerdict::TypingHeld { .. }))
             if on_miss == DeliveryFailureDisposition::Retry =>
         {
@@ -140,9 +156,14 @@ pub(super) fn attempt_now_report(
         }),
     };
     if head_sent? {
-        return Ok(Attempted::Typed);
+        return Ok(Attempted::Typed {
+            interrupt: super::InterruptConfirmation::NotChecked,
+        });
     }
-    outcome.map(|_| Attempted::Untyped { pressed })
+    outcome.map(|_| Attempted::Untyped {
+        pressed,
+        reason: report_reason,
+    })
 }
 
 #[cfg(test)]

@@ -887,3 +887,67 @@ fn echo_closing_an_open_bracket_at_rest_sets_prompt_marker_without_counting_or_r
         );
     }
 }
+
+#[test]
+fn stall_interrupt_mark_survives_carryover_and_older_struct_decode() {
+    use crate::agents::state::StallInterruptMark;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mark = StallInterruptMark {
+        message_id: MessageId::new(),
+        queued_at: Timestamp::from_second(100).unwrap(),
+        typed_at: Some(Timestamp::from_second(105).unwrap()),
+        settled_at: Some(Timestamp::from_second(120).unwrap()),
+    };
+    let mut row = agent("codex", "sess-carried", AgentStatus::Running, 100);
+    row.stall_interrupt = Some(mark.clone());
+
+    let encoded = serde_json::to_value(&row).unwrap();
+    assert_eq!(
+        encoded["stall_interrupt"]["message_id"],
+        serde_json::json!(mark.message_id)
+    );
+    #[derive(serde::Deserialize)]
+    struct OldAgentState {
+        agent_id: crate::ids::AgentSessionId,
+        status: AgentStatus,
+    }
+    let decoded_old: OldAgentState = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded_old.agent_id, row.agent_id);
+    assert_eq!(decoded_old.status, AgentStatus::Running);
+
+    write_carryover(
+        &paths.agents_carryover,
+        &EventCarryover {
+            agents: vec![row],
+            agent_identity: Default::default(),
+            resume_outcomes: Vec::new(),
+        },
+    )
+    .unwrap();
+    // Follow with a turn end after rotation: the mark must survive carryover and the lifecycle fold.
+    event_log::append(
+        &paths.events_log,
+        &lifecycle_at(
+            &workspace,
+            "codex",
+            "Stop",
+            "sess-carried",
+            lifecycle::LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+        ),
+    )
+    .unwrap();
+    let (_, agents, _) = catch_up_rollup(&paths).unwrap();
+    let carried = agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "sess-carried")
+        .unwrap();
+    assert_eq!(carried.stall_interrupt, Some(mark));
+}

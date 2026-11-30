@@ -517,8 +517,8 @@ upward-dependencies = [
 # built-in kind base in config::definitions and harness::plan (+2).
 # registry::session_resumable, AgentState::resumable and LaunchCapability::resumes_session share
 # one probe-free resumability rule with the snapshot fold, harness and CLI (+3).
-# AgentState::ends_turn_for_compaction tells the hook path and the deadline hold that a stop
-# ended a turn for a hard compaction (+1).
+# AgentState::ends_turn_for_rimz tells the hook path and the deadline hold that a stop
+# ended a turn for a hard compaction or stall interrupt.
 # capabilities::UnappliedMark carries each load mark a launch cannot apply from the adapter to
 # `rimz agents explain --mcps`, the one reader, outside the launch warnings (+1).
 # RequestStartRecord is the type of the public Capabilities::request_start_record field, which
@@ -561,7 +561,9 @@ upward-dependencies = [
 # LaunchParams, AgentState, store::run, launch, and delivery (+1).
 # NestedChildVerdict, ChildSilence, and AgentState::nested_child_verdict share nested-child status
 # and spent-login silence across subagent projection, parent notices, and wait classification (+3).
-surface-budget = 1441
+# agents::state::StallInterruptMark carries the per-turn stall-interrupt mark across the fold,
+# delivery premises, and helper recheck (+1).
+surface-budget = 1442
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2815,7 +2817,10 @@ path = "crates/rimz/src/harness"
 # `launch::exec_identity_env` is the one RIMZ_* identity env that `compose_agent_env` and the `rimz agents exec` wrapper share (+1).
 # `ancestry::workflow_run_env` shares the step-command standing check across launcher context, layout lane, and `rimz workflow run` (+1).
 # RoomCapacities::park_demotion shares the pass's capacity readings with parent stall-notice evaluation (+1).
-surface-budget = 1427
+# stall_interrupt::{StallInterruptRequest, still_due, note_text, interrupt_stalled_agents}, the
+# public stall_interrupt module, and assist_log::StallInterruptOutcome share stalled-agent interrupt
+# selection, helper recheck, note text, and assist outcomes across sidebar refresh and CLI (+6).
+surface-budget = 1433
 
 [[verdict]]
 kind = "item"
@@ -3770,7 +3775,10 @@ upward-dependencies = [
 # callers and its fallback reason out to the receipt (+2).
 # The ceiling helper hard-compacts through compact::send_compact, so message::soft_compact, its
 # ReminderOutcome, and send_ceiling_compact are gone (-3).
-surface-budget = 92
+# message::stall_interrupt::{StallInterruptSend, send_stall_interrupt} and the public
+# stall_interrupt module share unforced stall-interrupt queuing, delivery, and immediate untyped
+# withdrawal with the CLI helper (+3).
+surface-budget = 95
 
 [[verdict]]
 kind = "item"
