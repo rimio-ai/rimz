@@ -638,7 +638,7 @@ impl<'a> Filmstrip<'a> {
         let key = self.pending_key;
         self.pending_key = false;
         let text = format!("{:04}.txt", self.number);
-        let ansi = key.then(|| format!("{:04}.ansi", self.number));
+        let ansi = (key || frame.motion).then(|| format!("{:04}.ansi", self.number));
         std::fs::write(self.dir.join(&text), frame.text(None))?;
         if let Some(ansi) = &ansi {
             frame.write_ansi(&mut std::fs::File::create(self.dir.join(ansi))?, None)?;

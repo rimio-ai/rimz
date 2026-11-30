@@ -305,23 +305,92 @@ fn motion_emits_each_paint_and_still_frames_keep_money_easing() {
         end.contains("$5.00"),
         "money easing settles while cosmetic motion is held: {end}"
     );
-    let dir = tempfile::tempdir().unwrap();
-    let mut writer = Filmstrip::new(dir.path()).unwrap();
-    Column::new(
-        &scenario,
-        None,
-        Some(Duration::ZERO..Duration::from_secs(1)),
-    )
-    .unwrap()
-    .run_until(&scenario, Duration::from_secs(1), |frame| {
-        writer.push(frame)
-    })
-    .unwrap();
-    let count = std::fs::read_to_string(dir.path().join("index.jsonl"))
-        .unwrap()
+    let window = Duration::ZERO..Duration::from_secs(1);
+    let export = |dir: &Path| {
+        let mut writer = Filmstrip::new(dir).unwrap();
+        Column::new(&scenario, None, Some(window.clone()))
+            .unwrap()
+            .run_until(&scenario, Duration::from_secs(3), |frame| {
+                writer.push(frame)
+            })
+            .unwrap();
+    };
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    export(first.path());
+    export(second.path());
+
+    let index = std::fs::read_to_string(first.path().join("index.jsonl")).unwrap();
+    let rows: Vec<serde_json::Value> = index
         .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let in_window_count = rows
+        .iter()
+        .filter(|row| row["t_ms"].as_u64().unwrap() < 1_000)
         .count();
-    assert!(count >= 10, "motion paints on the refresh grid: {count}");
+    assert!(
+        in_window_count >= 10,
+        "motion paints on the refresh grid: {in_window_count}"
+    );
+    let mut saw_non_key_in_window = false;
+    let mut saw_key_outside_window = false;
+    let mut saw_non_key_outside_window = false;
+    for row in &rows {
+        let t_ms = row["t_ms"].as_u64().unwrap();
+        let key = row["key"].as_bool().unwrap();
+        let in_window = t_ms < 1_000;
+        if in_window || key {
+            let ansi_name = row["ansi"].as_str().unwrap_or_else(|| {
+                panic!("expected .ansi for row (t_ms={t_ms}, key={key}): {row}")
+            });
+            let ansi_path = first.path().join(ansi_name);
+            assert!(
+                ansi_path.is_file(),
+                "missing ansi file {} for row {row}",
+                ansi_path.display()
+            );
+            if in_window && !key {
+                saw_non_key_in_window = true;
+            }
+            if !in_window && key {
+                saw_key_outside_window = true;
+            }
+        } else {
+            assert!(
+                row["ansi"].is_null(),
+                "non-key row outside motion window must have ansi: null: {row}"
+            );
+            saw_non_key_outside_window = true;
+        }
+    }
+    assert!(saw_non_key_in_window, "no non-key motion row: {rows:?}");
+    assert!(
+        saw_key_outside_window,
+        "no key row outside motion window: {rows:?}"
+    );
+    assert!(
+        saw_non_key_outside_window,
+        "no non-key row outside motion window: {rows:?}"
+    );
+
+    let snapshot_dir = |dir: &Path| -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        snapshot_dir(first.path()),
+        snapshot_dir(second.path()),
+        "two exports of the same motion window must write identical bytes"
+    );
 }
 
 #[test]
