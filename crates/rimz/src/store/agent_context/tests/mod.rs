@@ -39,6 +39,7 @@ fn ctx(observed_at: Timestamp) -> AgentContext {
         turn_error: None,
         settle: None,
         permission_settle: None,
+        wait_observed_at: None,
         wait_released_at: None,
         observed_at,
     }

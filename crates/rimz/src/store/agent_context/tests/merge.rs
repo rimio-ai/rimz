@@ -1163,6 +1163,7 @@ fn observed_context() -> AgentContext {
         turn_error: None,
         settle: None,
         permission_settle: None,
+        wait_observed_at: None,
         wait_released_at: None,
         observed_at: observed_at(),
     }
@@ -1570,4 +1571,186 @@ fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing
     let advanced = read_one(&rt2, "cursor", "existing").expect("advanced sidecar");
     expected.context.wait_released_at = Some(ts(400));
     assert_eq!(advanced, expected);
+
+    // Rule 3: release clears wait_observed_at in the same write, even when
+    // wait_released_at is already at or after released_at.
+    assert!(record_wait_observed(&rt2, "cursor", "existing", Some(ts(410))).unwrap());
+    assert!(
+        record_wait_release(&rt2, "cursor", "existing", ts(350)).unwrap(),
+        "clearing wait_observed_at under an already-newer wait_released_at must still write"
+    );
+    let cleared = read_one(&rt2, "cursor", "existing").expect("sidecar after clear");
+    assert_eq!(cleared.context.wait_observed_at, None);
+    assert_eq!(cleared.context.wait_released_at, Some(ts(400)));
+}
+
+#[test]
+fn wait_observed_at_omits_when_empty_and_decodes_older_records() {
+    let legacy = serde_json::to_value(AgentContext::new("cursor", ts(100))).unwrap();
+    assert!(
+        legacy.get("wait_observed_at").is_none(),
+        "empty wait_observed_at must be omitted from JSON"
+    );
+    let decoded: AgentContext = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.wait_observed_at, None);
+
+    let populated = AgentContext {
+        wait_observed_at: Some(ts(250)),
+        ..AgentContext::new("cursor", ts(250))
+    };
+    let wire = serde_json::to_value(&populated).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AgentContext>(wire)
+            .unwrap()
+            .wait_observed_at,
+        Some(ts(250))
+    );
+}
+
+#[test]
+fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fields() {
+    let (_dir, rt) = runtime();
+
+    // Clearing a missing sidecar is a no-op and creates nothing.
+    assert!(!record_wait_observed(&rt, "cursor", "fresh", None).unwrap());
+    assert!(read_one(&rt, "cursor", "fresh").is_none());
+
+    // Setting creates a minimal sidecar; repeating the same stamp is a byte-identical no-op.
+    assert!(record_wait_observed(&rt, "cursor", "fresh", Some(ts(200))).unwrap());
+    let created = read_one(&rt, "cursor", "fresh").expect("minimal sidecar written");
+    assert_eq!(created.context.source, "cursor");
+    assert_eq!(created.context.observed_at, ts(200));
+    assert_eq!(created.context.wait_observed_at, Some(ts(200)));
+    assert_eq!(created.context.wait_released_at, None);
+
+    let path = path_for(&rt, "cursor", "fresh");
+    let stamp =
+        crate::disk::parse_cache::FileStamp::from_metadata(&std::fs::metadata(&path).unwrap());
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!record_wait_observed(&rt, "cursor", "fresh", Some(ts(200))).unwrap());
+    assert_eq!(
+        crate::disk::parse_cache::FileStamp::from_metadata(&std::fs::metadata(&path).unwrap()),
+        stamp
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    // Updating changes only wait_observed_at on an existing rich sidecar.
+    let (_dir2, rt2) = runtime();
+    let rich = AgentContext {
+        model_id: Some("gpt-5".to_owned()),
+        wait_released_at: Some(ts(150)),
+        ..AgentContext::new("cursor", ts(100))
+    };
+    let mut seed = AgentContextRecord::new("cursor", "existing", rich);
+    seed.context.wait_released_at = Some(ts(150));
+    write_record(&rt2, &seed).unwrap();
+    let before = read_one(&rt2, "cursor", "existing").unwrap();
+
+    assert!(record_wait_observed(&rt2, "cursor", "existing", Some(ts(250))).unwrap());
+    let after_set = read_one(&rt2, "cursor", "existing").unwrap();
+    let mut expected = before.clone();
+    expected.context.wait_observed_at = Some(ts(250));
+    assert_eq!(after_set, expected);
+
+    // Clearing removes only wait_observed_at and leaves wait_released_at untouched.
+    assert!(record_wait_observed(&rt2, "cursor", "existing", None).unwrap());
+    let after_clear = read_one(&rt2, "cursor", "existing").unwrap();
+    assert_eq!(after_clear, before);
+    assert!(!record_wait_observed(&rt2, "cursor", "existing", None).unwrap());
+}
+
+#[test]
+fn later_writes_preserve_wait_observed_at_across_write_shapes() {
+    let cases: [(&str, &str, TimedSidecarWrite); 7] = [
+        ("whole_record_write", "cursor", |rt, kind, id, at| {
+            let incoming = AgentContext {
+                model_id: Some("claude-4".to_owned()),
+                ..AgentContext::new(kind, at)
+            };
+            write(rt, kind, id, &incoming, None, false).unwrap();
+        }),
+        ("merge_local_context", "cursor", |rt, kind, id, at| {
+            merge_local_context(
+                rt,
+                spec(kind),
+                id,
+                local_settle_refresh(FieldPatch::Clear),
+                at,
+            )
+            .unwrap();
+        }),
+        ("merge_observed", "cursor", |rt, kind, id, at| {
+            merge_observed(
+                rt,
+                kind,
+                id,
+                AgentContext {
+                    session_name: Some("updated".to_owned()),
+                    ..AgentContext::new(kind, at)
+                },
+            )
+            .unwrap();
+        }),
+        ("merge_mod_reading", "claude", |rt, kind, id, at| {
+            merge_mod_reading(
+                rt,
+                kind,
+                id,
+                AgentContext {
+                    model_id: Some("claude-opus-4-6".to_owned()),
+                    ..AgentContext::new(kind, at)
+                },
+                None,
+            )
+            .unwrap();
+        }),
+        ("merge_turn_error", "cursor", |rt, kind, id, _at| {
+            merge_turn_error(
+                rt,
+                kind,
+                id,
+                turn_error(TurnErrorClass::Unknown, "err", 400),
+            )
+            .unwrap();
+        }),
+        ("merge_turn_opened_by", "cursor", |rt, kind, id, _at| {
+            let opener = crate::ids::MessageId::parse("msg_0123456789abcdef").unwrap();
+            merge_turn_opened_by(rt, kind, id, vec![opener]).unwrap();
+        }),
+        (
+            "merge_locally_priced_cost",
+            "cursor",
+            |rt, kind, id, _at| {
+                merge_locally_priced_cost(
+                    rt,
+                    kind,
+                    id,
+                    &LocallyPricedTurnCost {
+                        turn_id: "turn-1".to_owned(),
+                        cost_usd: 0.25,
+                    },
+                )
+                .unwrap();
+            },
+        ),
+    ];
+
+    let actual: Vec<(&str, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, kind, follow_up)| {
+            let (_dir, rt) = runtime();
+            assert!(record_wait_observed(&rt, kind, name, Some(ts(300))).unwrap());
+            follow_up(&rt, kind, name, ts(450));
+            let observed = read_one(&rt, kind, name)
+                .expect("sidecar record should exist")
+                .context
+                .wait_observed_at;
+            (name, observed)
+        })
+        .collect();
+    let expected: Vec<(&str, Option<Timestamp>)> = cases
+        .iter()
+        .map(|&(name, _, _)| (name, Some(ts(300))))
+        .collect();
+    assert_eq!(actual, expected);
 }

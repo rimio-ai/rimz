@@ -181,7 +181,7 @@ pub(super) fn interrupt_evidence(record: &RunRecord, agents: &[AgentState]) -> O
     {
         return None;
     }
-    let at = context?.settle?.at;
+    let at = context?.resting_marker()?.at;
     (!child.ends_turn_for_compaction(at) && opens_interrupt_hold(record, at)).then_some(at)
 }
 

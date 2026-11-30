@@ -113,7 +113,7 @@ pub(super) fn rests(agent: &AgentState, now: Timestamp) -> Result<(), Hold> {
 pub fn rested_since(agent: &AgentState, not_before: Timestamp) -> Timestamp {
     let context = agent.context.as_ref();
     let marker = settled_outcome(agent.status, context, agent.last_activity)
-        .and_then(|_| context?.settle)
+        .and_then(|_| context?.resting_marker())
         .map(|settle| settle.at);
     [agent.turn_ended_at, marker, Some(agent.last_activity)]
         .into_iter()

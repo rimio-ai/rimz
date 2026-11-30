@@ -263,10 +263,12 @@ pub(crate) fn produce_workspace_snapshot(
     })
 }
 
-/// The producer's step from a probed projection to its fold. Ended waits are recorded and
-/// the watched-wait memory is replaced before publishing or folding, so this pass's fold
-/// and any reader that opens the publication before sidecars see the wait release beside
-/// the cleared observation, and the memory advances regardless of publish outcome.
+/// The producer's step from a probed projection to its fold. Open and ended
+/// local-session waits are reconciled onto per-session context sidecars and the
+/// watched-wait memory is replaced before publishing or folding, so this pass's
+/// fold and any reader that opens the publication before sidecars see both open
+/// waits and wait releases beside the updated observation list, and the memory
+/// advances regardless of publish outcome.
 #[expect(
     clippy::too_many_arguments,
     reason = "producer step inputs assembled once in produce_workspace_snapshot"
@@ -281,8 +283,9 @@ fn apply_probed_projection(
     projection_state: &mut AgentProjectionState,
     retained: &mut HostInputs,
 ) -> WorkspaceSnapshot {
-    crate::sidebar::agent_projection::record_ended_waits(
+    crate::sidebar::agent_projection::reconcile_observed_waits(
         runtime,
+        &snapshot.agents,
         projection_state,
         &projection,
         snapshot.now,

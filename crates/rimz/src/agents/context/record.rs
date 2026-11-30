@@ -195,6 +195,7 @@ impl AgentContextRecord {
         context.unstopped_rest_at = self.context.latest_unstopped_rest();
         context.post_compaction_tokens = self.context.post_compaction_tokens;
         context.permission_settle = self.context.permission_settle;
+        context.wait_observed_at = self.context.wait_observed_at;
         let model_context_limits_key = if context.model_context_limits.is_none() {
             context
                 .model_context_limits

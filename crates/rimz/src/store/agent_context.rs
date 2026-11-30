@@ -305,11 +305,57 @@ pub fn merge_locally_priced_cost(
     })
 }
 
-/// Record that a watched wait for `(kind, agent_id)` ended at `released_at`.
-/// Keeps `wait_released_at` monotonic (an existing stamp at or after
-/// `released_at` is a no-op that leaves the sidecar untouched) and changes no
-/// other field on an existing record; when no sidecar exists yet, writes a
-/// minimal record carrying the stamp so live readers see it on the same pass.
+/// Set or clear the producer-recorded open local-session wait timestamp
+/// (`AgentContext::wait_observed_at`) for `(kind, agent_id)`. Checks the
+/// stat-gated parse cache before acquiring the per-record lock so steady-state
+/// passes whose stored value already matches perform no lock or write.
+///
+/// - `Some(wait_at)`: updates only `wait_observed_at` on an existing record
+///   and creates a minimal record when none exists.
+/// - `None`: clears `wait_observed_at` on an existing record without touching
+///   `wait_released_at` or any other field, and creates no record when absent.
+pub(crate) fn record_wait_observed(
+    runtime: &RuntimePaths,
+    kind: &str,
+    agent_id: &str,
+    wait_at: Option<Timestamp>,
+) -> Result<bool, atomic::AtomicErr> {
+    let cached = read_cached_one(runtime, kind, agent_id);
+    match wait_at {
+        Some(wait_at) => {
+            if cached.is_some_and(|record| record.context.wait_observed_at == Some(wait_at)) {
+                return Ok(false);
+            }
+            update_record(runtime, kind, agent_id, wait_at, |record, _| {
+                if record.context.wait_observed_at == Some(wait_at) {
+                    return false;
+                }
+                record.context.wait_observed_at = Some(wait_at);
+                true
+            })
+        }
+        None => {
+            if cached.is_none_or(|record| record.context.wait_observed_at.is_none()) {
+                return Ok(false);
+            }
+            update_record(
+                runtime,
+                kind,
+                agent_id,
+                Timestamp::UNIX_EPOCH,
+                |record, existed| existed && record.context.wait_observed_at.take().is_some(),
+            )
+        }
+    }
+}
+
+/// Record that a watched wait for `(kind, agent_id)` ended at `released_at`,
+/// clearing any stored `wait_observed_at` in the same write. Keeps
+/// `wait_released_at` monotonic (an existing stamp at or after `released_at`
+/// still clears a set `wait_observed_at`, and leaves the sidecar untouched
+/// when `wait_observed_at` is already absent) and changes no other field on an
+/// existing record; when no sidecar exists yet, writes a minimal record
+/// carrying the stamp so live readers see it on the same pass.
 pub(crate) fn record_wait_release(
     runtime: &RuntimePaths,
     kind: &str,
@@ -317,14 +363,17 @@ pub(crate) fn record_wait_release(
     released_at: Timestamp,
 ) -> Result<bool, atomic::AtomicErr> {
     update_record(runtime, kind, agent_id, released_at, |record, _| {
-        if record
+        let stamp_advances = !record
             .context
             .wait_released_at
-            .is_some_and(|existing| existing >= released_at)
-        {
+            .is_some_and(|existing| existing >= released_at);
+        let clears_observed = record.context.wait_observed_at.take().is_some();
+        if !stamp_advances && !clears_observed {
             return false;
         }
-        record.context.wait_released_at = Some(released_at);
+        if stamp_advances {
+            record.context.wait_released_at = Some(released_at);
+        }
         true
     })
 }

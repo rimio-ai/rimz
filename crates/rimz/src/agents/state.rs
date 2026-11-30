@@ -16,7 +16,8 @@ use crate::pane::{PaneRef, RuntimeOwner};
 use super::background_script::BackgroundScript;
 use super::background_shell::BackgroundShell;
 use super::context::{
-    AgentContext, AgentTokenUsage, AgentTurnError, SignIn, TurnErrorClass, TurnSettleOutcome,
+    AgentContext, AgentTokenUsage, AgentTurnError, SignIn, TurnErrorClass, TurnSettle,
+    TurnSettleOutcome,
 };
 use super::lifecycle::{
     self, AskKind, LifecycleSignal, LifecycleState, PingEdge, PriorTurnIds, Transition,
@@ -783,13 +784,14 @@ fn terminal_turn_error(
 }
 
 /// How a turn came to rest when the lifecycle state machine never saw its end,
-/// or `None` when no marker applies. The provider marker
-/// (`AgentContext::settle`, folded in via the context sidecar) must postdate the
-/// agent's `last_activity`, and the row's status must admit the outcome: only a
-/// `running` row can complete, propose a plan, or open a native wait, while an
-/// interruption also settles a `waiting` row whose native ask Esc cancelled.
-/// A turn-ending error releases waiting asks separately through
-/// [`AgentTurnError::ended_turn`], not a settle outcome.
+/// or `None` when no marker applies. Reads `AgentContext::resting_marker`
+/// (`NativeWait` at `wait_observed_at` while it postdates `wait_released_at`
+/// and any stored `settle`, otherwise the stored `settle`): the marker must
+/// postdate the agent's `last_activity`, and the row's status must admit the
+/// outcome: only a `running` row can complete, propose a plan, or open a
+/// native wait, while an interruption also settles a `waiting` row whose
+/// native ask Esc cancelled. A turn-ending error releases waiting asks
+/// separately through [`AgentTurnError::ended_turn`], not a settle outcome.
 ///
 /// Self-clearing: any newer hook event advances `last_activity` past the marker
 /// and drops the row back to its lifecycle status. A RimZ-derived projection
@@ -799,7 +801,15 @@ pub fn settled_outcome(
     context: Option<&AgentContext>,
     last_activity: Timestamp,
 ) -> Option<TurnSettleOutcome> {
-    let settle = context.and_then(|context| context.settle)?;
+    settled_marker(status, context, last_activity).map(|settle| settle.outcome)
+}
+
+fn settled_marker(
+    status: AgentStatus,
+    context: Option<&AgentContext>,
+    last_activity: Timestamp,
+) -> Option<TurnSettle> {
+    let settle = context.and_then(AgentContext::resting_marker)?;
     if settle.at <= last_activity {
         return None;
     }
@@ -811,7 +821,7 @@ pub fn settled_outcome(
         | TurnSettleOutcome::PlanProposed
         | TurnSettleOutcome::NativeWait => status == AgentStatus::Running,
     };
-    admitted.then_some(settle.outcome)
+    admitted.then_some(settle)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1261,9 +1271,8 @@ pub(crate) fn project_display(
         *extra_questions = 0;
         let opened_at = ask.opened_at.unwrap_or(ask.raised_at);
         let context = agent.context.as_ref();
-        let marker = settled_outcome(agent.status, context, agent.last_activity)
-            .and_then(|_| context?.settle)
-            .map(|settle| settle.at);
+        let marker =
+            settled_marker(agent.status, context, agent.last_activity).map(|settle| settle.at);
         let rested_at = agent.turn_ended_at.max(marker);
         *overlay_raised_at = Some(opened_at.max(rested_at.unwrap_or(opened_at)));
     }
