@@ -119,7 +119,7 @@ pub struct AgentCell {
     /// cell of a staged team whose prompt has a base.
     pub team_prompt: Option<crate::harness::team_prompt::TeamPrompt>,
     /// Whether this cell holds its team's `leader` seat, set by team compilation on exactly one
-    /// cell of a team's layout and read by [`prompt_leader`].
+    /// cell of a team's layout, and on the cell of a launch of the leader's role alone.
     pub(crate) leads_team: bool,
     pub skills: Option<Vec<crate::config::SkillName>>,
     pub seat_consensus_skill: bool,
@@ -1518,7 +1518,7 @@ fn resolve_team_role(
     )?;
     // The layout-only cells are built but not started, so no flag reaches them.
     let unlaunched = base.selection.without_flags();
-    let compiled = compile_team(
+    let mut compiled = compile_team(
         team_name,
         prepared,
         profiles,
@@ -1528,7 +1528,7 @@ fn resolve_team_role(
             selection: &unlaunched,
         },
     )?;
-    let Some(cell) = compiled.roles.get(role_name) else {
+    let Some(mut cell) = compiled.roles.remove(role_name) else {
         return Err(LayoutErr::UnknownRoleInTeam {
             team: team_name.to_owned(),
             role: role_name.to_owned(),
@@ -1543,7 +1543,8 @@ fn resolve_team_role(
             .into_boxed_str(),
         });
     };
-    Ok(LayoutSpec::single(Cell::Agent(cell.clone())))
+    cell.leads_team = team.leader.as_deref() == Some(role_name);
+    Ok(LayoutSpec::single(Cell::Agent(cell)))
 }
 
 struct PreparedRole {

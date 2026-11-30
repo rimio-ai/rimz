@@ -1526,6 +1526,14 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_
         ),
         "{receipt}"
     );
+    assert!(
+        receipt.contains("  prompt    → @helper  \"help\"\n"),
+        "{receipt}"
+    );
+    assert!(
+        !receipt.contains("leader"),
+        "only the leader's seat is marked: {receipt}"
+    );
     let joined_run = rimz::harness::run::open_team_run_for(
         room.store.paths(),
         &"duo#duo-optin".parse().unwrap(),
@@ -1534,6 +1542,38 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_
     .expect("the run the seat joined");
     assert_eq!(joined_run.report_to, rimz::store::run::ReportTo::Launcher);
     assert_eq!(joined_run.reader, team_run.reader);
+    // From outside the team, a one-seat launch names the seat it found absent, never the live
+    // leader, and prompts that seat once it is live.
+    let to_helper = [
+        "agents",
+        "duo.helper",
+        "--worktree",
+        "duo-optin",
+        "--prompt",
+        "help",
+    ];
+    let refused = room.cli(&to_helper);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "error: duo#duo-optin is already running, but its helper seat is not live; message a \
+         live member: rimz message '@lead#duo-optin' help\n"
+    );
+    let helper = room
+        .agents()
+        .into_iter()
+        .find(|agent| agent.role.as_deref() == Some("helper"))
+        .expect("helper row");
+    let mut live_helper = room.register(&helper, "terminal_6");
+    let sent = room.cli(&to_helper);
+    assert!(sent.status.success(), "{sent:?}");
+    let notice = String::from_utf8_lossy(&sent.stderr);
+    assert!(
+        notice.contains("duo#duo-optin is already running; prompt sent to its helper seat\n"),
+        "{notice}"
+    );
+    live_helper.kill().unwrap();
+    live_helper.wait().unwrap();
     live_lead.kill().unwrap();
     live_lead.wait().unwrap();
 

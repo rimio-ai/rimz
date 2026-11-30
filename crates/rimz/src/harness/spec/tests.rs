@@ -3191,8 +3191,16 @@ fn team_role_specs_preserve_identity_and_disambiguate_dots() {
                 && profile.as_deref() == Some("planner-profile")
                 && role.as_deref() == Some("planner")
     ));
+    assert!(
+        agent_at(&planner, 0, 0).leads_team,
+        "the leader's role leads alone too"
+    );
     let dotted = resolve_spec(Some("forge.sub.planner"), &profiles, &no_commands(), &teams)
         .expect("dotted role");
+    assert!(
+        !agent_at(&dotted, 0, 0).leads_team,
+        "another role launched alone leads nothing"
+    );
     assert_eq!(
         agent_at(&dotted, 0, 0).launch.role.as_deref(),
         Some("sub.planner")

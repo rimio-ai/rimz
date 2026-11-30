@@ -22,6 +22,7 @@ pub(super) fn reconcile_cohort_launch(
     spec_display: &str,
     team: Option<&str>,
     cells: &[crate::harness::plan::CohortCell],
+    seat_index: Option<usize>,
     leader_index: Option<usize>,
     prompt: Option<&str>,
     existing: bool,
@@ -42,7 +43,7 @@ pub(super) fn reconcile_cohort_launch(
         path,
         cells,
         team,
-        leader_index,
+        seat_index,
     ) {
         crate::harness::resume::CohortRelaunchState::Absent => Ok(Reconciled::Absent),
         crate::harness::resume::CohortRelaunchState::Present {
@@ -54,6 +55,11 @@ pub(super) fn reconcile_cohort_launch(
             if call_asks {
                 bail!("{running}; {NO_FRESH_SEAT}");
             }
+            // The prompt's seat leads, except on a launch of another role alone.
+            let seat = match seat_index.and_then(|index| cells.get(index)?.role.as_deref()) {
+                Some(role) if seat_index != leader_index => format!("{role} seat"),
+                _ => "leader".to_owned(),
+            };
             let peers = projection.agents.iter().collect::<Vec<_>>();
             let leader = leader
                 .as_ref()
@@ -62,7 +68,7 @@ pub(super) fn reconcile_cohort_launch(
                 let leader = leader
                     .map(|agent| {
                         format!(
-                            ", leader {}",
+                            ", {seat} {}",
                             crate::address::named_handle(agent, &peers, true)
                         )
                     })
@@ -86,7 +92,7 @@ pub(super) fn reconcile_cohort_launch(
                         })
                         .collect::<Vec<_>>()
                         .join("; ");
-                    bail!("{running}, but its leader is not live; message a live member: {hints}");
+                    bail!("{running}, but its {seat} is not live; message a live member: {hints}");
                 };
                 let caller = context::resolve_caller(store)?;
                 let channel = context::current_channel(workspace, Some(store));
@@ -120,7 +126,7 @@ pub(super) fn reconcile_cohort_launch(
                     },
                 )?;
                 interaction.notice(Notice::Reconcile(&format!(
-                    "{running}; prompt sent to its leader"
+                    "{running}; prompt sent to its {seat}"
                 )))?;
                 interaction.notice(Notice::Dispatch {
                     target: &target,
@@ -138,7 +144,7 @@ pub(super) fn reconcile_cohort_launch(
                     // not exit 1 and invite a retry that sends it twice.
                     if let Err(error) = focused {
                         interaction.notice(Notice::Warning(&format!(
-                            "warning: could not focus the leader's pane: {error:#}"
+                            "warning: could not focus the {seat}'s pane: {error:#}"
                         )))?;
                     }
                     return Ok(Reconciled::PromptDispatched);
