@@ -653,3 +653,240 @@ fn ending_a_run_clears_its_pause_mark_and_keeps_its_expiry() {
     assert_eq!(rec.bounds.paused, None);
     assert_eq!(rec.bounds.expires, expires);
 }
+
+#[test]
+fn run_bounds_records_the_given_timeout_duration_across_start_and_resume() {
+    let h = Harness::new();
+    let mut input = h.input(script("await watch({ when: 'pr=merged' })\nreturn 1"));
+    input.timeout = Some("2h".to_owned());
+    h.start_with(input);
+    assert_eq!(h.record().bounds.timeout.as_deref(), Some("2h"));
+    assert!(h.record().bounds.expires.is_some());
+
+    caught(|| cancel(&h.state, &h.room, &h.id)).unwrap();
+    caught(|| resume(&h.state, &h.room, &h.id, Some("45m"), None)).unwrap();
+    assert_eq!(h.record().bounds.timeout.as_deref(), Some("45m"));
+    assert!(h.record().bounds.expires.is_some());
+
+    caught(|| cancel(&h.state, &h.room, &h.id)).unwrap();
+    caught(|| resume(&h.state, &h.room, &h.id, None, None)).unwrap();
+    assert_eq!(h.record().bounds.timeout, None);
+    assert_eq!(h.record().bounds.expires, None);
+}
+
+#[test]
+fn a_timed_out_agent_step_records_every_timeout_state_and_children_before_stopping() {
+    use crate::store::workflow_run::{
+        StepAgent, TimeoutAgent, TimeoutAgentState, TimeoutChild, TimeoutChildKind,
+        TimeoutChildStop, TimeoutSnapshot,
+    };
+
+    let cases = [
+        (TimeoutAgentState::AtRest, None),
+        (TimeoutAgentState::MidTurn, None),
+        (
+            TimeoutAgentState::AskingUser,
+            Some("Approve deploy?".to_owned()),
+        ),
+        (TimeoutAgentState::Unknown, None),
+    ];
+    for (state, ask) in cases {
+        let h = Harness::new();
+        let since = h.fake.now() + jiff::SignedDuration::from_mins(4);
+        let activity = h.fake.now() + jiff::SignedDuration::from_mins(5);
+        let child = TimeoutChild {
+            handle: Some("@simple-cable".to_owned()),
+            kind: TimeoutChildKind::Subagent,
+            profile: Some("gatekeeper".to_owned()),
+            provider: "codex".to_owned(),
+            session: Some("sess-child".to_owned()),
+            run: Some("run_child".to_owned()),
+            transcript: Some("/tmp/child.jsonl".to_owned()),
+            started: Some(since),
+            state: TimeoutAgentState::MidTurn,
+            last_activity: Some(activity),
+            task: Some("Run the gate".to_owned()),
+            stop: TimeoutChildStop::WithParent,
+        };
+        let expected_agent = StepAgent {
+            handle: Some("@bold-pillar".to_owned()),
+            provider: "antigravity".to_owned(),
+            session: Some("sess-root".to_owned()),
+            run: Some("run_root".to_owned()),
+            transcript: Some("/tmp/root.jsonl".to_owned()),
+        };
+        let expected_snapshot = TimeoutSnapshot {
+            agent: TimeoutAgent {
+                handle: None,
+                provider: None,
+                state,
+                since: (state != TimeoutAgentState::Unknown).then_some(since),
+                last_activity: (state != TimeoutAgentState::Unknown).then_some(activity),
+                ask: ask.clone(),
+            },
+            children: vec![child],
+        };
+        h.fake.set_agent_facts(1, 1, expected_agent.clone());
+        h.fake.set_timeout_snapshot(1, 1, expected_snapshot.clone());
+
+        h.start(script(
+            "try { await agent({ profile: 'sweeper', prompt: 'p', timeout: '10m' }) } catch (e) { return e.cause }",
+        ));
+        h.fake.later(jiff::SignedDuration::from_mins(11));
+        h.advance();
+        assert_eq!(h.done(), json!("timeout"), "{state:?}");
+
+        let lines = h.lines();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].attempts, Some(1), "{state:?}");
+        assert_eq!(lines[0].agent, Some(expected_agent), "{state:?}");
+        assert_eq!(lines[0].at_timeout, Some(expected_snapshot), "{state:?}");
+
+        let order: Vec<&str> = h
+            .fake
+            .trail()
+            .into_iter()
+            .filter(|call| matches!(*call, "step_facts" | "stop_launches"))
+            .collect();
+        assert_eq!(
+            order.first().copied(),
+            Some("step_facts"),
+            "timeout snapshot must be read before any stop runs ({state:?}): {order:?}"
+        );
+        assert!(
+            order.len() >= 2 && order[1..].iter().all(|call| *call == "stop_launches"),
+            "owed stop must run after step_facts ({state:?}): {order:?}"
+        );
+    }
+}
+
+#[test]
+fn a_never_registered_agent_timeout_records_not_registered() {
+    use crate::store::workflow_run::{Hold, TimeoutAgentState, TimeoutSnapshot};
+
+    // Case 1: expired while still Work::Due (never launched) -> no at_timeout snapshot.
+    let h = Harness::new();
+    h.start(script(
+        "try { await agent({ profile: 'a', prompt: 'p', timeout: '0s' }) } catch (e) { return e.cause }",
+    ));
+    assert_eq!(h.done(), json!("timeout"));
+    let lines = h.lines();
+    assert_eq!(lines[0].agent, None);
+    assert_eq!(lines[0].attempts, Some(0));
+    assert_eq!(lines[0].at_timeout, None);
+
+    // Case 2: expired while held by the run's parallel cap -> no at_timeout, reason names hold.
+    let h = Harness::new();
+    let parallel_script = "const slots = Array.from({ length: 8 }, () => agent({ profile: 'a', prompt: 'p' }))\n\
+         const held = agent({ profile: 'b', prompt: 'p', timeout: '5m' }).catch(e => [e.cause, e.reason])\n\
+         const got = await held\n\
+         await Promise.all(slots)\n\
+         return got";
+    h.start(script(parallel_script));
+    assert!(matches!(
+        h.work(9),
+        Work::Held {
+            hold: Hold::Parallel,
+            ..
+        }
+    ));
+    h.fake.later(jiff::SignedDuration::from_mins(6));
+    h.advance();
+    let held_line = h
+        .lines()
+        .into_iter()
+        .find(|line| line.number == 9)
+        .expect("step 9 timed out");
+    assert_eq!(held_line.at_timeout, None);
+    match &held_line.settled {
+        crate::store::workflow_run::Settled::Failure(val) => {
+            let reason = val["reason"].as_str().unwrap_or("");
+            assert!(
+                reason.contains("parallel cap"),
+                "parallel-held timeout must name the hold: {reason}"
+            );
+        }
+        other => panic!("expected failure, got {other:?}"),
+    }
+
+    // Case 3: expired while held by the room -> no at_timeout, reason names the room hold.
+    let h = Harness::new();
+    h.fake
+        .set_admit(Admit::Hold("claude 5h window short".to_owned(), None));
+    h.start(script(
+        "try { await agent({ profile: 'a', prompt: 'p', timeout: '5m' }) } catch (e) { return [e.cause, e.reason] }",
+    ));
+    assert!(matches!(
+        h.work(1),
+        Work::Held {
+            hold: Hold::Room { .. },
+            ..
+        }
+    ));
+    h.fake.later(jiff::SignedDuration::from_mins(6));
+    h.advance();
+    let lines = h.lines();
+    assert_eq!(lines[0].at_timeout, None);
+    let done = h.done();
+    assert_eq!(done[0], json!("timeout"));
+    assert!(
+        done[1]
+            .as_str()
+            .is_some_and(|r| r.contains("claude 5h window short")),
+        "room-held timeout must name the room hold: {done}"
+    );
+
+    // Case 4: expired while Work::Starting before any launch registered -> NotRegistered.
+    let h = Harness::new();
+    h.fake.crash_at("launch", 1, false);
+    assert!(
+        h.start(script(
+            "try { await agent({ profile: 'a', prompt: 'p', timeout: '10m' }) } catch (e) { return e.cause }",
+        ))
+        .is_none()
+    );
+    assert!(matches!(h.work(1), Work::Starting { .. }));
+    h.fake.later(jiff::SignedDuration::from_mins(11));
+    h.advance();
+    assert_eq!(h.done(), json!("timeout"));
+    let lines = h.lines();
+    assert_eq!(lines[0].agent, None);
+    assert_eq!(lines[0].attempts, Some(1));
+    assert_eq!(lines[0].at_timeout, Some(TimeoutSnapshot::not_registered()));
+    assert_eq!(
+        lines[0].at_timeout.as_ref().map(|s| s.agent.state),
+        Some(TimeoutAgentState::NotRegistered)
+    );
+}
+
+#[test]
+fn a_timed_out_workflow_call_records_the_open_steps_it_dropped() {
+    use crate::store::workflow_run::DroppedStep;
+
+    let h = Harness::new();
+    h.start(script(
+        "try { await workflow({ source: 'script', value: \"export default async function () { agent({ profile: 'opus', prompt: 'p' }); await watch({ when: 'pr=merged' }) }\", timeout: '1m' }) } catch (e) { return e.cause }",
+    ));
+    h.fake.later(jiff::SignedDuration::from_mins(2));
+    h.advance();
+    assert_eq!(h.done(), json!("timeout"));
+    let lines = h.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].block, "workflow");
+    assert_eq!(lines[0].attempts, None);
+    assert_eq!(
+        lines[0].dropped,
+        [
+            DroppedStep {
+                number: 2,
+                block: "agent".to_owned(),
+                summary: "opus".to_owned(),
+            },
+            DroppedStep {
+                number: 3,
+                block: "watch".to_owned(),
+                summary: "pr=merged".to_owned(),
+            },
+        ]
+    );
+}

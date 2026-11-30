@@ -2462,6 +2462,42 @@ fn a_helper_function_calls_a_block_with_its_bodys_parent_and_bindings() {
 }
 
 #[test]
+fn replay_records_settled_workflow_call_outcomes_without_touching_answers() {
+    let body = "const a = await workflow({ source: 'script', value: 'export default () => ({ ok: true, n: 2 })' })\n\
+                const b = await workflow({ source: 'script', value: 'export default async function () { const t = await now(); return [t, \"done\"] }' })\n\
+                let threw\n\
+                try { await workflow({ source: 'script', value: 'export default () => { throw new Error(\"boom\") }' }) } catch (e) { threw = e.message }\n\
+                let failed\n\
+                try { await workflow({ source: 'script', value: 'export default async function () { await shell({ command: \"false\" }) }' }) } catch (e) { failed = e.cause }\n\
+                return [a, b, threw, failed]";
+    let lines = vec![
+        logged(3, BlockName::Now, json!({}), result(json!(99))),
+        logged(6, BlockName::Shell, json!({ "command": "false" }), exit(1)),
+    ];
+    let replay = called(body, lines, reading(&[]));
+    assert_eq!(
+        replay.end,
+        returned(json!([{ "ok": true, "n": 2 }, [99, "done"], "boom", "exit"]))
+    );
+    assert_eq!(replay.called.len(), 4, "{:#?}", replay.called);
+    assert_eq!(
+        replay.called[0],
+        (1, End::Returned(json!({ "ok": true, "n": 2 })))
+    );
+    assert_eq!(replay.called[1], (2, End::Returned(json!([99, "done"]))));
+    assert!(
+        matches!(&replay.called[2], (4, End::Threw(msg)) if msg.contains("boom")),
+        "{:?}",
+        replay.called[2]
+    );
+    assert!(
+        matches!(&replay.called[3], (5, End::Failed(f)) if f.cause == Cause::Exit && f.step == Some(6)),
+        "{:?}",
+        replay.called[3]
+    );
+}
+
+#[test]
 fn a_hoisted_helper_reached_through_a_circular_import_calls_a_block() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
@@ -2683,6 +2719,56 @@ fn static_import_resolution_and_refusals() {
     assert!(
         reason.contains("static") && reason.contains("import"),
         "dynamic import rejection: {reason}"
+    );
+}
+
+#[test]
+fn settled_workflow_call_serialization_degrades_cleanly_without_failing_the_pass() {
+    // 1) Failing `toJSON`, cyclic values, and throwing `toString` degrade cleanly at settle
+    // without leaving a pending exception, failing the pass, or poisoning later settled calls.
+    let body = "const a = await workflow({ source: 'script', value: 'export default () => ({ toJSON() { throw new Error(\"boom\") } })' })\n\
+                const b = await workflow({ source: 'script', value: 'export default () => { const o = {}; o.self = o; return o }' })\n\
+                let bad_throw\n\
+                try { await workflow({ source: 'script', value: 'export default () => { throw { toString() { throw new Error(\"no text\") } } }' }) } catch { bad_throw = true }\n\
+                const c = await workflow({ source: 'script', value: 'export default () => ({ ok: 2 })' })\n\
+                return [typeof a, typeof b, bad_throw, c.ok]";
+    let got = called(body, Vec::new(), reading(&[]));
+    assert_eq!(
+        got.end,
+        returned(json!(["object", "object", true, 2])),
+        "non-serializable display values must not alter or fail the pass: {got:#?}"
+    );
+    assert_eq!(got.called[0], (1, End::Returned(Value::Null)));
+    assert_eq!(got.called[1], (2, End::Returned(Value::Null)));
+    assert_eq!(
+        got.called[2],
+        (3, End::Threw("a value that is not text".to_owned()))
+    );
+    assert_eq!(got.called[3], (4, End::Returned(json!({ "ok": 2 }))));
+
+    // 2) Display serialization stays off the pass's memory-cap charge: near a tight cap, display
+    // serialization degrades to `null` without tripping the memory-cap latch, and records the
+    // full value when the cap has headroom.
+    let big_body = "const s = await workflow({ source: 'script', value: 'export default () => \"x\".repeat(1200000)' })\n\
+                    return s.length";
+    let text = script(big_body);
+    let log = Log::Recorded(Vec::new());
+    let mut tight = pass(&text, &log);
+    tight.reader = Some(reading(&[]));
+    tight.caps.memory = 2 * 1024 * 1024;
+    let replayed = replay(&tight).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(replayed.end, returned(json!(1_200_000)));
+    assert_eq!(replayed.called[0], (1, End::Returned(Value::Null)));
+
+    let mut roomy = pass(&text, &log);
+    roomy.reader = Some(reading(&[]));
+    roomy.caps.memory = 4 * 1024 * 1024;
+    let replayed_roomy = replay(&roomy).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(replayed_roomy.end, returned(json!(1_200_000)));
+    assert!(
+        matches!(&replayed_roomy.called[0], (1, End::Returned(Value::String(s))) if s.len() == 1_200_000),
+        "{:?}",
+        replayed_roomy.called
     );
 }
 
@@ -3247,5 +3333,54 @@ fn sleep_is_a_call_with_a_for_object_and_validates_its_duration() {
             && tried[4][3].as_str().unwrap().contains("`for`")
             && tried[5][3].as_str().unwrap().contains("365d"),
         "{tried:?}"
+    );
+}
+
+#[test]
+fn settled_workflow_call_captures_value_at_settle_not_later_parent_mutation() {
+    let body = "const r = await workflow({ source: 'script', value: 'export default () => ({ a: 1 })' })\n\
+                r.extra = 1\n\
+                return r";
+    let got = called(body, Vec::new(), reading(&[]));
+    assert_eq!(got.end, returned(json!({ "a": 1, "extra": 1 })));
+    assert_eq!(
+        got.called,
+        vec![(1, End::Returned(json!({ "a": 1 })))],
+        "display value must reflect what the child returned at settle, without parent mutation"
+    );
+}
+
+#[test]
+fn thrown_failure_with_zero_or_unmade_step_clears_step() {
+    let zero = ran("throw { block: 'shell', cause: 'exit', reason: 'boom', step: 0 }");
+    assert!(
+        matches!(&zero, End::Failed(f) if f.reason == "boom" && f.step.is_none()),
+        "step 0 must be cleared: {zero:#?}"
+    );
+    let high = ran("throw { block: 'shell', cause: 'exit', reason: 'boom', step: 99 }");
+    assert!(
+        matches!(&high, End::Failed(f) if f.reason == "boom" && f.step.is_none()),
+        "unmade step 99 must be cleared: {high:#?}"
+    );
+    // A step the run actually made stays intact, while one past the call count is cleared.
+    let made_step = replay(&pass(
+        &script("await now()\nthrow { block: 'shell', cause: 'exit', reason: 'boom', step: 1 }"),
+        &Log::Answers(vec![result(json!(1))]),
+    ))
+    .unwrap();
+    assert!(
+        matches!(&made_step.end, End::Failed(f) if f.step == Some(1)),
+        "real step 1 must be preserved: {:#?}",
+        made_step.end
+    );
+    let past_made = replay(&pass(
+        &script("await now()\nthrow { block: 'shell', cause: 'exit', reason: 'boom', step: 2 }"),
+        &Log::Answers(vec![result(json!(1))]),
+    ))
+    .unwrap();
+    assert!(
+        matches!(&past_made.end, End::Failed(f) if f.step.is_none()),
+        "unmade step 2 past 1 call must be cleared: {:#?}",
+        past_made.end
     );
 }

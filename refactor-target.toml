@@ -2823,7 +2823,8 @@ path = "crates/rimz/src/harness"
 # selection, helper recheck, note text, and assist outcomes across sidebar refresh and CLI (+6).
 # resume::LaneRestorePlan::{discovered_logins, pin_fresh_logins} expose discovered session logins and pin fresh refill accounts for lane preflight (replacing removed resume_login, ResumeLogin, park_notice::refill_ahead, and report::ResumeAccount).
 # plan::LaunchAvailability::{read_for, unavailable_for} and resume::{cohort_seat_login, account_move_hint, with_account_move_hint} share per-login availability routing and the `--account <other>` move-hint predicate (+3 net).
-surface-budget = 1436
+# `workflow_run::{StepFacts, can_resume}` carry off-lock step facts across the `Room` seam and expose resume's read-only liveness gate (+2).
+surface-budget = 1438
 
 [[verdict]]
 kind = "item"
@@ -5012,7 +5013,8 @@ path = "crates/rimz/src/store"
 # `workflow_run::Record::base` computes a step body's working directory across enclosing `workflow({ cwd })` calls for the engine, room host, and worktree protections (+1).
 # `workflow_run::Record::open_bases` gives the directories a run's open steps hold, one rule for the two worktree protections and the forced removal's cancel (+1).
 # `workflow_run::Paused` records when a paused step or run timer stopped counting and which waiting step holds it (+1).
-surface-budget = 663
+# `store::workflow_run` stored step-fact types (`StepAgent`, `StepSeat`, `TimeoutAgentState`, `TimeoutAgent` + `from_agent`, `TimeoutChildKind`, `TimeoutChildStop`, `TimeoutChild`, `TimeoutSnapshot` + `not_registered`, `WatchLook`, `DroppedStep`), `STARTS`, `first_attempt`, `Record::step_attempts`, `is_seat_launch`, `Step` (+ `number`, `parent`), `display_calls`, and `steps` carry settled step facts, shared attempt/launch encodings, and the merged run-step view across the store/engine/CLI seam (+21).
+surface-budget = 684
 
 [[verdict]]
 kind = "item"
@@ -6610,7 +6612,8 @@ allowed-dependencies = [
 # `cancel_args` and `release`: the cancel argv a fire's stop spawns and the detach of a removed
 # task's live runs (+2).
 # `read_called`: what `rimz workflow try` reads a `workflow` call's script with, as a run does (+1).
-surface-budget = 20
+# `StepFacts` and `can_resume`: off-lock settled step facts across `Room` and the read-only resume liveness gate (+2).
+surface-budget = 22
 
 [[module]]
 path = "crates/rimz/src/harness/check_run"

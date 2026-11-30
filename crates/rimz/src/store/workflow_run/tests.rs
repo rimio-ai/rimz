@@ -28,11 +28,21 @@ fn record(id: WorkflowRunId) -> Record {
 fn line(number: u64, result: Value) -> AnswerLine {
     AnswerLine {
         number,
+        parent: None,
         block: "now".to_owned(),
         digest: "d".to_owned(),
         phase: None,
         summary: String::new(),
+        opened: None,
         at: Timestamp::UNIX_EPOCH,
+        input: None,
+        attempts: None,
+        agent: None,
+        seats: Vec::new(),
+        board: None,
+        at_timeout: None,
+        last_look: None,
+        dropped: Vec::new(),
         settled: Settled::Result(result),
     }
 }
@@ -61,12 +71,22 @@ fn a_line_past_the_recorded_length_is_cut_before_the_next_append() {
         first.clone(),
         &[line(1, json!(1))],
         &[],
+        &[],
         &guard,
     )
     .unwrap();
     // A writer that died after its append and before its record.
     crate::disk::atomic::append_record_bytes(&paths.answers(1), b"{\"torn\":").unwrap();
-    let two = commit(&paths, &one, one.clone(), &[line(2, json!(2))], &[], &guard).unwrap();
+    let two = commit(
+        &paths,
+        &one,
+        one.clone(),
+        &[line(2, json!(2))],
+        &[],
+        &[],
+        &guard,
+    )
+    .unwrap();
     let numbers: Vec<u64> = answers(&paths, &two)
         .unwrap()
         .iter()
@@ -90,11 +110,20 @@ fn a_file_shorter_than_its_record_is_refused() {
         first.clone(),
         &[line(1, json!(1))],
         &[],
+        &[],
         &guard,
     )
     .unwrap();
     crate::disk::atomic::truncate_file(&paths.answers(1), 3).unwrap();
-    let refused = commit(&paths, &one, one.clone(), &[line(2, json!(2))], &[], &guard);
+    let refused = commit(
+        &paths,
+        &one,
+        one.clone(),
+        &[line(2, json!(2))],
+        &[],
+        &[],
+        &guard,
+    );
     assert!(
         matches!(refused, Err(WorkflowRunStoreErr::Short { recorded, found: 3, .. }) if recorded == one.log.length),
         "{refused:?}"
@@ -230,6 +259,7 @@ fn a_large_result_round_trips_through_a_file() {
         first.clone(),
         &[line(1, large.clone())],
         &[],
+        &[],
         &guard,
     )
     .unwrap();
@@ -252,6 +282,7 @@ fn a_generation_the_record_does_not_name_is_removed() {
         &first,
         first.clone(),
         &[line(1, json!(1))],
+        &[],
         &[],
         &guard,
     )
@@ -289,6 +320,7 @@ fn the_journal_reads_only_what_its_record_covers() {
         &first,
         first.clone(),
         &[],
+        &[],
         std::slice::from_ref(&entry),
         &guard,
     )
@@ -305,10 +337,10 @@ fn args_null_round_trips_apart_from_no_args() {
         args: Some(Value::Null),
         ..first.clone()
     };
-    commit(&paths, &first, null, &[], &[], &guard).unwrap();
+    commit(&paths, &first, null, &[], &[], &[], &guard).unwrap();
     assert_eq!(load(&paths).unwrap().unwrap().args, Some(Value::Null));
     let none = load(&paths).unwrap().unwrap();
-    commit(&paths, &none, first.clone(), &[], &[], &guard).unwrap();
+    commit(&paths, &none, first.clone(), &[], &[], &[], &guard).unwrap();
     assert_eq!(load(&paths).unwrap().unwrap().args, None);
 }
 
@@ -382,6 +414,7 @@ fn a_run_holds_only_the_open_attempt_of_a_starting_or_launched_step() {
                 launches: vec!["run".to_owned()],
                 handle: None,
             },
+            last_look: None,
         },
     );
     assert!(record.holds(&pin));
@@ -441,10 +474,10 @@ fn a_team_step_waits_on_the_user_when_any_of_its_seats_asks() {
             },
         )
     };
-    let record = team(vec![
-        run.run_id.to_string(),
-        "seat:codex:launch-helper".to_owned(),
-    ]);
+    let seat_id = seat_launch(&seat);
+    assert!(is_seat_launch(&seat_id));
+    assert!(!is_seat_launch(run.run_id.as_str()));
+    let record = team(vec![run.run_id.to_string(), seat_id]);
     let runs = [run];
 
     for (asking, waits) in [(false, None), (true, Some(1))] {
@@ -460,6 +493,679 @@ fn a_team_step_waits_on_the_user_when_any_of_its_seats_asks() {
             "{asking}"
         );
     }
+
+    // An ended seat is never treated as asking the user even if its status still reads Waiting.
+    seat.status = crate::agents::AgentStatus::Waiting;
+    seat.ended_at = Some(Timestamp::UNIX_EPOCH);
+    let ended_agents = [leader, seat];
+    assert_eq!(
+        waits_on_user(&record, &StepAgents::new(&runs, &ended_agents)),
+        None,
+        "ended seat must not count as asking"
+    );
+}
+
+#[test]
+fn a_line_carrying_every_new_fact_decodes_in_an_older_binary() {
+    #[allow(dead_code)]
+    #[derive(Deserialize)]
+    struct OldWireLine {
+        number: u64,
+        block: String,
+        digest: String,
+        #[serde(default)]
+        phase: Option<String>,
+        summary: String,
+        at: Timestamp,
+        #[serde(flatten)]
+        outcome: OldWireOutcome,
+    }
+
+    #[allow(dead_code)]
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OldWireOutcome {
+        Result(Value),
+        ResultFile(PathBuf),
+        Failure(Value),
+    }
+
+    #[allow(dead_code)]
+    #[derive(Deserialize)]
+    struct OldBounds {
+        launches: u32,
+        steps: u64,
+        parallel: u32,
+        #[serde(default)]
+        expires: Option<Timestamp>,
+    }
+
+    #[allow(dead_code)]
+    #[derive(Deserialize)]
+    struct OldOpenStep {
+        number: u64,
+        #[serde(default)]
+        parent: Option<u64>,
+        block: String,
+        object: Value,
+        digest: String,
+        #[serde(default)]
+        phase: Option<String>,
+        summary: String,
+        opened: Timestamp,
+        attempt: u32,
+        #[serde(default)]
+        expires: Option<Timestamp>,
+        work: Work,
+    }
+
+    #[allow(dead_code)]
+    #[derive(Deserialize)]
+    struct OldRecord {
+        version: u32,
+        bounds: OldBounds,
+        log: LogCursor,
+        open: BTreeMap<u64, OldOpenStep>,
+    }
+
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let opened = Timestamp::from_second(100).unwrap();
+    let settled_at = Timestamp::from_second(200).unwrap();
+    let mut next_record = first.clone();
+    next_record.bounds.timeout = Some("3h".to_owned());
+    next_record.bounds.expires = Some(Timestamp::from_second(10_900).unwrap());
+    next_record.open.insert(
+        9,
+        OpenStep {
+            number: 9,
+            parent: Some(1),
+            block: "watch".to_owned(),
+            object: json!({ "when": "pr=merged" }),
+            digest: "dw".to_owned(),
+            phase: Some("watch".to_owned()),
+            summary: "pr=merged".to_owned(),
+            opened,
+            attempt: 0,
+            expires: None,
+            paused: None,
+            work: Work::Watch,
+            last_look: Some(WatchLook {
+                at: settled_at,
+                readings: BTreeMap::from([("pr".to_owned(), Some("open".to_owned()))]),
+            }),
+        },
+    );
+
+    let full_agent = AnswerLine {
+        number: 2,
+        parent: Some(1),
+        block: "team".to_owned(),
+        digest: "d2".to_owned(),
+        phase: Some("build".to_owned()),
+        summary: "spot".to_owned(),
+        opened: Some(opened),
+        at: settled_at,
+        input: Some(json!({ "team": "spot", "prompt": "build" })),
+        attempts: Some(2),
+        agent: Some(StepAgent {
+            handle: Some("@glad-hazel".to_owned()),
+            provider: "claude".to_owned(),
+            session: Some("sess-1".to_owned()),
+            run: Some("run_1".to_owned()),
+            transcript: Some("/tmp/t.jsonl".to_owned()),
+        }),
+        seats: vec![
+            StepSeat {
+                handle: Some("@glad-hazel".to_owned()),
+                name: Some("glad-hazel".to_owned()),
+                role: Some("coder".to_owned()),
+                leader: true,
+                provider: "claude".to_owned(),
+                session: Some("sess-1".to_owned()),
+                run: Some("run_1".to_owned()),
+            },
+            StepSeat {
+                handle: Some("@steady-quill".to_owned()),
+                name: Some("steady-quill".to_owned()),
+                role: Some("reviewer".to_owned()),
+                leader: false,
+                provider: "codex".to_owned(),
+                session: Some("sess-2".to_owned()),
+                run: None,
+            },
+        ],
+        board: Some("Build".to_owned()),
+        at_timeout: Some(TimeoutSnapshot {
+            agent: TimeoutAgent {
+                handle: Some("@steady-quill".to_owned()),
+                provider: Some("codex".to_owned()),
+                state: TimeoutAgentState::AskingUser,
+                since: Some(Timestamp::from_second(150).unwrap()),
+                last_activity: Some(Timestamp::from_second(180).unwrap()),
+                ask: Some("Merge now?".to_owned()),
+            },
+            children: vec![TimeoutChild {
+                handle: Some("@simple-cable".to_owned()),
+                kind: TimeoutChildKind::Subagent,
+                profile: Some("gatekeeper".to_owned()),
+                provider: "codex".to_owned(),
+                session: Some("sess-child".to_owned()),
+                run: Some("run_child".to_owned()),
+                transcript: Some("/tmp/child.jsonl".to_owned()),
+                started: Some(Timestamp::from_second(140).unwrap()),
+                state: TimeoutAgentState::MidTurn,
+                last_activity: Some(Timestamp::from_second(190).unwrap()),
+                task: Some("Run the gate".to_owned()),
+                stop: TimeoutChildStop::WithParent,
+            }],
+        }),
+        last_look: Some(WatchLook {
+            at: Timestamp::from_second(195).unwrap(),
+            readings: BTreeMap::from([
+                ("ci".to_owned(), Some("passed".to_owned())),
+                ("pr".to_owned(), None),
+            ]),
+        }),
+        dropped: vec![DroppedStep {
+            number: 3,
+            block: "agent".to_owned(),
+            summary: "sweeper".to_owned(),
+        }],
+        settled: Settled::Failure(json!({
+            "block": "team",
+            "cause": "timeout",
+            "reason": "the call ran past its timeout of 3h",
+            "step": 2,
+            "handle": "@glad-hazel"
+        })),
+    };
+    let spilled_result_and_input = AnswerLine {
+        number: 4,
+        parent: None,
+        block: "agent".to_owned(),
+        digest: "d4".to_owned(),
+        phase: Some("sweep".to_owned()),
+        summary: "sweeper".to_owned(),
+        opened: Some(opened),
+        at: settled_at,
+        input: Some(json!({ "prompt": "p".repeat(LINE_RESULT_CAP + 16) })),
+        attempts: Some(1),
+        agent: Some(StepAgent {
+            handle: Some("@bold-pillar".to_owned()),
+            provider: "antigravity".to_owned(),
+            session: Some("sess-4".to_owned()),
+            run: Some("run_4".to_owned()),
+            transcript: None,
+        }),
+        seats: Vec::new(),
+        board: None,
+        at_timeout: None,
+        last_look: None,
+        dropped: Vec::new(),
+        settled: Settled::Result(json!({ "report": "r".repeat(LINE_RESULT_CAP + 16) })),
+    };
+    let inline_result = AnswerLine {
+        number: 5,
+        parent: Some(1),
+        opened: Some(opened),
+        input: Some(json!({})),
+        ..line(5, json!(12345))
+    };
+
+    let committed = commit(
+        &paths,
+        &first,
+        next_record,
+        &[
+            full_agent.clone(),
+            spilled_result_and_input.clone(),
+            inline_result.clone(),
+        ],
+        &[line(1, json!({ "verdict": "approve" }))],
+        &[],
+        &guard,
+    )
+    .unwrap();
+
+    // Every new field round-trips through our own readers.
+    let decoded = answers(&paths, &committed).unwrap();
+    assert_eq!(
+        decoded,
+        [full_agent, spilled_result_and_input, inline_result]
+    );
+    let loaded = load(&paths).unwrap().unwrap();
+    assert_eq!(loaded.bounds.timeout.as_deref(), Some("3h"));
+    assert!(loaded.display_log > 0);
+    assert!(loaded.open[&9].last_look.is_some());
+
+    // An older binary decodes both record.json and every line of answers.1.jsonl cleanly.
+    let raw_record = std::fs::read(&paths.record).unwrap();
+    let old_record: OldRecord = serde_json::from_slice(&raw_record).unwrap();
+    assert_eq!(old_record.version, VERSION);
+    assert_eq!(old_record.bounds.launches, 50);
+    assert_eq!(old_record.log.lines, 3);
+    assert_eq!(old_record.open[&9].number, 9);
+
+    let raw_answers = std::fs::read(paths.answers(1)).unwrap();
+    let old_lines: Vec<OldWireLine> = raw_answers
+        .split_inclusive(|b| *b == b'\n')
+        .map(|raw| serde_json::from_slice(raw).unwrap())
+        .collect();
+    assert_eq!(old_lines.len(), 3);
+    assert_eq!(old_lines[0].number, 2);
+    assert_eq!(old_lines[0].block, "team");
+    assert_eq!(old_lines[0].digest, "d2");
+    assert_eq!(old_lines[0].phase.as_deref(), Some("build"));
+    assert_eq!(old_lines[0].summary, "spot");
+    assert_eq!(old_lines[0].at, settled_at);
+    assert!(matches!(old_lines[0].outcome, OldWireOutcome::Failure(_)));
+    assert!(matches!(
+        old_lines[1].outcome,
+        OldWireOutcome::ResultFile(_)
+    ));
+    assert!(matches!(old_lines[2].outcome, OldWireOutcome::Result(ref v) if *v == json!(12345)));
+}
+
+#[test]
+fn a_large_input_spills_to_a_sidecar_and_a_missing_input_sidecar_never_blocks_answers() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let large_input = json!({ "prompt": "a".repeat(LINE_RESULT_CAP + 1) });
+    let answer = AnswerLine {
+        opened: Some(Timestamp::UNIX_EPOCH),
+        input: Some(large_input.clone()),
+        ..line(1, json!({ "ok": true }))
+    };
+    let next = commit(&paths, &first, first.clone(), &[answer], &[], &[], &guard).unwrap();
+    assert!(
+        next.log.length < 1024,
+        "spilled input keeps the answer line compact ({} bytes)",
+        next.log.length
+    );
+    let sidecar = paths.results().join("1.1.input.json");
+    assert!(sidecar.exists(), "input sidecar written at {sidecar:?}");
+    let read = answers(&paths, &next).unwrap();
+    assert_eq!(read[0].input, Some(large_input));
+    assert_eq!(read[0].settled, Settled::Result(json!({ "ok": true })));
+
+    std::fs::remove_file(&sidecar).unwrap();
+    let without_sidecar = answers(&paths, &next).unwrap();
+    assert_eq!(without_sidecar[0].input, None);
+    assert_eq!(
+        without_sidecar[0].settled,
+        Settled::Result(json!({ "ok": true }))
+    );
+}
+
+#[test]
+fn display_calls_round_trip_cut_torn_tails_and_tolerate_a_missing_file() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let call_one = AnswerLine {
+        number: 1,
+        block: "workflow".to_owned(),
+        summary: "child".to_owned(),
+        opened: Some(Timestamp::from_second(10).unwrap()),
+        at: Timestamp::from_second(20).unwrap(),
+        input: Some(
+            json!({ "source": "name", "value": "child", "pad": "x".repeat(LINE_RESULT_CAP + 8) }),
+        ),
+        settled: Settled::Result(json!({ "out": "y".repeat(LINE_RESULT_CAP + 8) })),
+        ..line(1, Value::Null)
+    };
+    let one = commit(
+        &paths,
+        &first,
+        first.clone(),
+        &[],
+        std::slice::from_ref(&call_one),
+        &[],
+        &guard,
+    )
+    .unwrap();
+    assert!(one.display_log > 0);
+    assert_eq!(one.log.lines, 0, "display calls never enter answers");
+    assert!(answers(&paths, &one).unwrap().is_empty());
+    assert_eq!(
+        display_calls(&paths, &one).unwrap(),
+        std::slice::from_ref(&call_one)
+    );
+
+    // Torn tail past record.display_log is ignored on read and cut on next commit.
+    crate::disk::atomic::append_record_bytes(&paths.calls(1), b"{\"torn\":").unwrap();
+    assert_eq!(
+        display_calls(&paths, &one).unwrap(),
+        std::slice::from_ref(&call_one)
+    );
+    let call_two = AnswerLine {
+        number: 4,
+        block: "workflow".to_owned(),
+        summary: "second".to_owned(),
+        settled: Settled::Result(json!(42)),
+        ..line(4, Value::Null)
+    };
+    let two = commit(
+        &paths,
+        &one,
+        one.clone(),
+        &[],
+        std::slice::from_ref(&call_two),
+        &[],
+        &guard,
+    )
+    .unwrap();
+    assert_eq!(display_calls(&paths, &two).unwrap(), [call_one, call_two]);
+
+    // Deleting the display log never breaks reads or later commits.
+    std::fs::remove_file(paths.calls(1)).unwrap();
+    assert!(display_calls(&paths, &two).unwrap().is_empty());
+    let call_three = AnswerLine {
+        number: 7,
+        block: "workflow".to_owned(),
+        summary: "third".to_owned(),
+        settled: Settled::Result(json!("ok")),
+        ..line(7, Value::Null)
+    };
+    let three = commit(
+        &paths,
+        &two,
+        two.clone(),
+        &[],
+        std::slice::from_ref(&call_three),
+        &[],
+        &guard,
+    )
+    .unwrap();
+    assert_eq!(display_calls(&paths, &three).unwrap(), [call_three]);
+}
+
+#[test]
+fn write_log_and_remove_stale_manage_display_logs_and_input_sidecars() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let large_answer = AnswerLine {
+        input: Some(json!({ "p": "a".repeat(LINE_RESULT_CAP + 4) })),
+        ..line(2, json!({ "r": "b".repeat(LINE_RESULT_CAP + 4) }))
+    };
+    let large_call = AnswerLine {
+        number: 1,
+        block: "workflow".to_owned(),
+        input: Some(json!({ "p": "c".repeat(LINE_RESULT_CAP + 4) })),
+        settled: Settled::Result(json!({ "r": "d".repeat(LINE_RESULT_CAP + 4) })),
+        ..line(1, Value::Null)
+    };
+    let one = commit(
+        &paths,
+        &first,
+        first.clone(),
+        std::slice::from_ref(&large_answer),
+        std::slice::from_ref(&large_call),
+        &[],
+        &guard,
+    )
+    .unwrap();
+
+    // Seed a leftover file in gen 2 before write_log overwrites gen 2.
+    std::fs::write(paths.results().join("2.99.input.json"), "{}").unwrap();
+    let (cursor, display_len) = write_log(
+        &paths,
+        2,
+        std::slice::from_ref(&large_answer),
+        std::slice::from_ref(&large_call),
+        &guard,
+    )
+    .unwrap();
+    assert!(!paths.results().join("2.99.input.json").exists());
+    assert!(display_len > 0);
+
+    let mut next = one.clone();
+    next.log = cursor;
+    next.display_log = display_len;
+    let two = commit(&paths, &one, next, &[], &[], &[], &guard).unwrap();
+    assert_eq!(answers(&paths, &two).unwrap(), [large_answer]);
+    assert_eq!(display_calls(&paths, &two).unwrap(), [large_call]);
+
+    remove_stale(&paths, &two, &guard).unwrap();
+    assert!(!paths.answers(1).exists());
+    assert!(!paths.calls(1).exists());
+    assert!(!paths.results().join("1.2.input.json").exists());
+    assert!(!paths.results().join("1.1.call.input.json").exists());
+    assert!(paths.answers(2).exists());
+    assert!(paths.calls(2).exists());
+    assert!(paths.results().join("2.2.input.json").exists());
+    assert!(paths.results().join("2.1.call.input.json").exists());
+}
+
+#[test]
+fn steps_merges_answers_display_calls_and_open_steps_in_number_order() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let call_1 = AnswerLine {
+        number: 1,
+        block: "workflow".to_owned(),
+        summary: "child".to_owned(),
+        settled: Settled::Result(json!("done")),
+        ..line(1, Value::Null)
+    };
+    let ans_2 = AnswerLine {
+        number: 2,
+        parent: Some(1),
+        ..line(2, json!(2))
+    };
+    let ans_4 = AnswerLine {
+        number: 4,
+        ..line(4, json!(4))
+    };
+    let mut with_open = first.clone();
+    with_open = with_open.with_step(3, "running", Work::Due);
+    let committed = commit(
+        &paths,
+        &first,
+        with_open,
+        &[ans_4.clone(), ans_2.clone()],
+        std::slice::from_ref(&call_1),
+        &[],
+        &guard,
+    )
+    .unwrap();
+
+    let merged = steps(&paths, &committed).unwrap();
+    let numbers: Vec<(u64, &str)> = merged
+        .iter()
+        .map(|step| match step {
+            Step::Answered(l) => (l.number, "answered"),
+            Step::Called(l) => (l.number, "called"),
+            Step::Open(o) => (o.number, "open"),
+        })
+        .collect();
+    assert_eq!(
+        numbers,
+        [(1, "called"), (2, "answered"), (3, "open"), (4, "answered"),]
+    );
+    assert_eq!(merged[0], Step::Called(call_1));
+    assert_eq!(merged[1], Step::Answered(ans_2));
+    assert_eq!(merged[3], Step::Answered(ans_4));
+
+    std::fs::remove_file(paths.calls(1)).unwrap();
+    let without_calls = steps(&paths, &committed).unwrap();
+    let numbers: Vec<u64> = without_calls.iter().map(Step::number).collect();
+    assert_eq!(numbers, [2, 3, 4]);
+}
+
+#[test]
+fn step_attempts_counts_starts_in_current_generation_and_none_for_non_starting_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(first_attempt(0), 0);
+    assert_eq!(first_attempt(1), 0);
+    assert_eq!(first_attempt(2), STARTS);
+    assert_eq!(first_attempt(3), 2 * STARTS);
+    let mut record = Record::sample(WorkflowRunId::new(), dir.path());
+    record.files = 2; // first_attempt(2) == STARTS
+
+    let make_open = |block: &str, attempt: u32| OpenStep {
+        number: 1,
+        parent: None,
+        block: block.to_owned(),
+        object: json!({}),
+        digest: "d".to_owned(),
+        phase: None,
+        summary: String::new(),
+        opened: Timestamp::UNIX_EPOCH,
+        attempt,
+        expires: None,
+        paused: None,
+        work: Work::Due,
+        last_look: None,
+    };
+
+    assert_eq!(record.step_attempts(&make_open("watch", 3)), None);
+    assert_eq!(record.step_attempts(&make_open("sleep", 3)), None);
+    assert_eq!(record.step_attempts(&make_open("workflow", 3)), None);
+    assert_eq!(record.step_attempts(&make_open("schedule", 3)), None);
+    assert_eq!(record.step_attempts(&make_open("now", 3)), None);
+    assert_eq!(record.step_attempts(&make_open("agent", 3)), Some(0));
+    assert_eq!(record.step_attempts(&make_open("agent", 4)), Some(1));
+    assert_eq!(record.step_attempts(&make_open("team", 5)), Some(2));
+    assert_eq!(record.step_attempts(&make_open("shell", 4)), Some(1));
+}
+
+#[test]
+fn timeout_agent_from_agent_classifies_waiting_mid_turn_at_rest_and_unknown_states() {
+    use crate::agents::{
+        AgentContext, AgentState, AgentStatus, AskKind, BudgetPark, BudgetScope, BudgetWindow,
+        OpenAsk, TurnPhase, TurnSettle, TurnSettleOutcome,
+    };
+    use crate::ids::AgentSessionId;
+
+    let (_dir, state, _paths) = home();
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+    let ts = |s: i64| t0 + jiff::SignedDuration::from_secs(s);
+
+    // None or provisional -> Unknown with no last_activity, handle, or provider.
+    let none = TimeoutAgent::from_agent(&state, None);
+    assert_eq!(none.state, TimeoutAgentState::Unknown);
+    assert_eq!(none.handle, None);
+    assert_eq!(none.provider, None);
+    assert_eq!(none.last_activity, None);
+
+    let mut prov = AgentState::stub("claude", "launch_prov_1", AgentStatus::Idle);
+    prov.name = Some("prov-agent".to_owned());
+    prov.last_activity = ts(10);
+    let got_prov = TimeoutAgent::from_agent(&state, Some(&prov));
+    assert_eq!(got_prov.state, TimeoutAgentState::Unknown);
+    assert_eq!(got_prov.handle, None);
+    assert_eq!(got_prov.provider, None);
+
+    // Waiting -> AskingUser with ask detail, since, handle, and provider.
+    let mut waiting = AgentState::stub("codex", "sess-wait", AgentStatus::Waiting);
+    waiting.name = Some("steady-quill".to_owned());
+    waiting.last_activity = ts(20);
+    waiting.open_ask = Some(OpenAsk {
+        id: crate::ids::AskId::new(),
+        native_key: None,
+        kind: AskKind::Question,
+        since: ts(18),
+        extra_questions: 0,
+        detail: Some("Proceed?".to_owned()),
+    });
+    let got_wait = TimeoutAgent::from_agent(&state, Some(&waiting));
+    assert_eq!(got_wait.handle.as_deref(), Some("@steady-quill"));
+    assert_eq!(got_wait.provider.as_deref(), Some("codex"));
+    assert_eq!(got_wait.state, TimeoutAgentState::AskingUser);
+    assert_eq!(got_wait.since, Some(ts(18)));
+    assert_eq!(got_wait.last_activity, Some(ts(20)));
+    assert_eq!(got_wait.ask.as_deref(), Some("Proceed?"));
+
+    // MidTurn -> MidTurn with turn_started_at, handle, and provider.
+    let mut mid = AgentState::stub("claude", "sess-mid", AgentStatus::Running);
+    mid.name = Some("mid-oak".to_owned());
+    mid.turn_started_at = Some(ts(30));
+    mid.last_activity = ts(35);
+    let got_mid = TimeoutAgent::from_agent(&state, Some(&mid));
+    assert_eq!(got_mid.handle.as_deref(), Some("@mid-oak"));
+    assert_eq!(got_mid.provider.as_deref(), Some("claude"));
+    assert_eq!(got_mid.state, TimeoutAgentState::MidTurn);
+    assert_eq!(got_mid.since, Some(ts(30)));
+    assert_eq!(got_mid.last_activity, Some(ts(35)));
+
+    // AtRest with rest certificate newer than turn_ended_at -> uses latest of finished/turn_ended/rest_marker.
+    let mut rest = AgentState::stub("claude", "sess-rest", AgentStatus::Idle);
+    rest.name = Some("glad-hazel".to_owned());
+    rest.turn_ended_at = Some(ts(40));
+    rest.last_activity = ts(45);
+    let mut ctx = AgentContext::new("claude", ts(45));
+    ctx.settle = Some(TurnSettle {
+        at: ts(42),
+        outcome: TurnSettleOutcome::Complete,
+    });
+    rest.context = Some(ctx);
+    let got_rest = TimeoutAgent::from_agent(&state, Some(&rest));
+    assert_eq!(got_rest.handle.as_deref(), Some("@glad-hazel"));
+    assert_eq!(got_rest.provider.as_deref(), Some("claude"));
+    assert_eq!(got_rest.state, TimeoutAgentState::AtRest);
+    assert_eq!(got_rest.since, Some(ts(42)));
+    assert_eq!(got_rest.last_activity, Some(ts(45)));
+
+    // Paused, Sleeping, Parked, budget-parked, never-started, and unknown provider -> Unknown.
+    let mut paused = AgentState::stub("claude", "sess-paused", AgentStatus::Paused);
+    paused.turn_ended_at = Some(ts(50));
+    paused.last_activity = ts(55);
+    assert_eq!(
+        TimeoutAgent::from_agent(&state, Some(&paused)).state,
+        TimeoutAgentState::Unknown
+    );
+
+    let mut sleeping = AgentState::stub("claude", "sess-sleep", AgentStatus::Sleeping);
+    sleeping.turn_ended_at = Some(ts(50));
+    sleeping.last_activity = ts(55);
+    assert_eq!(
+        TimeoutAgent::from_agent(&state, Some(&sleeping)).state,
+        TimeoutAgentState::Unknown
+    );
+
+    let mut parked = AgentState::stub("claude", "sess-park", AgentStatus::Running);
+    parked.phase = TurnPhase::Parked;
+    parked.turn_started_at = Some(ts(50));
+    parked.last_activity = ts(55);
+    assert_eq!(
+        TimeoutAgent::from_agent(&state, Some(&parked)).state,
+        TimeoutAgentState::Unknown
+    );
+
+    let mut budget = AgentState::stub("claude", "sess-budget", AgentStatus::Idle);
+    budget.turn_ended_at = Some(ts(50));
+    budget.budget_park = Some(BudgetPark {
+        cap_usd: 10.0,
+        spend_usd: 10.5,
+        window: BudgetWindow::Session,
+        at: ts(52),
+        scope: BudgetScope::Agent,
+        account_kind: None,
+        resets_at: Some(ts(90)),
+        reset_window: None,
+    });
+    assert_eq!(
+        TimeoutAgent::from_agent(&state, Some(&budget)).state,
+        TimeoutAgentState::Unknown
+    );
+
+    let mut never_started = AgentState::stub("claude", "sess-fresh", AgentStatus::Idle);
+    never_started.registered_at = Some(ts(60));
+    never_started.last_activity = ts(60);
+    assert_eq!(
+        TimeoutAgent::from_agent(&state, Some(&never_started)).state,
+        TimeoutAgentState::Unknown
+    );
+
+    let mut unknown_provider = AgentState::stub("custom-no-lifecycle", "sess-u", AgentStatus::Idle);
+    unknown_provider.agent_id = AgentSessionId::from("sess-u");
+    unknown_provider.turn_ended_at = Some(ts(70));
+    unknown_provider.last_activity = ts(70);
+    assert_eq!(
+        TimeoutAgent::from_agent(&state, Some(&unknown_provider)).state,
+        TimeoutAgentState::Unknown
+    );
 }
 
 #[test]
@@ -492,7 +1198,7 @@ fn a_record_with_an_open_sleep_step_round_trips_and_words_its_wake_time() {
     let mut next = first.clone().with_step(1, "15m", Work::Sleep { until });
     next.open.get_mut(&1).unwrap().block = "sleep".to_owned();
     next.open.get_mut(&1).unwrap().object = json!({ "for": "15m" });
-    commit(&paths, &first, next.clone(), &[], &[], &guard).unwrap();
+    commit(&paths, &first, next.clone(), &[], &[], &[], &guard).unwrap();
 
     let raw: Value = serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
     assert_eq!(
@@ -530,6 +1236,7 @@ fn step_base_joins_enclosing_workflow_cwds_and_place_joins_the_steps_own() {
             expires: None,
             paused: None,
             work,
+            last_look: None,
         };
     let wf = |number: u64, parent: Option<u64>, cwd: Option<&str>| {
         let mut obj = json!({ "source": "name", "value": "child" });
@@ -631,7 +1338,7 @@ fn a_record_with_paused_timers_round_trips_and_one_without_them_decodes() {
     let step = paused.open.get_mut(&1).unwrap();
     step.expires = Some(expires);
     step.paused = Some(mark);
-    commit(&paths, &first, paused.clone(), &[], &[], &guard).unwrap();
+    commit(&paths, &first, paused.clone(), &[], &[], &[], &guard).unwrap();
 
     let raw: Value = serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
     assert_eq!(
@@ -648,7 +1355,7 @@ fn a_record_with_paused_timers_round_trips_and_one_without_them_decodes() {
     let mut active = paused.clone();
     active.bounds.paused = None;
     active.open.get_mut(&1).unwrap().paused = None;
-    commit(&paths, &paused, active.clone(), &[], &[], &guard).unwrap();
+    commit(&paths, &paused, active.clone(), &[], &[], &[], &guard).unwrap();
     let raw: Value = serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
     assert!(raw["bounds"].get("paused").is_none(), "{raw:#}");
     assert!(raw["open"]["1"].get("paused").is_none(), "{raw:#}");
@@ -658,4 +1365,95 @@ fn a_record_with_paused_timers_round_trips_and_one_without_them_decodes() {
     assert_eq!(decoded, active);
     assert_eq!(decoded.bounds.paused, None);
     assert_eq!(decoded.open[&1].paused, None);
+}
+
+#[test]
+fn steps_lets_an_open_step_win_over_a_stale_display_row_of_the_same_number() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let stale_call = AnswerLine {
+        number: 1,
+        block: "workflow".to_owned(),
+        summary: "child".to_owned(),
+        settled: Settled::Failure(json!({
+            "block": "workflow",
+            "reason": "old child failure",
+            "step": 1,
+        })),
+        ..line(1, Value::Null)
+    };
+    let with_open = first.clone().with_step(
+        1,
+        "child",
+        Work::Workflow {
+            give_up: None,
+            skip_capacity: None,
+        },
+    );
+    let committed = commit(
+        &paths,
+        &first,
+        with_open,
+        &[],
+        std::slice::from_ref(&stale_call),
+        &[],
+        &guard,
+    )
+    .unwrap();
+
+    let merged = steps(&paths, &committed).unwrap();
+    assert!(
+        matches!(merged.as_slice(), [Step::Open(step)] if step.number == 1),
+        "open step must win over stale display row of the same number: {merged:#?}"
+    );
+}
+
+#[test]
+fn display_calls_and_steps_skip_malformed_lines_while_reading_good_lines() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let call_1 = AnswerLine {
+        number: 1,
+        block: "workflow".to_owned(),
+        summary: "first".to_owned(),
+        settled: Settled::Result(json!("one")),
+        ..line(1, Value::Null)
+    };
+    let call_2 = AnswerLine {
+        number: 2,
+        block: "workflow".to_owned(),
+        summary: "second".to_owned(),
+        settled: Settled::Result(json!("two")),
+        ..line(2, Value::Null)
+    };
+    let mut committed = commit(
+        &paths,
+        &first,
+        first.clone(),
+        &[],
+        &[call_1.clone(), call_2.clone()],
+        &[],
+        &guard,
+    )
+    .unwrap();
+    let calls_path = paths.calls(1);
+    let encoded = std::fs::read(&calls_path).unwrap();
+    let mut lines_iter = encoded.split_inclusive(|b| *b == b'\n');
+    let first_line = lines_iter.next().unwrap();
+    let second_line = lines_iter.next().unwrap();
+    let mut corrupted = Vec::new();
+    corrupted.extend_from_slice(first_line);
+    corrupted.extend_from_slice(b"{not-valid-json\n");
+    corrupted.extend_from_slice(second_line);
+    std::fs::write(&calls_path, &corrupted).unwrap();
+    committed.display_log = corrupted.len() as u64;
+
+    assert_eq!(
+        display_calls(&paths, &committed).unwrap(),
+        [call_1.clone(), call_2.clone()]
+    );
+    assert_eq!(
+        steps(&paths, &committed).unwrap(),
+        [Step::Called(call_1), Step::Called(call_2)]
+    );
 }

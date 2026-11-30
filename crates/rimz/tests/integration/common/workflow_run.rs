@@ -21,6 +21,7 @@ pub fn record(name: &str, checkout: &Path, starter: Starter) -> Record {
             launches: 50,
             steps: 10_000,
             parallel: 8,
+            timeout: None,
             expires: None,
             paused: None,
         },
@@ -33,6 +34,7 @@ pub fn record(name: &str, checkout: &Path, starter: Starter) -> Record {
             length: 0,
             lines: 0,
         },
+        display_log: 0,
         journal: 0,
         covered: None,
         open: BTreeMap::new(),
@@ -85,6 +87,7 @@ pub fn open_agent_step(record: &mut Record, opened: jiff::Timestamp, work: Work)
         expires: None,
         paused: None,
         work,
+        last_look: None,
     };
     record.open.insert(step.number, step);
 }

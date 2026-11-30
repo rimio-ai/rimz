@@ -2,14 +2,14 @@
 //! room shows of each step's work, a script pass, and the starts, round after round until a round
 //! moves nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::pass::run_failure;
-use super::room::{Admit, Ending as LaunchEnding, Launched, Pin, Seen};
+use super::room::{Admit, Ending as LaunchEnding, Launched, Pin, Seen, StepFacts};
 use super::{
     Change, Run, STARTS, Status, block_of, failed, failure, files, first_attempt, pass, to_value,
 };
@@ -17,7 +17,8 @@ use crate::harness::block::{
     AgentResult, BlockName, Cause, ScheduleResult, TeamResult, WatchResult,
 };
 use crate::store::workflow_run::{
-    Ending, Entry, Event, Hold, OpenStep, Origin, Paused, Process, Record, Settled, Stop, Work,
+    DroppedStep, Ending, Entry, Event, Hold, OpenStep, Origin, Paused, Process, Record, Settled,
+    Stop, WatchLook, Work,
 };
 
 type TimerState = (Option<Timestamp>, Option<Paused>);
@@ -383,6 +384,35 @@ fn expire(run: &Run<'_>) -> Result<bool> {
     if due.is_empty() {
         return Ok(false);
     }
+    let mut facts_by_step = BTreeMap::new();
+    let mut watch_looks = BTreeMap::new();
+    for step in &due {
+        match block_of(step) {
+            Some(block @ (BlockName::Agent | BlockName::Team))
+                if matches!(step.work, Work::Starting { .. } | Work::Launch { .. }) =>
+            {
+                facts_by_step.insert(
+                    step.number,
+                    run.room.step_facts(block, &pin(run, step), true),
+                );
+            }
+            Some(BlockName::Watch) => {
+                if let Some(when) = step.object.get("when").and_then(Value::as_str) {
+                    let look = run.room.look(when, &record.place(step), step.opened);
+                    if look.truth == Some(false) && !look.readings.is_empty() {
+                        watch_looks.insert(
+                            step.number,
+                            WatchLook {
+                                at: now,
+                                readings: look.readings,
+                            },
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     run.publish(|on_disk, change| {
         if on_disk.ended.is_some() {
             return None;
@@ -391,34 +421,69 @@ fn expire(run: &Run<'_>) -> Result<bool> {
             if change.next.open.get(&step.number) != Some(step) {
                 continue;
             }
-            let workflow = block_of(step) == Some(BlockName::Workflow);
-            if workflow {
+            let block = block_of(step);
+            let dropped = if block == Some(BlockName::Workflow) {
                 if !quiet(on_disk) {
                     continue;
                 }
-                drop_under(change, step.number);
-            }
+                drop_under(change, step.number)
+            } else {
+                Vec::new()
+            };
+            let facts = facts_by_step.remove(&step.number).unwrap_or_default();
+            let last_look = (block == Some(BlockName::Watch))
+                .then(|| {
+                    watch_looks
+                        .remove(&step.number)
+                        .or_else(|| step.last_look.clone())
+                })
+                .flatten();
             let timeout = step
                 .object
                 .get("timeout")
                 .and_then(Value::as_str)
                 .unwrap_or("?");
-            let reason = format!("the call ran past its timeout of {timeout}");
+            let reason = match &step.work {
+                Work::Held {
+                    hold: Hold::Parallel,
+                    ..
+                } => format!(
+                    "the call ran past its timeout of {timeout} while held by the run's parallel cap"
+                ),
+                Work::Held {
+                    hold: Hold::Room { reason, .. },
+                    ..
+                } => format!(
+                    "the call ran past its timeout of {timeout} while held by the room: {reason}"
+                ),
+                _ => format!("the call ran past its timeout of {timeout}"),
+            };
             let mut failure = failure(step, Cause::Timeout, reason);
-            if block_of(step) == Some(BlockName::Shell) {
+            if failure.handle.is_none() {
+                failure.handle = facts.agent.as_ref().and_then(|agent| agent.handle.clone());
+            }
+            if block == Some(BlockName::Shell) {
                 let log = super::command::output_log(&run.paths, step.number);
                 failure.output = Some(log.display().to_string());
             }
             change.owe(&step.work);
-            change.settle(step.number, failed(&failure), now);
+            change.settle_with(
+                step.number,
+                failed(&failure),
+                now,
+                facts,
+                last_look,
+                dropped,
+            );
         }
         Some(())
     })?;
     Ok(true)
 }
 
-/// Drop every step open under the `workflow` call `number`, at any depth, its work owed.
-fn drop_under(change: &mut Change, number: u64) {
+/// Drop every step open under the `workflow` call `number`, at any depth, its work owed, and
+/// return the dropped steps in ascending number order.
+fn drop_under(change: &mut Change, number: u64) -> Vec<DroppedStep> {
     let under: Vec<u64> = change
         .next
         .open
@@ -426,11 +491,18 @@ fn drop_under(change: &mut Change, number: u64) {
         .copied()
         .filter(|step| ancestors(&change.next, *step).contains(&number))
         .collect();
+    let mut dropped = Vec::with_capacity(under.len());
     for step in under {
         if let Some(step) = change.next.open.remove(&step) {
             change.owe(&step.work);
+            dropped.push(DroppedStep {
+                number: step.number,
+                block: step.block,
+                summary: step.summary,
+            });
         }
     }
+    dropped
 }
 
 fn ancestors(record: &Record, number: u64) -> Vec<u64> {
@@ -445,10 +517,16 @@ fn ancestors(record: &Record, number: u64) -> Vec<u64> {
 
 /// What the room shows of a step's work.
 enum Decision {
-    /// Its line, and the stops its work is owed.
-    Settle(Settled, Vec<Stop>),
+    /// Its line, the stops its work is owed, and the room facts collected off the lock.
+    Settle {
+        settled: Settled,
+        owed: Vec<Stop>,
+        facts: Box<StepFacts>,
+    },
     /// Its work is now this.
     Work(Work),
+    /// A `watch` step's newest false readings, stored without counting as advance progress.
+    LastLook(BTreeMap<String, Option<String>>),
 }
 
 /// Read what the room shows of each step's work and settle, take up, or restart it using the
@@ -477,8 +555,11 @@ fn observe(run: &Run<'_>, record: &Record, lost: &BTreeSet<u64>, seen: &[Seen]) 
                 command(run, step, record.files, host, child.as_ref())
             }
             (Work::Watch, _) => watch(run, record, step),
-            (Work::Sleep { until }, _) => (*until <= run.room.now())
-                .then(|| Decision::Settle(Settled::Result(Value::Null), Vec::new())),
+            (Work::Sleep { until }, _) => (*until <= run.room.now()).then(|| Decision::Settle {
+                settled: Settled::Result(Value::Null),
+                owed: Vec::new(),
+                facts: Box::default(),
+            }),
             _ => None,
         };
         decisions.extend(decision.map(|decision| (step.clone(), decision)));
@@ -486,6 +567,9 @@ fn observe(run: &Run<'_>, record: &Record, lost: &BTreeSet<u64>, seen: &[Seen]) 
     if decisions.is_empty() {
         return Ok(false);
     }
+    let progressed = decisions
+        .iter()
+        .any(|(_, decision)| !matches!(decision, Decision::LastLook(_)));
     let now = run.room.now();
     run.publish(|on_disk, change| {
         if on_disk.ended.is_some() {
@@ -500,18 +584,27 @@ fn observe(run: &Run<'_>, record: &Record, lost: &BTreeSet<u64>, seen: &[Seen]) 
         }
         wrote.then_some(())
     })?;
-    Ok(true)
+    Ok(progressed)
 }
 
 fn decide(change: &mut Change, step: &OpenStep, decision: Decision, now: Timestamp) {
     match decision {
-        Decision::Settle(settled, owed) => {
+        Decision::Settle {
+            settled,
+            owed,
+            facts,
+        } => {
             change.next.owed.extend(owed);
-            change.settle(step.number, settled, now);
+            change.settle_with(step.number, settled, now, *facts, None, Vec::new());
         }
         Decision::Work(work) => {
             if let Some(open) = change.next.open.get_mut(&step.number) {
                 open.work = work;
+            }
+        }
+        Decision::LastLook(readings) => {
+            if let Some(open) = change.next.open.get_mut(&step.number) {
+                open.last_look = Some(WatchLook { at: now, readings });
             }
         }
     }
@@ -533,10 +626,12 @@ fn launched(run: &Run<'_>, step: &OpenStep, files: u32, seen: &[Seen]) -> Option
             let stops = (!alive.is_empty()).then(|| Stop::Launches {
                 launches: alive.clone(),
             });
-            Decision::Settle(
-                Settled::Result(to_value(&TeamResult { report: message })),
-                stops.into_iter().collect(),
-            )
+            let facts = run.room.step_facts(BlockName::Team, &pin, false);
+            Decision::Settle {
+                settled: Settled::Result(to_value(&TeamResult { report: message })),
+                owed: stops.into_iter().collect(),
+                facts: Box::new(facts),
+            }
         };
         if let Some(message) = run.room.board(&pin) {
             return Some(report(message));
@@ -544,20 +639,34 @@ fn launched(run: &Run<'_>, step: &OpenStep, files: u32, seen: &[Seen]) -> Option
         if !alive.is_empty() {
             return Some(Decision::Work(Work::Launch {
                 launches: mine.iter().map(|seen| seen.launch.clone()).collect(),
-                handle: None,
+                handle,
             }));
         }
         if let Some(message) = run.room.board(&pin) {
             return Some(report(message));
         }
         if mine.iter().any(|seen| seen.ending.is_some()) {
+            let facts = run.room.step_facts(BlockName::Team, &pin, false);
             let reason = "the team's seats ended and its board never read done";
-            return Some(Decision::Settle(
-                failed(&failure(step, Cause::Died, reason)),
-                Vec::new(),
-            ));
+            let mut fail = failure(step, Cause::Died, reason);
+            fail.handle = fail
+                .handle
+                .or(handle)
+                .or_else(|| facts.agent.as_ref().and_then(|agent| agent.handle.clone()));
+            return Some(Decision::Settle {
+                settled: failed(&fail),
+                owed: Vec::new(),
+                facts: Box::new(facts),
+            });
         }
-        return Some(restart(step, files));
+        return Some(restart_launch(
+            run,
+            BlockName::Team,
+            &pin,
+            step,
+            files,
+            handle,
+        ));
     }
     if !alive.is_empty() {
         return Some(Decision::Work(Work::Launch {
@@ -566,11 +675,22 @@ fn launched(run: &Run<'_>, step: &OpenStep, files: u32, seen: &[Seen]) -> Option
         }));
     }
     match mine.iter().find_map(|seen| seen.ending.as_ref()) {
-        Some(ending) => Some(Decision::Settle(
-            agent_ended(step, handle, ending),
-            Vec::new(),
+        Some(ending) => {
+            let facts = run.room.step_facts(BlockName::Agent, &pin, false);
+            Some(Decision::Settle {
+                settled: agent_ended(step, handle, ending),
+                owed: Vec::new(),
+                facts: Box::new(facts),
+            })
+        }
+        None => Some(restart_launch(
+            run,
+            BlockName::Agent,
+            &pin,
+            step,
+            files,
+            handle,
         )),
-        None => Some(restart(step, files)),
     }
 }
 
@@ -610,7 +730,37 @@ fn agent_ended(step: &OpenStep, handle: Option<String>, ending: &LaunchEnding) -
 fn restart(step: &OpenStep, files: u32) -> Decision {
     if step.attempt - first_attempt(files) >= STARTS {
         let reason = format!("its work was gone with no ending after {STARTS} starts");
-        return Decision::Settle(failed(&failure(step, Cause::Died, reason)), Vec::new());
+        return Decision::Settle {
+            settled: failed(&failure(step, Cause::Died, reason)),
+            owed: Vec::new(),
+            facts: Box::default(),
+        };
+    }
+    Decision::Work(Work::Due)
+}
+
+/// [`restart`] for an agent or team step, collecting its room facts before settling `died`.
+fn restart_launch(
+    run: &Run<'_>,
+    block: BlockName,
+    pin: &Pin,
+    step: &OpenStep,
+    files: u32,
+    handle: Option<String>,
+) -> Decision {
+    if step.attempt - first_attempt(files) >= STARTS {
+        let facts = run.room.step_facts(block, pin, false);
+        let reason = format!("its work was gone with no ending after {STARTS} starts");
+        let mut fail = failure(step, Cause::Died, reason);
+        fail.handle = fail
+            .handle
+            .or(handle)
+            .or_else(|| facts.agent.as_ref().and_then(|agent| agent.handle.clone()));
+        return Decision::Settle {
+            settled: failed(&fail),
+            owed: Vec::new(),
+            facts: Box::new(facts),
+        };
     }
     Decision::Work(Work::Due)
 }
@@ -640,18 +790,26 @@ fn command(
     Some(restart(step, files))
 }
 
-/// R13: one look; true, the readings of that look.
+/// R13: one look; true settles with its readings, and a changed false reading saves `last_look`.
 fn watch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Option<Decision> {
     let when = step.object.get("when").and_then(Value::as_str)?;
     let look = run.room.look(when, &record.place(step), step.opened);
-    (look.truth == Some(true)).then(|| {
-        Decision::Settle(
-            Settled::Result(to_value(&WatchResult {
+    if look.truth == Some(true) {
+        return Some(Decision::Settle {
+            settled: Settled::Result(to_value(&WatchResult {
                 readings: look.readings,
             })),
-            Vec::new(),
-        )
-    })
+            owed: Vec::new(),
+            facts: Box::default(),
+        });
+    }
+    if look.truth == Some(false)
+        && !look.readings.is_empty()
+        && step.last_look.as_ref().map(|last| &last.readings) != Some(&look.readings)
+    {
+        return Some(Decision::LastLook(look.readings));
+    }
+    None
 }
 
 fn pin(run: &Run<'_>, step: &OpenStep) -> Pin {
@@ -889,15 +1047,19 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
                     return Err(error);
                 }
             };
-            run.publish(|on_disk, change| {
-                if !mine(on_disk) {
-                    return None;
-                }
-                let open = on_disk.open[&number].clone();
-                let decision = launched(run, &open, on_disk.files, &seen)?;
-                decide(change, &open, decision, now);
-                Some(())
-            })?;
+            let current = run.load()?;
+            if mine(&current)
+                && let Some(open) = current.open.get(&number)
+                && let Some(decision) = launched(run, open, current.files, &seen)
+            {
+                run.publish(|on_disk, change| {
+                    if !mine(on_disk) {
+                        return None;
+                    }
+                    decide(change, &on_disk.open[&number], decision, now);
+                    Some(())
+                })?;
+            }
         }
     }
     Ok(true)

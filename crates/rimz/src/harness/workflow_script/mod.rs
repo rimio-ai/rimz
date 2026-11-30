@@ -14,6 +14,7 @@
 //! the script it names in the same context, at once, its calls numbered in the run beside the
 //! caller's and its return or throw settling the call.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -164,11 +165,17 @@ pub struct Replay {
     pub used: usize,
     /// Every `phase` change and `log` line, in the order the script made them.
     pub marks: Vec<Mark>,
+    /// Each `workflow` call whose body settled during this replay (returned, failed, or threw),
+    /// in settlement order.
+    pub(in crate::harness) called: Vec<(u64, End)>,
+    /// Open call numbers dropped by each closing `workflow` call (when its body settled or a
+    /// recorded failure line answered it).
+    pub(in crate::harness) dropped: BTreeMap<u64, BTreeSet<u64>>,
     pub end: End,
 }
 
 /// Where a replay leaves the run.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum End {
     /// The script waits on a call the log does not answer.
     Pending,
