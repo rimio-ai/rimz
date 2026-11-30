@@ -236,7 +236,7 @@ interface Shell {
    * `RIMZ_WORKFLOW_DIR` names to it.
    */
   input?: Record<string, unknown>;
-  /** What you will do on waking, 1 to 60 characters. */
+  /** What you will do on waking, one line, cut past 60 characters. */
   label?: string;
   /**
    * Kill the command and every process it started after this long (`90m`, `2h`, `3d`):
@@ -265,7 +265,10 @@ interface Watch {
    * agent's session start directory).
    */
   cwd?: string;
-  /** What you will do on waking, 1 to 60 characters; the wake carries only what fired. */
+  /**
+   * What you will do on waking, one line, cut past 60 characters; the wake carries only what
+   * fired.
+   */
   label?: string;
   /**
    * Stop watching after this long (`90m`, `2h`, `3d`): one wake names the timeout, and a

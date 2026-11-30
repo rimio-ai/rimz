@@ -170,7 +170,7 @@ enum TimerSubcmd {
 struct AddArgs {
     /// Task name (letters, digits, `-`, `_`); generated as `loop-<petname>` when omitted.
     name: Option<String>,
-    /// Short description: one line of 1 to 60 characters after trimming.
+    /// Short description: one non-empty line, trimmed and cut past 60 characters.
     #[arg(long, value_name = "TEXT", allow_hyphen_values = true, value_parser = super::parse_task_label)]
     label: Option<String>,
     /// Evaluate the trigger in each RimZ-owned worktree and fire there.

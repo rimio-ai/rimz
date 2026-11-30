@@ -783,11 +783,17 @@ fn build_entry(
     Ok((spec.name, task))
 }
 
-/// A task's label as `--label` takes it: one line of 1 to 60 characters, trimmed.
+/// A task's label as `--label` takes it: one non-empty trimmed line, cut to 59 characters and
+/// `…` when longer than 60.
 pub fn task_label(value: &str) -> Result<String, &'static str> {
     let label = value.trim();
-    if value.contains(['\n', '\r']) || !(1..=60).contains(&label.chars().count()) {
-        return Err("label must be one line of 1 to 60 characters");
+    if value.contains(['\n', '\r']) || label.is_empty() {
+        return Err("label must be one non-empty line");
+    }
+    if label.chars().count() > 60 {
+        let mut cut: String = label.chars().take(59).collect();
+        cut.push('…');
+        return Ok(cut);
     }
     Ok(label.to_owned())
 }

@@ -2776,8 +2776,8 @@ fn a_call_as_an_agent_resolves_its_home_room_and_caller() {
     );
 }
 
-/// A `watch` label is one line of 1 to 60 characters, trimmed, as `rimz watch
-/// --label` takes it: any other label fails the call and arms nothing.
+/// A wait or booked-shell label is one non-empty trimmed line, cut to 59 characters plus `…` past
+/// 60, as the CLI flags take it: blank or multi-line labels fail the call and arm nothing.
 #[test]
 fn a_wait_label_is_one_trimmed_line_as_the_command_takes_it() {
     let env = Env::new();
@@ -2785,29 +2785,128 @@ fn a_wait_label_is_one_trimmed_line_as_the_command_takes_it() {
     crate::common::wait::register_calling_agent(&env);
     let mut server = serve_as_agent(&env);
     server.initialize();
-    let long = "x".repeat(61);
-    for (id, label) in [(1, "first\nsecond"), (2, long.as_str()), (3, "   ")] {
+    for (id, label) in [(1, "first\nsecond"), (2, "line\rreturn"), (3, "   ")] {
         let (failure, is_error) =
             server.answer(id, "watch", json!({"when": "pr=merged", "label": label}));
         assert!(is_error, "{failure}");
         assert_eq!(
             failure["error"],
             json!(format!(
-                "invalid label {label:?}: label must be one line of 1 to 60 characters"
+                "invalid label {label:?}: label must be one non-empty line"
             )),
             "{failure}"
         );
+        let (booked_err, is_error) = server.answer(
+            id + 10,
+            "schedule",
+            json!({
+                "name": "bad-label",
+                "trigger": "cron",
+                "value": "0 0 1 1 *",
+                "tool": "shell",
+                "arguments": {"command": "true", "label": label},
+            }),
+        );
+        assert!(is_error, "{booked_err}");
+        assert_eq!(
+            booked_err["error"],
+            json!("`arguments.label`: label must be one non-empty line"),
+            "{booked_err}"
+        );
     }
-    let (listed, _) = server.answer(4, "tasks", json!({}));
+    let (listed, _) = server.answer(20, "tasks", json!({}));
     assert_eq!(listed["tasks"], json!([]), "a refused label arms nothing");
-    let (start, is_error) = server.answer(
-        5,
+
+    let exact = "x".repeat(60);
+    let over_ascii = "x".repeat(61);
+    let cut_ascii = format!("{}…", "x".repeat(59));
+    let over_unicode = "é".repeat(61);
+    let cut_unicode = format!("{}…", "é".repeat(59));
+
+    let (start_trimmed, is_error) = server.answer(
+        21,
         "watch",
         json!({"when": "pr=merged", "label": "  fix it  "}),
     );
-    assert!(!is_error, "{start}");
-    let (listed, _) = server.answer(6, "tasks", json!({}));
-    assert_eq!(listed["tasks"][0]["about"], json!("fix it"), "{listed}");
+    assert!(!is_error, "{start_trimmed}");
+    let (start_exact, is_error) =
+        server.answer(22, "watch", json!({"when": "ci=passed", "label": exact}));
+    assert!(!is_error, "{start_exact}");
+    let (start_cut_watch, is_error) = server.answer(
+        23,
+        "watch",
+        json!({"when": "pr=closed", "label": over_ascii}),
+    );
+    assert!(!is_error, "{start_cut_watch}");
+    let (start_cut_shell, is_error) = server.answer(
+        24,
+        "shell",
+        json!({"command": "exec sleep 300", "label": over_unicode}),
+    );
+    assert!(!is_error, "{start_cut_shell}");
+
+    let (listed, _) = server.answer(25, "tasks", json!({}));
+    let about_of = |id: &serde_json::Value| {
+        listed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| &row["id"] == id)
+            .and_then(|row| row["about"].as_str())
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        about_of(&start_trimmed["id"]).as_deref(),
+        Some("fix it"),
+        "{listed}"
+    );
+    assert_eq!(
+        about_of(&start_exact["id"]).as_deref(),
+        Some(exact.as_str()),
+        "{listed}"
+    );
+    assert_eq!(
+        about_of(&start_cut_watch["id"]).as_deref(),
+        Some(cut_ascii.as_str()),
+        "{listed}"
+    );
+    assert_eq!(
+        about_of(&start_cut_shell["id"]).as_deref(),
+        Some(cut_unicode.as_str()),
+        "{listed}"
+    );
+    let (stopped, is_error) = server.answer(26, "stop", json!({"id": start_cut_shell["id"]}));
+    assert!(!is_error, "{stopped}");
+
+    for (id, name, label) in [
+        (27, "booked-exact", exact.as_str()),
+        (28, "booked-cut", over_ascii.as_str()),
+    ] {
+        let (booked, is_error) = server.answer(
+            id,
+            "schedule",
+            json!({
+                "name": name,
+                "trigger": "cron",
+                "value": "0 0 1 1 *",
+                "tool": "shell",
+                "arguments": {"command": "true", "label": label},
+            }),
+        );
+        assert!(!is_error, "{name}: {booked}");
+    }
+    server.close();
+    let rows = loop_rows(&env);
+    assert_eq!(
+        rows["booked-exact"]["label"].as_str(),
+        Some(exact.as_str()),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows["booked-cut"]["label"].as_str(),
+        Some(cut_ascii.as_str()),
+        "{rows:?}"
+    );
 }
 
 /// A booked `self_stop` answers what holds the stop, as the command's receipt

@@ -682,3 +682,49 @@ fn ended_pinned_sessions_selects_only_durably_ended_pinned_targets() {
         ]
     );
 }
+
+#[test]
+fn task_label_trims_cuts_past_60_and_refuses_blank_or_multiline() {
+    assert_eq!(task_label("  check build  ").as_deref(), Ok("check build"));
+
+    let exact_ascii = "x".repeat(60);
+    assert_eq!(
+        task_label(&exact_ascii).as_deref(),
+        Ok(exact_ascii.as_str())
+    );
+    assert_eq!(
+        task_label(&format!("  {exact_ascii}  ")).as_deref(),
+        Ok(exact_ascii.as_str())
+    );
+    let exact_unicode = "é".repeat(60);
+    assert_eq!(
+        task_label(&exact_unicode).as_deref(),
+        Ok(exact_unicode.as_str())
+    );
+
+    let over_ascii = format!("{}ab", "x".repeat(59));
+    let expected_ascii = format!("{}…", "x".repeat(59));
+    assert_eq!(
+        task_label(&over_ascii).as_deref(),
+        Ok(expected_ascii.as_str())
+    );
+    assert_eq!(
+        task_label(&format!("  {over_ascii}  ")).as_deref(),
+        Ok(expected_ascii.as_str())
+    );
+
+    let over_unicode = "é".repeat(61);
+    let expected_unicode = format!("{}…", "é".repeat(59));
+    assert_eq!(
+        task_label(&over_unicode).as_deref(),
+        Ok(expected_unicode.as_str())
+    );
+
+    for bad in ["", "   ", "two\nlines", "line\rreturn", "end\n"] {
+        assert_eq!(
+            task_label(bad),
+            Err("label must be one non-empty line"),
+            "invalid label {bad:?}"
+        );
+    }
+}

@@ -430,7 +430,7 @@ pub struct Shell {
     /// The whole command as one string, run once through POSIX `sh -c` at the checkout's root
     /// with stdin closed, stdout and stderr going to the shell's output file.
     pub command: String,
-    /// What you will do on waking, 1 to 60 characters.
+    /// What you will do on waking, one line, cut past 60 characters.
     pub label: Option<String>,
     /// A JSON object the command reads as `input` from the `context.json` in the directory
     /// `RIMZ_WORKFLOW_DIR` names to it.
@@ -466,7 +466,8 @@ pub(crate) struct ShellResult {
 pub struct Watch {
     /// A condition, firing once it reads true, already true when set included.
     pub when: String,
-    /// What you will do on waking, 1 to 60 characters; the wake carries only what fired.
+    /// What you will do on waking, one line, cut past 60 characters; the wake carries only what
+    /// fired.
     pub label: Option<String>,
     /// One still-not-met notice after this long (never a stop); 30m when absent, or none while
     /// cache keepalive pings you.

@@ -24,7 +24,7 @@ Everything after `--` is the command. With no command and no option but `--json`
 | Flag | Meaning |
 | --- | --- |
 | `--on fail\|success\|any` | Which outcome delivers a message. Default `any` ([which outcome delivers](#which-outcome-delivers---on)). |
-| `--label <TEXT>` | Short description: one line, 1 to 60 characters after trimming. In lists it replaces the command, and the message adds it after the command as ` · <label>`. |
+| `--label <TEXT>` | Short description: one non-empty line, trimmed, cut to 59 characters and `…` when longer than 60. In lists it replaces the command, and the message adds it after the command as ` · <label>`. |
 | `--check-in <DURATION>` | When to send one check-in. Greater than zero and less than `24h`. The default is in [check-ins](#check-ins---check-in). |
 | `--timeout <DURATION>` | Kill the command, every process of it, once this long has passed since the start, at most `365d`. Its outcome reads `timed out after <ELAPSED>`. |
 | `--input <JSON\|PATH>` | A JSON object the command reads as `input` from the `context.json` in `$RIMZ_WORKFLOW_DIR`: inline when the value starts with `{`, otherwise the path of a file that holds it. A value that is not a JSON object, or a file that cannot be read, is refused. |
