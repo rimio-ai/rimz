@@ -1217,7 +1217,9 @@ fn decode_lifecycle_fields(
             (invocation.common, signal)
         }
         // A user row between the invocation's first step and its answer was taken in while it
-        // ran: a steer. Later invocations begin past it, so each steer is reported once.
+        // ran: a mid-turn steer (state snapshot), an in-turn compaction close, or a prompt queued
+        // behind a bare `/compact` (`TurnStarted` edge). Later invocations begin past it, so each
+        // prompt is reported once.
         "PostInvocation" => {
             let Some(invocation) = payloads::parse_invocation(payload) else {
                 return DecodedLifecycleFields::default();
@@ -1349,6 +1351,13 @@ fn observation_with_prompt_reader(
     let mut snapshot = matches!(prompt_read, Some(PromptRead::TakenInFrom(_)));
     let (signal, prompt) = match evidence {
         PromptEvidence::Prompt(prompt) => (signal, Some(prompt)),
+        // Prompts queued behind a standalone bare `/compact` run on an invocation whose opener
+        // saw the `CHECKPOINT` at `initialNumSteps - 1` and reported nothing; this
+        // `PostInvocation` carries them as a real `TurnStarted` edge rather than a snapshot.
+        PromptEvidence::QueuedBehindCompact(prompt) => {
+            snapshot = false;
+            (signal, Some(prompt))
+        }
         PromptEvidence::Compact => (LifecycleSignal::Compacting, None),
         // A steered `/compact` (or `/compact <message>`) compacts inside an open turn without
         // firing a compact `PreInvocation` or `Stop`: its `PostInvocation` carries the

@@ -47,39 +47,142 @@ pub(super) fn in_flight_messages_for_lifecycle(
     }
 }
 
-pub(super) fn confirm_sent_message_for_lifecycle(
+pub(super) struct ConfirmedPromptBatches<'a> {
+    pub(super) delivered: Vec<rimz::store::message::MessageRecord>,
+    batches: Vec<(&'a str, std::ops::Range<usize>)>,
+    rest: &'a str,
+}
+
+impl<'a> ConfirmedPromptBatches<'a> {
+    pub(super) fn unconfirmed(prompt: &'a str) -> Self {
+        Self {
+            delivered: Vec::new(),
+            batches: Vec::new(),
+            rest: prompt,
+        }
+    }
+
+    fn single(prompt: &'a str, delivered: Vec<rimz::store::message::MessageRecord>) -> Self {
+        let batches = (!prompt.is_empty())
+            .then_some((prompt, 0..delivered.len()))
+            .into_iter()
+            .collect();
+        Self {
+            delivered,
+            batches,
+            rest: "",
+        }
+    }
+
+    pub(super) fn classify<'b>(
+        &'b self,
+        in_flight: &[&'b rimz::store::message::MessageRecord],
+    ) -> Vec<rimz::store::message::PromptSection<'b>> {
+        // Share one in-flight pool across every batch and `rest`, excluding every record already
+        // confirmed in `delivered`, so one record can answer for at most one section across a
+        // multi-batch report.
+        let mut unmatched: Vec<_> = in_flight
+            .iter()
+            .copied()
+            .filter(|record| {
+                !self
+                    .delivered
+                    .iter()
+                    .any(|delivered| delivered.message_id == record.message_id)
+            })
+            .collect();
+        let mut sections = Vec::new();
+        for (text, range) in &self.batches {
+            let batch = self.delivered[range.clone()].iter().collect::<Vec<_>>();
+            sections.extend(rimz::store::message::classify_submitted_prompt_with_pool(
+                text,
+                &batch,
+                &mut unmatched,
+            ));
+        }
+        if !self.rest.is_empty() {
+            sections.extend(rimz::store::message::classify_submitted_prompt_with_pool(
+                self.rest,
+                &[],
+                &mut unmatched,
+            ));
+        }
+        sections
+    }
+}
+
+/// Confirm every submitted prompt batch carried in `prompt` from the front in one store commit,
+/// before premise withdrawal runs, so an earlier batch cannot withdraw a later batch carried by
+/// the same report and every opener reaches `record_run_delivery` together.
+pub(super) fn confirm_prompt_batches<'a>(
     store: &Store,
     agent: &AgentDefinition,
     recorded: &RecordedLifecycle,
     workspace: &ResolvedWorkspace,
-) -> Vec<rimz::store::message::MessageRecord> {
+    prompt: &'a str,
+) -> ConfirmedPromptBatches<'a> {
+    if prompt.trim().is_empty() {
+        return ConfirmedPromptBatches::unconfirmed("");
+    }
+    let ack = rimz::store::writer::DeliveryAck::TurnStarted {
+        prompt: Some(prompt),
+    };
+    let confirmed = confirm_sent_batches_with_ack(store, agent, recorded, workspace, ack);
+    let mut delivered = Vec::new();
+    let mut batches = Vec::with_capacity(confirmed.len());
+    let mut last_end = 0;
+    for batch in confirmed {
+        let start = delivered.len();
+        delivered.extend(batch.records);
+        if let Some(range) = batch.prompt_range {
+            last_end = range.end;
+            batches.push((&prompt[range], start..delivered.len()));
+        }
+    }
+    let rest = prompt[last_end..].trim();
+    ConfirmedPromptBatches {
+        delivered,
+        batches,
+        rest,
+    }
+}
+
+pub(super) fn confirm_sent_message_for_lifecycle<'a>(
+    store: &Store,
+    agent: &AgentDefinition,
+    recorded: &'a RecordedLifecycle,
+    workspace: &ResolvedWorkspace,
+) -> ConfirmedPromptBatches<'a> {
+    let prompt = recorded.observation.prompt.as_deref().unwrap_or_default();
     let ack = match recorded.observation.signal {
-        LifecycleSignal::TurnStarted { .. } => rimz::store::writer::DeliveryAck::TurnStarted {
-            prompt: recorded
-                .observation
-                .prompt
-                .as_deref()
-                .map(str::trim)
-                .filter(|prompt| !prompt.is_empty()),
-        },
+        LifecycleSignal::TurnStarted { .. } => {
+            if !prompt.trim().is_empty() {
+                return confirm_prompt_batches(store, agent, recorded, workspace, prompt);
+            }
+            rimz::store::writer::DeliveryAck::TurnStarted { prompt: None }
+        }
         LifecycleSignal::Compacting
         | LifecycleSignal::CompactionEnded {
             auto: Some(_),
             failed: false,
             echo: false,
         } => rimz::store::writer::DeliveryAck::Compaction,
-        _ => return Vec::new(),
+        _ => return ConfirmedPromptBatches::unconfirmed(prompt),
     };
-    confirm_sent_message_with_ack(store, agent, recorded, workspace, ack)
+    let delivered = confirm_sent_batches_with_ack(store, agent, recorded, workspace, ack)
+        .into_iter()
+        .flat_map(|batch| batch.records)
+        .collect();
+    ConfirmedPromptBatches::single(prompt, delivered)
 }
 
-pub(super) fn confirm_sent_message_with_ack(
+fn confirm_sent_batches_with_ack(
     store: &Store,
     agent: &AgentDefinition,
     recorded: &RecordedLifecycle,
     workspace: &ResolvedWorkspace,
     ack: rimz::store::writer::DeliveryAck<'_>,
-) -> Vec<rimz::store::message::MessageRecord> {
+) -> Vec<rimz::store::writer::ConfirmedBatch> {
     let Some(agent_id) = recorded.observation.agent_id.as_ref() else {
         return Vec::new();
     };

@@ -122,7 +122,10 @@ fn ack_in_run(
                 }
             },
         )
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .flat_map(|batch| batch.records)
+        .collect::<Vec<_>>();
     assert_eq!(
         observed,
         !delivered.is_empty(),

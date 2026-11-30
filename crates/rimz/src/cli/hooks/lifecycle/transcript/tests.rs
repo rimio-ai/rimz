@@ -1983,7 +1983,9 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
         assert_eq!(in_flight.len(), 1);
         if body == MessageBody::Command {
             assert!(
-                confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace).is_empty()
+                confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace)
+                    .delivered
+                    .is_empty()
             );
         }
         let sections =

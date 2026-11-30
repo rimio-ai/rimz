@@ -64,7 +64,7 @@ fn turn_start_selects_acknowledgement_first_then_withdraws_broken_queued_records
     let plain = q.queue(5);
     let row = prompted_row(prompted_at);
 
-    let delivered = q
+    let delivered: Vec<_> = q
         .confirm_delivered_for_card_with(
             AgentCardRef::new(&sent.kind, &sent.agent_id, None),
             DeliveryAck::TurnStarted {
@@ -75,7 +75,10 @@ fn turn_start_selects_acknowledgement_first_then_withdraws_broken_queued_records
             "session",
             |_, _| {},
         )
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .flat_map(|batch| batch.records)
+        .collect();
 
     assert_eq!(
         delivered
@@ -99,6 +102,84 @@ fn turn_start_selects_acknowledgement_first_then_withdraws_broken_queued_records
     assert_eq!(withdrawn.status, MessageStatus::Canceled);
     assert_eq!(withdrawn.last_error.as_deref(), Some(PROMPTED));
     assert_eq!(q.reason("message.canceled"), PROMPTED);
+}
+
+#[test]
+fn turn_start_multi_batch_confirm_excludes_every_batch_before_withdrawing_broken_queued_records() {
+    let q = Queue::new();
+    let copy = Some(Timestamp::now() - Duration::from_secs(60));
+    let first = q.sent_with(1, |record| {
+        record.text = "first batch".to_owned();
+        record.sender = agent_sender();
+    });
+    let second = q.sent_with(2, |record| {
+        record.text = "second batch".to_owned();
+        record.sender = agent_sender();
+        record.premises = prompted_since(copy);
+    });
+    let report = q
+        .reconcile_stale_messages(
+            "session",
+            second.last_sent_at.unwrap() + second.body.delivery_window(),
+            3,
+        )
+        .unwrap();
+    assert_eq!(report.requeued, 2);
+    assert!(q.by_id(&second.message_id).awaiting_late_ack());
+    let unrelated = q.queue_with(3, |record| {
+        record.premises = prompted_since(copy);
+        record.sender = agent_sender();
+    });
+    let row = prompted_row(Timestamp::now());
+    let prompt = "Type: AGENT_MESSAGE\nFrom: @sender\nContent:\nfirst batch\n\nType: AGENT_MESSAGE\nFrom: @sender\nContent:\nsecond batch";
+
+    let mut observed = Vec::new();
+    let delivered: Vec<_> = q
+        .confirm_delivered_for_card_with(
+            AgentCardRef::new(&first.kind, &first.agent_id, None),
+            DeliveryAck::TurnStarted {
+                prompt: Some(prompt),
+            },
+            Some(&row),
+            0,
+            "session",
+            |records, _| {
+                observed.push(
+                    records
+                        .iter()
+                        .map(|record| record.message_id.clone())
+                        .collect::<Vec<_>>(),
+                );
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .flat_map(|batch| batch.records)
+        .collect();
+
+    assert_eq!(
+        delivered
+            .iter()
+            .map(|record| (&record.message_id, record.status))
+            .collect::<Vec<_>>(),
+        [
+            (&first.message_id, MessageStatus::Delivered),
+            (&second.message_id, MessageStatus::Delivered),
+        ]
+    );
+    assert_eq!(
+        observed,
+        vec![vec![first.message_id.clone(), second.message_id.clone()]],
+        "every batch selected by one prompt reaches before_commit together"
+    );
+    assert!(q.live().is_empty());
+    let withdrawn = q
+        .history()
+        .into_iter()
+        .find(|record| record.message_id == unrelated.message_id)
+        .expect("unrelated queued record withdrawn");
+    assert_eq!(withdrawn.status, MessageStatus::Canceled);
+    assert_eq!(withdrawn.last_error.as_deref(), Some(PROMPTED));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Queue truth commits before terminal-history audit and event frames.
 //! History append and retention failures never fail a queue commit.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 
@@ -59,6 +59,17 @@ pub enum DeliveryAck<'a> {
 pub enum DeliveryAckMatch {
     PromptCorrelated,
     OldestSentBatch,
+}
+
+/// One acknowledged batch inside a delivery confirmation commit.
+///
+/// For a prompt-correlated `TurnStarted` ack, `prompt_range` is the byte range in the submitted
+/// prompt covered by this batch (from its leading residue through the end of the batch). For an
+/// uncorrelated ack (`TurnStarted { prompt: None }` or `Compaction`), `prompt_range` is `None`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfirmedBatch {
+    pub prompt_range: Option<std::ops::Range<usize>>,
+    pub records: Vec<MessageRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1490,14 +1501,22 @@ impl Store {
         session_name: &str,
     ) -> Result<Vec<MessageRecord>> {
         let card = AgentCardRef::new(kind, agent_id, agent_name);
-        self.confirm_delivered_for_card_with(card, ack, None, 0, session_name, |_, _| {})
+        Ok(self
+            .confirm_delivered_for_card_with(card, ack, None, 0, session_name, |_, _| {})?
+            .into_iter()
+            .flat_map(|batch| batch.records)
+            .collect())
     }
 
     /// Observe the exact selection under the workspace lock, before the queue write. The callback must not acquire that lock again; enrichment errors belong to the caller and must not fail acknowledgment.
     ///
-    /// `row` is the card's row as folded after the observation this acknowledges. In the same
-    /// transaction, after acknowledgement selection, every queued record of the card that
-    /// selection left whose row premise `row` shows broken is withdrawn.
+    /// A prompt-carrying `TurnStarted` ack walks the prompt from the front and selects every
+    /// aligned in-flight prompt batch in one transaction before premise withdrawal runs, returning
+    /// each batch paired with the byte slice of `prompt` it covered as [`ConfirmedBatch`] so
+    /// callers can classify submitted text per batch without re-running queue commits. `row` is
+    /// the card's row as folded after the observation this acknowledges. In the same transaction,
+    /// after acknowledgement selection, every queued record of the card that selection left whose
+    /// row premise `row` shows broken is withdrawn.
     /// `acked_epoch` is the epoch of the row the ack came from. The uncorrelated selection
     /// skips a record written into a lower epoch's session, which a swap replaced.
     #[must_use = "durability barrier; check the result"]
@@ -1509,7 +1528,7 @@ impl Store {
         acked_epoch: u32,
         session_name: &str,
         before_commit: impl FnOnce(&[MessageRecord], DeliveryAckMatch),
-    ) -> Result<Vec<MessageRecord>> {
+    ) -> Result<Vec<ConfirmedBatch>> {
         self.commit_queue(|queue| {
             let now = Timestamp::now();
             let oldest_sent_batch = |body| {
@@ -1532,16 +1551,19 @@ impl Store {
                     })
                     .or_else(|| pool.clone().next())
                 else {
-                    return BTreeSet::new();
+                    return Vec::new();
                 };
                 pool.filter(|message| {
                     message.message_id == oldest.message_id
                         || (oldest.batch_id.is_some() && message.batch_id == oldest.batch_id)
                 })
                 .map(|message| message.message_id.as_str().to_owned())
-                .collect()
+                .collect::<Vec<_>>()
             };
-            let selected = match ack {
+            let mut selected_reasons: BTreeMap<String, Option<String>> = BTreeMap::new();
+            let mut selected_batches: Vec<(Option<std::ops::Range<usize>>, Vec<String>)> =
+                Vec::new();
+            let selection_match = match ack {
                 DeliveryAck::TurnStarted {
                     prompt: Some(prompt),
                 } if !prompt.trim().is_empty() => {
@@ -1554,79 +1576,127 @@ impl Store {
                                 && message.in_flight()
                         })
                         .collect::<Vec<_>>();
-                    let mut selected = (BTreeSet::new(), None);
-                    for first in &confirmable {
-                        let batch = confirmable
-                            .iter()
-                            .copied()
-                            .filter(|message| same_submitted_batch(first, message))
-                            .collect::<Vec<_>>();
-                        if let Some((leading, _, trailing)) =
-                            crate::store::message::align_submitted_prompt(prompt, &batch)
-                        {
-                            selected.0.extend(
-                                batch
-                                    .iter()
-                                    .map(|message| message.message_id.as_str().to_owned()),
-                            );
-                            let parts = [(leading, "before"), (trailing, "after")]
-                                .into_iter()
-                                .filter_map(|(text, side)| {
-                                    text.filter(|text| !text.is_empty())
-                                        .map(|text| format!("{} stray bytes {side}", text.len()))
+                    let mut cursor = prompt.len() - prompt.trim_start().len();
+                    let trimmed_end = prompt.trim_end().len();
+                    while cursor < trimmed_end {
+                        let rest = &prompt[cursor..trimmed_end];
+                        let mut matched_end = None;
+                        for first in &confirmable {
+                            if selected_reasons.contains_key(first.message_id.as_str()) {
+                                continue;
+                            }
+                            let batch = confirmable
+                                .iter()
+                                .copied()
+                                .filter(|message| {
+                                    !selected_reasons.contains_key(message.message_id.as_str())
+                                        && same_submitted_batch(first, message)
                                 })
                                 .collect::<Vec<_>>();
-                            if !parts.is_empty() {
-                                selected.1 = Some(format!(
-                                    "confirmed inside a mixed submit; {}",
-                                    parts.join(", ")
-                                ));
+                            if let Some((leading, _, trailing)) =
+                                crate::store::message::align_submitted_prompt(rest, &batch)
+                            {
+                                let parts = [(leading, "before"), (trailing, "after")]
+                                    .into_iter()
+                                    .filter_map(|(text, side)| {
+                                        text.filter(|text| !text.is_empty()).map(|text| {
+                                            format!("{} stray bytes {side}", text.len())
+                                        })
+                                    })
+                                    .collect::<Vec<_>>();
+                                let reason = (!parts.is_empty()).then(|| {
+                                    format!("confirmed inside a mixed submit; {}", parts.join(", "))
+                                });
+                                let rel_end = trailing
+                                    .map_or(rest.len(), |trailing| rest.len() - trailing.len());
+                                let end = cursor + rel_end;
+                                let mut ids = Vec::with_capacity(batch.len());
+                                for message in &batch {
+                                    let id = message.message_id.as_str().to_owned();
+                                    selected_reasons.insert(id.clone(), reason.clone());
+                                    ids.push(id);
+                                }
+                                selected_batches.push((Some(cursor..end), ids));
+                                matched_end = Some(end);
+                                break;
                             }
-                            break;
                         }
+                        let Some(end) = matched_end else {
+                            break;
+                        };
+                        let next_slice = &prompt[end..trimmed_end];
+                        cursor = trimmed_end - next_slice.trim_start().len();
                     }
-                    (selected.0, selected.1, DeliveryAckMatch::PromptCorrelated)
+                    DeliveryAckMatch::PromptCorrelated
                 }
-                DeliveryAck::TurnStarted { .. } => (
-                    oldest_sent_batch(MessageBody::Prompt),
-                    None,
-                    DeliveryAckMatch::OldestSentBatch,
-                ),
-                DeliveryAck::Compaction => (
-                    oldest_sent_batch(MessageBody::Command),
-                    None,
-                    DeliveryAckMatch::OldestSentBatch,
-                ),
+                DeliveryAck::TurnStarted { .. } => {
+                    let ids = oldest_sent_batch(MessageBody::Prompt);
+                    for id in &ids {
+                        selected_reasons.insert(id.clone(), None);
+                    }
+                    if !ids.is_empty() {
+                        selected_batches.push((None, ids));
+                    }
+                    DeliveryAckMatch::OldestSentBatch
+                }
+                DeliveryAck::Compaction => {
+                    let ids = oldest_sent_batch(MessageBody::Command);
+                    for id in &ids {
+                        selected_reasons.insert(id.clone(), None);
+                    }
+                    if !ids.is_empty() {
+                        selected_batches.push((None, ids));
+                    }
+                    DeliveryAckMatch::OldestSentBatch
+                }
             };
             if let Some(row) = row {
                 queue.apply_all(session_name, now, |message| {
                     let eligible = message.status == MessageStatus::Queued
                         && message.same_card(card)
-                        && !selected.0.contains(message.message_id.as_str());
+                        && !selected_reasons.contains_key(message.message_id.as_str());
                     let reason = message.broken_row_premise(Some(row), now);
                     withdraw_if(message, eligible, reason)
                 });
             }
-            if selected.0.is_empty() {
+            if selected_batches.is_empty() {
                 return Ok(Vec::new());
             }
-            let records = queue
+            let live_by_id = queue
                 .live()
                 .iter()
-                .filter(|message| selected.0.contains(message.message_id.as_str()))
-                .cloned()
+                .filter(|message| selected_reasons.contains_key(message.message_id.as_str()))
+                .map(|message| (message.message_id.as_str(), message))
+                .collect::<BTreeMap<_, _>>();
+            let records = selected_batches
+                .iter()
+                .flat_map(|(_, ids)| ids.iter())
+                .filter_map(|id| live_by_id.get(id.as_str()).copied().cloned())
                 .collect::<Vec<_>>();
-            before_commit(&records, selected.2);
+            before_commit(&records, selection_match);
             let delivered = queue.apply_all(session_name, now, |message| {
-                if !selected.0.contains(message.message_id.as_str()) {
+                let Some(reason) = selected_reasons.get(message.message_id.as_str()) else {
                     return MessageUpdate::Keep;
-                }
+                };
                 MessageUpdate::Finalize {
                     status: MessageStatus::Delivered,
-                    reason: selected.1.clone(),
+                    reason: reason.clone(),
                 }
             });
-            Ok(delivered)
+            let mut delivered_by_id = delivered
+                .into_iter()
+                .map(|record| (record.message_id.as_str().to_owned(), record))
+                .collect::<BTreeMap<_, _>>();
+            Ok(selected_batches
+                .into_iter()
+                .map(|(prompt_range, ids)| ConfirmedBatch {
+                    prompt_range,
+                    records: ids
+                        .into_iter()
+                        .filter_map(|id| delivered_by_id.remove(&id))
+                        .collect(),
+                })
+                .collect())
         })
     }
 
