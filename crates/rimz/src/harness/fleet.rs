@@ -49,8 +49,8 @@ pub fn reports_to(agent: &AgentState, candidate: &AgentState) -> bool {
 }
 
 /// Whether `run`'s settled report is guaranteed to reach `caller` however `row` ends: the run
-/// reports to its launcher (not detached), `row` reports to `caller`, and every outcome reaches
-/// that recipient.
+/// reports to its launcher (`ReportTo::Launcher`), `row` reports to `caller`, and every outcome
+/// reaches that recipient.
 pub(crate) fn run_reports_to_caller(
     run: &RunRecord,
     row: &AgentState,
@@ -413,7 +413,7 @@ fn open_team_runs<'a, 'agents>(
         .collect()
 }
 
-/// Open team runs whose Done the launcher is still owed; a detached team owes none.
+/// Open team runs whose Done the launcher is still owed; a `ReportTo::Nobody` team owes none.
 pub(super) fn owed_team_runs<'a, 'agents>(
     agents: impl IntoIterator<Item = &'agents AgentState> + Clone,
     runs: &'a [RunRecord],
@@ -469,7 +469,8 @@ impl<'a> FleetRuns<'a> {
         !run.status.is_terminal() && run.limit_hold.is_some()
     }
 
-    /// A run whose answers its launcher's report carries; a detached run reports to nobody.
+    /// A run whose answers its launcher's report carries; a `ReportTo::Nobody` run reports to
+    /// nobody.
     pub(crate) fn reports_to_launcher(run: &RunRecord) -> bool {
         run.report_to == ReportTo::Launcher
     }

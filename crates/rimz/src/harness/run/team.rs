@@ -3,7 +3,7 @@
 //! One run per stretch of work: opened by the launch prompt or by a flip out of
 //! `Done`, fed the leader's final message at every turn end, and settled by
 //! the flip into `Done` or the cohort's death, reporting the leader to the launcher
-//! in a `TEAM_REPORT`.
+//! in a `TEAM_REPORT` when `report_to` asks.
 
 use std::path::Path;
 
@@ -179,16 +179,16 @@ pub enum TeamReportOutcome {
     Queued { launcher: String, delivered: bool },
     /// The board left `Done`; the leader's next stretch of work reports at the next `Done`.
     Reopened,
-    /// A detached team settled or reopened: its run follows the board and tells nobody.
+    /// A no-report team settled or reopened: its run follows the board and tells nobody.
     Detached,
     /// No agent launched this cohort, or the flip does not touch `Done`.
     NotOwed,
 }
 
-/// Settle the cohort's team report for one stage flip of `instance`: a flip into `Done` owes
-/// the launcher the `TEAM_REPORT` of the run still open, from any stage, so the retry of a flip
-/// into `Done` whose report failed sends it; and a flip out of `Done` reopens the run so the next
-/// `Done` reports again.
+/// Settle the cohort's team run for one stage flip of `instance`: a flip into `Done` settles
+/// the open run (sending `TEAM_REPORT` when `report_to` asks, from any stage, so the retry of
+/// a flip into `Done` whose report failed sends it), and a flip out of `Done` reopens the run
+/// with the same report policy.
 pub(in crate::harness) fn team_report_on_flip(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -278,7 +278,7 @@ fn report_settled(
         return Ok(TeamReportOutcome::NotOwed);
     };
     if record.report_to == ReportTo::Nobody {
-        // Detached: the run follows the board and leaves the answer on disk for a join.
+        // No-report: the run follows the board and leaves the answer on disk for a join.
         super::publish_response(store.paths(), record)?;
         settle_team_run_as(store.paths(), &record.run_id, None, status, failure)?;
         return Ok(TeamReportOutcome::Detached);

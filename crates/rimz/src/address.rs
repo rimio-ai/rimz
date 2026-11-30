@@ -1463,7 +1463,8 @@ pub fn team_cohorts<'a>(
         .collect()
 }
 
-/// Pane-backed descendants stamped with `parent` as their display parent.
+/// The `rimz subagents` children of `parent` (never a peer or team it launched, which
+/// `AgentState::launcher_is` names).
 ///
 /// Ended children remain in this projection so callers can list and wait on
 /// completed supervised work. Lifecycle commands filter to live rows.
@@ -1486,16 +1487,18 @@ pub fn launched_children<'a>(agents: &'a [AgentState], parent: &AgentState) -> V
     )
 }
 
-/// Everything `launcher` launched that reports back to it: its launched
+/// Everything `launcher` launched that can sit in its fleet: its launched
 /// children plus the top-level peers stamped with it as their launcher.
 ///
-/// This is the fleet report's selector only. Peers keep their own lifecycle,
+/// This is the lineage selector only; whether a member's run reports back is
+/// decided by `ReportTo` in `harness::fleet`. Peers keep their own lifecycle,
 /// so stop, nesting, orphan reaping, and attribution use
 /// [`launched_children`].
 ///
 /// Returns every conversation row of a launch, ended predecessors included;
 /// judge a launch's liveness through [`is_launch_row`], never per row. Team
-/// seats are left out: a team reports once, at Done, not through this fleet.
+/// seats are left out: a reporting team reports once at Done, not through this
+/// fleet.
 pub fn launched_fleet<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     launcher: &AgentState,

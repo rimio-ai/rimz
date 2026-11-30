@@ -723,8 +723,8 @@ impl<'a> List<'a> {
         self.group(group).push(row);
     }
 
-    /// Live runs the agent started that are not listed above: those started with `--detach`,
-    /// and for an ended agent, which nothing can hold, every live run it started.
+    /// Live workflow runs the agent started that are not listed above: those started with
+    /// `--detach`, and for an ended agent, which nothing can hold, every live run it started.
     fn detached_runs(&mut self, store: &Store) {
         for record in script_runs(store) {
             if record.ended.is_none() && script_starter(&record, self.agent).is_some() {
