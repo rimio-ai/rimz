@@ -150,7 +150,7 @@ The name filters in `.config/nextest.toml` set a test's profile, and neither its
 Each xtask invocation builds a sandbox for the suite before it starts a test process:
 
 - It replaces HOME and every XDG root with disposable directories, and gives tmux and Zellij private server namespaces.
-- It writes `~/.tmux.conf` with `set -g default-shell /bin/sh` under its disposable HOME, so tmux servers born in-process run default panes on `/bin/sh` rather than the host or passwd shell. Manual sandboxes (`cargo xtask sandbox`) leave `~/.tmux.conf` unwritten and keep the caller's shell.
+- It writes `~/.tmux.conf` with `set -g default-shell /bin/sh` under its disposable HOME, so tmux servers born in-process run default panes on `/bin/sh` rather than the host or passwd shell, and `~/.profile` with `PATH=/nonexistent/rimz-test-login-path`, so a real `/bin/sh` login shell resets `PATH` to a missing path on every host without exposing host provider CLIs. Manual sandboxes (`cargo xtask sandbox`) leave both unwritten so they keep the caller's shell and real providers.
 - It mirrors its RimZ and XDG roots into `RIMZ_UNIT_TEST_RIMZ_HOME`, `RIMZ_UNIT_TEST_XDG_CONFIG_HOME`, `RIMZ_UNIT_TEST_XDG_DATA_HOME`, `RIMZ_UNIT_TEST_XDG_CACHE_HOME`, `RIMZ_UNIT_TEST_XDG_STATE_HOME`, and `RIMZ_UNIT_TEST_XDG_RUNTIME_DIR`. Library unit tests read only these keys and ignore the production root keys. With none set, a unit test uses per-process temp roots.
 - It points `RIMZ_CODEX_BIN` at a path it never creates, so a test process and every session it births in-process read codex as not installed.
 - It exports `RIMZ_PRICING_OFFLINE=1`, which keeps in-process spending walks off live pricing lists. A test that needs prices seeds its own fixture cache.
@@ -163,7 +163,7 @@ A bare `cargo nextest run` skips this layer, and still inherits git's local vari
 
 Test-running tasks also execute in a session of their own with no controlling terminal ([the test runner](./running-gates.md#the-test-runner)).
 
-Inside the sandbox every `common::Env` and live `ZellijNamespace` owns narrower per-test roots and an independent stdin-keepalive reaper. On orderly drop and on abrupt death of the test owner alike, the reaper stops the private mux endpoints, terminates the marker-carrying descendants, and removes the roots. That fixture layer also works under bare nextest, and the xtask layer is the invocation-wide backstop.
+Inside the sandbox every `common::Env` and live `ZellijNamespace` owns narrower per-test roots (each seeded with the same `.profile`, in `home_root` and `runtime_root` for `Env` and in the namespace path for `ZellijNamespace`) and an independent stdin-keepalive reaper. On orderly drop and on abrupt death of the test owner alike, the reaper stops the private mux endpoints, terminates the marker-carrying descendants, and removes the roots. That fixture layer also works under bare nextest, and the xtask layer is the invocation-wide backstop.
 
 ## Architectural invariants
 
