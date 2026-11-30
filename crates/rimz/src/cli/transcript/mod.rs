@@ -1015,7 +1015,7 @@ fn ask_summary_parts(title: &str, body: Option<&str>, options: &[String]) -> Str
 }
 
 #[cfg(test)]
-mod retry_on_error;
+mod scope_tests;
 
 #[cfg(test)]
 mod tests;
