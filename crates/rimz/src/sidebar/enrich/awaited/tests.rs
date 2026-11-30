@@ -262,6 +262,7 @@ fn an_awaited_agent_the_card_launched_lists_only_under_launched() {
         .map(
             |(launch, prior_turn)| crate::store::snapshot::SidebarLaunched {
                 starts: crate::store::snapshot::BookingStarts::Profile("coder".to_owned()),
+                kind: None,
                 lane: None,
                 description: None,
                 launches: vec![launch.to_owned()],

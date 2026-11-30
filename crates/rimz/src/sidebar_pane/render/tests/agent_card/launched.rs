@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::agents::BackgroundShell;
+use crate::ids::AgentKind;
 use crate::sidebar_pane::render::layout::text_width;
 use crate::sidebar_pane::render::theme::Component;
 use crate::store::snapshot::{
@@ -23,8 +24,11 @@ fn live(status: AgentStatus, pane: &str, description: Option<&str>) -> BookingLi
 }
 
 fn entry(starts: BookingStarts, lane: Option<&str>, at: u64) -> SidebarLaunched {
+    let kind =
+        matches!(starts, BookingStarts::Profile(_)).then(|| AgentKind::new_unchecked("claude"));
     SidebarLaunched {
         starts,
+        kind,
         lane: lane.map(ToOwned::to_owned),
         description: None,
         launches: vec![format!("launch-{at}")],
@@ -820,7 +824,7 @@ fn launched_entries_draw_one_line_in_every_state_at_46_40_and_28_columns() {
         .unwrap();
     assert_eq!(
         ok_name.style.fg,
-        Some(theme.component(Component::EntryAgentName))
+        theme.body_brand(theme.provider_brand_tone("claude")).fg
     );
     let ok_desc = block.lines[ok_idx]
         .spans
@@ -941,12 +945,14 @@ fn launched_entries_draw_one_line_in_every_state_at_46_40_and_28_columns() {
     let inflight = worktree_group_block(&inflight_ctx, &snapshot.worktree_groups[0], false, None);
     assert_eq!(line_texts(&inflight.lines), lines);
     let reopen_fg = theme.component(Component::SubagentReopening);
-    let span = inflight.lines[ok_idx]
-        .spans
-        .iter()
-        .find(|s| s.content == "audit cache")
-        .unwrap();
-    assert_eq!(span.style.fg, Some(reopen_fg));
+    for text in ["auditor", "audit cache"] {
+        let span = inflight.lines[ok_idx]
+            .spans
+            .iter()
+            .find(|s| s.content == text)
+            .unwrap();
+        assert_eq!(span.style.fg, Some(reopen_fg), "{text}");
+    }
 
     // Fits cleanly at 46, 40, and 28 columns, 11 lines for 11 entries.
     for width in [46, 40, 28] {
@@ -1142,4 +1148,258 @@ fn resting_card_keeps_round_count_through_finished_entries_and_clears_on_next_ro
         next_open.contains("  ▶ launched ") && next_open.contains("✓ done (2)"),
         "done title draws once round is empty:\n{next_open}"
     );
+}
+
+/// Launched solo rows wear their provider's soft brand style matching a subagent row of the
+/// same kind across starting, live, and closed-reopenable states; kindless solo rows stay on
+/// `EntryAgentName`, team rows stay on `team_who` (`EntryTeamTag` + `EntryTeamName`), closed
+/// inert rows dim throughout, and closing/reopening repaints override the brand tone.
+#[test]
+fn launched_solo_names_wear_provider_brand_matching_subagents_across_states() {
+    let lead = agent(
+        "lead",
+        "claude",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("Coordinate launches"),
+    );
+    let lead_kind = lead.kind.clone();
+    let make_sub = |id: &str, kind: &str, name: &str| {
+        let mut child = agent(
+            id,
+            kind,
+            AgentStatus::Running,
+            Some("/repo/main"),
+            None,
+            Some(name),
+        );
+        child.parent_agent_id = Some("lead".into());
+        child.parent_agent_kind = Some(lead_kind.clone());
+        child.launch_depth = Some(1);
+        child.profile = Some(name.to_owned());
+        child
+    };
+    let mut snapshot = snapshot_with(vec![
+        lead,
+        make_sub("sub-1", "claude", "sub-claude"),
+        make_sub("sub-2", "codex", "sub-codex"),
+    ]);
+    let live_pane = PaneId::from_parts(MuxName::Tmux, "%21");
+    let launched = vec![
+        // Two different providers (claude, codex) live.
+        SidebarLaunched {
+            kind: Some(AgentKind::new_unchecked("claude")),
+            live: Some(live(AgentStatus::Running, "%20", Some("claude work"))),
+            ..entry(
+                BookingStarts::Profile("solo-claude".to_owned()),
+                None,
+                20 * 60,
+            )
+        },
+        SidebarLaunched {
+            kind: Some(AgentKind::new_unchecked("codex")),
+            live: Some(live(AgentStatus::Running, "%21", Some("codex work"))),
+            ..entry(
+                BookingStarts::Profile("solo-codex".to_owned()),
+                None,
+                19 * 60,
+            )
+        },
+        // One codex launch across starting, live resting, and closed-reopenable states.
+        SidebarLaunched {
+            kind: Some(AgentKind::new_unchecked("codex")),
+            starting: true,
+            ..entry(
+                BookingStarts::Profile("codex-starting".to_owned()),
+                None,
+                18 * 60,
+            )
+        },
+        SidebarLaunched {
+            kind: Some(AgentKind::new_unchecked("codex")),
+            live: Some(live(AgentStatus::Success, "%22", Some("done live"))),
+            finished_at: Some(ago(5 * 60)),
+            ..entry(
+                BookingStarts::Profile("codex-resting".to_owned()),
+                None,
+                17 * 60,
+            )
+        },
+        SidebarLaunched {
+            kind: Some(AgentKind::new_unchecked("codex")),
+            description: Some("done closed".to_owned()),
+            finished_at: Some(ago(4 * 60)),
+            verdict: Some(LaunchedVerdict::Success),
+            reopen_session: Some("sess-codex".into()),
+            ..entry(
+                BookingStarts::Profile("codex-reopen".to_owned()),
+                None,
+                16 * 60,
+            )
+        },
+        // Kindless solo keeps EntryAgentName (never unknown-kind grey).
+        SidebarLaunched {
+            kind: None,
+            live: Some(live(AgentStatus::Running, "%23", Some("no kind"))),
+            ..entry(BookingStarts::Profile("kindless".to_owned()), None, 15 * 60)
+        },
+        // Team row stays on team_who (EntryTeamTag + EntryTeamName).
+        SidebarLaunched {
+            kind: None,
+            live: Some(BookingLive {
+                stage: Some(BookingStage {
+                    stage: "Build".to_owned(),
+                    done: false,
+                }),
+                ..live(AgentStatus::Running, "%24", None)
+            }),
+            ..entry(BookingStarts::Team("forge".to_owned()), None, 14 * 60)
+        },
+        // Closed inert solo with a provider kind dims throughout.
+        SidebarLaunched {
+            kind: Some(AgentKind::new_unchecked("codex")),
+            description: Some("inert work".to_owned()),
+            finished_at: Some(ago(3 * 60)),
+            verdict: Some(LaunchedVerdict::Success),
+            reopen_session: None,
+            ..entry(
+                BookingStarts::Profile("codex-inert".to_owned()),
+                None,
+                12 * 60,
+            )
+        },
+    ];
+    snapshot
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .launched = launched;
+
+    let truecolor = crate::config::ThemeConfig {
+        mode: crate::config::ThemeMode::Truecolor,
+        ..Default::default()
+    };
+    let rolls = CostRolls::default();
+    for (label, theme) in [
+        ("indexed", Theme::fixed(false)),
+        ("truecolor", Theme::fixed_for_theme(false, &truecolor)),
+    ] {
+        let ctx = test_row_ctx(&snapshot, &theme, 60, 0, 0, &rolls);
+        let block = worktree_group_block(&ctx, &snapshot.worktree_groups[0], false, None);
+        let span_style = |token: &str| {
+            let style = block
+                .lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .find(|span| span.content == token)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: missing span {token:?}:\n{}",
+                        line_texts(&block.lines).join("\n")
+                    )
+                })
+                .style;
+            Style { bg: None, ..style }
+        };
+
+        let sub_claude = span_style("sub-claude");
+        let sub_codex = span_style("sub-codex");
+        let neutral = theme.styled(Component::EntryAgentName, Modifier::empty());
+        assert_ne!(
+            sub_claude, sub_codex,
+            "{label}: fixture providers must have distinct brand styles"
+        );
+        assert_ne!(sub_claude, neutral, "{label}");
+        assert_ne!(sub_codex, neutral, "{label}");
+
+        // Compare every row's style in one assertion so a red run shows every case.
+        assert_eq!(
+            [
+                ("solo-claude", span_style("solo-claude")),
+                ("solo-codex", span_style("solo-codex")),
+                ("codex-starting", span_style("codex-starting")),
+                ("codex-resting", span_style("codex-resting")),
+                ("codex-reopen", span_style("codex-reopen")),
+                ("kindless", span_style("kindless")),
+                ("team-forge", span_style("forge")),
+            ],
+            [
+                ("solo-claude", sub_claude),
+                ("solo-codex", sub_codex),
+                ("codex-starting", sub_codex),
+                ("codex-resting", sub_codex),
+                ("codex-reopen", sub_codex),
+                ("kindless", neutral),
+                (
+                    "team-forge",
+                    theme.styled(Component::EntryTeamName, Modifier::empty()),
+                ),
+            ],
+            "{label}: launched row name styles"
+        );
+        // Kindless solo must never fall through to provider_brand_tone("") grey.
+        assert_ne!(
+            span_style("kindless"),
+            theme.body_brand(theme.provider_brand_tone("")),
+            "{label}: absent kind must not query unknown-kind brand grey"
+        );
+        // Team tag keeps EntryTeamTag.
+        assert_eq!(
+            span_style("team"),
+            theme.styled(Component::EntryTeamTag, Modifier::empty()),
+            "{label}"
+        );
+
+        // Closed inert solo dims every span, overriding its codex brand tone.
+        let inert_line = block
+            .lines
+            .iter()
+            .find(|line| line.to_string().contains("codex-inert"))
+            .unwrap();
+        let inert_fg = Some(theme.component(Component::LaunchedInert));
+        for span in inert_line
+            .spans
+            .iter()
+            .skip(1)
+            .take(inert_line.spans.len().saturating_sub(2))
+            .filter(|s| !s.content.trim().is_empty())
+        {
+            assert_eq!(span.style.fg, inert_fg, "{label}: {span:?}");
+            assert!(
+                span.style.add_modifier.contains(Modifier::DIM),
+                "{label}: {span:?}"
+            );
+        }
+
+        // Whole-entry closing and reopening repaints override the brand tone on the name.
+        let closing = std::collections::HashMap::from([(live_pane.clone(), 99_000)]);
+        let reopening = std::collections::HashMap::from([("sess-codex".to_owned(), 99_000)]);
+        let mut paint_ctx = test_row_ctx(&snapshot, &theme, 60, 0, 0, &rolls);
+        paint_ctx.closing = &closing;
+        paint_ctx.reopening = &reopening;
+        let painted = worktree_group_block(&paint_ctx, &snapshot.worktree_groups[0], false, None);
+        let painted_fg = |token: &str| {
+            painted
+                .lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .find(|span| span.content == token)
+                .unwrap()
+                .style
+                .fg
+        };
+        assert_eq!(
+            painted_fg("solo-codex"),
+            Some(theme.component(Component::CardClosing)),
+            "{label}: closing repaint must win over brand tone"
+        );
+        assert_eq!(
+            painted_fg("codex-reopen"),
+            Some(theme.component(Component::SubagentReopening)),
+            "{label}: reopening repaint must win over brand tone"
+        );
+    }
 }

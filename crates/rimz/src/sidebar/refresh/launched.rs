@@ -31,7 +31,7 @@ use crate::agents::{AgentState, AgentStatus, LaunchedBy, TurnPhase};
 use crate::config::{MachineConfig, TeamsConfig};
 use crate::harness::cache_keepalive::SeatPolicy;
 use crate::harness::when::CiSource;
-use crate::ids::AgentSessionId;
+use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::snapshot::{BookingPr, BookingStarts, LaunchedVerdict, SidebarSnapshot};
 use crate::{RuntimePaths, Store};
 
@@ -40,7 +40,7 @@ use super::bookings::{agent_over, audit_rows, branch_pr, row_checkout, team_done
 #[cfg(test)]
 mod tests;
 
-const LAUNCHED_CACHE_VERSION: u32 = 2;
+const LAUNCHED_CACHE_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::sidebar) struct LaunchedCache {
@@ -54,6 +54,9 @@ pub(in crate::sidebar) struct LaunchedFacts {
     pub launched_by: LaunchedBy,
     /// A team by its name, else the peer's profile, else its kind.
     pub starts: BookingStarts,
+    /// Provider kind of a solo launch; absent for a team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AgentKind>,
     /// A team cohort's lane other than trunk's, else the peer's named lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<String>,
@@ -350,13 +353,14 @@ fn row_begun(agent: &AgentState) -> bool {
             || agent.kept_verdict.is_some())
 }
 
-/// One entry from its `rows`: what it starts, its lane, its text, its verdict, and its
-/// reopen session id from its launch holder (`agents::state::launch_holder`, newest by swap
-/// epoch then registration; Audit rows arrive by kind and agent id), its launch checkout's
-/// branch on every pass, a team's board reading while alive and on the first pass that sees
-/// it closed (carrying `before`'s `team_done` while unreadable and keeping that reading
-/// while closed), `begun` carried once true, whether this pass saw it closed, and the
-/// finish instant it reads if closed now.
+/// One entry from its `rows`: what it starts, its solo provider kind (absent for a team),
+/// its lane, its text, its verdict, and its reopen session id from its launch holder
+/// (`agents::state::launch_holder`, newest by swap epoch then registration; Audit rows
+/// arrive by kind and agent id), its launch checkout's branch on every pass, a team's board
+/// reading while alive and on the first pass that sees it closed (carrying `before`'s
+/// `team_done` while unreadable and keeping that reading while closed), `begun` carried
+/// once true, whether this pass saw it closed, and the finish instant it reads if closed
+/// now.
 fn read_entry(
     room: &Room<'_>,
     launcher: &LaunchedBy,
@@ -383,9 +387,10 @@ fn read_entry(
             .unwrap_or(at)
     });
     let team = holder.team_instance();
-    let (starts, lane) = match &team {
+    let (starts, kind, lane) = match &team {
         Some(instance) => (
             BookingStarts::Team(instance.team().to_owned()),
+            None,
             instance
                 .lane()
                 .filter(|lane| **lane != crate::ids::LaneName::trunk())
@@ -398,6 +403,7 @@ fn read_entry(
                     .clone()
                     .unwrap_or_else(|| holder.kind.to_string()),
             ),
+            Some(holder.kind.clone()),
             holder
                 .lane
                 .as_ref()
@@ -455,6 +461,7 @@ fn read_entry(
     LaunchedFacts {
         launched_by: launcher.clone(),
         starts,
+        kind,
         lane,
         description: team
             .is_none()

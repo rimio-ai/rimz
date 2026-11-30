@@ -155,7 +155,8 @@ pub(crate) enum Component {
     BookingEnded,
     /// The `⚠` segment of the section line and the lead of a booking that needs a fix.
     BookingFix,
-    /// An agent entry's profile word (`coder`, or `agent` with none known).
+    /// An agent entry's profile word (`coder`, or `agent` with none known) when no provider
+    /// brand applies (awaited agents, booked launches, and kindless launched solos).
     EntryAgentName,
     /// An entry's `#lane` after its profile or team name.
     EntryLane,

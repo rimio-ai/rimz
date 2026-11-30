@@ -66,9 +66,12 @@ fn link(id: &str) -> LaunchedBy {
 }
 
 fn facts(launcher: &str, starts: BookingStarts, launches: &[&str]) -> LaunchedFacts {
+    let kind =
+        matches!(starts, BookingStarts::Profile(_)).then(|| AgentKind::new_unchecked("claude"));
     LaunchedFacts {
         launched_by: link(launcher),
         starts,
+        kind,
         lane: None,
         description: None,
         leader: None,
@@ -92,7 +95,7 @@ fn coder() -> BookingStarts {
 
 fn cache(launched: Vec<LaunchedFacts>) -> LaunchedCache {
     LaunchedCache {
-        version: 2,
+        version: 3,
         launched,
     }
 }
@@ -1879,4 +1882,85 @@ fn done_team_with_provisional_seat_keeps_finish_across_stop_and_idle_solo_stays_
     let mut prompted_fold = snapshot(lead_prompted);
     attach(&mut prompted_fold, &cache_after);
     assert!(on_cards(&prompted_fold)["s_lead"][1].prior_turn);
+}
+
+/// Solo launched entries forward their provider kind through enrichment across starting,
+/// live, and closed states, while team entries keep no provider kind.
+#[test]
+fn launched_solo_carries_provider_kind_and_team_omits_it() {
+    let starting_row = AgentState {
+        kind: AgentKind::new_unchecked("codex"),
+        ..agent("fresh")
+    };
+    let live_row = AgentState {
+        kind: AgentKind::new_unchecked("gemini"),
+        ..agent("live-peer")
+    };
+    let seat_row = AgentState {
+        team: Some("forge".to_owned()),
+        ..agent("seat-a")
+    };
+    let mut fold = snapshot(vec![agent("lead"), starting_row, live_row, seat_row]);
+    let groups = std::sync::Arc::make_mut(&mut fold.worktree_groups);
+    std::sync::Arc::make_mut(&mut groups[0].rows).retain(|row| row.id != "fresh");
+
+    attach(
+        &mut fold,
+        &cache(vec![
+            LaunchedFacts {
+                kind: Some(AgentKind::new_unchecked("codex")),
+                ..facts("lead", coder(), &["fresh"])
+            },
+            LaunchedFacts {
+                kind: Some(AgentKind::new_unchecked("gemini")),
+                ..facts("lead", coder(), &["live-peer"])
+            },
+            LaunchedFacts {
+                kind: Some(AgentKind::new_unchecked("claude")),
+                closed: true,
+                begun: true,
+                finished_at: Some(ago(60)),
+                ..facts("lead", coder(), &["closed-peer"])
+            },
+            LaunchedFacts {
+                team: Some("forge#external".parse().unwrap()),
+                ..facts("lead", BookingStarts::Team("forge".to_owned()), &["seat-a"])
+            },
+        ]),
+    );
+
+    let summary: Vec<_> = on_cards(&fold)["lead"]
+        .iter()
+        .map(|entry| {
+            (
+                entry.launches[0].clone(),
+                entry.starting,
+                entry.live.is_some(),
+                entry
+                    .kind
+                    .as_ref()
+                    .map(AgentKind::as_str)
+                    .map(str::to_owned),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("fresh".to_owned(), true, false, Some("codex".to_owned())),
+            (
+                "live-peer".to_owned(),
+                false,
+                true,
+                Some("gemini".to_owned()),
+            ),
+            (
+                "closed-peer".to_owned(),
+                false,
+                false,
+                Some("claude".to_owned()),
+            ),
+            ("seat-a".to_owned(), false, true, None),
+        ]
+    );
 }

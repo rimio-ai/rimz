@@ -846,6 +846,7 @@ fn launched_entry_whose_agent_card_is_filtered_focuses_the_launching_card() {
     };
     rows[0].as_agent_mut().unwrap().launched = vec![crate::store::snapshot::SidebarLaunched {
         starts: crate::store::snapshot::BookingStarts::Profile("coder".to_owned()),
+        kind: None,
         lane: None,
         description: Some("split the store".to_owned()),
         launches: vec!["launch-coder".to_owned()],

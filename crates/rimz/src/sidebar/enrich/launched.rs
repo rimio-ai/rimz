@@ -94,6 +94,7 @@ pub(super) fn attach(snapshot: &mut SidebarSnapshot, cache: &LaunchedCache) {
             .is_some_and(|(started, finished)| started > finished);
         lists.entry(owner).or_default().push(SidebarLaunched {
             starts: facts.starts.clone(),
+            kind: facts.kind.clone(),
             lane: facts.lane.clone(),
             description: facts.description.clone(),
             launches: facts.launches.clone(),
