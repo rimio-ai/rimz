@@ -482,3 +482,31 @@ fn parent_run_round_trips_and_decodes_older_or_newer_records() {
     let decoded_top: Record = serde_json::from_value(top_json).unwrap();
     assert_eq!(decoded_top.parent_run, None);
 }
+
+#[test]
+fn a_record_with_an_open_sleep_step_round_trips_and_words_its_wake_time() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let until: Timestamp = "2026-11-30T15:30:00Z".parse().unwrap();
+    let mut next = first.clone().with_step(1, "15m", Work::Sleep { until });
+    next.open.get_mut(&1).unwrap().block = "sleep".to_owned();
+    next.open.get_mut(&1).unwrap().object = json!({ "for": "15m" });
+    commit(&paths, &first, next.clone(), &[], &[], &guard).unwrap();
+
+    let raw: Value = serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
+    assert_eq!(
+        raw["open"]["1"]["work"],
+        json!({ "kind": "sleep", "until": until })
+    );
+    assert!(raw["open"]["1"].get("expires").is_none());
+
+    let loaded = load(&paths).unwrap().unwrap();
+    assert_eq!(loaded, next);
+    assert_eq!(
+        loaded.open[&1].work.waits_on(),
+        format!(
+            "sleep until {}",
+            crate::utils::time::format_local_timestamp(until)
+        )
+    );
+}

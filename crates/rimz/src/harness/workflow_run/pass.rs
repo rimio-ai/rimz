@@ -246,6 +246,13 @@ fn opened(call: &Call, files: u32, now: Timestamp, zone: &jiff::tz::TimeZone) ->
         .and_then(|timeout| now.checked_add(timeout).ok());
     let work = match call.block {
         BlockName::Watch => Work::Watch,
+        BlockName::Sleep => {
+            let until = field("for")
+                .and_then(|raw| super::duration(raw).ok())
+                .and_then(|delay| now.checked_add(delay).ok())
+                .unwrap_or(now);
+            Work::Sleep { until }
+        }
         BlockName::Workflow => Work::Workflow {
             give_up: field("give_up").and_then(|raw| super::resolve_when(raw, now, zone).ok()),
             skip_capacity: call.object.get("skip_capacity").and_then(Value::as_bool),

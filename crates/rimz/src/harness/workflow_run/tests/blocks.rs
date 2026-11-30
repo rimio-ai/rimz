@@ -886,3 +886,115 @@ fn a_workflow_folder_with_a_helper_is_sealed_and_runs_and_missing_helper_refuses
         "expected missing helper refusal at start: {err}"
     );
 }
+
+#[test]
+fn a_sleep_opens_until_now_plus_duration_and_answers_null_when_due() {
+    let h = Harness::new();
+    let started = h.fake.now();
+    let until = started + jiff::SignedDuration::from_mins(15);
+    let status = h
+        .start(script(
+            "const slept = await sleep('15m')\nconst at = await now()\nreturn [slept, at]",
+        ))
+        .unwrap();
+    let step = &h.record().open[&1];
+    assert_eq!(step.work, Work::Sleep { until });
+    assert_eq!(step.expires, None);
+    assert_eq!(step.summary, "15m");
+    assert_eq!(status.next, Some(until));
+    assert_eq!(
+        (
+            h.fake.calls("admit"),
+            h.fake.calls("launch"),
+            h.fake.calls("start_host"),
+            h.fake.calls("look"),
+            h.fake.calls("book"),
+        ),
+        (0, 0, 0, 0, 0)
+    );
+
+    // Before `until`, advancing leaves the sleep open with nothing settled.
+    h.fake.later(jiff::SignedDuration::from_secs(15 * 60 - 1));
+    let before = h.advance().unwrap();
+    assert_eq!(h.work(1), Work::Sleep { until });
+    assert_eq!(before.next, Some(until));
+    assert!(h.lines().is_empty());
+
+    // At `until`, a single advance answers `null` and executes the script's next call in the same
+    // advance.
+    h.fake.later(jiff::SignedDuration::from_secs(1));
+    h.advance();
+    assert_eq!(h.done(), json!([null, until.as_millisecond()]));
+    let lines = h.lines();
+    assert_eq!(lines.len(), 2, "{lines:#?}");
+    assert_eq!(lines[0].block, "sleep");
+    assert_eq!(lines[0].settled, Settled::Result(Value::Null));
+    assert_eq!(lines[1].block, "now");
+}
+
+#[test]
+fn a_sleep_fails_invalid_on_a_bad_duration_and_drops_under_a_workflow_timeout_and_resumes_afresh() {
+    // Bad duration fails invalid without opening a step.
+    let bad = Harness::new();
+    bad.start(script(
+        "try { await sleep('soon') } catch (e) { return [e.block, e.cause, e.step] }",
+    ));
+    assert_eq!(bad.done(), json!(["sleep", "invalid", null]));
+    assert!(bad.lines().is_empty());
+
+    // A workflow call's timeout drops a sleep under it.
+    let timed = Harness::new();
+    timed.start(script(
+        "try { await workflow({ source: 'script', value: \"export default async function () { await sleep('15m') }\", timeout: '1m' }) } catch (e) { return [e.cause, e.step] }",
+    ));
+    assert!(matches!(timed.work(2), Work::Sleep { .. }));
+    timed.fake.later(jiff::SignedDuration::from_mins(2));
+    timed.advance();
+    assert_eq!(timed.done(), json!(["timeout", 1]));
+    assert!(timed.record().open.is_empty());
+
+    // An agent open beside a sleep does not move `until`, and the sleep still settles at `until`.
+    let beside = Harness::new();
+    let started = beside.fake.now();
+    let until = started + jiff::SignedDuration::from_mins(5);
+    beside.start(script(
+        "const a = agent({ profile: 'opus', prompt: 'ask' })\n\
+         const s = await sleep('5m')\n\
+         const r = await a\n\
+         return [s, r.report]",
+    ));
+    assert_eq!(beside.work(2), Work::Sleep { until });
+    assert_eq!(beside.fake.live().len(), 1);
+    beside.fake.later(jiff::SignedDuration::from_mins(3));
+    beside.advance();
+    assert_eq!(beside.work(2), Work::Sleep { until });
+    beside.fake.later(jiff::SignedDuration::from_mins(2));
+    beside.advance();
+    assert!(!beside.record().open.contains_key(&2));
+    assert_eq!(beside.lines().len(), 1);
+    assert_eq!(beside.lines()[0].settled, Settled::Result(Value::Null));
+    let launch_id = beside.fake.live()[0].id.clone();
+    beside.fake.end(&launch_id, completed("done"));
+    beside.advance();
+    assert_eq!(beside.done(), json!([null, "done"]));
+
+    // Resuming a canceled run with an unanswered sleep opens the sleep afresh from the resume time.
+    let resumed = Harness::new();
+    resumed.start(script("await sleep('10m')\nreturn 'woke'"));
+    let first_until = match resumed.work(1) {
+        Work::Sleep { until } => until,
+        other => panic!("expected Work::Sleep, got {other:?}"),
+    };
+    cancel(&resumed.state, &resumed.room, &resumed.id).unwrap();
+    resumed.fake.later(jiff::SignedDuration::from_mins(4));
+    let resumed_at = resumed.fake.now();
+    resume(&resumed.state, &resumed.room, &resumed.id, None, None).unwrap();
+    let second_until = resumed_at + jiff::SignedDuration::from_mins(10);
+    assert_ne!(first_until, second_until);
+    assert_eq!(
+        resumed.work(1),
+        Work::Sleep {
+            until: second_until
+        }
+    );
+}

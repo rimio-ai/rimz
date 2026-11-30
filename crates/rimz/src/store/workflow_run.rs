@@ -434,6 +434,10 @@ pub enum Work {
         handle: Option<String>,
     },
     Watch,
+    /// A durable sleep until `until`, answered `null` once that instant passes.
+    Sleep {
+        until: Timestamp,
+    },
     /// A called workflow's body, with the `give_up` and `skip_capacity` the call set.
     Workflow {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,6 +468,10 @@ impl Work {
             } => format!("agent {handle}"),
             Self::Launch { launches, .. } => format!("launch {}", launches.join(", ")),
             Self::Watch => "its watch".into(),
+            Self::Sleep { until } => format!(
+                "sleep until {}",
+                crate::utils::time::format_local_timestamp(*until)
+            ),
             Self::Workflow { .. } => "the called workflow".into(),
         }
     }

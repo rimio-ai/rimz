@@ -671,3 +671,60 @@ fn try_exits_nonzero_for_an_answers_file_it_cannot_read() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[test]
+fn try_suggests_and_accepts_null_for_a_sleep_call() {
+    let env = Env::new();
+    let script = env.project_root.join("nap.js");
+    fs::write(
+        &script,
+        "export const meta = { name: 'nap', description: 'Sleeps before returning' }\n\
+         export default async function () {\n\
+           const got = await sleep('15m')\n\
+           return { slept: got }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let pending = env
+        .rimz()
+        .args(["workflow", "try"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    let pending_out = String::from_utf8_lossy(&pending.stdout);
+    assert_eq!(
+        pending.status.code(),
+        Some(0),
+        "{pending_out}{}",
+        String::from_utf8_lossy(&pending.stderr)
+    );
+    assert!(
+        pending_out.contains("1 sleep 15m\n  no answer\n")
+            && pending_out.contains("  {\"result\":null}\n"),
+        "{pending_out}"
+    );
+
+    let answers = env.project_root.join("answers.jsonl");
+    fs::write(&answers, "{\"result\": null}\n").unwrap();
+    let done = env
+        .rimz()
+        .args(["workflow", "try"])
+        .arg(&script)
+        .arg("--answers")
+        .arg(&answers)
+        .output()
+        .unwrap();
+    let done_out = String::from_utf8_lossy(&done.stdout);
+    assert_eq!(
+        done.status.code(),
+        Some(0),
+        "{done_out}{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert!(
+        done_out.contains("1 sleep 15m\n  answer null\n")
+            && done_out.contains("returns {\"slept\":null}\n"),
+        "{done_out}"
+    );
+}

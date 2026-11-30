@@ -22,6 +22,7 @@ fn workflow_ticks_pace_rechecked_work_wake_on_passed_instants_and_retire_ended_r
     let watch = serde_json::json!({"kind": "watch"});
     let held = serde_json::json!({"kind": "held", "since": at(0), "hold": {"by": "room", "reason": "capacity"}});
     let launch = serde_json::json!({"kind": "launch", "launches": ["l1"]});
+    let sleep = serde_json::json!({"kind": "sleep", "until": at(1230)});
     let empty = serde_json::Value::Null;
     let mut actual = Vec::new();
     let mut expected_stamps = Vec::new();
@@ -38,12 +39,15 @@ fn workflow_ticks_pace_rechecked_work_wake_on_passed_instants_and_retire_ended_r
         (1150, &launch, None, false, false, Some(1120)),
         (1180, &launch, None, false, false, Some(1180)),
         (1200, &launch, Some(1190), false, false, Some(1200)),
+        // A sleeping step wakes between ticks once `until` passes.
+        (1220, &sleep, None, false, false, Some(1200)),
+        (1230, &sleep, None, false, false, Some(1230)),
         // So is an unended run with no open step.
-        (1260, &empty, None, false, false, Some(1260)),
+        (1290, &empty, None, false, false, Some(1290)),
         // An ended run is due once a tick while it owes its report, and retired after.
-        (1290, &launch, None, true, true, Some(1260)),
-        (1320, &launch, None, true, true, Some(1320)),
-        (1400, &launch, None, true, false, None),
+        (1320, &launch, None, true, true, Some(1290)),
+        (1350, &launch, None, true, true, Some(1350)),
+        (1430, &launch, None, true, false, None),
     ] {
         let mut record = serde_json::json!({
             "version": crate::store::workflow_run::VERSION, "id": id, "origin": {"name": "review"},

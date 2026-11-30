@@ -5,7 +5,7 @@
 use serde_json::{Map, Value};
 
 use super::{
-    Agent, Block, BlockName, Failure, Now, Schedule, Shell, Team, Watch, Workflow, schema,
+    Agent, Block, BlockName, Failure, Now, Schedule, Shell, Sleep, Team, Watch, Workflow, schema,
 };
 
 const GLOBALS: &str = "\
@@ -112,7 +112,7 @@ interface CasesResult {
 ";
 
 /// The declarations of every global a workflow script reaches: `args`, `file`, `brief`,
-/// `pipeline`, `parallel`, `ms`, `reads`, `phase`, `log`, `describe`, `cases`, the seven blocks
+/// `pipeline`, `parallel`, `ms`, `reads`, `phase`, `log`, `describe`, `cases`, the eight blocks
 /// (with `shell.json`) and their objects and results, and the failure a call throws.
 pub fn typescript() -> String {
     let mut out = String::from(GLOBALS);
@@ -123,6 +123,7 @@ pub fn typescript() -> String {
     declare_block::<Workflow>(&mut out);
     declare_block::<Schedule>(&mut out);
     declare_block::<Now>(&mut out);
+    declare_block::<Sleep>(&mut out);
     let failure = schema::<Failure>();
     out.push('\n');
     doc(&mut out, &failure, "");
@@ -162,6 +163,12 @@ fn declare_block<B: Block>(out: &mut String) {
     doc(out, &object_schema, "");
     if B::BARE {
         out.push_str(&format!("declare function {name}(): Promise<{result}>;\n"));
+        return;
+    }
+    if B::NAME == BlockName::Sleep {
+        out.push_str(&format!(
+            "declare function {name}(duration: string): Promise<{result}>;\n"
+        ));
         return;
     }
     if B::NAME == BlockName::Agent {

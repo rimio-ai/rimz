@@ -373,6 +373,13 @@ interface ScheduleResult {
 declare function now(): Promise<number>;
 
 /**
+ * Waits for a duration in the grammar `timeout` takes (`90s`, `15m`, `2h`, `3d`, at most
+ * `365d`), then resolves to `null`. Survives restarts of RimZ and of the machine; never pauses
+ * for a user wait.
+ */
+declare function sleep(duration: string): Promise<null>;
+
+/**
  * A call that did not end as asked, given in place of its result. In a script every block's
  * failure, a refused object's included, arrives one way: the awaited call throws an `Error`
  * whose own fields are these, so a script tells one failure from another by `cause`.
@@ -387,7 +394,7 @@ interface Failure extends Error {
   /** What happened, in a sentence. */
   reason: string;
   /** The block whose call failed; none for a run that ended without a call. */
-  block?: "agent" | "team" | "shell" | "watch" | "workflow" | "schedule" | "now";
+  block?: "agent" | "team" | "shell" | "watch" | "workflow" | "schedule" | "now" | "sleep";
   /** A command's exit code. */
   code?: number;
   /** An agent's handle. */

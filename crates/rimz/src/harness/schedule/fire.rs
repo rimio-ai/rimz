@@ -313,7 +313,7 @@ fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, h
 }
 
 /// Whether the tick advances a script run whose last tick advance was `last`: when a step's
-/// expiry, the run's timeout, or a give-up passed since then, and once a tick while it
+/// expiry, sleep, the run's timeout, or a give-up passed since then, and once a tick while it
 /// needs one.
 fn script_run_due(
     record: &crate::store::workflow_run::Record,
@@ -328,11 +328,12 @@ fn script_run_due(
         return false;
     }
     let step_instants = record.open.values().flat_map(|step| {
-        let give_up = match step.work {
+        let work_instant = match step.work {
             crate::store::workflow_run::Work::Workflow { give_up, .. } => give_up,
+            crate::store::workflow_run::Work::Sleep { until } => Some(until),
             _ => None,
         };
-        [step.expires, give_up]
+        [step.expires, work_instant]
     });
     step_instants
         .chain([record.bounds.expires, record.give_up])

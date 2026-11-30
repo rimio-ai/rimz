@@ -2769,6 +2769,7 @@ fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
         ),
         ("import * as team from './other.js'", "team", "line 3:"),
         ("const brief = 1", "brief", "line 3:"),
+        ("const sleep = 1", "sleep", "line 3:"),
     ] {
         let text = format!("{META}\n{decl}\nexport default async function () {{}}\n");
         let err = replay(&Pass {
@@ -2804,13 +2805,13 @@ fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
 
     // None of the per-body names are reachable on globalThis, while true globals stay there.
     let probe = ran("return {\n\
-           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'cases', 'file', 'brief', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
+           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'sleep', 'cases', 'file', 'brief', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
            globals: ['pipeline', 'parallel', 'ms', 'reads', 'log', 'describe'].map(k => typeof globalThis[k]),\n\
          }");
     assert_eq!(
         probe,
         returned(json!({
-            "perBody": vec!["undefined"; 12],
+            "perBody": vec!["undefined"; 13],
             "globals": vec!["function"; 6],
         }))
     );
@@ -3174,5 +3175,47 @@ fn a_helper_file_larger_than_the_heap_cap_ends_the_pass_on_the_cap() {
             "the script passed the 2 MiB memory cap of one pass".to_owned(),
             None,
         ))
+    );
+}
+
+#[test]
+fn sleep_is_a_call_with_a_for_object_and_validates_its_duration() {
+    let replay = answered(
+        "const slept = await sleep('15m')\n\
+         const tried = []\n\
+         for (const call of [() => sleep(), () => sleep(5), () => sleep({ for: '15m' }), () => sleep('soon'), () => sleep(''), () => sleep('366d')]) {\n\
+           try { await call() } catch (failure) { tried.push([failure.block, failure.cause, failure.step, failure.reason]) }\n\
+         }\n\
+         return [slept, tried]",
+        vec![result(json!(null))],
+    );
+    assert_eq!(
+        replay.calls,
+        vec![Call {
+            number: 1,
+            block: BlockName::Sleep,
+            object: json!({ "for": "15m" }),
+            digest: digest(BlockName::Sleep, &json!({ "for": "15m" })),
+            parent: None,
+            phase: None,
+        }]
+    );
+    let End::Returned(Value::Array(parts)) = replay.end else {
+        panic!("expected Returned array, got {:?}", replay.end);
+    };
+    assert_eq!(parts[0], json!(null));
+    let tried = parts[1].as_array().expect("tried array");
+    assert_eq!(tried.len(), 6, "{tried:?}");
+    for entry in tried {
+        assert_eq!(entry[0], json!("sleep"), "{entry}");
+        assert_eq!(entry[1], json!("invalid"), "{entry}");
+        assert_eq!(entry[2], json!(null), "{entry}");
+        assert!(!entry[3].as_str().unwrap_or("").is_empty(), "{entry}");
+    }
+    assert!(
+        tried[3][3].as_str().unwrap().contains("`for`")
+            && tried[4][3].as_str().unwrap().contains("`for`")
+            && tried[5][3].as_str().unwrap().contains("365d"),
+        "{tried:?}"
     );
 }

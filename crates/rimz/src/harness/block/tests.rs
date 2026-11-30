@@ -24,6 +24,7 @@ fn by_name(name: BlockName, object: Value, caller: Caller) -> Option<String> {
         BlockName::Workflow => refusal::<Workflow>(object, caller),
         BlockName::Schedule => refusal::<Schedule>(object, caller),
         BlockName::Now => refusal::<Now>(object, caller),
+        BlockName::Sleep => refusal::<Sleep>(object, caller),
     }
 }
 
@@ -58,6 +59,7 @@ fn minimal() -> Vec<(BlockName, Value, &'static [&'static str])> {
             &["name", "trigger", "value", "tool", "arguments"],
         ),
         (BlockName::Now, json!({}), &[]),
+        (BlockName::Sleep, json!({ "for": "15m" }), &["for"]),
     ]
 }
 
@@ -258,6 +260,8 @@ fn every_duration_field_is_parsed() {
                     "tool": "agent", "arguments": { "profile": "p", "prompt": "x" } }),
             "`for`",
         ),
+        (BlockName::Sleep, json!({ "for": "soon" }), "`for`"),
+        (BlockName::Sleep, json!({ "for": "366d" }), "`for`"),
     ];
     let got: Vec<_> = cases
         .iter()
@@ -714,6 +718,7 @@ fn the_types_print_every_field_a_script_may_pass() {
         BlockName::Workflow,
         BlockName::Schedule,
         BlockName::Now,
+        BlockName::Sleep,
     ]
     .iter()
     .filter(|name| !text.contains(&format!("declare function {}(", name.as_str())))
@@ -722,9 +727,10 @@ fn the_types_print_every_field_a_script_may_pass() {
         (
             missed,
             declared,
+            text.contains("declare function sleep(duration: string): Promise<null>;"),
             text.contains("interface Failure extends Error")
         ),
-        (Vec::<String>::new(), 0, true)
+        (Vec::<String>::new(), 0, true, true)
     );
 }
 
@@ -811,6 +817,7 @@ fn an_answer_template_follows_the_result_its_call_gives() {
             ),
             template(BlockName::Schedule, &json!({ "name": "triage" })),
             template(BlockName::Now, &json!({})),
+            template(BlockName::Sleep, &json!({ "for": "15m" })),
         ],
         [
             json!({ "code": 0, "stdout": "", "output": "" }),
@@ -820,6 +827,7 @@ fn an_answer_template_follows_the_result_its_call_gives() {
             json!({ "readings": { "ci[main]": null, "pr": null } }),
             json!({ "id": "" }),
             json!(0),
+            json!(null),
         ]
     );
 }
