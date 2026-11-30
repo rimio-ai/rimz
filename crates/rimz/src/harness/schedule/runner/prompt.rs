@@ -49,17 +49,22 @@ pub(super) fn compose_wait(
             body.push_str(&line);
         }
     }
-    if checkin {
-        let verb = crate::harness::schedule::pending::WaitKind::of(task).verb();
-        body.push_str(&format!("\n\nStop it: {verb} cancel {name}"));
-    }
-    if let Evidence::Condition(condition) = &evidence {
-        for (key, reading) in &condition.readings {
+    let readings = match &evidence {
+        Evidence::Condition(condition) => Some(&condition.readings),
+        Evidence::Signal(signal) => signal.watch.as_ref().map(|watch| &watch.readings),
+        Evidence::Scheduled | Evidence::Manual => None,
+    };
+    if let Some(readings) = readings {
+        for (key, reading) in readings {
             let reading = reading
                 .as_deref()
                 .map_or_else(|| "unknown".to_owned(), one_line);
             body.push_str(&format!("\n{}: {reading}", one_line(key)));
         }
+    }
+    if checkin {
+        let verb = crate::harness::schedule::pending::WaitKind::of(task).verb();
+        body.push_str(&format!("\n\nStop it: {verb} cancel {name}"));
     }
     if !note.is_empty() {
         body.push_str("\n\n");

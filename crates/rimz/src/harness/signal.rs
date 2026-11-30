@@ -253,6 +253,9 @@ pub struct WatchOutcome {
     pub output_path: Option<PathBuf>,
     #[serde(default)]
     pub summary: FileSummary,
+    /// Condition readings from the host tick that sent a `when` watch's check-in or expiry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(in crate::harness) readings: BTreeMap<String, Option<String>>,
 }
 
 impl WatchOutcome {
@@ -266,6 +269,7 @@ impl WatchOutcome {
             output,
             output_path: Some(path.to_path_buf()),
             summary,
+            readings: BTreeMap::new(),
         }
     }
 
@@ -618,11 +622,16 @@ mod tests {
                     lines: 1,
                     tokens: 2,
                 },
+                readings: BTreeMap::new(),
             };
             let encoded = serde_json::to_string(&outcome).unwrap();
             assert_eq!(
                 serde_json::from_str::<WatchOutcome>(&encoded).unwrap(),
                 outcome
+            );
+            assert!(
+                !encoded.contains("\"readings\""),
+                "empty readings omit the field: {encoded}"
             );
             let mut legacy = serde_json::to_value(&outcome).unwrap();
             legacy.as_object_mut().unwrap().remove("summary");

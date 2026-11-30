@@ -538,12 +538,22 @@ fn fire_tasks(
         &sent_check_ins,
         now.timestamp(),
     );
+    let readings = |key: &str| {
+        verdicts
+            .get(key)
+            .map(|verdict| verdict.readings.clone())
+            .unwrap_or_default()
+    };
     let mut fired = Vec::new();
     for (key, armed_at) in due_check_ins {
         let name = &scoped[&key].name;
-        let Some(signal) = when_signal(&tasks[&key], name, now.timestamp(), |elapsed_ms| {
-            WatchVerdict::NotMet { elapsed_ms }
-        }) else {
+        let Some(signal) = when_signal(
+            &tasks[&key],
+            name,
+            now.timestamp(),
+            readings(&key),
+            |elapsed_ms| WatchVerdict::NotMet { elapsed_ms },
+        ) else {
             continue;
         };
         if spawn_loop_run(
@@ -570,10 +580,13 @@ fn fire_tasks(
         match action {
             Action::Arm => {}
             Action::Expire => {
+                let readings = readings(&name);
                 let (task, name) = (&tasks[&name], &scoped[&name].name);
-                let Some(signal) = when_signal(task, name, now.timestamp(), |elapsed_ms| {
-                    WatchVerdict::TimedOut { elapsed_ms }
-                }) else {
+                let Some(signal) =
+                    when_signal(task, name, now.timestamp(), readings, |elapsed_ms| {
+                        WatchVerdict::TimedOut { elapsed_ms }
+                    })
+                else {
                     continue;
                 };
                 if spawn_loop_run(
@@ -678,12 +691,13 @@ fn fire_tasks(
 }
 
 /// The signal a `when` self wait's check-in or expiry fires with: `watch.<name>`, carrying
-/// `verdict` for the time since it armed. A not-met one keeps the row; a timed-out one retires
-/// it.
+/// `verdict` for the time since it armed and the tick's condition `readings`. A not-met one keeps
+/// the row; a timed-out one retires it.
 fn when_signal(
     task: &LoadedTask,
     name: &str,
     now: Timestamp,
+    readings: BTreeMap<String, Option<String>>,
     verdict: fn(u64) -> WatchVerdict,
 ) -> Option<Signal> {
     let armed_at = task.entry().wait_meta.as_ref()?.armed_at;
@@ -703,6 +717,7 @@ fn when_signal(
             output: String::new(),
             output_path: None,
             summary: crate::disk::summary::FileSummary::default(),
+            readings,
         }),
     })
 }
