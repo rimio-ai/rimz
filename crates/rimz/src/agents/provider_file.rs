@@ -1,4 +1,4 @@
-//! Atomic provider-file writes that preserve shared settings links.
+//! Atomic provider-file writes and removals that preserve shared settings links.
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,20 @@ pub(super) fn write_bytes_mode(path: &Path, bytes: &[u8], mode: u32) -> atomic::
 
 pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
     atomic::write_bytes_atomically(&resolve_write_path(path)?, bytes)
+}
+
+/// Remove the resolved target of `path`, leaving every symlink in the chain
+/// intact. A missing target succeeds as a no-op.
+pub(super) fn remove_file(path: &Path) -> atomic::Result<()> {
+    let target = resolve_write_path(path)?;
+    match std::fs::remove_file(&target) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(atomic::AtomicErr::Io {
+            path: target,
+            source,
+        }),
+    }
 }
 
 /// Ensure `path` exists as a regular file, creating an empty file at `mode`
@@ -115,6 +129,47 @@ mod tests {
         assert!(target.exists());
         assert_eq!(fs::read(&target).unwrap(), b"created");
         assert_eq!(fs::read_link(link).unwrap(), target);
+    }
+
+    #[test]
+    fn remove_file_follows_symlink_chain_preserves_dangling_links_and_rejects_cycles() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let second = dir.path().join("second");
+        let first = dir.path().join("first");
+        fs::write(&target, b"created").unwrap();
+        symlink("target", &second).unwrap();
+        symlink("second", &first).unwrap();
+
+        remove_file(&first).unwrap();
+        assert!(!target.exists());
+        assert_eq!(fs::read_link(&first).unwrap(), Path::new("second"));
+        assert_eq!(fs::read_link(&second).unwrap(), Path::new("target"));
+
+        // Removing again through the now-dangling chain is a no-op and preserves both links.
+        remove_file(&first).unwrap();
+        assert_eq!(fs::read_link(&first).unwrap(), Path::new("second"));
+        assert_eq!(fs::read_link(&second).unwrap(), Path::new("target"));
+
+        // Ordinary files and absent paths still work directly.
+        let plain = dir.path().join("plain");
+        fs::write(&plain, b"plain").unwrap();
+        remove_file(&plain).unwrap();
+        assert!(!plain.exists());
+        remove_file(&plain).unwrap();
+
+        // A symlink cycle errors without unlinking either link.
+        let cycle_a = dir.path().join("cycle-a");
+        let cycle_b = dir.path().join("cycle-b");
+        symlink("cycle-b", &cycle_a).unwrap();
+        symlink("cycle-a", &cycle_b).unwrap();
+        let err = remove_file(&cycle_a).unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds 40 hops"),
+            "unexpected cycle error: {err}"
+        );
+        assert_eq!(fs::read_link(&cycle_a).unwrap(), Path::new("cycle-b"));
+        assert_eq!(fs::read_link(&cycle_b).unwrap(), Path::new("cycle-a"));
     }
 
     #[test]
