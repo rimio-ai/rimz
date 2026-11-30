@@ -1,8 +1,10 @@
-//! The sandboxed QuickJS context one pass runs in, and the pass: the body runs until nothing more
-//! can run, then each line of the log settles its call's promise and the body runs again.
+//! The sandboxed QuickJS context one pass runs in, and the pass: the module graph loads and
+//! evaluates, the entry file's default export runs until nothing more can run, then each line of
+//! the log settles its call's promise and the pass runs again.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,15 +12,17 @@ use std::time::Instant;
 
 use rquickjs::context::{EvalOptions, intrinsic};
 use rquickjs::function::Opt;
+use rquickjs::loader::{ImportAttributes, Loader, Resolver};
+use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::promise::PromiseState;
 use rquickjs::{
-    CatchResultExt as _, CaughtError, Context, Ctx, Exception, Function, Object, Persistent,
-    Promise, Runtime, Value as JsValue,
+    CatchResultExt as _, CaughtError, Context, Ctx, Exception, Function, Module, Object,
+    Persistent, Promise, Runtime, Value as JsValue,
 };
 use serde_json::Value;
 
 use super::heap::{Capped, Heap};
-use super::load::Loaded;
+use super::load::Meta;
 use super::{
     Call, Called, Calling, Caps, End, Log, Mark, Outcome, Pass, Progress, Reader, Replay,
     pass_failure,
@@ -33,13 +37,30 @@ const PRELUDE: &str = include_str!("prelude.js");
 /// The name the prelude's own frames carry, apart from the script's.
 const PRELUDE_NAME: &str = "<rimz>";
 
-/// Why a body that closes the function it runs in does not run.
-const UNBALANCED: &str = "the body's braces do not balance: it closes the function it runs in";
-
 /// How many `workflow` calls deep a call may run, the outermost one counted.
 const DEPTH: usize = 8;
 
+/// The per-body names bound in every module of a body via its engine-made bindings module.
+const PER_BODY: &[&str] = &[
+    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "cases", "file", "phase",
+    "args",
+];
+
+/// Internal specifier for a body's engine-made bindings module.
+const BODY_SPEC: &str = "\u{1f}rimz:body";
+
+/// Prefix for a body's engine-made bindings module key, disjoint from real module keys (`#<id>/`).
+const BINDINGS_KEY_PREFIX: &str = "\u{1f}rimz:bindings:";
+
+/// Sentinel thrown by the resolver when the syntax probe reaches module resolution.
+const PROBE_STOP: &str = "\u{1f}rimz:probe-stop";
+
+const NO_DEFAULT: &str = "a workflow script exports its flow as its default export: `export default async function () { ... }`";
+pub(super) const NOT_FUNCTION: &str = "a workflow script's default export must be a function: `export default async function () { ... }`";
+const DYNAMIC_IMPORT: &str = "a workflow script imports helper files with the static `import` statement, not dynamic `import()`";
+
 type Settlers = (Persistent<Function<'static>>, Persistent<Function<'static>>);
+type BodyExports<'js> = RefCell<BTreeMap<String, Object<'js>>>;
 
 /// What the block functions and the rejection tracker share with the pass. None of it is in the
 /// engine's heap, so the allocator never counts it: a field that keeps a copy of what the script
@@ -59,11 +80,13 @@ struct State {
     halt: Option<Failure>,
     /// Rejected promises nothing handles yet, with their reasons, in the order they were rejected.
     unhandled: Vec<(Persistent<JsValue<'static>>, Persistent<JsValue<'static>>)>,
-    /// The prelude's maker of a failure's `Error`, its maker of a body's `cases`, and its link
-    /// from a called body's promise to what settles the call.
+    /// Prelude helpers: failure error maker, per-body `cases` maker, promise link, default-export
+    /// runners.
     fail: Option<Persistent<Function<'static>>>,
     cases_of: Option<Persistent<Function<'static>>>,
     link: Option<Persistent<Function<'static>>>,
+    invoke: Option<Persistent<Function<'static>>>,
+    after_eval: Option<Persistent<Function<'static>>>,
     /// The title of each body's last `phase`, the run's own script's under none: one allocation
     /// that its mark and every call made under it share, so the mark's charge against the heap's
     /// cap covers them all.
@@ -75,8 +98,311 @@ struct State {
     covered: Option<usize>,
     steps: Option<u64>,
     reader: Option<Rc<Reader>>,
-    /// The file names of the called scripts, which an error thrown in one carries.
-    names: Vec<String>,
+    /// Per-pass module table shared with the QuickJS resolver and loader.
+    modules: Rc<RefCell<Modules>>,
+}
+
+struct BodyMeta {
+    dir: Option<PathBuf>,
+    root: Option<PathBuf>,
+    entry_rel: String,
+    entry_name: String,
+    label: Option<String>,
+}
+
+#[derive(Default)]
+struct Modules {
+    bodies: BTreeMap<u64, BodyMeta>,
+    /// Maps each QuickJS module key (`#<body_id>/<rel>`) to `(display_name, is_entry)`.
+    display: BTreeMap<String, (String, bool)>,
+    /// Canonical filesystem path of each resolved helper module key.
+    files: BTreeMap<String, PathBuf>,
+    /// True only while declaring a static module graph; false during runtime execution so dynamic
+    /// `import()` is always distinguished and refused.
+    declaring: bool,
+    /// True only while running the parse-only redeclaration probe.
+    probing: bool,
+    /// First formatted load error produced by the resolver or loader in the current declare.
+    load_error: Option<String>,
+}
+
+struct BodyModule;
+
+impl ModuleDef for BodyModule {
+    fn declare<'js>(decl: &Declarations<'js>) -> rquickjs::Result<()> {
+        for name in PER_BODY {
+            decl.declare(*name)?;
+        }
+        Ok(())
+    }
+
+    fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> rquickjs::Result<()> {
+        let key: String = exports.module().name()?;
+        let bindings = {
+            let table = ctx
+                .userdata::<BodyExports<'js>>()
+                .ok_or(rquickjs::Error::Unknown)?;
+            table
+                .borrow_mut()
+                .remove(&key)
+                .ok_or(rquickjs::Error::Unknown)?
+        };
+        for name in PER_BODY {
+            let value: JsValue<'js> = bindings.get(*name)?;
+            exports.export(*name, value)?;
+        }
+        Ok(())
+    }
+}
+
+struct ScriptResolver {
+    modules: Rc<RefCell<Modules>>,
+}
+
+struct ScriptLoader {
+    modules: Rc<RefCell<Modules>>,
+    heap: Rc<Heap>,
+}
+
+enum ResolveErr {
+    Leaves,
+    NotFile,
+}
+
+impl Resolver for ScriptResolver {
+    fn resolve<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        let (probing, declaring) = {
+            let modules = self.modules.borrow();
+            (modules.probing, modules.declaring)
+        };
+        if probing {
+            return Err(Exception::throw_message(ctx, PROBE_STOP));
+        }
+        if !declaring {
+            return Err(Exception::throw_message(ctx, DYNAMIC_IMPORT));
+        }
+        let Some((body_id, importing_rel)) = parse_key(base) else {
+            return Err(Exception::throw_message(ctx, DYNAMIC_IMPORT));
+        };
+        if name == BODY_SPEC && attributes.is_none() {
+            return Ok(bindings_key(body_id));
+        }
+        let fail = |modules: &mut Modules, reason: String| -> rquickjs::Result<String> {
+            modules.load_error.get_or_insert_with(|| reason.clone());
+            Err(Exception::throw_message(ctx, &reason))
+        };
+        let mut modules = self.modules.borrow_mut();
+        let (importer, dir, cached_root, label) = {
+            let Some(body) = modules.bodies.get(&body_id) else {
+                return Err(rquickjs::Error::Unknown);
+            };
+            let importer = if importing_rel == body.entry_rel {
+                body.entry_name.clone()
+            } else {
+                modules
+                    .display
+                    .get(base)
+                    .map(|(display, _)| display.clone())
+                    .unwrap_or_else(|| importing_rel.to_owned())
+            };
+            (
+                importer,
+                body.dir.clone(),
+                body.root.clone(),
+                body.label.clone(),
+            )
+        };
+        if attributes.is_some() {
+            return fail(
+                &mut modules,
+                format!("{importer}: cannot import '{name}': import attributes are not supported"),
+            );
+        }
+        let Some(dir) = dir else {
+            return fail(
+                &mut modules,
+                format!(
+                    "{importer}: cannot import '{name}': a workflow that is one file has no directory to import from"
+                ),
+            );
+        };
+        if !name.starts_with("./") && !name.starts_with("../") {
+            return fail(
+                &mut modules,
+                format!(
+                    "{importer}: cannot import '{name}': imports must use a relative path starting with `./` or `../`"
+                ),
+            );
+        }
+        let resolved_rel = match resolve_relative(importing_rel, name) {
+            Ok(rel) => rel,
+            Err(ResolveErr::Leaves) => {
+                return fail(
+                    &mut modules,
+                    format!(
+                        "{importer}: cannot import '{name}': path leaves the workflow's directory"
+                    ),
+                );
+            }
+            Err(ResolveErr::NotFile) => {
+                return fail(
+                    &mut modules,
+                    format!("{importer}: cannot import '{name}': path is not a file"),
+                );
+            }
+        };
+        let root = match cached_root {
+            Some(root) => root,
+            None => match dir.canonicalize() {
+                Ok(root) => {
+                    if let Some(body) = modules.bodies.get_mut(&body_id) {
+                        body.root = Some(root.clone());
+                    }
+                    root
+                }
+                Err(error) => {
+                    return fail(
+                        &mut modules,
+                        format!("{importer}: cannot import '{name}': {error}"),
+                    );
+                }
+            },
+        };
+        let full = match root.join(&resolved_rel).canonicalize() {
+            Ok(full) => full,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return fail(
+                    &mut modules,
+                    format!("{importer}: cannot import '{name}': file does not exist"),
+                );
+            }
+            Err(error) => {
+                return fail(
+                    &mut modules,
+                    format!("{importer}: cannot import '{name}': {error}"),
+                );
+            }
+        };
+        if !full.starts_with(&root) {
+            return fail(
+                &mut modules,
+                format!("{importer}: cannot import '{name}': path leaves the workflow's directory"),
+            );
+        }
+        match std::fs::metadata(&full) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                return fail(
+                    &mut modules,
+                    format!("{importer}: cannot import '{name}': path is a directory, not a file"),
+                );
+            }
+            Err(error) => {
+                return fail(
+                    &mut modules,
+                    format!("{importer}: cannot import '{name}': {error}"),
+                );
+            }
+        }
+        let target_key = module_key(body_id, &resolved_rel);
+        let display = match &label {
+            Some(label) => format!("{label}/{resolved_rel}"),
+            None => resolved_rel,
+        };
+        modules
+            .display
+            .entry(target_key.clone())
+            .or_insert_with(|| (display, false));
+        modules.files.insert(target_key.clone(), full);
+        Ok(target_key)
+    }
+}
+
+impl Loader for ScriptLoader {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js>> {
+        if name.starts_with(BINDINGS_KEY_PREFIX) {
+            return Module::declare_def::<BodyModule, _>(ctx.clone(), name);
+        }
+        let (full, display_name, is_entry) = {
+            let modules = self.modules.borrow();
+            let Some(full) = modules.files.get(name).cloned() else {
+                return Err(rquickjs::Error::Unknown);
+            };
+            let (display_name, is_entry) = modules
+                .display
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| (name.to_owned(), false));
+            (full, display_name, is_entry)
+        };
+        let mut handle = match std::fs::File::open(&full) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let reason = format!("{display_name}: {error}");
+                self.modules
+                    .borrow_mut()
+                    .load_error
+                    .get_or_insert_with(|| reason.clone());
+                return Err(Exception::throw_message(ctx, &reason));
+            }
+        };
+        let len = match handle.metadata() {
+            Ok(meta) => usize::try_from(meta.len()).unwrap_or(usize::MAX),
+            Err(error) => {
+                let reason = format!("{display_name}: {error}");
+                self.modules
+                    .borrow_mut()
+                    .load_error
+                    .get_or_insert_with(|| reason.clone());
+                return Err(Exception::throw_message(ctx, &reason));
+            }
+        };
+        if !self.heap.hold(len) {
+            return Err(rquickjs::Error::Allocation);
+        }
+        let mut source = String::new();
+        if let Err(error) = handle.read_to_string(&mut source) {
+            let reason = format!("{display_name}: {error}");
+            self.modules
+                .borrow_mut()
+                .load_error
+                .get_or_insert_with(|| reason.clone());
+            return Err(Exception::throw_message(ctx, &reason));
+        }
+        if source.len() > len && !self.heap.hold(source.len() - len) {
+            return Err(rquickjs::Error::Allocation);
+        }
+        match declare_module(
+            ctx,
+            &self.modules,
+            &self.heap,
+            name,
+            &display_name,
+            is_entry,
+            &source,
+        ) {
+            Ok(module) => Ok(module),
+            Err(DeclareErr::Cap) => Err(rquickjs::Error::Allocation),
+            Err(DeclareErr::Load(reason)) => {
+                self.modules
+                    .borrow_mut()
+                    .load_error
+                    .get_or_insert_with(|| reason.clone());
+                Err(Exception::throw_message(ctx, &reason))
+            }
+        }
+    }
 }
 
 impl State {
@@ -159,7 +485,7 @@ impl State {
     }
 }
 
-pub(super) fn run(pass: &Pass<'_>, loaded: Loaded) -> Result<Replay, String> {
+pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
     let failed = |error: rquickjs::Error| format!("the script engine did not start: {error}");
     let heap = Heap::new();
     let runtime = Runtime::new_with_alloc(Capped(Rc::clone(&heap))).map_err(failed)?;
@@ -176,6 +502,16 @@ pub(super) fn run(pass: &Pass<'_>, loaded: Loaded) -> Result<Replay, String> {
         )>()
         .build(&runtime)
         .map_err(failed)?;
+    let modules = Rc::new(RefCell::new(Modules::default()));
+    runtime.set_loader(
+        ScriptResolver {
+            modules: Rc::clone(&modules),
+        },
+        ScriptLoader {
+            modules: Rc::clone(&modules),
+            heap: Rc::clone(&heap),
+        },
+    );
     heap.cap(pass.caps.memory);
     let interrupted = Rc::new(Cell::new(false));
     let deadline = Instant::now() + pass.caps.time;
@@ -189,6 +525,7 @@ pub(super) fn run(pass: &Pass<'_>, loaded: Loaded) -> Result<Replay, String> {
         covered: pass.covered,
         steps: pass.steps,
         reader: pass.reader.clone(),
+        modules: Rc::clone(&modules),
         ..State::default()
     };
     if let Log::Recorded(lines) = pass.log {
@@ -214,20 +551,29 @@ pub(super) fn run(pass: &Pass<'_>, loaded: Loaded) -> Result<Replay, String> {
         context: &context,
         runtime: &runtime,
         state: &state,
+        modules: &modules,
         interrupted: &interrupted,
         heap: &heap,
         caps: pass.caps,
-        name: pass.name,
     };
-    let replayed = engine.replay(pass, &loaded.body);
-    // Every engine value the state holds must go before the context does.
+    let replayed = engine.replay(pass);
+    // Every engine value the state or userdata holds must go before the context does.
+    context.with(|ctx| {
+        let _ = ctx.remove_userdata::<BodyExports<'_>>();
+    });
     let (calls, marks, used, open, held) = {
         let mut state = state.borrow_mut();
         let open = state.open.keys().copied().collect::<Vec<_>>();
         let held = (
             std::mem::take(&mut state.unhandled),
             std::mem::take(&mut state.open),
-            (state.fail.take(), state.cases_of.take(), state.link.take()),
+            (
+                state.fail.take(),
+                state.cases_of.take(),
+                state.link.take(),
+                state.invoke.take(),
+                state.after_eval.take(),
+            ),
         );
         let marks = std::mem::take(&mut state.marks);
         (
@@ -241,7 +587,7 @@ pub(super) fn run(pass: &Pass<'_>, loaded: Loaded) -> Result<Replay, String> {
     drop(held);
     let end = replayed?;
     Ok(Replay {
-        meta: loaded.meta,
+        meta,
         calls,
         open,
         used,
@@ -254,15 +600,15 @@ struct Engine<'a> {
     context: &'a Context,
     runtime: &'a Runtime,
     state: &'a Rc<RefCell<State>>,
+    modules: &'a Rc<RefCell<Modules>>,
     interrupted: &'a Cell<bool>,
     heap: &'a Rc<Heap>,
     caps: Caps,
-    name: &'a str,
 }
 
 impl Engine<'_> {
-    fn replay(&self, pass: &Pass<'_>, body: &str) -> Result<End, String> {
-        let body = match self.start(pass, body)? {
+    fn replay(&self, pass: &Pass<'_>) -> Result<End, String> {
+        let body = match self.start(pass)? {
             Ok(body) => body,
             Err(end) => return Ok(end),
         };
@@ -339,34 +685,35 @@ impl Engine<'_> {
         Ok(self.end(body))
     }
 
-    /// Build the globals, run the prelude, and start the body: the body's promise, or how the
-    /// pass ended before it had one. An error is a body that does not compile.
-    fn start(
-        &self,
-        pass: &Pass<'_>,
-        body: &str,
-    ) -> Result<Result<Persistent<Promise<'static>>, End>, String> {
+    /// Build the true globals, run the prelude, load the root module graph, and call its default
+    /// export: the body's promise, or how the pass ended before it had one. An error is a script
+    /// that does not load.
+    fn start(&self, pass: &Pass<'_>) -> Result<Result<Persistent<Promise<'static>>, End>, String> {
         self.context.with(|ctx| {
-            if let Err(error) = install(&ctx, self.state, self.heap, pass).catch(&ctx) {
+            if let Err(error) = install(&ctx, self.state, self.heap).catch(&ctx) {
                 return Ok(Err(self.caught(&ctx, error)));
             }
-            let source = format!("(async function () {{{body}\n}})()");
-            match ctx
-                .eval_with_options::<JsValue, _>(source, options(self.name))
-                .catch(&ctx)
-            {
-                Ok(value) => match value.into_promise() {
-                    Some(promise) => Ok(Ok(Persistent::save(&ctx, promise))),
-                    None => Err(UNBALANCED.to_owned()),
+            match start_body(
+                &ctx,
+                self.state,
+                self.modules,
+                self.heap,
+                BodyStart {
+                    body_id: 0,
+                    parent: None,
+                    name: pass.name,
+                    label: None,
+                    text: pass.text,
+                    dir: pass.dir.map(Path::to_path_buf),
+                    args: pass.args,
                 },
-                Err(CaughtError::Exception(error))
-                    if error
-                        .get::<_, String>("name")
-                        .is_ok_and(|name| name == "SyntaxError") =>
-                {
-                    Err(syntax(self.name, body, &error))
-                }
-                Err(error) => Ok(Err(self.caught(&ctx, error))),
+            ) {
+                Ok(promise) => Ok(Ok(Persistent::save(&ctx, promise))),
+                Err(StartErr::Load(reason)) => Err(reason),
+                Err(StartErr::Cap) => Ok(Err(self
+                    .cap()
+                    .unwrap_or_else(|| pass_failure_end("the script engine ran out of memory")))),
+                Err(StartErr::Js(error)) => Ok(Err(self.caught(&ctx, error))),
             }
         })
     }
@@ -494,13 +841,9 @@ impl Engine<'_> {
         match error {
             CaughtError::Exception(error) => self.thrown(ctx, error.into_value()),
             CaughtError::Value(value) => self.thrown(ctx, value),
-            CaughtError::Error(error) => self.cap().unwrap_or_else(|| {
-                End::Failed(pass_failure(
-                    Cause::Invalid,
-                    format!("the script engine failed: {error}"),
-                    None,
-                ))
-            }),
+            CaughtError::Error(error) => self
+                .cap()
+                .unwrap_or_else(|| pass_failure_end(&format!("the script engine failed: {error}"))),
         }
     }
 
@@ -547,7 +890,7 @@ impl Engine<'_> {
         })
     }
 
-    /// An error's message and the script line it was thrown at.
+    /// An error's message and the script or helper line it was thrown at.
     fn describe(&self, error: &Exception<'_>) -> String {
         let name = error.get::<_, String>("name").unwrap_or_default();
         let message = error.message().unwrap_or_default();
@@ -558,13 +901,20 @@ impl Engine<'_> {
         };
         // A script's own `stack` getter may call a block function, which borrows the state.
         let stack = error.stack();
-        let state = self.state.borrow();
-        let names = std::iter::once(self.name).chain(state.names.iter().map(String::as_str));
+        let modules = self.modules.borrow();
+        let names = modules
+            .display
+            .iter()
+            .map(|(key, (display, _))| (key.as_str(), display.as_str()));
         match stack.and_then(|stack| first_frame(&stack, names)) {
-            Some((name, line)) => format!("{text} ({name}:{line})"),
+            Some((display, line)) => format!("{text} ({display}:{line})"),
             None => text,
         }
     }
+}
+
+fn pass_failure_end(reason: &str) -> End {
+    End::Failed(pass_failure(Cause::Invalid, reason.to_owned(), None))
 }
 
 fn options(name: &str) -> EvalOptions {
@@ -575,51 +925,498 @@ fn options(name: &str) -> EvalOptions {
     options
 }
 
-/// A body that does not compile, at its line in the script `name`.
-fn syntax(name: &str, body: &str, error: &Exception<'_>) -> String {
-    let message = error.message().unwrap_or_default();
-    let Some(line) = error
-        .stack()
-        .and_then(|stack| first_frame(&stack, std::iter::once(name)))
-        .map(|(_, line)| line)
-    else {
-        return message;
-    };
-    let source = body
-        .lines()
-        .nth(line.saturating_sub(1))
-        .unwrap_or_default()
-        .trim_start();
-    let statement = |word: &str| {
-        source.strip_prefix(word).is_some_and(|rest| {
-            !rest.starts_with(|char: char| char.is_alphanumeric() || char == '_' || char == '$')
-                && !rest.trim_start().starts_with('(')
-        })
-    };
-    if statement("import") {
-        format!(
-            "line {line}: a workflow script has no imports: its globals are the blocks, `pipeline`, `parallel`, `cases`, `file`, `ms`, `reads`, `phase`, `log`, and `args`"
-        )
-    } else if statement("export") {
-        format!("line {line}: a workflow script exports only `meta`, in its first statement")
+struct BodyStart<'a> {
+    body_id: u64,
+    parent: Option<u64>,
+    name: &'a str,
+    label: Option<&'a str>,
+    text: &'a str,
+    dir: Option<PathBuf>,
+    args: Option<&'a Value>,
+}
+
+enum StartErr<'js> {
+    Load(String),
+    Cap,
+    Js(CaughtError<'js>),
+}
+
+enum DeclareErr {
+    Load(String),
+    Cap,
+}
+
+/// Declare, link, evaluate, and invoke the default export of one body (root or called), using the
+/// same engine-made bindings module mechanism for both.
+fn start_body<'js>(
+    ctx: &Ctx<'js>,
+    state: &Rc<RefCell<State>>,
+    modules: &Rc<RefCell<Modules>>,
+    heap: &Rc<Heap>,
+    start: BodyStart<'_>,
+) -> Result<Promise<'js>, StartErr<'js>> {
+    let entry_rel = if start.dir.is_some() {
+        "workflow.js".to_owned()
     } else {
-        format!("line {line}: {message}")
+        start.name.to_owned()
+    };
+    let entry_key = module_key(start.body_id, &entry_rel);
+    let bkey = bindings_key(start.body_id);
+    {
+        let mut table = modules.borrow_mut();
+        table.bodies.insert(
+            start.body_id,
+            BodyMeta {
+                dir: start.dir.clone(),
+                root: None,
+                entry_rel,
+                entry_name: start.name.to_owned(),
+                label: start.label.map(str::to_owned),
+            },
+        );
+        table
+            .display
+            .insert(entry_key.clone(), (start.name.to_owned(), true));
+        table.load_error = None;
+    }
+    let bindings = body_bindings(ctx, state, heap, start.parent, start.dir, start.args)
+        .catch(ctx)
+        .map_err(|error| {
+            if heap.refused() {
+                StartErr::Cap
+            } else {
+                StartErr::Js(error)
+            }
+        })?;
+    {
+        let table = ctx
+            .userdata::<BodyExports<'js>>()
+            .ok_or(StartErr::Js(CaughtError::Error(rquickjs::Error::Unknown)))?;
+        table.borrow_mut().insert(bkey.clone(), bindings);
+    }
+
+    let declared = {
+        let _guard = DeclaringGuard::enter(modules);
+        declare_module(ctx, modules, heap, &entry_key, start.name, true, start.text)
+    };
+    let declared = match declared {
+        Ok(module) => module,
+        Err(DeclareErr::Cap) => {
+            remove_body_exports(ctx, &bkey);
+            return Err(StartErr::Cap);
+        }
+        Err(DeclareErr::Load(reason)) => {
+            remove_body_exports(ctx, &bkey);
+            return Err(StartErr::Load(reason));
+        }
+    };
+
+    let (evaluated, eval_promise) = match declared.eval().catch(ctx) {
+        Ok(pair) => pair,
+        Err(error) => {
+            remove_body_exports(ctx, &bkey);
+            if heap.refused() {
+                return Err(StartErr::Cap);
+            }
+            return match error {
+                CaughtError::Exception(error) => {
+                    let message = error.message().unwrap_or_default();
+                    Err(StartErr::Load(rewrite_module_keys(modules, &message)))
+                }
+                other => Err(StartErr::Js(other)),
+            };
+        }
+    };
+
+    let ns = evaluated.namespace().catch(ctx).map_err(StartErr::Js)?;
+    if !ns
+        .contains_key("default")
+        .catch(ctx)
+        .map_err(StartErr::Js)?
+    {
+        return Err(StartErr::Load(NO_DEFAULT.to_owned()));
+    }
+    // A default export a throw or a top-level `await` came before is still uninitialized, and
+    // reading it throws: that one is judged when the evaluation settles.
+    match ns.get::<_, JsValue<'js>>("default").catch(ctx) {
+        Ok(default) if !default.is_function() => {
+            return Err(StartErr::Load(NOT_FUNCTION.to_owned()));
+        }
+        Err(_) if heap.refused() => return Err(StartErr::Cap),
+        Ok(_) | Err(_) => {}
+    }
+
+    match eval_promise.state() {
+        PromiseState::Rejected => Ok(eval_promise),
+        PromiseState::Resolved => {
+            let default: JsValue<'js> = ns.get("default").catch(ctx).map_err(StartErr::Js)?;
+            let Some(func) = default.into_function() else {
+                return Err(StartErr::Load(NOT_FUNCTION.to_owned()));
+            };
+            let invoke = state
+                .borrow()
+                .invoke
+                .clone()
+                .ok_or(StartErr::Js(CaughtError::Error(rquickjs::Error::Unknown)))?;
+            invoke
+                .restore(ctx)
+                .and_then(|invoke| invoke.call::<_, Promise<'js>>((func,)))
+                .catch(ctx)
+                .map_err(|error| {
+                    if heap.refused() {
+                        StartErr::Cap
+                    } else {
+                        StartErr::Js(error)
+                    }
+                })
+        }
+        PromiseState::Pending => {
+            let get_default = Function::new(ctx.clone(), move || ns.get::<_, JsValue>("default"))
+                .catch(ctx)
+                .map_err(StartErr::Js)?;
+            let after_eval = state
+                .borrow()
+                .after_eval
+                .clone()
+                .ok_or(StartErr::Js(CaughtError::Error(rquickjs::Error::Unknown)))?;
+            after_eval
+                .restore(ctx)
+                .and_then(|after_eval| {
+                    after_eval.call::<_, Promise<'js>>((eval_promise, get_default, NOT_FUNCTION))
+                })
+                .catch(ctx)
+                .map_err(|error| {
+                    if heap.refused() {
+                        StartErr::Cap
+                    } else {
+                        StartErr::Js(error)
+                    }
+                })
+        }
     }
 }
 
-/// The script's globals: the seven blocks, `file`, `ms`, `reads`, `phase`, `log`, the prelude's,
-/// which it builds on those, and `args`.
+fn remove_body_exports<'js>(ctx: &Ctx<'js>, bkey: &str) {
+    if let Some(table) = ctx.userdata::<BodyExports<'js>>() {
+        table.borrow_mut().remove(bkey);
+    }
+}
+
+struct DeclaringGuard<'a> {
+    modules: &'a RefCell<Modules>,
+    prev: bool,
+}
+
+impl<'a> DeclaringGuard<'a> {
+    fn enter(modules: &'a RefCell<Modules>) -> Self {
+        let mut table = modules.borrow_mut();
+        let prev = table.declaring;
+        table.declaring = true;
+        Self { modules, prev }
+    }
+}
+
+impl Drop for DeclaringGuard<'_> {
+    fn drop(&mut self) {
+        self.modules.borrow_mut().declaring = self.prev;
+    }
+}
+
+struct ProbingGuard<'a> {
+    modules: &'a RefCell<Modules>,
+    prev: bool,
+}
+
+impl<'a> ProbingGuard<'a> {
+    fn enter(modules: &'a RefCell<Modules>) -> Self {
+        let mut table = modules.borrow_mut();
+        let prev = table.probing;
+        table.probing = true;
+        Self { modules, prev }
+    }
+}
+
+impl Drop for ProbingGuard<'_> {
+    fn drop(&mut self) {
+        self.modules.borrow_mut().probing = self.prev;
+    }
+}
+
+/// Probe `source` for parse errors and top-level redeclarations of per-body names, then declare
+/// the real module importing its body's bindings.
+fn declare_module<'js>(
+    ctx: &Ctx<'js>,
+    modules: &Rc<RefCell<Modules>>,
+    heap: &Heap,
+    mod_key: &str,
+    display_name: &str,
+    is_entry: bool,
+    source: &str,
+) -> Result<Module<'js>, DeclareErr> {
+    // Pass 1: parse-only probe with `const` declarations for all per-body names, because
+    // QuickJS-NG 0.16.2 checks top-level `const`/`let`/`var`/`function`/`class` collisions against
+    // module global declarations, not against `import` bindings.
+    let probe_key = format!("{mod_key}#probe");
+    let probe_source = format!("{}{source}", probe_decl_prefix(PER_BODY));
+    let probed = {
+        let _guard = ProbingGuard::enter(modules);
+        Module::declare(ctx.clone(), probe_key.as_str(), probe_source).catch(ctx)
+    };
+    if let Err(error) = probed {
+        if heap.refused() {
+            return Err(DeclareErr::Cap);
+        }
+        match error {
+            CaughtError::Exception(error) => {
+                let message = error.message().unwrap_or_default();
+                if message != PROBE_STOP {
+                    return Err(DeclareErr::Load(format_parse_error(
+                        ctx,
+                        modules,
+                        &probe_key,
+                        display_name,
+                        is_entry,
+                        source,
+                        &error,
+                        false,
+                    )));
+                }
+            }
+            CaughtError::Value(value) => {
+                return Err(DeclareErr::Load(
+                    value
+                        .get::<rquickjs::convert::Coerced<String>>()
+                        .map_or_else(|_| "failed to parse module".to_owned(), |text| text.0),
+                ));
+            }
+            CaughtError::Error(error) => {
+                return Err(DeclareErr::Load(format!(
+                    "the script engine failed: {error}"
+                )));
+            }
+        }
+    }
+
+    // Pass 2: declare the real module importing its body's bindings module.
+    let wrapped = format!("{}{source}", body_import_prefix());
+    match Module::declare(ctx.clone(), mod_key, wrapped).catch(ctx) {
+        Ok(module) => Ok(module),
+        Err(error) => {
+            if heap.refused() {
+                return Err(DeclareErr::Cap);
+            }
+            if let Some(reason) = modules.borrow_mut().load_error.take() {
+                return Err(DeclareErr::Load(reason));
+            }
+            match error {
+                CaughtError::Exception(error) => Err(DeclareErr::Load(format_parse_error(
+                    ctx,
+                    modules,
+                    mod_key,
+                    display_name,
+                    is_entry,
+                    source,
+                    &error,
+                    true,
+                ))),
+                CaughtError::Value(value) => Err(DeclareErr::Load(
+                    value
+                        .get::<rquickjs::convert::Coerced<String>>()
+                        .map_or_else(|_| "failed to load module".to_owned(), |text| text.0),
+                )),
+                CaughtError::Error(error) => Err(DeclareErr::Load(format!(
+                    "the script engine failed: {error}"
+                ))),
+            }
+        }
+    }
+}
+
+fn body_import_prefix() -> String {
+    format!(
+        "import {{ {} }} from \"\\u001frimz:body\";",
+        PER_BODY.join(", ")
+    )
+}
+
+fn probe_decl_prefix(names: &[&str]) -> String {
+    if names.is_empty() {
+        "import \"\\u001frimz:probe\";".to_owned()
+    } else {
+        let decls: Vec<String> = names.iter().map(|name| format!("{name}=0")).collect();
+        format!("import \"\\u001frimz:probe\";const {};", decls.join(","))
+    }
+}
+
+fn probe_import_prefix(name: &str) -> String {
+    format!("import {{ {name} }} from \"\\u001frimz:probe\";")
+}
+
+/// Format a parse error caught while declaring `mod_key` (`display_name`), applying the Contract's
+/// messages for top-level `return` and redeclarations of per-body names.
+#[allow(clippy::too_many_arguments)]
+fn format_parse_error<'js>(
+    ctx: &Ctx<'js>,
+    modules: &RefCell<Modules>,
+    mod_key: &str,
+    display_name: &str,
+    is_entry: bool,
+    source: &str,
+    error: &Exception<'js>,
+    from_import: bool,
+) -> String {
+    let message = error.message().unwrap_or_default();
+    let line = error
+        .stack()
+        .and_then(|stack| first_frame(&stack, std::iter::once((mod_key, display_name))))
+        .map(|(_, line)| line);
+    let prefix = |detail: String| match (is_entry, line) {
+        (true, Some(line)) => format!("line {line}: {detail}"),
+        (false, Some(line)) => format!("{display_name}: line {line}: {detail}"),
+        (true, None) => detail,
+        (false, None) => format!("{display_name}: {detail}"),
+    };
+    if message == "return not in a function" {
+        return prefix(
+            "a workflow script's flow is its default export, `export default async function () { ... }`; move `return` inside it"
+                .to_owned(),
+        );
+    }
+    let is_redef = if from_import {
+        message == "duplicate import binding"
+    } else {
+        message.starts_with("invalid redefinition of ")
+    };
+    if is_redef
+        && let Some(global) =
+            find_redeclared_global(ctx, modules, mod_key, source, &message, line, from_import)
+    {
+        return prefix(format!(
+            "`{global}` is a workflow global and cannot be redeclared at top level"
+        ));
+    }
+    prefix(message)
+}
+
+/// If `source` parsed cleanly without our per-body bindings (or failed at a different line or with
+/// a different error), identify which per-body name collided.
+fn find_redeclared_global<'js>(
+    ctx: &Ctx<'js>,
+    modules: &RefCell<Modules>,
+    mod_key: &str,
+    source: &str,
+    error_message: &str,
+    error_line: Option<usize>,
+    from_import: bool,
+) -> Option<&'static str> {
+    let probe_err = |prefix: String| -> Option<(String, Option<usize>)> {
+        let key = format!("{mod_key}#id");
+        let text = format!("{prefix}{source}");
+        let result = {
+            let _guard = ProbingGuard::enter(modules);
+            Module::declare(ctx.clone(), key.as_str(), text).catch(ctx)
+        };
+        let Err(CaughtError::Exception(err)) = result else {
+            return None;
+        };
+        let msg = err.message().unwrap_or_default();
+        if msg == PROBE_STOP {
+            return None;
+        }
+        let line = err
+            .stack()
+            .and_then(|stack| first_frame(&stack, std::iter::once((key.as_str(), ""))))
+            .map(|(_, line)| line);
+        Some((msg, line))
+    };
+
+    // If bare `source` produces the exact same error at the same line, it is the user's own
+    // duplicate declaration rather than a collision with a workflow global.
+    if let Some((bare_msg, bare_line)) = probe_err(probe_decl_prefix(&[]))
+        && bare_msg == error_message
+        && bare_line == error_line
+    {
+        return None;
+    }
+    for &name in PER_BODY {
+        let prefix = if from_import {
+            probe_import_prefix(name)
+        } else {
+            probe_decl_prefix(&[name])
+        };
+        if let Some((msg, line)) = probe_err(prefix)
+            && msg == error_message
+            && line == error_line
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// Replace any internal module keys (`#<id>/<rel>`) in a QuickJS link error with their display
+/// names.
+fn rewrite_module_keys(modules: &RefCell<Modules>, message: &str) -> String {
+    let mut out = message.to_owned();
+    for (key, (display, _)) in &modules.borrow().display {
+        if out.contains(key.as_str()) {
+            out = out.replace(key.as_str(), display);
+        }
+    }
+    out
+}
+
+fn parse_key(key: &str) -> Option<(u64, &str)> {
+    let rest = key.strip_prefix('#')?;
+    let (id, rel) = rest.split_once('/')?;
+    Some((id.parse().ok()?, rel))
+}
+
+fn bindings_key(body_id: u64) -> String {
+    format!("{BINDINGS_KEY_PREFIX}{body_id}")
+}
+
+fn module_key(body_id: u64, rel: &str) -> String {
+    format!("#{body_id}/{rel}")
+}
+
+fn resolve_relative(importing_rel: &str, specifier: &str) -> Result<String, ResolveErr> {
+    let mut parts: Vec<&str> = match importing_rel.rsplit_once('/') {
+        Some((dir, _)) => dir.split('/').collect(),
+        None => Vec::new(),
+    };
+    for segment in specifier.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(ResolveErr::Leaves);
+                }
+            }
+            other => {
+                if other.contains('\\') || other.contains('\0') {
+                    return Err(ResolveErr::Leaves);
+                }
+                parts.push(other);
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(ResolveErr::NotFile);
+    }
+    Ok(parts.join("/"))
+}
+
+/// The true globals shared by every body in the context: `ms`, `reads`, `log`, and the prelude's
+/// `pipeline` and `parallel` (plus its determinism guards). Per-body names stay off `globalThis`.
 fn install<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
     heap: &Rc<Heap>,
-    pass: &Pass<'_>,
 ) -> rquickjs::Result<()> {
+    ctx.store_userdata(BodyExports::<'js>::new(BTreeMap::new()))
+        .map_err(|_| rquickjs::Error::Unknown)?;
     let globals = ctx.globals();
-    for (name, function) in blocks(ctx, state, heap, None)? {
-        globals.set(name, function)?;
-    }
-    globals.set("file", file(ctx, pass.dir.map(Path::to_path_buf))?)?;
     globals.set(
         "ms",
         Function::new(ctx.clone(), |ctx: Ctx<'js>, duration: String| {
@@ -634,7 +1431,6 @@ fn install<'js>(
             |ctx: Ctx<'js>, when: String, readings: JsValue<'js>| truth(&ctx, &when, readings),
         )?,
     )?;
-    globals.set("phase", phase(ctx, state, heap, None)?)?;
     globals.set("log", {
         let (state, heap) = (Rc::clone(state), Rc::clone(heap));
         Function::new(
@@ -646,13 +1442,43 @@ fn install<'js>(
         )?
     })?;
     let made = ctx.eval_with_options::<Object, _>(PRELUDE, options(PRELUDE_NAME))?;
-    {
-        let mut state = state.borrow_mut();
-        state.fail = Some(Persistent::save(ctx, made.get::<_, Function>("fail")?));
-        state.cases_of = Some(Persistent::save(ctx, made.get::<_, Function>("casesOf")?));
-        state.link = Some(Persistent::save(ctx, made.get::<_, Function>("link")?));
+    let mut state = state.borrow_mut();
+    state.fail = Some(Persistent::save(ctx, made.get::<_, Function>("fail")?));
+    state.cases_of = Some(Persistent::save(ctx, made.get::<_, Function>("casesOf")?));
+    state.link = Some(Persistent::save(ctx, made.get::<_, Function>("link")?));
+    state.invoke = Some(Persistent::save(ctx, made.get::<_, Function>("invoke")?));
+    state.after_eval = Some(Persistent::save(ctx, made.get::<_, Function>("afterEval")?));
+    Ok(())
+}
+
+/// The per-body bindings object exported by one body's engine-made bindings module: the seven
+/// blocks, `cases`, `file`, `phase`, and `args`.
+fn body_bindings<'js>(
+    ctx: &Ctx<'js>,
+    state: &Rc<RefCell<State>>,
+    heap: &Rc<Heap>,
+    parent: Option<u64>,
+    dir: Option<PathBuf>,
+    args: Option<&Value>,
+) -> rquickjs::Result<Object<'js>> {
+    let bindings = Object::new(ctx.clone())?;
+    for (name, function) in blocks(ctx, state, heap, parent)? {
+        bindings.set(name, function)?;
     }
-    globals.set("args", json_value(ctx, pass.args)?)
+    let cases_of = state
+        .borrow()
+        .cases_of
+        .clone()
+        .ok_or(rquickjs::Error::Unknown)?;
+    let cases = cases_of.restore(ctx)?.call::<_, Function>((
+        bindings.get::<_, JsValue>("watch")?,
+        bindings.get::<_, JsValue>("now")?,
+    ))?;
+    bindings.set("cases", cases)?;
+    bindings.set("file", file(ctx, dir)?)?;
+    bindings.set("phase", phase(ctx, state, heap, parent)?)?;
+    bindings.set("args", json_value(ctx, args)?)?;
+    Ok(bindings)
 }
 
 /// The seven blocks, by name, whose calls carry `parent`.
@@ -832,14 +1658,15 @@ fn call<'js, B: Block>(
 }
 
 /// Start the body of `workflow` call `number` at once, its calls numbered in the caller's run,
-/// or fail the call `invalid` at its number when its script cannot be read or it runs too deep.
+/// or fail the call `invalid` at its number when its script cannot be read, does not load, or
+/// runs too deep.
 fn start_called<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
     heap: &Rc<Heap>,
     number: u64,
 ) -> rquickjs::Result<()> {
-    let (workflow, parent, depth, reader) = {
+    let (workflow, parent, depth, reader, modules) = {
         let held = state.borrow();
         let call = held.call(number).ok_or(rquickjs::Error::Unknown)?;
         let workflow = parse::<Workflow>(call.object.clone(), Caller::Script)
@@ -849,7 +1676,13 @@ fn start_called<'js>(
         })
         .count()
             + 1;
-        (workflow, call.parent, depth, held.reader.clone())
+        (
+            workflow,
+            call.parent,
+            depth,
+            held.reader.clone(),
+            Rc::clone(&held.modules),
+        )
     };
     let refused = |reason: String| {
         let failure = Failure {
@@ -874,57 +1707,52 @@ fn start_called<'js>(
         Ok(called) => called,
         Err(reason) => return refused(reason),
     };
-    let body = match super::load::body(&text, workflow.source == WorkflowSource::Script) {
-        Ok(body) => body,
-        Err(reason) => return refused(format!("{name}: {reason}")),
-    };
-    let source =
-        format!("(function ({{ {BINDINGS} }}) {{ return async function () {{{body}\n}} }})");
-    let made = match ctx.eval_with_options::<JsValue, _>(source, options(&name)) {
-        Ok(made) => made,
-        Err(rquickjs::Error::Exception) => {
-            let thrown = ctx.catch();
-            let error = thrown
-                .as_object()
-                .and_then(|object| Exception::from_object(object.clone()))
-                .filter(|error| {
-                    error
-                        .get::<_, String>("name")
-                        .is_ok_and(|name| name == "SyntaxError")
-                });
-            match error {
-                Some(error) => return refused(format!("{name}: {}", syntax(&name, &body, &error))),
-                None => return Err(ctx.throw(thrown)),
-            }
-        }
-        Err(error) => return Err(error),
-    };
-    let unbalanced = format!("{name}: {UNBALANCED}");
-    let Some(made) = made.into_function() else {
-        return refused(unbalanced);
-    };
-    state.borrow_mut().names.push(name);
-    let bindings = Object::new(ctx.clone())?;
-    for (block, function) in blocks(ctx, state, heap, Some(number))? {
-        bindings.set(block, function)?;
+    if let Err(reason) = super::load::body(&text, workflow.source == WorkflowSource::Script) {
+        return refused(format!("{name}: {reason}"));
     }
-    let cases_of = state
-        .borrow()
-        .cases_of
-        .clone()
-        .ok_or(rquickjs::Error::Unknown)?;
-    let cases = cases_of.restore(ctx)?.call::<_, Function>((
-        bindings.get::<_, JsValue>("watch")?,
-        bindings.get::<_, JsValue>("now")?,
-    ))?;
-    bindings.set("cases", cases)?;
-    bindings.set("file", file(ctx, dir)?)?;
-    bindings.set("phase", phase(ctx, state, heap, Some(number))?)?;
-    bindings.set("args", json_value(ctx, workflow.args.as_ref())?)?;
-    let Some(run) = made.call::<_, JsValue>((bindings,))?.into_function() else {
-        return refused(unbalanced);
+    let label = match workflow.source {
+        WorkflowSource::Name | WorkflowSource::Path => {
+            let trimmed = workflow.value.trim_end_matches('/');
+            Some(if trimmed.is_empty() {
+                workflow.value.as_str()
+            } else {
+                trimmed
+            })
+        }
+        WorkflowSource::Script | WorkflowSource::Run => None,
     };
-    let body = run.call::<_, JsValue>(())?;
+    let body = match start_body(
+        ctx,
+        state,
+        &modules,
+        heap,
+        BodyStart {
+            body_id: number,
+            parent: Some(number),
+            name: &name,
+            label,
+            text: &text,
+            dir,
+            args: workflow.args.as_ref(),
+        },
+    ) {
+        Ok(promise) => promise,
+        Err(StartErr::Load(reason)) => {
+            let prefix = format!("{name}: ");
+            let full = if reason.starts_with(&prefix) {
+                reason
+            } else {
+                format!("{prefix}{reason}")
+            };
+            return refused(full);
+        }
+        Err(StartErr::Cap) => return Err(rquickjs::Error::Allocation),
+        Err(StartErr::Js(CaughtError::Exception(error))) => {
+            return Err(ctx.throw(error.into_value()));
+        }
+        Err(StartErr::Js(CaughtError::Value(value))) => return Err(ctx.throw(value)),
+        Err(StartErr::Js(CaughtError::Error(error))) => return Err(error),
+    };
     let link = state
         .borrow()
         .link
@@ -944,10 +1772,6 @@ fn start_called<'js>(
     };
     link.restore(ctx)?.call::<_, ()>((body, settled, failed))
 }
-
-/// The names a called body binds as its own, which shadow the run's own script's globals.
-const BINDINGS: &str =
-    "agent, team, shell, watch, workflow, schedule, now, cases, file, phase, args";
 
 /// Settle `workflow` call `number` with what its body gave, unless it is settled already,
 /// and take every call still open under it out of the open calls.
@@ -1045,21 +1869,24 @@ fn json_bytes(value: &Value) -> usize {
     }
 }
 
-/// The script and line of the first stack frame in one of the scripts `names`.
-fn first_frame<'n>(stack: &str, names: impl Iterator<Item = &'n str>) -> Option<(&'n str, usize)> {
+/// The display name and line of the first stack frame matching one of the module keys in `names`.
+fn first_frame<'n>(
+    stack: &str,
+    names: impl Iterator<Item = (&'n str, &'n str)>,
+) -> Option<(&'n str, usize)> {
     names
-        .filter_map(|name| {
-            let marker = format!("{name}:");
+        .filter_map(|(key, display)| {
+            let marker = format!("{key}:");
             stack.match_indices(&marker).find_map(|(at, _)| {
                 let digits: String = stack[at + marker.len()..]
                     .chars()
                     .take_while(char::is_ascii_digit)
                     .collect();
-                Some((at, name, digits.parse().ok()?))
+                Some((at, display, digits.parse().ok()?))
             })
         })
         .min_by_key(|(at, _, _)| *at)
-        .map(|(_, name, line)| (name, line))
+        .map(|(_, display, line)| (display, line))
 }
 
 /// The text of `path` inside `dir`, or why it is refused.

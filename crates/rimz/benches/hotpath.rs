@@ -2750,7 +2750,9 @@ fn render_fixed(bencher: Bencher) {
 fn workflow_run_fixture(steps: usize) -> (String, Vec<workflow_script::Line>) {
     let text = format!(
         "export const meta = {{ name: 'steps', description: 'One command per step' }}\n\
-         for (let i = 0; i < {steps}; i++) await shell({{ command: `make step-${{i}}` }})\n"
+         export default async function () {{\n\
+           for (let i = 0; i < {steps}; i++) await shell({{ command: `make step-${{i}}` }})\n\
+         }}\n"
     );
     let answers = vec![
         workflow_script::Outcome::Result(serde_json::json!({

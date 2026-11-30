@@ -503,7 +503,8 @@ fn review_of_staged_pack_lists_embedded_workflow_profiles() {
     write(
         staged.path(),
         "workflows/ship/workflow.js",
-        "export const meta = { name: 'ship', description: 'Ship it' }\nreturn 1\n",
+        "export const meta = { name: 'ship', description: 'Ship it' }\n\
+         export default async function () { return 1 }\n",
     );
     write(
         staged.path(),

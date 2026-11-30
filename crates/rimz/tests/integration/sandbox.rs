@@ -6892,7 +6892,7 @@ fn scoped_workflow_start_and_wake_run_step_commands_on_the_host() {
         std::fs::write(
             dir.join("workflow.js"),
             format!(
-                "export const meta = {{ name: '{name}', description: 'sandbox probe' }}\n{body}\n"
+                "export const meta = {{ name: '{name}', description: 'sandbox probe' }}\nexport default async function () {{\n{body}\n}}\n"
             ),
         )
         .unwrap();

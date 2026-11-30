@@ -10,6 +10,12 @@ use super::{
 
 const GLOBALS: &str = "\
 // The globals of a RimZ workflow script, printed by `rimz workflow types`.
+//
+// A workflow script is an ES module:
+//   export const meta = { name: '...', description: '...' }
+//   export default async function () { ... }
+// Helpers in the workflow directory can be imported statically with `./` or `../` paths
+// and reach the same globals as the entry file.
 
 /** What the start passed, or `undefined`. */
 declare const args: any;

@@ -1117,7 +1117,7 @@ fn a_nested_run_from_a_step_command_inherits_standing_depth_and_owes_no_report()
     fs::create_dir_all(&local_dir).unwrap();
     fs::write(
         local_dir.join("workflow.js"),
-        "export const meta = { name: 'local-flow', description: 'path workflow' }\nreturn 'local-ok'\n",
+        "export const meta = { name: 'local-flow', description: 'path workflow' }\nexport default async function () { return 'local-ok' }\n",
     )
     .unwrap();
 
@@ -1598,7 +1598,7 @@ fn a_step_command_starts_a_nested_run_across_rooms_via_root_override() {
     fs::create_dir_all(&local_dir).unwrap();
     fs::write(
         local_dir.join("workflow.js"),
-        "export const meta = { name: 'local-flow', description: 'path workflow' }\nreturn 'local-b-ok'\n",
+        "export const meta = { name: 'local-flow', description: 'path workflow' }\nexport default async function () { return 'local-b-ok' }\n",
     )
     .unwrap();
 

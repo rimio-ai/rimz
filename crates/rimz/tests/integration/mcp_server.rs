@@ -5980,7 +5980,7 @@ fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
 
 /// A script whose one watch holds the run live until it is canceled.
 const HELD_WORKFLOW: &str = "export const meta = { name: 'held', description: 'holds' }\n\
-    return await watch({ when: 'pr=merged' })\n";
+    export default async function () { return await watch({ when: 'pr=merged' }) }\n";
 
 fn deploy_workflow(env: &Env, name: &str, script: &str) {
     let dir = env.rimz_home().join("workflows").join(name);
@@ -6073,8 +6073,10 @@ fn a_scripts_schedule_books_as_its_runs_starter() {
         &env,
         "booker",
         "export const meta = { name: 'booker', description: 'books a run of held' }\n\
-         return await schedule({ name: args, trigger: 'at', value: '1h', tool: 'workflow', \
-         arguments: { source: 'name', value: 'held' } })\n",
+         export default async function () {\n\
+           return await schedule({ name: args, trigger: 'at', value: '1h', tool: 'workflow', \
+           arguments: { source: 'name', value: 'held' } })\n\
+         }\n",
     );
     let mut server = serve_as_agent(&env);
     server.initialize();
@@ -6157,7 +6159,7 @@ fn a_workflow_an_agent_starts_watches_the_usage_window_of_its_provider() {
         &env,
         "roomy",
         "export const meta = { name: 'roomy', description: 'waits for room' }\n\
-         return await watch({ when: 'window.5h.left>=50' })\n",
+         export default async function () { return await watch({ when: 'window.5h.left>=50' }) }\n",
     );
     let mut server = serve_as_agent(&env);
     server.initialize();
@@ -7673,7 +7675,10 @@ fn a_workflow_fire_messages_its_booker_when_its_run_ends() {
         &env,
         "quick",
         "export const meta = { name: 'quick', description: 'ends' }\n\
-         await shell({ command: 'true', timeout: '5m' })\nreturn 'ok'\n",
+         export default async function () {\n\
+           await shell({ command: 'true', timeout: '5m' })\n\
+           return 'ok'\n\
+         }\n",
     );
     let mut server = serve_as_agent(&env);
     server.initialize();

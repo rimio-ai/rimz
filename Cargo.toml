@@ -106,10 +106,11 @@ tiktoken-rs = "0.12"
 # from C, through rquickjs's safe bindings. It caps a pass's heap and time, starts
 # in about a millisecond (a script restarts on every engine pass), and settles
 # promises through a host-pumped job queue. Boa has no heap cap or interrupt in
-# its release, and V8 adds tens of megabytes. Default features only: the bundled
-# bindings cover every release target, so no `bindgen` (libclang), and no
-# `futures`, `macro`, `classes`, or `rust-alloc`.
-rquickjs = "=0.14.0"
+# its release, and V8 adds tens of megabytes. Default features plus `loader` (the
+# module resolver/loader traits and `relative-path`, pure Rust with no deps): the
+# bundled bindings cover every release target, so no `bindgen` (libclang), and no
+# `futures`, `macro`, `classes`, `dyn-load`, or `rust-alloc`.
+rquickjs = { version = "=0.14.0", features = ["loader"] }
 
 # Error handling
 thiserror = "2"

@@ -20,7 +20,7 @@ fn write(path: impl AsRef<Path>, text: &str) {
 }
 
 /// A workflow whose script runs no step.
-const SHIP: &str = "export const meta = { name: 'ship', description: 'Ships' }\n";
+const SHIP: &str = "export const meta = { name: 'ship', description: 'Ships' }\nexport default async function () {}\n";
 
 fn source(env: &Env) -> PathBuf {
     let source = env.home_root.join("source");

@@ -372,7 +372,10 @@ fn the_memory_cap_stops_an_allocating_script_in_the_binary() {
     let output = try_script(
         &env,
         "export const meta = { name: 'grow', description: 'Allocates until a cap stops it' }\n\
-         const kept = []\nwhile (true) kept.push('x'.repeat(65536) + kept.length)\n",
+         export default async function () {\n\
+           const kept = []\n\
+           while (true) kept.push('x'.repeat(65536) + kept.length)\n\
+         }\n",
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "{stdout}");
@@ -385,23 +388,49 @@ fn the_memory_cap_stops_an_allocating_script_in_the_binary() {
 #[test]
 fn a_script_that_cannot_load_exits_nonzero_with_its_line() {
     let env = Env::new();
-    let output = try_script(
-        &env,
-        "export const meta = { name: 'bad', description: 'Imports' }\nimport x from './x.js'\n",
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.ends_with(
-            "script.js: line 2: a workflow script has no imports: its globals are the blocks, `pipeline`, `parallel`, `cases`, `file`, `ms`, `reads`, `phase`, `log`, and `args`\n"
+    let cases = [
+        (
+            "top-return.js",
+            "export const meta = { name: 'bad', description: 'Top return' }\nreturn 1\n",
+            "line 2:",
+            "export default async function () { ... }",
         ),
-        "{stderr}"
-    );
-    assert!(
-        output.stdout.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+        (
+            "no-default.js",
+            "export const meta = { name: 'bad', description: 'No default' }\nconst x = 1\n",
+            "export default async function () { ... }",
+            "",
+        ),
+        (
+            "non-fn.js",
+            "export const meta = { name: 'bad', description: 'Non function' }\nexport default 42\n",
+            "export default async function () { ... }",
+            "",
+        ),
+    ];
+    for (file, body, first, second) in cases {
+        let script = env.project_root.join(file);
+        fs::write(&script, body).unwrap();
+        for sub in ["try", "validate"] {
+            let output = env
+                .rimz()
+                .args(["workflow", sub])
+                .arg(&script)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{sub} on {file}: {stderr}");
+            assert!(
+                stderr.contains(first) && stderr.contains(second),
+                "{sub} on {file} expected `{first}` and `{second}`, got: {stderr}"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "{sub} on {file} stdout: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
+    }
 }
 
 #[test]
@@ -427,8 +456,10 @@ fn try_answers_now_and_offers_a_template_for_the_call_it_waits_on() {
     fs::write(
         &script,
         "export const meta = { name: 'wait', description: 'Waits on a PR' }\n\
-         const since = await now()\n\
-         return [since, await watch({ when: 'pr=merged || ci=failed', timeout: '1h' })]\n",
+         export default async function () {\n\
+           const since = await now()\n\
+           return [since, await watch({ when: 'pr=merged || ci=failed', timeout: '1h' })]\n\
+         }\n",
     )
     .unwrap();
     let answers = env.project_root.join("answers.jsonl");
@@ -467,14 +498,16 @@ fn try_prints_phase_changes_and_log_lines_among_the_calls() {
     fs::write(
         &script,
         "export const meta = { name: 'gate', description: 'Gates a change' }\n\
-         phase('Gate')\n\
-         const gate = await shell({ command: 'cargo xtask gate' })\n\
-         phase('Gate')\n\
-         phase('Fix')\n\
-         log(`the gate exited ${gate.code}\\nsending the fixer`)\n\
-         await shell({ command: 'cargo xtask fix' })\n\
-         phase('Report')\n\
-         return gate.code\n",
+         export default async function () {\n\
+           phase('Gate')\n\
+           const gate = await shell({ command: 'cargo xtask gate' })\n\
+           phase('Gate')\n\
+           phase('Fix')\n\
+           log(`the gate exited ${gate.code}\\nsending the fixer`)\n\
+           await shell({ command: 'cargo xtask fix' })\n\
+           phase('Report')\n\
+           return gate.code\n\
+         }\n",
     )
     .unwrap();
     let answers = env.project_root.join("answers.jsonl");
@@ -525,17 +558,25 @@ fn try_reads_a_nested_call_against_its_callers_directory() {
     fs::write(
         flow.join("workflow.js"),
         format!(
-            "{meta}const old = await workflow({{ source: 'path', value: 'old' }}).catch(e => e.reason)\n\
-             return [await workflow({{ source: 'path', value: 'sub/one.js' }}), old]\n"
+            "{meta}export default async function () {{\n\
+               const old = await workflow({{ source: 'path', value: 'old' }}).catch(e => e.reason)\n\
+               return [await workflow({{ source: 'path', value: 'sub/one.js' }}), old]\n\
+             }}\n"
         ),
     )
     .unwrap();
     fs::write(
         flow.join("sub/one.js"),
-        format!("{meta}return await workflow({{ source: 'path', value: 'two.js' }})\n"),
+        format!(
+            "{meta}export default async function () {{ return await workflow({{ source: 'path', value: 'two.js' }}) }}\n"
+        ),
     )
     .unwrap();
-    fs::write(flow.join("sub/two.js"), format!("{meta}return 'two'\n")).unwrap();
+    fs::write(
+        flow.join("sub/two.js"),
+        format!("{meta}export default async function () {{ return 'two' }}\n"),
+    )
+    .unwrap();
     let output = env
         .rimz()
         .args(["workflow", "try"])
@@ -569,7 +610,8 @@ fn try_with(env: &Env, args: &[&str]) -> std::process::Output {
     let script = env.project_root.join("script.js");
     fs::write(
         &script,
-        "export const meta = { name: 'echo', description: 'Returns its args' }\nreturn args\n",
+        "export const meta = { name: 'echo', description: 'Returns its args' }\n\
+         export default async function () { return args }\n",
     )
     .unwrap();
     env.rimz()

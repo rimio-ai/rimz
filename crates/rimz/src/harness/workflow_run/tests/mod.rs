@@ -23,8 +23,12 @@ mod resume;
 pub(super) const META: &str =
     "export const meta = { name: 'run', description: 'A run under test' }\n";
 
+pub(super) fn module(body: &str) -> String {
+    format!("{META}export default async function () {{{body}\n}}")
+}
+
 pub(super) fn script(body: &str) -> Origin {
-    Origin::Script(format!("{META}{body}"))
+    Origin::Script(module(body))
 }
 
 pub(super) struct Harness {
@@ -61,8 +65,12 @@ impl Harness {
     pub fn workflow(&self, name: &str, body: &str) -> PathBuf {
         let dir = self.dir.path().join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("workflow.js"), format!("{META}{body}")).unwrap();
+        std::fs::write(dir.join("workflow.js"), module(body)).unwrap();
         dir
+    }
+
+    pub fn dir_path(&self) -> &std::path::Path {
+        self.dir.path()
     }
 
     pub fn input(&self, origin: Origin) -> Start {

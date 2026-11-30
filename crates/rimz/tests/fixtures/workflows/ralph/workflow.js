@@ -234,19 +234,21 @@ async function goal() {
 // Anything else (a broken goal directory, a check that died or answered no JSON) opens the
 // ralph agent, which stays open beside the user. The run then ends failed, and whoever fixed
 // the cause resumes it: todo says what is left.
-let ending
-try {
-  await goal()
-  ending = { outcome: 'complete' }
-} catch (failure) {
-  if (!(failure instanceof Stop)) {
-    await agent({ profile: 'ralph', prompt: brief('prompts/break', { failure: told(failure) }) })
-      .catch(() => undefined)
-    throw failure
+export default async function () {
+  let ending
+  try {
+    await goal()
+    ending = { outcome: 'complete' }
+  } catch (failure) {
+    if (!(failure instanceof Stop)) {
+      await agent({ profile: 'ralph', prompt: brief('prompts/break', { failure: told(failure) }) })
+        .catch(() => undefined)
+      throw failure
+    }
+    ending = { outcome: 'stopped', reason: failure.message }
   }
-  ending = { outcome: 'stopped', reason: failure.message }
+  await agent({ profile: 'opus', stay: false, timeout: '2h',
+                prompt: brief('prompts/report', { ending }) })
+  if (ending.outcome === 'stopped') throw new Error(ending.reason)
+  return ending
 }
-await agent({ profile: 'opus', stay: false, timeout: '2h',
-              prompt: brief('prompts/report', { ending }) })
-if (ending.outcome === 'stopped') throw new Error(ending.reason)
-return ending

@@ -1,11 +1,11 @@
-// Runs once in each fresh context, after the engine's globals and before the script. It takes
-// away what would let a replay take another path than the pass it replays (the clock, the time
-// zone, randomness, the weak collections), and adds `pipeline`, `parallel`, and `cases`. It gives
-// the engine the function that makes a call's failure the `Error` the script catches, the maker of
-// a called workflow's own `cases` over its own `watch` and `now`, and the link from a called
-// body's promise to what settles its call. Everything
-// it calls once the script has run is taken here first, so a script that replaces `Reflect`,
-// `Error`, `Object`, a block, or a prototype's method changes nothing it does.
+// Runs once in each fresh context, after the engine's globals and before any module loads. It
+// takes away what would let a replay take another path than the pass it replays (the clock, the
+// time zone, randomness, the weak collections), and adds `pipeline` and `parallel`. It gives the
+// engine the function that makes a call's failure the `Error` the script catches, the maker of a
+// body's own `cases` over its own `watch` and `now`, the runner of a module's default export, and
+// the link from a called body's promise to what settles its call. Everything it calls once the
+// script has run is taken here first, so a script that replaces `Reflect`, `Error`, `Object`,
+// `Promise`, a block, or a prototype's method changes nothing it does.
 (() => {
   const { apply, construct } = Reflect
   const NativeError = Error
@@ -169,7 +169,7 @@
   // `cases` decides on `watch` and `reads` alone, so a case reads true just when a watch would
   // fire on it. Its own checks throw before any call, worded as `ms` and `reads` word theirs.
   // Each body has its own, over the `watch` and `now` its calls are made through.
-  const { watch, now, ms, reads } = globalThis
+  const { ms, reads } = globalThis
   const { isArray } = Array
   const { slice } = String.prototype
   const { ceil } = Math
@@ -287,11 +287,31 @@
       if (kept && winner(read.readings) === index) return { outcome, readings: read.readings }
     }
   }
-  globalThis.cases = casesOf(watch, now)
-
-  const { then } = Promise.prototype
+  const NativePromise = Promise
+  const nativeResolve = NativePromise.resolve
+  const nativeReject = NativePromise.reject
+  const { then } = NativePromise.prototype
   const link = (promise, settled, failed) => { apply(then, promise, [settled, failed]) }
+  const invoke = fn => {
+    try {
+      return apply(nativeResolve, NativePromise, [apply(fn, undefined, [])])
+    } catch (error) {
+      return apply(nativeReject, NativePromise, [error])
+    }
+  }
+  const afterEval = (evalPromise, getDefault, notFunction) =>
+    apply(then, evalPromise, [() => {
+      const fn = getDefault()
+      if (typeof fn !== 'function') fail(notFunction)
+      return apply(fn, undefined, [])
+    }])
 
   const { assign } = Object
-  return { fail: fields => assign(new NativeError(fields.reason), fields), casesOf, link }
+  return {
+    fail: fields => assign(new NativeError(fields.reason), fields),
+    casesOf,
+    link,
+    invoke,
+    afterEval,
+  }
 })()

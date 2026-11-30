@@ -1,5 +1,4 @@
-//! Reading a workflow script: its `meta` statement as data, without running anything, and its
-//! body as the source of one async function that keeps the file's line numbers.
+//! Reading a workflow script's `meta` statement as data, without running anything.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -12,23 +11,16 @@ pub struct Meta {
     pub description: String,
 }
 
-/// A script taken apart: its `meta`, and its body with the `meta` statement blanked, so the
-/// body's lines are the file's.
-pub(super) struct Loaded {
-    pub(super) meta: Meta,
-    pub(super) body: String,
-}
-
 const SHAPE: &str = "a workflow script starts with `export const meta = { name, description }`";
 
 /// How deep the literal of `meta` may nest.
 const DEPTH: usize = 64;
 
-/// Take `text` apart, or say at which line it does not fit the shape of a workflow script.
-pub(super) fn load(text: &str) -> Result<Loaded, String> {
+/// Parse the leading `meta` statement of `text`, or say at which line it does not fit the shape
+/// of a workflow script.
+pub(super) fn load(text: &str) -> Result<Meta, String> {
     let mut cursor = Cursor { text, at: 0 };
     cursor.skip_space()?;
-    let start = cursor.at;
     let line = cursor.line();
     for word in ["export", "const", "meta"] {
         if cursor.word() != Some(word) {
@@ -40,44 +32,39 @@ pub(super) fn load(text: &str) -> Result<Loaded, String> {
         return Err(format!("line {line}: {SHAPE}"));
     }
     let value = cursor.literal(0)?;
-    let end = cursor.at;
     let line_of_literal = cursor.line();
     cursor.skip_space()?;
-    let end = if cursor.eat(';') {
-        cursor.at
-    } else if cursor.rest().is_empty() {
-        end
-    } else if let Some(token) = cursor.continuation(cursor.line() == line_of_literal) {
+    if !cursor.eat(';')
+        && !cursor.rest().is_empty()
+        && let Some(token) = cursor.continuation(cursor.line() == line_of_literal)
+    {
         return Err(format!(
             "line {}: the `meta` statement ends at its literal, so `{token}` cannot continue it: end it with `;` or a new line",
             cursor.line()
         ));
-    } else {
-        end
-    };
-    let meta =
-        serde_json::from_value(value).map_err(|error| format!("line {line}: `meta`: {error}"))?;
-    let blank: String = text[start..end]
-        .chars()
-        .map(|char| if char == '\n' { '\n' } else { ' ' })
-        .collect();
-    Ok(Loaded {
-        meta,
-        body: format!("{}{blank}{}", &text[..start], &text[end..]),
-    })
+    }
+    serde_json::from_value(value).map_err(|error| format!("line {line}: `meta`: {error}"))
 }
 
-/// The body of a called workflow's script: as `load` takes it apart, or, for text that may
-/// leave `meta` out and does not start with an `export`, the whole text.
-pub(super) fn body(text: &str, meta_optional: bool) -> Result<String, String> {
-    if meta_optional {
-        let mut cursor = Cursor { text, at: 0 };
-        cursor.skip_space()?;
-        if cursor.word() != Some("export") {
-            return Ok(text.to_owned());
-        }
+/// Check the `meta` statement of a called workflow's script: required for file and name calls,
+/// and checked when a `script`-source text starts with `export const meta`.
+pub(super) fn body(text: &str, meta_optional: bool) -> Result<(), String> {
+    if meta_optional && !starts_with_meta(text)? {
+        return Ok(());
     }
-    load(text).map(|loaded| loaded.body)
+    load(text).map(drop)
+}
+
+fn starts_with_meta(text: &str) -> Result<bool, String> {
+    let mut cursor = Cursor { text, at: 0 };
+    cursor.skip_space()?;
+    for word in ["export", "const", "meta"] {
+        if cursor.word() != Some(word) {
+            return Ok(false);
+        }
+        cursor.skip_space()?;
+    }
+    Ok(true)
 }
 
 struct Cursor<'a> {

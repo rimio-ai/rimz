@@ -14,7 +14,7 @@ use crate::harness::block::WorkflowSource;
 use crate::harness::workflow_script::{Called, Calling, Reader};
 use crate::store::workflow_run::{self as store, Origin, SealFrom, Sealed};
 
-/// The script of the run's own copy, and the directory its `file` reads.
+/// The script of the run's own copy, and the directory its `file` and static imports read.
 pub(super) struct Root {
     pub text: String,
     pub dir: Option<PathBuf>,

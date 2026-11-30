@@ -135,7 +135,7 @@ pub(super) fn check_agent_step(
             dir.join("workflow.js"),
             format!(
                 "export const meta = {{ name: 'step', description: 'One agent' }}\n\
-                 return await agent({{ profile: 'claude', prompt: 'Work with me', {call} }})\n"
+                 export default async function () {{ return await agent({{ profile: 'claude', prompt: 'Work with me', {call} }}) }}\n"
             ),
         )
         .unwrap();
@@ -317,7 +317,7 @@ pub(super) fn check_command_runs_on_the_room_path<G>(
     fs::write(
         dir.join("workflow.js"),
         "export const meta = { name: 'room-path', description: 'One command' }\n\
-         return await shell({ command: 'room-path-check' })\n",
+         export default async function () { return await shell({ command: 'room-path-check' }) }\n",
     )
     .unwrap();
     let output = command()
