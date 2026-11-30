@@ -668,3 +668,46 @@ fn embedded_workflow_schedule_refuses_embedded_profile_and_agent_override() {
         .is_ok()
     );
 }
+
+#[test]
+fn layout_launch_places_agent_from_base_and_leaves_team_and_worktree_untouched() {
+    let base = Path::new("/other/checkout");
+    let plain = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "claude", "prompt": "p" }),
+        base,
+        None,
+    )
+    .unwrap();
+    assert_eq!(plain.cwd.as_deref(), Some(base));
+    assert_eq!(plain.cohort.worktree, None);
+
+    let sub = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "claude", "prompt": "p", "cwd": "pkg" }),
+        base,
+        None,
+    )
+    .unwrap();
+    assert_eq!(sub.cwd.as_deref(), Some(Path::new("/other/checkout/pkg")));
+
+    let agent_wt = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "claude", "prompt": "p", "worktree": "feat" }),
+        base,
+        None,
+    )
+    .unwrap();
+    assert_eq!(agent_wt.cwd, None);
+    assert_eq!(agent_wt.cohort.worktree.as_deref(), Some("feat"));
+
+    let team = layout_launch(
+        BlockName::Team,
+        &serde_json::json!({ "team": "forge", "prompt": "p", "worktree": "feat" }),
+        base,
+        None,
+    )
+    .unwrap();
+    assert_eq!(team.cwd, None);
+    assert_eq!(team.cohort.worktree.as_deref(), Some("feat"));
+}

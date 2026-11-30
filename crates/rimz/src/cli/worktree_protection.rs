@@ -38,8 +38,8 @@ fn add_loop_tasks(protection: &mut RuntimeProtection) -> Result<()> {
     Ok(())
 }
 
-/// Every unended workflow run's checkout, across every room; `strict` fails on a room whose runs
-/// cannot be listed or that holds a run record this RimZ cannot read.
+/// Every unended workflow run's checkout and open step bases, across every room; `strict` fails
+/// on a room whose runs cannot be listed or that holds a run record this RimZ cannot read.
 fn add_workflow_runs(protection: &mut RuntimeProtection, strict: bool) -> Result<()> {
     for (_, run) in
         rimz::store::workflow_run::unended_under(&rimz::disk::paths::rimz_home(), strict)?
@@ -47,6 +47,9 @@ fn add_workflow_runs(protection: &mut RuntimeProtection, strict: bool) -> Result
         protection
             .protections
             .insert_workflow_run(&run.id, &run.checkout);
+        for base in run.open_bases() {
+            protection.protections.insert_workflow_run(&run.id, &base);
+        }
     }
     Ok(())
 }

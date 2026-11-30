@@ -229,7 +229,7 @@ impl WorkflowRoom {
         &self,
         block: BlockName,
         object: &Value,
-        checkout: &Path,
+        base: &Path,
         pin: &Pin,
         owner: Option<&str>,
     ) -> std::result::Result<Launched, String> {
@@ -245,7 +245,7 @@ impl WorkflowRoom {
         let mut launch = layout_launch(
             block,
             object,
-            checkout,
+            base,
             workflow
                 .zip(effective.as_ref())
                 .map(|(workflow, effective)| (workflow, effective, &machine.agents.commands)),
@@ -560,7 +560,7 @@ impl Room for WorkflowRoom {
         &self,
         block: BlockName,
         object: &Value,
-        checkout: &Path,
+        base: &Path,
         skip: bool,
         owner: Option<&str>,
     ) -> Admit {
@@ -570,7 +570,7 @@ impl Room for WorkflowRoom {
         };
         let runtime = RuntimePaths::for_state(&self.state).ok();
         let windows = crate::harness::when::WindowReadings::new(runtime.as_ref(), Timestamp::now());
-        match short_headroom(&seats, checkout, &windows) {
+        match short_headroom(&seats, base, &windows) {
             Ok(Some(hold)) if !skip => return Admit::Hold(hold, None),
             Err(refusal) if !skip => return Admit::Refuse(refusal),
             _ => {}
@@ -590,7 +590,7 @@ impl Room for WorkflowRoom {
             Err(_) if skip => return Admit::Go,
             Err(error) => return Admit::Hold(format!("{error:#}"), None),
         };
-        match crate::harness::throttle::admit_step(&root, checkout, groups, skip) {
+        match crate::harness::throttle::admit_step(&root, base, groups, skip) {
             StepGate::Go(turn) => {
                 *self.turn.borrow_mut() = Some(turn);
                 Admit::Go
@@ -606,11 +606,11 @@ impl Room for WorkflowRoom {
         &self,
         block: BlockName,
         object: &Value,
-        checkout: &Path,
+        base: &Path,
         pin: &Pin,
         owner: Option<&str>,
     ) -> Launched {
-        self.open(block, object, checkout, pin, owner)
+        self.open(block, object, base, pin, owner)
             .unwrap_or_else(Launched::Refused)
     }
 
@@ -755,6 +755,7 @@ impl Room for WorkflowRoom {
         &self,
         run: &WorkflowRunId,
         object: &Value,
+        base: &Path,
         owner: Option<&str>,
     ) -> std::result::Result<String, String> {
         let record = crate::store::workflow_run::load(&self.state.workflow_run(run))
@@ -769,7 +770,7 @@ impl Room for WorkflowRoom {
                 Ok((effective, machine.agents.commands.clone()))
             })?;
         }
-        crate::mcp_tools::book_for_run(&record.checkout, &record.starter, object.clone())
+        crate::mcp_tools::book_for_run(&record.checkout, base, &record.starter, object.clone())
     }
 
     fn installed(&self, name: &str) -> Option<PathBuf> {
@@ -972,11 +973,11 @@ fn refuse_embedded_schedule(
     Ok(())
 }
 
-/// The launch an agent or team call asks for, as the script passed it, into `checkout`.
+/// The launch an agent or team call asks for, as the script passed it, into `base`.
 fn layout_launch(
     block: BlockName,
     object: &Value,
-    checkout: &Path,
+    base: &Path,
     embedded: Option<(
         &str,
         &crate::config::effective::LaunchAgents,
@@ -996,7 +997,7 @@ fn layout_launch(
             let cwd = agent
                 .cwd
                 .as_deref()
-                .map_or_else(|| checkout.to_owned(), |cwd| checkout.join(cwd));
+                .map_or_else(|| base.to_owned(), |cwd| base.join(cwd));
             super::LayoutLaunch {
                 spec: Some(qualify(agent.profile.trim())),
                 prompt: Some(agent.prompt),

@@ -76,7 +76,7 @@ fn replay_logged(
     covered: Option<usize>,
 ) -> Result<std::result::Result<Replay, String>> {
     let root = files::root(at)?;
-    let (reader, broken) = files::reader(at, run.room);
+    let (reader, broken) = files::reader(at, &record.checkout, run.room);
     let replayed = replay(&Pass {
         name: "workflow.js",
         text: &root.text,

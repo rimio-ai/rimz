@@ -881,3 +881,51 @@ fn the_types_print_no_value_a_script_is_always_refused() {
         "{workflow}"
     );
 }
+
+#[test]
+fn workflow_cwd_is_allowed_for_scripts_and_refused_for_tools_and_bookings() {
+    let call = json!({ "source": "name", "value": "child", "cwd": "sub" });
+    assert_eq!(
+        by_name(BlockName::Workflow, call.clone(), Caller::Script),
+        None
+    );
+    let tool_refusal = by_name(BlockName::Workflow, call, Caller::Tool)
+        .expect("Workflow.cwd must be refused for Caller::Tool");
+    assert!(
+        tool_refusal.contains("`cwd`"),
+        "expected `cwd` refusal for tool: {tool_refusal}"
+    );
+
+    let blank = json!({ "source": "name", "value": "child", "cwd": "" });
+    let blank_refusal = by_name(BlockName::Workflow, blank, Caller::Script)
+        .expect("blank Workflow.cwd must be refused");
+    assert!(
+        blank_refusal.contains("`cwd`"),
+        "expected blank `cwd` refusal: {blank_refusal}"
+    );
+
+    let booking = json!({
+        "name": "run-child",
+        "trigger": "at",
+        "value": "5m",
+        "tool": "workflow",
+        "arguments": { "source": "name", "value": "child", "cwd": "sub" }
+    });
+    let booked_refusal = parse::<Schedule>(booking, Caller::Script)
+        .expect_err("schedule booking workflow with cwd must be refused");
+    assert!(
+        booked_refusal.contains("`cwd`"),
+        "expected `cwd` refusal on booked workflow: {booked_refusal}"
+    );
+
+    let text = typescript();
+    let workflow = text
+        .split("interface Workflow ")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}").next())
+        .unwrap_or_default();
+    assert!(
+        workflow.contains("cwd?: string;"),
+        "expected cwd on Workflow types:\n{workflow}"
+    );
+}

@@ -5006,7 +5006,9 @@ path = "crates/rimz/src/store"
 # `store::agent_context::record_wait_observed` converges `wait_observed_at` from the sidebar producer for open and cleared local-session waits (+1).
 # LaunchedVerdict carries a closed launched entry's verdict from the launched lane to the renderer (+1).
 # `ConfirmedBatch` and `store::message::classify_submitted_prompt_with_pool` share single-commit multi-batch prompt confirmation and shared-pool origin classification with lifecycle hooks (+2).
-surface-budget = 660
+# `workflow_run::Record::base` computes a step body's working directory across enclosing `workflow({ cwd })` calls for the engine, room host, and worktree protections (+1).
+# `workflow_run::Record::open_bases` gives the directories a run's open steps hold, one rule for the two worktree protections and the forced removal's cancel (+1).
+surface-budget = 662
 
 [[verdict]]
 kind = "item"

@@ -311,6 +311,9 @@ pub fn explicit_removal_protections(
     {
         for (_, run) in runs {
             protections.insert_workflow_run(&run.id, &run.checkout);
+            for base in run.open_bases() {
+                protections.insert_workflow_run(&run.id, &base);
+            }
         }
     }
     protections

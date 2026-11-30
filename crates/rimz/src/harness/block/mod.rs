@@ -218,9 +218,10 @@ fn drop_field_null(field: &mut Value) {
 }
 
 /// Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
-/// in its caller's checkout. A script's call resolves when a staying agent's session has closed,
-/// a rest's included, or when a `stay: false` agent's turn has ended. A script's call with a
-/// `worktree` enters that worktree as it is, whatever `existing` it passes.
+/// in its body's base (the run's checkout, or the enclosing `workflow` call's `cwd`). A script's
+/// call resolves when a staying agent's session has closed, a rest's included, or when a
+/// `stay: false` agent's turn has ended. A script's call with a `worktree` enters that worktree
+/// as it is, whatever `existing` it passes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
@@ -246,7 +247,8 @@ pub struct Agent {
     /// is otherwise refused.
     #[serde(default)]
     pub existing: bool,
-    /// Existing directory to work in.
+    /// Existing directory to work in; relative paths read against the caller's base (an agent's
+    /// session start directory, or a script body's base).
     pub cwd: Option<PathBuf>,
     /// `true` or `"true"` (the default): the agent stays in the room after its first turn until
     /// it is closed. `false` or `"false"`: one task, and it closes once its turn ends (after any
@@ -427,8 +429,8 @@ pub enum On {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shell {
-    /// The whole command as one string, run once through POSIX `sh -c` at the checkout's root
-    /// with stdin closed, stdout and stderr going to the shell's output file.
+    /// The whole command as one string, run once through POSIX `sh -c` with stdin closed, stdout
+    /// and stderr going to the shell's output file.
     pub command: String,
     /// What you will do on waking, one line, cut past 60 characters.
     pub label: Option<String>,
@@ -441,7 +443,8 @@ pub struct Shell {
     /// absent, or none while cache keepalive pings you. Set one longer than the command should
     /// take when it could hang.
     pub check_in: Option<String>,
-    /// Checkout to run in; defaults to the caller's (an agent's session start directory).
+    /// Directory to run in; relative paths read against, and omitting defaults to, the caller's
+    /// base (an agent's session start directory, or a script body's base).
     pub cwd: Option<PathBuf>,
     /// Kill the command and every process it started after this long (`90m`, `2h`, `3d`):
     /// its outcome reads timed out, and a script's call fails with `timeout`. None by default.
@@ -472,8 +475,9 @@ pub struct Watch {
     /// One still-not-met notice after this long (never a stop); 30m when absent, or none while
     /// cache keepalive pings you.
     pub check_in: Option<String>,
-    /// Checkout to arm in, whose branch bare forge terms read; defaults to the caller's (an
-    /// agent's session start directory).
+    /// Directory to arm in, whose branch bare forge terms read; relative paths read against, and
+    /// omitting defaults to, the caller's base (an agent's session start directory, or a script
+    /// body's base).
     pub cwd: Option<PathBuf>,
     /// Stop watching after this long (`90m`, `2h`, `3d`): one wake names the timeout, and a
     /// script's call fails with `timeout`. None by default.
@@ -516,6 +520,9 @@ pub(in crate::harness) struct Workflow {
     pub args: Option<Value>,
     /// RimZ-owned worktree to run in, created when missing.
     pub worktree: Option<String>,
+    /// Existing directory the called workflow's steps work in unless a step names its own
+    /// place: absolute, or relative to the caller's base.
+    pub cwd: Option<PathBuf>,
     /// How long the run may take (`8h`, `5d`); none by default.
     pub timeout: Option<String>,
     /// The run's launch cap.
@@ -791,6 +798,18 @@ impl Block for Workflow {
                 "a script runs no ended run again: `source` `run` belongs to a start of its own"
                     .to_owned(),
             );
+        }
+        if caller == Caller::Tool && self.cwd.is_some() {
+            return Some(
+                "`cwd` belongs to a script's `workflow` call, not a tool or booking".to_owned(),
+            );
+        }
+        if self
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| cwd.as_os_str().is_empty())
+        {
+            return Some("`cwd` is blank".to_owned());
         }
         blank_worktree(self.worktree.as_deref())
             .or_else(|| duration_refusal("timeout", self.timeout.as_deref()))

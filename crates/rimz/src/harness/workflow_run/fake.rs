@@ -27,6 +27,7 @@ pub(super) struct Launch {
     pub alive: bool,
     pub ending: Option<Ending>,
     pub owner: Option<String>,
+    pub dir: PathBuf,
 }
 
 /// Where the fake crashes: the `nth` call of `call`, or of any call, before or after its effect.
@@ -56,11 +57,14 @@ struct Inner {
     admit: Admit,
     admits: BTreeMap<String, Admit>,
     admit_owners: Vec<(String, Option<String>)>,
+    admit_dirs: Vec<(String, PathBuf)>,
     launch_answer: Option<Launched>,
     hosts: Vec<(Pin, Process)>,
     looks: BTreeMap<String, Look>,
+    look_dirs: Vec<(String, PathBuf)>,
     bookings: Vec<Value>,
     booking_owners: Vec<(String, Option<String>)>,
+    booking_dirs: Vec<(String, PathBuf)>,
     booking_refusal: Option<String>,
     installed: BTreeMap<String, PathBuf>,
     crash: Option<Crash>,
@@ -90,11 +94,14 @@ impl Fake {
                 admit: Admit::Go,
                 admits: BTreeMap::new(),
                 admit_owners: Vec::new(),
+                admit_dirs: Vec::new(),
                 launch_answer: None,
                 hosts: Vec::new(),
                 looks: BTreeMap::new(),
+                look_dirs: Vec::new(),
                 bookings: Vec::new(),
                 booking_owners: Vec::new(),
+                booking_dirs: Vec::new(),
                 booking_refusal: None,
                 installed: BTreeMap::new(),
                 crash: None,
@@ -287,6 +294,7 @@ impl Fake {
             alive: true,
             ending: None,
             owner: None,
+            dir: PathBuf::new(),
         });
     }
 
@@ -313,6 +321,10 @@ impl Fake {
         self.inner.borrow().admit_owners.clone()
     }
 
+    pub fn admit_dirs(&self) -> Vec<(String, PathBuf)> {
+        self.inner.borrow().admit_dirs.clone()
+    }
+
     pub fn launch_owners(&self) -> Vec<(String, Option<String>)> {
         self.inner
             .borrow()
@@ -331,8 +343,34 @@ impl Fake {
             .collect()
     }
 
+    pub fn launch_dirs(&self) -> Vec<(String, PathBuf)> {
+        self.inner
+            .borrow()
+            .launches
+            .iter()
+            .map(|launch| {
+                let target = launch
+                    .object
+                    .get("profile")
+                    .or_else(|| launch.object.get("team"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                (target, launch.dir.clone())
+            })
+            .collect()
+    }
+
+    pub fn look_dirs(&self) -> Vec<(String, PathBuf)> {
+        self.inner.borrow().look_dirs.clone()
+    }
+
     pub fn booking_owners(&self) -> Vec<(String, Option<String>)> {
         self.inner.borrow().booking_owners.clone()
+    }
+
+    pub fn booking_dirs(&self) -> Vec<(String, PathBuf)> {
+        self.inner.borrow().booking_dirs.clone()
     }
 
     pub fn refuse_bookings(&self, reason: &str) {
@@ -399,7 +437,7 @@ impl Room for Fake {
         &self,
         _block: BlockName,
         object: &Value,
-        _checkout: &Path,
+        checkout: &Path,
         skip: bool,
         owner: Option<&str>,
     ) -> Admit {
@@ -408,10 +446,15 @@ impl Room for Fake {
             .get("profile")
             .or_else(|| object.get("team"))
             .and_then(Value::as_str);
-        self.inner
-            .borrow_mut()
-            .admit_owners
-            .push((profile.unwrap_or("").to_owned(), owner.map(str::to_owned)));
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner
+                .admit_owners
+                .push((profile.unwrap_or("").to_owned(), owner.map(str::to_owned)));
+            inner
+                .admit_dirs
+                .push((profile.unwrap_or("").to_owned(), checkout.to_path_buf()));
+        }
         if skip {
             return Admit::Go;
         }
@@ -426,7 +469,7 @@ impl Room for Fake {
         &self,
         block: BlockName,
         object: &Value,
-        _checkout: &Path,
+        checkout: &Path,
         pin: &Pin,
         owner: Option<&str>,
     ) -> Launched {
@@ -456,6 +499,7 @@ impl Room for Fake {
                             alive: true,
                             ending: None,
                             owner: owner.map(str::to_owned),
+                            dir: checkout.to_path_buf(),
                         });
                         ids.push(id);
                     }
@@ -554,8 +598,12 @@ impl Room for Fake {
         Ok(host)
     }
 
-    fn look(&self, when: &str, _dir: &Path, _since: Timestamp) -> Look {
+    fn look(&self, when: &str, dir: &Path, _since: Timestamp) -> Look {
         self.at("look", false);
+        self.inner
+            .borrow_mut()
+            .look_dirs
+            .push((when.to_owned(), dir.to_path_buf()));
         self.inner
             .borrow()
             .looks
@@ -571,6 +619,7 @@ impl Room for Fake {
         &self,
         _run: &WorkflowRunId,
         object: &Value,
+        base: &Path,
         owner: Option<&str>,
     ) -> Result<String, String> {
         self.at("book", false);
@@ -580,6 +629,9 @@ impl Room for Fake {
             inner
                 .booking_owners
                 .push((name.to_owned(), owner.map(str::to_owned)));
+            inner
+                .booking_dirs
+                .push((name.to_owned(), base.to_path_buf()));
             match inner.booking_refusal.clone() {
                 Some(reason) => Err(reason),
                 None => {

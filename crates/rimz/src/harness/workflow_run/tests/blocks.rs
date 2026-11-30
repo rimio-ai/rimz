@@ -1089,3 +1089,220 @@ fn a_sleep_fails_invalid_on_a_bad_duration_and_drops_under_a_workflow_timeout_an
         }
     );
 }
+
+#[test]
+fn workflow_cwd_sets_the_base_for_admit_launch_watch_and_book_across_nested_calls() {
+    let h = Harness::new();
+    let a = h.checkout.join("a");
+    let ab = a.join("b");
+    let ab_sub = ab.join("sub");
+    std::fs::create_dir_all(&ab_sub).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_leaf = outside.path().join("leaf");
+    std::fs::create_dir_all(&outside_leaf).unwrap();
+
+    for when in ["ci=passed", "pr=merged", "pr=closed", "ci=failed"] {
+        h.fake.set_look(
+            when,
+            Look {
+                truth: Some(true),
+                readings: BTreeMap::new(),
+            },
+        );
+    }
+
+    let root = h.workflow(
+        "root",
+        "await agent({ profile: 'root-agent', prompt: 'p' })\n\
+         await watch({ when: 'ci=passed' })\n\
+         await schedule({ name: 'root-sched', trigger: 'at', value: '5m', tool: 'shell', arguments: { command: 'true' } })\n\
+         return await workflow({ source: 'name', value: 'outer', cwd: 'a' })",
+    );
+    let outer = h.workflow(
+        "outer",
+        "return await workflow({ source: 'name', value: 'inner', cwd: 'b' })",
+    );
+    let inner = h.workflow(
+        "inner",
+        &format!(
+            "await agent({{ profile: 'ab-agent', prompt: 'p' }})\n\
+             await watch({{ when: 'pr=merged' }})\n\
+             await watch({{ when: 'pr=closed', cwd: 'sub' }})\n\
+             await schedule({{ name: 'ab-sched', trigger: 'at', value: '5m', tool: 'shell', arguments: {{ command: 'true' }} }})\n\
+             await team({{ team: 'ab-team', prompt: 'p', worktree: 'wt' }})\n\
+             return await workflow({{ source: 'name', value: 'abs', cwd: {} }})",
+            serde_json::to_string(&outside.path().display().to_string()).unwrap()
+        ),
+    );
+    let abs = h.workflow(
+        "abs",
+        "return await workflow({ source: 'name', value: 'leaf', cwd: 'leaf' })",
+    );
+    let leaf = h.workflow(
+        "leaf",
+        "await agent({ profile: 'leaf-agent', prompt: 'p' })\n\
+         await watch({ when: 'ci=failed' })\n\
+         await schedule({ name: 'leaf-sched', trigger: 'at', value: '5m', tool: 'shell', arguments: { command: 'true' } })\n\
+         return 'done'",
+    );
+    for (name, dir) in [
+        ("root", &root),
+        ("outer", &outer),
+        ("inner", &inner),
+        ("abs", &abs),
+        ("leaf", &leaf),
+    ] {
+        h.fake.install(name, dir);
+    }
+
+    h.start(Origin::Name("root".to_owned()));
+    // Complete root-agent (L1), ab-agent (L2), ab-team (L3 + L4), leaf-agent (L5).
+    h.fake.end("L1", completed("r"));
+    h.advance();
+    h.fake.end("L2", completed("ab"));
+    h.advance();
+    let team_step = h
+        .record()
+        .open
+        .values()
+        .find(|step| step.block == "team")
+        .expect("team step open")
+        .number;
+    h.fake.board_done(team_step, 1, "team-done");
+    h.advance();
+    h.fake.end("L5", completed("leaf"));
+    h.advance();
+
+    assert_eq!(h.done(), json!("done"));
+    assert_eq!(
+        h.fake.admit_dirs(),
+        [
+            ("root-agent".to_owned(), h.checkout.clone()),
+            ("ab-agent".to_owned(), ab.clone()),
+            ("ab-team".to_owned(), ab.clone()),
+            ("leaf-agent".to_owned(), outside_leaf.clone()),
+        ]
+    );
+    assert_eq!(
+        h.fake.launch_dirs(),
+        [
+            ("root-agent".to_owned(), h.checkout.clone()),
+            ("ab-agent".to_owned(), ab.clone()),
+            ("ab-team".to_owned(), ab.clone()),
+            ("ab-team".to_owned(), ab.clone()),
+            ("leaf-agent".to_owned(), outside_leaf.clone()),
+        ]
+    );
+    assert_eq!(
+        h.fake.look_dirs(),
+        [
+            ("ci=passed".to_owned(), h.checkout.clone()),
+            ("pr=merged".to_owned(), ab.clone()),
+            ("pr=closed".to_owned(), ab_sub),
+            ("ci=failed".to_owned(), outside_leaf.clone()),
+        ]
+    );
+    assert_eq!(
+        h.fake.booking_dirs(),
+        [
+            ("root-sched".to_owned(), h.checkout.clone()),
+            ("ab-sched".to_owned(), ab),
+            ("leaf-sched".to_owned(), outside_leaf),
+        ]
+    );
+}
+
+#[test]
+fn workflow_cwd_missing_or_file_fails_invalid_and_starts_nothing_under_it() {
+    let h = Harness::new();
+    let existing = h.checkout.join("a");
+    std::fs::create_dir_all(&existing).unwrap();
+    let plain_file = h.checkout.join("plain.txt");
+    std::fs::write(&plain_file, "not a dir").unwrap();
+
+    let zero_step = h.workflow("zero", "return 'should-not-run'");
+    let with_work = h.workflow(
+        "with-work",
+        "await agent({ profile: 'never', prompt: 'p' })\n\
+         await schedule({ name: 'never-s', trigger: 'at', value: '5m', tool: 'shell', arguments: { command: 'true' } })\n\
+         return 'should-not-run'",
+    );
+    let nested_bad = h.workflow(
+        "nested-bad",
+        "try { await workflow({ source: 'name', value: 'with-work', cwd: 'missing-inner' }) }\n\
+         catch (e) { return [e.block, e.cause, e.reason] }",
+    );
+    h.fake.install("zero", &zero_step);
+    h.fake.install("with-work", &with_work);
+    h.fake.install("nested-bad", &nested_bad);
+
+    h.start(script(
+        "const caught = []\n\
+         for (const call of [\n\
+           { source: 'name', value: 'zero', cwd: 'no-such-dir' },\n\
+           { source: 'name', value: 'with-work', cwd: 'plain.txt' },\n\
+         ]) {\n\
+           try { await workflow(call) } catch (e) { caught.push([e.block, e.cause, e.reason]) }\n\
+         }\n\
+         const nested = await workflow({ source: 'name', value: 'nested-bad', cwd: 'a' })\n\
+         return { caught, nested }",
+    ));
+
+    let done = h.done();
+    let caught = done["caught"].as_array().unwrap();
+    assert_eq!(caught.len(), 2, "{done}");
+    assert_eq!(caught[0][0], json!("workflow"));
+    assert_eq!(caught[0][1], json!("invalid"));
+    let missing_reason = caught[0][2].as_str().unwrap();
+    assert!(
+        missing_reason.contains("cwd")
+            && missing_reason.contains(&h.checkout.join("no-such-dir").display().to_string()),
+        "unexpected missing dir reason: {missing_reason}"
+    );
+    assert_eq!(caught[1][0], json!("workflow"));
+    assert_eq!(caught[1][1], json!("invalid"));
+    let file_reason = caught[1][2].as_str().unwrap();
+    assert!(
+        file_reason.contains("cwd") && file_reason.contains(&plain_file.display().to_string()),
+        "unexpected non-dir reason: {file_reason}"
+    );
+    assert_eq!(done["nested"][0], json!("workflow"));
+    assert_eq!(done["nested"][1], json!("invalid"));
+    let nested_reason = done["nested"][2].as_str().unwrap();
+    assert!(
+        nested_reason.contains("cwd")
+            && nested_reason.contains(&existing.join("missing-inner").display().to_string()),
+        "unexpected nested missing dir reason: {nested_reason}"
+    );
+    assert!(
+        h.fake.launched().is_empty(),
+        "nothing under a failed call may launch"
+    );
+    assert!(
+        h.fake.bookings().is_empty(),
+        "nothing under a failed call may book"
+    );
+    assert_eq!(
+        h.fake.calls("start_host"),
+        0,
+        "nothing under a failed call may start a host"
+    );
+
+    // Uncaught missing cwd ends the run Failed naming cwd and the path.
+    let h2 = Harness::new();
+    let child = h2.workflow("child", "return 'ok'");
+    h2.fake.install("child", &child);
+    h2.start(script(
+        "return await workflow({ source: 'name', value: 'child', cwd: 'gone' })",
+    ));
+    match h2.ending() {
+        Some(Ending::Failed { reason, .. }) => {
+            assert!(
+                reason.contains("cwd")
+                    && reason.contains(&h2.checkout.join("gone").display().to_string()),
+                "unexpected uncaught reason: {reason}"
+            );
+        }
+        other => panic!("expected Failed ending, got {other:?}"),
+    }
+}

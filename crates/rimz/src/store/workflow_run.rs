@@ -202,12 +202,48 @@ impl Record {
         self.ended.is_none() || self.report || !self.owed.is_empty()
     }
 
-    /// Where step `step` reads and runs: its `cwd`, absolute or relative to the checkout, else
-    /// the checkout.
+    /// The directory `step`'s body works in: the run's checkout joined with the `cwd` of each
+    /// enclosing `workflow` call, outermost first. The root's base is the checkout.
+    pub fn base(&self, step: &OpenStep) -> PathBuf {
+        let mut cwds = Vec::new();
+        let mut parent = step.parent;
+        let mut depth = 0;
+        while let Some(number) = parent {
+            if depth >= self.open.len() {
+                break;
+            }
+            let Some(enclosing) = self.open.get(&number) else {
+                break;
+            };
+            if let Some(cwd) = enclosing.object.get("cwd").and_then(Value::as_str) {
+                cwds.push(cwd);
+            }
+            parent = enclosing.parent;
+            depth += 1;
+        }
+        let mut dir = self.checkout.clone();
+        for cwd in cwds.into_iter().rev() {
+            dir = dir.join(cwd);
+        }
+        dir
+    }
+
+    /// The directory each open step holds: its [`base`](Self::base), and for an open `workflow`
+    /// call the base of the steps under it, which a called body with no open step would not show.
+    pub fn open_bases(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.open.values().map(|step| match step.work {
+            Work::Workflow { .. } => self.place(step),
+            _ => self.base(step),
+        })
+    }
+
+    /// Where step `step` reads and runs: its `cwd`, absolute or relative to its body's
+    /// [`base`](Self::base), else its base.
     pub fn place(&self, step: &OpenStep) -> PathBuf {
+        let base = self.base(step);
         match step.object.get("cwd").and_then(Value::as_str) {
-            Some(cwd) => self.checkout.join(cwd),
-            None => self.checkout.clone(),
+            Some(cwd) => base.join(cwd),
+            None => base,
         }
     }
 

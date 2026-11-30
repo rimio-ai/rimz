@@ -105,9 +105,10 @@ interface CasesResult {
 
 /**
  * Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
- * in its caller's checkout. A script's call resolves when a staying agent's session has closed,
- * a rest's included, or when a `stay: false` agent's turn has ended. A script's call with a
- * `worktree` enters that worktree as it is, whatever `existing` it passes.
+ * in its body's base (the run's checkout, or the enclosing `workflow` call's `cwd`). A script's
+ * call resolves when a staying agent's session has closed, a rest's included, or when a
+ * `stay: false` agent's turn has ended. A script's call with a `worktree` enters that worktree
+ * as it is, whatever `existing` it passes.
  */
 declare function agent(block: Agent & { schema: object }): Promise<any>;
 declare function agent(block: Agent): Promise<AgentResult>;
@@ -125,7 +126,10 @@ interface Agent {
    * asks.
    */
   agent?: string;
-  /** Existing directory to work in. */
+  /**
+   * Existing directory to work in; relative paths read against the caller's base (an agent's
+   * session start directory, or a script body's base).
+   */
   cwd?: string;
   /** Label for `tasks` and the sidebar, 3 to 5 words. */
   description?: string;
@@ -225,11 +229,14 @@ declare namespace shell {
 
 interface Shell {
   /**
-   * The whole command as one string, run once through POSIX `sh -c` at the checkout's root
-   * with stdin closed, stdout and stderr going to the shell's output file.
+   * The whole command as one string, run once through POSIX `sh -c` with stdin closed, stdout
+   * and stderr going to the shell's output file.
    */
   command: string;
-  /** Checkout to run in; defaults to the caller's (an agent's session start directory). */
+  /**
+   * Directory to run in; relative paths read against, and omitting defaults to, the caller's
+   * base (an agent's session start directory, or a script body's base).
+   */
   cwd?: string;
   /**
    * A JSON object the command reads as `input` from the `context.json` in the directory
@@ -261,8 +268,9 @@ interface Watch {
   /** A condition, firing once it reads true, already true when set included. */
   when: string;
   /**
-   * Checkout to arm in, whose branch bare forge terms read; defaults to the caller's (an
-   * agent's session start directory).
+   * Directory to arm in, whose branch bare forge terms read; relative paths read against, and
+   * omitting defaults to, the caller's base (an agent's session start directory, or a script
+   * body's base).
    */
   cwd?: string;
   /**
@@ -298,6 +306,11 @@ interface Workflow {
   value: string;
   /** Any JSON value, which the script reads as the global `args`. */
   args?: unknown;
+  /**
+   * Existing directory the called workflow's steps work in unless a step names its own
+   * place: absolute, or relative to the caller's base.
+   */
+  cwd?: string;
   /**
    * When to give up capacity waits: a workflow time (`8h`, `18:00`, `mon 09:00`, a date, a
    * date-time, or a timestamp).

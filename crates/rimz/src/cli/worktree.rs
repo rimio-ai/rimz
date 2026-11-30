@@ -678,18 +678,21 @@ fn remove_worktree(
     cancellation
 }
 
-/// Cancel every unended run whose checkout lies under the removed `path`, in every recorded room,
-/// each in its own room: the runs the removal's protection saw.
+/// Cancel every unended run whose checkout or open step base lies under the removed `path`, in
+/// every recorded room, each in its own room: the runs the removal's protection saw.
 fn cancel_removed_workflow_runs(path: &Path, canonical: Option<&Path>) -> Result<()> {
     use rimz::utils::path::normalize_path_lexical;
 
     let path = normalize_path_lexical(path);
+    let under = |dir: &Path| {
+        let dir = normalize_path_lexical(dir);
+        dir.starts_with(&path) || canonical.is_some_and(|path| dir.starts_with(path))
+    };
     let runs = rimz::store::workflow_run::unended_under(&rimz::disk::paths::rimz_home(), false)?;
     let mut failed = false;
     for (state, run) in &runs {
-        let checkout = normalize_path_lexical(&run.checkout);
-        if !checkout.starts_with(&path) && !canonical.is_some_and(|path| checkout.starts_with(path))
-        {
+        let holds = under(&run.checkout) || run.open_bases().any(|base| under(&base));
+        if !holds {
             continue;
         }
         match rimz::launcher::workflow_start::cancel(state, &run.id) {

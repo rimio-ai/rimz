@@ -502,3 +502,131 @@ fn called_workflow_uses_its_own_embedded_profiles_and_refuses_scheduling_them() 
         "expected inherited owner schedule refusal in inline script, got: {inline_sched}"
     );
 }
+
+#[test]
+fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
+    let env = room();
+    let other = env.home_root.join("other-checkout");
+    let other_sub = other.join("sub");
+    fs::create_dir_all(&other_sub).unwrap();
+    let other_canon = other.canonicalize().unwrap();
+    let other_sub_canon = other_sub.canonicalize().unwrap();
+    let root_canon = env.project_root.canonicalize().unwrap();
+
+    let worker = env.rimz_home().join("agents/worker.md");
+    fs::create_dir_all(worker.parent().unwrap()).unwrap();
+    fs::write(
+        &worker,
+        "---\ndescription: Shared worker\nagent: claude\n---\nWork.\n",
+    )
+    .unwrap();
+
+    install(
+        &env,
+        "caller",
+        &format!(
+            "return await workflow({{ source: 'name', value: 'callee', cwd: {} }})",
+            serde_json::to_string(&other.display().to_string()).unwrap()
+        ),
+    );
+    install(
+        &env,
+        "callee",
+        "const out = {}\n\
+         out.shell_default = (await schedule({ name: 'shell-default', trigger: 'at', value: '5m', tool: 'shell', arguments: { command: 'pwd' } })).id\n\
+         out.shell_rel = (await schedule({ name: 'shell-rel', trigger: 'at', value: '5m', tool: 'shell', arguments: { command: 'pwd', cwd: 'sub' } })).id\n\
+         out.agent_default = (await schedule({ name: 'agent-default', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'worker', prompt: 'hi' } })).id\n\
+         out.agent_rel = (await schedule({ name: 'agent-rel', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'worker', prompt: 'hi', cwd: 'sub' } })).id\n\
+         out.agent_wt = (await schedule({ name: 'agent-wt', trigger: 'at', value: '5m', tool: 'agent', worktree: 'feat', arguments: { profile: 'worker', prompt: 'hi' } })).id\n\
+         out.wf_default = (await schedule({ name: 'wf-default', trigger: 'at', value: '5m', tool: 'workflow', arguments: { source: 'name', value: 'callee' } })).id\n\
+         try {\n\
+           await schedule({ name: 'wf-bad', trigger: 'at', value: '5m', tool: 'workflow', arguments: { source: 'name', value: 'callee', cwd: 'sub' } })\n\
+         } catch (e) {\n\
+           out.wf_bad = [e.cause, e.reason]\n\
+         }\n\
+         return out",
+    );
+
+    let id = start(&env, "caller");
+    let (code, waited) = wait(&env, &id, "60s");
+    let shown = show(&env, &id);
+    assert_eq!(code, Some(0), "{waited}{shown:#}");
+    let result = &shown["record"]["ended"]["ending"]["result"];
+    assert_eq!(result["wf_bad"][0], "invalid", "{result:#}");
+    assert!(
+        result["wf_bad"][1].as_str().unwrap_or("").contains("cwd"),
+        "{result:#}"
+    );
+
+    let state = env.state_path_for(&env.project_root);
+    let instances_path = state.root.join("records/loop-instances.json");
+    let tasks: Value = serde_json::from_slice(&fs::read(&instances_path).unwrap()).unwrap();
+    let other_state = env.state_path_for(&other_canon);
+    assert!(
+        !other_state.workspace_record.exists(),
+        "booking under workflow cwd must keep the run's room, not open one at `other`"
+    );
+
+    for name in [
+        "shell-default",
+        "shell-rel",
+        "agent-default",
+        "agent-rel",
+        "agent-wt",
+        "wf-default",
+    ] {
+        let row = &tasks[name];
+        assert!(row.is_object(), "missing booked task {name}: {tasks:#}");
+        assert_eq!(
+            Path::new(row["root"].as_str().unwrap()),
+            root_canon.as_path(),
+            "{name} root: {row:#}"
+        );
+    }
+    assert_eq!(
+        Path::new(tasks["shell-default"]["dir"].as_str().unwrap()),
+        other_canon.as_path(),
+        "{:#}",
+        tasks["shell-default"]
+    );
+    assert_eq!(
+        Path::new(tasks["shell-rel"]["dir"].as_str().unwrap()),
+        other_sub_canon.as_path(),
+        "{:#}",
+        tasks["shell-rel"]
+    );
+    assert_eq!(
+        Path::new(tasks["agent-default"]["dir"].as_str().unwrap()),
+        other_canon.as_path(),
+        "{:#}",
+        tasks["agent-default"]
+    );
+    let agent_default_args = tasks["agent-default"]["args"].as_array().unwrap();
+    assert!(
+        agent_default_args
+            .iter()
+            .any(|arg| arg.as_str() == Some(&format!("--cwd={}", other_canon.display()))),
+        "expected --cwd=<base> on agent-default: {agent_default_args:?}"
+    );
+    let agent_rel_args = tasks["agent-rel"]["args"].as_array().unwrap();
+    assert!(
+        agent_rel_args
+            .iter()
+            .any(|arg| arg.as_str() == Some(&format!("--cwd={}", other_sub_canon.display()))),
+        "expected --cwd=<base/sub> on agent-rel: {agent_rel_args:?}"
+    );
+    let agent_wt_args = tasks["agent-wt"]["args"].as_array().unwrap();
+    assert_eq!(tasks["agent-wt"]["worktree"], "feat");
+    assert!(
+        !agent_wt_args
+            .iter()
+            .any(|arg| arg.as_str().is_some_and(|s| s.starts_with("--cwd="))),
+        "worktree agent booking must not get --cwd: {agent_wt_args:?}"
+    );
+    assert_eq!(
+        Path::new(tasks["wf-default"]["dir"].as_str().unwrap()),
+        other_canon.as_path(),
+        "{:#}",
+        tasks["wf-default"]
+    );
+}
