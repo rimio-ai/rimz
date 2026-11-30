@@ -12,8 +12,11 @@ use crate::is_help_flag;
 use crate::runner::ensure_success;
 
 mod ansi;
+mod clip;
 mod glyphs;
+mod index;
 mod palette;
+mod sheet;
 mod svg;
 
 const SCREENSHOT_DIR: &str = "target/screenshots";
@@ -36,6 +39,22 @@ struct ScenarioScreenshotOptions {
     height: Option<u16>,
     theme_mode: Option<String>,
     theme_scheme: Option<String>,
+    output: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct SheetScreenshotOptions {
+    dir: PathBuf,
+    window: Option<index::TimeWindow>,
+    every: usize,
+    columns: usize,
+    output: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct ClipScreenshotOptions {
+    dir: PathBuf,
+    window: Option<index::TimeWindow>,
     output: Option<PathBuf>,
 }
 
@@ -104,6 +123,16 @@ pub(crate) fn screenshot(root: &Path, args: &[String]) -> Result<()> {
             ensure_screenshot_prerequisites()?;
             render_frames(root, &root.join(directory))
         }
+        "sheet" => {
+            let opts = parse_sheet_screenshot_options(&args[1..])?;
+            ensure_screenshot_prerequisites()?;
+            render_sheets(root, &opts)
+        }
+        "clip" => {
+            let opts = parse_clip_screenshot_options(&args[1..])?;
+            ensure_clip_prerequisites()?;
+            render_clips(root, &opts)
+        }
         other => bail!("unknown screenshot subcommand `{other}`"),
     }
 }
@@ -115,7 +144,7 @@ pub(crate) fn screenshot(root: &Path, args: &[String]) -> Result<()> {
 fn print_screenshot_help() {
     println!("cargo xtask screenshot");
     println!();
-    println!("Render sidebar ANSI captures to PNG.");
+    println!("Render sidebar ANSI captures to PNG, contact sheets, and MP4 clips.");
     println!();
     println!("Usage:");
     println!("  cargo xtask screenshot list");
@@ -125,6 +154,10 @@ fn print_screenshot_help() {
         "  cargo xtask screenshot scenario <file.scn> [--at TIME] [--width W] [--height H] [--theme-mode auto|truecolor|256] [--theme-scheme NAME] [--output PATH]"
     );
     println!("  cargo xtask screenshot frames <dir>");
+    println!(
+        "  cargo xtask screenshot sheet <dir> [--window A..B] [--every N] [--columns N] [--output PATH]"
+    );
+    println!("  cargo xtask screenshot clip <dir> [--window A..B] [--output PATH]");
 }
 
 fn print_screenshot_subcommand_help(subcmd: &str) -> Result<()> {
@@ -134,6 +167,8 @@ fn print_screenshot_subcommand_help(subcmd: &str) -> Result<()> {
         "pane" => print_screenshot_pane_help(),
         "scenario" => print_screenshot_scenario_help(),
         "frames" => print_screenshot_frames_help(),
+        "sheet" => print_screenshot_sheet_help(),
+        "clip" => print_screenshot_clip_help(),
         other => bail!("unknown screenshot subcommand `{other}`"),
     }
     Ok(())
@@ -189,6 +224,32 @@ fn print_screenshot_frames_help() {
     println!("cargo xtask screenshot frames <dir>");
     println!();
     println!("Write a PNG beside every .ansi frame in a sidebar play --frames export.");
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "xtask screenshot help text is a command stdout contract"
+)]
+fn print_screenshot_sheet_help() {
+    println!(
+        "cargo xtask screenshot sheet <dir> [--window A..B] [--every N] [--columns N] [--output PATH]"
+    );
+    println!();
+    println!(
+        "Compose a half-scale PNG contact sheet per scenario from a sidebar play --frames export."
+    );
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "xtask screenshot help text is a command stdout contract"
+)]
+fn print_screenshot_clip_help() {
+    println!("cargo xtask screenshot clip <dir> [--window A..B] [--output PATH]");
+    println!();
+    println!(
+        "Encode a scenario-time H.264 yuv420p MP4 clip per scenario from a sidebar play --frames export."
+    );
 }
 
 fn parse_capture_screenshot_options(args: &[String]) -> Result<CaptureScreenshotOptions> {
@@ -335,8 +396,59 @@ fn render_frames(root: &Path, directory: &Path) -> Result<()> {
     Ok(())
 }
 
+fn render_sheets(root: &Path, opts: &SheetScreenshotOptions) -> Result<()> {
+    let base_dir = root.join(&opts.dir);
+    let scenarios = index::discover_scenarios(&base_dir)?;
+    let planned = plan_scenario_outputs(
+        root,
+        &base_dir,
+        &scenarios,
+        opts.output.as_deref(),
+        "sheet",
+        "png",
+    )?;
+    for item in planned {
+        let rows = index::read_index(&item.scenario_dir)?;
+        let selected = index::select_frames(&item.scenario_dir, rows, opts.window, opts.every)?;
+        let frames = index::load_rendered_frames(&item.scenario_dir, selected)?;
+        let rendered = sheet::build_sheet_svg(&item.label, &frames, opts.columns)?;
+        rasterize_svg_to_png(root, &rendered.svg, &item.output)?;
+        print_screenshot_path(&item.output);
+    }
+    Ok(())
+}
+
+fn render_clips(root: &Path, opts: &ClipScreenshotOptions) -> Result<()> {
+    let base_dir = root.join(&opts.dir);
+    let scenarios = index::discover_scenarios(&base_dir)?;
+    let planned = plan_scenario_outputs(
+        root,
+        &base_dir,
+        &scenarios,
+        opts.output.as_deref(),
+        "clip",
+        "mp4",
+    )?;
+    for item in planned {
+        let rows = index::read_index(&item.scenario_dir)?;
+        let selected = index::select_frames(&item.scenario_dir, rows, opts.window, 1)?;
+        let frames = index::load_rendered_frames(&item.scenario_dir, selected)?;
+        clip::encode_clip_mp4(root, &item.scenario_dir, &frames, &item.output)?;
+        print_screenshot_path(&item.output);
+    }
+    Ok(())
+}
+
 fn ensure_screenshot_prerequisites() -> Result<()> {
     check_prerequisites_with(
+        tool_available,
+        cascadia_font_available,
+        glyph_font_available,
+    )
+}
+
+fn ensure_clip_prerequisites() -> Result<()> {
+    check_clip_prerequisites_with(
         tool_available,
         cascadia_font_available,
         glyph_font_available,
@@ -382,6 +494,18 @@ fn check_prerequisites_with(
     Ok(())
 }
 
+fn check_clip_prerequisites_with(
+    mut has_tool: impl FnMut(&str, &str) -> Result<bool>,
+    has_font: impl FnMut() -> Result<bool>,
+    has_glyph_font: impl FnMut(char) -> Result<bool>,
+) -> Result<()> {
+    check_prerequisites_with(&mut has_tool, has_font, has_glyph_font)?;
+    if !has_tool("ffmpeg", "-version")? {
+        bail!("{}", ffmpeg_bootstrap_message("ffmpeg is not installed"));
+    }
+    Ok(())
+}
+
 fn glyph_font_available(glyph: char) -> Result<bool> {
     let pattern = format!(":charset={:x}", u32::from(glyph));
     let output = match Command::new("fc-list")
@@ -416,33 +540,122 @@ fn cascadia_font_available() -> Result<bool> {
 
 fn screenshot_bootstrap_message(reason: &str) -> String {
     format!(
-        "{reason}\n\nInstall screenshot prerequisites:\n  mkdir -p ~/.local/share/fonts\n  sudo apt-get install -y librsvg2-bin unzip fonts-noto-core\n  tmp=\"$(mktemp -d)\"\n  curl -fsSL -o \"$tmp/cascadia.zip\" https://github.com/microsoft/cascadia-code/releases/download/v{CASCADIA_CODE_VERSION}/CascadiaCode-{CASCADIA_CODE_VERSION}.zip\n  unzip -j -o \"$tmp/cascadia.zip\" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts\n  curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v{NERD_FONTS_VERSION}/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts\n  fc-cache -f\n  rsvg-convert --version\n  fc-match \"Cascadia Code NF\"\n  fc-list ':charset=2442' family\n  fc-list ':charset=29c9' family"
+        "{reason}\n\nInstall screenshot prerequisites:\n  mkdir -p ~/.local/share/fonts\n  sudo apt-get install -y librsvg2-bin unzip fonts-noto-core\n  tmp=\"$(mktemp -d)\"\n  curl -fsSL -o \"$tmp/cascadia.zip\" https://github.com/microsoft/cascadia-code/releases/download/v{CASCADIA_CODE_VERSION}/CascadiaCode-{CASCADIA_CODE_VERSION}.zip\n  unzip -j -o \"$tmp/cascadia.zip\" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts\n  curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v{NERD_FONTS_VERSION}/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts\n  fc-cache -f\n  rsvg-convert --version\n  fc-match \"Cascadia Code NF\"\n  fc-list ':charset=2442' family\n  fc-list ':charset=29c9' family\n  # Optional, for `cargo xtask screenshot clip` (MP4 export):\n  sudo apt-get install -y ffmpeg"
+    )
+}
+
+fn ffmpeg_bootstrap_message(reason: &str) -> String {
+    format!(
+        "{reason}\n\nInstall ffmpeg for `cargo xtask screenshot clip`:\n  sudo apt-get install -y ffmpeg\n  ffmpeg -version"
     )
 }
 
 fn screenshot_output_path(root: &Path, output: Option<PathBuf>, label: &str) -> Result<PathBuf> {
+    output_path_with_ext(root, output, label, "png", "screenshot")
+}
+
+fn unix_timestamp_secs() -> Result<u64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("system clock before Unix epoch")?
+        .as_secs())
+}
+
+fn output_path_with_ext(
+    root: &Path,
+    output: Option<PathBuf>,
+    label: &str,
+    ext: &str,
+    command: &str,
+) -> Result<PathBuf> {
+    output_path_with_ext_and_stamp(root, output, label, ext, command, unix_timestamp_secs()?)
+}
+
+fn output_path_with_ext_and_stamp(
+    root: &Path,
+    output: Option<PathBuf>,
+    label: &str,
+    ext: &str,
+    command: &str,
+    stamp: u64,
+) -> Result<PathBuf> {
     let path = match output {
         Some(path) if path.is_absolute() => path,
         Some(path) => root.join(path),
-        None => {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .context("system clock before Unix epoch")?
-                .as_secs();
-            root.join(SCREENSHOT_DIR).join(format!(
-                "rimz-sidebar-{}-{stamp}-{}.png",
-                sanitize_file_stem(label),
-                process::id()
-            ))
-        }
+        None => root.join(SCREENSHOT_DIR).join(format!(
+            "rimz-sidebar-{}-{stamp}-{}.{ext}",
+            sanitize_file_stem(label),
+            process::id()
+        )),
     };
-    if path.extension().and_then(OsStr::to_str) != Some("png") {
+    if path.extension().and_then(OsStr::to_str) != Some(ext) {
         bail!(
-            "screenshot output path must end in .png: {}",
+            "{command} output path must end in .{ext}: {}",
             path.display()
         );
     }
     Ok(path)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScenarioOutput {
+    scenario_dir: PathBuf,
+    label: String,
+    output: PathBuf,
+}
+
+fn plan_scenario_outputs(
+    root: &Path,
+    base_dir: &Path,
+    scenarios: &[PathBuf],
+    output: Option<&Path>,
+    command: &str,
+    ext: &str,
+) -> Result<Vec<ScenarioOutput>> {
+    validate_multi_scenario_output(base_dir, scenarios, output)?;
+    let stamp = unix_timestamp_secs()?;
+    let mut seen: std::collections::HashMap<PathBuf, &Path> = std::collections::HashMap::new();
+    let mut planned = Vec::with_capacity(scenarios.len());
+    for scenario_dir in scenarios {
+        let label = index::scenario_label(base_dir, scenario_dir);
+        let path = output_path_with_ext_and_stamp(
+            root,
+            output.map(Path::to_path_buf),
+            &format!("{command}-{label}"),
+            ext,
+            command,
+            stamp,
+        )?;
+        if let Some(previous) = seen.insert(path.clone(), scenario_dir.as_path()) {
+            bail!(
+                "scenarios {} and {} would write the same default {command} output path {}; run `cargo xtask screenshot {command}` on each scenario directory separately",
+                previous.display(),
+                scenario_dir.display(),
+                path.display()
+            );
+        }
+        planned.push(ScenarioOutput {
+            scenario_dir: scenario_dir.clone(),
+            label,
+            output: path,
+        });
+    }
+    Ok(planned)
+}
+
+fn validate_multi_scenario_output(
+    base_dir: &Path,
+    scenarios: &[PathBuf],
+    output: Option<&Path>,
+) -> Result<()> {
+    if output.is_some() && scenarios.len() > 1 {
+        bail!(
+            "--output cannot be used with {} scenarios under {}; target one scenario directory or omit --output so each writes under {SCREENSHOT_DIR}/",
+            scenarios.len(),
+            base_dir.display()
+        );
+    }
+    Ok(())
 }
 
 fn is_cascadia_font_family(family: &str) -> bool {
@@ -591,6 +804,81 @@ fn sanitize_file_stem(value: &str) -> String {
 )]
 fn print_screenshot_path(path: &Path) {
     println!("{}", path.display());
+}
+
+fn parse_sheet_screenshot_options(args: &[String]) -> Result<SheetScreenshotOptions> {
+    let Some(dir) = args.first().filter(|arg| !arg.starts_with('-')) else {
+        bail!("screenshot sheet requires a --frames directory");
+    };
+    let mut opts = SheetScreenshotOptions {
+        dir: PathBuf::from(dir),
+        window: None,
+        every: 1,
+        columns: sheet::DEFAULT_SHEET_COLUMNS,
+        output: None,
+    };
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--window" => {
+                let value = required_option_value(args, index, "--window")?;
+                opts.window = Some(index::parse_window(value)?);
+                index += 2;
+            }
+            "--every" => {
+                let value = required_option_value(args, index, "--every")?;
+                opts.every = parse_positive_usize_flag(value, "--every")?;
+                index += 2;
+            }
+            "--columns" => {
+                let value = required_option_value(args, index, "--columns")?;
+                opts.columns = parse_positive_usize_flag(value, "--columns")?;
+                index += 2;
+            }
+            "-o" | "--output" => {
+                let value = required_option_value(args, index, "--output")?;
+                opts.output = Some(PathBuf::from(value));
+                index += 2;
+            }
+            other => bail!("unknown screenshot sheet option `{other}`"),
+        }
+    }
+    Ok(opts)
+}
+
+fn parse_clip_screenshot_options(args: &[String]) -> Result<ClipScreenshotOptions> {
+    let Some(dir) = args.first().filter(|arg| !arg.starts_with('-')) else {
+        bail!("screenshot clip requires a --frames directory");
+    };
+    let mut opts = ClipScreenshotOptions {
+        dir: PathBuf::from(dir),
+        window: None,
+        output: None,
+    };
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--window" => {
+                let value = required_option_value(args, index, "--window")?;
+                opts.window = Some(index::parse_window(value)?);
+                index += 2;
+            }
+            "-o" | "--output" => {
+                let value = required_option_value(args, index, "--output")?;
+                opts.output = Some(PathBuf::from(value));
+                index += 2;
+            }
+            other => bail!("unknown screenshot clip option `{other}`"),
+        }
+    }
+    Ok(opts)
+}
+
+fn parse_positive_usize_flag(value: &str, flag: &str) -> Result<usize> {
+    match value.parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => bail!("invalid {flag} value `{value}`: use a positive integer (1 or greater)"),
+    }
 }
 
 #[cfg(test)]

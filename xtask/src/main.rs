@@ -207,8 +207,8 @@ const TASKS: &[TaskInfo] = &[
     },
     TaskInfo {
         name: "screenshot",
-        summary: "Render sidebar ANSI captures to PNG.",
-        runs: "list, live, pane <id>, scenario <file.scn> [--at TIME], or frames <dir>",
+        summary: "Render sidebar ANSI captures to PNG, contact sheets, and MP4 clips.",
+        runs: "list, live, pane <id>, scenario <file.scn> [--at TIME], frames <dir>, sheet <dir>, or clip <dir>",
     },
     TaskInfo {
         name: "gate",
