@@ -879,6 +879,11 @@ pub(crate) fn parse_github_bulk_response(
     let mut failed_reviews = BTreeSet::new();
     for error in response.errors.iter().flatten() {
         let path = error.get("path").and_then(Value::as_array);
+        // Check suites are only the fallback of a commit with no rollup, so an error inside
+        // them (a token that cannot read Actions runs) costs that fallback, never the probe.
+        if path.is_some_and(|path| path.iter().any(|segment| segment == "checkSuites")) {
+            continue;
+        }
         let alias = path.and_then(|path| path.get(1)).and_then(Value::as_str);
         let Some(alias) = alias.filter(|alias| {
             path.and_then(|path| path.first()).and_then(Value::as_str) == Some("repository")

@@ -957,6 +957,31 @@ fn github_facts_errors_are_scoped() {
 }
 
 #[test]
+fn github_check_suite_errors_cost_only_the_fallback() {
+    use serde_json::json;
+
+    // The shape GraphQL gives a field the token may not read: the field null, the error at
+    // its path.
+    let suites = json!({"nodes": [{"status": "COMPLETED", "conclusion": "FAILURE",
+        "checkRuns": {"totalCount": 12}, "workflowRun": null}]});
+    let forbidden = |alias: &str| {
+        json!({"type": "FORBIDDEN",
+            "path": ["repository", alias, "checkSuites", "nodes", 0, "workflowRun"],
+            "message": "Resource not accessible by personal access token"})
+    };
+    let mut raw = json!({"data": {"repository": {
+        "sha0": {"oid": "head-a", "statusCheckRollup": {"state": "SUCCESS"},
+            "checkSuites": suites},
+        "sha1": {"oid": "head-b", "statusCheckRollup": null, "checkSuites": suites}
+    }}, "errors": [forbidden("sha0"), forbidden("sha1")]});
+    let response = parse_github_bulk_response(false, &raw.to_string(), 0, 2).unwrap();
+    assert_eq!(response.commits, [Some(WorktreeCi::Passing), None]);
+
+    raw["errors"][0]["path"] = json!(["repository", "sha0", "statusCheckRollup"]);
+    assert!(parse_github_bulk_response(false, &raw.to_string(), 0, 2).is_err());
+}
+
+#[test]
 fn github_queue_field_errors_fail_the_probe() {
     use serde_json::json;
 
