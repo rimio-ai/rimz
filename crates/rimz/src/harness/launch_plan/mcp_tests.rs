@@ -570,7 +570,6 @@ fn opencode_serves_through_its_inline_config_within_the_child_limits() {
             "rimz_stop",
             "rimz_self_stop",
             "rimz_self_compact",
-            "rimz_self_tune",
             "rimz_self_molt",
             "rimz_notes",
             "rimz_guide",
@@ -2459,7 +2458,7 @@ fn prompt_rewrite_resolves_capabilities_and_skill_shorthand_by_reach() {
         served.prompt.composed.as_deref(),
         Some(
             "Tools: mcp(lsp), mcp(subagent), mcp(agent), mcp(team), mcp(schedule), \
-             mcp(self_stop), mcp(self_compact), mcp(self_tune), mcp(self_molt), \
+             mcp(self_stop), mcp(self_compact), mcp(self_molt), \
              skill(rimz-reflect), rimz(nope). Author: mcp(lsp), mcp(notes), skill(other), \
              mcp(custom), Skill(rimz-lsp), Agent(explorer), subagent(explorer)."
         )

@@ -1,1 +1,1 @@
-Use `notes` to keep a note across sessions.
+Use `notes` to save a note that outlives this session.

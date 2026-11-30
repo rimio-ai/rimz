@@ -5,7 +5,6 @@ use serde::Serialize;
 
 use crate::ids::{AskId, AskToken};
 use crate::mcp::Failure;
-use crate::mcp::catalog::StartedKind;
 
 const ASK_TOKEN_PREFIX: &str = "ask_";
 
@@ -90,20 +89,6 @@ impl TaskKind {
     /// The call that stops the thing `id` names.
     pub fn stop_call(id: &str) -> String {
         format!("stop({{id: \"{id}\"}})")
-    }
-}
-
-impl From<StartedKind> for TaskKind {
-    fn from(kind: StartedKind) -> Self {
-        match kind {
-            StartedKind::Subagent => Self::Subagent,
-            StartedKind::Agent => Self::Agent,
-            StartedKind::Team => Self::Team,
-            StartedKind::Workflow => Self::Workflow,
-            StartedKind::Schedule => Self::Schedule,
-            StartedKind::Shell => Self::Shell,
-            StartedKind::Watch => Self::Watch,
-        }
     }
 }
 

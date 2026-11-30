@@ -1,1 +1,1 @@
-Use `schedule` to launch an agent, a team, or a workflow, or run a command, later, on a cron schedule, or when a condition comes to hold; managing a task stays with the `rimz loop` commands in the guide `rimz-loop/managing`.
+Use `schedule` to book a launch or command for later, on cron, or on a condition; manage bookings with `guide` (`rimz-loop/managing`).

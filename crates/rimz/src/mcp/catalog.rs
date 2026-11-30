@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::wording::Wording;
 use crate::harness::block::{
-    self, Agent, Block, Booked, Caller, Schedule, ScheduleTool, Shell, Team, Watch, flag_refusal,
-    nul_refusal, schema,
+    Agent, Block, Booked, Caller, On, Schedule, ScheduleOverlap, ScheduleTool, ScheduleTrigger,
+    Shell, Stay, Team, Watch, flag_refusal, nul_refusal, schema,
 };
 
 /// The name a provider registers RimZ's server under; Claude spells a tool
@@ -188,7 +188,6 @@ pub enum Call {
     Stop(StopArgs),
     SelfStop(SelfStopArgs),
     SelfCompact(SelfCompactArgs),
-    SelfTune(SelfTuneArgs),
     SelfMolt(SelfMoltArgs),
     Notes(NotesArgs),
     BlackboardFlip(BlackboardFlipArgs),
@@ -302,7 +301,7 @@ impl Tool {
     }
 }
 
-pub static TOOLS: [Tool; 22] = [
+pub static TOOLS: [Tool; 21] = [
     Tool {
         name: "lsp",
         capability: Some(Capability::Lsp),
@@ -311,7 +310,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "lsp",
         declared: &[],
         verbs: &LspVerb::ALL,
-        schema: schema::<LspArgs>,
+        schema: mcp_schema::<LspArgs>,
         output: None,
         parse: |arguments| parse::<LspArgs>(arguments).map(Call::Lsp),
     },
@@ -323,9 +322,9 @@ pub static TOOLS: [Tool; 22] = [
         command: "shell",
         declared: &[],
         verbs: &[],
-        schema: block_schema::<Shell>,
+        schema: mcp_schema::<ShellArgs>,
         output: Some(start_schema),
-        parse: |arguments| block_call(arguments, Call::Shell),
+        parse: |arguments| parse::<ShellArgs>(arguments).map(|args| Call::Shell(args.into())),
     },
     Tool {
         name: "watch",
@@ -335,9 +334,9 @@ pub static TOOLS: [Tool; 22] = [
         command: "watch",
         declared: &[],
         verbs: &[],
-        schema: block_schema::<Watch>,
+        schema: mcp_schema::<WatchArgs>,
         output: Some(start_schema),
-        parse: |arguments| block_call(arguments, Call::Watch),
+        parse: |arguments| parse::<WatchArgs>(arguments).map(|args| Call::Watch(args.into())),
     },
     Tool {
         name: "subagent",
@@ -347,7 +346,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "subagents",
         declared: &[],
         verbs: &[],
-        schema: schema::<SubagentArgs>,
+        schema: mcp_schema::<SubagentArgs>,
         output: Some(start_schema),
         parse: |arguments| parse::<SubagentArgs>(arguments).map(Call::Subagent),
     },
@@ -359,9 +358,9 @@ pub static TOOLS: [Tool; 22] = [
         command: "agents",
         declared: &[],
         verbs: &[],
-        schema: block_schema::<Agent>,
+        schema: mcp_schema::<AgentArgs>,
         output: Some(start_schema),
-        parse: |arguments| block_call(arguments, Call::Agent),
+        parse: |arguments| parse::<AgentArgs>(arguments).map(|args| Call::Agent(args.into())),
     },
     Tool {
         name: "team",
@@ -371,9 +370,9 @@ pub static TOOLS: [Tool; 22] = [
         command: "teams launch",
         declared: &[],
         verbs: &[],
-        schema: block_schema::<Team>,
+        schema: mcp_schema::<TeamArgs>,
         output: Some(start_schema),
-        parse: |arguments| block_call(arguments, Call::Team),
+        parse: |arguments| parse::<TeamArgs>(arguments).map(|args| Call::Team(args.into())),
     },
     Tool {
         name: "workflow",
@@ -383,7 +382,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "workflow run",
         declared: &[],
         verbs: &[],
-        schema: schema::<WorkflowArgs>,
+        schema: mcp_schema::<WorkflowArgs>,
         output: Some(start_schema),
         parse: |arguments| parse::<WorkflowArgs>(arguments).map(Call::Workflow),
     },
@@ -395,7 +394,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "",
         declared: &[],
         verbs: &[],
-        schema: block_schema::<Schedule>,
+        schema: mcp_schema::<ScheduleArgs>,
         output: Some(start_schema),
         parse: parse_schedule,
     },
@@ -407,7 +406,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "message",
         declared: &[],
         verbs: &[],
-        schema: schema::<MessageArgs>,
+        schema: mcp_schema::<MessageArgs>,
         output: Some(message_schema),
         parse: |arguments| parse::<MessageArgs>(arguments).map(Call::Message),
     },
@@ -419,7 +418,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "asks raise",
         declared: &[],
         verbs: &[],
-        schema: schema::<AskArgs>,
+        schema: mcp_schema::<AskArgs>,
         output: Some(ask_schema),
         parse: |arguments| parse::<AskArgs>(arguments).map(Call::Ask),
     },
@@ -431,7 +430,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "",
         declared: &["agents show"],
         verbs: &[],
-        schema: schema::<TasksArgs>,
+        schema: mcp_schema::<TasksArgs>,
         output: Some(tasks_schema),
         parse: |arguments| parse::<TasksArgs>(arguments).map(Call::Tasks),
     },
@@ -448,7 +447,7 @@ pub static TOOLS: [Tool; 22] = [
             "workflow wait",
         ],
         verbs: &[],
-        schema: schema::<JoinArgs>,
+        schema: mcp_schema::<JoinArgs>,
         output: Some(join_schema),
         parse: |arguments| parse::<JoinArgs>(arguments).map(Call::Join),
     },
@@ -468,7 +467,7 @@ pub static TOOLS: [Tool; 22] = [
             "asks withdraw",
         ],
         verbs: &[],
-        schema: schema::<StopArgs>,
+        schema: mcp_schema::<StopArgs>,
         output: Some(stop_schema),
         parse: |arguments| parse::<StopArgs>(arguments).map(Call::Stop),
     },
@@ -480,7 +479,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "agents stop",
         declared: &[],
         verbs: &[],
-        schema: schema::<SelfStopArgs>,
+        schema: mcp_schema::<SelfStopArgs>,
         output: Some(self_stop_schema),
         parse: |arguments| parse::<SelfStopArgs>(arguments).map(Call::SelfStop),
     },
@@ -492,21 +491,9 @@ pub static TOOLS: [Tool; 22] = [
         command: "agents compact",
         declared: &[],
         verbs: &[],
-        schema: schema::<SelfCompactArgs>,
+        schema: mcp_schema::<SelfCompactArgs>,
         output: Some(self_compact_schema),
         parse: |arguments| parse::<SelfCompactArgs>(arguments).map(Call::SelfCompact),
-    },
-    Tool {
-        name: "self_tune",
-        capability: Some(Capability::Control),
-        purpose: Purpose::Yourself,
-        read_only: false,
-        command: "agents tune",
-        declared: &[],
-        verbs: &[],
-        schema: schema::<SelfTuneArgs>,
-        output: Some(self_tune_schema),
-        parse: |arguments| parse::<SelfTuneArgs>(arguments).map(Call::SelfTune),
     },
     Tool {
         name: "self_molt",
@@ -516,7 +503,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "agents molt",
         declared: &[],
         verbs: &[],
-        schema: schema::<SelfMoltArgs>,
+        schema: mcp_schema::<SelfMoltArgs>,
         output: Some(self_molt_schema),
         parse: |arguments| parse::<SelfMoltArgs>(arguments).map(Call::SelfMolt),
     },
@@ -528,7 +515,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "notes add",
         declared: &[],
         verbs: &[],
-        schema: schema::<NotesArgs>,
+        schema: mcp_schema::<NotesArgs>,
         output: Some(notes_schema),
         parse: |arguments| parse::<NotesArgs>(arguments).map(Call::Notes),
     },
@@ -540,7 +527,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "teams flip",
         declared: &[],
         verbs: &[],
-        schema: schema::<BlackboardFlipArgs>,
+        schema: mcp_schema::<BlackboardFlipArgs>,
         output: Some(blackboard_flip_schema),
         parse: |arguments| parse::<BlackboardFlipArgs>(arguments).map(Call::BlackboardFlip),
     },
@@ -552,7 +539,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "teams record",
         declared: &[],
         verbs: &[],
-        schema: schema::<BlackboardRecordArgs>,
+        schema: mcp_schema::<BlackboardRecordArgs>,
         output: None,
         parse: |arguments| parse::<BlackboardRecordArgs>(arguments).map(Call::BlackboardRecord),
     },
@@ -564,7 +551,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "submit",
         declared: &[],
         verbs: &[],
-        schema: schema::<SubmitArgs>,
+        schema: mcp_schema::<SubmitArgs>,
         output: Some(submit_schema),
         parse: |arguments| parse::<SubmitArgs>(arguments).map(Call::Submit),
     },
@@ -576,7 +563,7 @@ pub static TOOLS: [Tool; 22] = [
         command: "",
         declared: &[],
         verbs: &[],
-        schema: schema::<GuideArgs>,
+        schema: mcp_schema::<GuideArgs>,
         output: None,
         parse: |arguments| parse::<GuideArgs>(arguments).map(Call::Guide),
     },
@@ -746,21 +733,53 @@ fn parse<T: ToolArgs>(arguments: Value) -> Result<T, serde_json::Error> {
     }
 }
 
-/// A block tool's schema, without the block's own doc, which speaks to a script's call.
-fn block_schema<B: Block>() -> Value {
-    let mut schema = schema::<B>();
-    if let Some(root) = schema.as_object_mut() {
+/// The JSON Schema served in `tools/list`: strips schemars boilerplate that adds tokens without
+/// changing what a model passes (`additionalProperties: false|true`, `default: false`,
+/// `default: {}`, `format: "uint32"`, `minimum: 0`, root `description`) and folds multiline
+/// property descriptions to one line. Keeps `"additionalProperties": { ... }` (typed maps such as
+/// `notes.meta`), non-trivial defaults (`stay: true`), and `minItems`/`minimum: 1`.
+fn mcp_schema<T: JsonSchema>() -> Value {
+    let mut value = schema::<T>();
+    if let Some(root) = value.as_object_mut() {
         root.remove("description");
     }
-    schema
+    strip_schema_boilerplate(&mut value);
+    value
 }
 
-/// A block tool's call: its arguments parsed as the block an agent's call takes, refused with
-/// the block's own sentence.
-fn block_call<B: Block>(arguments: Value, call: fn(B) -> Call) -> Result<Call, serde_json::Error> {
-    block::parse::<B>(arguments, Caller::Tool)
-        .map(call)
-        .map_err(serde::de::Error::custom)
+fn strip_schema_boilerplate(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if matches!(map.get("additionalProperties"), Some(Value::Bool(_))) {
+                map.remove("additionalProperties");
+            }
+            if matches!(map.get("default"), Some(Value::Bool(false)))
+                || matches!(map.get("default"), Some(Value::Object(obj)) if obj.is_empty())
+            {
+                map.remove("default");
+            }
+            if matches!(map.get("format").and_then(Value::as_str), Some("uint32")) {
+                map.remove("format");
+            }
+            if matches!(map.get("minimum").and_then(Value::as_u64), Some(0)) {
+                map.remove("minimum");
+            }
+            if let Some(Value::String(desc)) = map.get_mut("description")
+                && desc.contains('\n')
+            {
+                *desc = desc.replace('\n', " ");
+            }
+            for child in map.values_mut() {
+                strip_schema_boilerplate(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_schema_boilerplate(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn schema_description_len(value: &Value) -> usize {
@@ -789,11 +808,10 @@ pub enum LspVerb {
     Symbols,
     Find,
     Show,
-    Check,
 }
 
 impl LspVerb {
-    const ALL: [LspVerb; 10] = [
+    const ALL: [LspVerb; 9] = [
         Self::Def,
         Self::Hover,
         Self::Refs,
@@ -803,7 +821,6 @@ impl LspVerb {
         Self::Symbols,
         Self::Find,
         Self::Show,
-        Self::Check,
     ];
 
     fn as_str(self) -> &'static str {
@@ -817,7 +834,6 @@ impl LspVerb {
             Self::Symbols => "symbols",
             Self::Find => "find",
             Self::Show => "show",
-            Self::Check => "check",
         }
     }
 }
@@ -825,54 +841,31 @@ impl LspVerb {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LspArgs {
-    /// The query.
     pub verb: LspVerb,
-    /// Every target of the question.
     #[schemars(length(min = 1))]
     pub targets: Vec<String>,
-    /// Show every location in scope.
+    /// Return every match (listing verbs).
     #[serde(default)]
     pub all: bool,
-    /// Hide results in test files and test modules.
+    /// Exclude test files and modules (`refs`, `callers`).
     #[serde(default)]
     pub no_tests: bool,
-    /// Include results outside the checkout.
+    /// Include matches outside the checkout (listing verbs).
     #[serde(default)]
     pub external: bool,
-    /// The most locations to show.
-    #[schemars(range(min = 1))]
-    pub limit: Option<u32>,
-    /// `show`: print the full body of a large item.
+    /// Print the full body of a large item (`show`).
     #[serde(default)]
     pub full: bool,
-    /// `check`: complete and rewrite the anchors it can resolve.
-    #[serde(default)]
-    pub fix: bool,
-    /// `check` with `fix`: add a hint to every anchor that names one item.
-    #[serde(default)]
-    pub hints: bool,
-    /// Which language server to ask, where the checkout has several.
-    server: Option<String>,
-    /// The directory to run in; defaults to where the session started.
+    /// Checkout directory; defaults to yours.
     pub cwd: Option<PathBuf>,
 }
 
 impl ToolArgs for LspArgs {
-    /// The rules `rimz lsp` holds in its flags: a target, `hints` only with
-    /// `fix`, `limit` of at least 1 and not with `all`, and each field only on
-    /// the verbs whose command takes its flag.
+    /// The rules `rimz lsp` holds in its flags: a target, and each field only on the verbs whose
+    /// command takes its flag.
     fn refusal(&self) -> Option<String> {
         if self.targets.is_empty() {
             return Some("give at least one target".to_owned());
-        }
-        if self.hints && !self.fix {
-            return Some("`hints` needs `fix`".to_owned());
-        }
-        if self.all && self.limit.is_some() {
-            return Some("give `limit` or `all`, not both".to_owned());
-        }
-        if self.limit == Some(0) {
-            return Some("`limit` is at least 1".to_owned());
         }
         let verb = self.verb;
         let listing = matches!(
@@ -882,12 +875,9 @@ impl ToolArgs for LspArgs {
         let references = matches!(verb, LspVerb::Refs | LspVerb::Callers);
         [
             ("all", self.all, listing),
-            ("limit", self.limit.is_some(), listing),
             ("external", self.external, listing),
             ("no_tests", self.no_tests, references),
             ("full", self.full, verb == LspVerb::Show),
-            ("fix", self.fix, verb == LspVerb::Check),
-            ("hints", self.hints, verb == LspVerb::Check),
         ]
         .into_iter()
         .find(|(_, given, taken)| *given && !*taken)
@@ -895,12 +885,84 @@ impl ToolArgs for LspArgs {
     }
 }
 
-impl LspArgs {
-    /// The language server the call names, which `check` ignores.
-    pub fn server(&self) -> Option<&str> {
-        self.server
-            .as_deref()
-            .filter(|_| self.verb != LspVerb::Check)
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ShellArgs {
+    /// POSIX `sh -c` command run at the checkout root.
+    pub command: String,
+    /// Wake label, 1-60 chars.
+    pub label: Option<String>,
+    /// Wake only on this outcome (default either; `fail` for a server).
+    pub on: Option<On>,
+    /// Checkout directory; defaults to yours.
+    pub cwd: Option<PathBuf>,
+    /// Kill after this duration (`90m`, `2h`, `3d`).
+    pub timeout: Option<String>,
+}
+
+impl From<ShellArgs> for Shell {
+    fn from(args: ShellArgs) -> Self {
+        Self {
+            command: args.command,
+            label: args.label,
+            input: None,
+            on: args.on,
+            check_in: None,
+            cwd: args.cwd,
+            timeout: args.timeout,
+        }
+    }
+}
+
+impl ToolArgs for ShellArgs {
+    fn refusal(&self) -> Option<String> {
+        Shell::from(self.clone()).refusal(Caller::Tool)
+    }
+}
+
+impl Booked for ShellArgs {
+    fn parse_call(object: Value) -> Result<Self, String> {
+        parse::<Self>(object).map_err(|error| error.to_string())
+    }
+
+    fn booking_refusal(&self) -> Option<String> {
+        if self.on.is_some() {
+            return Some(
+                "`arguments.on`: a scheduled command always reports its outcome".to_owned(),
+            );
+        }
+        Shell::from(self.clone()).booking_refusal()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WatchArgs {
+    /// Condition expression (e.g. `ci=passed,failed`, `pr=merged`).
+    pub when: String,
+    /// Wake label, 1-60 chars.
+    pub label: Option<String>,
+    /// Checkout directory; defaults to yours.
+    pub cwd: Option<PathBuf>,
+    /// Stop watching after this duration (`90m`, `2h`, `3d`).
+    pub timeout: Option<String>,
+}
+
+impl From<WatchArgs> for Watch {
+    fn from(args: WatchArgs) -> Self {
+        Self {
+            when: args.when,
+            label: args.label,
+            check_in: None,
+            cwd: args.cwd,
+            timeout: args.timeout,
+        }
+    }
+}
+
+impl ToolArgs for WatchArgs {
+    fn refusal(&self) -> Option<String> {
+        Watch::from(self.clone()).refusal(Caller::Tool)
     }
 }
 
@@ -909,22 +971,18 @@ impl LspArgs {
 pub struct SubagentArgs {
     /// Subagent profile from your Subagents reminder.
     pub profile: String,
-    /// The brief, the only context the child gets.
+    /// Self-contained brief, the child's only context.
     pub prompt: String,
     /// Short label for `tasks` and the sidebar.
     pub description: Option<String>,
-    /// Checkout where the child works; defaults to yours.
+    /// Checkout directory; defaults to yours.
     pub cwd: Option<PathBuf>,
-    /// Cut the child off after this long (`90m`, `2h`); defaults to the profile's timeout, else
-    /// `30m`.
+    /// Cut off after this duration (`90m`, `2h`; default profile's or `30m`).
     pub timeout: Option<String>,
-    /// Override the profile's model; omit unless the user asks.
+    /// Override the profile's model; omit unless asked.
     pub model: Option<String>,
-    /// Override the profile's reasoning effort; omit unless the user asks.
+    /// Override reasoning effort; omit unless asked.
     pub effort: Option<String>,
-    /// Inherit this profile (subagent or agent) or provider kind below the child profile; omit
-    /// unless the user asks.
-    pub agent: Option<String>,
 }
 
 impl ToolArgs for SubagentArgs {
@@ -950,6 +1008,120 @@ impl ToolArgs for SubagentArgs {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AgentArgs {
+    /// Configured agent profile.
+    pub profile: String,
+    /// Self-contained brief.
+    pub prompt: String,
+    /// Short label for `tasks` and the sidebar.
+    pub description: Option<String>,
+    /// Custom `@handle` instead of the profile name.
+    pub name: Option<String>,
+    /// RimZ worktree name (kebab-case, <=2 words); created if missing. Mutually exclusive with
+    /// `cwd`.
+    pub worktree: Option<String>,
+    /// Allow launching in an existing worktree with uncommitted or unmerged work.
+    #[serde(default)]
+    pub existing: bool,
+    /// Checkout directory; defaults to yours. Mutually exclusive with `worktree`.
+    pub cwd: Option<PathBuf>,
+    /// `true` or `"true"` (default) stays open, `false` or `"false"` closes at turn end, or a
+    /// rest like `"10m"` closes after idle rest.
+    #[serde(default)]
+    pub stay: Stay,
+    /// Stop after this duration (`90m`, `2h`, `3d`).
+    pub timeout: Option<String>,
+    /// Send an `AGENT_REPORT` when finished (`true`, or default with `stay: false`).
+    pub report: Option<bool>,
+}
+
+impl From<AgentArgs> for Agent {
+    fn from(args: AgentArgs) -> Self {
+        Self {
+            profile: args.profile,
+            prompt: args.prompt,
+            description: args.description,
+            name: args.name,
+            agent: None,
+            worktree: args.worktree,
+            existing: args.existing,
+            cwd: args.cwd,
+            stay: args.stay,
+            schema: None,
+            timeout: args.timeout,
+            report: args.report,
+        }
+    }
+}
+
+impl ToolArgs for AgentArgs {
+    fn refusal(&self) -> Option<String> {
+        Agent::from(self.clone()).refusal(Caller::Tool)
+    }
+}
+
+impl Booked for AgentArgs {
+    fn parse_call(object: Value) -> Result<Self, String> {
+        parse::<Self>(object).map_err(|error| error.to_string())
+    }
+
+    fn booking_refusal(&self) -> Option<String> {
+        Agent::from(self.clone()).booking_refusal()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TeamArgs {
+    /// Configured team name.
+    pub team: String,
+    /// Brief for the team's leader.
+    pub prompt: String,
+    /// RimZ worktree name (kebab-case, <=2 words); created if missing.
+    pub worktree: String,
+    /// Allow launching in an existing worktree with uncommitted or unmerged work.
+    #[serde(default)]
+    pub existing: bool,
+    /// Short label for the sidebar.
+    pub description: Option<String>,
+    /// Stop all seats after this duration (`90m`, `2h`, `3d`).
+    pub timeout: Option<String>,
+    /// Send a `TEAM_REPORT` each time the board reaches `Done`.
+    pub report: Option<bool>,
+}
+
+impl From<TeamArgs> for Team {
+    fn from(args: TeamArgs) -> Self {
+        Self {
+            team: args.team,
+            prompt: args.prompt,
+            worktree: args.worktree,
+            existing: args.existing,
+            description: args.description,
+            timeout: args.timeout,
+            report: args.report,
+        }
+    }
+}
+
+impl ToolArgs for TeamArgs {
+    fn refusal(&self) -> Option<String> {
+        Team::from(self.clone()).refusal(Caller::Tool)
+    }
+}
+
+impl Booked for TeamArgs {
+    fn parse_call(object: Value) -> Result<Self, String> {
+        parse::<Self>(object).map_err(|error| error.to_string())
+    }
+
+    fn booking_refusal(&self) -> Option<String> {
+        Team::from(self.clone()).booking_refusal()
+    }
+}
+
 fn blank_field(fields: &[(&str, &String)]) -> Option<String> {
     fields
         .iter()
@@ -957,40 +1129,25 @@ fn blank_field(fields: &[(&str, &String)]) -> Option<String> {
         .map(|(field, _)| format!("`{field}` is blank"))
 }
 
-/// What a `workflow` call's `value` is: an agent starts only an installed workflow, by its name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum WorkflowSource {
-    Name,
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowArgs {
-    /// What `value` is: an installed workflow's `name`.
-    pub source: WorkflowSource,
-    /// The name of a workflow in `~/.rimz/workflows/` or an installed pack (not a path).
-    pub value: String,
-    /// Any JSON value, which the script reads as the global `args`.
+    /// Installed workflow name (not a path).
+    pub name: String,
+    /// JSON value passed to the script as `args`.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
     pub args: Option<Value>,
-    /// RimZ-owned worktree to run in, created when missing.
+    /// RimZ worktree name; created if missing.
     pub worktree: Option<String>,
-    /// How long the run may take (`8h`, `5d`); none by default.
+    /// Maximum run duration (`8h`, `5d`).
     pub timeout: Option<String>,
-    /// The run's launch cap.
+    /// Cap on total launches.
     pub max_launches: Option<u32>,
-    /// When to give up capacity waits: a workflow time (`8h`, `18:00`, `mon 09:00`, a date, a
-    /// date-time, or a timestamp).
-    pub give_up: Option<String>,
-    /// Launch agent steps past every capacity hold.
-    #[serde(default)]
-    pub skip_capacity: bool,
-    /// Send no report when the run ends and do not hold this session open.
+    /// Skip the completion report and do not hold this session open.
     #[serde(default)]
     pub detach: bool,
 }
@@ -1002,12 +1159,12 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<V
 
 impl ToolArgs for WorkflowArgs {
     fn refusal(&self) -> Option<String> {
-        let mut components = std::path::Path::new(&self.value).components();
+        let mut components = std::path::Path::new(&self.name).components();
         if !matches!(
             (components.next(), components.next()),
             (Some(std::path::Component::Normal(_)), None)
         ) {
-            return Some("`value` is an installed workflow's name, not a path".to_owned());
+            return Some("`name` is an installed workflow's name, not a path".to_owned());
         }
         self.worktree
             .as_deref()
@@ -1016,12 +1173,98 @@ impl ToolArgs for WorkflowArgs {
     }
 }
 
-/// What a fire launches: the booked agent or team block, or the `workflow` tool's own arguments.
+/// A scheduled workflow launch: populated from MCP [`WorkflowArgs`] or from a workflow script's
+/// `schedule` block (which still carries `give_up` and `skip_capacity`).
+#[derive(Debug)]
+pub struct BookedWorkflow {
+    pub name: String,
+    pub args: Option<Value>,
+    pub timeout: Option<String>,
+    pub max_launches: Option<u32>,
+    pub give_up: Option<String>,
+    pub skip_capacity: bool,
+}
+
+impl From<WorkflowArgs> for BookedWorkflow {
+    fn from(args: WorkflowArgs) -> Self {
+        Self {
+            name: args.name,
+            args: args.args,
+            timeout: args.timeout,
+            max_launches: args.max_launches,
+            give_up: None,
+            skip_capacity: false,
+        }
+    }
+}
+
+impl Booked for WorkflowArgs {
+    fn parse_call(object: Value) -> Result<Self, String> {
+        parse::<Self>(object).map_err(|error| error.to_string())
+    }
+
+    fn booking_refusal(&self) -> Option<String> {
+        if self.name.trim().is_empty() {
+            return Some("`arguments.name` is blank".to_owned());
+        }
+        nul_refusal("arguments.name", Some(&self.name))
+            .or_else(|| flag_refusal("arguments.name", &self.name))
+            .or_else(|| nul_refusal("arguments.timeout", self.timeout.as_deref()))
+            .or_else(|| {
+                self.detach
+                    .then(|| "`arguments.detach`: a fire's run owes its task a report".to_owned())
+            })
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ScheduleArgs {
+    /// Booking name (reusing your own replaces it).
+    pub name: String,
+    /// When to fire.
+    pub trigger: ScheduleTrigger,
+    /// Trigger value: `at` delay/time (`30m`, `HH:MM`, `YYYY-MM-DD HH:MM`), `cron` 5-field
+    /// expression, or `when` condition.
+    pub value: String,
+    /// What each fire runs.
+    pub tool: ScheduleTool,
+    /// Arguments for `tool`, without `worktree` (pass top-level `worktree`).
+    pub arguments: Map<String, Value>,
+    /// `when` only: fire each time the condition becomes true (default once).
+    #[serde(default)]
+    pub repeat: bool,
+    /// RimZ worktree for every fire; created on first fire if missing.
+    pub worktree: Option<String>,
+    /// Repeating triggers only: policy during a live fire (`skip` default; `allow` for `agent`
+    /// only).
+    pub overlap: Option<ScheduleOverlap>,
+}
+
+impl From<ScheduleArgs> for Schedule {
+    fn from(args: ScheduleArgs) -> Self {
+        Self {
+            name: args.name,
+            trigger: args.trigger,
+            value: args.value,
+            tool: args.tool,
+            arguments: args.arguments,
+            hold: None,
+            repeat: args.repeat,
+            worktree: args.worktree,
+            overlap: args.overlap,
+            on: None,
+            max_strikes: None,
+        }
+    }
+}
+
+/// What a fire launches: the booked agent, team, workflow, or shell target.
 #[derive(Debug)]
 pub enum ScheduleTarget {
     Agent(Agent),
     Team(Team),
-    Workflow(WorkflowArgs),
+    Workflow(BookedWorkflow),
     Shell(Shell),
 }
 
@@ -1033,36 +1276,33 @@ pub struct Booking {
 }
 
 fn parse_schedule(arguments: Value) -> Result<Call, serde_json::Error> {
-    let schedule =
-        block::parse::<Schedule>(arguments, Caller::Tool).map_err(serde::de::Error::custom)?;
+    let args = serde_json::from_value::<ScheduleArgs>(arguments)?;
+    let mut schedule = Schedule::from(args);
+    // Validate top-level fields through `Schedule::refusal` while bypassing its carried-block
+    // check (since `Caller::Tool` defers `Workflow` arguments to this catalog), then parse the
+    // carried arguments with the MCP schemas below.
+    let real_tool = std::mem::replace(&mut schedule.tool, ScheduleTool::Workflow);
+    let top_level = schedule.refusal(Caller::Tool);
+    schedule.tool = real_tool;
+    if let Some(reason) = top_level {
+        return Err(serde::de::Error::custom(reason));
+    }
     let target = match schedule.tool {
-        ScheduleTool::Agent => schedule.booked().map(ScheduleTarget::Agent),
-        ScheduleTool::Team => schedule.booked().map(ScheduleTarget::Team),
-        ScheduleTool::Workflow => schedule.booked().map(ScheduleTarget::Workflow),
-        ScheduleTool::Shell => schedule.booked().map(ScheduleTarget::Shell),
+        ScheduleTool::Agent => schedule
+            .booked::<AgentArgs>()
+            .map(|args| ScheduleTarget::Agent(args.into())),
+        ScheduleTool::Team => schedule
+            .booked::<TeamArgs>()
+            .map(|args| ScheduleTarget::Team(args.into())),
+        ScheduleTool::Workflow => schedule
+            .booked::<WorkflowArgs>()
+            .map(|args| ScheduleTarget::Workflow(args.into())),
+        ScheduleTool::Shell => schedule
+            .booked::<ShellArgs>()
+            .map(|args| ScheduleTarget::Shell(args.into())),
     }
     .map_err(serde::de::Error::custom)?;
     Ok(Call::Schedule(Box::new(Booking { schedule, target })))
-}
-
-impl Booked for WorkflowArgs {
-    fn parse_call(object: Value) -> Result<Self, String> {
-        parse::<Self>(object).map_err(|error| error.to_string())
-    }
-
-    fn booking_refusal(&self) -> Option<String> {
-        if self.value.trim().is_empty() {
-            return Some("`arguments.value` is blank".to_owned());
-        }
-        nul_refusal("arguments.value", Some(&self.value))
-            .or_else(|| flag_refusal("arguments.value", &self.value))
-            .or_else(|| nul_refusal("arguments.timeout", self.timeout.as_deref()))
-            .or_else(|| nul_refusal("arguments.give_up", self.give_up.as_deref()))
-            .or_else(|| {
-                self.detach
-                    .then(|| "`arguments.detach`: a fire's run owes its task a report".to_owned())
-            })
-    }
 }
 
 /// How a message reaches its receiver, as `rimz message` sends it bare, with `--steer`, or
@@ -1079,18 +1319,14 @@ pub enum MessageMode {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MessageArgs {
-    /// The receiver: `@handle`, or `@handle#channel` in another channel.
+    /// Receiver: `@handle`, or `@handle#channel` in another channel.
     pub to: String,
-    /// The message, delivered as written.
+    /// Message body, delivered as written.
     pub text: String,
-    /// `park` (default) lands it now or at the next turn boundary, `steer` into the running
-    /// turn, `interrupt` stops the turn and then types it.
+    /// `park` (default) at turn boundary, `steer` mid-turn, `interrupt` stops turn first.
     #[serde(default)]
     pub mode: MessageMode,
-    /// Send to each agent `to` matches, where it matches several.
-    #[serde(default)]
-    pub all: bool,
-    /// Mark the receiver's header as wanting a message back.
+    /// Mark header as wanting a reply.
     #[serde(default)]
     pub reply_wanted: bool,
 }
@@ -1104,25 +1340,10 @@ impl ToolArgs for MessageArgs {
     }
 }
 
-/// A kind of thing a tool starts, as an id names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum StartedKind {
-    Subagent,
-    Agent,
-    Team,
-    Workflow,
-    Schedule,
-    Shell,
-    Watch,
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TasksArgs {
-    /// List only things of this kind.
-    pub kind: Option<StartedKind>,
-    /// Include open steps for workflow runs, and next fire, strikes, and recent runs for schedules.
+    /// Include workflow open steps, and schedule next fire, strikes, and recent runs.
     #[serde(default)]
     pub full: bool,
 }
@@ -1132,9 +1353,9 @@ impl ToolArgs for TasksArgs {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JoinArgs {
-    /// The id `tasks` or a start answered, as `subagent:warm-haven`.
+    /// Task id, e.g. `subagent:warm-haven`.
     pub id: String,
-    /// How long to block (`90s`, `4m`); 4m when absent, at most 9m.
+    /// Block up to this duration (`90s`, `4m`; default `4m`, max `9m`).
     pub timeout: Option<String>,
 }
 
@@ -1143,7 +1364,7 @@ impl ToolArgs for JoinArgs {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StopArgs {
-    /// The id `tasks`, a start, or `ask` answered, as `subagent:warm-haven` or `ask:0123abcd`.
+    /// Task or ask id, e.g. `subagent:warm-haven` or `ask:0123abcd`.
     pub id: String,
 }
 
@@ -1152,7 +1373,7 @@ impl ToolArgs for StopArgs {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskArgs {
-    /// The question in one sentence for your card, which cuts it at 160 characters.
+    /// One-sentence question for your card (truncated at 160 chars).
     pub brief: String,
 }
 
@@ -1168,8 +1389,7 @@ impl ToolArgs for AskArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SelfStopArgs {
-    /// How long to rest before the pane closes (`s`/`m`/`h`/`d`), or `off` to withdraw the
-    /// booking; 3m when absent.
+    /// Idle rest before closing (`s`/`m`/`h`/`d`), or `off` to withdraw (default `3m`).
     pub when_idle: Option<String>,
 }
 
@@ -1178,12 +1398,11 @@ impl ToolArgs for SelfStopArgs {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SelfMoltArgs {
-    /// The new session's first prompt: the path of your molt note, then the task it starts on.
+    /// Successor's first prompt: molt note path and starting task.
     pub prompt: String,
-    /// The profile, model alias, or kind that takes over; your own profile when absent.
+    /// Profile, model alias, or provider kind; defaults to yours.
     pub agent: Option<String>,
-    /// How long this session rests after this turn before it closes (`s`/`m`/`h`/`d`); it
-    /// closes when this turn ends when absent.
+    /// Rest after this turn before closing (`s`/`m`/`h`/`d`); closes at turn end if omitted.
     pub when_idle: Option<String>,
 }
 
@@ -1199,54 +1418,25 @@ impl ToolArgs for SelfMoltArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SelfCompactArgs {
-    /// Replaces the configured compaction brief; an empty string sends the bare command.
-    pub instruction: Option<String>,
-    /// Leave yourself at rest after a compaction that waited for this turn to end.
+    /// Stay idle after a turn-end compaction instead of continuing.
     #[serde(default)]
     pub no_continue: bool,
 }
 
 impl ToolArgs for SelfCompactArgs {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum TuneSetting {
-    KeepWarm,
-    IdleCompact,
-    SmartCompact,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SelfTuneArgs {
-    /// The setting to report or change; absent reports every setting.
-    pub setting: Option<TuneSetting>,
-    /// The new value (`2h`, `120k`, `70%`), `off`, or `reset`; absent reports the setting.
-    pub value: Option<String>,
-}
-
-impl ToolArgs for SelfTuneArgs {
-    fn refusal(&self) -> Option<String> {
-        (self.setting.is_none() && self.value.is_some())
-            .then(|| "a value needs the setting it changes".to_owned())
-    }
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NotesArgs {
-    /// The note's kind, which names its folder (handoff, reflection, ...).
+    /// Note folder (e.g. `handoff`, `reflection`).
     pub kind: String,
-    /// The note's title, which names its file.
+    /// Note filename.
     pub title: String,
-    /// The note's Markdown body.
+    /// Markdown body.
     pub body: Option<String>,
-    /// Read the body from this file instead.
+    /// Read body from this file instead.
     pub file: Option<String>,
-    /// Wrap the body in one fenced code block, for a log or other text.
-    #[serde(default)]
-    pub fence: bool,
-    /// Header keys of your own; RimZ's own keys win.
+    /// Extra header keys (RimZ keys take precedence).
     #[serde(default)]
     pub meta: BTreeMap<String, String>,
 }
@@ -1490,18 +1680,6 @@ fn self_molt_schema() -> Value {
             "notices": array_of(string()),
         }),
         &["agent", "successor_kind", "closes_after_secs", "notices"],
-    )
-}
-
-fn self_tune_schema() -> Value {
-    object(
-        serde_json::json!({
-            "agent": string(),
-            "settings": array_of(any_object()),
-            "keep_warm_while": string(),
-            "budget": any_object(),
-        }),
-        &["agent", "settings"],
     )
 }
 

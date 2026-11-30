@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use super::catalog::{Capability, Purpose, TOOLS, Tool};
 
 /// Every built-in wording file, by its path relative to `tools/`.
-const BUILT_IN: [(&str, &str); 45] = [
+const BUILT_IN: [(&str, &str); 41] = [
     ("instructions.md", include_str!("tools/instructions.md")),
     ("guide.md", include_str!("tools/guide.md")),
     ("tasks.md", include_str!("tools/tasks.md")),
@@ -54,10 +54,6 @@ const BUILT_IN: [(&str, &str); 45] = [
         include_str!("tools/rimz-subagents/subagent.md"),
     ),
     (
-        "rimz-subagents/guides/delegating.md",
-        include_str!("tools/rimz-subagents/guides/delegating.md"),
-    ),
-    (
         "rimz-agents/instructions.md",
         include_str!("tools/rimz-agents/instructions.md"),
     ),
@@ -66,20 +62,12 @@ const BUILT_IN: [(&str, &str); 45] = [
         include_str!("tools/rimz-agents/agent.md"),
     ),
     (
-        "rimz-agents/guides/launching.md",
-        include_str!("tools/rimz-agents/guides/launching.md"),
-    ),
-    (
         "rimz-teams/instructions.md",
         include_str!("tools/rimz-teams/instructions.md"),
     ),
     (
         "rimz-teams/team.md",
         include_str!("tools/rimz-teams/team.md"),
-    ),
-    (
-        "rimz-teams/guides/launching.md",
-        include_str!("tools/rimz-teams/guides/launching.md"),
     ),
     (
         "rimz-workflow/instructions.md",
@@ -133,10 +121,6 @@ const BUILT_IN: [(&str, &str); 45] = [
     (
         "rimz-control/self_compact.md",
         include_str!("tools/rimz-control/self_compact.md"),
-    ),
-    (
-        "rimz-control/self_tune.md",
-        include_str!("tools/rimz-control/self_tune.md"),
     ),
     (
         "rimz-control/self_molt.md",

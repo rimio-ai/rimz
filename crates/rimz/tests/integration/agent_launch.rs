@@ -7580,7 +7580,7 @@ fn explain_shows_the_grant_of_the_launch() {
         ("rimz-ask", "mcp(ask)"),
         (
             "rimz-control",
-            "mcp(self_stop), mcp(self_compact), mcp(self_tune), mcp(self_molt)",
+            "mcp(self_stop), mcp(self_compact), mcp(self_molt)",
         ),
         ("rimz-notes", "mcp(notes)"),
     ];
