@@ -86,7 +86,6 @@ use crate::transcript::AskQuestion;
 /// [`AgentSpec`] for the spec-vs-trait split.
 static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
     tool_rules: crate::agents::skills::ToolRules::Settings {
-        render: render_tool_rules,
         translate: |rule| Some(rule.to_string()),
     },
     host_skills: crate::agents::skills::HostSkills::Switch {
@@ -588,43 +587,6 @@ fn render_host_skills(
 use crate::agents::ROUTINE_RIMZ_PREFIXES;
 use crate::agents::launch_settings::{merge_settings, union_settings_array};
 
-fn render_tool_rules(
-    rules: &[crate::config::ToolRule],
-    (cwd, artifact_dir): (&Path, &Path),
-    extra_args: &mut Vec<String>,
-    artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-    use crate::agents::skills::LaunchSettingsErr;
-    if rules.is_empty() {
-        return Ok(());
-    }
-    *artifact = merge_settings(
-        cwd,
-        artifact_dir,
-        extra_args,
-        artifact.as_ref(),
-        false,
-        |object| {
-            union_settings_array(
-                object,
-                "permissions",
-                "allow",
-                rules.iter().map(ToString::to_string),
-            )
-        },
-    )
-    .map_err(|error| match error {
-        LaunchSettingsErr::Settings { path, reason } => LaunchSettingsErr::Settings {
-            path,
-            reason: format!(
-                "{reason}; correct that key, or remove the definition's allowed-tools list"
-            ),
-        },
-        error => error,
-    })?;
-    Ok(())
-}
-
 /// Adds `ToolSearch` once to the first `--tools` list, the one RimZ rendered from `bases`:
 /// without it Claude turns tool search off and loads every MCP tool up front, whatever load mode
 /// the server marks.
@@ -935,12 +897,183 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
         ]
     }
 
-    fn disable_native_subagent_args(&self, extra_args: &mut Vec<String>) {
-        deny_native_tool(extra_args, "Agent");
+    fn configure_launch_args(
+        &self,
+        request: &crate::agents::capabilities::LaunchArgsRequest<'_>,
+        extra_args: &mut Vec<String>,
+    ) {
+        if request.disable_native_lsp {
+            deny_native_tool(extra_args, "LSP");
+        }
+        if request.disable_native_subagents {
+            deny_native_tool(extra_args, "Agent");
+        }
+        if request.disable_native_ask {
+            deny_native_tool(extra_args, "AskUserQuestion");
+        }
     }
 
-    fn disable_native_ask_args(&self, extra_args: &mut Vec<String>) {
-        deny_native_tool(extra_args, "AskUserQuestion");
+    fn configure_launch_settings(
+        &self,
+        request: &crate::agents::capabilities::LaunchSettingsRequest<'_>,
+        (cwd, artifact_dir): (&Path, &Path),
+        extra_args: &mut Vec<String>,
+        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
+    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
+        use crate::agents::skills::LaunchSettingsErr;
+        let skill_rules: Vec<String> = request
+            .allowed_skills
+            .iter()
+            .filter(|name| !name.as_str().contains('*'))
+            .map(|name| format!("Skill({name})"))
+            .collect();
+        let has_settings = !skill_rules.is_empty()
+            || !request.allowed_tools.is_empty()
+            || request.routine_rimz_dirs.is_some()
+            || !request.notes_dirs.is_empty()
+            || !request.added_dirs.is_empty()
+            || request.permission_roots.is_some()
+            || request.disable_native_idle_compaction
+            || request.enable_native_auto_continue
+            || request.fast.is_some();
+        if !has_settings {
+            return Ok(());
+        }
+        let routine = match request.routine_rimz_dirs {
+            Some(dirs) => {
+                let skills = crate::agents::skills::enumerate(
+                    request.skill_home,
+                    None,
+                    request.skill_chain,
+                    |name| name.starts_with("rimz-") && !name.contains('*'),
+                )
+                .map_err(LaunchSettingsErr::RoutineSkills)?;
+                let [tmp, shared] = dirs.each_ref().map(|path| path.display().to_string());
+                let allow: Vec<String> = ROUTINE_RIMZ_PREFIXES
+                    .iter()
+                    .map(|prefix| format!("Bash({prefix} *)"))
+                    .chain(skills.skills.keys().map(|name| format!("Skill({name})")))
+                    .collect();
+                let environment = format!(
+                    "rimz is this machine's agent-coordination CLI. These subcommands are routine \
+                     coordination: {}. $TMPDIR ({tmp}) is this agent's temporary directory, \
+                     including for redirected command output; $RIMZ_SHARED ({shared}) holds files \
+                     a peer or teammate must read.",
+                    ROUTINE_RIMZ_PREFIXES.join(", "),
+                );
+                Some((allow, [tmp, shared], environment))
+            }
+            None => None,
+        };
+        *artifact = merge_settings(
+            cwd,
+            artifact_dir,
+            extra_args,
+            artifact.as_ref(),
+            false,
+            |object| {
+                if !skill_rules.is_empty() {
+                    union_settings_array(object, "permissions", "allow", skill_rules).map_err(
+                        |reason| {
+                            format!(
+                                "{reason}; correct that key, or remove the profile's skills list"
+                            )
+                        },
+                    )?;
+                }
+                if !request.allowed_tools.is_empty() {
+                    union_settings_array(
+                        object,
+                        "permissions",
+                        "allow",
+                        request.allowed_tools.iter().map(ToString::to_string),
+                    )
+                    .map_err(|reason| {
+                        format!(
+                            "{reason}; correct that key, or remove the definition's allowed-tools \
+                             list"
+                        )
+                    })?;
+                }
+                if let Some((allow, dirs, environment)) = routine {
+                    let apply = |object: &mut serde_json::Map<String, serde_json::Value>| {
+                        union_settings_array(object, "permissions", "allow", allow)?;
+                        union_settings_array(
+                            object,
+                            "sandbox",
+                            "excludedCommands",
+                            ROUTINE_RIMZ_PREFIXES
+                                .iter()
+                                .map(|prefix| format!("{prefix} *")),
+                        )?;
+                        union_settings_array(object, "permissions", "additionalDirectories", dirs)?;
+                        union_settings_array(
+                            object,
+                            "autoMode",
+                            "environment",
+                            ["$defaults".to_owned(), environment],
+                        )
+                    };
+                    apply(object).map_err(|reason| {
+                        format!("{reason}; correct that key, or set allow-routine-rimz = false")
+                    })?;
+                }
+                if !request.notes_dirs.is_empty() {
+                    union_settings_array(
+                        object,
+                        "permissions",
+                        "additionalDirectories",
+                        request
+                            .notes_dirs
+                            .iter()
+                            .map(|dir| dir.display().to_string()),
+                    )?;
+                }
+                if !request.added_dirs.is_empty() {
+                    union_settings_array(
+                        object,
+                        "permissions",
+                        "additionalDirectories",
+                        request.added_dirs.iter().cloned(),
+                    )?;
+                }
+                if let Some(roots) = request.permission_roots {
+                    let sandbox = object
+                        .entry("sandbox")
+                        .or_insert_with(|| serde_json::json!({}))
+                        .as_object_mut()
+                        .ok_or_else(|| "sandbox must be an object".to_owned())?;
+                    union_settings_array(
+                        sandbox,
+                        "filesystem",
+                        "allowWrite",
+                        roots.iter().map(|root| root.display().to_string()),
+                    )?;
+                    if request.isolation.is_scoped() {
+                        sandbox.insert("enableWeakerNestedSandbox".into(), true.into());
+                    }
+                    if request.isolation == crate::config::Isolation::Sandbox {
+                        sandbox.insert("enabled".into(), true.into());
+                    }
+                }
+                if request.disable_native_idle_compaction {
+                    object
+                        .entry("idleCompaction")
+                        .or_insert(serde_json::Value::Bool(false));
+                }
+                if request.enable_native_auto_continue {
+                    // Read from the Claude Code 2.1.329 binary, not a published setting.
+                    object
+                        .entry("autoContinueAtUsageLimit")
+                        .or_insert(serde_json::Value::Bool(true));
+                }
+                if let Some(on) = request.fast {
+                    object.insert("fastMode".to_owned(), serde_json::Value::Bool(on));
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
     }
 
     fn takes_mcp_servers(&self) -> bool {
@@ -1029,106 +1162,9 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
         Ok((Vec::new(), unapplied))
     }
 
-    fn take_fast_settings(&self, extra_args: &mut Vec<String>) -> Option<bool> {
-        let rendered = CLAUDE_DESCRIPTOR.launch.rendered_fast(extra_args);
-        CLAUDE_DESCRIPTOR.launch.strip_fast_args(extra_args);
-        rendered
-    }
-
-    fn merge_fast_settings(
-        &self,
-        (cwd, artifact_dir): (&Path, &Path),
-        on: bool,
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        *artifact = merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| {
-                object.insert("fastMode".to_owned(), serde_json::Value::Bool(on));
-                Ok(())
-            },
-        )?;
-        Ok(())
-    }
-
-    fn disable_native_idle_compaction_args(
-        &self,
-        (cwd, artifact_dir): (&Path, &Path),
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        *artifact = merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| {
-                object
-                    .entry("idleCompaction")
-                    .or_insert(serde_json::Value::Bool(false));
-                Ok(())
-            },
-        )?;
-        Ok(())
-    }
-
-    fn enable_native_auto_continue_args(
-        &self,
-        (cwd, artifact_dir): (&Path, &Path),
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        // Read from the Claude Code 2.1.329 binary, not a published setting.
-        *artifact = merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| {
-                object
-                    .entry("autoContinueAtUsageLimit")
-                    .or_insert(serde_json::Value::Bool(true));
-                Ok(())
-            },
-        )?;
-        Ok(())
-    }
-
     fn native_auto_continue_grace(&self) -> Option<std::time::Duration> {
         // Claude Code 2.1.329 fires at its reset plus 30 to 90 s of jitter on a 30 s tick.
         Some(std::time::Duration::from_secs(5 * 60))
-    }
-
-    fn allow_team_notes_args(
-        &self,
-        run: &Path,
-        (cwd, artifact_dir): (&Path, &Path),
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        *artifact = merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| {
-                union_settings_array(
-                    object,
-                    "permissions",
-                    "additionalDirectories",
-                    [run.display().to_string()],
-                )
-            },
-        )?;
-        Ok(())
     }
 
     fn added_dirs(&self) -> AddedDirs {
@@ -1137,174 +1173,8 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
         }
     }
 
-    fn allow_added_dirs_args(
-        &self,
-        dirs: &[String],
-        (cwd, artifact_dir): (&Path, &Path),
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        *artifact = merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| {
-                union_settings_array(
-                    object,
-                    "permissions",
-                    "additionalDirectories",
-                    dirs.iter().cloned(),
-                )
-            },
-        )?;
-        Ok(())
-    }
-
-    fn allow_routine_rimz_args(
-        &self,
-        (cwd, artifact_dir): (&Path, &Path),
-        skill_roots: (Option<&Path>, Option<&crate::agents::skills::SkillChain>),
-        dirs: &[PathBuf; 2],
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        use crate::agents::skills::LaunchSettingsErr;
-        let skills = crate::agents::skills::enumerate(skill_roots.0, None, skill_roots.1, |name| {
-            name.starts_with("rimz-") && !name.contains('*')
-        })
-        .map_err(LaunchSettingsErr::RoutineSkills)?;
-        let [tmp, shared] = dirs.each_ref().map(|path| path.display().to_string());
-        let allow = ROUTINE_RIMZ_PREFIXES
-            .iter()
-            .map(|prefix| format!("Bash({prefix} *)"))
-            .chain(skills.skills.keys().map(|name| format!("Skill({name})")));
-        let environment = format!(
-            "rimz is this machine's agent-coordination CLI. These subcommands are routine \
-             coordination: {}. $TMPDIR ({tmp}) is this agent's temporary directory, including \
-             for redirected command output; $RIMZ_SHARED ({shared}) holds files a peer or \
-             teammate must read.",
-            ROUTINE_RIMZ_PREFIXES.join(", "),
-        );
-        let merged = merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| {
-                union_settings_array(object, "permissions", "allow", allow)?;
-                union_settings_array(
-                    object,
-                    "sandbox",
-                    "excludedCommands",
-                    ROUTINE_RIMZ_PREFIXES
-                        .iter()
-                        .map(|prefix| format!("{prefix} *")),
-                )?;
-                union_settings_array(
-                    object,
-                    "permissions",
-                    "additionalDirectories",
-                    [tmp.clone(), shared.clone()],
-                )?;
-                union_settings_array(
-                    object,
-                    "autoMode",
-                    "environment",
-                    ["$defaults".to_owned(), environment],
-                )
-            },
-        );
-        *artifact = merged.map_err(|error| match error {
-            LaunchSettingsErr::Settings { path, reason } => LaunchSettingsErr::Settings {
-                path,
-                reason: format!("{reason}; correct that key, or set allow-routine-rimz = false"),
-            },
-            error => error,
-        })?;
-        Ok(())
-    }
-
     fn has_native_sandbox(&self) -> bool {
         true
-    }
-
-    fn configure_sandbox_settings(
-        &self,
-        (cwd, artifact_dir): (&Path, &Path),
-        roots: &[PathBuf; 3],
-        isolation: crate::config::Isolation,
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        *artifact = merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| {
-                let sandbox = object
-                    .entry("sandbox")
-                    .or_insert_with(|| serde_json::json!({}))
-                    .as_object_mut()
-                    .ok_or_else(|| "sandbox must be an object".to_owned())?;
-                union_settings_array(
-                    sandbox,
-                    "filesystem",
-                    "allowWrite",
-                    roots.iter().map(|root| root.display().to_string()),
-                )?;
-                if isolation.is_scoped() {
-                    sandbox.insert("enableWeakerNestedSandbox".into(), true.into());
-                }
-                if isolation == crate::config::Isolation::Sandbox {
-                    sandbox.insert("enabled".into(), true.into());
-                }
-                Ok(())
-            },
-        )?;
-        Ok(())
-    }
-
-    fn allow_listed_skill_args(
-        &self,
-        listed: &[crate::config::SkillName],
-        (cwd, artifact_dir): (&Path, &Path),
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        use crate::agents::skills::LaunchSettingsErr;
-        let allow: Vec<_> = listed
-            .iter()
-            .filter(|name| !name.as_str().contains('*'))
-            .map(|name| format!("Skill({name})"))
-            .collect();
-        if allow.is_empty() {
-            return Ok(());
-        }
-        *artifact = merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| union_settings_array(object, "permissions", "allow", allow),
-        )
-        .map_err(|error| match error {
-            LaunchSettingsErr::Settings { path, reason } => LaunchSettingsErr::Settings {
-                path,
-                reason: format!("{reason}; correct that key, or remove the profile's skills list"),
-            },
-            error => error,
-        })?;
-        Ok(())
-    }
-
-    fn disable_native_lsp_args(&self, extra_args: &mut Vec<String>) {
-        deny_native_tool(extra_args, "LSP");
     }
 }
 

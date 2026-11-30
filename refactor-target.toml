@@ -293,7 +293,6 @@ upward-dependencies = [
 # account::cached_usage_read_at shares cache timestamps with doctor without a CLI codec (+1).
 # SignalSet::ASK_RESOLVED lets adapters declare the Hermes ask-close lifecycle signal (+1).
 # Managed-hook installers share the ingress env names without importing the drainer (+2).
-# LaunchCapability::configure_room_permissions shares host room-root grants with the process compiler (+1).
 # HookInstallOptions carries the machine's routine-command policy into managed install and preview (+1).
 # `AgentState::compacted_since_prompt` gates keep-warm and idle compaction in harness (+1).
 # HookCapability::hook_inherits_env and definition::hook_owner_env restore scrubbed hook runners before path resolution (+2).
@@ -302,14 +301,12 @@ upward-dependencies = [
 # AgentDefinition::context_owner_start shares verified statusline-owner provenance with the CLI (+1).
 # PermissionMode::rank shares the grant order with the supervised child cap (+1).
 # Test fixtures share the native hook trust writer through trust_hook_config_for_test (+1).
-# LaunchCapability::configure_sandbox_settings merges launch-scoped sandbox settings (+1).
 # RaisedAsk, RaisedAskState and CardAlert share enrich-only attention vocabulary (+3).
 # LaunchCapability::has_native_sandbox declares whether sandbox isolation adds a provider flag (+1).
 # LaunchCapability::native_sandbox_overridden names a launch argv that defeats that flag (+1).
 # project_display carries the sidebar's row facts into the agents-owned status ladder.
 # PendingWaitClass (including its re-export) and display_rest_status replace sleeping_over.
 # InstallationCapability::hook_trust_choice adds main's provider hook-consent choice (+1).
-# LaunchCapability::allow_team_notes_args shares the archive run grant with the process compiler (+1).
 # TierUnbuildable, TierPass, TierStamp::moved and TierStamp::passes share move evidence with launch and CLI consumers (+4).
 # AgentSeat preserves solo/team provenance across the lifecycle hook and spending ledger (+1).
 # The session-effort module, record, event, append and decoder cross the hook/ledger boundary (+5).
@@ -382,7 +379,7 @@ upward-dependencies = [
 # AgentState::settleable_permission_since gives refresh callers the one ask that proof can close.
 # LinkMaintenance and ShareReport's launch_warnings/maintenance split launch notices from quiet evidence (+3).
 # pane_title, Seat, Seat::from_launch, short_label and title share pane and tab identity (+5).
-# LaunchCapability::added_dirs, AddedDirs and allow_added_dirs_args expose how a provider takes added dirs (+3).
+# LaunchCapability::added_dirs and AddedDirs expose how a provider takes added dirs.
 # LaunchDirRefusal::Undecided distinguishes a fallback from a saved refusal.
 # LaunchFrontend carries provider frontend placement and extension auto-approval (+1).
 # LaunchCapability::take_frontend finalizes frontend arguments before compilation (+1).
@@ -391,7 +388,6 @@ upward-dependencies = [
 # NotTracked, NotTrackedReason, not_tracked_hooks and untracked_mode_fix share reporting gaps (+4).
 # AgentState::native_compaction shares model-matched display limits with CLI reports and doctor (+1).
 # Variant and its name/args, Runtime and its definition/variant/kind/name, find_runtime and runtime_names share named launch forms (+10).
-# LaunchCapability::disable_native_idle_compaction_args shares launch-local ownership (+1).
 # AgentTune and TuneOverride carry session-scoped settings through the read model (+2).
 # TuneSetting and AgentTune::apply share the typed parse-and-apply boundary (+2).
 # AgentTune keeps override-first runtime policy at the agents boundary.
@@ -409,7 +405,6 @@ upward-dependencies = [
 # AgentState::team_instance is the one reading of a seat's team cohort for every record (+1).
 # PriorTurn and AgentState::prior_turn_for_next carry the turn a limit-refused prompt opened
 # over from the fold to the cache clock's read (+2).
-# LaunchCapability::enable_native_auto_continue_args hands the usage-limit resume to the provider first.
 # ProviderCapacity::window_spent is the subscription-only spent-window test the cache ping reads (+1).
 # ProviderCapacity::login_window_spent rereads it from the shared cache for the ping helper (+1).
 # ProviderCapacity::compaction_blocked and login_compaction_blocked let usable paid extra usage carry
@@ -431,8 +426,8 @@ upward-dependencies = [
 # CodeModeSwitch and CodeModeSwitch::env declare each adapter's code-mode argv, env, or config
 # member beside FastSwitch for the launch env and tool rendering (+2).
 # Toggle, its agents re-export, and Toggle::enabled carry the written on/off/auto of fast and
-# code-mode to its effective value; LaunchSpec::rendered_fast and CodeModeSwitch::exclude_off
-# read and render the off switches (+5).
+# code-mode to its effective value; LaunchSpec::take_fast_settings and CodeModeSwitch::exclude_off
+# read and render the switches.
 # McpLaunch, McpServer, LaunchCapability::{takes_mcp_servers, mcp_server_args} hand RimZ's MCP
 # server and a profile's mcps list to each launch that takes the server (+4).
 # account::{KnownLogin, ACCOUNTS_TTL}, ProviderRecord::known_login and ProviderStatus::at_launch
@@ -466,8 +461,6 @@ upward-dependencies = [
 # HookCapability::queued_hook_payload lets the feed queue a payload cut of unread tool output (+1).
 # AddedDirs and ToolRules::untranslated let launch, validate and supervised readers agree on
 # added-dir and tool-rule handling across kinds (+2).
-# LaunchCapability::fold_permission_settings lets harness compile fold a permission mode's own
-# settings document into the launch's one --settings before other contributions (+1).
 # drop_refused_effort runs only where the launch's final model is known (+1).
 # skills::rimz_skills gives the launch plan and `rimz agents validate` one on-disk inventory of
 # the rimz-* skills (+1).
@@ -481,8 +474,6 @@ upward-dependencies = [
 # foreign_login (decode_hook takes login_env directly).
 # MessageKeys and agents::message_keys give delivery and the budget park each agent's declared
 # key sequences, read by kind (+4).
-# bridge_saved_settings_args carries into the launch's one settings document what the login's
-# saved settings hold and a session document would replace or miss (+1).
 # AgentState::rest_clears_background_shells lets record_provider_rest decide in log order whether a
 # provider rest report empties listed background shells (+1).
 # skills::available_skills exposes full on-disk skill names so `agents validate` checks `skill(x)` (+1).
@@ -565,7 +556,10 @@ upward-dependencies = [
 # delivery premises, and helper recheck (+1).
 # HookCapability::waits_for_hook_reply moves the feed receipt-wait rule onto the adapter seam (+1,
 # offset by removing HookCapability::decode_hook_in -1).
-surface-budget = 1442
+# LaunchCapability::{configure_launch_args, configure_launch_settings} and LaunchArgsRequest /
+# LaunchSettingsRequest replace sixteen single-caller launch methods, and ToolRules::Settings
+# drops RenderToolRules.
+surface-budget = 1430
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -948,11 +942,6 @@ reason = "Launch and definition validation share whether sandbox isolation adds 
 
 [[verdict]]
 kind = "item"
-key = "agents::capabilities::LaunchCapability::configure_sandbox_settings"
-reason = "The process compiler delegates provider-native sandbox settings through the existing private settings-artifact merge."
-
-[[verdict]]
-kind = "item"
 key = "agents::definition::AgentDefinition::context_owner_start"
 reason = "Statusline persistence needs the checked owner's start without exposing private process-start readers or reading process state in store code."
 
@@ -973,11 +962,6 @@ reason = "CLI install, preview and upgrade checks pass machine policy without ad
 
 [[verdict]]
 kind = "item"
-key = "agents::capabilities::LaunchCapability::configure_room_permissions"
-reason = "The process compiler delegates provider-native host room permission profiles to the adapter."
-
-[[verdict]]
-kind = "item"
 key = "agents::capabilities::LaunchCapability::added_dirs"
 reason = "Supervised entry selects the non-trusting fallback only for AddedDirs::FileAccess, launch inspection and the supervised launcher warn for the other two answers, and launch reminders take the unloaded-file wording from it."
 
@@ -985,11 +969,6 @@ reason = "Supervised entry selects the non-trusting fallback only for AddedDirs:
 kind = "item"
 key = "agents::capabilities::LaunchCapability::native_sandbox_overridden"
 reason = "Launch inspection and definition validation share whether a launch argv defeats the provider-native sandbox."
-
-[[verdict]]
-kind = "item"
-key = "agents::capabilities::LaunchCapability::allow_added_dirs_args"
-reason = "Launch compilation delegates non-trusting additional-directory settings to the provider."
 
 [[verdict]]
 kind = "item"
@@ -6117,8 +6096,6 @@ allowed-dependencies = [
     "ids",
     # A subagent child's served capabilities drop the capability that launches subagents.
     "mcp::catalog",
-    # The provider-env compiler sets or clears the launch's MCP selection variables.
-    "mcp::launch_env",
     "proc",
     "sandbox",
     "trust",
@@ -7675,7 +7652,7 @@ reason = "Drop for FramedTransport stops the child app-server (stop_child) on ev
 
 [[verdict]]
 kind = "item"
-key = "agents::adapters::codex::CodexAdapter::configure_room_permissions"
+key = "agents::adapters::codex::configure_room_permissions"
 reason = "Permission precedence reads argv first, then the config layers key-first, and abstains on a malformed selection so the host's native sandbox and network choices survive (2eb6e0973, 44dd32518); each grant takes a different Codex argv form, so the ladder is the policy (pass 33g)."
 
 [[verdict]]
@@ -13127,11 +13104,6 @@ reason = "Launch, prompt-submit and team inspection list archived memory indepen
 kind = "item"
 key = "harness::scratch::run_dir"
 reason = "Registration, board writers and launch grants share the read-only current-room run check."
-
-[[verdict]]
-kind = "item"
-key = "agents::capabilities::LaunchCapability::allow_team_notes_args"
-reason = "The process compiler grants each notes folder (the checkout's team run and the home-wide note store) through a provider-neutral, default-noop capability."
 
 [[verdict]]
 kind = "item"

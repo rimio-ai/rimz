@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::agents::launch_settings::{merge_settings, union_settings_array};
-use crate::agents::skills::{LaunchSettingsArtifact, LaunchSettingsErr};
+use crate::agents::launch_settings::union_settings_array;
 use crate::agents::{FolderTrust, FolderTrustGap, FolderTrustPreview};
 use crate::worktree::LinkedWorktree;
 
@@ -67,14 +66,13 @@ pub(super) fn folder_trust(
 /// Carry saved login settings into the launch's one settings document: union the saved
 /// `trustedWorkspaces` and `cwd` when `cwd` is trusted only by inheritance, and union the saved
 /// `permissions.allow` rules unconditionally so a session allow list keeps them. A settings file
-/// agy cannot read leaves argv alone, so agy asks itself and folder-trust preflight reports the
-/// repair.
-pub(super) fn bridge(
+/// agy cannot read leaves the object alone, so agy asks itself and folder-trust preflight reports
+/// the repair.
+pub(super) fn apply_bridge(
     login_env: &BTreeMap<String, String>,
-    (cwd, artifact_dir): (&Path, &Path),
-    extra_args: &mut Vec<String>,
-    artifact: &mut Option<LaunchSettingsArtifact>,
-) -> Result<(), LaunchSettingsErr> {
+    cwd: &Path,
+    object: &mut Map<String, Value>,
+) -> Result<(), String> {
     let Ok((_, saved)) = read(login_env) else {
         return Ok(());
     };
@@ -83,34 +81,23 @@ pub(super) fn bridge(
     if !bridge_trust && saved.allow.is_empty() {
         return Ok(());
     }
-    let launch_dirs = bridge_trust
-        .then(|| [cwd.to_path_buf(), canonical(cwd)].map(|dir| dir.display().to_string()));
-    *artifact = merge_settings(
-        cwd,
-        artifact_dir,
-        extra_args,
-        artifact.as_ref(),
-        false,
-        |object| {
-            if let Some(launch_dirs) = launch_dirs {
-                let list = object
-                    .entry(TRUSTED)
-                    .or_insert_with(|| Value::Array(Vec::new()))
-                    .as_array_mut()
-                    .ok_or_else(|| format!("{TRUSTED} must be an array"))?;
-                for entry in saved.entries.into_iter().chain(launch_dirs) {
-                    let entry = Value::String(entry);
-                    if !list.contains(&entry) {
-                        list.push(entry);
-                    }
-                }
+    if bridge_trust {
+        let launch_dirs = [cwd.to_path_buf(), canonical(cwd)].map(|dir| dir.display().to_string());
+        let list = object
+            .entry(TRUSTED)
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| format!("{TRUSTED} must be an array"))?;
+        for entry in saved.entries.into_iter().chain(launch_dirs) {
+            let entry = Value::String(entry);
+            if !list.contains(&entry) {
+                list.push(entry);
             }
-            if !saved.allow.is_empty() {
-                union_settings_array(object, "permissions", "allow", saved.allow)?;
-            }
-            Ok(())
-        },
-    )?;
+        }
+    }
+    if !saved.allow.is_empty() {
+        union_settings_array(object, "permissions", "allow", saved.allow)?;
+    }
     Ok(())
 }
 

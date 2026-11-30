@@ -235,6 +235,77 @@ pub struct McpServer {
     pub env_names: std::collections::BTreeSet<String>,
 }
 
+/// Pre-view launch-argument policy passed to [`LaunchCapability::configure_launch_args`].
+pub struct LaunchArgsRequest<'a> {
+    pub disable_native_lsp: bool,
+    pub disable_native_subagents: bool,
+    pub disable_native_ask: bool,
+    pub disable_native_sandbox: bool,
+    pub login_env: &'a BTreeMap<String, String>,
+    pub cwd: &'a Path,
+    pub main_root: Option<&'a Path>,
+    /// Room roots (state, runtime, shared) on a real launch; `None` on preflight.
+    pub permission_roots: Option<&'a [PathBuf]>,
+    pub added_dirs: &'a [String],
+    pub isolation: crate::config::Isolation,
+}
+
+#[cfg(test)]
+impl<'a> LaunchArgsRequest<'a> {
+    pub(crate) fn empty(cwd: &'a Path, login_env: &'a BTreeMap<String, String>) -> Self {
+        Self {
+            disable_native_lsp: false,
+            disable_native_subagents: false,
+            disable_native_ask: false,
+            disable_native_sandbox: false,
+            login_env,
+            cwd,
+            main_root: None,
+            permission_roots: None,
+            added_dirs: &[],
+            isolation: crate::config::Isolation::Host,
+        }
+    }
+}
+
+/// Post-view launch-settings policy passed to [`LaunchCapability::configure_launch_settings`].
+pub struct LaunchSettingsRequest<'a> {
+    pub login_env: &'a BTreeMap<String, String>,
+    pub allowed_skills: &'a [crate::config::SkillName],
+    pub allowed_tools: &'a [crate::config::ToolRule],
+    pub routine_rimz_dirs: Option<&'a [PathBuf; 2]>,
+    pub skill_home: Option<&'a Path>,
+    pub skill_chain: Option<&'a super::skills::SkillChain>,
+    pub notes_dirs: &'a [&'a Path],
+    pub added_dirs: &'a [String],
+    pub permission_roots: Option<&'a [PathBuf; 3]>,
+    pub isolation: crate::config::Isolation,
+    pub disable_native_idle_compaction: bool,
+    pub enable_native_auto_continue: bool,
+    pub fast: Option<bool>,
+}
+
+#[cfg(test)]
+impl<'a> LaunchSettingsRequest<'a> {
+    pub(crate) fn empty(login_env: &'a BTreeMap<String, String>) -> Self {
+        Self {
+            login_env,
+            allowed_skills: &[],
+            allowed_tools: &[],
+            routine_rimz_dirs: None,
+            skill_home: None,
+            skill_chain: None,
+            notes_dirs: &[],
+            added_dirs: &[],
+            permission_roots: None,
+            isolation: crate::config::Isolation::Host,
+            disable_native_idle_compaction: false,
+            enable_native_auto_continue: false,
+            fast: None,
+        }
+    }
+}
+
 /// What a launch decided that a provider's final environment edit reads
 /// ([`LaunchCapability::finalize_launch_env`]).
 pub struct LaunchEnvEdit<'a> {
@@ -933,22 +1004,24 @@ pub trait LaunchCapability: CoreCapability {
         Vec::new()
     }
 
-    /// Disable provider-native delegation for children and launches offered
-    /// RimZ delegation through a callable skill and an available catalog.
-    /// The default leaves argv unchanged for providers without a verified
-    /// native restriction.
-    fn disable_native_subagent_args(&self, _extra_args: &mut Vec<String>) {}
-
-    /// Disable the provider's own question tool on a launched subagent or a team seat beside the
-    /// leader. The default leaves argv unchanged for providers without a verified native switch.
-    fn disable_native_ask_args(&self, _extra_args: &mut Vec<String>) {}
-
-    /// Add launch-scoped permissions for routine RimZ coordination, where supported.
-    fn allow_routine_rimz_args(
+    /// Apply launch-scoped argv switches before the host-skill view runs: native tool denials
+    /// (LSP, subagents, ask), nested-sandbox disablement, room-root argv grants, and
+    /// provider-native sandbox or workspace-directory flags. The default leaves argv unchanged.
+    fn configure_launch_args(
         &self,
+        _request: &LaunchArgsRequest<'_>,
+        _extra_args: &mut Vec<String>,
+    ) {
+    }
+
+    /// Merge post-view launch-scoped settings into the launch's one settings document (mode pins,
+    /// listed skills, tool rules, routine RimZ permissions, saved-settings bridge, notes folders,
+    /// added directories, sandbox settings, idle compaction, auto-continue, and peeled fast mode).
+    /// The default leaves argv and the artifact untouched.
+    fn configure_launch_settings(
+        &self,
+        _request: &LaunchSettingsRequest<'_>,
         _paths: (&Path, &Path),
-        _skill_roots: (Option<&Path>, Option<&super::skills::SkillChain>),
-        _dirs: &[std::path::PathBuf; 2],
         _extra_args: &mut Vec<String>,
         _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
     ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
@@ -1026,64 +1099,9 @@ pub trait LaunchCapability: CoreCapability {
         Ok((Vec::new(), Vec::new()))
     }
 
-    /// Grant native file access to a notes folder (the checkout's team notes run, or the
-    /// home-wide note store), where supported.
-    fn allow_team_notes_args(
-        &self,
-        _run: &Path,
-        _paths: (&Path, &Path),
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
-    }
-
     /// How this provider takes the directories a launch adds.
     fn added_dirs(&self) -> AddedDirs {
         AddedDirs::Unsupported
-    }
-
-    /// Grant file access through launch settings, independent of routine RimZ permissions.
-    fn allow_added_dirs_args(
-        &self,
-        _dirs: &[String],
-        _paths: (&Path, &Path),
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
-    }
-
-    /// Allow invoking profile-listed skills without a provider permission prompt.
-    fn allow_listed_skill_args(
-        &self,
-        _listed: &[crate::config::SkillName],
-        _paths: (&Path, &Path),
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
-    }
-
-    /// Disable provider-native idle compaction unless launch settings explicitly choose a value.
-    fn disable_native_idle_compaction_args(
-        &self,
-        _paths: (&Path, &Path),
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
-    }
-
-    /// Turn on the provider's own resume at a usage-limit reset unless launch settings explicitly
-    /// choose a value, so the provider resumes first and RimZ's auto-continue is the fallback.
-    fn enable_native_auto_continue_args(
-        &self,
-        _paths: (&Path, &Path),
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
     }
 
     /// How long after a usage-limit reset the provider's own resume can take to open its turn,
@@ -1092,59 +1110,6 @@ pub trait LaunchCapability: CoreCapability {
     fn native_auto_continue_grace(&self) -> Option<std::time::Duration> {
         None
     }
-
-    /// Take a fast switch that belongs inside the provider's settings document
-    /// out of launch argv, reporting which one was there, on or off. The process
-    /// compiler merges it back through [`Self::merge_fast_settings`] after
-    /// every other settings mutation, so the launch still carries one
-    /// settings document. The default leaves argv alone: a provider whose fast
-    /// switch is plain argv keeps it where it was rendered.
-    fn take_fast_settings(&self, _extra_args: &mut Vec<String>) -> Option<bool> {
-        None
-    }
-
-    /// Merge the fast member taken by [`Self::take_fast_settings`], on or off, into the
-    /// launch's settings document.
-    fn merge_fast_settings(
-        &self,
-        _paths: (&Path, &Path),
-        _on: bool,
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
-    }
-
-    /// Fold a permission mode's own settings document, which the mode's arguments carry as a
-    /// `--settings` of their own, into the launch's one settings document. The launch calls it
-    /// after the host-skill view and before every other settings contribution, so an adapter
-    /// whose host-skill view merges settings cannot rely on the fold running first. The default
-    /// leaves argv alone.
-    fn fold_permission_settings(
-        &self,
-        _paths: (&Path, &Path),
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
-    }
-
-    /// Carry into the launch's one settings document what the login's saved settings hold and a
-    /// session document would replace or miss (such as inherited folder trust and saved allow
-    /// rules). The default leaves argv alone.
-    fn bridge_saved_settings_args(
-        &self,
-        _login_env: &BTreeMap<String, String>,
-        _paths: (&Path, &Path),
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
-    }
-
-    /// Switch off a provider sandbox that cannot nest under scoped isolation.
-    /// Approval flags stay as the mode set them; other providers keep their sandbox.
-    fn disable_native_sandbox_args(&self, _extra_args: &mut Vec<String>) {}
 
     /// Whether sandbox isolation maps to a provider-native sandbox switch.
     fn has_native_sandbox(&self) -> bool {
@@ -1156,36 +1121,6 @@ pub trait LaunchCapability: CoreCapability {
     fn native_sandbox_overridden(&self, _argv: &[String]) -> bool {
         false
     }
-
-    /// Grant an agent write access to its own room's roots (state, runtime, and shared runtime)
-    /// through argv, plus any provider-native sandbox flags.
-    fn configure_room_permissions(
-        &self,
-        _extra_args: &mut Vec<String>,
-        _login_env: &BTreeMap<String, String>,
-        _paths: (&Path, Option<&Path>),
-        _roots: &[PathBuf],
-        _isolation: crate::config::Isolation,
-    ) {
-    }
-
-    /// Grant an agent write access to its own room's roots (state, runtime, and shared runtime)
-    /// and any provider-specific sandbox read access (such as Antigravity's checkout common Git
-    /// directory) through its one settings document, covering both the provider's command sandbox
-    /// and its native file rules.
-    fn configure_sandbox_settings(
-        &self,
-        _paths: (&Path, &Path),
-        _roots: &[PathBuf; 3],
-        _isolation: crate::config::Isolation,
-        _extra_args: &mut Vec<String>,
-        _artifact: &mut Option<super::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), super::skills::LaunchSettingsErr> {
-        Ok(())
-    }
-
-    /// Disable private language servers when RimZ owns the checkout's servers.
-    fn disable_native_lsp_args(&self, _extra_args: &mut Vec<String>) {}
 
     /// Provider channel for additive launch-scoped system or developer text.
     /// The default leaves callers to deliver the text through the user prompt.

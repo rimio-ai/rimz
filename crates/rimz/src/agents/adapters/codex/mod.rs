@@ -1375,51 +1375,59 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
         })
     }
 
-    fn disable_native_subagent_args(&self, extra_args: &mut Vec<String>) {
-        for key in ["agents.enabled", "features.multi_agent_v2"] {
-            crate::agents::PresetArgMatcher::ConfigKey {
-                flags: vec!["-c".to_owned(), "--config".to_owned()],
-                key: key.to_owned(),
+    fn configure_launch_args(
+        &self,
+        request: &crate::agents::capabilities::LaunchArgsRequest<'_>,
+        extra_args: &mut Vec<String>,
+    ) {
+        let disable_feature = |extra_args: &mut Vec<String>, keys: &[&str], feature: &str| {
+            for key in keys {
+                crate::agents::PresetArgMatcher::ConfigKey {
+                    flags: vec!["-c".to_owned(), "--config".to_owned()],
+                    key: (*key).to_owned(),
+                }
+                .remove_occurrences(extra_args);
             }
-            .remove_occurrences(extra_args);
-        }
-        let enables = crate::agents::PresetArgMatcher::Flag(vec!["--enable".to_owned()]);
-        for occurrence in enables.occurrences(extra_args).iter().rev() {
-            if occurrence.value == "multi_agent_v2" {
-                extra_args.drain(occurrence.argv_range.clone());
+            let enables = crate::agents::PresetArgMatcher::Flag(vec!["--enable".to_owned()]);
+            for occurrence in enables.occurrences(extra_args).iter().rev() {
+                if occurrence.value == feature {
+                    extra_args.drain(occurrence.argv_range.clone());
+                }
             }
-        }
-        extra_args.extend(
-            [
-                "-c",
-                "agents.enabled=false",
-                "-c",
-                "features.multi_agent_v2=false",
-            ]
-            .map(str::to_owned),
-        );
-    }
-
-    fn disable_native_ask_args(&self, extra_args: &mut Vec<String>) {
-        const KEYS: [&str; 2] = [
-            "features.default_mode_request_user_input",
-            "tools.experimental_request_user_input.enabled",
-        ];
-        for key in KEYS {
-            crate::agents::PresetArgMatcher::ConfigKey {
-                flags: vec!["-c".to_owned(), "--config".to_owned()],
-                key: key.to_owned(),
+            for key in keys {
+                extra_args.extend(["-c".to_owned(), format!("{key}=false")]);
             }
-            .remove_occurrences(extra_args);
+        };
+        if request.disable_native_subagents {
+            disable_feature(
+                extra_args,
+                &["agents.enabled", "features.multi_agent_v2"],
+                "multi_agent_v2",
+            );
         }
-        let enables = crate::agents::PresetArgMatcher::Flag(vec!["--enable".to_owned()]);
-        for occurrence in enables.occurrences(extra_args).iter().rev() {
-            if occurrence.value == "default_mode_request_user_input" {
-                extra_args.drain(occurrence.argv_range.clone());
-            }
+        if request.disable_native_ask {
+            disable_feature(
+                extra_args,
+                &[
+                    "features.default_mode_request_user_input",
+                    "tools.experimental_request_user_input.enabled",
+                ],
+                "default_mode_request_user_input",
+            );
         }
-        for key in KEYS {
-            extra_args.extend(["-c".to_owned(), format!("{key}=false")]);
+        if let Some(roots) = request.permission_roots {
+            let roots = roots
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(request.added_dirs.iter().map(Path::new));
+            configure_room_permissions(
+                extra_args,
+                request.login_env,
+                request.cwd,
+                request.main_root,
+                roots,
+                request.isolation,
+            );
         }
     }
 
@@ -1553,156 +1561,154 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
         true
     }
 
-    fn configure_room_permissions(
-        &self,
-        extra_args: &mut Vec<String>,
-        login_env: &BTreeMap<String, String>,
-        (cwd, main_root): (&Path, Option<&Path>),
-        roots: &[PathBuf],
-        isolation: crate::config::Isolation,
-    ) {
-        enum Selection {
-            Legacy(Option<toml::Value>),
-            Profile(toml::Value),
-        }
-
-        if extra_args
-            .iter()
-            .any(|arg| arg == "--dangerously-bypass-approvals-and-sandbox" || arg == "--yolo")
-        {
-            return;
-        }
-        let flag_value = |flags: &[&str]| {
-            crate::agents::PresetArgMatcher::Flag(
-                flags.iter().map(|flag| (*flag).to_owned()).collect(),
-            )
-            .occurrences(extra_args)
-            .last()
-            .map(|entry| entry.value.clone())
-        };
-        let config_value = |key: &str| {
-            crate::agents::PresetArgMatcher::ConfigKey {
-                flags: vec!["-c".to_owned(), "--config".to_owned()],
-                key: key.to_owned(),
-            }
-            .occurrences(extra_args)
-            .last()
-            .map(|entry| {
-                entry
-                    .value
-                    .parse::<toml::Value>()
-                    .unwrap_or_else(|_| toml::Value::String(entry.value.clone()))
-            })
-        };
-        let config = AccountConfig::read(extra_args, login_env);
-        let config_path = config.path;
-        let base = config.base.unwrap_or_default();
-        let profile = config.profile.unwrap_or_default();
-        let markers = config_value("project_root_markers").or_else(|| {
-            profile
-                .get("project_root_markers")
-                .or_else(|| base.get("project_root_markers"))
-                .cloned()
-        });
-        let projects = project_permission_layers(
-            cwd,
-            main_root,
-            config_path.as_deref().and_then(Path::parent),
-            &base,
-            &profile,
-            markers,
-        );
-        let layers = || projects.iter().rev().chain([&profile, &base]);
-        let setting = |key: &str| layers().find_map(|config| config.get(key));
-        let selection = if let Some(mode) = flag_value(&["--sandbox", "-s"]) {
-            Selection::Legacy(Some(toml::Value::String(mode)))
-        } else if let Some(profile) = config_value("default_permissions") {
-            Selection::Profile(profile)
-        } else if let Some(mode) = config_value("sandbox_mode") {
-            Selection::Legacy(Some(mode))
-        } else if extra_args
-            .iter()
-            .any(|arg| arg == "--approve-for-me" || arg == "--not-so-yolo")
-        {
-            Selection::Legacy(Some(toml::Value::String("workspace-write".to_owned())))
-        } else if let Some(profile) = setting("default_permissions") {
-            Selection::Profile(profile.clone())
-        } else {
-            Selection::Legacy(setting("sandbox_mode").cloned())
-        };
-        let user_roots = config_value("sandbox_workspace_write.writable_roots").or_else(|| {
-            layers()
-                .find_map(|config| config.get("sandbox_workspace_write")?.get("writable_roots"))
-                .cloned()
-        });
-        if isolation == crate::config::Isolation::Sandbox
-            && matches!(&selection, Selection::Legacy(None))
-        {
-            extra_args.extend(["--sandbox".into(), "workspace-write".into()]);
-        }
-        match selection {
-            Selection::Legacy(mode) => {
-                if mode
-                    .as_ref()
-                    .is_some_and(|mode| mode.as_str() != Some("workspace-write"))
-                {
-                    return;
-                }
-                let mut writable_roots = toml_edit::Array::new();
-                if let Some(user_roots) = user_roots {
-                    let Some(user_roots) = user_roots.as_array() else {
-                        return;
-                    };
-                    for root in user_roots {
-                        let Some(root) = root.as_str() else {
-                            return;
-                        };
-                        writable_roots.push(root);
-                    }
-                }
-                for root in roots {
-                    writable_roots.push(root.to_string_lossy().into_owned());
-                }
-                extra_args.extend([
-                    "-c".to_owned(),
-                    format!("sandbox_workspace_write.writable_roots={writable_roots}"),
-                ]);
-            }
-            Selection::Profile(profile) => {
-                let Some(profile) = profile.as_str() else {
-                    return;
-                };
-                if profile == ":workspace" {
-                    for root in roots {
-                        extra_args
-                            .extend(["--add-dir".to_owned(), root.to_string_lossy().into_owned()]);
-                    }
-                    return;
-                }
-                // Codex splits a `-c` key on `.` without unquoting, so only a
-                // bare TOML key addresses the user's profile; built-ins (`:`) are not bare.
-                let bare_key = !profile.is_empty()
-                    && profile
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-                if !bare_key {
-                    return;
-                }
-                let mut workspace_roots = toml_edit::InlineTable::new();
-                for root in roots {
-                    workspace_roots.insert(root.to_string_lossy().into_owned(), true.into());
-                }
-                extra_args.extend([
-                    "-c".to_owned(),
-                    format!("permissions.{profile}.workspace_roots={workspace_roots}"),
-                ]);
-            }
-        }
-    }
-
     fn added_dirs(&self) -> AddedDirs {
         AddedDirs::FileAccess {
             unloaded: ".codex config, hooks, and AGENTS.md",
+        }
+    }
+}
+
+fn configure_room_permissions<'a>(
+    extra_args: &mut Vec<String>,
+    login_env: &BTreeMap<String, String>,
+    cwd: &Path,
+    main_root: Option<&Path>,
+    roots: impl IntoIterator<Item = &'a Path>,
+    isolation: crate::config::Isolation,
+) {
+    enum Selection {
+        Legacy(Option<toml::Value>),
+        Profile(toml::Value),
+    }
+
+    if extra_args
+        .iter()
+        .any(|arg| arg == "--dangerously-bypass-approvals-and-sandbox" || arg == "--yolo")
+    {
+        return;
+    }
+    let flag_value = |flags: &[&str]| {
+        crate::agents::PresetArgMatcher::Flag(flags.iter().map(|flag| (*flag).to_owned()).collect())
+            .occurrences(extra_args)
+            .last()
+            .map(|entry| entry.value.clone())
+    };
+    let config_value = |key: &str| {
+        crate::agents::PresetArgMatcher::ConfigKey {
+            flags: vec!["-c".to_owned(), "--config".to_owned()],
+            key: key.to_owned(),
+        }
+        .occurrences(extra_args)
+        .last()
+        .map(|entry| {
+            entry
+                .value
+                .parse::<toml::Value>()
+                .unwrap_or_else(|_| toml::Value::String(entry.value.clone()))
+        })
+    };
+    let config = AccountConfig::read(extra_args, login_env);
+    let config_path = config.path;
+    let base = config.base.unwrap_or_default();
+    let profile = config.profile.unwrap_or_default();
+    let markers = config_value("project_root_markers").or_else(|| {
+        profile
+            .get("project_root_markers")
+            .or_else(|| base.get("project_root_markers"))
+            .cloned()
+    });
+    let projects = project_permission_layers(
+        cwd,
+        main_root,
+        config_path.as_deref().and_then(Path::parent),
+        &base,
+        &profile,
+        markers,
+    );
+    let layers = || projects.iter().rev().chain([&profile, &base]);
+    let setting = |key: &str| layers().find_map(|config| config.get(key));
+    let selection = if let Some(mode) = flag_value(&["--sandbox", "-s"]) {
+        Selection::Legacy(Some(toml::Value::String(mode)))
+    } else if let Some(profile) = config_value("default_permissions") {
+        Selection::Profile(profile)
+    } else if let Some(mode) = config_value("sandbox_mode") {
+        Selection::Legacy(Some(mode))
+    } else if extra_args
+        .iter()
+        .any(|arg| arg == "--approve-for-me" || arg == "--not-so-yolo")
+    {
+        Selection::Legacy(Some(toml::Value::String("workspace-write".to_owned())))
+    } else if let Some(profile) = setting("default_permissions") {
+        Selection::Profile(profile.clone())
+    } else {
+        Selection::Legacy(setting("sandbox_mode").cloned())
+    };
+    let user_roots = config_value("sandbox_workspace_write.writable_roots").or_else(|| {
+        layers()
+            .find_map(|config| config.get("sandbox_workspace_write")?.get("writable_roots"))
+            .cloned()
+    });
+    if isolation == crate::config::Isolation::Sandbox
+        && matches!(&selection, Selection::Legacy(None))
+    {
+        extra_args.extend(["--sandbox".into(), "workspace-write".into()]);
+    }
+    match selection {
+        Selection::Legacy(mode) => {
+            if mode
+                .as_ref()
+                .is_some_and(|mode| mode.as_str() != Some("workspace-write"))
+            {
+                return;
+            }
+            let mut writable_roots = toml_edit::Array::new();
+            if let Some(user_roots) = user_roots {
+                let Some(user_roots) = user_roots.as_array() else {
+                    return;
+                };
+                for root in user_roots {
+                    let Some(root) = root.as_str() else {
+                        return;
+                    };
+                    writable_roots.push(root);
+                }
+            }
+            for root in roots {
+                writable_roots.push(root.to_string_lossy().into_owned());
+            }
+            extra_args.extend([
+                "-c".to_owned(),
+                format!("sandbox_workspace_write.writable_roots={writable_roots}"),
+            ]);
+        }
+        Selection::Profile(profile) => {
+            let Some(profile) = profile.as_str() else {
+                return;
+            };
+            if profile == ":workspace" {
+                for root in roots {
+                    extra_args
+                        .extend(["--add-dir".to_owned(), root.to_string_lossy().into_owned()]);
+                }
+                return;
+            }
+            // Codex splits a `-c` key on `.` without unquoting, so only a
+            // bare TOML key addresses the user's profile; built-ins (`:`) are not bare.
+            let bare_key = !profile.is_empty()
+                && profile
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if !bare_key {
+                return;
+            }
+            let mut workspace_roots = toml_edit::InlineTable::new();
+            for root in roots {
+                workspace_roots.insert(root.to_string_lossy().into_owned(), true.into());
+            }
+            extra_args.extend([
+                "-c".to_owned(),
+                format!("permissions.{profile}.workspace_roots={workspace_roots}"),
+            ]);
         }
     }
 }

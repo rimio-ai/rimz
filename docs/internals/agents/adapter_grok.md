@@ -190,5 +190,5 @@ Two kinds of transcript would count a turn twice, and every spend path skips bot
 - Child usage that lands after the parent's prompt closed reaches only Grok's session ledger, never a parent `turn_completed`, so fleet spend undercounts it.
 - Cache writes are folded into fresh input. `inputTokens` also includes `cacheCreationTokens`, but the Responses backend reports that bucket as zero and per-model rows omit it, so RimZ keeps only the cache-read split.
 - Plan launches and `--no-subagents` are unwired. Plan has no mapped launch flag, and Grok honours `--no-subagents` only in the TUI, not in headless runs.
-- No shared-server ownership. The adapter has no verified switch to suppress Grok's native language servers, so `disable_native_lsp_args` keeps its no-op default, and configuring [shared servers](../lsp.md) leaves Grok's own servers running.
+- No shared-server ownership. The adapter has no verified switch to suppress Grok's native language servers, so `LaunchCapability::configure_launch_args` keeps its no-op default, and configuring [shared servers](../lsp.md) leaves Grok's own servers running.
 - Background parking, remote control, and ACP structured answers have no native signal. Human answers stay in Grok's pane.

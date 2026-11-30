@@ -333,10 +333,9 @@ pub enum HostSkills {
 #[derive(Clone, Copy, Debug)]
 pub enum ToolRules {
     Unsupported,
-    /// `translate` is one rule in the provider's grammar, `None` where it has none; `render`
-    /// merges the translated rules into the launch's settings document.
+    /// `translate` is one rule in the provider's grammar, `None` where it has none; adapters
+    /// merge translated rules inside `LaunchCapability::configure_launch_settings`.
     Settings {
-        render: RenderToolRules,
         translate: fn(&crate::config::ToolRule) -> Option<String>,
     },
 }
@@ -347,20 +346,13 @@ impl ToolRules {
     pub fn untranslated(self, rules: &[crate::config::ToolRule]) -> Vec<&crate::config::ToolRule> {
         match self {
             Self::Unsupported => Vec::new(),
-            Self::Settings { translate, .. } => rules
+            Self::Settings { translate } => rules
                 .iter()
                 .filter(|rule| translate(rule).is_none())
                 .collect(),
         }
     }
 }
-
-type RenderToolRules = fn(
-    &[crate::config::ToolRule],
-    (&Path, &Path),
-    &mut Vec<String>,
-    &mut Option<LaunchSettingsArtifact>,
-) -> Result<(), LaunchSettingsErr>;
 
 /// Publication path, settings, and original source path for chained-merge diagnostics.
 pub(crate) type LaunchSettingsArtifact = (PathBuf, serde_json::Value, PathBuf);

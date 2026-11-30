@@ -1,6 +1,9 @@
 use super::*;
 use crate::agents::ManagedIntegration as _;
-use crate::agents::testkit::{hook_lifecycle, hook_observation, hook_output, hook_signal};
+use crate::agents::capabilities::{LaunchArgsRequest, LaunchSettingsRequest};
+use crate::agents::testkit::{
+    EMPTY_ENV, hook_lifecycle, hook_observation, hook_output, hook_signal,
+};
 use crate::agents::{
     AgentStatus, LocalSessionObservation, LocalSessionProjection, LocalSessionState, PriceBook,
     StatusLineChange, TranscriptRole, TurnPhase,
@@ -7278,6 +7281,23 @@ fn allowed_tools_translate_row_by_row_and_leave_the_rest_out() {
     assert_eq!(actual, expected);
 }
 
+fn agy_settings<'a>(
+    paths: (&Path, &Path),
+    args: &mut Vec<String>,
+    artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
+    set: impl FnOnce(&mut LaunchSettingsRequest<'a>),
+) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
+    let mut request = LaunchSettingsRequest::empty(&EMPTY_ENV);
+    set(&mut request);
+    AntigravityAdapter.configure_launch_settings(&request, paths, args, artifact)
+}
+
+fn agy_args<'a>(args: &mut Vec<String>, set: impl FnOnce(&mut LaunchArgsRequest<'a>)) {
+    let mut request = LaunchArgsRequest::empty(Path::new("/workspace/project"), &EMPTY_ENV);
+    set(&mut request);
+    AntigravityAdapter.configure_launch_args(&request, args);
+}
+
 #[test]
 fn allowed_tools_merge_into_the_one_settings_document() {
     let root = tempfile::tempdir().unwrap();
@@ -7293,27 +7313,34 @@ fn allowed_tools_merge_into_the_one_settings_document() {
             .map(|pair| pair[1].clone())
             .collect()
     };
+    let apply = |allowed_tools, args: &mut Vec<String>, artifact: &mut _| {
+        agy_settings(paths, args, artifact, |r| r.allowed_tools = allowed_tools)
+    };
 
     let mut args = vec!["--mode".to_owned(), "plan".to_owned()];
     let mut artifact = None;
-    permissions::render(&rules, paths, &mut args, &mut artifact).unwrap();
+    apply(&rules, &mut args, &mut artifact).unwrap();
     assert!(artifact.is_none());
     assert_eq!(args[..2], ["--mode", "plan"]);
     let [inline] = settings(&args).try_into().unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&inline).unwrap(),
-        json!({"permissions": {"allow": ["command(git status)", "read_file(*)"]}})
+        json!({
+            "queuedMessages": "queue",
+            "permissions": {"allow": ["command(git status)", "read_file(*)"]}
+        })
     );
 
     let mut args = vec![
         "--settings".to_owned(),
         r#"{"permissions":{"allow":["command(ls)"]},"enableTerminalSandbox":true}"#.to_owned(),
     ];
-    permissions::render(&rules, paths, &mut args, &mut None).unwrap();
+    apply(&rules, &mut args, &mut None).unwrap();
     let [inline] = settings(&args).try_into().unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&inline).unwrap(),
         json!({
+            "queuedMessages": "queue",
             "permissions": {"allow": ["command(ls)", "command(git status)", "read_file(*)"]},
             "enableTerminalSandbox": true
         })
@@ -7326,16 +7353,19 @@ fn allowed_tools_merge_into_the_one_settings_document() {
     .unwrap();
     let mut args = vec!["--settings".to_owned(), "user.json".to_owned()];
     let mut artifact = None;
-    permissions::render(&rules, paths, &mut args, &mut artifact).unwrap();
+    apply(&rules, &mut args, &mut artifact).unwrap();
     let (path, value, source) = artifact.expect("a file source becomes a private artifact");
     assert_eq!(settings(&args), [path.display().to_string()]);
     assert_eq!(source, root.path().join("user.json"));
     assert_eq!(
         value,
-        json!({"permissions": {
-            "deny": ["command(rm)"],
-            "allow": ["command(git status)", "read_file(*)"]
-        }})
+        json!({
+            "queuedMessages": "queue",
+            "permissions": {
+                "deny": ["command(rm)"],
+                "allow": ["command(git status)", "read_file(*)"]
+            }
+        })
     );
 
     let mut args = vec![
@@ -7343,12 +7373,13 @@ fn allowed_tools_merge_into_the_one_settings_document() {
         "\u{feff}{\"enableTerminalSandbox\":true}".to_owned(),
     ];
     let mut artifact = None;
-    permissions::render(&rules, paths, &mut args, &mut artifact).unwrap();
+    apply(&rules, &mut args, &mut artifact).unwrap();
     assert!(artifact.is_none(), "a BOM before the brace is still inline");
     let [inline] = settings(&args).try_into().unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&inline).unwrap(),
         json!({
+            "queuedMessages": "queue",
             "permissions": {"allow": ["command(git status)", "read_file(*)"]},
             "enableTerminalSandbox": true
         })
@@ -7361,10 +7392,11 @@ fn allowed_tools_merge_into_the_one_settings_document() {
     .unwrap();
     let mut args = vec!["--settings".to_owned(), "bom.json".to_owned()];
     let mut artifact = None;
-    permissions::render(&rules, paths, &mut args, &mut artifact).unwrap();
+    apply(&rules, &mut args, &mut artifact).unwrap();
     let (_, value, _) = artifact.expect("a file source becomes a private artifact");
     assert_eq!(value["permissions"]["deny"], json!(["command(rm)"]));
 
+    // Parse or top-level shape errors report the plain reason without a step hint.
     std::fs::write(root.path().join("list.json"), "[1]").unwrap();
     std::fs::write(root.path().join("bad-bom.json"), "\u{feff}{oops").unwrap();
     for (source, reason) in [
@@ -7374,12 +7406,24 @@ fn allowed_tools_merge_into_the_one_settings_document() {
         ("list.json", "expected a JSON object"),
     ] {
         let mut args = vec!["--settings".to_owned(), source.to_owned()];
-        let error = permissions::render(&rules, paths, &mut args, &mut None)
-            .unwrap_err()
-            .to_string();
+        let error = apply(&rules, &mut args, &mut None).unwrap_err().to_string();
         assert!(
             error.starts_with("invalid launch settings at ")
                 && error.contains(reason)
+                && !error.contains("allowed-tools"),
+            "{error}"
+        );
+    }
+    // Key-shape failures inside the allowed-tools step keep the step's fix hint.
+    for bad in [
+        r#"{"permissions":false}"#,
+        r#"{"permissions":{"allow":false}}"#,
+    ] {
+        let mut args = vec!["--settings".to_owned(), bad.to_owned()];
+        let error = apply(&rules, &mut args, &mut None).unwrap_err().to_string();
+        assert!(
+            error.starts_with("invalid launch settings at ")
+                && error.contains("permissions")
                 && error
                     .ends_with("; correct that key, or remove the definition's allowed-tools list"),
             "{error}"
@@ -7391,8 +7435,13 @@ fn allowed_tools_merge_into_the_one_settings_document() {
         .map(|rule| rule.parse().unwrap())
         .collect();
     let mut args = vec!["--mode".to_owned(), "plan".to_owned()];
-    permissions::render(&untranslated, paths, &mut args, &mut None).unwrap();
-    assert_eq!(args, ["--mode", "plan"]);
+    apply(&untranslated, &mut args, &mut None).unwrap();
+    assert_eq!(args[..2], ["--mode", "plan"]);
+    let [inline] = settings(&args).try_into().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&inline).unwrap(),
+        json!({"queuedMessages": "queue"})
+    );
 }
 
 #[test]
@@ -7403,6 +7452,13 @@ fn routine_rimz_settings_union_idempotence_and_refusal() {
     std::fs::create_dir_all(provider.join("rimz-a")).unwrap();
     std::fs::write(provider.join("rimz-a/SKILL.md"), "---\nname: rimz-a\n---\n").unwrap();
     let dirs = [root.path().join("tmp"), root.path().join("shared")];
+    let run = |args: &mut _, artifact: &mut _| {
+        agy_settings((root.path(), root.path()), args, artifact, |r| {
+            r.routine_rimz_dirs = Some(&dirs);
+            r.skill_home = Some(&provider);
+            r.skill_chain = Some(&chain);
+        })
+    };
     let expected_routine: Vec<Value> = crate::agents::ROUTINE_RIMZ_PREFIXES
         .iter()
         .map(|prefix| json!(format!("command({prefix})")))
@@ -7425,15 +7481,7 @@ fn routine_rimz_settings_union_idempotence_and_refusal() {
             .map(|value| vec!["--settings".to_owned(), value.to_string()])
             .unwrap_or_default();
         let mut artifact = None;
-        AntigravityAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (Some(&provider), Some(&chain)),
-                &dirs,
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        run(&mut args, &mut artifact).unwrap();
         assert_eq!(args.len(), 2);
         assert!(artifact.is_none());
         let value: Value = serde_json::from_str(&args[1]).unwrap();
@@ -7454,15 +7502,7 @@ fn routine_rimz_settings_union_idempotence_and_refusal() {
         assert!(value.get("sandbox").is_none());
         assert!(value.get("autoMode").is_none());
         let before = args.clone();
-        AntigravityAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (Some(&provider), Some(&chain)),
-                &dirs,
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        run(&mut args, &mut artifact).unwrap();
         assert_eq!(args, before, "reapplying routine rules is idempotent");
     }
 
@@ -7474,16 +7514,11 @@ fn routine_rimz_settings_union_idempotence_and_refusal() {
     ] {
         std::fs::write(root.path().join("profile.json"), contents).unwrap();
         let mut args = vec!["--settings".to_owned(), "profile.json".to_owned()];
-        let error = AntigravityAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (None, None),
-                &dirs,
-                &mut args,
-                &mut None,
-            )
-            .unwrap_err()
-            .to_string();
+        let error = agy_settings((root.path(), root.path()), &mut args, &mut None, |r| {
+            r.routine_rimz_dirs = Some(&dirs);
+        })
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("profile.json"), "{error}");
         assert!(error.contains(key), "{error}");
         // The room write rules merge into the same key with the switch off, so the error
@@ -7548,25 +7583,16 @@ fn sandbox_and_added_dirs_ride_agy_flags_once() {
             .then(|| "--sandbox".to_owned())
             .into_iter()
             .collect();
-        AntigravityAdapter.configure_room_permissions(
-            &mut args,
-            &BTreeMap::new(),
-            (Path::new("/workspace/project"), None),
-            &[],
-            isolation,
-        );
+        agy_args(&mut args, |r| {
+            r.permission_roots = Some(&[]);
+            r.isolation = isolation;
+        });
         assert_eq!(args, expected, "{isolation:?} passthrough={passthrough}");
     }
 
     let mut args = vec!["--add-dir".to_owned(), "/a".to_owned()];
-    AntigravityAdapter
-        .allow_added_dirs_args(
-            &["/a".to_owned(), "/b".to_owned(), "/c".to_owned()],
-            (Path::new("/workspace/project"), Path::new("/tmp")),
-            &mut args,
-            &mut None,
-        )
-        .unwrap();
+    let added = ["/a", "/b", "/c"].map(str::to_owned);
+    agy_args(&mut args, |r| r.added_dirs = &added);
     assert_eq!(
         args,
         ["--add-dir", "/a", "--add-dir", "/b", "--add-dir", "/c"]
@@ -8953,15 +8979,20 @@ mod folder_trust {
             }
         }
 
-        /// The launch argv after the bridge, from `args`.
-        fn bridge(&self, cwd: &Path, args: &[&str]) -> Vec<String> {
+        /// The launch settings document after `configure_launch_settings`, from `args`.
+        fn bridge(&self, cwd: &Path, args: &[&str]) -> Value {
             let mut args = args.iter().map(|arg| (*arg).to_owned()).collect();
             let mut artifact = None;
             AntigravityAdapter
-                .bridge_saved_settings_args(&self.env, (cwd, &self.root), &mut args, &mut artifact)
+                .configure_launch_settings(
+                    &crate::agents::capabilities::LaunchSettingsRequest::empty(&self.env),
+                    (cwd, &self.root),
+                    &mut args,
+                    &mut artifact,
+                )
                 .unwrap();
             assert!(artifact.is_none(), "an inline document stays inline");
-            args
+            settings_arg(&args)
         }
     }
 
@@ -9129,60 +9160,64 @@ mod folder_trust {
 
     /// agy trusts only an exact `trustedWorkspaces` entry (agy 1.5.16), so a launch RimZ judges
     /// trusted by inheritance carries the saved list and its own directory in the one settings
-    /// document, and every other launch leaves argv alone.
+    /// document, and every other launch bridges nothing beyond `queuedMessages`.
     #[test]
     fn launch_bridges_inherited_trust_into_the_one_settings_document() {
         let f = Fixture::new();
         let (repo, wt, pr) = (f.repo(), f.path("worktrees/wt"), f.path("worktrees/pr"));
         let agent = f.path("empty/room/agent");
+        let queue_only = || json!({"queuedMessages": "queue"});
         f.trust(std::slice::from_ref(&repo));
         assert_eq!(
-            settings_arg(&f.bridge(&wt, &[])),
-            json!({"trustedWorkspaces": [repo, wt]})
+            f.bridge(&wt, &[]),
+            json!({"queuedMessages": "queue", "trustedWorkspaces": [repo, wt]})
         );
         assert_eq!(
-            settings_arg(&f.bridge(&repo.join("sub"), &[])),
-            json!({"trustedWorkspaces": [repo, repo.join("sub")]})
+            f.bridge(&repo.join("sub"), &[]),
+            json!({"queuedMessages": "queue", "trustedWorkspaces": [repo, repo.join("sub")]})
         );
         let user = r#"{"agentMode":"","queuedMessages":"queue","trustedWorkspaces":["/user"]}"#;
         assert_eq!(
-            settings_arg(&f.bridge(&wt.join("sub"), &["--settings", user])),
+            f.bridge(&wt.join("sub"), &["--settings", user]),
             json!({
                 "agentMode": "",
                 "queuedMessages": "queue",
                 "trustedWorkspaces": ["/user", repo, wt.join("sub")],
             })
         );
-        assert!(
-            f.bridge(&repo, &[]).is_empty(),
+        assert_eq!(
+            f.bridge(&repo, &[]),
+            queue_only(),
             "an exact entry needs no bridge"
         );
         assert_eq!(
-            settings_arg(&f.bridge(&pr, &[])),
-            json!({"trustedWorkspaces": [repo, pr]}),
+            f.bridge(&pr, &[]),
+            json!({"queuedMessages": "queue", "trustedWorkspaces": [repo, pr]}),
             "a pull-request worktree bridges as any worktree does"
         );
         assert_eq!(
-            settings_arg(&f.bridge(&pr, &["--settings", user])),
+            f.bridge(&pr, &["--settings", user]),
             json!({
                 "agentMode": "",
                 "queuedMessages": "queue",
                 "trustedWorkspaces": ["/user", repo, pr],
             })
         );
-        assert!(
-            f.bridge(&agent, &[]).is_empty(),
+        assert_eq!(
+            f.bridge(&agent, &[]),
+            queue_only(),
             "a folder no entry covers is never bridged"
         );
         assert_eq!(
             f.bridge(&agent, &["--settings", user]),
-            ["--settings", user]
+            serde_json::from_str::<Value>(user).unwrap()
         );
 
         f.trust(&[]);
         for cwd in [&wt, &pr] {
-            assert!(
-                f.bridge(cwd, &[]).is_empty(),
+            assert_eq!(
+                f.bridge(cwd, &[]),
+                queue_only(),
                 "an untrusted primary bridges nothing: {}",
                 cwd.display()
             );
@@ -9195,18 +9230,19 @@ mod folder_trust {
                 "a blank entry trusts nothing: {}",
                 cwd.display()
             );
-            assert!(f.bridge(cwd, &[]).is_empty(), "{}", cwd.display());
+            assert_eq!(f.bridge(cwd, &[]), queue_only(), "{}", cwd.display());
         }
 
         f.trust(&[f.path("empty")]);
         assert_eq!(
-            settings_arg(&f.bridge(&agent, &[])),
-            json!({"trustedWorkspaces": [f.path("empty"), agent]})
+            f.bridge(&agent, &[]),
+            json!({"queuedMessages": "queue", "trustedWorkspaces": [f.path("empty"), agent]})
         );
 
         f.write_settings("[");
-        assert!(
-            f.bridge(&wt, &[]).is_empty(),
+        assert_eq!(
+            f.bridge(&wt, &[]),
+            queue_only(),
             "agy asks for itself past a broken file"
         );
     }
@@ -9228,12 +9264,16 @@ mod folder_trust {
                     .filter(|dir| dir != saved),
             );
             assert_eq!(
-                settings_arg(&f.bridge(&link, &[])),
-                json!({"trustedWorkspaces": expected})
+                f.bridge(&link, &[]),
+                json!({"queuedMessages": "queue", "trustedWorkspaces": expected})
             );
         }
         f.trust(&[repo.clone(), link.clone()]);
-        assert!(f.bridge(&link, &[]).is_empty(), "both spellings are saved");
+        assert_eq!(
+            f.bridge(&link, &[]),
+            json!({"queuedMessages": "queue"}),
+            "both spellings are saved"
+        );
     }
 
     /// Folder trust reads nothing from the RimZ marker, so a worktree whose marker cannot be read
@@ -9251,8 +9291,8 @@ mod folder_trust {
         f.trust(std::slice::from_ref(&repo));
         assert_eq!(f.decide(&wt, Some(&repo)), FolderTrust::Decided);
         assert_eq!(
-            settings_arg(&f.bridge(&wt, &[])),
-            json!({"trustedWorkspaces": [repo, wt]})
+            f.bridge(&wt, &[]),
+            json!({"queuedMessages": "queue", "trustedWorkspaces": [repo, wt]})
         );
     }
 
@@ -9265,9 +9305,11 @@ mod folder_trust {
         let mut f = Fixture::new();
         let (repo, wt, pr) = (f.repo(), f.path("worktrees/wt"), f.path("worktrees/pr"));
         let agent = f.path("empty/room/agent");
+        let queue_only = || json!({"queuedMessages": "queue"});
 
-        assert!(
-            f.bridge(&repo, &[]).is_empty(),
+        assert_eq!(
+            f.bridge(&repo, &[]),
+            queue_only(),
             "a missing saved file adds nothing and fails nothing"
         );
 
@@ -9284,8 +9326,11 @@ mod folder_trust {
         // bridging trust.
         for cwd in [&repo, &agent] {
             assert_eq!(
-                settings_arg(&f.bridge(cwd, &[])),
-                json!({"permissions": {"allow": ["mcp(rimz_tools/*)", "command(cargo test)"]}})
+                f.bridge(cwd, &[]),
+                json!({
+                    "queuedMessages": "queue",
+                    "permissions": {"allow": ["mcp(rimz_tools/*)", "command(cargo test)"]}
+                })
             );
         }
 
@@ -9293,8 +9338,9 @@ mod folder_trust {
         // permissions.allow in one document.
         for tree in [&wt, &pr] {
             assert_eq!(
-                settings_arg(&f.bridge(tree, &[])),
+                f.bridge(tree, &[]),
                 json!({
+                    "queuedMessages": "queue",
                     "trustedWorkspaces": [repo, tree],
                     "permissions": {"allow": ["mcp(rimz_tools/*)", "command(cargo test)"]}
                 })
@@ -9304,7 +9350,7 @@ mod folder_trust {
         // Existing profile settings keep their own allow rules first, deduplicate, and keep deny.
         let profile = r#"{"queuedMessages":"queue","permissions":{"allow":["command(cargo test)","read_file(docs)"],"deny":["command(rm)"]}}"#;
         assert_eq!(
-            settings_arg(&f.bridge(&repo, &["--settings", profile])),
+            f.bridge(&repo, &["--settings", profile]),
             json!({
                 "queuedMessages": "queue",
                 "permissions": {
@@ -9328,8 +9374,9 @@ mod folder_trust {
             r#"{"permissions":{"allow":{}}}"#,
         ] {
             f.write_settings(bad);
-            assert!(
-                f.bridge(&wt, &[]).is_empty(),
+            assert_eq!(
+                f.bridge(&wt, &[]),
+                queue_only(),
                 "malformed saved file must skip bridge without error: {bad}"
             );
         }
@@ -9347,8 +9394,11 @@ mod folder_trust {
             account.display().to_string(),
         );
         assert_eq!(
-            settings_arg(&f.bridge(&repo, &[])),
-            json!({"permissions": {"allow": ["command(just)"]}})
+            f.bridge(&repo, &[]),
+            json!({
+                "queuedMessages": "queue",
+                "permissions": {"allow": ["command(just)"]}
+            })
         );
     }
 }
@@ -9382,6 +9432,7 @@ fn room_roots_and_notes_write_rules_resolve_symlinks_and_keep_missing_paths() {
         format!("write_file({})", missing_shared.display()),
     ];
 
+    let notes_dirs = [link_notes.as_path(), missing_notes.as_path()];
     let mut actual_by_isolation = Vec::new();
     for isolation in [Isolation::Host, Isolation::Scoped, Isolation::Sandbox] {
         let mut args = vec![
@@ -9396,15 +9447,12 @@ fn room_roots_and_notes_write_rules_resolve_symlinks_and_keep_missing_paths() {
             .to_string(),
         ];
         let mut artifact = None;
-        AntigravityAdapter
-            .allow_team_notes_args(&link_notes, (&root, &root), &mut args, &mut artifact)
-            .unwrap();
-        AntigravityAdapter
-            .allow_team_notes_args(&missing_notes, (&root, &root), &mut args, &mut artifact)
-            .unwrap();
-        AntigravityAdapter
-            .configure_sandbox_settings((&root, &root), &roots, isolation, &mut args, &mut artifact)
-            .unwrap();
+        agy_settings((&root, &root), &mut args, &mut artifact, |r| {
+            r.notes_dirs = &notes_dirs;
+            r.permission_roots = Some(&roots);
+            r.isolation = isolation;
+        })
+        .unwrap();
         assert!(artifact.is_none());
         let settings_flags: Vec<_> = args
             .windows(2)
@@ -9445,20 +9493,16 @@ fn room_roots_and_notes_write_rules_resolve_symlinks_and_keep_missing_paths() {
     .unwrap();
     let mut args = vec!["--settings".to_owned(), "profile.json".to_owned()];
     let mut artifact = None;
-    AntigravityAdapter
-        .configure_sandbox_settings(
-            (&root, &root),
-            &roots,
-            Isolation::Host,
-            &mut args,
-            &mut artifact,
-        )
-        .unwrap();
+    agy_settings((&root, &root), &mut args, &mut artifact, |r| {
+        r.permission_roots = Some(&roots);
+    })
+    .unwrap();
     let (_, value, source) = artifact.expect("file source stays a private artifact");
     assert_eq!(source, root.join("profile.json"));
     assert_eq!(
         value,
         json!({
+            "queuedMessages": "queue",
             "permissions": {
                 "deny": ["command(rm)"],
                 "allow": expected_root_rules
@@ -9467,11 +9511,11 @@ fn room_roots_and_notes_write_rules_resolve_symlinks_and_keep_missing_paths() {
     );
 }
 
-/// `allow_read_dirs` canonicalizes symlinked directories, deduplicates while keeping existing
+/// `apply_read_dirs` canonicalizes symlinked directories, deduplicates while keeping existing
 /// allow and deny rules intact, and merges into either inline `--settings` or a private artifact.
 #[cfg(unix)]
 #[test]
-fn allow_read_dirs_unions_canonical_rules_into_inline_and_file_settings() {
+fn apply_read_dirs_unions_canonical_rules_into_inline_and_file_settings() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let real_git = root.join("repo/.git");
@@ -9492,12 +9536,13 @@ fn allow_read_dirs_unions_canonical_rules_into_inline_and_file_settings() {
         })
         .to_string(),
     ];
-    let mut artifact = None;
-    permissions::allow_read_dirs(
-        [link_git.as_path(), other_git.as_path()],
-        (&root, &root),
+    let artifact = crate::agents::launch_settings::merge_settings(
+        &root,
+        &root,
         &mut args,
-        &mut artifact,
+        None,
+        false,
+        |object| permissions::apply_read_dirs(object, [link_git.as_path(), other_git.as_path()]),
     )
     .unwrap();
     assert!(artifact.is_none());
@@ -9528,12 +9573,13 @@ fn allow_read_dirs_unions_canonical_rules_into_inline_and_file_settings() {
     )
     .unwrap();
     let mut args = vec!["--settings".to_owned(), "profile.json".to_owned()];
-    let mut artifact = None;
-    permissions::allow_read_dirs(
-        [link_git.as_path()],
-        (&root, &root),
+    let artifact = crate::agents::launch_settings::merge_settings(
+        &root,
+        &root,
         &mut args,
-        &mut artifact,
+        None,
+        false,
+        |object| permissions::apply_read_dirs(object, [link_git.as_path()]),
     )
     .unwrap();
     let (_, value, source) = artifact.expect("file source stays a private artifact");
@@ -9549,11 +9595,11 @@ fn allow_read_dirs_unions_canonical_rules_into_inline_and_file_settings() {
     );
 }
 
-/// `configure_sandbox_settings` adds one canonical `read_file` rule for the checkout's common
+/// `configure_launch_settings` adds one canonical `read_file` rule for the checkout's common
 /// Git directory at every isolation level and never adds a `write_file` rule on it.
 #[cfg(unix)]
 #[test]
-fn configure_sandbox_settings_adds_git_common_dir_read_rule_at_every_isolation() {
+fn configure_launch_settings_adds_git_common_dir_read_rule_at_every_isolation() {
     use crate::config::Isolation;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -9588,19 +9634,16 @@ fn configure_sandbox_settings_adds_git_common_dir_read_rule_at_every_isolation()
     for isolation in [Isolation::Host, Isolation::Scoped, Isolation::Sandbox] {
         let mut args = Vec::new();
         let mut artifact = None;
-        AntigravityAdapter
-            .configure_sandbox_settings(
-                (&link_wt, &root),
-                &roots,
-                isolation,
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        agy_settings((&link_wt, &root), &mut args, &mut artifact, |r| {
+            r.permission_roots = Some(&roots);
+            r.isolation = isolation;
+        })
+        .unwrap();
         let doc: Value = serde_json::from_str(&args[1]).unwrap();
         actual_by_isolation.push((isolation, doc));
     }
     let expected_doc = json!({
+        "queuedMessages": "queue",
         "permissions": {
             "allow": [
                 format!("write_file({})", state.display()),

@@ -110,14 +110,14 @@ The spec's `LaunchSpec` renders this argv:
 | permission mode | Auto `--permission-profile :auto-review`, Ask `--permission-profile :ask-me`, Plan `--permission-profile :read-only`, Yolo `--yolo` |
 | model preset | `--model <model>` |
 | effort preset | `--reasoning-effort <effort>` |
-| scoped isolation | adds `--disable-sandbox`, Yolo included (`MuseAdapter::disable_native_sandbox_args`) |
+| scoped isolation | adds `--disable-sandbox`, Yolo included (`MuseAdapter::configure_launch_args`) |
 | manual compaction | `/compact` typed into the pane, with no instructions (`CompactInstruction::Unsupported`) |
 
 A prompt exactly equal to a Muse subcommand still runs that subcommand: `muse -- resume` opens the resume picker. A prompt of more than one word avoids the collision.
 
 Auto names `:auto-review` explicitly, so a launch never inherits the user's default profile. Muse refuses a permission profile together with `--approval-mode` or `--yolo`, which is why Yolo passes no profile. Whether `:read-only` blocks a real model tool call is unverified, and plan approval has no mapped event. The [permission table](../../reference/agent-support.md#permission-modes) is pinned against `LaunchSpec::permission_args`.
 
-Scoped isolation turns Muse's own sandbox off. On Linux, Muse confines shell commands with bubblewrap and refuses a shell command when it cannot verify that confinement, which a nested bubblewrap inside the RimZ scoped view does not reliably give ([upstream](../../externals/agent-adapter/muse-reference.md#permissions-and-sandbox), [sandbox.md](../sandbox.md)). Muse is the only adapter that implements `disable_native_sandbox_args`.
+Scoped isolation turns Muse's own sandbox off. On Linux, Muse confines shell commands with bubblewrap and refuses a shell command when it cannot verify that confinement, which a nested bubblewrap inside the RimZ scoped view does not reliably give ([upstream](../../externals/agent-adapter/muse-reference.md#permissions-and-sandbox), [sandbox.md](../sandbox.md)). Muse is the only adapter whose `configure_launch_args` acts on `disable_native_sandbox`.
 
 Some launch inputs never reach Muse:
 
