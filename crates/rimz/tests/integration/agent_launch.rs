@@ -2602,8 +2602,8 @@ fn agent_continue_refilled_cell_defaults_to_nobody_unless_own_seeds_agree_on_lau
 }
 
 /// Passing `--report` from a plain shell (no agent launcher, no loop fire) launches and prints a
-/// stderr note saying no report is sent, for an agent, a one-task run, and a team. `--report=false`
-/// and agent-made launches print no note.
+/// stderr note saying no report is sent, for an agent, a one-task run, and a team (with the team's
+/// `rimz teams wait` command). `--report=false` and agent-made launches print no note.
 #[cfg(unix)]
 #[test]
 fn shell_launch_with_report_notes_no_recipient_for_agent_and_team_only() {
@@ -2701,7 +2701,8 @@ fn shell_launch_with_report_notes_no_recipient_for_agent_and_team_only() {
     );
 
     assert!(
-        shell_agent.contains("no agent launched this, so `--report` sends no report"),
+        shell_agent.contains("no agent launched this, so `--report` sends no report")
+            && !shell_agent.contains("To block until Done:"),
         "shell agent --report stderr: {shell_agent}"
     );
     assert!(
@@ -2709,11 +2710,14 @@ fn shell_launch_with_report_notes_no_recipient_for_agent_and_team_only() {
         "shell agent --report=false must print no note: {shell_agent_false}"
     );
     assert!(
-        shell_one_task.contains("no agent launched this, so `--report` sends no report"),
+        shell_one_task.contains("no agent launched this, so `--report` sends no report")
+            && !shell_one_task.contains("To block until Done:"),
         "shell --stay false --report stderr: {shell_one_task}"
     );
     assert!(
-        shell_team.contains("no agent launched this, so `--report` sends no report"),
+        shell_team.contains(
+            "note: no agent launched this, so `--report` sends no report\nTo block until Done: rimz teams wait solo#team-note\n"
+        ),
         "shell team --report stderr: {shell_team}"
     );
     assert!(

@@ -80,6 +80,7 @@ pub(super) const REPORT_WITHOUT_RECIPIENT: &str =
 
 pub(super) trait LayoutReceipt {
     fn write_receipt(&self, w: &mut impl Write, store: &rimz::Store) -> Result<()>;
+    fn write_report_without_recipient(&self, w: &mut impl Write) -> Result<()>;
 }
 
 impl LayoutReceipt for LaunchedLayout {
@@ -120,6 +121,18 @@ impl LayoutReceipt for LaunchedLayout {
             (!self.lane.is_trunk()).then_some(lane_label.as_str()),
             paths,
         )
+    }
+
+    fn write_report_without_recipient(&self, w: &mut impl Write) -> Result<()> {
+        if !self.report_without_recipient {
+            return Ok(());
+        }
+        writeln!(w, "{REPORT_WITHOUT_RECIPIENT}")?;
+        if let Some((team, _)) = &self.team {
+            let lane = self.lane.routing_name();
+            writeln!(w, "To block until Done: rimz teams wait {team}#{lane}")?;
+        }
+        Ok(())
     }
 }
 

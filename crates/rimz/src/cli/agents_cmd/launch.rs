@@ -149,13 +149,7 @@ pub(super) fn launch_layout(
         rimz::launcher::launch_layout(&room, layout, allow_in_place, &mut CliInteraction)?;
     if let rimz::launcher::LaunchOutcome::Opened(launched) = outcome {
         launched.write_receipt(&mut render::out(), &room.store)?;
-        if launched.report_without_recipient {
-            writeln!(
-                render::err(),
-                "{}",
-                crate::cli::launch_interaction::REPORT_WITHOUT_RECIPIENT
-            )?;
-        }
+        launched.write_report_without_recipient(&mut render::err())?;
     }
     Ok(())
 }
