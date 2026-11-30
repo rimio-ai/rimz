@@ -2407,7 +2407,25 @@ fn seed_lost_tmux_agent(env: &Env) -> (LostAgent, std::ffi::OsString) {
     (lost, agent_path)
 }
 
-/// Host-isolation machine config and a PATH whose `claude` sleeps until killed.
+fn host_claude_marker(env: &Env) -> PathBuf {
+    env.home_root.join("claude-launched")
+}
+
+fn wait_for_host_claude(env: &Env) {
+    let marker = host_claude_marker(env);
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "claude stand-in never ran: {} was not created",
+            marker.display(),
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Host-isolation machine config and a PATH whose `claude` records its real
+/// launch (when `RIMZ_AGENT_ID` is set) and sleeps until killed.
 fn host_claude_path(env: &Env) -> std::ffi::OsString {
     env.install_agent_hooks("claude");
     std::fs::write(
@@ -2418,9 +2436,19 @@ fn host_claude_path(env: &Env) -> std::ffi::OsString {
     let bin = env.home_root.join("recovery-bin");
     std::fs::create_dir_all(&bin).expect("agent bin");
     let claude = bin.join("claude");
+    let marker = host_claude_marker(env);
+    let marker_arg =
+        shlex::try_quote(marker.to_str().expect("UTF-8 marker path")).expect("quote marker path");
     std::fs::write(
         &claude,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.0'; exit 0; fi\nexec sleep 600\n",
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo '2.1.0'; exit 0; fi\n\
+             if [ -n \"${{RIMZ_AGENT_ID:-}}\" ]; then\n\
+               printf '%s\\n' \"$*\" > {marker_arg}\n\
+             fi\n\
+             exec sleep 600\n"
+        ),
     )
     .expect("claude shim");
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))
@@ -2766,6 +2794,7 @@ fn closing_an_agent_resumed_while_pending_ends_it() {
         std::thread::sleep(Duration::from_millis(25));
     };
     assert_eq!(pending()["agents"], serde_json::json!([]));
+    wait_for_host_claude(&env);
 
     let socket = rimz::mux::tmux::managed_server_socket_path_under(&env.runtime_root);
     let killed = std::process::Command::new(&tmux)
@@ -3011,4 +3040,5 @@ fn attended_start_waits_for_a_birth_to_confirm_its_resume_window() {
     )
     .expect("pending-recovery JSON");
     assert_eq!(pending["agents"], serde_json::json!([]));
+    wait_for_host_claude(&env);
 }
