@@ -3019,7 +3019,7 @@ fn external_tick_records_a_spawn_failure_without_retrying_or_striking() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let records = read_loop_run_records(&env);
+    let mut records = read_loop_run_records(&env);
     assert_eq!(records.len(), 1, "{records:?}");
     let record = &records[0];
     assert_eq!(record.task, "missing-runner");
@@ -3041,26 +3041,49 @@ fn external_tick_records_a_spawn_failure_without_retrying_or_striking() {
     assert!(read_loop_strikes(&env).is_empty());
     assert!(read_loop_arming(&env).is_empty());
 
-    let output = tick.output().expect("second rimz loop tick");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(read_loop_run_records(&env), records);
-    let after: BTreeMap<String, Timestamp> =
-        serde_json::from_slice(&std::fs::read(&fire_path).expect("fire state"))
-            .expect("fire state json");
-    // The failed start's row bound the task, so the next pass keys the same stamp by its id.
-    assert_eq!(
-        after,
-        BTreeMap::from([(
-            task_id(&env, "missing-runner").to_string(),
-            stamps["missing-runner"]
-        )])
-    );
-    assert!(read_loop_strikes(&env).is_empty());
-    assert!(read_loop_arming(&env).is_empty());
+    // The failed start's row bound the task, so each later pass keys the stamp by its id.
+    let id = task_id(&env, "missing-runner").to_string();
+    let mut stamp = stamps["missing-runner"];
+    // A tick in a later minute than the stamp is the next scheduled fire, not a retry. Each such
+    // fire moves the stamp into a later minute, so the loop ends at the first tick inside the
+    // stamp's minute, and that tick must leave the rows and the stamp as they were.
+    loop {
+        let output = tick.output().expect("next rimz loop tick");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(read_loop_strikes(&env).is_empty());
+        assert!(read_loop_arming(&env).is_empty());
+        let rows = read_loop_run_records(&env);
+        let after: BTreeMap<String, Timestamp> =
+            serde_json::from_slice(&std::fs::read(&fire_path).expect("fire state"))
+                .expect("fire state json");
+        assert_eq!(after.keys().collect::<Vec<_>>(), [&id], "{after:?}");
+        let fired_at = after[&id];
+        if fired_at == stamp {
+            assert_eq!(rows, records);
+            break;
+        }
+        assert!(
+            fired_at.as_second().div_euclid(60) > stamp.as_second().div_euclid(60),
+            "fired again inside the minute of {stamp} at {fired_at}: {rows:?}"
+        );
+        let (fired, earlier) = rows.split_last().expect("the fire's row");
+        assert_eq!(earlier, records.as_slice(), "{rows:?}");
+        assert_eq!(
+            (fired.task.as_str(), &fired.result, &fired.mode),
+            (
+                "missing-runner",
+                &LoopRunResult::StartFailed,
+                &Some(LoopRunMode::Scheduled)
+            ),
+            "{rows:?}"
+        );
+        stamp = fired_at;
+        records = rows;
+    }
 }
 
 fn write_fire_at_row(env: &Env, name: &str) {
