@@ -6998,7 +6998,7 @@ srv=$!
 exec 3> "$fifo"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' >&3
 printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workflow","arguments":{"source":"name","value":"host-probe","detach":true}}}' >&3
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workflow","arguments":{"name":"host-probe","detach":true}}}' >&3
 i=0
 while [ "$i" -lt 200 ]; do
   grep -q '"id":2' "$RIMZ_TEST_MCP_OUT" 2>/dev/null && break
