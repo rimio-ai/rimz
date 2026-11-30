@@ -1116,7 +1116,9 @@ fn walk_rungs<'a>(
         .card_agent
         .map_or(last_activity, |agent| quiet_since(agent, last_activity));
     if !row.has_delegated_wait && is_stalled(status, quiet_since, now, row.stalled_after_secs) {
-        let spent = source.is_some_and(|agent| row.demotion.window_spent(&agent.login_key()));
+        let spent = row
+            .card_agent
+            .is_some_and(|agent| row.demotion.window_spent(&agent.login_key()));
         return keep(if spent { Paused } else { Failed });
     }
     Rung::Open
@@ -1156,9 +1158,9 @@ fn project_refusal(
 /// rung runs before the display-only lift of wait and shell work.
 /// `card_agent` is the root source or a promoted launched child's own state:
 /// waiting resolution (when `source` is absent), a promoted child's turn
-/// start, the no-request rung, the stall rung's quiet clock, the model
-/// refusal, and a promoted child's raised ask read it, and the refusal
-/// decides before a waiting subagent can turn the card to `waiting`.
+/// start, the no-request rung, the stall rung's quiet clock and spent login,
+/// the model refusal, and a promoted child's raised ask read it, and the
+/// refusal decides before a waiting subagent can turn the card to `waiting`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each slot is a card field the projection writes in place, and the row facts \
