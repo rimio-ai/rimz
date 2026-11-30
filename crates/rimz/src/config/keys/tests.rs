@@ -389,7 +389,6 @@ fn rimz_actions_carry_commands_and_typed_palette_modes() {
             "filter.needs_you",
             vec!["sidebar", "filter", "needs-you", "--toggle"],
         ),
-        ("tab.close", vec!["sidebar", "close", "--tab"]),
         ("card.reopen", vec!["sidebar", "reopen"]),
         ("sidebar.focus", vec!["sidebar", "focus", "--toggle"]),
         ("pane.zoom", vec!["pane", "zoom"]),
@@ -417,6 +416,10 @@ fn rimz_actions_carry_commands_and_typed_palette_modes() {
     assert_eq!(
         KeyActionName::parse("card.close"),
         Some(KeyActionName::CardClose)
+    );
+    assert_eq!(
+        KeyActionName::parse("tab.close"),
+        Some(KeyActionName::TabClose)
     );
     let dashboard = KeyActionName::parse("tab.dashboard").unwrap();
     assert!(matches!(dashboard, KeyActionName::Command { args, .. }

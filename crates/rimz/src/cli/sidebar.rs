@@ -78,12 +78,13 @@ enum SidebarSubcmd {
         /// or a pane in the dashboard, closes nothing.
         #[arg(long)]
         pane: Option<PaneId>,
-        /// Close every card in the focused tab instead, and with them the tab.
+        /// Close every card in the tab of `--from-pane` (or the focused tab when omitted)
+        /// instead, and with them the tab.
         #[arg(long, conflicts_with = "pane")]
         tab: bool,
-        /// Close the card that owns the pane a key was pressed in; a sidebar pane, or a pane
-        /// in the dashboard, closes nothing.
-        #[arg(long, conflicts_with_all = ["pane", "tab"])]
+        /// Close the card that owns the pane a key was pressed in (or, with `--tab`, that
+        /// pane's tab); a sidebar pane, or a pane in the dashboard, closes nothing.
+        #[arg(long, conflicts_with = "pane")]
         from_pane: Option<PaneId>,
         #[arg(long)]
         session_name: Option<String>,
@@ -516,9 +517,10 @@ pub fn run(args: SidebarArgs, globals: &GlobalFlags) -> Result<()> {
         ),
         SidebarSubcmd::Close {
             tab: true,
+            from_pane,
             session_name,
             ..
-        } => cards::close_tab(globals, session_name),
+        } => cards::close_tab(globals, session_name, from_pane),
         SidebarSubcmd::Close {
             pane: Some(pane),
             session_name,

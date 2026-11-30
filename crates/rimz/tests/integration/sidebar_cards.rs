@@ -36,8 +36,9 @@ fn command(env: &Env, args: &[&str]) -> Command {
         .args(["--session-name", &session(env)]);
     let panes = env.home_root.join("panes.json");
     if !panes.exists() {
-        let rows = [7, 8, 9]
-            .map(|id| json!({"id": id, "is_plugin": false, "tab_id": 1, "pane_command": "claude"}));
+        let rows = [7, 8, 9].map(|id| {
+            json!({"id": id, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "claude"})
+        });
         std::fs::write(&panes, serde_json::to_vec(&rows).unwrap()).unwrap();
     }
     command.env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", panes);
@@ -685,13 +686,17 @@ fn close_bounds_the_cache_and_saves_team_worktree_replay() {
 /// written as the listing every later command reads.
 fn tab_rows(env: &Env, panes: &[Value]) {
     let mut rows = panes.to_vec();
-    rows.push(json!({"id": 9, "is_plugin": false, "tab_id": 2, "pane_command": "claude"}));
+    rows.push(
+        json!({"id": 9, "is_plugin": false, "tab_id": 2, "tab_position": 1, "pane_command": "claude"}),
+    );
     sole_tab_rows(env, &rows);
 }
 
 /// Rows of the session's only tab, holding the sidebar and `panes`.
 fn sole_tab_rows(env: &Env, panes: &[Value]) {
-    let mut rows = vec![json!({"id": 1, "is_plugin": false, "tab_id": 1, "title": "rimz-sidebar"})];
+    let mut rows = vec![
+        json!({"id": 1, "is_plugin": false, "tab_id": 1, "tab_position": 0, "title": "rimz-sidebar"}),
+    ];
     rows.extend(panes.iter().cloned());
     std::fs::write(
         env.home_root.join("panes.json"),
@@ -716,8 +721,8 @@ fn close_of_a_tabs_last_working_pane_closes_its_tab() {
     tab_rows(
         &env,
         &[
-            json!({"id": 7, "is_plugin": false, "tab_id": 1, "pane_command": "claude"}),
-            json!({"id": 11, "is_plugin": false, "tab_id": 1, "pane_command": "sh", "is_floating": true}),
+            json!({"id": 7, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "claude"}),
+            json!({"id": 11, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "sh", "is_floating": true}),
         ],
     );
     seed(&env, "solo", |_| {});
@@ -741,7 +746,9 @@ fn close_of_a_sole_tabs_last_working_pane_closes_only_the_pane() {
     env.record(&env.project_root);
     sole_tab_rows(
         &env,
-        &[json!({"id": 7, "is_plugin": false, "tab_id": 1, "pane_command": "claude"})],
+        &[
+            json!({"id": 7, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "claude"}),
+        ],
     );
     seed(&env, "solo", |_| {});
     let output = close_card(&env, command(&env, &["close"]));
@@ -763,8 +770,8 @@ fn close_beside_another_working_pane_closes_only_the_pane() {
     tab_rows(
         &env,
         &[
-            json!({"id": 7, "is_plugin": false, "tab_id": 1, "pane_command": "claude"}),
-            json!({"id": 10, "is_plugin": false, "tab_id": 1, "pane_command": "sh"}),
+            json!({"id": 7, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "claude"}),
+            json!({"id": 10, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "sh"}),
         ],
     );
     seed(&env, "paired", |_| {});
@@ -783,7 +790,9 @@ fn close_of_a_raw_last_working_pane_closes_its_tab() {
     env.record(&env.project_root);
     tab_rows(
         &env,
-        &[json!({"id": 10, "is_plugin": false, "tab_id": 1, "pane_command": "sh"})],
+        &[
+            json!({"id": 10, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "sh"}),
+        ],
     );
     let output = exchange(
         &env,
@@ -801,7 +810,9 @@ fn close_of_a_raw_last_working_pane_closes_its_tab() {
 /// sidebar's self-close.
 #[test]
 fn agents_stop_of_a_tabs_last_working_pane_closes_only_the_pane() {
-    let solo = [json!({"id": 7, "is_plugin": false, "tab_id": 1, "pane_command": "claude"})];
+    let solo = [
+        json!({"id": 7, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "claude"}),
+    ];
     let env = Env::new();
     env.record(&env.project_root);
     tab_rows(&env, &solo);
@@ -847,9 +858,10 @@ fn tab_command_in(env: &Env, focus: Option<&str>, other_tabs: bool) -> Command {
 }
 
 /// The rows [`tab_command_in`] lists, written as the listing every later command reads.
+/// Every tab carries a `tab_position` distinct from its stable `tab_id`.
 fn tab_room_rows(env: &Env, other_tabs: bool) {
     let pane = |id: u64, tab: u64, extra: Value| {
-        let mut row = json!({"id": id, "is_plugin": false, "tab_id": tab});
+        let mut row = json!({"id": id, "is_plugin": false, "tab_id": tab, "tab_position": tab - 1});
         row.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
@@ -1250,14 +1262,19 @@ fn close_from_the_sidebar_or_the_dashboard_closes_nothing() {
             "{flag}"
         );
     }
-    for conflict in ["--pane", "--tab"] {
-        let mut args = vec!["close", "--from-pane", "zellij:terminal_7", conflict];
-        if conflict == "--pane" {
-            args.push("zellij:terminal_8");
-        }
-        let output = command(&env, &args).output().unwrap();
-        assert_exit(&output, 2);
-    }
+    let output = command(
+        &env,
+        &[
+            "close",
+            "--from-pane",
+            "zellij:terminal_7",
+            "--pane",
+            "zellij:terminal_8",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_exit(&output, 2);
     let mut failed = command(&env, &["close", "--from-pane", "zellij:terminal_7"]);
     let garbage = env.home_root.join("garbage-panes.json");
     std::fs::write(&garbage, "not json").unwrap();
@@ -2060,6 +2077,7 @@ fn close_tab_new_pane_entering_tab_after_first_work_keeps_tab_and_spares_new_pan
         "id": 12,
         "is_plugin": false,
         "tab_id": 1,
+        "tab_position": 0,
         "pane_command": "sh",
     }));
     let script = env.home_root.join("panes-script");
@@ -2153,4 +2171,673 @@ fn close_tab_prepare_failure_fails_alone_while_wave_peer_completes() {
     let entries = read_closed(&env);
     assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
     assert_eq!(entries[0]["agent_id"], "second");
+}
+
+fn frame_pane(
+    env: &Env,
+    id: &str,
+    tab: &str,
+    name: &str,
+    command: &str,
+    is_floating: bool,
+) -> rimz::pane::PaneRef {
+    serde_json::from_value::<rimz::pane::PaneRef>(json!({
+        "pane_id": id,
+        "session_name": session(env),
+        "view_id": tab,
+        "view_name": name,
+        "is_floating": is_floating,
+        "command": command,
+    }))
+    .unwrap()
+}
+
+fn publish_frame(env: &Env, panes: Vec<rimz::pane::PaneRef>) {
+    let frame =
+        rimz::sidebar::frame::assemble_frame(panes, rimz::utils::time::unix_now_ms(), session(env));
+    let runtime = env.runtime_paths();
+    rimz::disk::atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &frame).unwrap();
+}
+
+/// Published pane frame mirroring `tab_room_rows` (`tab_0`..`tab_2`).
+fn publish_tab_room_frame(env: &Env) {
+    publish_frame(
+        env,
+        vec![
+            frame_pane(
+                env,
+                "zellij:terminal_1",
+                "tab_0",
+                "room",
+                "rimz-sidebar",
+                false,
+            ),
+            frame_pane(env, "zellij:terminal_7", "tab_0", "room", "claude", false),
+            frame_pane(env, "zellij:terminal_8", "tab_0", "room", "claude", false),
+            frame_pane(env, "zellij:terminal_10", "tab_0", "room", "sh", false),
+            frame_pane(env, "zellij:terminal_11", "tab_0", "room", "sh", true),
+            frame_pane(env, "zellij:terminal_9", "tab_1", "other", "claude", false),
+            frame_pane(
+                env,
+                "zellij:terminal_5",
+                "tab_2",
+                rimz::pane::VIEW_NAME,
+                "sh",
+                false,
+            ),
+        ],
+    );
+}
+
+/// A `zellij` wrapper around `zellij-trace` that creates `mux-started` and waits for
+/// `mux-release` before execing the first mux invocation, so a test can observe wire events
+/// emitted before any mux command runs.
+fn gated_zellij_shim(gate_dir: &std::path::Path) -> PathBuf {
+    std::fs::create_dir_all(gate_dir).unwrap();
+    let started = gate_dir.join("mux-started");
+    let release = gate_dir.join("mux-release");
+    write_path_shim(
+        gate_dir,
+        "zellij-gated",
+        &format!(
+            "if [ ! -f {started} ]; then\n\
+             \t: > {started}\n\
+             \ti=0\n\
+             \twhile [ ! -f {release} ] && [ $i -lt 500 ]; do\n\
+             \t\tsleep 0.01\n\
+             \t\ti=$((i + 1))\n\
+             \tdone\n\
+             fi\n\
+             exec {real} \"$@\"",
+            started = shlex::try_quote(started.to_str().unwrap()).unwrap(),
+            release = shlex::try_quote(release.to_str().unwrap()).unwrap(),
+            real = shlex::try_quote(zellij_trace_shim().to_str().unwrap()).unwrap(),
+        ),
+    )
+}
+
+fn wait_for_file(path: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn mark(kind: &str, pane: &str) -> (String, PaneId) {
+    (kind.to_owned(), pane.parse().unwrap())
+}
+
+/// With two attached clients focused on different panes, `--tab --from-pane P` closes P's tab
+/// without sampling clients, while manual `--tab` alone still refuses with exit 1.
+#[test]
+fn close_tab_from_pane_closes_pressed_tab_with_multiple_clients_and_no_client_sample() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    seed(&env, "first", |_| {});
+    seed(&env, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+    });
+    seed(&env, "other", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_9"));
+    });
+    let two_clients =
+        "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_7 claude\n2 terminal_9 claude\n";
+
+    let mut manual = command(&env, &["close", "--tab"]);
+    manual
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", session(&env)),
+        )
+        .env("RIMZ_TEST_ZELLIJ_LIST_CLIENTS", two_clients);
+    let output = manual.output().unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("sidebar close --tab requires one attached client focused on one live pane"),
+        "{output:?}"
+    );
+
+    let _ = std::fs::remove_file(env.home_root.join("mux.log"));
+    let mut pressed = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_7"],
+    );
+    pressed
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", session(&env)),
+        )
+        .env("RIMZ_TEST_ZELLIJ_LIST_CLIENTS", two_clients);
+    let output = pressed.output().unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_one_tab_close(&env);
+    let log = trace_lines(&env.home_root.join("mux.log"));
+    let client_samples = log
+        .iter()
+        .filter(|line| line.contains("list-clients"))
+        .count();
+    assert_eq!(
+        client_samples, 0,
+        "--tab --from-pane must not sample clients: {log:?}"
+    );
+    let entries = read_closed(&env);
+    let ids: Vec<_> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["first", "second"], "{entries}");
+}
+
+/// Pressed-pane tab close of a tab whose agents have no run to cancel runs 1 pane listing
+/// before `kill-window` on tmux and 2 before `close-tab` on Zellij (1 hosting read + 1 inside
+/// `close_tab_of_pane`), with 0 client samples on either backend.
+#[test]
+fn close_tab_from_pane_round_trips_on_tmux_and_zellij() {
+    // tmux
+    let tmux = Env::new();
+    tmux.record(&tmux.project_root);
+    seed(&tmux, "first", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%7"));
+    });
+    seed(&tmux, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%8"));
+    });
+    let output = tmux_command(&tmux, &["close", "--tab", "--from-pane", "tmux:%7"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let tmux_log = trace_lines(&tmux.home_root.join("tmux.log"));
+    assert_eq!(
+        tmux_log
+            .iter()
+            .filter(|line| line.starts_with("kill-window"))
+            .count(),
+        1,
+        "expected one kill-window: {tmux_log:?}"
+    );
+    assert_eq!(
+        tmux_log
+            .iter()
+            .filter(|line| line.starts_with("kill-pane"))
+            .count(),
+        0,
+        "expected no individual kill-pane: {tmux_log:?}"
+    );
+    let tmux_listings_before = tmux_log
+        .iter()
+        .take_while(|line| !line.starts_with("kill-window"))
+        .filter(|line| line.starts_with("list-panes"))
+        .count();
+    assert_eq!(
+        tmux_listings_before, 1,
+        "tmux --tab --from-pane must run 1 list-panes before kill-window: {tmux_log:?}"
+    );
+    assert_eq!(
+        tmux_log
+            .iter()
+            .filter(|line| line.starts_with("list-clients"))
+            .count(),
+        0,
+        "tmux --tab --from-pane must sample 0 clients: {tmux_log:?}"
+    );
+
+    // Zellij
+    let zellij = Env::new();
+    zellij.record(&zellij.project_root);
+    tab_room_rows(&zellij, true);
+    seed(&zellij, "first", |_| {});
+    seed(&zellij, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+    });
+    let output = command(
+        &zellij,
+        &["close", "--tab", "--from-pane", "zellij:terminal_7"],
+    )
+    .output()
+    .unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_one_tab_close(&zellij);
+    let zellij_log = trace_lines(&zellij.home_root.join("mux.log"));
+    let zellij_listings_before = zellij_log
+        .iter()
+        .take_while(|line| !line.contains("close-tab"))
+        .filter(|line| line.contains("list-panes"))
+        .count();
+    assert_eq!(
+        zellij_listings_before, 2,
+        "zellij --tab --from-pane must run 2 list-panes before close-tab: {zellij_log:?}"
+    );
+    assert_eq!(
+        zellij_log
+            .iter()
+            .filter(|line| line.contains("list-clients"))
+            .count(),
+        0,
+        "zellij --tab --from-pane must sample 0 clients: {zellij_log:?}"
+    );
+}
+
+/// For a pressed pane in a multi-pane tab (agent pane or raw pane), the closing mark names
+/// every tiled non-sidebar pane of that tab before any mux command runs, excludes the sidebar
+/// and floating panes, and sends no clear on success.
+#[test]
+fn close_tab_marks_every_tiled_non_sidebar_pane_before_mux_on_agent_and_raw_press() {
+    for pressed in ["zellij:terminal_7", "zellij:terminal_10"] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        tab_room_rows(&env, true);
+        publish_tab_room_frame(&env);
+        seed(&env, "first", |_| {});
+        seed(&env, "second", |observation| {
+            observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+        });
+        let wire = renderer_wire(&env);
+        let gate_dir = env.home_root.join("mux-gate");
+        let shim = gated_zellij_shim(&gate_dir);
+        let mut cmd = command(&env, &["close", "--tab", "--from-pane", pressed]);
+        cmd.env("RIMZ_ZELLIJ_BIN", shim)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = cmd.spawn().unwrap();
+        wait_for_file(&gate_dir.join("mux-started"));
+        let before_mux = closing_marks(&wire);
+        assert_eq!(
+            before_mux,
+            vec![
+                mark("card_closing", "zellij:terminal_7"),
+                mark("card_closing", "zellij:terminal_8"),
+                mark("card_closing", "zellij:terminal_10"),
+            ],
+            "pressed={pressed}: every tiled non-sidebar pane must be marked before any mux command"
+        );
+        assert!(
+            !env.home_root.join("mux.log").exists(),
+            "pressed={pressed}: mux.log should still be unwritten before gate release"
+        );
+        std::fs::write(gate_dir.join("mux-release"), b"").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_exit(&output, 0);
+        assert!(output.stderr.is_empty(), "pressed={pressed}: {output:?}");
+        assert_one_tab_close(&env);
+        let after = closing_marks(&wire);
+        assert_eq!(
+            after,
+            Vec::new(),
+            "pressed={pressed}: successful close must send no clear or extra mark: {after:?}"
+        );
+    }
+}
+
+/// Without a published pane frame, `--tab --from-pane` marks the pressed pane alone before
+/// the mux read, then marks the remaining tab targets once the hosting read names them, and
+/// sends no clear on success.
+#[test]
+fn close_tab_without_published_frame_marks_pressed_pane_first_then_reconciles() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    seed(&env, "first", |_| {});
+    seed(&env, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+    });
+    let wire = renderer_wire(&env);
+    let gate_dir = env.home_root.join("mux-gate");
+    let shim = gated_zellij_shim(&gate_dir);
+    let mut cmd = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_7"],
+    );
+    cmd.env("RIMZ_ZELLIJ_BIN", shim)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = cmd.spawn().unwrap();
+    wait_for_file(&gate_dir.join("mux-started"));
+    let before_mux = closing_marks(&wire);
+    assert_eq!(
+        before_mux,
+        vec![mark("card_closing", "zellij:terminal_7")],
+        "missing published frame must mark pressed pane alone before mux read: {before_mux:?}"
+    );
+    std::fs::write(gate_dir.join("mux-release"), b"").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_exit(&output, 0);
+    assert_one_tab_close(&env);
+    let after = closing_marks(&wire);
+    assert_eq!(
+        after,
+        vec![
+            mark("card_closing", "zellij:terminal_8"),
+            mark("card_closing", "zellij:terminal_10"),
+        ],
+        "reconcile must mark the remaining tab targets with no clear on success: {after:?}"
+    );
+}
+
+/// A sidebar or dashboard press on the tab path with a published frame emits no closing-mark
+/// event, runs no mux command, and exits 0 silently; without a published frame the hosting
+/// read remains authoritative and clears the initial mark.
+#[test]
+fn close_tab_from_sidebar_or_dashboard_with_published_frame_sends_no_mark_and_no_mux() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    publish_tab_room_frame(&env);
+    let wire = renderer_wire(&env);
+    for pane in ["zellij:terminal_1", "zellij:terminal_5"] {
+        let output = command(&env, &["close", "--tab", "--from-pane", pane])
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        assert!(output.stderr.is_empty(), "{pane}: {output:?}");
+        let marks = closing_marks(&wire);
+        assert_eq!(
+            marks,
+            Vec::new(),
+            "{pane}: expected 0 mark events: {marks:?}"
+        );
+        assert!(
+            !env.home_root.join("mux.log").exists(),
+            "{pane}: expected 0 mux commands"
+        );
+    }
+
+    // Without a published frame, hosting read is authoritative and clears the initial mark.
+    std::fs::remove_file(env.runtime_paths().pane_frame_path()).unwrap();
+    for pane in ["zellij:terminal_1", "zellij:terminal_5"] {
+        let output = command(&env, &["close", "--tab", "--from-pane", pane])
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        assert!(output.stderr.is_empty(), "{pane}: {output:?}");
+        let marks = closing_marks(&wire);
+        assert_eq!(marks, marked_and_cleared(pane), "{pane}: {marks:?}");
+    }
+    assert!(tab_closes(&env).is_empty());
+    assert!(closes(&env).is_empty());
+}
+
+/// A tab close that does not go ahead (unlisted pane, failed hosting read, failed tab close)
+/// clears every pane it marked.
+#[test]
+fn close_tab_clears_every_marked_pane_when_close_does_not_go_ahead() {
+    // 1. Unlisted pane -> exit 0 with refusal, clears pressed pane.
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    publish_tab_room_frame(&env);
+    let wire = renderer_wire(&env);
+    let output = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_99"],
+    )
+    .output()
+    .unwrap();
+    assert_exit(&output, 0);
+    let refusal = format!(
+        "sidebar close: pane zellij:terminal_99 is not in session {}; nothing was closed",
+        session(&env)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), refusal);
+    assert_eq!(
+        closing_marks(&wire),
+        marked_and_cleared("zellij:terminal_99")
+    );
+
+    // 2. Failed hosting read -> exit 1, clears every pane marked from the published frame.
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    publish_tab_room_frame(&env);
+    let wire = renderer_wire(&env);
+    let garbage = env.home_root.join("garbage-panes.json");
+    std::fs::write(&garbage, r#"[{"id":"bad"}]"#).unwrap();
+    let mut failed = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_7"],
+    );
+    failed.env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", garbage);
+    let output = failed.output().unwrap();
+    assert_exit(&output, 1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("sidebar close: listing panes") && stderr.contains("nothing was closed"),
+        "{stderr}"
+    );
+    assert_eq!(
+        closing_marks(&wire),
+        vec![
+            mark("card_closing", "zellij:terminal_7"),
+            mark("card_closing", "zellij:terminal_8"),
+            mark("card_closing", "zellij:terminal_10"),
+            mark("card_closing_cleared", "zellij:terminal_7"),
+            mark("card_closing_cleared", "zellij:terminal_8"),
+            mark("card_closing_cleared", "zellij:terminal_10"),
+        ]
+    );
+
+    // 3. Failed close-tab -> exit 1, clears every marked pane.
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    publish_tab_room_frame(&env);
+    let wire = renderer_wire(&env);
+    let mut failed = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_7"],
+    );
+    failed.env("RIMZ_TEST_ZELLIJ_FAIL_CLOSE_TAB", "1");
+    let output = failed.output().unwrap();
+    assert_exit(&output, 1);
+    assert_eq!(
+        closing_marks(&wire),
+        vec![
+            mark("card_closing", "zellij:terminal_7"),
+            mark("card_closing", "zellij:terminal_8"),
+            mark("card_closing", "zellij:terminal_10"),
+            mark("card_closing_cleared", "zellij:terminal_7"),
+            mark("card_closing_cleared", "zellij:terminal_8"),
+            mark("card_closing_cleared", "zellij:terminal_10"),
+        ]
+    );
+}
+
+/// A stale published frame that places an extra pane (actually in another tab) into the
+/// pressed tab and omits a real target clears the moved pane without closing it and marks the
+/// missed target once the hosting read runs.
+#[test]
+fn close_tab_stale_published_frame_clears_moved_pane_and_marks_missed_target() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    // Stale frame: puts terminal_9 (really in tab 2) in tab_0, omits terminal_10 (really in tab 1).
+    publish_frame(
+        &env,
+        vec![
+            frame_pane(
+                &env,
+                "zellij:terminal_1",
+                "tab_0",
+                "room",
+                "rimz-sidebar",
+                false,
+            ),
+            frame_pane(&env, "zellij:terminal_7", "tab_0", "room", "claude", false),
+            frame_pane(&env, "zellij:terminal_8", "tab_0", "room", "claude", false),
+            frame_pane(&env, "zellij:terminal_9", "tab_0", "room", "claude", false),
+        ],
+    );
+    seed(&env, "first", |_| {});
+    seed(&env, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+    });
+    seed(&env, "other", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_9"));
+    });
+    let wire = renderer_wire(&env);
+    let output = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_7"],
+    )
+    .output()
+    .unwrap();
+    assert_exit(&output, 0);
+    assert_one_tab_close(&env);
+    let remaining: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(env.home_root.join("panes.json")).unwrap()).unwrap();
+    assert!(
+        remaining.iter().any(|row| row["id"].as_u64() == Some(9)),
+        "stale-frame pane terminal_9 in tab 2 must not be closed: {remaining:?}"
+    );
+    assert_eq!(
+        closing_marks(&wire),
+        vec![
+            mark("card_closing", "zellij:terminal_7"),
+            mark("card_closing", "zellij:terminal_8"),
+            mark("card_closing", "zellij:terminal_9"),
+            mark("card_closing_cleared", "zellij:terminal_9"),
+            mark("card_closing", "zellij:terminal_10"),
+        ]
+    );
+}
+
+/// Manual `sidebar close --tab` (without `--from-pane`) runs the same mark path once client
+/// focus identifies the tab's pane.
+#[test]
+fn close_tab_manual_without_from_pane_shares_mark_path() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    publish_tab_room_frame(&env);
+    seed(&env, "first", |_| {});
+    seed(&env, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+    });
+    let wire = renderer_wire(&env);
+    let output = tab_command(&env, Some("terminal_7")).output().unwrap();
+    assert_exit(&output, 0);
+    assert_one_tab_close(&env);
+    assert_eq!(
+        closing_marks(&wire),
+        vec![
+            mark("card_closing", "zellij:terminal_7"),
+            mark("card_closing", "zellij:terminal_8"),
+            mark("card_closing", "zellij:terminal_10"),
+        ]
+    );
+}
+
+/// Manual `sidebar close --tab` fixes its targets and initial marks from the focus listing:
+/// a tiled pane added before the hosting read keeps the tab open and stays open while the
+/// focus listing's panes close individually, and a stale published frame placing the focused
+/// pane in the dashboard does not block the close.
+#[test]
+fn close_tab_manual_caps_targets_at_focus_listing_and_skips_published_frame() {
+    // 1. Extra tiled pane appears in the hosting read (Call 2): tab stays open, original
+    //    panes close one by one, new pane stays open, and only focus-listing panes are marked.
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    seed(&env, "first", |_| {});
+    seed(&env, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+    });
+    let panes_path = env.home_root.join("panes.json");
+    let mut with_extra: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&panes_path).unwrap()).unwrap();
+    with_extra.push(json!({
+        "id": 12,
+        "is_plugin": false,
+        "tab_id": 1,
+        "tab_position": 0,
+        "pane_command": "sh",
+    }));
+    let script = env.home_root.join("panes-script");
+    std::fs::create_dir_all(&script).unwrap();
+    // Call 1 = focus listing (7, 8, 10), Call 2 = hosting read (7, 8, 10, 12).
+    std::fs::write(
+        script.join("2.json"),
+        serde_json::to_vec(&with_extra).unwrap(),
+    )
+    .unwrap();
+    let wire = renderer_wire(&env);
+    let mut cmd = tab_command(&env, Some("terminal_7"));
+    cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script);
+    let output = cmd.output().unwrap();
+    assert_exit(&output, 0);
+    let log = trace_lines(&env.home_root.join("mux.log"));
+    assert!(
+        tab_closes(&env).is_empty(),
+        "tab must stay open when a new tiled pane entered before hosting read: {log:?}"
+    );
+    let mut closed: Vec<_> = closes(&env)
+        .iter()
+        .map(|line| line.rsplit('\t').next().unwrap().to_owned())
+        .collect();
+    closed.sort();
+    assert_eq!(
+        closed,
+        ["terminal_10", "terminal_7", "terminal_8"],
+        "original focus-listing panes must close one by one: {log:?}"
+    );
+    let remaining: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&panes_path).unwrap()).unwrap();
+    assert!(
+        remaining.iter().any(|row| row["id"].as_u64() == Some(12)),
+        "new pane terminal_12 must stay open: {remaining:?}"
+    );
+    assert_eq!(
+        closing_marks(&wire),
+        vec![
+            mark("card_closing", "zellij:terminal_7"),
+            mark("card_closing", "zellij:terminal_8"),
+            mark("card_closing", "zellij:terminal_10"),
+        ],
+        "manual --tab must mark only the focus listing's panes"
+    );
+
+    // 2. Stale published frame still puts focused pane in the dashboard (`rimzd`), while the
+    //    live focus listing places it in tab 1: manual --tab skips the published check and closes.
+    let env = Env::new();
+    env.record(&env.project_root);
+    tab_room_rows(&env, true);
+    publish_frame(
+        &env,
+        vec![frame_pane(
+            &env,
+            "zellij:terminal_7",
+            "tab_2",
+            rimz::pane::VIEW_NAME,
+            "claude",
+            false,
+        )],
+    );
+    seed(&env, "first", |_| {});
+    seed(&env, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+    });
+    let wire = renderer_wire(&env);
+    let output = tab_command(&env, Some("terminal_7")).output().unwrap();
+    assert_exit(&output, 0);
+    assert_one_tab_close(&env);
+    assert_eq!(
+        closing_marks(&wire),
+        vec![
+            mark("card_closing", "zellij:terminal_7"),
+            mark("card_closing", "zellij:terminal_8"),
+            mark("card_closing", "zellij:terminal_10"),
+        ],
+        "manual --tab must mark from its focus listing even when the published frame lags"
+    );
 }

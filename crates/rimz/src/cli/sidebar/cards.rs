@@ -39,15 +39,48 @@ fn resolve_session(globals: &GlobalFlags, session: Option<String>) -> Result<(St
     Ok((session, rimz::mux::auto_detect_backend(globals.mux)?))
 }
 
+/// One lookup of a session's workspace record, shared by the closing mark, the
+/// published-frame check, and opening the room.
+struct SessionRecord {
+    record: Result<Option<rimz::workspace::record::WorkspaceRecord>>,
+    runtime: Option<rimz::RuntimePaths>,
+}
+
+impl SessionRecord {
+    fn lookup(session: &str) -> Self {
+        let record = rimz::room::session::workspace_record_for_session(session);
+        let runtime = record
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .and_then(|record| rimz::RuntimePaths::for_project_root(&record.project_root).ok());
+        Self { record, runtime }
+    }
+
+    fn runtime(&self) -> Option<&rimz::RuntimePaths> {
+        self.runtime.as_ref()
+    }
+
+    fn open_room(
+        self,
+        globals: &GlobalFlags,
+        session: &str,
+        mux: MuxName,
+    ) -> Result<(Ctx, GlobalFlags)> {
+        let record = self
+            .record?
+            .with_context(|| format!("no room for session {session}"))?;
+        let globals = GlobalFlags {
+            root: Some(record.project_root),
+            mux: Some(mux),
+            ..globals.clone()
+        };
+        Ok((Ctx::open(&globals)?, globals))
+    }
+}
+
 fn open_room(globals: &GlobalFlags, session: &str, mux: MuxName) -> Result<(Ctx, GlobalFlags)> {
-    let record = rimz::room::session::workspace_record_for_session(session)?
-        .with_context(|| format!("no room for session {session}"))?;
-    let globals = GlobalFlags {
-        root: Some(record.project_root),
-        mux: Some(mux),
-        ..globals.clone()
-    };
-    Ok((Ctx::open(&globals)?, globals))
+    SessionRecord::lookup(session).open_room(globals, session, mux)
 }
 
 pub(super) fn request(
@@ -76,50 +109,84 @@ pub(super) fn request(
     }
 }
 
-/// The mark a close that names its pane puts on that pane's card in every renderer of the
-/// session. It goes out first, before the room opens or the mux is read, so the press shows
-/// while the close works; a close that goes ahead leaves it to leave with the card, and any
-/// other end lifts it. Best effort, like every wakeup: the renderer bounds a mark whose
-/// clear is lost.
+/// The marks a close puts on its panes' cards in every renderer of the session. They go out
+/// first, before the room opens or the mux is read, so the press shows while the close works;
+/// on `--tab --from-pane`, once the hosting read names the real targets, [`Self::reconcile`]
+/// clears any pane outside the tab and marks any missed target; on manual `--tab`, the focus
+/// listing supplies the targets directly; a close that goes ahead leaves them to leave with
+/// their cards, and any other end lifts every held mark. Best effort, like every wakeup: the
+/// renderer bounds a mark whose clear is lost.
 struct ClosingMark {
     runtime: Option<rimz::RuntimePaths>,
     session: String,
-    pane: PaneId,
+    panes: Vec<PaneId>,
 }
 
 impl ClosingMark {
-    fn send(session: &str, pane: PaneId) -> Self {
-        let runtime = rimz::room::session::workspace_record_for_session(session)
-            .ok()
-            .flatten()
-            .and_then(|record| rimz::RuntimePaths::for_project_root(&record.project_root).ok());
+    fn send(runtime: Option<rimz::RuntimePaths>, session: &str, panes: Vec<PaneId>) -> Self {
         let mark = Self {
             runtime,
             session: session.to_owned(),
-            pane,
+            panes,
         };
-        mark.broadcast(SidebarEvent::CardClosing {
-            pane_id: mark.pane.clone(),
-        });
+        for pane in &mark.panes {
+            mark.broadcast(
+                pane,
+                SidebarEvent::CardClosing {
+                    pane_id: pane.clone(),
+                },
+            );
+        }
         mark
     }
 
-    /// End the mark with the close's outcome: lift it unless the close went ahead.
+    /// Bring the held marks into line with `targets`, the panes the hosting read acts on: clear
+    /// each marked pane outside `targets`, and mark each target not yet marked.
+    fn reconcile(&mut self, targets: &[PaneId]) {
+        for pane in &self.panes {
+            if !targets.contains(pane) {
+                self.broadcast(
+                    pane,
+                    SidebarEvent::CardClosingCleared {
+                        pane_id: pane.clone(),
+                    },
+                );
+            }
+        }
+        for pane in targets {
+            if !self.panes.contains(pane) {
+                self.broadcast(
+                    pane,
+                    SidebarEvent::CardClosing {
+                        pane_id: pane.clone(),
+                    },
+                );
+            }
+        }
+        self.panes = targets.to_vec();
+    }
+
+    /// End the marks with the close's outcome: lift every held mark unless the close went ahead.
     fn settle(self, closed: Result<bool>) -> Result<()> {
         if !matches!(closed, Ok(true)) {
-            self.broadcast(SidebarEvent::CardClosingCleared {
-                pane_id: self.pane.clone(),
-            });
+            for pane in &self.panes {
+                self.broadcast(
+                    pane,
+                    SidebarEvent::CardClosingCleared {
+                        pane_id: pane.clone(),
+                    },
+                );
+            }
         }
         closed.map(drop)
     }
 
-    fn broadcast(&self, event: SidebarEvent) {
+    fn broadcast(&self, pane: &PaneId, event: SidebarEvent) {
         let Some(runtime) = &self.runtime else {
             return;
         };
         if let Err(err) = rimz::wakeup::broadcast(runtime, Some(&self.session), event) {
-            tracing::debug!(pane = %self.pane, error = %err, "closing mark broadcast failed");
+            tracing::debug!(pane = %pane, error = %err, "closing mark broadcast failed");
         }
     }
 }
@@ -133,18 +200,25 @@ pub(super) fn close_from_pane(
     pane: PaneId,
 ) -> Result<()> {
     let (session, mux) = resolve_session(globals, session)?;
-    let mark = ClosingMark::send(&session, pane.clone());
-    mark.settle(close_pressed(globals, &session, mux, pane))
+    let lookup = SessionRecord::lookup(&session);
+    let mark = ClosingMark::send(lookup.runtime().cloned(), &session, vec![pane.clone()]);
+    mark.settle(close_pressed(globals, &session, mux, lookup, pane))
 }
 
 /// Whether the press went on to a close.
-fn close_pressed(globals: &GlobalFlags, session: &str, mux: MuxName, pane: PaneId) -> Result<bool> {
-    if published_closes_nothing(session, &pane) {
+fn close_pressed(
+    globals: &GlobalFlags,
+    session: &str,
+    mux: MuxName,
+    lookup: SessionRecord,
+    pane: PaneId,
+) -> Result<bool> {
+    if published_closes_nothing(published_panes(lookup.runtime(), session).as_deref(), &pane) {
         return Ok(false);
     }
     // The press's one pane listing: it answers the sidebar test, the pane's owner, and the
     // tab-when-last verdict the close acts on.
-    let (ctx, room_globals) = open_room(globals, session, mux)?;
+    let (ctx, room_globals) = lookup.open_room(globals, session, mux)?;
     let mut read = read_room(&ctx, &room_globals, "listing panes: ")?;
     if read.listed(&pane).is_some_and(closes_nothing) {
         return Ok(false);
@@ -173,23 +247,51 @@ fn read_room(ctx: &Ctx, globals: &GlobalFlags, failure: &str) -> Result<HostingR
     }
 }
 
+fn published_panes(
+    runtime: Option<&rimz::RuntimePaths>,
+    session: &str,
+) -> Option<Vec<rimz::pane::PaneRef>> {
+    let runtime = runtime?;
+    read_snapshot_cache(&runtime.pane_frame_path(), session).map(|frame| frame.to_pane_refs())
+}
+
 /// Whether the published pane frame names `pane` as a sidebar or dashboard pane, so the press
 /// raises no host refusal. A pane keeps that role for life, so a cached answer cannot go stale
 /// in the direction that matters; the read that gates an actual close stays the fresh one.
-fn published_closes_nothing(session: &str, pane: &PaneId) -> bool {
-    let Some(runtime) = rimz::room::session::workspace_record_for_session(session)
-        .ok()
-        .flatten()
-        .and_then(|record| rimz::RuntimePaths::for_project_root(&record.project_root).ok())
-    else {
-        return false;
-    };
-    read_snapshot_cache(&runtime.pane_frame_path(), session).is_some_and(|frame| {
-        frame
-            .to_pane_refs()
+fn published_closes_nothing(published: Option<&[rimz::pane::PaneRef]>, pane: &PaneId) -> bool {
+    published.is_some_and(|panes| {
+        panes
             .iter()
             .any(|listed| listed.pane_id == *pane && closes_nothing(listed))
     })
+}
+
+/// The tiled non-sidebar panes the published frame places in `pane`'s tab, or `[pane]` when
+/// the frame is missing, does not list `pane`, or places no tiled non-sidebar pane there.
+fn published_tab_panes(published: Option<&[rimz::pane::PaneRef]>, pane: &PaneId) -> Vec<PaneId> {
+    let Some(panes) = published else {
+        return vec![pane.clone()];
+    };
+    let Some(listed) = panes.iter().find(|candidate| candidate.pane_id == *pane) else {
+        return vec![pane.clone()];
+    };
+    let Some(view) = listed.view_id.as_deref() else {
+        return vec![pane.clone()];
+    };
+    let tab: Vec<PaneId> = panes
+        .iter()
+        .filter(|candidate| {
+            candidate.view_id.as_deref() == Some(view)
+                && !candidate.is_floating
+                && !candidate.is_rimz_sidebar()
+        })
+        .map(|candidate| candidate.pane_id.clone())
+        .collect();
+    if tab.is_empty() {
+        vec![pane.clone()]
+    } else {
+        tab
+    }
 }
 
 /// A key pressed on the sidebar or in the dashboard closes no card.
@@ -197,22 +299,59 @@ fn closes_nothing(pane: &rimz::pane::PaneRef) -> bool {
     pane.is_rimz_sidebar() || pane.view_name.as_deref() == Some(rimz::pane::VIEW_NAME)
 }
 
-/// Close the focused tab's cards: every tiled pane but the sidebar, through one stop of
-/// all their agents that ends in one close of the tab. Focus on the sidebar or in the
-/// dashboard closes nothing.
-pub(super) fn close_tab(globals: &GlobalFlags, session: Option<String>) -> Result<()> {
+/// Close the tab of `from_pane` (or the focused tab when omitted): every tiled pane but the
+/// sidebar, through one stop of all their agents that ends in one close of the tab. A press
+/// or focus on the sidebar or in the dashboard closes nothing.
+pub(super) fn close_tab(
+    globals: &GlobalFlags,
+    session: Option<String>,
+    from_pane: Option<PaneId>,
+) -> Result<()> {
     let (session, mux) = resolve_session(globals, session)?;
+    let target = match from_pane {
+        Some(pane) => TabTarget::Pressed(pane),
+        None => match focused_tab_panes(&session, mux)? {
+            Some(target) => target,
+            None => return Ok(()),
+        },
+    };
+    close_tab_target(globals, &session, mux, target)
+}
+
+/// How the tab close got its starting pane and target ceiling.
+enum TabTarget {
+    /// Pressed-pane keybind (`--tab --from-pane P`): check the published frame before marking,
+    /// and resolve the tab's targets from the close's one hosting read.
+    Pressed(PaneId),
+    /// Manual `--tab`: live focus already named the pane and the tab's tiled non-sidebar panes
+    /// on an authoritative listing, so skip the published frame and cap the close at those panes.
+    Focused { pane: PaneId, panes: Vec<PaneId> },
+}
+
+impl TabTarget {
+    /// The pane the key was pressed in, or the one focus named.
+    fn pane(&self) -> &PaneId {
+        match self {
+            Self::Pressed(pane) | Self::Focused { pane, .. } => pane,
+        }
+    }
+}
+
+/// The live pane the session's sole attached client focuses and the tiled non-sidebar panes
+/// its authoritative listing places in that tab, or `None` when focus is on the sidebar or in
+/// the dashboard.
+fn focused_tab_panes(session: &str, mux: MuxName) -> Result<Option<TabTarget>> {
     let backend = rimz::mux::backend_for(mux);
     let listing = backend
         .list_panes(PaneListOptions {
-            session_name: Some(session.clone()),
+            session_name: Some(session.to_owned()),
             consistency: PaneReadConsistency::RequireAuthoritative,
             ..Default::default()
         })
         .context("sidebar close --tab: listing panes")?;
     let view = backend
         .client_view(ClientFocusOptions {
-            session_name: Some(session.clone()),
+            session_name: Some(session.to_owned()),
             ..Default::default()
         })
         .context("sidebar close --tab: sampling attached client focus")?;
@@ -225,7 +364,7 @@ pub(super) fn close_tab(globals: &GlobalFlags, session: Option<String>) -> Resul
         .and_then(|focused| listing.panes.iter().find(|pane| pane.pane_id == focused))
         .context("sidebar close --tab requires one attached client focused on one live pane")?;
     if closes_nothing(focused) {
-        return Ok(());
+        return Ok(None);
     }
     let panes = listing
         .panes
@@ -234,15 +373,75 @@ pub(super) fn close_tab(globals: &GlobalFlags, session: Option<String>) -> Resul
             pane.view_id == focused.view_id && !pane.is_floating && !pane.is_rimz_sidebar()
         })
         .map(|pane| pane.pane_id.clone())
-        .collect::<Vec<_>>();
-    let (ctx, globals) = open_room(globals, &session, mux)?;
+        .collect();
+    Ok(Some(TabTarget::Focused {
+        pane: focused.pane_id.clone(),
+        panes,
+    }))
+}
+
+fn close_tab_target(
+    globals: &GlobalFlags,
+    session: &str,
+    mux: MuxName,
+    target: TabTarget,
+) -> Result<()> {
+    let lookup = SessionRecord::lookup(session);
+    let initial = match &target {
+        TabTarget::Pressed(pane) => {
+            let published = published_panes(lookup.runtime(), session);
+            if published_closes_nothing(published.as_deref(), pane) {
+                return Ok(());
+            }
+            published_tab_panes(published.as_deref(), pane)
+        }
+        TabTarget::Focused { panes, .. } => panes.clone(),
+    };
+    let mut mark = ClosingMark::send(lookup.runtime().cloned(), session, initial);
+    let closed = close_tab_with_read(globals, session, mux, lookup, target, &mut mark);
+    mark.settle(closed)
+}
+
+/// Whether the tab close went ahead.
+fn close_tab_with_read(
+    globals: &GlobalFlags,
+    session: &str,
+    mux: MuxName,
+    lookup: SessionRecord,
+    target: TabTarget,
+    mark: &mut ClosingMark,
+) -> Result<bool> {
+    let (ctx, room_globals) = lookup.open_room(globals, session, mux)?;
+    let mut read = read_room(&ctx, &room_globals, "listing panes: ")?;
+    if read.listed(target.pane()).is_some_and(closes_nothing) {
+        return Ok(false);
+    }
+    let panes = match target {
+        TabTarget::Pressed(pane) => {
+            let panes = match read.tab_panes(&pane) {
+                Ok(panes) => panes,
+                Err(unlisted) => {
+                    writeln!(
+                        render::err(),
+                        "sidebar close: {unlisted}; nothing was closed"
+                    )?;
+                    return Ok(false);
+                }
+            };
+            mark.reconcile(&panes);
+            panes
+        }
+        TabTarget::Focused { panes, .. } => panes,
+    };
+    if panes.is_empty() {
+        return Ok(false);
+    }
+    render::room::print_notices(read.take_notices())?;
     let tab = TabClose::Whole {
         panes: panes.clone(),
         loose: Vec::new(),
     };
-    let mut read = read_room(&ctx, &globals, "")?;
-    render::room::print_notices(read.take_notices())?;
-    close(&ctx, &globals, &session, panes, tab, read).map(drop)
+    close(&ctx, &room_globals, session, panes, tab, read)
 }
 
 /// Close the cards of `panes` through `read`, one hosting read, which also names each pane's

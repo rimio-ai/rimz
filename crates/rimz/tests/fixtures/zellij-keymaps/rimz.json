@@ -422,7 +422,7 @@
           "key": "Alt X",
           "steps": [
             {
-              "run": 15
+              "run_focused": 15
             }
           ]
         },
