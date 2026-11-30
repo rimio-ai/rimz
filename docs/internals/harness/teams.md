@@ -1,6 +1,6 @@
 # Team boards, stages, and reports
 
-> How a staged team's shared files work: the run archive behind `.rimz/team`, the board and its `Stage:` line, `rimz teams record` and `rimz teams flip` and their MCP tools, the one wake a team gets when it comes back, and the `TEAM_REPORT` an agent-launched team owes its launcher. Launching a team is [fleet.md](./fleet.md). The `team.stage` signal and the `STAGE` message body are [loops.md § Team signals](./loops.md#team-signals). Users read the [teams guide](../../guide/teams.md) and [cli/teams.md](../../reference/cli/teams.md).
+> How a staged team's shared files work: the run archive behind `.rimz/team`, the board and its `Stage:` line, `rimz teams record` and `rimz teams flip` and their MCP tools, the one wake a team gets when it comes back, and the `TEAM_REPORT` a reporting agent-launched team owes its launcher. Launching a team is [fleet.md](./fleet.md). The `team.stage` signal and the `STAGE` message body are [loops.md § Team signals](./loops.md#team-signals). Users read the [teams guide](../../guide/teams.md) and [cli/teams.md](../../reference/cli/teams.md).
 
 A team cooperates through files in its checkout. The members write the content. RimZ links the files to room state, reads the board's current stage, and owns three kinds of board write: registration of the link, a recorded Goal, Decisions, or Result entry, and the stage flip. Neither the board nor member status is lifecycle authority: a stage is advisory progress for the agents, the reports, and the displays, and a hand-edited `Stage:` line is read like any other.
 
@@ -14,8 +14,8 @@ A team is staged when it declares `stages` or any role `owns` a stage (`config::
 | `harness/scratch.rs` | Read side: link resolution (`run_dir`, `run_team`), board paths, the memory scan, `board_stage`, `board_section`, `board_run`, and `holding_team` |
 | `harness/board.rs` | Write side: `LockedBoard` (canonical worktree, board lock, owner check, read), stamping, section insertion, `Stage:` rewriting, atomic publication, and `record` |
 | `harness/team_stage.rs` | `flip`, `flip_cohort` (the team lookup, trust check, and team report around `flip`), the two re-wake producers (`rewake_resumed`, the registration branch of `react_lifecycle`), the leader's stand-in (`ResumeWake`), owner delivery, flip compaction, and `stage_flips` |
-| `harness/run/team.rs` | The team run: `create_team_run`, `reopen_team_run`, `settle_team_run`, and the `TEAM_REPORT` a flip owes (`team_report_on_flip`, `report_team_run`) |
-| `cli/agents_cmd/team_report.rs` | `settle_ended_teams`: the `TEAM_REPORT` of a cohort that died before `Done` |
+| `harness/run/team.rs` | The team run: `create_team_run`, `reopen_team_run`, `settle_team_run`, and the `TEAM_REPORT` settlement a flip runs (`team_report_on_flip`, `report_team_run`) |
+| `cli/agents_cmd/team_report.rs` | `settle_ended_teams`: the `TEAM_REPORT` settlement of a cohort that died before `Done` |
 | `cli/teams/board_context.rs` | Worktree and caller resolution shared by `flip` and `record` |
 | `cli/teams/list.rs`, `cli/teams/show.rs`, `cli/teams/wait.rs` | The board's CLI readers |
 | `launcher/team_join.rs` | The team join `rimz teams wait` renders: the board poll and its settle rule |
@@ -185,33 +185,33 @@ The rule slips in two cases, each a spare Stage notice beside the PROMPT. A list
 
 ## Team reports
 
-An agent-launched team reports its leader to the launcher once per `Done`, with one `TEAM_REPORT` from `@rimz` (`HarnessNotice::TeamReport`). The report rides a team run: a `RunRecord` whose `team` field holds the leader's `launch_id` and the `<team>#<channel>` instance. [scripting.md](./scripting.md#completion-folding-lifecycle-observations) owns the record and its lifecycle fold.
+A reporting agent-launched team (launched with `--report` / `report: true`, or through a booked loop fire) reports its leader to the launcher once per `Done`, with one `TEAM_REPORT` from `@rimz` (`HarnessNotice::TeamReport`). A direct agent team launch without `--report` / `report: true` still opens a team run stamped `report_to: nobody` so `join` and `rimz teams wait` follow the board without reporting. The report rides that team run: a `RunRecord` whose `team` field holds the leader's `launch_id` and the `<team>#<channel>` instance. [scripting.md](./scripting.md#completion-folding-lifecycle-observations) owns the record and its lifecycle fold.
 
 `run::create_peer_prompt` opens a team run for the seat that receives the launch prompt, the run's leader, when an agent launched it, the prompt is nonempty, and the leader's adapter has native root turn hooks. A user launch, a promptless launch, and a resume open none. While open, the run takes `fold_team_lifecycle`, which keeps the leader's newest final message at each turn end, follows the leader onto a new conversation row, and never settles the run. A molt keeps the leader's launch, so the run's hooks keep finding it by launch id (`open_team_run`), and the fold sets the run's kind to the replacement's when it rebinds the run to the replacement's session (`rebind_session`). Team seats open no per-turn peer runs, so launcher messages to them report nothing.
 
 ### Settlement
 
-| Event | Run | Message |
+| Event | Run | Message (when `report_to` is `launcher`) |
 |---|---|---|
-| A flip into `Done` while the run is open, from any stage (`team_report_on_flip`) | Completed, with the report's message id | `TEAM_REPORT`, gate `Done`, to the launcher's current row |
-| A flip out of `Done` | `reopen_team_run` opens a fresh run with the previous run's task, leader, reader, and report policy, but only when the cohort's newest run is terminal | None now. The next `Done` reports. |
+| A flip into `Done` while the run is open, from any stage (`team_report_on_flip`) | Completed, with the report's message id when reporting | `TEAM_REPORT`, gate `Done`, to the launcher's current row |
+| A flip out of `Done` | `reopen_team_run` opens a fresh run with the previous run's task, leader, reader, and report policy, but only when the cohort's newest run is terminal | None now. The next `Done` reports if `report_to` is `launcher`. |
 | The cohort ends: no live members, or every member's recorded process dead (`fleet::ended_team_runs`) | Completed when the board reads `Done`, otherwise failed with `cohort ended before Done` | `TEAM_REPORT` as a success or a failure |
 | `agents stop` or `teams stop` reaches the leader | Canceled, as the leader's newest run (`crates/rimz/src/launcher/stop.rs::stop_run`) | None |
 | Rebirth of the leader, or a failed leader launch | Failed (`run::fail_peer_run`, which falls back to the open team run) | None |
 | Restart of the leader | Its open peer turn alone fails (`run::fail_peer_turn`); the team run stays open for the board's `Done` | None |
 | The launcher or the leader row is gone at settlement | Completed or failed by the board | None |
 
-Each stretch reports once: the report settles the run, so a later flip into `Done` finds none open. A flip into `Done` whose report failed before the settle leaves the run open, and re-running it from `Done` sends the report. The report is queued before the terminal write, so a crash between the two re-reports at the next `Done` rather than losing this one. `settle_team_run` is a compare-and-set: a reporter that loses it cancels its own message, so two flips, or a flip and the death backstop, never both report.
+Each reporting stretch reports once: the report settles the run, so a later flip into `Done` finds none open. A flip into `Done` whose report failed before the settle leaves the run open, and re-running it from `Done` sends the report. The report is queued before the terminal write, so a crash between the two re-reports at the next `Done` rather than losing this one. `settle_team_run` is a compare-and-set: a reporter that loses it cancels its own message, so two flips, or a flip and the death backstop, never both report.
 
-Cohort death is settled by `settle_ended_teams`, called from the sidebar's digest backstop and from the launcher's parked exec wrapper ([subagents.md § Backstops](./subagents.md#backstops)). Both need a live launcher. A hand-edited `Done` with a live cohort reports nothing at the edit, and reports completed at the next flip into `Done` or when the cohort later ends, whichever comes first. A resumed cohort has no run, so after death settlement its next `Done` reports nothing.
+Cohort death is settled by `settle_ended_teams`, called from the sidebar's digest backstop and from the launcher's parked exec wrapper ([subagents.md § Backstops](./subagents.md#backstops)). Both need a live launcher. A hand-edited `Done` with a live cohort reports nothing at the edit, and settles completed at the next flip into `Done` or when the cohort later ends, whichever comes first. A resumed cohort has no run, so after death settlement its next `Done` reports nothing.
 
-### Detached teams
+### No-report teams
 
-A team launched with `--detach` carries `report_to: nobody` on its team run. Settlement still selects it: `team_report_on_flip` and the death backstop publish the leader's response and mark the run completed or failed exactly as for an attached run, but queue no message, store no `report_message_id`, and return `TeamReportOutcome::Detached`, so the flip receipt says the team was launched detached. `reopen_team_run` copies the policy from the newest run, so the stretch after a flip out of `Done` stays detached.
+An agent-launched team without `--report` / `report: true` (outside a loop fire) carries `report_to: nobody` on its team run and on its seats' `AgentState.report_to`. Settlement still selects it: `team_report_on_flip`, call timeouts, and the death backstop publish the leader's response and mark the run completed, timed out, or failed exactly as for a reporting run, but queue no message, store no `report_message_id`, and return `TeamReportOutcome::Detached`, so the flip receipt prints `none: the team was launched without --report; rimz teams wait <team>#<lane> blocks on Done`. `reopen_team_run` copies the policy from the newest run, so the stretch after a flip out of `Done` keeps `report_to: nobody`.
 
 ### Launcher debt and the team wait
 
-Debt does not select a detached run. `fleet::owed_team_runs` keeps only runs that report to the launcher, and it feeds the owed-wake team term (`harness/owed.rs`) and the `Team` pending wait (`harness/schedule/pending.rs`). `ended_team_runs` reads every open run, so a dead detached cohort is still settled.
+Debt does not select a `nobody` run. `fleet::owed_team_runs` keeps only runs that report to the launcher, and it feeds the owed-wake team term (`harness/owed.rs`) and the `Team` pending wait (`harness/schedule/pending.rs`). `ended_team_runs` reads every open run, so a dead no-report cohort is still settled.
 
 An owed team run whose board is not at `Done` projects a `Team` pending wait on its launcher: a resting launcher displays working until `Done` or cohort-death settlement. Its operational status stays sleeping for delivery and [prompt-cache keepalive](./messaging.md#prompt-cache-keepalive). Both the debt and the wait end when the board reads `Done`, even while the run is still open.
 
