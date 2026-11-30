@@ -4,11 +4,10 @@ use jiff::Timestamp;
 
 use crate::agents::RateLimitWindow;
 
-/// Local HH:MM today, a weekday within six days, or a full date beyond that.
-pub fn local_clock(at: Timestamp, now: Timestamp) -> String {
-    let zone = jiff::tz::TimeZone::system();
-    let at = at.to_zoned_datetime(zone.clone());
-    let today = now.to_zoned_datetime(zone).date();
+/// Local HH:MM today, a weekday within six days, or a full date beyond that, in `tz`.
+pub fn local_clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    let at = at.to_zoned_datetime(tz.clone());
+    let today = now.to_zoned_datetime(tz.clone()).date();
     let format = if at.date() == today {
         "%H:%M"
     } else if at
@@ -30,7 +29,10 @@ pub fn held_start(since: Timestamp, gives_up_at: Option<Timestamp>, now: Timesta
         age_label(now.duration_since(since).as_secs().max(0) as u64)
     );
     if let Some(until) = gives_up_at {
-        text.push_str(&format!(", gives up {}", local_clock(until, now)));
+        text.push_str(&format!(
+            ", gives up {}",
+            local_clock(until, now, &jiff::tz::TimeZone::system())
+        ));
     }
     text
 }
@@ -546,7 +548,7 @@ mod tests {
             .unwrap();
         let readings = [-7, -6, -1, 0, 1, 6, 7].map(|days| {
             let at = now.checked_add(jiff::Span::new().days(days)).unwrap();
-            local_clock(at.timestamp(), now.timestamp())
+            local_clock(at.timestamp(), now.timestamp(), now.time_zone())
         });
         assert_eq!(
             readings,
@@ -559,6 +561,21 @@ mod tests {
                 "Thu 12:56",
                 "2026-11-06 12:56",
             ]
+        );
+    }
+
+    #[test]
+    fn local_clock_formats_in_the_given_time_zone() {
+        let now: Timestamp = "2026-11-30T01:32:55Z".parse().unwrap();
+        let target: Timestamp = "2026-11-30T12:09:00Z".parse().unwrap();
+        let plus8 = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
+        let minus5 = jiff::tz::TimeZone::fixed(jiff::tz::offset(-5));
+        assert_eq!(
+            [
+                local_clock(target, now, &plus8),
+                local_clock(target, now, &minus5),
+            ],
+            ["20:09", "Mon 07:09"]
         );
     }
 

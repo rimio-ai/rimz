@@ -68,12 +68,6 @@ fn wait(env: &Env, id: &str, timeout: &str) -> (Option<i32>, String) {
     (output.status.code(), text(&output))
 }
 
-/// A record's RFC 3339 time as the human screens print it: the local time.
-fn local(at: &Value) -> String {
-    let at = at.as_str().and_then(|at| at.parse().ok());
-    rimz::utils::time::format_local_timestamp(at.unwrap_or_else(|| panic!("a time: {at:?}")))
-}
-
 fn homes(env: &Env) -> usize {
     fs::read_dir(env.state_path_for(&env.project_root).workflow_runs_dir())
         .map(|dir| dir.count())
@@ -91,21 +85,48 @@ fn a_run_settles_its_command_with_no_manual_advance_and_reads_back_done() {
     let id = start(&env, "echo");
     let (code, waited) = wait(&env, &id, "60s");
     assert_eq!(code, Some(0), "{waited}");
+    assert!(
+        waited.contains(&format!("{id} (echo): done → said hi")) && !waited.contains('{'),
+        "workflow wait should print readable done result: {waited}"
+    );
     let shown = show(&env, &id);
     assert_eq!(
         shown["record"]["ended"]["ending"],
         json!({"state": "done", "result": {"said": "hi"}}),
         "{shown:#}"
     );
-    assert_eq!(shown["answers"][0]["block"], "shell", "{shown:#}");
-    let human = text(&command(&env, &["workflow", "show", &id]));
-    let answered = format!("· {}", local(&shown["answers"][0]["at"]));
+    assert!(shown.get("answers").is_none(), "answers is gone: {shown:#}");
+    assert_eq!(
+        shown["run"]["ending"],
+        json!({"state": "done", "returned": {"said": "hi"}}),
+        "{shown:#}"
+    );
+    assert_eq!(shown["steps"][0]["block"], "shell", "{shown:#}");
+    assert!(shown["steps"][0]["settled"].is_string(), "{shown:#}");
+    let human_out = command(&env, &["workflow", "show", &id]);
+    assert!(human_out.status.success(), "{}", text(&human_out));
+    let human = String::from_utf8_lossy(&human_out.stdout);
     assert!(
-        human.contains(&format!(
-            "started {}",
-            local(&shown["record"]["created_at"])
-        )) && human.lines().any(|line| line.ends_with(&answered)),
+        human.contains(&id)
+            && human.contains("echo · done in ")
+            && human.contains("✓  shell")
+            && human.contains("printf hi")
+            && human.contains("hi")
+            && human.contains("✓ returned")
+            && human.contains("said  hi")
+            && !human.contains('{')
+            && !human.contains("\x1b["),
         "{human}"
+    );
+    let step_out = command(&env, &["workflow", "show", &id, "1"]);
+    assert!(step_out.status.success(), "{}", text(&step_out));
+    let step_human = String::from_utf8_lossy(&step_out.stdout);
+    assert!(
+        step_human.contains("echo · step 1 of 1")
+            && step_human.contains("── Output ")
+            && step_human.contains("hi")
+            && step_human.contains("── Files "),
+        "{step_human}"
     );
     let listed = command(&env, &["workflow", "list", "--all"]);
     let listed = text(&listed);
@@ -122,16 +143,14 @@ fn a_waiting_run_is_shown_open_canceled_and_resumed() {
     let env = room();
     install(&env, "hold", "return await watch({ when: 'pr=merged' })");
     let id = start(&env, "hold");
-    let record = &show(&env, &id)["record"];
-    let opened = record["open"]
-        .as_object()
-        .and_then(|open| open.values().next())
-        .map(|step| local(&step["opened"]))
-        .unwrap_or_else(|| panic!("an open step: {record:#}"));
     let shown = command(&env, &["workflow", "show", &id]);
+    assert!(shown.status.success(), "{}", text(&shown));
     let shown = text(&shown);
     assert!(
-        shown.contains(&format!("open since {opened}, waits on")),
+        shown.contains("hold · running ")
+            && shown.contains("▸  watch")
+            && shown.contains("pr=merged")
+            && shown.contains(&format!("→ rimz workflow show {id} 1")),
         "{shown}"
     );
     let (code, waited) = wait(&env, &id, "1s");
@@ -146,6 +165,12 @@ fn a_waiting_run_is_shown_open_canceled_and_resumed() {
         show(&env, &id)["record"]["ended"]["ending"]["state"],
         "canceled"
     );
+    let canceled_shown = text(&command(&env, &["workflow", "show", &id]));
+    assert!(
+        canceled_shown.contains("canceled")
+            && canceled_shown.contains(&format!("→ rimz workflow resume {id}")),
+        "{canceled_shown}"
+    );
     assert_eq!(wait(&env, &id, "5s").0, Some(1));
 
     let resumed = command(&env, &["workflow", "resume", &id, "--timeout", "10m"]);
@@ -159,8 +184,7 @@ fn a_waiting_run_is_shown_open_canceled_and_resumed() {
         "{record:#}"
     );
     let shown = text(&command(&env, &["workflow", "show", &id]));
-    let times_out = format!("times out {}", local(&record["bounds"]["expires"]));
-    assert!(shown.contains(&times_out), "{shown}");
+    assert!(shown.contains("· timeout 10m"), "{shown}");
     let canceled = command(&env, &["workflow", "cancel", &id]);
     assert!(canceled.status.success(), "{}", text(&canceled));
 }
@@ -402,9 +426,9 @@ fn an_unknown_run_id_is_refused_by_name() {
     let id = "wf_0190b8172c0070008000000000000009";
     for verb in ["show", "cancel", "resume", "wait"] {
         let output = command(&env, &["workflow", verb, id]);
+        assert_eq!(output.status.code(), Some(2), "{verb}: {}", text(&output));
         assert!(
-            !output.status.success()
-                && text(&output).contains(&format!("unknown workflow run {id}")),
+            text(&output).contains(&format!("unknown workflow run {id}")),
             "{verb}: {}",
             text(&output)
         );
@@ -551,6 +575,11 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
     let (code, waited) = wait(&env, &id, "60s");
     let shown = show(&env, &id);
     assert_eq!(code, Some(0), "{waited}{shown:#}");
+    let step1 = show_step_human(&env, &id, 1);
+    assert!(
+        step1.contains("── Input ") && step1.contains(&other.display().to_string()),
+        "workflow call step view must show its `cwd` field:\n{step1}"
+    );
     let result = &shown["record"]["ended"]["ending"]["result"];
     assert_eq!(result["wf_bad"][0], "invalid", "{result:#}");
     assert!(
@@ -653,28 +682,32 @@ fn show_words_a_paused_run_timeout_and_resume_clears_it() {
     raw["bounds"]["paused"] = json!({ "since": since, "step": 1 });
     fs::write(&record_path, serde_json::to_vec(&raw).unwrap()).unwrap();
 
-    let human = text(&command(&env, &["workflow", "show", &id]));
-    let expected = format!(
-        "timeout paused since {} (step 1 waits on you)",
-        rimz::utils::time::format_local_timestamp(since)
+    let paused_json = show(&env, &id);
+    assert_eq!(
+        paused_json["run"]["timeout_paused"]["step"], 1,
+        "{paused_json:#}"
     );
+    let human = text(&command(&env, &["workflow", "show", &id]));
     assert!(
-        human.contains(&expected) && !human.contains("times out"),
+        human.contains("· timeout 1h paused since ")
+            && human.contains("(step 1 waits on you)")
+            && !human.contains("gives up")
+            && !human.contains("times out"),
         "{human}"
     );
 
     let canceled = command(&env, &["workflow", "cancel", &id]);
     assert!(canceled.status.success(), "{}", text(&canceled));
-    let canceled_json = &show(&env, &id)["record"];
+    let canceled_view = show(&env, &id);
     assert!(
-        canceled_json["bounds"].get("paused").is_none(),
-        "canceled run must clear bounds.paused in --json: {canceled_json:#}"
+        canceled_view["record"]["bounds"].get("paused").is_none()
+            && canceled_view["run"].get("timeout_paused").is_none(),
+        "canceled run must clear paused mark in --json: {canceled_view:#}"
     );
     let canceled_human = text(&command(&env, &["workflow", "show", &id]));
-    let canceled_times_out = format!("times out {}", local(&canceled_json["bounds"]["expires"]));
     assert!(
-        canceled_human.contains(&canceled_times_out)
-            && !canceled_human.contains("timeout paused")
+        canceled_human.contains("· timeout 1h")
+            && !canceled_human.contains("paused")
             && !canceled_human.contains("waits on you"),
         "canceled run must not show paused timeout: {canceled_human}"
     );
@@ -682,14 +715,541 @@ fn show_words_a_paused_run_timeout_and_resume_clears_it() {
     let resumed = command(&env, &["workflow", "resume", &id, "--timeout", "2h"]);
     assert!(resumed.status.success(), "{}", text(&resumed));
 
-    let record = &show(&env, &id)["record"];
-    assert!(record["bounds"].get("paused").is_none(), "{record:#}");
-    let human = text(&command(&env, &["workflow", "show", &id]));
-    let times_out = format!("times out {}", local(&record["bounds"]["expires"]));
+    let resumed_view = show(&env, &id);
     assert!(
-        human.contains(&times_out) && !human.contains("timeout paused"),
+        resumed_view["record"]["bounds"].get("paused").is_none()
+            && resumed_view["run"].get("timeout_paused").is_none(),
+        "{resumed_view:#}"
+    );
+    let human = text(&command(&env, &["workflow", "show", &id]));
+    assert!(
+        human.contains("· timeout 2h") && !human.contains("paused"),
         "{human}"
     );
     let canceled = command(&env, &["workflow", "cancel", &id]);
     assert!(canceled.status.success(), "{}", text(&canceled));
+}
+
+#[test]
+fn show_step_view_exit_codes_and_failed_wait_work_end_to_end() {
+    let env = room();
+    install(
+        &env,
+        "diagnose",
+        concat!(
+            "phase('check')\n",
+            "try {\n",
+            "  await shell({ label: 'ship cut', command: 'for i in $(seq 1 24); do echo \"line $i\" >&2; done; echo \"could not set branch\" >&2; exit 1', timeout: '1m' })\n",
+            "} catch (_) {}\n",
+            "phase('report')\n",
+            "await shell({ label: 'verdict', command: 'printf %s \\'{\"outcome\":\"kept\",\"reason\":\"draft\"}\\'', timeout: '1m' })\n",
+            "return { ok: true }\n",
+        ),
+    );
+    let id = start(&env, "diagnose");
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+
+    let run_out = command(&env, &["workflow", "show", &id]);
+    assert!(run_out.status.success(), "{}", text(&run_out));
+    let run_human = String::from_utf8_lossy(&run_out.stdout);
+    assert!(
+        run_human.contains("1 of 2 steps failed")
+            && run_human.contains("── check ")
+            && run_human.contains("── report ")
+            && run_human.contains("ship cut")
+            && run_human.contains("exit 1 · could not set branch")
+            && run_human.contains("outcome  kept")
+            && run_human.contains("reason   draft")
+            && run_human.contains(&format!("→ rimz workflow show {id} 1"))
+            && !run_human.contains('{'),
+        "{run_human}"
+    );
+    // Piped stdout gets 100-column phase rules and no ANSI codes.
+    let rule = run_human
+        .lines()
+        .find(|line| line.starts_with("── check "))
+        .expect("phase rule");
+    assert_eq!(rule.chars().count(), 100, "{rule}");
+    assert!(!run_human.contains("\x1b["), "{run_human}");
+
+    // Follow the printed `→` command directly.
+    let step_out = command(&env, &["workflow", "show", &id, "1"]);
+    assert!(step_out.status.success(), "{}", text(&step_out));
+    let step_human = String::from_utf8_lossy(&step_out.stdout);
+    assert!(
+        step_human.contains("diagnose · step 1 of 2 · check")
+            && step_human.contains("── Why it ended ")
+            && step_human.contains("the command exited 1")
+            && step_human.contains("last 20 of 25 lines")
+            && step_human.contains("could not set branch")
+            && step_human.contains("── Input ")
+            && step_human.contains("── Files "),
+        "{step_human}"
+    );
+
+    let step_json_out = command(&env, &["workflow", "show", &id, "1", "--json"]);
+    assert!(step_json_out.status.success(), "{}", text(&step_json_out));
+    let step_json: Value = serde_json::from_slice(&step_json_out.stdout).unwrap();
+    assert_eq!(step_json["step"]["number"], 1);
+    assert_eq!(step_json["step"]["label"], "ship cut");
+    assert_eq!(step_json["log"]["lines"], 25);
+    assert_eq!(step_json["log"]["tail"].as_array().unwrap().len(), 20);
+    assert!(step_json.get("conversation").is_none());
+    assert!(step_json.get("steps").is_none());
+
+    // Step exit codes: out of range -> 1; zero, non-integer, or --full without STEP -> 2.
+    let too_high = command(&env, &["workflow", "show", &id, "25"]);
+    assert_eq!(too_high.status.code(), Some(1), "{}", text(&too_high));
+    assert!(
+        text(&too_high).contains(&format!("run {id} has no step 25; its steps are 1 to 2")),
+        "{}",
+        text(&too_high)
+    );
+    for bad in [
+        vec!["workflow", "show", &id, "0"],
+        vec!["workflow", "show", &id, "abc"],
+        vec!["workflow", "show", &id, "--full"],
+    ] {
+        let out = command(&env, &bad);
+        assert_eq!(out.status.code(), Some(2), "{bad:?}: {}", text(&out));
+    }
+
+    // Uncaught failing step: `workflow wait` names the failed step and `show` offers resume.
+    install(
+        &env,
+        "failfast",
+        "await shell({ command: 'echo boom >&2; exit 2', timeout: '1m' })",
+    );
+    let fail_id = start(&env, "failfast");
+    let (fail_code, fail_waited) = wait(&env, &fail_id, "60s");
+    assert_eq!(fail_code, Some(1), "{fail_waited}");
+    assert!(
+        fail_waited.contains(&format!("{fail_id} (failfast): failed at step 1:")),
+        "{fail_waited}"
+    );
+    let fail_show = text(&command(&env, &["workflow", "show", &fail_id]));
+    assert!(
+        fail_show.contains(&format!("→ rimz workflow show {fail_id} 1"))
+            && fail_show.contains(&format!("→ rimz workflow resume {fail_id}")),
+        "{fail_show}"
+    );
+
+    // Launch-cap ending: the step `report_text` and `wait` name lives only in `ended.open`, and
+    // `rimz workflow show <id> <step>` resolves it end-to-end.
+    install(
+        &env,
+        "launchcap",
+        concat!(
+            "await shell({ command: 'printf ok', timeout: '1m' })\n",
+            "await agent({ profile: 'no-such-profile', prompt: 'hi', timeout: '1m' })\n",
+        ),
+    );
+    let cap_start = command(
+        &env,
+        &["workflow", "run", "launchcap", "--max-launches", "0"],
+    );
+    assert!(cap_start.status.success(), "{}", text(&cap_start));
+    let cap_id = String::from_utf8_lossy(&cap_start.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap_or_else(|| panic!("the receipt names the run: {}", text(&cap_start)))
+        .to_owned();
+    let (cap_code, cap_waited) = wait(&env, &cap_id, "60s");
+    assert_eq!(cap_code, Some(1), "{cap_waited}");
+    assert!(
+        cap_waited.contains(&format!("{cap_id} (launchcap): failed at step 2:")),
+        "{cap_waited}"
+    );
+    let cap_step_out = command(&env, &["workflow", "show", &cap_id, "2"]);
+    assert!(cap_step_out.status.success(), "{}", text(&cap_step_out));
+    let cap_step = String::from_utf8_lossy(&cap_step_out.stdout);
+    assert!(
+        cap_step.contains("launchcap · step 2 of 2") && cap_step.contains("launch cap of 0"),
+        "{cap_step}"
+    );
+}
+
+#[test]
+fn thrown_failure_with_invalid_step_reports_run_form_and_command_exits_zero() {
+    use rimz::store::message::{HarnessNotice, MessageSender};
+
+    let env = room();
+    crate::common::wait::register_calling_agent(&env);
+    let caller_env = [
+        ("RIMZ_AGENT_ID", "launch-session"),
+        ("RIMZ_AGENT_KIND", "claude"),
+        ("RIMZ_AGENT_NAME", "planner"),
+    ];
+
+    for (name, bad_step) in [("bad-zero", 0_u64), ("bad-high", 99)] {
+        install(
+            &env,
+            name,
+            &format!("throw {{ block: 'shell', cause: 'exit', reason: 'boom', step: {bad_step} }}"),
+        );
+        let run_out = env
+            .rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "run", name])
+            .envs(caller_env)
+            .output()
+            .unwrap();
+        assert!(run_out.status.success(), "{}", text(&run_out));
+        let id = String::from_utf8_lossy(&run_out.stdout)
+            .split_whitespace()
+            .find(|word| word.starts_with("wf_"))
+            .unwrap_or_else(|| panic!("receipt names run: {}", text(&run_out)))
+            .to_owned();
+
+        let (code, waited) = wait(&env, &id, "60s");
+        assert_eq!(code, Some(1), "{name}: {waited}");
+        assert!(
+            waited.contains(&format!("{id} ({name}): failed: boom")),
+            "{name}: wait must not print forged step {bad_step}: {waited}"
+        );
+
+        let reports: Vec<String> = env
+            .store()
+            .list_messages()
+            .unwrap()
+            .into_iter()
+            .filter(|m| {
+                matches!(
+                    m.sender,
+                    MessageSender::Harness {
+                        notice: HarnessNotice::WorkflowReport
+                    }
+                )
+            })
+            .map(|m| m.text)
+            .collect();
+        let report = reports
+            .iter()
+            .find(|text| text.starts_with(&format!("workflow run {id} ")))
+            .unwrap_or_else(|| panic!("{name}: missing WORKFLOW_REPORT for {id}: {reports:#?}"));
+        let history = report
+            .lines()
+            .find(|line| line.starts_with("history: "))
+            .unwrap_or_else(|| panic!("{name}: missing history line in report:\n{report}"));
+        assert_eq!(
+            history,
+            format!("history: rimz workflow show {id}"),
+            "{name}: report must print the run form, not forged step {bad_step}:\n{report}"
+        );
+
+        // Execute the exact command printed in `history:`.
+        let cmd_args: Vec<&str> = history
+            .strip_prefix("history: rimz ")
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let show_out = command(&env, &cmd_args);
+        assert!(
+            show_out.status.success(),
+            "{name}: printed command `{history}` must exit 0: {}",
+            text(&show_out)
+        );
+    }
+}
+
+fn write_child(env: &Env, workflow: &str, file: &str, body: &str) {
+    let dir = env.rimz_home().join("workflows").join(workflow);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(file),
+        format!(
+            "export const meta = {{ name: '{file}', description: 'child' }}\n\
+             export default async function () {{\n{body}\n}}\n"
+        ),
+    )
+    .unwrap();
+}
+
+fn show_step_json(env: &Env, id: &str, step: u64) -> Value {
+    let step_arg = step.to_string();
+    let output = command(env, &["workflow", "show", id, &step_arg, "--json"]);
+    assert!(output.status.success(), "{}", text(&output));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn show_step_human(env: &Env, id: &str, step: u64) -> String {
+    let step_arg = step.to_string();
+    let output = command(env, &["workflow", "show", id, &step_arg]);
+    assert!(output.status.success(), "{}", text(&output));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn workflow_show_step_view_r4_1_omits_settled_grandchild_from_dropped_steps() {
+    let env = room();
+    install(
+        &env,
+        "r4-1",
+        "const out = await workflow({ source: 'path', value: 'outer.js' })\n\
+         await shell({ command: 'exit 1', timeout: '1m' })\n\
+         return out",
+    );
+    write_child(
+        &env,
+        "r4-1",
+        "outer.js",
+        "workflow({ source: 'path', value: 'mid.js' })\n\
+         await now()\n\
+         return 'outer'",
+    );
+    write_child(
+        &env,
+        "r4-1",
+        "mid.js",
+        "return await workflow({ source: 'path', value: 'inner.js' })",
+    );
+    write_child(
+        &env,
+        "r4-1",
+        "inner.js",
+        "await watch({ when: 'ci=passed' })\nreturn 'inner'",
+    );
+
+    let id = start(&env, "r4-1");
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+
+    // Edit inner.js so it no longer awaits the watch, and resume.
+    write_child(
+        &env,
+        "r4-1",
+        "inner.js",
+        "watch({ when: 'ci=passed' })\nreturn 'inner'",
+    );
+    let resumed = command(&env, &["workflow", "resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+
+    let step1_human = show_step_human(&env, &id, 1);
+    assert!(
+        !step1_human.contains("stopped with the call"),
+        "call 1 view must not list settled step 3 (or 4) as stopped:\n{step1_human}"
+    );
+    let step1_json = show_step_json(&env, &id, 1);
+    let child_numbers: Vec<u64> = step1_json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["number"].as_u64().unwrap())
+        .collect();
+    assert!(
+        !child_numbers.contains(&3) && !child_numbers.contains(&4),
+        "call 1 JSON steps must omit settled grandchild 3 and its drop 4: {step1_json:#}"
+    );
+    let step3_json = show_step_json(&env, &id, 3);
+    assert_eq!(step3_json["step"]["state"], "done", "{step3_json:#}");
+    assert_eq!(step3_json["step"]["result"], "inner", "{step3_json:#}");
+}
+
+#[test]
+fn workflow_show_step_view_r4_2_omits_stale_dropped_steps_from_timed_out_child_and_points_no_command_to_root_step()
+ {
+    use rimz::ids::WorkflowRunId;
+    use rimz::store::workflow_run as store;
+
+    let env = room();
+    install(
+        &env,
+        "r4-2",
+        "let out\n\
+         try {\n\
+           out = await workflow({ source: 'path', value: 'child.js', timeout: '10m' })\n\
+         } catch (e) {\n\
+           out = e.cause\n\
+         }\n\
+         await watch({ label: 'root-watch', when: 'pr.review=approved' })\n\
+         return out",
+    );
+    write_child(
+        &env,
+        "r4-2",
+        "child.js",
+        "watch({ label: 'slow1', when: 'ci=passed' })\n\
+         await watch({ label: 'slow2', when: 'pr=merged' })",
+    );
+
+    let id = start(&env, "r4-2");
+    // Expire call 1 deterministically without sleeping, then advance so it records `dropped: [2, 3]`.
+    let run_id = WorkflowRunId::parse(&id).unwrap();
+    let paths = env.state_path_for(&env.project_root).workflow_run(&run_id);
+    let mut record = store::load(&paths).unwrap().unwrap();
+    record.open.get_mut(&1).unwrap().expires = Some(record.created_at);
+    rimz::disk::atomic::write_temp_then_rename(&paths.record, &record).unwrap();
+    let adv = command(&env, &["workflow", "advance", &id]);
+    assert!(adv.status.success(), "{}", text(&adv));
+
+    let canceled = command(&env, &["workflow", "cancel", &id]);
+    assert!(canceled.status.success(), "{}", text(&canceled));
+
+    // Edit child.js to await one step of a different block so step 3 becomes the root's watch.
+    write_child(
+        &env,
+        "r4-2",
+        "child.js",
+        "await shell({ label: 'only-child', command: 'echo never', timeout: '1m' })",
+    );
+    let resumed = command(&env, &["workflow", "resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+
+    let step1_human = show_step_human(&env, &id, 1);
+    assert!(
+        !step1_human.contains("stopped with the call")
+            && !step1_human.contains("ci=passed")
+            && !step1_human.contains("pr=merged"),
+        "call 1 view must list neither 2 nor 3 as stopped:\n{step1_human}"
+    );
+    let step1_json = show_step_json(&env, &id, 1);
+    let steps = step1_json["steps"].as_array().unwrap();
+    assert!(
+        steps.is_empty(),
+        "call 1 JSON steps must list neither 2 nor 3: {step1_json:#}"
+    );
+    let root_cmd = format!("workflow show {id} 3");
+    let next_cmds: Vec<&str> = step1_json["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["command"].as_str())
+        .collect();
+    assert!(
+        !next_cmds.iter().any(|cmd| cmd.contains(&root_cmd)) && !step1_human.contains(&root_cmd),
+        "call 1 view must print no step command opening the root's step 3:\n{step1_human}\n{step1_json:#}"
+    );
+    let step3_json = show_step_json(&env, &id, 3);
+    assert_eq!(step3_json["step"]["label"], "root-watch", "{step3_json:#}");
+    assert!(step3_json["step"]["parent"].is_null(), "{step3_json:#}");
+
+    let cleanup = command(&env, &["workflow", "cancel", &id]);
+    assert!(cleanup.status.success(), "{}", text(&cleanup));
+}
+
+#[test]
+fn workflow_show_step_view_nested_closes_keep_each_closing_calls_own_dropped_steps() {
+    let env = room();
+    install(
+        &env,
+        "nested-close",
+        "const out = await workflow({ source: 'path', value: 'outer.js' })\n\
+         await shell({ command: 'exit 1', timeout: '1m' })\n\
+         return out",
+    );
+    write_child(
+        &env,
+        "nested-close",
+        "outer.js",
+        "watch({ when: 'ci=passed' })\n\
+         const t = now()\n\
+         workflow({ source: 'path', value: 'inner.js' })\n\
+         await t\n\
+         return 'outer'",
+    );
+    write_child(
+        &env,
+        "nested-close",
+        "inner.js",
+        "watch({ when: 'pr=merged' })\n\
+         await watch({ when: 'pr.review=approved' })\n\
+         return 'inner'",
+    );
+
+    let id = start(&env, "nested-close");
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+    let before_numbers: Vec<u64> = show_step_json(&env, &id, 1)["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        before_numbers,
+        [2, 3, 4, 5, 6],
+        "initial call 1 view must include dropped inner steps 4, 5, 6"
+    );
+
+    // Now edit inner.js so inner (step 4) closes before outer (step 1) in the same replay.
+    write_child(
+        &env,
+        "nested-close",
+        "inner.js",
+        "watch({ when: 'pr=merged' })\nreturn 'inner'",
+    );
+    let resumed = command(&env, &["workflow", "resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+
+    let step1_human = show_step_human(&env, &id, 1);
+    assert!(
+        step1_human.contains("ci=passed")
+            && !step1_human.contains("pr=merged")
+            && !step1_human.contains("pr.review=approved"),
+        "call 1 view must keep only outer's dropped step 2, not inner's 5 or 6:\n{step1_human}"
+    );
+    let step1_json = show_step_json(&env, &id, 1);
+    let numbers: Vec<u64> = step1_json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        numbers,
+        [2, 3, 4],
+        "call 1 steps must hold dropped 2, now 3, and done inner 4 only: {step1_json:#}"
+    );
+}
+
+#[test]
+fn workflow_show_step_view_refreshes_summary_for_edited_same_block_dropped_call() {
+    let env = room();
+    install(
+        &env,
+        "refresh-summary",
+        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+         await shell({ command: 'exit 1', timeout: '1m' })\n\
+         return a",
+    );
+    write_child(
+        &env,
+        "refresh-summary",
+        "child.js",
+        "watch({ when: 'ci=passed' })\nawait now()\nreturn 'same'",
+    );
+
+    let id = start(&env, "refresh-summary");
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+
+    write_child(
+        &env,
+        "refresh-summary",
+        "child.js",
+        "watch({ when: 'pr=merged' })\nawait now()\nreturn 'same'",
+    );
+    let resumed = command(&env, &["workflow", "resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+
+    let step1_human = show_step_human(&env, &id, 1);
+    assert!(
+        step1_human.contains("pr=merged") && !step1_human.contains("ci=passed"),
+        "call 1 view must print refreshed summary pr=merged instead of ci=passed:\n{step1_human}"
+    );
+    let step1_json = show_step_json(&env, &id, 1);
+    let step2 = step1_json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["number"] == 2)
+        .expect("dropped step 2 present");
+    assert_eq!(step2["summary"], "pr=merged", "{step1_json:#}");
 }

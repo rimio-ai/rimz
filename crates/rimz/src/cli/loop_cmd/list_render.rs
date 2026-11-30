@@ -283,7 +283,7 @@ fn held_rows(
                 start
                     .wait
                     .gives_up_at
-                    .map(|at| rimz::theme::fmt::local_clock(at, now))
+                    .map(|at| rimz::theme::fmt::local_clock(at, now, &jiff::tz::TimeZone::system()))
                     .unwrap_or_else(|| "—".into()),
             ));
         }

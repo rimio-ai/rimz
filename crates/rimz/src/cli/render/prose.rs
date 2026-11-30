@@ -11,6 +11,7 @@ const MIN_PROSE_WIDTH: usize = 24;
 pub(crate) enum Prose {
     Raw,
     Markdown,
+    Light,
 }
 
 impl Prose {
@@ -35,7 +36,8 @@ impl Prose {
     ) -> Vec<String> {
         match self {
             Self::Raw => text.lines().map(ToOwned::to_owned).collect(),
-            Self::Markdown => Layout::render(text, width.max(1), base_style),
+            Self::Markdown => Layout::render(text, width.max(1), base_style, LayoutMode::Full),
+            Self::Light => Layout::render(text, width.max(1), base_style, LayoutMode::Light),
         }
     }
 }
@@ -142,6 +144,16 @@ pub(crate) fn wrap_fragments(
     first_indent: &str,
     hang_indent: &str,
 ) -> Vec<Vec<StyledFragment>> {
+    wrap_fragments_mode(fragments, width, first_indent, hang_indent, true)
+}
+
+fn wrap_fragments_mode(
+    fragments: Vec<StyledFragment>,
+    width: usize,
+    first_indent: &str,
+    hang_indent: &str,
+    break_long_words: bool,
+) -> Vec<Vec<StyledFragment>> {
     let units = fragment_tokens(fragments);
     if units.is_empty() {
         return vec![if first_indent.is_empty() {
@@ -162,6 +174,14 @@ pub(crate) fn wrap_fragments(
         if line.has_text {
             line.fragments.push(StyledFragment::plain(" "));
             line.width += 1;
+        }
+        if !break_long_words && !line.has_text && line.width + unit.width > width {
+            for token in unit.tokens {
+                let token_w = UnicodeWidthStr::width(token.text.as_str());
+                line.push(token.text.clone(), &token);
+                line.width += token_w;
+            }
+            continue;
         }
 
         for token in unit.tokens {
@@ -332,8 +352,15 @@ fn is_mention_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '/' | '-')
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutMode {
+    Full,
+    Light,
+}
+
 struct Layout {
     width: usize,
+    mode: LayoutMode,
     lines: Vec<String>,
     inline: Vec<StyledFragment>,
     styles: Vec<anstyle::Style>,
@@ -372,11 +399,17 @@ struct TableBuild {
 }
 
 impl Layout {
-    fn render(text: &str, width: usize, base_style: Option<anstyle::Style>) -> Vec<String> {
+    fn render(
+        text: &str,
+        width: usize,
+        base_style: Option<anstyle::Style>,
+        mode: LayoutMode,
+    ) -> Vec<String> {
         let options =
             Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
         let mut layout = Self {
             width,
+            mode,
             lines: Vec::new(),
             inline: Vec::new(),
             styles: vec![base_style.unwrap_or_default()],
@@ -415,10 +448,20 @@ impl Layout {
             }
             Event::Html(text) => self.emit_html(&text),
             Event::InlineHtml(text) => self.push_prose(&text),
-            Event::Code(text) => self.push_inline(StyledFragment::styled(
-                text.into_string(),
-                palette::accent(),
-            )),
+            Event::Code(text) => {
+                let fragment = match self.mode {
+                    LayoutMode::Full => {
+                        StyledFragment::styled(text.into_string(), palette::accent())
+                    }
+                    LayoutMode::Light => StyledFragment {
+                        text: format!("`{text}`"),
+                        style: self.style_option(),
+                        mentions: false,
+                        glue_left: false,
+                    },
+                };
+                self.push_inline(fragment);
+            }
             Event::InlineMath(text) | Event::DisplayMath(text) => self.push_prose(&text),
             Event::SoftBreak => self.push_prose(" "),
             Event::HardBreak => {
@@ -429,8 +472,14 @@ impl Layout {
             }
             Event::Rule => {
                 self.flush_inline();
-                let rule_width = self.available_width().max(1);
-                self.emit_preformatted(vec![paint(palette::rule(), &"─".repeat(rule_width))]);
+                let line = match self.mode {
+                    LayoutMode::Full => {
+                        let rule_width = self.available_width().max(1);
+                        paint(palette::rule(), &"─".repeat(rule_width))
+                    }
+                    LayoutMode::Light => paint(palette::faint(), "───"),
+                };
+                self.emit_preformatted(vec![line]);
                 self.push_blank();
             }
             Event::TaskListMarker(checked) => {
@@ -449,10 +498,11 @@ impl Layout {
             Tag::Paragraph => {}
             Tag::Heading { .. } => {
                 self.push_blank();
-                self.push_style(if self.styles[0] == anstyle::Style::new() {
-                    palette::header().bold()
-                } else {
-                    self.current_style().bold()
+                self.push_style(match self.mode {
+                    LayoutMode::Full if self.styles[0] == anstyle::Style::new() => {
+                        palette::header().bold()
+                    }
+                    LayoutMode::Full | LayoutMode::Light => self.current_style().bold(),
                 });
             }
             Tag::BlockQuote(_) => {
@@ -476,7 +526,10 @@ impl Layout {
                         *next += 1;
                         marker
                     }
-                    None => "• ".to_owned(),
+                    None => match self.mode {
+                        LayoutMode::Full => "• ".to_owned(),
+                        LayoutMode::Light => "- ".to_owned(),
+                    },
                 };
                 self.items.push(ItemState {
                     indent: "  ".repeat(depth),
@@ -588,7 +641,16 @@ impl Layout {
     }
 
     fn push_prose(&mut self, text: &str) {
-        self.push_inline(StyledFragment::prose(text, self.style_option()));
+        let fragment = match self.mode {
+            LayoutMode::Full => StyledFragment::prose(text, self.style_option()),
+            LayoutMode::Light => StyledFragment {
+                text: text.to_owned(),
+                style: self.style_option(),
+                mentions: false,
+                glue_left: false,
+            },
+        };
+        self.push_inline(fragment);
     }
 
     fn push_inline(&mut self, mut fragment: StyledFragment) {
@@ -625,7 +687,8 @@ impl Layout {
         let Some(link) = self.link.take() else {
             return;
         };
-        if matches!(link.kind, LinkType::Autolink | LinkType::Email)
+        if self.mode == LayoutMode::Light
+            || matches!(link.kind, LinkType::Autolink | LinkType::Email)
             || link.label.trim() == link.destination
         {
             return;
@@ -648,11 +711,12 @@ impl Layout {
         let quote = self.quote_prefix();
         let quote_width = self.quote_depth * UnicodeWidthStr::width("▌ ");
         let (first_indent, hang_indent) = self.item_indents();
-        let lines = wrap_fragments(
+        let lines = wrap_fragments_mode(
             std::mem::take(&mut self.inline),
             self.width.saturating_sub(quote_width).max(1),
             &first_indent,
             &hang_indent,
+            self.mode == LayoutMode::Full,
         );
         for fragments in lines {
             let body = fragments
@@ -876,5 +940,53 @@ mod tests {
         assert!(lines[0].contains("\u{1b}["));
         let plain = plain(lines);
         assert_eq!(plain, "@coder and @reviewer");
+    }
+
+    #[test]
+    fn light_markdown_renders_headings_bold_rules_backticks_dashes_and_plain_links() {
+        let input = "\
+# Heading
+
+See **strong** and `code` in [the docs](https://example.com).
+
+---
+
+- item with enough words to wrap cleanly";
+        let rendered = Prose::Light.lines(input, 30);
+        assert!(
+            rendered[0].contains("\u{1b}[1m"),
+            "heading should be bold: {:?}",
+            rendered
+        );
+        let stripped = plain(rendered);
+        assert_eq!(
+            stripped,
+            "Heading\n\nSee strong and `code` in the\ndocs.\n\n───\n\n- item with enough words to\n  wrap cleanly"
+        );
+    }
+
+    #[test]
+    fn light_markdown_keeps_unbreakable_tokens_whole() {
+        let path = "/home/eddie/.rimz/notes/handoff/20261130/tmux-ghostty-escape-in-copy-mode-and-hidden-menu.md";
+        let input = format!(
+            "Read {path} and follow `crates/rimz/src/store/snapshot/view/aggregate/subagents.rs::project_sub_agent` carefully."
+        );
+        let lines = Prose::Light.lines(&input, 40);
+        let stripped: Vec<String> = lines
+            .into_iter()
+            .map(|line| anstream::adapter::strip_str(&line).to_string())
+            .collect();
+        assert!(
+            stripped.iter().any(|line| line == path),
+            "long path must print whole on its own line:\n{}",
+            stripped.join("\n")
+        );
+        assert!(
+            stripped
+                .iter()
+                .any(|line| line == "`crates/rimz/src/store/snapshot/view/aggregate/subagents.rs::project_sub_agent`"),
+            "long code anchor must print whole on its own line:\n{}",
+            stripped.join("\n")
+        );
     }
 }

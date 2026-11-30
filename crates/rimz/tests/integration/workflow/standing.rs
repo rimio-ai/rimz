@@ -801,7 +801,7 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
     let doors_run = extract_run_id(&text(&out));
     let (code, waited) = wait(&env, &doors_run, "60s");
     let doors_shown = show(&env, &doors_run);
-    let doors_step_log = doors_shown["answers"][0]["failure"]["output"]
+    let doors_step_log = doors_shown["steps"][0]["failure"]["output"]
         .as_str()
         .and_then(|path| fs::read_to_string(path).ok())
         .unwrap_or_default();

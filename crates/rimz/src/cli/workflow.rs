@@ -2,6 +2,7 @@
 //! without starting one. Every run goes through [`rimz::launcher::workflow_start`].
 
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -11,8 +12,7 @@ use jiff::Timestamp;
 use rimz::disk::paths;
 use rimz::ids::WorkflowRunId;
 use rimz::launcher::workflow_start::{self, StartBy, StartRequest};
-use rimz::store::workflow_run::{self as records, Ending, Origin, Record, Settled, Starter};
-use rimz::utils::time::format_local_timestamp;
+use rimz::store::workflow_run::{self as records, Ending, Origin, Record, Starter};
 use serde_json::{Value, json};
 
 use super::render;
@@ -78,12 +78,17 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show a run: its answered steps in order, the open steps and what each waits on, and its
-    /// bounds.
+    /// Show a run, or one of its steps.
     Show {
         #[arg(value_name = "RUN")]
         id: WorkflowRunId,
-        /// Print the record and its answers as JSON.
+        /// Show this step's output, conversation, input, and files.
+        #[arg(value_name = "STEP")]
+        step: Option<NonZeroU64>,
+        /// Unfold long input fields and older conversation entries in the step view.
+        #[arg(long, requires = "step")]
+        full: bool,
+        /// Print the run or step view as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -210,7 +215,12 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
             Ok(())
         }
         Command::List { all, json } => list(all, json),
-        Command::Show { id, json } => show(&id, json),
+        Command::Show {
+            id,
+            step,
+            full,
+            json,
+        } => show(&id, step.map(NonZeroU64::get), full, json, globals),
         Command::Wait {
             runs,
             any,
@@ -407,101 +417,68 @@ fn list(all: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// A JSON value on one line, cut to a preview.
-fn preview(value: &Value) -> String {
-    const CAP: usize = 100;
-    let text = value.to_string();
-    match text.char_indices().nth(CAP) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text,
-    }
-}
-
-fn show(id: &WorkflowRunId, json: bool) -> Result<()> {
+fn show(
+    id: &WorkflowRunId,
+    step: Option<u64>,
+    full: bool,
+    json: bool,
+    globals: &super::GlobalFlags,
+) -> Result<()> {
     let (state, record) = locate(id)?;
-    let answers = records::answers(&state.workflow_run(id), &record)?;
-    if json {
-        let answers = answers
-            .iter()
-            .map(|line| {
-                let (key, value) = match &line.settled {
-                    Settled::Result(value) => ("result", value),
-                    Settled::Failure(value) => ("failure", value),
-                };
-                json!({
-                    "number": line.number,
-                    "block": line.block,
-                    "phase": line.phase,
-                    "summary": line.summary,
-                    "at": line.at,
-                    key: value,
-                })
+    let room_root = rimz::workspace::record::read(&state.workspace_record)
+        .ok()
+        .map(|ws| ws.project_root);
+    let mut shell_flags = globals.clone();
+    shell_flags.root = None;
+    let shell_home = super::workflow_view::resolve::caller(&shell_flags);
+    let foreign_root = room_root
+        .as_deref()
+        .filter(|root| shell_home.as_ref().map(|home| home.project_root.as_path()) != Some(*root));
+    let reader = if foreign_root.is_none() {
+        shell_home
+            .as_ref()
+            .map(|workspace| {
+                let store = super::open_existing_store_at(state.clone()).ok().flatten();
+                super::current_channel(workspace, store.as_ref()).address_context()
             })
-            .collect::<Vec<_>>();
-        return render::json_pretty(&json!({ "record": record, "answers": answers }));
-    }
-    let mut out = render::out();
-    writeln!(
-        out,
-        "{} {} · {}",
-        record.id,
-        render::one_line(&workflow_name(&record)),
-        record.state()
-    )?;
-    writeln!(out, "checkout {}", record.checkout.display())?;
-    writeln!(out, "started {}", format_local_timestamp(record.created_at))?;
-    writeln!(
-        out,
-        "launches {} of {}",
-        record.launches, record.bounds.launches
-    )?;
-    if let Some(expires) = record.bounds.expires {
-        match record.bounds.paused {
-            Some(paused) => writeln!(
-                out,
-                "timeout paused since {} (step {} waits on you)",
-                format_local_timestamp(paused.since),
-                paused.step
-            )?,
-            None => writeln!(out, "times out {}", format_local_timestamp(expires))?,
+            .unwrap_or_else(|| super::CurrentChannel::Unscoped.address_context())
+    } else {
+        super::CurrentChannel::Unscoped.address_context()
+    };
+    let now = Timestamp::now();
+    let ctx = super::workflow_view::model::BuildContext {
+        state: &state,
+        record: &record,
+        foreign_root,
+        reader: &reader,
+        now,
+    };
+    let opts = super::workflow_view::render::RenderOpts {
+        width: super::workflow_view::render::stdout_width(),
+        tz: super::machine_config().time_zone(),
+        now,
+        full,
+    };
+    if let Some(step) = step {
+        let view = super::workflow_view::model::build_step_view(&ctx, step)?;
+        if json {
+            return render::json_pretty(&view);
         }
+        return render::finish(super::workflow_view::render::render_step(
+            &mut render::out(),
+            &view,
+            &opts,
+        ));
     }
-    for line in &answers {
-        let summary = render::one_line(&line.summary);
-        let gap = if summary.is_empty() { "" } else { " " };
-        let outcome = match &line.settled {
-            Settled::Result(value) => format!("→ {}", preview(value)),
-            Settled::Failure(value) => format!("fails {}", preview(value)),
-        };
-        writeln!(
-            out,
-            "{} {}{gap}{summary} {outcome} · {}",
-            line.number,
-            line.block,
-            format_local_timestamp(line.at)
-        )?;
+    let view = super::workflow_view::model::build_run_view(&ctx)?;
+    if json {
+        return render::json_pretty(&view);
     }
-    for step in record.open.values() {
-        let summary = render::one_line(&step.summary);
-        let gap = if summary.is_empty() { "" } else { " " };
-        writeln!(
-            out,
-            "{} {}{gap}{summary} · open since {}, waits on {}",
-            step.number,
-            step.block,
-            format_local_timestamp(step.opened),
-            step.work.waits_on()
-        )?;
-    }
-    match record.ended.as_ref().map(|ended| &ended.ending) {
-        Some(Ending::Done { result }) => writeln!(out, "returned {}", preview(result))?,
-        Some(Ending::Failed { reason, .. }) => {
-            writeln!(out, "failed: {}", render::one_line(reason))?;
-        }
-        Some(Ending::Canceled) => writeln!(out, "canceled")?,
-        None => {}
-    }
-    Ok(())
+    render::finish(super::workflow_view::render::render_run(
+        &mut render::out(),
+        &view,
+        &opts,
+    ))
 }
 
 /// Where a run stands for a wait.
@@ -537,8 +514,23 @@ impl Reading {
             Self::Running(_) => format!("{name}: still running"),
             Self::WaitsOnUser(_, step) => format!("{name}: step {step} waits on you"),
             Self::Ended(_) => match record.ended.as_ref().map(|ended| &ended.ending) {
-                Some(Ending::Done { result }) => format!("{name}: done → {}", preview(result)),
-                Some(Ending::Failed { reason, .. }) => {
+                Some(Ending::Done { result }) => format!(
+                    "{name}: done → {}",
+                    super::workflow_view::value::render_one_line_value(result)
+                ),
+                Some(Ending::Failed {
+                    reason,
+                    step: Some(step),
+                    ..
+                }) => {
+                    format!(
+                        "{name}: failed at step {step}: {}",
+                        render::one_line(reason)
+                    )
+                }
+                Some(Ending::Failed {
+                    reason, step: None, ..
+                }) => {
                     format!("{name}: failed: {}", render::one_line(reason))
                 }
                 _ => format!("{name}: canceled"),

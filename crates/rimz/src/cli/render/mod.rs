@@ -619,6 +619,15 @@ pub(crate) fn verdict(role: status::StateRole) -> (&'static str, anstyle::Style)
     (glyph, status::role(role))
 }
 
+/// Workflow and loop run-state glyph paired with its typed state tone (`○` for Waiting).
+pub(crate) fn run_mark(role: status::StateRole) -> (&'static str, anstyle::Style) {
+    let glyph = match role {
+        status::StateRole::Waiting => "○",
+        other => verdict(other).0,
+    };
+    (glyph, status::role(role))
+}
+
 /// Frame captured pane text in quiet terminal chrome, with `title` embedded in
 /// the top border. ANSI inside the capture remains intact and does not affect
 /// the frame or its padding.
