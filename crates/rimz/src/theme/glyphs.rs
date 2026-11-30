@@ -594,7 +594,7 @@ mod tests {
             ('⧗', "Misc Math Symbols-B; the Nerd Font set replaces it"),
             (
                 '🮇',
-                "Legacy Computing; terminal sprite renderers draw it, and Cascadia Code NF carries it for xtask screenshots",
+                "Legacy Computing; terminal sprite renderers and the xtask screenshot renderer draw it",
             ),
         ];
         for row in GLYPH_CATALOG {

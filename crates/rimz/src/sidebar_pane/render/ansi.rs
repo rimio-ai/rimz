@@ -5,7 +5,7 @@ use ratatui::style::{Color, Modifier};
 use unicode_width::UnicodeWidthStr;
 
 /// Ghostty TokyoNight's default foreground, paired with the screenshot canvas
-/// background in `xtask/assets/ghostty-tokyonight.json`.
+/// background in `xtask/src/screenshot/palette.rs`.
 const TOKYONIGHT_DEFAULT_FG: (u8, u8, u8) = (192, 202, 245);
 
 pub(super) fn infallible<T>(result: Result<T, std::convert::Infallible>) -> T {
