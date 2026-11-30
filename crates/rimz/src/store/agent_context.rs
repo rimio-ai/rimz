@@ -129,7 +129,8 @@ pub fn attach_child_display_context<'a>(
 /// a `false` result leaves the sidecar untouched. When a write leaves a stored
 /// waiting settle (`NativeWait` or `PlanProposed`) cleared or non-waiting, this
 /// stamps `context.wait_released_at` monotonically with `observed_at` and
-/// carries any existing stamp (including one recorded via `record_wait_release`)
+/// clears `context.wait_observed_at` in the same write, while carrying any
+/// existing release stamp (including one recorded via `record_wait_release`)
 /// across writes that replace the context.
 pub fn update_record(
     runtime: &RuntimePaths,
@@ -157,6 +158,9 @@ pub fn update_record(
             } else {
                 carried
             };
+            if released {
+                record.context.wait_observed_at = None;
+            }
             true
         },
     )
@@ -308,10 +312,13 @@ pub fn merge_locally_priced_cost(
 /// Set or clear the producer-recorded open local-session wait timestamp
 /// (`AgentContext::wait_observed_at`) for `(kind, agent_id)`. Checks the
 /// stat-gated parse cache before acquiring the per-record lock so steady-state
-/// passes whose stored value already matches perform no lock or write.
+/// passes whose stored value already matches (or whose pre-probe `pass_at`
+/// does not postdate a stored `wait_released_at`) perform no lock or write.
 ///
 /// - `Some(wait_at)`: updates only `wait_observed_at` on an existing record
-///   and creates a minimal record when none exists.
+///   and creates a minimal record when none exists, except when the stored
+///   `wait_released_at` is at or after `pass_at` (the observation may have
+///   been read before that release; the field is left as it is).
 /// - `None`: clears `wait_observed_at` on an existing record without touching
 ///   `wait_released_at` or any other field, and creates no record when absent.
 pub(crate) fn record_wait_observed(
@@ -319,15 +326,23 @@ pub(crate) fn record_wait_observed(
     kind: &str,
     agent_id: &str,
     wait_at: Option<Timestamp>,
+    pass_at: Timestamp,
 ) -> Result<bool, atomic::AtomicErr> {
     let cached = read_cached_one(runtime, kind, agent_id);
     match wait_at {
         Some(wait_at) => {
-            if cached.is_some_and(|record| record.context.wait_observed_at == Some(wait_at)) {
+            let skip = |record: &AgentContextRecord| {
+                record.context.wait_observed_at == Some(wait_at)
+                    || record
+                        .context
+                        .wait_released_at
+                        .is_some_and(|released_at| released_at >= pass_at)
+            };
+            if cached.as_deref().is_some_and(skip) {
                 return Ok(false);
             }
             update_record(runtime, kind, agent_id, wait_at, |record, _| {
-                if record.context.wait_observed_at == Some(wait_at) {
+                if skip(record) {
                     return false;
                 }
                 record.context.wait_observed_at = Some(wait_at);

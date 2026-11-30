@@ -2603,9 +2603,19 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
         Some(DelegatedWaitStart::Refreshed(settle_at)),
     );
 
-    // Released wait_observed_at does not produce a delegated wait.
-    let mut released = AgentContext::new("cursor", wait_at);
-    released.wait_observed_at = Some(wait_at);
-    released.wait_released_at = Some(wait_at);
-    assert_eq!(project_wait(released), None);
+    // wait_released_at takes no part at read time: a stored wait_observed_at
+    // still produces a delegated wait even when wait_released_at is at or after it.
+    let mut with_release = AgentContext::new("cursor", wait_at);
+    with_release.wait_observed_at = Some(wait_at);
+    with_release.wait_released_at = Some(ago(50));
+    assert_eq!(
+        project_wait(with_release).map(|wait| wait.start),
+        Some(DelegatedWaitStart::Refreshed(wait_at)),
+    );
+
+    // Same-instant or later non-waiting settle outranks wait_observed_at.
+    let mut completed = AgentContext::new("cursor", settle_at);
+    completed.wait_observed_at = Some(wait_at);
+    completed.settle = Some(TurnSettle::new(settle_at, TurnSettleOutcome::Complete));
+    assert_eq!(project_wait(completed), None);
 }
