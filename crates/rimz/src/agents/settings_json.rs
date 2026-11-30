@@ -177,20 +177,14 @@ fn restore(
     if let Some(original) = original {
         write(path, original)
     } else {
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(atomic::AtomicErr::Io {
-                path: path.to_path_buf(),
-                source,
-            }),
-        }
+        provider_file::remove_file(path)
     }
 }
 
 #[cfg(test)]
 mod transaction_tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn second_write_failure_restores_first_file_exactly() {
@@ -268,5 +262,94 @@ mod transaction_tests {
         assert!(error.to_string().contains("injected uninstall failure"));
         assert_eq!(std::fs::read(first_path).unwrap(), first_original);
         assert_eq!(std::fs::read(second_path).unwrap(), second_original);
+    }
+
+    #[track_caller]
+    fn assert_symlink_rollback(
+        first_chain: bool,
+        first_original: Option<&[u8]>,
+        publish_second: bool,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let first_target = dir.path().join("first-target.json");
+        let first_link = dir.path().join("hooks.json");
+        let first_hop = first_chain.then(|| dir.path().join("first-hop"));
+        if let Some(original) = first_original {
+            std::fs::write(&first_target, original).unwrap();
+        }
+        let expected_first_target = if let Some(hop) = &first_hop {
+            symlink("first-target.json", hop).unwrap();
+            symlink("first-hop", &first_link).unwrap();
+            Path::new("first-hop")
+        } else {
+            symlink(&first_target, &first_link).unwrap();
+            first_target.as_path()
+        };
+        let second_target = dir.path().join("second-target.json");
+        let second_link = dir.path().join("cli-config.json");
+        symlink(&second_target, &second_link).unwrap();
+
+        let mut writes = 0;
+        let error = commit_pair_with(
+            "cursor",
+            PendingWrite::required(&first_link, "first candidate"),
+            PendingWrite::required(&second_link, "second candidate"),
+            first_original,
+            None,
+            |path, bytes| {
+                writes += 1;
+                if writes == 2 && !publish_second {
+                    return Err(atomic::AtomicErr::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other("injected second-write failure"),
+                    });
+                }
+                provider_file::write_bytes(path, bytes)?;
+                if writes == 2 {
+                    return Err(atomic::AtomicErr::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other("injected second-write failure"),
+                    });
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            error.contains("injected second-write failure")
+                && !error.contains("rollback also failed"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            std::fs::read_link(&first_link).ok().as_deref(),
+            Some(expected_first_target)
+        );
+        if let Some(hop) = &first_hop {
+            assert_eq!(
+                std::fs::read_link(hop).ok().as_deref(),
+                Some(Path::new("first-target.json"))
+            );
+        }
+        match first_original {
+            Some(original) => assert_eq!(std::fs::read(&first_target).unwrap(), original),
+            None => assert!(!first_target.exists()),
+        }
+        assert_eq!(
+            std::fs::read_link(&second_link).ok().as_deref(),
+            Some(second_target.as_path())
+        );
+        assert!(!second_target.exists());
+    }
+
+    #[test]
+    fn second_write_failure_preserves_dangling_symlinks_and_removes_created_target() {
+        assert_symlink_rollback(true, None, false);
+    }
+
+    #[test]
+    fn post_publish_second_failure_preserves_both_symlinks_and_removes_second_target() {
+        assert_symlink_rollback(false, Some(b"{  \"user\": true }\n"), true);
     }
 }
