@@ -122,6 +122,8 @@ Providers with their own session stores also bind through local session observat
 
 Rungs 1 and 3 exist for daemon-routed sessions, which arrive unstamped by construction. Codex under remote control fires its hooks from the shared per-user app-server daemon, so the hook env carries no pane id and the hook pid is the daemon's. The session id exists only in the daemon's rollout and socket traffic, never in a client's environ or open files, so no client-pid join is possible ([adapter_codex.md](../agents/adapter_codex.md#session-registration-and-launch-quirks)).
 
+A rule keyed on a pane's tenant or row shape covers each row a pane can show between its shell row and its bound card (the pulled process row, launch plumbing, a `CommandChanged` overlay rebuilt from the event's command alone, Zellij's unbound agent row keyed by pane id), with a test for each, as `crates/rimz/src/store/snapshot/panes/tests.rs::tenant_rows_between_shell_and_card_follow_the_verdict` does for the stamped binder.
+
 ### Honest reads across a mux hiccup
 
 The mux roster can arrive incomplete: a partial pane set, or a live pane missing its command or cwd. Four guards keep a momentary glitch from reaching the screen.

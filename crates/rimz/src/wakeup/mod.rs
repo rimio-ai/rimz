@@ -10,7 +10,13 @@
 //! walk current-protocol heartbeats, enforce mtime freshness, and post
 //! nonblocking events once per distinct socket. Per-target failures are
 //! absorbed; only heartbeat directory reads and envelope serialization
-//! propagate. Wakeups cut latency but never carry truth.
+//! propagate. Wakeups cut latency but never carry truth. Which events overlay
+//! pulled truth, how they supersede, and when they expire are the sidebar's
+//! policy (`sidebar/fuse.rs`), not the wire's.
+//!
+//! An optional field that older readers ignore and newer readers default needs
+//! no version bump. A change an older reader would reject or misread carries the
+//! envelope or heartbeat protocol version with it.
 
 pub mod events;
 pub mod heartbeat;
