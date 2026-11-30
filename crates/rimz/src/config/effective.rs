@@ -111,7 +111,8 @@ pub struct ProjectTasks {
 /// Effective launch config: machine profiles/teams overlaid by trusted repo
 /// profiles/teams. Repo entries are inert until trust is granted, and a repo
 /// profile may inherit only repo profiles or built-in kinds so the hashed
-/// executable surface stays closed.
+/// executable surface stays closed: `load_with_roots` refuses a parent outside
+/// the repo tables with `LayoutErr::RepoProfileEscapesTrust`.
 #[derive(Clone)]
 pub struct LaunchAgents {
     pub env_reminder: bool,
