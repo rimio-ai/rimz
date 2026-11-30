@@ -808,3 +808,26 @@ fn try_refuses_path_workflow_call_with_embedded_trees_and_allows_name_call() {
         "unexpected try unsafe-name refusal: {unsafe_reason}"
     );
 }
+
+#[test]
+fn try_does_not_check_workflow_call_cwd() {
+    let env = Env::new();
+    let output = try_script(
+        &env,
+        "export const meta = { name: 'try-cwd', description: 'Calls workflow with missing cwd' }\n\
+         export default async function () {\n\
+           return await workflow({\n\
+             source: 'script',\n\
+             value: 'export default () => \"ok\"',\n\
+             cwd: '/no/such/workflow-cwd-dir',\n\
+           })\n\
+         }\n",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("returns \"ok\""),
+        "expected try to skip missing cwd check:\n{stdout}"
+    );
+}

@@ -76,29 +76,29 @@ pub(crate) trait Room {
     fn me(&self) -> Process;
     fn alive(&self, process: &Process) -> bool;
     /// Whether the room would launch the agent or team step that `object` calls, as the script
-    /// passed it, into `checkout` now: the call's profile or team decides its headroom, the
-    /// machine's caps hold every launch, and a call the room can never launch is refused. A step
-    /// that skips capacity (`skip`) is admitted, and still takes its turn at the machine's gate,
-    /// so its launch restarts the machine stamp. `owner` is the installed workflow name that owns
-    /// the step, or `None` when none does.
+    /// passed it, into `base` now: the call's profile or team decides its headroom, the machine's
+    /// caps hold every launch, and a call the room can never launch is refused. A step that skips
+    /// capacity (`skip`) is admitted, and still takes its turn at the machine's gate, so its
+    /// launch restarts the machine stamp. `owner` is the installed workflow name that owns the
+    /// step, or `None` when none does.
     fn admit(
         &self,
         block: BlockName,
         object: &Value,
-        checkout: &Path,
+        base: &Path,
         skip: bool,
         owner: Option<&str>,
     ) -> Admit;
-    /// Launch an agent or a team as the script passed it, into the run's checkout, under `pin`,
-    /// with no calling agent: the run is its owner, and a checkout whose earlier agents have closed
-    /// gets a fresh start. An agent's `schema` reaches the launch's call record; its `timeout`
-    /// does not, since the run enforces it. `owner` is the installed workflow name that owns the
-    /// step, or `None` when none does.
+    /// Launch an agent or a team as the script passed it, into `base`, under `pin`, with no
+    /// calling agent: the run is its owner, and a checkout whose earlier agents have closed gets
+    /// a fresh start. An agent's `schema` reaches the launch's call record; its `timeout` does
+    /// not, since the run enforces it. `owner` is the installed workflow name that owns the step,
+    /// or `None` when none does.
     fn launch(
         &self,
         block: BlockName,
         object: &Value,
-        checkout: &Path,
+        base: &Path,
         pin: &Pin,
         owner: Option<&str>,
     ) -> Launched;
@@ -116,11 +116,13 @@ pub(crate) trait Room {
     /// reading taken before then reads nothing.
     fn look(&self, when: &str, dir: &Path, since: Timestamp) -> Look;
     /// Book a `schedule` call for the run: the booking's id, or the sentence that refuses it.
-    /// `owner` is the installed workflow name that owns the step, or `None` when none does.
+    /// `base` is the step body's working directory; `owner` is the installed workflow name that
+    /// owns the step, or `None` when none does.
     fn book(
         &self,
         run: &WorkflowRunId,
         object: &Value,
+        base: &Path,
         owner: Option<&str>,
     ) -> Result<String, String>;
     /// The directory of the installed workflow `name`.

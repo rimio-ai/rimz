@@ -107,7 +107,7 @@ A run lives under `~/.rimz/ws/<workspace-dir>/owned/workflow-runs/<run-id>/`:
 
 ### Environment
 
-A `shell` call's command runs through `sh -c` in the run's checkout (or its `cwd`), with:
+A `shell` call's command runs through `sh -c` in its body's base (the run's checkout joined with any enclosing `workflow` calls' `cwd`), joined with the step's own `cwd`, with:
 
 | Variable | Value |
 | --- | --- |
@@ -160,7 +160,7 @@ It prints one line per run: `<run> (<workflow>): done → <result>`, `failed: <r
 
 ## `workflow try`
 
-`rimz workflow try <DIR|FILE> [--args <JSON>] [--answers <FILE>]` replays a workflow script over answers written by hand and starts nothing: no agent, command, watch, or run, and no room is needed. A directory is read as its `workflow.js`, and `file()` and static relative imports read inside that directory. A single file has no directory, so its `file()` calls throw and its static imports fail to load. A `workflow` call reads the script it names as a run does: an installed name's, or a path's against the directory of the script that makes the call (a single file's parent), refusing a table-format directory with the sentence of [Targets](#targets) and refusing a path call (or unsafe installed name) to a folder holding `agents/` or `subagents/` with the refusal of [Run a workflow](#run-a-workflow).
+`rimz workflow try <DIR|FILE> [--args <JSON>] [--answers <FILE>]` replays a workflow script over answers written by hand and starts nothing: no agent, command, watch, or run, and no room is needed. A directory is read as its `workflow.js`, and `file()` and static relative imports read inside that directory. A single file has no directory, so its `file()` calls throw and its static imports fail to load. A `workflow` call reads the script it names as a run does: an installed name's, or a path's against the directory of the script that makes the call (a single file's parent), refusing a table-format directory with the sentence of [Targets](#targets) and refusing a path call (or unsafe installed name) to a folder holding `agents/` or `subagents/` with the refusal of [Run a workflow](#run-a-workflow). Because `try` runs with no checkout, it does not check a `workflow` call's `cwd`.
 
 | Argument or flag | Meaning |
 | --- | --- |

@@ -510,3 +510,101 @@ fn a_record_with_an_open_sleep_step_round_trips_and_words_its_wake_time() {
         )
     );
 }
+
+#[test]
+fn step_base_joins_enclosing_workflow_cwds_and_place_joins_the_steps_own() {
+    let checkout = PathBuf::from("/repo");
+    let mut rec = Record::sample(WorkflowRunId::new(), &checkout);
+    let step =
+        |number: u64, parent: Option<u64>, block: &str, object: Value, work: Work| OpenStep {
+            number,
+            parent,
+            block: block.to_owned(),
+            object,
+            digest: String::new(),
+            phase: None,
+            summary: String::new(),
+            opened: Timestamp::UNIX_EPOCH,
+            attempt: 0,
+            expires: None,
+            work,
+        };
+    let wf = |number: u64, parent: Option<u64>, cwd: Option<&str>| {
+        let mut obj = json!({ "source": "name", "value": "child" });
+        if let Some(cwd) = cwd {
+            obj["cwd"] = json!(cwd);
+        }
+        step(
+            number,
+            parent,
+            "workflow",
+            obj,
+            Work::Workflow {
+                give_up: None,
+                skip_capacity: None,
+            },
+        )
+    };
+    let root_plain = step(1, None, "shell", json!({ "command": "pwd" }), Work::Due);
+    let root_sub = step(
+        2,
+        None,
+        "shell",
+        json!({ "command": "pwd", "cwd": "sub" }),
+        Work::Due,
+    );
+    rec.open.insert(3, wf(3, None, Some("a")));
+    rec.open.insert(4, wf(4, Some(3), None));
+    rec.open.insert(5, wf(5, Some(4), Some("b")));
+    let nested_plain = step(6, Some(5), "shell", json!({ "command": "pwd" }), Work::Due);
+    let nested_rel = step(
+        7,
+        Some(5),
+        "shell",
+        json!({ "command": "pwd", "cwd": "c" }),
+        Work::Due,
+    );
+    let nested_abs = step(
+        8,
+        Some(5),
+        "shell",
+        json!({ "command": "pwd", "cwd": "/own" }),
+        Work::Due,
+    );
+    rec.open.insert(9, wf(9, Some(5), Some("/abs/place")));
+    rec.open.insert(10, wf(10, Some(9), Some("leaf")));
+    let replaced_plain = step(
+        11,
+        Some(10),
+        "watch",
+        json!({ "when": "ci=passed" }),
+        Work::Watch,
+    );
+    let replaced_rel = step(
+        12,
+        Some(10),
+        "watch",
+        json!({ "when": "ci=passed", "cwd": "inner" }),
+        Work::Watch,
+    );
+
+    assert_eq!(rec.base(&root_plain), PathBuf::from("/repo"));
+    assert_eq!(rec.place(&root_plain), PathBuf::from("/repo"));
+    assert_eq!(rec.base(&root_sub), PathBuf::from("/repo"));
+    assert_eq!(rec.place(&root_sub), PathBuf::from("/repo/sub"));
+
+    assert_eq!(rec.base(&nested_plain), PathBuf::from("/repo/a/b"));
+    assert_eq!(rec.place(&nested_plain), PathBuf::from("/repo/a/b"));
+    assert_eq!(rec.base(&nested_rel), PathBuf::from("/repo/a/b"));
+    assert_eq!(rec.place(&nested_rel), PathBuf::from("/repo/a/b/c"));
+    assert_eq!(rec.base(&nested_abs), PathBuf::from("/repo/a/b"));
+    assert_eq!(rec.place(&nested_abs), PathBuf::from("/own"));
+
+    assert_eq!(rec.base(&replaced_plain), PathBuf::from("/abs/place/leaf"));
+    assert_eq!(rec.place(&replaced_plain), PathBuf::from("/abs/place/leaf"));
+    assert_eq!(rec.base(&replaced_rel), PathBuf::from("/abs/place/leaf"));
+    assert_eq!(
+        rec.place(&replaced_rel),
+        PathBuf::from("/abs/place/leaf/inner")
+    );
+}

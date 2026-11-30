@@ -101,6 +101,8 @@ pub struct Calling<'a> {
     pub parent: Option<u64>,
     pub source: WorkflowSource,
     pub value: &'a str,
+    /// The call's `cwd`, if given: absolute, or relative to its caller's base.
+    pub cwd: Option<&'a Path>,
 }
 
 /// The script a `workflow` call names, as its reader found it.

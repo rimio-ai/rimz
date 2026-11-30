@@ -4,6 +4,7 @@
 //! that generation reads the same body or the same refusal.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -105,17 +106,35 @@ pub(super) fn check_loads(at: &Path) -> Result<()> {
 /// not meet.
 pub(super) fn reader(
     at: &Path,
+    checkout: &Path,
     room: &Rc<dyn Room>,
 ) -> (Rc<Reader>, Rc<RefCell<Option<anyhow::Error>>>) {
     let at = at.to_path_buf();
+    let checkout = checkout.to_path_buf();
     let room = Rc::clone(room);
+    let bases = RefCell::new(BTreeMap::<u64, PathBuf>::new());
     let broken = Rc::new(RefCell::new(None));
     let slot = Rc::clone(&broken);
     let reader = move |calling: &Calling<'_>| {
+        let parent_base = calling
+            .parent
+            .and_then(|parent| bases.borrow().get(&parent).cloned())
+            .unwrap_or_else(|| checkout.clone());
+        let base = match calling.cwd {
+            Some(cwd) => parent_base.join(cwd),
+            None => parent_base,
+        };
+        bases.borrow_mut().insert(calling.number, base.clone());
         let dir = at.join(calling.number.to_string());
         let sealed = match store::sealed(&dir) {
             Ok(Some(sealed)) => Ok(sealed),
-            Ok(None) => seal_call(&at, &dir, &*room, calling),
+            Ok(None) => seal_call(
+                &at,
+                &dir,
+                &*room,
+                calling,
+                calling.cwd.is_some().then_some(base.as_path()),
+            ),
             Err(error) => Err(error.into()),
         };
         let sealed = match sealed {
@@ -247,14 +266,33 @@ pub(crate) fn read_called(
     Ok((called, origin))
 }
 
-/// Read the script `calling` names and publish its copy, or its refusal, at `dir`.
-fn seal_call(at: &Path, dir: &Path, room: &dyn Room, calling: &Calling<'_>) -> Result<Sealed> {
+/// Read the script `calling` names and publish its copy, or its refusal, at `dir`. When
+/// `check_base` is given, it must name an existing directory or the call is refused.
+fn seal_call(
+    at: &Path,
+    dir: &Path,
+    room: &dyn Room,
+    calling: &Calling<'_>,
+    check_base: Option<&Path>,
+) -> Result<Sealed> {
     let refused = |refusal: String| Sealed {
         name: "workflow.js".to_owned(),
         origin_dir: None,
         directory: false,
         refusal: Some(refusal),
     };
+    if let Some(base) = check_base
+        && !base.is_dir()
+    {
+        return Ok(seal(
+            dir,
+            &refused(format!(
+                "`cwd` {} is not an existing directory",
+                base.display()
+            )),
+            None,
+        )?);
+    }
     let calling_dir = match calling.parent {
         Some(parent) => store::sealed(&at.join(parent.to_string()))?,
         None => store::sealed(&at.join("root"))?,

@@ -218,3 +218,71 @@ fn a_record_that_does_not_read_while_the_command_runs_does_not_stop_it() {
     h.run_hosts();
     assert_eq!(h.done(), json!("out\n"));
 }
+
+#[test]
+fn shell_under_workflow_cwd_runs_in_the_base_and_joins_its_own_cwd() {
+    let h = Harness::new();
+    let ab = h.checkout.join("a/b");
+    let ab_sub = ab.join("sub");
+    std::fs::create_dir_all(&ab_sub).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_leaf = outside.path().join("leaf");
+    std::fs::create_dir_all(&outside_leaf).unwrap();
+
+    let outer = h.workflow(
+        "outer",
+        "return await workflow({ source: 'name', value: 'inner', cwd: 'b' })",
+    );
+    let inner = h.workflow(
+        "inner",
+        &format!(
+            "const base = (await shell({{ command: 'pwd -P' }})).stdout.trim()\n\
+             const sub = (await shell({{ command: 'pwd -P', cwd: 'sub' }})).stdout.trim()\n\
+             const abs = await workflow({{ source: 'name', value: 'abs', cwd: {} }})\n\
+             return {{ base, sub, abs }}",
+            serde_json::to_string(&outside.path().display().to_string()).unwrap()
+        ),
+    );
+    let abs = h.workflow(
+        "abs",
+        "const base = (await shell({ command: 'pwd -P' })).stdout.trim()\n\
+         const leaf = (await shell({ command: 'pwd -P', cwd: 'leaf' })).stdout.trim()\n\
+         return { base, leaf }",
+    );
+    h.fake.install("outer", &outer);
+    h.fake.install("inner", &inner);
+    h.fake.install("abs", &abs);
+
+    h.start(script(
+        "const root = (await shell({ command: 'pwd -P' })).stdout.trim()\n\
+         const nested = await workflow({ source: 'name', value: 'outer', cwd: 'a' })\n\
+         return { root, nested }",
+    ));
+    for _ in 0..8 {
+        if h.record().ended.is_some() {
+            break;
+        }
+        h.run_hosts();
+    }
+    let result = h.done();
+    assert_eq!(
+        std::path::Path::new(result["root"].as_str().unwrap()),
+        h.checkout.canonicalize().unwrap()
+    );
+    assert_eq!(
+        std::path::Path::new(result["nested"]["base"].as_str().unwrap()),
+        ab.canonicalize().unwrap()
+    );
+    assert_eq!(
+        std::path::Path::new(result["nested"]["sub"].as_str().unwrap()),
+        ab_sub.canonicalize().unwrap()
+    );
+    assert_eq!(
+        std::path::Path::new(result["nested"]["abs"]["base"].as_str().unwrap()),
+        outside.path().canonicalize().unwrap()
+    );
+    assert_eq!(
+        std::path::Path::new(result["nested"]["abs"]["leaf"].as_str().unwrap()),
+        outside_leaf.canonicalize().unwrap()
+    );
+}

@@ -47,7 +47,7 @@ rimz workflow run review-change --args '{"base":"origin/main"}'
 rimz workflow run land -w feat-x --timeout 3d
 ```
 
-`rimz workflow run <name>` finds your home copy first, then a pack's; a directory you name by path (`./review-change`) runs from wherever it is. It runs in the current checkout, or with `-w` in a RimZ-owned worktree, created from your configured base when missing. `--args` hands the script its `args` as JSON.
+`rimz workflow run <name>` finds your home copy first, then a pack's; a directory you name by path (`./review-change`) runs from wherever it is. It runs in the current checkout, or with `-w` in a RimZ-owned worktree, created from your configured base when missing. `--args` hands the script its `args` as JSON. A `workflow` call inside a script can pass `cwd` (absolute, or relative to its caller's base) to set the base directory for every `shell`, `watch`, `agent`, and `schedule` target under that call while keeping the run's room; a missing or non-directory `cwd` fails the call `invalid` before anything under it starts (`rimz workflow try` skips that check).
 
 What it does on your machine, in order:
 
@@ -87,7 +87,7 @@ rimz workflow resume wf_0190b8172c0070008000000000000009 --timeout 1h
 
 `resume` runs a run that ended failed or canceled again from the first call that must run, keeping every answer before it. It reads the workflow's files again, so the usual loop is: read `show`, fix the script or the cause, `resume`. It refuses while an agent or command of the run is still alive.
 
-A run that ended keeps its home under `owned/workflow-runs/` until [`rimz gc`](../reference/cli/maintenance.md) collects it past retention. A live run protects its checkout from worktree cleanup.
+A run that ended keeps its home under `owned/workflow-runs/` until [`rimz gc`](../reference/cli/maintenance.md) collects it past retention. A live run protects its checkout and the base of every open step from worktree cleanup.
 
 ## Start runs from a loop
 

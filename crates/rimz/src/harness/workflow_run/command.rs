@@ -69,13 +69,10 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
             dir: dir.clone(),
             files: files::copy_of(&run.paths.home, on_disk.files, open.parent),
         };
-        Some((
-            open.clone(),
-            on_disk.checkout.clone(),
-            run.room.env(on_disk),
-        ))
+        let step = open.clone();
+        Some((step.clone(), on_disk.place(&step), run.room.env(on_disk)))
     })?;
-    let Some((step, checkout, room_env)) = claim else {
+    let Some((step, cwd, room_env)) = claim else {
         return Ok(());
     };
     let Work::Command { files, .. } = &step.work else {
@@ -86,10 +83,6 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
         .get("command")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let cwd = match step.object.get("cwd").and_then(Value::as_str) {
-        Some(cwd) => checkout.join(cwd),
-        None => checkout,
-    };
     let mut env = BTreeMap::from_iter(room_env);
     env.extend([
         ("RIMZ_WORKFLOW_DIR".to_owned(), dir.display().to_string()),

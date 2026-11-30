@@ -711,6 +711,138 @@ fn workflow_runs_hold_listing_sweeps_cleanup_and_removal_but_not_merge() {
     assert!(!path.exists());
 }
 
+#[test]
+fn worktree_protections_cover_open_workflow_step_base_in_another_worktree() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    init_repo(&env.project_root);
+    env.record(&env.project_root);
+    for tree in ["caller", "target"] {
+        env.rimz()
+            .args(["worktree", "new", tree])
+            .assert()
+            .success();
+    }
+    let target_path = env.home_root.join("project-worktrees/target");
+    let inner_dir = env.rimz_home().join("workflows/inner-hold");
+    std::fs::create_dir_all(&inner_dir).unwrap();
+    std::fs::write(
+        inner_dir.join("workflow.js"),
+        "export const meta = { name: 'inner-hold', description: 'Inner watch' }\n\
+         export default async function () { return await watch({ when: 'pr=merged' }) }\n",
+    )
+    .unwrap();
+    let outer_dir = env.rimz_home().join("workflows/outer-hold");
+    std::fs::create_dir_all(&outer_dir).unwrap();
+    std::fs::write(
+        outer_dir.join("workflow.js"),
+        format!(
+            "export const meta = {{ name: 'outer-hold', description: 'Calls inner in target' }}\n\
+             export default async function () {{\n\
+               return await workflow({{ source: 'name', value: 'inner-hold', cwd: {} }})\n\
+             }}\n",
+            serde_json::to_string(&target_path.display().to_string()).unwrap()
+        ),
+    )
+    .unwrap();
+
+    let output = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "run", "outer-hold", "-w", "caller"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let id: rimz::ids::WorkflowRunId = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .expect("the receipt names the run")
+        .parse()
+        .unwrap();
+    let paths = env.state_path_for(&env.project_root).workflow_run(&id);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !run_record(&paths)
+        .open
+        .values()
+        .any(|step| matches!(step.work, rimz::store::workflow_run::Work::Watch))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "run {id} never opened its inner watch: {:?}",
+            run_record(&paths)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    // Both `add_workflow_runs` (`list` / `sweep`) and `explicit_removal_protections` (`remove`)
+    // protect `target` as well as `caller`.
+    let listed: Value = serde_json::from_slice(
+        &env.rimz()
+            .args(["worktree", "list", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    for tree in ["caller", "target"] {
+        let row = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == tree)
+            .unwrap_or_else(|| panic!("missing worktree {tree}: {listed:#}"));
+        assert_eq!(
+            row["holders"]["workflow_runs"],
+            serde_json::json!([{ "id": id }]),
+            "{tree}: {row:#}"
+        );
+    }
+
+    let sweep: Value = serde_json::from_slice(
+        &env.rimz()
+            .args(["worktree", "sweep", "--dry-run", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let kept_target = sweep["kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "target")
+        .unwrap_or_else(|| panic!("target not kept by sweep: {sweep:#}"));
+    assert_eq!(
+        kept_target["holders"]["workflow_runs"],
+        serde_json::json!([{ "id": id }]),
+        "{kept_target:#}"
+    );
+
+    env.rimz()
+        .args(["worktree", "remove", "target"])
+        .assert()
+        .failure()
+        .stderr(
+            contains(format!("is in use by workflow run {id}"))
+                .and(contains(format!("rimz workflow cancel {id}")))
+                .and(contains("--force")),
+        );
+
+    env.rimz()
+        .args(["worktree", "remove", "target", "--force"])
+        .assert()
+        .success()
+        .stdout(contains(format!(
+            "canceled workflow run {id} · worktree removed"
+        )));
+    assert!(!target_path.exists());
+    assert_worktree_canceled_run(&paths);
+}
+
 fn assert_worktree_canceled_run(paths: &rimz::disk::paths::WorkflowRunPaths) {
     let ended = run_record(paths).ended.expect("the run ended");
     assert_eq!(ended.ending, rimz::store::workflow_run::Ending::Canceled);

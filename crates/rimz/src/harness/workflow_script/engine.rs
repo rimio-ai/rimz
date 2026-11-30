@@ -1778,6 +1778,7 @@ fn start_called<'js>(
         parent,
         source: workflow.source,
         value: &workflow.value,
+        cwd: workflow.cwd.as_deref(),
     });
     let Called { name, text, dir } = match read {
         Ok(called) => called,

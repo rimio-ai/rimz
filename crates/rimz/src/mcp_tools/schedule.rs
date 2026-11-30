@@ -77,7 +77,7 @@ pub(super) fn book(tools: &Tools, booking: &Booking) -> Result<Answer, Failure> 
     })?;
     let machine = MachineConfig::load_lenient();
     let booked_by = agent_chain(&rows.agents, booker, &machine)?;
-    let start = book_as(tools, &room, &machine, booking, booked_by)?;
+    let start = book_as(tools, &room, &machine, booking, booked_by, None)?;
     Ok(Answer::data(&start))
 }
 
@@ -161,16 +161,18 @@ impl From<ScriptBookedWorkflow> for BookedWorkflow {
 }
 
 /// Book the `schedule` call `object` of a workflow run working in `checkout` as this tool books
-/// it, for the run's `starter`: an agent as that agent's own call would, a loop fire with the
-/// booking chain the fire's launches carry, and a hand start with no booker, as `rimz loop add`
-/// books. The booking's id, or the sentence that refuses it.
+/// it, in that run's room, with target `cwd` defaulting to and reading against `base`, for the
+/// run's `starter`: an agent as that agent's own call would, a loop fire with the booking chain
+/// the fire's launches carry, and a hand start with no booker, as `rimz loop add` books. The
+/// booking's id, or the sentence that refuses it.
 pub(crate) fn book_for_run(
     checkout: &Path,
+    base: &Path,
     starter: &Starter,
     object: Value,
 ) -> std::result::Result<String, String> {
     let booked = || -> Result<Start, Failure> {
-        let tools = Tools {
+        let checkout_tools = Tools {
             start_dir: checkout.to_owned(),
             pinned_room: None,
             follower: None,
@@ -186,7 +188,15 @@ pub(crate) fn book_for_run(
         }
         .map_err(Failure::new)?;
         let booking = Booking { schedule, target };
-        let room = Room::open(&tools.dir(None)?)?;
+        let room = Room::open(&checkout_tools.dir(None)?)?;
+        let target_tools = Tools {
+            start_dir: base.to_owned(),
+            pinned_room: None,
+            follower: None,
+        };
+        let default_dir = (base != checkout)
+            .then(|| target_tools.dir(None))
+            .transpose()?;
         let machine = MachineConfig::load_lenient();
         let booked_by = match starter {
             Starter::Hand => Vec::new(),
@@ -203,7 +213,14 @@ pub(crate) fn book_for_run(
                 agent_chain(&rows.agents, agent, &machine)?
             }
         };
-        book_as(&tools, &room, &machine, &booking, booked_by)
+        book_as(
+            &target_tools,
+            &room,
+            &machine,
+            &booking,
+            booked_by,
+            default_dir.as_deref(),
+        )
     };
     booked()
         .map(|start| start.id)
@@ -223,18 +240,20 @@ fn agent_chain(
     Ok(booking_chain(agents, booker))
 }
 
-/// Book `booking` in `room` under the booking chain `booked_by`.
+/// Book `booking` in `room` under the booking chain `booked_by`. When `default_dir` is set, a
+/// target with no `cwd` or `worktree` defaults there instead of `room.workspace.worktree_root`.
 fn book_as(
     tools: &Tools,
     room: &Room,
     machine: &MachineConfig,
     booking: &Booking,
     booked_by: Vec<LaunchedBy>,
+    default_dir: Option<&Path>,
 ) -> Result<Start, Failure> {
     let args = &booking.schedule;
     crate::harness::name::validate_name(&args.name).map_err(anyhow::Error::from)?;
     let root = room.workspace.project_root.clone();
-    let launch = launch(tools, room, machine, booking)?;
+    let launch = launch(tools, room, machine, booking, default_dir)?;
     let mut entry = TaskEntry {
         kind: Some(launch.kind),
         target: (launch.kind != LaunchKind::Shell).then(|| launch.target.clone()),
@@ -242,7 +261,9 @@ fn book_as(
         worktree: launch.worktree.clone(),
         dir: Some(match &launch.dir {
             Some(dir) => dir.clone(),
-            None => room.workspace.worktree_root.clone(),
+            None => default_dir
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| room.workspace.worktree_root.clone()),
         }),
         timeout: launch.timeout.clone(),
         label: launch.label.clone(),
@@ -342,6 +363,7 @@ fn launch(
     room: &Room,
     machine: &MachineConfig,
     booking: &Booking,
+    default_dir: Option<&Path>,
 ) -> Result<Launch, Failure> {
     let args = &booking.schedule;
     let root = &room.workspace.project_root;
@@ -423,16 +445,17 @@ fn launch(
                 crate::harness::plan::validate_agent_name(name)
                     .map_err(|err| Failure::new(format!("`arguments.name`: {err}")))?;
             }
-            let cwd = agent
-                .cwd
-                .as_deref()
-                .map(|cwd| {
-                    host_dir(tools, cwd)?
-                        .to_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| Failure::new("`arguments.cwd` is not valid UTF-8"))
-                })
-                .transpose()?;
+            let cwd = match agent.cwd.as_deref() {
+                Some(cwd) => Some(host_dir(tools, cwd)?),
+                None if args.worktree.is_none() => default_dir.map(Path::to_path_buf),
+                None => None,
+            }
+            .map(|dir| {
+                dir.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| Failure::new("`arguments.cwd` is not valid UTF-8"))
+            })
+            .transpose()?;
             let kinds = crate::launcher::resolve::routable_kinds(
                 snapshot.as_ref(),
                 machine,
