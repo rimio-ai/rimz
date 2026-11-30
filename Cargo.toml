@@ -215,7 +215,7 @@ glob = "0.3"
 # tick. `notify` is the standard cross-platform watcher (inotify/kqueue/
 # ReadDirectoryChanges) behind one small API. Sidebar refresh uses it as a
 # latency hint over stat-gated refresh.
-notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
+notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 
 # Hashing
 foldhash = "0.2"
