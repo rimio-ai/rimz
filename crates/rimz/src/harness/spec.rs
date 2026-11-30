@@ -639,7 +639,7 @@ pub fn team_summary(team: &Team, profiles: &ProfilesConfig) -> Option<String> {
 }
 
 fn subagent_profile_hint(name: &str, names_flag: bool) -> String {
-    if names_flag {
+    if names_flag && crate::config::split_embedded_profile(name).is_none() {
         format!("launch it with `rimz agents {name} --subagent-profile`, or ")
     } else {
         String::new()
