@@ -137,7 +137,10 @@ fn launched_entry(ctx: &RowCtx<'_>, launched: &SidebarLaunched, focused: bool) -
             theme,
             Span::styled(
                 crate::config::display_profile_name(name).to_owned(),
-                theme.styled(Component::EntryAgentName, Modifier::empty()),
+                match launched.kind.as_ref() {
+                    Some(kind) => theme.body_brand(theme.provider_brand_tone(kind.as_str())),
+                    None => theme.styled(Component::EntryAgentName, Modifier::empty()),
+                },
             ),
             lane,
         ),

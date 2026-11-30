@@ -866,11 +866,11 @@ fn closed_entries_stay_past_booking_windows_and_drop_when_audit_rows_leave() {
 
 #[test]
 fn stale_version_launched_cache_reads_empty() {
-    assert_eq!(LAUNCHED_CACHE_VERSION, 2);
+    assert_eq!(LAUNCHED_CACHE_VERSION, 3);
     let dir = tempfile::tempdir().unwrap();
     let (_root, runtime) = room_dirs(dir.path());
     let stale = serde_json::json!({
-        "version": 1,
+        "version": 2,
         "launched": [],
     });
     crate::disk::atomic::write_temp_then_rename_cache(&runtime.launched_path(), &stale).unwrap();
@@ -949,6 +949,7 @@ fn the_pull_request_lane_reads_each_unmerged_branch() {
     let facts = |branch: Option<&str>, pr: BookingPr| LaunchedFacts {
         launched_by: link("lead"),
         starts: BookingStarts::Profile("coder".to_owned()),
+        kind: Some(AgentKind::new_unchecked("claude")),
         lane: None,
         description: None,
         leader: None,
@@ -2106,6 +2107,106 @@ fn done_team_with_unprompted_provisional_seat_keeps_finish_instant_across_stop()
                 Some(ago(100)),
                 Some(LaunchedVerdict::Failed),
             ),
+        ]
+    );
+}
+
+/// A solo launched entry carries its launch holder's provider kind from its provisional
+/// `starting` row through live and closed states (ignoring a failed unbound swap
+/// reservation), while a team entry carries no provider kind.
+#[test]
+fn launched_entry_carries_provider_kind_from_starting_through_close_and_none_for_team() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, runtime) = room_dirs(dir.path());
+    let starting_codex = AgentState {
+        kind: AgentKind::new_unchecked("codex"),
+        status: AgentStatus::Running,
+        turn_started_at: Some(ago(500)),
+        ..peer("launch_starting", "lead", 500)
+    };
+    assert!(starting_codex.agent_id.is_provisional());
+    let live_gemini = AgentState {
+        kind: AgentKind::new_unchecked("gemini"),
+        profile: Some("reviewer".to_owned()),
+        ..peer("live-gemini", "lead", 400)
+    };
+    let closed_claude = ended(peer("closed-claude", "lead", 300), 60);
+    // Swapped solo: standing holder is claude; a newer failed unbound swap reservation on
+    // codex must not shadow its provider kind.
+    let standing = AgentState {
+        launch_id: Some("swap-launch".into()),
+        epoch: 1,
+        ..peer("swap-standing", "lead", 250)
+    };
+    let failed_reservation = AgentState {
+        launch_id: Some("swap-launch".into()),
+        kind: AgentKind::new_unchecked("codex"),
+        epoch: 2,
+        status: AgentStatus::Failed,
+        ..ended(peer("launch_swap_fail", "lead", 240), 230)
+    };
+    let team_a = seat("team-a", "lead", 200);
+    let team_b = AgentState {
+        kind: AgentKind::new_unchecked("codex"),
+        ..seat("team-b", "lead", 190)
+    };
+    let rows = [
+        launcher("lead"),
+        starting_codex,
+        live_gemini,
+        closed_claude,
+        standing,
+        failed_reservation,
+        team_a,
+        team_b,
+    ];
+    let entries = pass(&rows, &root, &runtime);
+    let summary: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry
+                    .lane
+                    .clone()
+                    .unwrap_or_else(|| entry.launches[0].clone()),
+                entry.closed,
+                entry.begun,
+                entry
+                    .kind
+                    .as_ref()
+                    .map(AgentKind::as_str)
+                    .map(str::to_owned),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "launch_starting-launch".to_owned(),
+                false,
+                false,
+                Some("codex".to_owned()),
+            ),
+            (
+                "live-gemini-launch".to_owned(),
+                false,
+                true,
+                Some("gemini".to_owned()),
+            ),
+            (
+                "closed-claude-launch".to_owned(),
+                true,
+                true,
+                Some("claude".to_owned()),
+            ),
+            (
+                "swap-launch".to_owned(),
+                false,
+                true,
+                Some("claude".to_owned()),
+            ),
+            ("feat".to_owned(), false, true, None),
         ]
     );
 }

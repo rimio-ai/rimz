@@ -143,7 +143,7 @@ Several sidebar cues are lightness shifts smaller than one step of the 256-color
 | unread blink and shimmer beam (`Theme::pulse`, `Theme::shimmer_cell`, through `Theme::lifted`) | lifted tone, held bold | base tone, bold toggled by pole or under the beam | the bold toggle alone |
 | redeem-now breath (`Theme::calm_tone` at `animation::redeem_breath_amount`) | the calm ramp from `good` to the body tone, held bold | the same ramp, quantized to the nearest cube cell | held still, bold alone (`ResolvedAnimations::without_color`) |
 | selected-card band and unread wash (`Theme::selection_band`, `Theme::unread_wash`) | `selection_bg` lightness stepped down by `highlight_steps.band` or up by `.wash` | the same directions, both stepped by `highlight_steps.indexed`, sized to move one cube cell | no fill |
-| soft brand tone (`Theme::body_brand`): a calm card's name and lead glyph through `emphasize`, subagent type names, finished-roster names, and the off-screen focus marker's agent name | brand dimmed by `SOFT_BRAND_DIM` (0.05) | full brand | `Theme::body`, which is the `DIM` weight alone |
+| soft brand tone (`Theme::body_brand`): a calm card's name and lead glyph through `emphasize`, subagent type names, launched solo agent names, finished-roster names, and the off-screen focus marker's agent name | brand dimmed by `SOFT_BRAND_DIM` (0.05) | full brand | `Theme::body`, which is the `DIM` weight alone |
 
 Cues that already span a full color step, such as the neutral ladder and the heat ramp, keep their color at every depth.
 

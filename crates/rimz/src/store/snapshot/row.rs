@@ -813,6 +813,9 @@ pub enum LaunchedVerdict {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarLaunched {
     pub starts: BookingStarts,
+    /// Provider kind of a solo launch; absent for a team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AgentKind>,
     /// A team's lane other than trunk's, else the peer's named lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<String>,
