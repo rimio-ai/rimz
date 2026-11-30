@@ -299,7 +299,7 @@ pane_border_status = "top"           # "top" (default), "bottom", "off", or "inh
 ## compact_instruction = ""       # text for compact commands that accept it; unset = RimZ's brief for the seat (solo or team member), "" = bare command
 # idle_compact = "100k"           # compact an idle agent at or above this many tokens before its prompt cache expires (TTL minus prompt_cache_margin); a profile or role may set its own idle-compact; off disables it
 # cache_keepalive = true          # keep waiting agents' prompt caches warm
-# stall_nudge = true              # interrupt stalled agents at stalled_after_secs and nudge resting unfinished teams at stage_stalled_after_secs
+# stall_nudge = true              # interrupt stalled agents, notify parents of silent subagents, and nudge resting unfinished teams
 # Stop subsequent pings this long after the agent's last request of its own.
 # The first sleeping ping is uncapped; the maximum also limits keep-warm holds.
 # cache_keepalive_max = "6h"      # off, or a duration longer than prompt_cache_margin

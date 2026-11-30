@@ -871,7 +871,20 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
     assert!(!nested.stalled);
     assert_eq!(nested.effective_quiet_since(), at_answer);
 
-    // Silence resumes counting from `at_answer`.
+    // Silence resumes counting from `at_answer`: stalled at the window, and the
+    // parent notice follows after the 60s mid-turn settle period.
+    assert!(
+        helper_after[1]
+            .silent_child_for(
+                &helper_after,
+                &crate::agents::ParkDemotion::default(),
+                at_answer + Duration::from_secs(stall),
+                stall_u32,
+                60,
+            )
+            .is_some(),
+        "child reads stalled once a full stall window passes after the release"
+    );
     assert!(
         unnoticed_stall(
             &run,
@@ -882,8 +895,21 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
             60,
             |_| Continuation::Off,
         )
+        .is_none(),
+        "mid-turn parent notice waits 60s past the stall window"
+    );
+    assert!(
+        unnoticed_stall(
+            &run,
+            &helper_after,
+            &crate::agents::ParkDemotion::default(),
+            at_answer + Duration::from_secs(stall + 60),
+            stall_u32,
+            60,
+            |_| Continuation::Off,
+        )
         .is_some(),
-        "child stalls again once a full stall window passes after the release"
+        "child owes a parent notice once the stall window and 60s settle period pass after release"
     );
 }
 
@@ -894,7 +920,7 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
     let t1 = fixed_epoch();
     let t2 = t1 + Duration::from_secs(5);
     let t3 = t2 + Duration::from_secs(5);
-    let after_false_release_window = t2 + Duration::from_secs(stall);
+    let after_false_release_window = t2 + Duration::from_secs(stall + 60);
     let parent_pane = test_support::pane("1", Some("claude"), Some("/repo/main"));
     let child_pane = test_support::pane("2", Some("cursor-agent"), Some("/repo/main"));
     let mut parent = agent("claude", "parent-session", t1);
