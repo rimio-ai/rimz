@@ -625,7 +625,7 @@ fn chat_view_with_mode(
         compare_optional_timestamps(left.chat.arrived_at(), right.chat.arrived_at())
     });
     let recorded = entries.len();
-    if mode.hidden == Hidden::Skip {
+    if mode.hidden == Hidden::Skip && scope.focus_keys.is_none() {
         entries = thread::hide_harness_turns(entries, &asked_ids);
     }
 
@@ -826,10 +826,7 @@ fn empty_scope_message(
     now: jiff::Timestamp,
 ) -> String {
     if hidden > 0 {
-        let label = scope.focus.as_ref().map_or_else(
-            || scope_label(scope, target),
-            |focus| chat::render_handle(focus, scope.lane_label(), true),
-        );
+        let label = scope_label(scope, target);
         let noun = if hidden == 1 { "entry" } else { "entries" };
         return format!(
             "{label} shows only RimZ traffic: {hidden} {noun} hidden (--json shows them)"

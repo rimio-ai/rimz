@@ -1394,7 +1394,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
             for (label, flat, last) in [
                 ("transcript", false, None),
                 ("transcript --flat", true, None),
-                ("agents show recent", false, Some(6)),
+                ("transcript -n 6", false, Some(6)),
             ] {
                 let rendered = crate::cli::transcript::render_text_view_in_paths(
                     &workspace,

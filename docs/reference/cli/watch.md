@@ -171,7 +171,7 @@ Cancel removes each selected row. If RimZ cannot write the watch's home-wide sta
 
 ## The delivered message
 
-A watch arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. A check-in is delivered the same way, and when the watch fires, RimZ cancels a check-in still parked. [`rimz transcript`](./transcript.md) hides wait messages from its rendered view and keeps them in `--json`.
+A watch arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. A check-in is delivered the same way, and when the watch fires, RimZ cancels a check-in still parked. Channel and room views of [`rimz transcript`](./transcript.md) hide wait messages from rendered output; one-agent views and `--json` keep them.
 
 The body names the expression and any label, then `fired after <ELAPSED>` with the watch's name in brackets, then each key's reading on its own line:
 

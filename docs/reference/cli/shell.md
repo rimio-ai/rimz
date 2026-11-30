@@ -189,7 +189,7 @@ Cancel removes each selected row, writes a `canceled` record to its [loop histor
 
 ## The delivered message
 
-A shell's outcome arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. A check-in is delivered the same way. When the shell delivers its final outcome, or a `join` takes it, RimZ cancels a check-in still parked. A final outcome that `--on` filters out delivers nothing, so a parked check-in still lands then. [`rimz transcript`](./transcript.md) hides wait messages from its rendered view and keeps them in `--json`.
+A shell's outcome arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. A check-in is delivered the same way. When the shell delivers its final outcome, or a `join` takes it, RimZ cancels a check-in still parked. A final outcome that `--on` filters out delivers nothing, so a parked check-in still lands then. Channel and room views of [`rimz transcript`](./transcript.md) hide wait messages from rendered output; one-agent views and `--json` keep them.
 
 The body names the command, the verdict, and any non-empty output file with its estimated tokens and line count, and puts the shell's name in brackets at the end of the verdict line. A label follows the command as ` · <label>`. Command output is never inlined:
 

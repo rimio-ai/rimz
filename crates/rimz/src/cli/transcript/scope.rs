@@ -257,6 +257,7 @@ pub(super) fn resolve_scope(
                 Err(error) => return Err(error),
             };
             let exact_session = exact_session_selector(&selector, identities);
+            let explicit_channel = inline.is_some() || worktree.is_some();
             let resolution_channel = (!exact_session)
                 .then_some(requested_channel.as_deref())
                 .flatten();
@@ -268,6 +269,13 @@ pub(super) fn resolve_scope(
                 }
             });
             let mut matches = matching_identities(&selector, normalized_channel, identities);
+            let cross_channel = matches.is_empty()
+                && !explicit_channel
+                && normalized_channel.is_some()
+                && live_miss_allows_cross_channel(&live_error, snapshot, raw, context);
+            if cross_channel {
+                matches = matching_identities(&selector, None, identities);
+            }
             matches.sort_by(|left, right| {
                 (&left.1.base_handle, &left.1.channel)
                     .cmp(&(&right.1.base_handle, &right.1.channel))
@@ -303,7 +311,7 @@ pub(super) fn resolve_scope(
                     return Err(rimz::address::TargetErr::ambiguous(raw, &addresses).into());
                 }
             };
-            let channel = if exact_session {
+            let channel = if exact_session || cross_channel {
                 identity.channel.as_ref().map(LaneName::to_string)
             } else {
                 requested_channel.or_else(|| identity.channel.as_ref().map(LaneName::to_string))
@@ -362,12 +370,36 @@ pub(super) fn reconcile_transcript_channel(
     }
 }
 
+fn live_miss_allows_cross_channel(
+    live_error: &anyhow::Error,
+    snapshot: &rimz::store::snapshot::SidebarSnapshot,
+    raw: &str,
+    context: &rimz::address::AddressContext,
+) -> bool {
+    match live_error.downcast_ref::<rimz::address::TargetErr>() {
+        Some(rimz::address::TargetErr::NoMatch { .. }) => true,
+        Some(rimz::address::TargetErr::NoMatchInChannel { .. }) => {
+            let unscoped = rimz::address::AddressContext {
+                channel: None,
+                ..context.clone()
+            };
+            rimz::address::resolve_many(snapshot, raw, None, &unscoped).is_ok_and(|matches| {
+                !matches.is_empty() && matches.iter().all(|agent| agent.session_over())
+            })
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn matching_identities<'a>(
     selector: &str,
     channel: Option<&str>,
     identities: &'a HashMap<AgentKey, Identity>,
 ) -> Vec<(&'a AgentKey, &'a Identity)> {
     let selector = selector.strip_prefix('@').unwrap_or(selector);
+    if selector.is_empty() {
+        return Vec::new();
+    }
     let mut exact: Vec<_> = identities
         .iter()
         .filter(|(key, _)| key.1.as_str() == selector)
@@ -405,7 +437,7 @@ pub(super) fn exact_session_selector(
     identities: &HashMap<AgentKey, Identity>,
 ) -> bool {
     let selector = selector.strip_prefix('@').unwrap_or(selector);
-    identities.keys().any(|key| key.1.as_str() == selector)
+    !selector.is_empty() && identities.keys().any(|key| key.1.as_str() == selector)
 }
 
 pub(super) fn candidate_label(key: &AgentKey, identity: &Identity) -> String {

@@ -44,10 +44,10 @@ Three nearby reads use other sources. Supervised-run streaming tails the provide
 
 | Kind | Records | Human rendering |
 | --- | --- | --- |
-| `Prompt` | A human prompt, or a headerless system prompt or command with `from: "rimz"` | `user: @receiver, text` for a human prompt. A system prompt or command is hidden with the output of the turn it opens |
+| `Prompt` | A human prompt, or a headerless system prompt or command with `from: "rimz"` | `user` chip for a human prompt. A system prompt or command renders with the `rimz` chip in one-agent views, and hides with the output of the turn it opens in channel and room views |
 | `Message` | An inter-agent delivery or a launched child's brief, with the sender's handle as `from` | `@sender: @receiver, text` |
-| `SubagentReport` | A fleet digest, agent report, team report, or workflow report, with the header's sender as `from` (`@rimz`, or `@<child>` on a legacy per-child report) | Hidden with the output of the turn it opens |
-| `Wait` | Any non-report harness notice, including restarted-child, stalled-child, queued, undelivered, and unknown `@rimz` notice headers | Hidden with the output of the turn it opens |
+| `SubagentReport` | A fleet digest, agent report, team report, or workflow report, with the header's sender as `from` (`@rimz`, or `@<child>` on a legacy per-child report) | Renders with the `rimz` chip in one-agent views; hides with the output of the turn it opens in channel and room views |
+| `Wait` | Any non-report harness notice, including restarted-child, stalled-child, queued, undelivered, and unknown `@rimz` notice headers | Renders with the `rimz` chip in one-agent views; hides with the output of the turn it opens in channel and room views |
 | `Assistant` | A root turn's final assistant message | `@receiver: text` |
 | `Ask` | A blocking question or plan approval with parsed questions, or a Codex async question | The agent's question |
 | `Answer` | The effective answer: from the native prompt UI, from `rimz answer`, or the first direct human prompt submitted while a question is open | `user` to the agent, folded into its ask card. An orphan uses its recorded question as an answer card, or a plain body when no question text was recorded |
@@ -65,7 +65,7 @@ Three nearby reads use other sources. Supervised-run streaming tails the provide
 | Any remaining kind | `"user"` (`HUMAN_FROM`) | `Human` |
 | Any remaining kind | Any other sender | `Agent` |
 
-Answers record `from: "user"`, and typed human prompts carry no `from`. `is_harness()` delegates to the projection, and conversation counts count only human-origin prompts as input from the user. Every human-origin entry renders as `user`. Stage lines take their origin from the flip's author instead: a flip by `user` is human, and any other author is an agent.
+Answers record `from: "user"`, and typed human prompts carry no `from`. `is_harness()` delegates to the projection, and conversation counts count only human-origin prompts as input from the user. Every human-origin entry renders as the `user` chip, and every harness-origin entry renders in human views as the `rimz` chip (`crates/rimz/src/cli/transcript/chat.rs::human_sender`) while keeping its stored `from` in JSON. Stage lines take their origin from the flip's author instead: a flip by `user` is human, and any other author is an agent.
 
 ## Writing entries
 
@@ -167,11 +167,13 @@ A requeued message keeps `in_reply_to`, so retried text keeps its causal positio
 2. Drop [superseded asks](#superseded-asks).
 3. Resolve the scope and keep the entries in it, then join the lane's [stage flips](#stage-lines).
 4. Sort by arrival (`ChatLine::arrived_at`, see [causality](#causality)).
-5. [Hide harness turns](#harness-turn-hiding). The `--json` view keeps every hidden entry and skips this step.
+5. [Hide harness turns](#harness-turn-hiding) when `mode.hidden == Hidden::Skip && scope.focus_keys.is_none()`. One-agent views (`scope.focus_keys.is_some()`) and `--json` (`Hidden::Show`) keep every entry and skip this step.
 6. Split off the [prior-session archive](#scope-and-the-current-life) at the live boundary.
 7. At render: [assemble threads](#thread-assembly), [resolve answers](#answer-resolution), and [cut the tail](#tails-and-follow-mode).
 
 ### Scope and the current life
+
+`crates/rimz/src/cli/transcript/scope.rs::resolve_scope` resolves a one-agent target through the live resolver first, then searches historical transcript identities within the requested channel (exact session ids ignore the channel). When no running agent matched in any channel (`TargetErr::NoMatch`, or `TargetErr::NoMatchInChannel` where every match across channels from `crates/rimz/src/address.rs::resolve_many` satisfies `crates/rimz/src/agents/state.rs::AgentState::session_over`, such as an ended launched child whose parent is still visible or a failed swap holder), no explicit `#channel` or `-w` was passed, and the inherited channel holds no historical match, it retries `matching_identities` across every channel: one match resolves with that identity's channel, and several refuse through the ambiguity arm. When any cross-channel match in the snapshot is still running, `TargetErr::NoMatchInChannel` keeps the live correction.
 
 The reader computes a current-life boundary: the earliest `registered_at` among the live agents in scope (`crates/rimz/src/cli/transcript/scope.rs::live_boundary`). For a channel view those are the channel's live root agents, and for an agent view they are the focused sessions, a child included. Entries that arrived before the boundary are the prior-session archive, so a message created earlier and delivered after the boundary stays in the live view. The archive is hidden by default, and `--all` renders it under a dated marker. A text view that shows its whole live part prints a stderr hint that counts the hidden entries and names the `--all` command, and `--json` reports the count as `archived_count`. When every selected entry predates the boundary, or no live agent is in scope, the whole view renders as archive. The buckets are never rewritten.
 
@@ -181,7 +183,7 @@ The reader computes a current-life boundary: the earliest `registered_at` among 
 
 ### Harness-turn hiding
 
-The human view drops harness turns as units before assembly (`crates/rimz/src/cli/transcript/thread.rs::hide_harness_turns`). A turn's openers are the resolved `reply_to` parents of its output, or, when none were recorded, the session's latest preceding opener (skipping any harness-origin `Prompt` that carries a `message_id`, since turns such a prompt opened record that id on their output), which in an arrival-ordered view is the last one delivered before the output ran. An `Assistant` or `Error` entry whose openers are all harness entries hides with them. The exception is a turn that asked: when an `Ask` anywhere in the log, superseded ones included, shares one of those openers, the output stays, since that turn ends in a reply to the user's answer. `Ask` entries and agent-sent `Message` entries always stay. A kept output whose fallback opener was hidden is marked so that assembly roots it, instead of attaching it to an older visible opener.
+Channel and room human views (`scope.focus_keys.is_none()`) drop harness turns as units before assembly (`crates/rimz/src/cli/transcript/thread.rs::hide_harness_turns`); one-agent views keep them and render every `EntryOrigin::Harness` entry with the `rimz` chip (`crates/rimz/src/cli/transcript/chat.rs::human_sender`). A turn's openers are the resolved `reply_to` parents of its output, or, when none were recorded, the session's latest preceding opener (skipping any harness-origin `Prompt` that carries a `message_id`, since turns such a prompt opened record that id on their output), which in an arrival-ordered view is the last one delivered before the output ran. An `Assistant` or `Error` entry whose openers are all harness entries hides with them. The exception is a turn that asked: when an `Ask` anywhere in the log, superseded ones included, shares one of those openers, the output stays, since that turn ends in a reply to the user's answer. `Ask` entries and agent-sent `Message` entries always stay. A kept output whose fallback opener was hidden is marked so that assembly roots it, instead of attaching it to an older visible opener.
 
 ### Thread assembly
 
@@ -199,9 +201,9 @@ The reader joins the lane's `team.stage` flips (`harness::team_stage::stage_flip
 
 ### Tails and follow mode
 
-The text view of `rimz transcript` keeps the last 20 cards by default (`DEFAULT_TAIL_ENTRIES`) and prints a faint `⋯ last N of M entries · -n 0 for all` hint when that cut drops any. `--last N` (`-n`) sets the count, `-n 0` keeps everything, and `--json` keeps everything unless `--last` is given. The cut runs on display order, not arrival order (`crates/rimz/src/cli/transcript/thread.rs::keep_last_blocks`). It keeps the last N cards, counting an ask and its folded answer once, and widens the cut back to the head of the block it lands in, so a shown thread keeps the entry that opened it.
+The text view of `rimz transcript` keeps the last 20 cards by default (`DEFAULT_TAIL_ENTRIES`) and prints a faint `⋯ last N of M entries · -n 0 for all` hint when that cut drops any. The cut runs after any channel-view hiding, so in a one-agent view RimZ entries take tail slots. `--last N` (`-n`) sets the count, `-n 0` keeps everything, and `--json` keeps everything unless `--last` is given. The cut runs on display order, not arrival order (`crates/rimz/src/cli/transcript/thread.rs::keep_last_blocks`). It keeps the last N cards, counting an ask and its folded answer once, and widens the cut back to the head of the block it lands in, so a shown thread keeps the entry that opened it.
 
-`--follow` (`crates/rimz/src/cli/transcript/follow.rs::follow`), shared with `rimz agents logs -f`, rebuilds the whole view from the 30-day window once a second. The rebuilt view is not append-only: an archive split can shrink it, a later entry can hide an earlier turn, and a late arrival can sort before the tail. Progress is therefore a set of fingerprints of printed entries (`FollowCursor`), and each poll prints the entries whose fingerprint is new. `rimz transcript` refuses `--follow` with `--all`. JSON follow prints one line per new entry.
+`--follow` (`crates/rimz/src/cli/transcript/follow.rs::follow`), shared with `rimz agents logs -f`, rebuilds the whole view through `chat_view_with_mode` from the 30-day window once a second, so one-agent follow views keep RimZ entries and channel or room follow views hide them. The rebuilt view is not append-only: an archive split can shrink it, a later entry can hide an earlier turn in channel and room views, and a late arrival can sort before the tail. Progress is therefore a set of fingerprints of printed entries (`FollowCursor`), and each poll prints the entries whose fingerprint is new. `rimz transcript` refuses `--follow` with `--all`. JSON follow prints one line per new entry.
 
 ## Asks and answers
 

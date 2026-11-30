@@ -2092,6 +2092,357 @@ fn transcript_details_flag_is_gone() {
     assert!(stderr.contains("--details"), "{stderr}");
 }
 
+#[test]
+fn transcript_and_logs_show_one_agent_harness_conversation_and_follow() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session_id = "bold-pillar-session";
+    let branch = "workflow-agents";
+    let msg1 = rimz::ids::MessageId::parse("msg_0000000000000001").unwrap();
+    let msg2 = rimz::ids::MessageId::parse("msg_0000000000000002").unwrap();
+    let make = |offset: i64,
+                kind: TranscriptKind,
+                from: Option<&str>,
+                text: &str,
+                id: Option<rimz::ids::MessageId>,
+                reply_to: Vec<rimz::ids::MessageId>| {
+        let mut line = entry(
+            session_id,
+            branch,
+            kind,
+            text,
+            &recent_time(offset).to_string(),
+        );
+        line.name = Some("bold-pillar".to_owned());
+        line.from = from.map(ToOwned::to_owned);
+        line.message_id = id;
+        line.reply_to = reply_to;
+        line
+    };
+    for line in [
+        make(
+            0,
+            TranscriptKind::Prompt,
+            Some("rimz"),
+            "workflow step prompt",
+            Some(msg1.clone()),
+            vec![],
+        ),
+        make(
+            10,
+            TranscriptKind::Assistant,
+            None,
+            "workflow step answer",
+            None,
+            vec![msg1],
+        ),
+        make(
+            20,
+            TranscriptKind::Wait,
+            Some("@rimz"),
+            "shell finished cleanly",
+            Some(msg2.clone()),
+            vec![],
+        ),
+        make(
+            30,
+            TranscriptKind::Assistant,
+            None,
+            "checked the shell output",
+            None,
+            vec![msg2],
+        ),
+    ] {
+        append_transcript(&env, line);
+    }
+
+    let output = env
+        .rimz()
+        .args(["agents", "logs", "@bold-pillar"])
+        .env("RIMZ_CHANNEL", "main")
+        .output()
+        .expect("run agents logs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stdout={stdout}\nstderr={stderr}");
+    assert!(stdout.contains("#workflow-agents"), "{stdout}");
+    assert!(stdout.contains(" rimz  → @bold-pillar"), "{stdout}");
+    for expected in [
+        "workflow step prompt",
+        "│ workflow step answer",
+        "shell finished cleanly",
+        "│ checked the shell output",
+    ] {
+        assert!(stdout.contains(expected), "{stdout}");
+    }
+    assert!(!stdout.contains("@rimz"), "{stdout}");
+    assert!(!stdout.contains(" user "), "{stdout}");
+    assert!(!stderr.contains("shows only RimZ traffic"), "{stderr}");
+
+    let mut child = env
+        .rimz()
+        .args(["transcript", "@bold-pillar", "-f"])
+        .env("RIMZ_CHANNEL", "main")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn follow");
+    let stdout = child.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if send.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seen = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !seen.contains("checked the shell output") && std::time::Instant::now() < deadline {
+        if let Ok(line) = receive.recv_timeout(Duration::from_millis(200)) {
+            seen.push_str(&line);
+            seen.push('\n');
+        }
+    }
+    let mut appended = String::new();
+    if seen.contains("checked the shell output") {
+        let msg3 = rimz::ids::MessageId::parse("msg_0000000000000003").unwrap();
+        append_transcript(
+            &env,
+            make(
+                400,
+                TranscriptKind::SubagentReport,
+                Some("@rimz"),
+                "late follow report",
+                Some(msg3.clone()),
+                vec![],
+            ),
+        );
+        append_transcript(
+            &env,
+            make(
+                410,
+                TranscriptKind::Assistant,
+                None,
+                "late follow answer",
+                None,
+                vec![msg3],
+            ),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !appended.contains("late follow answer") && std::time::Instant::now() < deadline {
+            if let Ok(line) = receive.recv_timeout(Duration::from_millis(200)) {
+                appended.push_str(&line);
+                appended.push('\n');
+            }
+        }
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    reader.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        seen.contains("checked the shell output"),
+        "follow did not print initial harness entries:\n{seen}\nstderr={stderr}"
+    );
+    assert!(
+        appended.contains(" rimz  → @bold-pillar")
+            && appended.contains("late follow report")
+            && appended.contains("late follow answer"),
+        "follow did not print appended harness turn:\n{appended}\nstderr={stderr}"
+    );
+    assert!(!appended.contains("@rimz"), "{appended}");
+    assert!(stderr.is_empty(), "{stderr}");
+}
+
+#[test]
+fn transcript_and_logs_cross_channel_closed_lookup_and_guards() {
+    let env = Env::new();
+    env.record(&env.project_root);
+
+    let mut unique = entry(
+        "closed-fox-b",
+        "b",
+        TranscriptKind::Prompt,
+        "closed fox conversation",
+        &recent_time(0).to_string(),
+    );
+    unique.name = Some("calm-fox".to_owned());
+    append_transcript(&env, unique);
+
+    for channel in ["b", "c"] {
+        let mut twin = entry(
+            &format!("closed-twin-{channel}"),
+            channel,
+            TranscriptKind::Prompt,
+            &format!("twin in {channel}"),
+            &recent_time(10).to_string(),
+        );
+        twin.name = Some("twin".to_owned());
+        append_transcript(&env, twin);
+    }
+
+    register_address_peer(&env, "claude", "live-peer-b", "peer", "b", 1);
+    let mut live_peer_line = entry(
+        "live-peer-b",
+        "b",
+        TranscriptKind::Prompt,
+        "live peer message",
+        &recent_time(20).to_string(),
+    );
+    live_peer_line.role = Some("peer".to_owned());
+    append_transcript(&env, live_peer_line);
+    let mut closed_peer_line = entry(
+        "closed-peer-c",
+        "c",
+        TranscriptKind::Prompt,
+        "closed peer message",
+        &recent_time(30).to_string(),
+    );
+    closed_peer_line.role = Some("peer".to_owned());
+    append_transcript(&env, closed_peer_line);
+
+    let child_kind = AgentKind::new_unchecked("claude");
+    let child_id = AgentSessionId::from("ended-child-b");
+    env.store()
+        .append_event(&rimz::store::event::EventEnvelope::agent_launched(
+            env.workspace_id.clone(),
+            "rimz-test",
+            &child_kind,
+            rimz::store::event::AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: child_id.clone(),
+                launch_id: None,
+                agent_name: "quiet-owl".to_owned(),
+                agent_name_explicit: true,
+                launch: rimz::agents::LaunchParams {
+                    parent_agent_id: Some(AgentSessionId::from("live-peer-b")),
+                    parent_agent_kind: Some(AgentKind::new_unchecked("claude")),
+                    launch_depth: Some(1),
+                    lane: Some(stamped_lane(&env, &env.project_root, "b")),
+                    ..Default::default()
+                },
+                state: rimz::store::event::AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: Some("b".to_owned()),
+                prompt: None,
+                description: None,
+            },
+        ))
+        .expect("seed launched child");
+    let child_end = rimz::agents::AgentLifecycleObservation::new(
+        Some(child_id.clone()),
+        rimz::agents::LifecycleSignal::Ended,
+    );
+    env.store()
+        .append_event(&rimz::EventEnvelope::agent_lifecycle(
+            env.workspace_id.clone(),
+            "session",
+            "claude",
+            "SessionEnd",
+            &child_end,
+        ))
+        .expect("end launched child");
+    let snapshot = env.store().snapshot().expect("snapshot");
+    let retained_child = snapshot
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == child_id)
+        .expect("ended child should remain in runtime snapshot while its parent is live");
+    assert!(retained_child.is_launched_child() && retained_child.ended_at.is_some());
+    let mut ended_child_line = entry(
+        child_id.as_str(),
+        "b",
+        TranscriptKind::Prompt,
+        "ended child conversation",
+        &(jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1)).to_string(),
+    );
+    ended_child_line.name = Some("quiet-owl".to_owned());
+    ended_child_line.parent_agent_id = Some(AgentSessionId::from("live-peer-b"));
+    ended_child_line.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    append_transcript(&env, ended_child_line);
+
+    for args in [
+        vec!["transcript", "@calm-fox"],
+        vec!["agents", "logs", "@calm-fox"],
+    ] {
+        let stdout = run_ok(env.rimz().args(&args).env("RIMZ_CHANNEL", "a"));
+        assert!(stdout.contains("#b"), "args={args:?}\n{stdout}");
+        assert!(
+            stdout.contains("closed fox conversation"),
+            "args={args:?}\n{stdout}"
+        );
+    }
+
+    for args in [
+        vec!["transcript", "@quiet-owl"],
+        vec!["agents", "logs", "@quiet-owl"],
+    ] {
+        let stdout = run_ok(env.rimz().args(&args).env("RIMZ_CHANNEL", "a"));
+        assert!(stdout.contains("#b"), "args={args:?}\n{stdout}");
+        assert!(
+            stdout.contains("ended child conversation"),
+            "args={args:?}\n{stdout}"
+        );
+    }
+
+    for args in [vec!["transcript", "@twin"], vec!["agents", "logs", "@twin"]] {
+        let output = env
+            .rimz()
+            .args(&args)
+            .env("RIMZ_CHANNEL", "a")
+            .output()
+            .expect("ambiguous closed lookup");
+        assert!(!output.status.success(), "args={args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("matches 2 agents: @twin#b, @twin#c"),
+            "args={args:?}\n{stderr}"
+        );
+    }
+
+    for args in [
+        vec!["transcript", "@calm-fox#a"],
+        vec!["transcript", "@calm-fox", "-w", "a"],
+        vec!["agents", "logs", "@calm-fox#a"],
+    ] {
+        let output = env
+            .rimz()
+            .args(&args)
+            .env("RIMZ_CHANNEL", "a")
+            .output()
+            .expect("explicit channel miss");
+        assert!(!output.status.success(), "args={args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("no agent matches target") && stderr.contains("rimz agents list"),
+            "args={args:?}\n{stderr}"
+        );
+    }
+
+    for args in [vec!["transcript", "@peer"], vec!["agents", "logs", "@peer"]] {
+        let output = env
+            .rimz()
+            .args(&args)
+            .env("RIMZ_CHANNEL", "a")
+            .output()
+            .expect("live cross-lane miss");
+        assert!(!output.status.success(), "args={args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("try:") && stderr.contains("'@peer#b'"),
+            "args={args:?}\n{stderr}"
+        );
+    }
+}
+
 fn recent_time(seconds: i64) -> jiff::Timestamp {
     let yesterday = jiff::Timestamp::now().as_second().div_euclid(86_400) * 86_400 - 86_400;
     jiff::Timestamp::from_second(yesterday + seconds).unwrap()
