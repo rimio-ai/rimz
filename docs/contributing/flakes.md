@@ -127,6 +127,7 @@ Triage a flake by forcing the state it needs and showing the unfixed tree fail w
 ### Probes and port races
 
 - A probe that wraps `rimz` does nothing before the command under suspicion: capture state after that command returns or alongside it, since a few tens of milliseconds of probe work can close the race being hunted (about 380 wrapped runs of one rebirth flake showed no failure for this reason). Show the probe reproducing the failure before using it to refute a cause, and count a known-positive baseline of an event before reporting it absent.
+- Before you write a wait on the exit of the process that writes a state, name that process from a run, not from a trace of callers: the trace stops at the first entry it finds, and a state can have several writers. In one `--no-capture` run, print `rimz::testkit::sandbox::sandbox_processes` with `rimz::proc::argv` at the moment the earlier state appears. `launcher::workflow_start::deliver` has five callers, and a wait on `workflow advance` missed `workflow host`, which queues a shell booking's message.
 - Force a port race, where a test picks a port that a child binds later, without root or a source edit. Narrow the kernel's ephemeral range in a private network namespace, so that the kernel's own port-0 draws land on a few ports. This opens a shell in such a namespace:
 
   ```sh
