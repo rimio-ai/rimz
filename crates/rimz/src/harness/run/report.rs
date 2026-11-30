@@ -19,7 +19,7 @@ use crate::agents::AgentState;
 use crate::disk::paths::StatePaths;
 use crate::disk::summary::FileSummary;
 use crate::harness::ancestry::{CallerIdentity, resolve_launch_caller};
-use crate::ids::{AgentKind, MessageId, RunId};
+use crate::ids::{MessageId, RunId};
 use crate::store::Store;
 use crate::store::run::{EarlierAnswer, LimitFailure, LimitFailureCause, RunStatus, RunStoreErr};
 use crate::store::snapshot::SidebarSnapshot;
@@ -274,17 +274,6 @@ pub struct ResponseFile {
     pub summary: FileSummary,
 }
 
-/// The account a resume of a limit-failed child would use, against the one it stopped on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResumeAccount {
-    /// The same account, or one whose lookup failed for another reason.
-    Same,
-    /// Another account that can read the session, with its refill if one is ahead.
-    Changed(Option<Timestamp>),
-    /// An account that cannot read the session.
-    Unreadable,
-}
-
 /// The instant and zone a report is composed in.
 pub struct Clock {
     pub now: Timestamp,
@@ -301,13 +290,12 @@ impl Clock {
 }
 
 /// One answer a digest reports: the child, its run, the earlier answer it reports in place of
-/// the run's current one, the response file, and the account a resume would use.
+/// the run's current one, and the response file.
 pub type DigestRow<'a> = (
     &'a AgentState,
     &'a RunRecord,
     Option<&'a EarlierAnswer>,
     Option<&'a ResponseFile>,
-    ResumeAccount,
 );
 
 /// The fleet digest: a heading over one row per answer and one line per child `held` for its
@@ -325,7 +313,7 @@ pub fn compose_digest(
     };
     let responses = rows
         .iter()
-        .filter_map(|(_, _, _, response, _)| response.map(|response| response.summary))
+        .filter_map(|(_, _, _, response)| response.map(|response| response.summary))
         .collect::<Vec<_>>();
     let heading = if !held.is_empty() {
         let settled = rows.len();
@@ -351,8 +339,8 @@ pub fn compose_digest(
     };
     let rows = rows
         .iter()
-        .map(|(child, run, answer, response, account)| {
-            compose_answer_row(child, run, *answer, *response, *account, clock)
+        .map(|(child, run, answer, response)| {
+            compose_answer_row(child, run, *answer, *response, clock)
         })
         .chain(
             held.iter()
@@ -369,14 +357,7 @@ pub fn compose_digest_row(
     run: &RunRecord,
     response: Option<&ResponseFile>,
 ) -> String {
-    compose_answer_row(
-        child,
-        run,
-        None,
-        response,
-        ResumeAccount::Same,
-        &Clock::local(),
-    )
+    compose_answer_row(child, run, None, response, &Clock::local())
 }
 
 pub fn compose_answer_row(
@@ -384,7 +365,6 @@ pub fn compose_answer_row(
     run: &RunRecord,
     answer: Option<&EarlierAnswer>,
     response: Option<&ResponseFile>,
-    account: ResumeAccount,
     clock: &Clock,
 ) -> String {
     let status = answer.map_or(run.status, |answer| answer.status);
@@ -438,7 +418,7 @@ pub fn compose_answer_row(
         && let Some(failure) = limit_failure
     {
         row.push_str("; ");
-        row.push_str(&limit_reason(failure, &child.kind, account, clock));
+        row.push_str(&limit_reason(failure, clock));
     } else if status != RunStatus::Completed
         && let Some(reason) = failure_reason(answer.map_or(run.failure_tail.as_deref(), |answer| {
             answer.failure_tail.as_deref()
@@ -479,46 +459,29 @@ pub fn compose_answer_row(
 }
 
 /// A limit failure's reason: the provider's label, then what the parent can do now.
-fn limit_reason(
-    failure: &LimitFailure,
-    kind: &AgentKind,
-    account: ResumeAccount,
-    clock: &Clock,
-) -> String {
+fn limit_reason(failure: &LimitFailure, clock: &Clock) -> String {
     let mut reason = "stopped on a provider limit".to_owned();
     if let Some(label) = &failure.label {
         reason.push_str(&format!(": \"{label}\""));
     }
     let refills_in = |at| crate::theme::fmt::refill_in(at, clock.now, &clock.tz);
     let ahead = failure.refill_at.filter(|at| *at > clock.now);
-    reason.push_str(&match (account, failure.cause) {
-        (ResumeAccount::Unreadable, _) => format!(
-            ". The room's {kind} account has changed and cannot read its session: do the task yourself"
-        ),
-        (ResumeAccount::Changed(None), _) => format!(
-            ". The room's {kind} account has changed since it stopped: message it to retry now; if that fails too, do the task yourself"
-        ),
-        (ResumeAccount::Changed(Some(at)), _) => format!(
-            "; it refills in {}. Message it after the refill to continue it",
-            refills_in(at)
-        ),
-        (ResumeAccount::Same, LimitFailureCause::ContinueFailed) => {
+    reason.push_str(&match failure.cause {
+        LimitFailureCause::ContinueFailed => {
             ", and continuing it after the refill failed. Message it to retry; if that fails too, do the task yourself".to_owned()
         }
-        (ResumeAccount::Same, LimitFailureCause::RefillUnknown) => {
+        LimitFailureCause::RefillUnknown => {
             ". Message it to retry; if that fails too, do the task yourself".to_owned()
         }
-        (ResumeAccount::Same, LimitFailureCause::BeyondHoldLimit) if let Some(at) = ahead => {
-            format!(
-                "; it refills in {}. Do the task yourself; a message after the refill continues it",
-                refills_in(at)
-            )
-        }
-        (ResumeAccount::Same, LimitFailureCause::RefillKnown) if let Some(at) = ahead => format!(
+        LimitFailureCause::BeyondHoldLimit if let Some(at) = ahead => format!(
+            "; it refills in {}. Do the task yourself; a message after the refill continues it",
+            refills_in(at)
+        ),
+        LimitFailureCause::RefillKnown if let Some(at) = ahead => format!(
             "; it refills in {}. Message it after the refill to continue it",
             refills_in(at)
         ),
-        (ResumeAccount::Same, _) => "; the limit has refilled. Message it to continue it".to_owned(),
+        _ => "; the limit has refilled. Message it to continue it".to_owned(),
     });
     reason
 }

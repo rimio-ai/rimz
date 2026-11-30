@@ -64,14 +64,15 @@ pub fn hook_trust_fix(
     profile: Option<&str>,
     relaunch: Option<(&crate::agents::AgentState, &str)>,
 ) -> String {
-    let team_member = |agent: &crate::agents::AgentState| {
-        (agent.team.is_some() && agent.role.is_some())
-            || profile.is_some_and(|profile| profile.contains('.'))
-    };
-    // `rimz agents resume @handle` refuses team members; restart and fork accept them.
-    if let Some((agent, action)) = relaunch
-        && !(action == "resume" && team_member(agent))
-    {
+    if let Some((agent, action)) = relaunch {
+        if action == "resume" {
+            if let (Some(team), Some(role)) = (agent.team.as_deref(), agent.role.as_deref()) {
+                return format!("rimz agents {team}.{role} --continue");
+            }
+            if let Some(team_role) = profile.filter(|profile| profile.contains('.')) {
+                return format!("rimz agents {team_role} --continue");
+            }
+        }
         return format!(
             "rimz agents {action} @{}",
             agent.name.as_deref().unwrap_or(agent.agent_id.as_str())

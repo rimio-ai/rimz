@@ -19,13 +19,11 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 
 use crate::Store;
-use crate::agents::LoginCatalog;
 use crate::agents::PermissionMode;
-use crate::agents::RoomAccounts;
 use crate::agents::find_definition;
 use crate::agents::{AgentState, LocalSessionObservation};
 use crate::config::effective::ProfileScope;
-use crate::config::{CommandsConfig, ProfilesConfig, TeamsConfig};
+use crate::config::{AccountsConfig, CommandsConfig, ProfilesConfig, TeamsConfig};
 use crate::disk::paths::RuntimePaths;
 use crate::harness::plan::{
     CarriedRun, CohortCell, CohortResumePlan, CohortSeed, LayoutPaneParams, LayoutRunParams,
@@ -34,7 +32,7 @@ use crate::harness::plan::{
 };
 use crate::harness::spec::{LayoutSpec, TuningSource};
 use crate::ids::{
-    AgentKind, AgentSessionId, LaneName, LoginKey, LoginName, PaneId, TeamInstanceId, WorkspaceId,
+    AgentKind, AgentSessionId, LaneName, LoginName, PaneId, TeamInstanceId, WorkspaceId,
 };
 use crate::mux::ResumeTab;
 use crate::store::runtime::AgentLiveness;
@@ -64,7 +62,7 @@ pub struct LaneRestoreConfig {
     pub profiles: ProfilesConfig,
     pub subagent_profiles: ProfilesConfig,
     pub commands: CommandsConfig,
-    /// A launch with no flags under the room's tier availability, which each member's cell is
+    /// A launch with no flags under tier availability keyed by login, which each member's cell is
     /// chosen under.
     pub selection: crate::config::Selection,
     failed_definitions: BTreeMap<String, String>,
@@ -75,7 +73,7 @@ impl LaneRestoreConfig {
     pub fn load(
         machine: &crate::config::MachineConfig,
         project_root: &Path,
-        unavailable: impl Fn(&str, &str) -> Option<crate::agents::TierSkipReason>
+        unavailable: impl Fn(&str, Option<&LoginName>, &str) -> Option<crate::agents::TierSkipReason>
         + Send
         + Sync
         + 'static,
@@ -92,7 +90,7 @@ impl LaneRestoreConfig {
         machine: &crate::config::MachineConfig,
         project_root: &Path,
         config_root: &Path,
-        unavailable: impl Fn(&str, &str) -> Option<crate::agents::TierSkipReason>
+        unavailable: impl Fn(&str, Option<&LoginName>, &str) -> Option<crate::agents::TierSkipReason>
         + Send
         + Sync
         + 'static,
@@ -104,7 +102,8 @@ impl LaneRestoreConfig {
             profiles: launch.profiles,
             subagent_profiles: launch.subagent_profiles,
             commands: machine.agents.commands.clone(),
-            selection: crate::config::Selection::new(&machine.tiers).availability(unavailable),
+            selection: crate::config::Selection::new(&machine.tiers)
+                .availability_by_login(unavailable),
             failed_definitions,
         })
     }
@@ -123,11 +122,8 @@ pub struct LaneResumeRequest<'a> {
     pub max: usize,
     pub rimz_bin: &'a Path,
     pub runtime: &'a RuntimePaths,
-    /// The room's defaults: the account of locally discovered sessions, and the one a
-    /// recorded member relaunches under when its stamp shares that account's history pool.
-    pub logins: &'a RoomAccounts,
-    /// The machine's accounts, whose history pools gate a recorded member's relaunch.
-    pub catalog: &'a LoginCatalog,
+    /// The machine's account declarations, used to resolve each recorded session's stamped account.
+    pub accounts: &'a AccountsConfig,
 }
 
 impl<'a> LaneResumeRequest<'a> {
@@ -144,8 +140,7 @@ impl<'a> LaneResumeRequest<'a> {
             subagent_profiles: &restore.subagent_profiles,
             selection: &restore.selection,
             max: self.max,
-            logins: self.logins,
-            catalog: self.catalog,
+            accounts: self.accounts,
         }
     }
 }
@@ -194,7 +189,7 @@ pub enum LaneResumeError {
     #[error("{message}")]
     RestoreConfig { message: String },
     #[error(transparent)]
-    LoginMismatch(#[from] RelaunchLoginErr),
+    AccountUnavailable(#[from] RelaunchLoginErr),
 }
 
 /// All-closed lane plan awaiting durable identity allocation.
@@ -202,6 +197,7 @@ pub enum LaneResumeError {
 pub struct LaneRestorePlan {
     recovery: RecoveryPlan,
     discovery_skipped: Vec<LocalSessionObservation>,
+    discovered_logins: Vec<(AgentKind, Option<LoginName>)>,
     preflight_kinds: Vec<AgentKind>,
 }
 
@@ -217,6 +213,33 @@ impl LaneRestorePlan {
 
     pub fn discovery_skipped(&self) -> &[LocalSessionObservation] {
         &self.discovery_skipped
+    }
+
+    /// Locally discovered provider sessions this plan resumes, paired with each
+    /// observation's stamped account.
+    pub fn discovered_logins(&self) -> &[(AgentKind, Option<LoginName>)] {
+        &self.discovered_logins
+    }
+
+    /// Resolve and pin the account for every fresh refill seat in this plan's team tabs
+    /// before [`Self::materialize`] allocates durable identities.
+    pub fn pin_fresh_logins(
+        &mut self,
+        mut resolve: impl FnMut(&AgentKind, Option<&str>) -> anyhow::Result<LoginName>,
+    ) -> anyhow::Result<()> {
+        for entry in &mut self.recovery.entries {
+            let RecoveryEntry::Team(planned) = entry else {
+                continue;
+            };
+            let mut fresh_logins = Vec::new();
+            for (cell, seed) in planned.layout.agent_cells().zip(&planned.cohort.seeds) {
+                if matches!(seed, CohortSeed::Fresh) {
+                    fresh_logins.push(resolve(&cell.kind, cell.launch.profile.as_deref())?);
+                }
+            }
+            planned.fresh_logins = fresh_logins;
+        }
+        Ok(())
     }
 
     /// Materialize team entries strictly, retaining each tab's replacement keys.
@@ -263,12 +286,17 @@ pub enum LaneResumeAction {
 }
 
 impl LaneResumeAction {
-    /// Recorded sessions this action actually restores, excluding historical and skipped rows.
+    /// Recorded sessions this action actually restores, excluding historical,
+    /// discovered, and skipped rows.
     pub fn agents_needing_preflight<'a>(&self, agents: &'a [AgentState]) -> Vec<&'a AgentState> {
         let resumed = match self {
             Self::SplitClosed { resumed, .. } => resumed.clone(),
-            Self::RestoreClosed { plan, .. } => plan.recovery.resumed_keys(),
-            Self::List { .. } | Self::Focus { .. } => return Vec::new(),
+            Self::RestoreClosed { plan, .. } if plan.discovered_logins.is_empty() => {
+                plan.recovery.resumed_keys()
+            }
+            Self::RestoreClosed { .. } | Self::List { .. } | Self::Focus { .. } => {
+                return Vec::new();
+            }
         };
         agents
             .iter()
@@ -312,10 +340,7 @@ pub enum ResumeSkipReason {
     /// The profile now requires system-prompt replacement that the provider
     /// cannot express.
     PromptUnsupported,
-    /// The session was born under another account than the room launches
-    /// under, and its conversation lives in that account's home.
-    LoginMismatch,
-    /// The kind's current account selection refuses a launch.
+    /// The session's or fresh seat's account refuses a launch.
     AccountUnavailable,
     /// The scoped view cannot run on this host.
     SandboxUnavailable,
@@ -337,7 +362,6 @@ impl ResumeSkipReason {
             Self::NoConversation => "no saved conversation",
             Self::OverCap => "over the resume cap",
             Self::PromptUnsupported => "no prompt replacement",
-            Self::LoginMismatch => "different account",
             Self::AccountUnavailable => "account unavailable",
             Self::SandboxUnavailable => "scoped view unavailable",
             Self::ConfigurationUnavailable => "configuration unavailable",
@@ -641,7 +665,9 @@ fn resolve_posture_with_role(
             now: cell.kind,
         });
     }
-    cell.launch.tier = request.stamped_tier.cloned().map(Box::new);
+    if request.record.is_some() || request.stamped_tier.is_some() {
+        cell.launch.tier = request.stamped_tier.cloned().map(Box::new);
+    }
     if let Some(record) = request.record {
         let mut record = record.clone();
         if record.effort.is_some() {
@@ -841,6 +867,8 @@ pub(super) struct PlannedTeamTab {
     pub team: String,
     pub layout: LayoutSpec,
     pub cohort: CohortResumePlan,
+    /// Resolved accounts for each [`CohortSeed::Fresh`] seat in cell order, pinned at materialization.
+    pub fresh_logins: Vec<LoginName>,
     pub freshest: Timestamp,
     /// The seed index of the leader that resumes with its held workflow step's run, and that run.
     pub leader_run: Option<(usize, CarriedRun)>,
@@ -859,7 +887,7 @@ pub enum CohortResumeErr {
     NothingToResume { spec: String },
     SessionNotResumable { label: String },
     MembersStillLive { labels: Vec<String> },
-    LoginMismatch(RelaunchLoginErr),
+    Login(RelaunchLoginErr),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -889,6 +917,8 @@ pub(super) struct DetailedResumePlan {
     skipped: Vec<ResumeSkip>,
     /// The session each flat-planner skip belongs to, as an index into `skipped`.
     skipped_sessions: BTreeMap<(AgentKind, AgentSessionId), usize>,
+    /// First account refusal seen on a resumable candidate, surfaced by explicit lane reopen.
+    first_account_error: Option<RelaunchLoginErr>,
     agents_to_end: Vec<(AgentKind, AgentSessionId)>,
     warnings: Vec<String>,
 }
@@ -1193,24 +1223,25 @@ struct ResumeCandidate {
     pane_id: Option<PaneId>,
     last_activity: Timestamp,
     conversation_present: bool,
-    /// Set when the session's account is outside the history pool of the room's.
-    login_mismatch: Option<RelaunchLoginErr>,
+    /// Set when the session's recorded account cannot resolve.
+    login_error: Option<RelaunchLoginErr>,
 }
 
 impl ResumeCandidate {
     fn from_agent(
         agent: &AgentState,
-        logins: &RoomAccounts,
-        catalog: &LoginCatalog,
+        accounts: &AccountsConfig,
         conversation_present: impl FnOnce() -> bool,
     ) -> Option<Self> {
         if !root_session(agent) {
             return None;
         }
         let mut candidate = Self::from_agent_identity(agent, conversation_present());
-        match relaunch_login(agent, logins, catalog) {
-            Ok(login) => candidate.identity.login = login,
-            Err(mismatch) => candidate.login_mismatch = Some(mismatch),
+        match relaunch_login(agent, None, true, accounts) {
+            Ok(login) => {
+                candidate.identity.login = (!login.is_default()).then(|| login.name().clone());
+            }
+            Err(error) => candidate.login_error = Some(error),
         }
         Some(candidate)
     }
@@ -1225,7 +1256,7 @@ impl ResumeCandidate {
             pane_id: agent.pane.as_ref().map(|pane| pane.pane_id.clone()),
             last_activity: agent.last_activity,
             conversation_present,
-            login_mismatch: None,
+            login_error: None,
         }
     }
 
@@ -1280,7 +1311,7 @@ impl ResumeCandidate {
             conversation_present: true,
             // Discovery reads the room's own provider home, so every observed
             // session belongs to the room's account.
-            login_mismatch: None,
+            login_error: None,
         })
     }
 
@@ -1430,13 +1461,6 @@ pub fn plan_lane_resume(
             &liveness,
         );
     }
-    if let Some(mismatch) = closed
-        .iter()
-        .filter(|agent| !agent.agent_id.is_provisional())
-        .find_map(|agent| relaunch_login(agent, request.logins, request.catalog).err())
-    {
-        return Err(mismatch.into());
-    }
 
     // Only the branches that plan a relaunch read the effective config; a lane
     // that just needs focus stays independent of it.
@@ -1445,6 +1469,7 @@ pub fn plan_lane_resume(
         return plan_discovered_lane(
             &request,
             &lane,
+            &closed,
             discover_sessions(&lane.path),
             path_exists,
             &restore,
@@ -1709,14 +1734,44 @@ fn without_recorded_children(
     observations
 }
 
+/// Exclude observations whose `(kind, session_id)` matches one of this lane's
+/// recorded closed roots under an undeclared or different account: an undeclared
+/// recorded root refuses with [`LaneResumeError::AccountUnavailable`], and a
+/// declared root on another account is dropped so discovery never launches it on
+/// the room's account.
+fn filter_discovered_recorded_roots(
+    closed: &[AgentState],
+    observations: Vec<LocalSessionObservation>,
+    accounts: &AccountsConfig,
+) -> Result<Vec<LocalSessionObservation>, LaneResumeError> {
+    let mut kept = Vec::with_capacity(observations.len());
+    for observation in observations {
+        let Some(recorded) = closed.iter().find(|agent| {
+            agent.kind == observation.kind && agent.agent_id == observation.session_id
+        }) else {
+            kept.push(observation);
+            continue;
+        };
+        let login = relaunch_login(recorded, None, true, accounts)
+            .map_err(LaneResumeError::AccountUnavailable)?;
+        let observed = observation.login.clone().unwrap_or_default();
+        if observed == *login.name() {
+            kept.push(observation);
+        }
+    }
+    Ok(kept)
+}
+
 fn plan_discovered_lane(
     request: &LaneResumeRequest<'_>,
     lane: &ResolvedLane,
+    closed: &[AgentState],
     observations: Vec<LocalSessionObservation>,
     path_exists: impl Fn(&Path) -> bool,
     restore: &LaneRestoreConfig,
 ) -> Result<LaneResumeAction, LaneResumeError> {
     let observations = without_recorded_children(request.agents, observations);
+    let observations = filter_discovered_recorded_roots(closed, observations, request.accounts)?;
     if observations.is_empty() {
         return Err(LaneResumeError::Nothing {
             scope: lane.display.clone(),
@@ -1741,12 +1796,21 @@ fn plan_discovered_lane(
             scope: lane.display.clone(),
         });
     }
+    let discovered_logins = resume
+        .iter()
+        .filter(|observation| {
+            flat.resumed
+                .contains(&(observation.kind.clone(), observation.session_id.clone()))
+        })
+        .map(|observation| (observation.kind.clone(), observation.login.clone()))
+        .collect();
     Ok(LaneResumeAction::RestoreClosed {
         lane_label: lane.display.clone(),
         cwd: lane.path.clone(),
         plan: LaneRestorePlan {
             recovery: RecoveryPlan::new(TeamsConfig::default(), TeamRestorePlan::default(), flat),
             discovery_skipped,
+            discovered_logins,
             preflight_kinds,
         },
     })
@@ -1774,12 +1838,10 @@ fn plan_live_lane_split(
     let candidates = closed
         .iter()
         .filter_map(|agent| {
-            ResumeCandidate::from_agent(agent, request.logins, request.catalog, || {
-                session_backed(agent)
-            })
+            ResumeCandidate::from_agent(agent, request.accounts, || session_backed(agent))
         })
         .collect();
-    let flat = plan_resume_candidates_detailed(
+    let (flat, _) = plan_resume_candidates_detailed(
         candidates,
         request.context(restore),
         path_exists,
@@ -1789,9 +1851,11 @@ fn plan_live_lane_split(
             peers: &peers,
             label: channel_label(routing.as_ref().map(LaneName::as_str), &lane.path),
         }),
-    )
-    .0
-    .lower();
+    );
+    if let Some(error) = flat.first_account_error {
+        return Err(error.into());
+    }
+    let flat = flat.lower();
     let commands = flat
         .tabs
         .iter()
@@ -1842,8 +1906,7 @@ fn plan_closed_lane(
 ) -> Result<LaneResumeAction, LaneResumeError> {
     let (team, flat_agents) = split_team_and_flat(
         &closed,
-        request.logins,
-        request.catalog,
+        request.accounts,
         &restore.teams,
         &restore.profiles,
         &restore.commands,
@@ -1915,6 +1978,11 @@ fn plan_closed_lane(
             |_| None,
         )
     };
+    if !request.fresh
+        && let Some(error) = flat.first_account_error
+    {
+        return Err(error.into());
+    }
     if request.fresh && team.tabs.is_empty() {
         return Err(LaneResumeError::FreshNoTeam {
             scope: lane.display,
@@ -1947,6 +2015,7 @@ fn plan_closed_lane(
         plan: LaneRestorePlan {
             recovery: RecoveryPlan::new(restore.teams, team, flat),
             discovery_skipped: Vec::new(),
+            discovered_logins: Vec::new(),
             preflight_kinds,
         },
     })
@@ -2064,7 +2133,7 @@ fn materialize_team_restore_tab(
     if resume_ancestries.any(|candidate| candidate != ancestry) {
         ancestry = None;
     }
-    let launch_requests = launch_identity_requests(
+    let mut launch_requests = launch_identity_requests(
         &planned.layout,
         None,
         None,
@@ -2074,6 +2143,9 @@ fn materialize_team_restore_tab(
         Some(&planned.cohort),
         ancestry.as_ref(),
     )?;
+    for (request, login) in launch_requests.iter_mut().zip(&planned.fresh_logins) {
+        request.login = crate::store::writer::LaunchLogin::Pinned(login.clone());
+    }
     let batch = if launch_requests.is_empty() {
         None
     } else {
@@ -2154,8 +2226,7 @@ fn missing_team_cause(team: &str, failure: Option<String>) -> String {
 )]
 fn plan_team_restore_tabs(
     agents: &[AgentState],
-    logins: &RoomAccounts,
-    catalog: &LoginCatalog,
+    accounts: &AccountsConfig,
     teams: &TeamsConfig,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
@@ -2243,12 +2314,12 @@ fn plan_team_restore_tabs(
             fresh_cohort_plan(&cells, &team, newest, &cwd, newest.lane_name())
         } else {
             let group_agents = group.iter().copied().cloned().collect::<Vec<_>>();
-            // A cohort with a member born under another account plans no tab; its
-            // members fall through to the flat planner, which skips them visibly.
+            // A cohort with a resumable member whose account cannot resolve plans
+            // no tab; its members fall through to the flat planner, which skips or
+            // refuses the broken seat visibly.
             let Ok(cohort) = plan_cohort_members(
                 &group_agents,
-                logins,
-                catalog,
+                accounts,
                 &liveness,
                 &cells,
                 Some(&team),
@@ -2267,6 +2338,7 @@ fn plan_team_restore_tabs(
             None,
             &ResumeOverrides {
                 team: teams.0.get(&team),
+                selection: selection.clone(),
                 ..Default::default()
             },
         ) {
@@ -2307,6 +2379,7 @@ fn plan_team_restore_tabs(
             team,
             layout,
             cohort,
+            fresh_logins: Vec::new(),
             freshest: newest.last_activity,
             leader_run: None,
         });
@@ -2323,8 +2396,7 @@ fn plan_team_restore_tabs(
 )]
 pub(super) fn split_team_and_flat(
     agents: &[AgentState],
-    logins: &RoomAccounts,
-    catalog: &LoginCatalog,
+    accounts: &AccountsConfig,
     teams: &TeamsConfig,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
@@ -2340,8 +2412,7 @@ pub(super) fn split_team_and_flat(
 ) -> (TeamRestorePlan, Vec<AgentState>) {
     let team = plan_team_restore_tabs(
         agents,
-        logins,
-        catalog,
+        accounts,
         teams,
         profiles,
         commands,
@@ -2416,10 +2487,8 @@ pub struct ResumeContext<'a> {
     /// A launch with no flags under the room's tier availability.
     pub selection: &'a crate::config::Selection,
     pub max: usize,
-    /// The room's current account selection; sessions whose account is outside
-    /// its history pool are skipped.
-    pub logins: &'a RoomAccounts,
-    pub catalog: &'a LoginCatalog,
+    /// The machine's account declarations, used to resolve each recorded session's stamped account.
+    pub accounts: &'a AccountsConfig,
 }
 
 /// Plan the resume seeds for one reborn session from the durable agent rollup.
@@ -2479,10 +2548,9 @@ pub fn plan_recorded_resume(
     worktree_exists: impl Fn(&Path) -> bool,
     session_backed: impl Fn(&AgentState) -> bool,
 ) -> (ResumePlan, Option<ResumeLaunchFacts>) {
-    let candidates =
-        ResumeCandidate::from_agent(agent, ctx.logins, ctx.catalog, || session_backed(agent))
-            .into_iter()
-            .collect();
+    let candidates = ResumeCandidate::from_agent(agent, ctx.accounts, || session_backed(agent))
+        .into_iter()
+        .collect();
     let (plan, facts) =
         plan_resume_candidates_detailed(candidates, ctx, worktree_exists, Some(options), None);
     (plan.lower(), facts)
@@ -2531,9 +2599,7 @@ pub(super) fn plan_resume_detailed(
         .filter(|agent| !ended.contains(&(agent.kind.clone(), agent.agent_id.clone())))
         .filter_map(|agent| {
             let mut candidate =
-                ResumeCandidate::from_agent(agent, ctx.logins, ctx.catalog, || {
-                    session_backed(agent)
-                })?;
+                ResumeCandidate::from_agent(agent, ctx.accounts, || session_backed(agent))?;
             candidate.identity.run = carried(agent);
             Some(candidate)
         })
@@ -2562,16 +2628,20 @@ impl SplitMemberRestore<'_> {
         fallback: Option<&ProfilesConfig>,
     ) -> (ResumePosture, Option<SplitMemberWarning>) {
         let identity = &candidate.identity;
-        let selection = &self.restore.selection;
+        let seat_login = identity.login.clone().unwrap_or_default();
+        let selection = self
+            .restore
+            .selection
+            .for_login(identity.kind.as_str(), Some(&seat_login));
         let Some((name, role)) = identity.team.as_deref().zip(identity.role.as_deref()) else {
             return (
-                resolve_posture_under(request, profiles, fallback, selection),
+                resolve_posture_under(request, profiles, fallback, &selection),
                 None,
             );
         };
         let Some((team, binding)) = member_binding(&self.restore.teams, name, role) else {
             let warning = self.warning(identity, name, self.unbound_cause(name, role));
-            let solo = resolve_posture_under(request, profiles, fallback, selection);
+            let solo = resolve_posture_under(request, profiles, fallback, &selection);
             return (solo, Some(warning));
         };
         match resolve_posture_with_role(
@@ -2580,7 +2650,7 @@ impl SplitMemberRestore<'_> {
             fallback,
             Some(binding),
             Some((name, team)),
-            selection,
+            &selection,
         ) {
             Ok(launch) => (
                 ResumePosture {
@@ -2590,7 +2660,7 @@ impl SplitMemberRestore<'_> {
                 None,
             ),
             Err(reason) => {
-                let solo = resolve_posture_under(request, profiles, fallback, selection);
+                let solo = resolve_posture_under(request, profiles, fallback, &selection);
                 // A solo posture that degrades too warns for itself, and a team
                 // notice would only repeat the broken profile.
                 let warning = solo
@@ -2683,16 +2753,6 @@ fn plan_resume_candidates_detailed(
             ));
             continue;
         }
-        if let Some(mismatch) = candidate.login_mismatch.take() {
-            plan.warnings.push(mismatch.to_string());
-            let reason = if matches!(mismatch, RelaunchLoginErr::Account { .. }) {
-                ResumeSkipReason::AccountUnavailable
-            } else {
-                ResumeSkipReason::LoginMismatch
-            };
-            plan.skip(&candidate, label, reason);
-            continue;
-        }
         if !crate::agents::registry::session_resumable(
             candidate.identity.kind.as_str(),
             &candidate.identity.session_id,
@@ -2702,6 +2762,12 @@ fn plan_resume_candidates_detailed(
         }
         if !candidate.conversation_present {
             plan.skip(&candidate, label, ResumeSkipReason::NoConversation);
+            continue;
+        }
+        if let Some(error) = candidate.login_error.take() {
+            plan.warnings.push(error.to_string());
+            plan.first_account_error.get_or_insert(error);
+            plan.skip(&candidate, label, ResumeSkipReason::AccountUnavailable);
             continue;
         }
         let seeded = tabs.iter().map(PlannedResumeTab::pane_count).sum::<usize>();
@@ -2729,13 +2795,17 @@ fn plan_resume_candidates_detailed(
             stamped_mode: candidate.stamped_mode,
             stamped_tier: candidate.identity.tier.as_deref(),
         };
+        let seat_login = candidate.identity.login.clone().unwrap_or_default();
+        let seat_selection = ctx
+            .selection
+            .for_login(candidate.identity.kind.as_str(), Some(&seat_login));
         let (mut posture, member_warning) = if let Some(split) = &split {
             split.posture(&candidate, request, profiles, fallback)
         } else if single.is_some_and(|options| options.overrides.agent.is_some()) {
             (ResumePosture::default(), None)
         } else {
             (
-                resolve_posture_under(request, profiles, fallback, ctx.selection),
+                resolve_posture_under(request, profiles, fallback, &seat_selection),
                 None,
             )
         };
@@ -2751,12 +2821,16 @@ fn plan_resume_candidates_detailed(
                     candidate.identity.kind.clone(),
                     candidate.identity.profile.clone(),
                 );
+                let override_selection = overrides
+                    .selection
+                    .for_login(candidate.identity.kind.as_str(), Some(&seat_login));
                 match restore_resume_cell(
                     &mut cell,
                     request,
                     profiles,
                     fallback,
                     overrides,
+                    &override_selection,
                     Some(&posture),
                     true,
                 ) {
@@ -2982,14 +3056,9 @@ fn candidate_room_channel(lane: Option<&crate::ids::Lane>) -> Option<String> {
 /// and worktree existence so the matching rules stay pure and testable.
 /// A named team with no matching member reopens every seat fresh at its newest
 /// checkout held by a pending board.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the resume planners' shared inputs, borrowed from two different callers"
-)]
 pub fn plan_cohort_resume(
     agents: &[AgentState],
-    logins: &RoomAccounts,
-    catalog: &LoginCatalog,
+    accounts: &AccountsConfig,
     liveness: impl Fn(&AgentState) -> AgentLiveness,
     cells: &[CohortCell],
     team: Option<&str>,
@@ -2998,8 +3067,7 @@ pub fn plan_cohort_resume(
 ) -> Result<CohortResumePlan, CohortResumeErr> {
     let plan = plan_cohort_members(
         agents,
-        logins,
-        catalog,
+        accounts,
         liveness,
         cells,
         team,
@@ -3047,14 +3115,9 @@ pub fn plan_cohort_resume(
     ))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the resume planners' shared inputs, borrowed from two different callers"
-)]
 fn plan_cohort_members(
     agents: &[AgentState],
-    logins: &RoomAccounts,
-    catalog: &LoginCatalog,
+    accounts: &AccountsConfig,
     liveness: impl Fn(&AgentState) -> AgentLiveness,
     cells: &[CohortCell],
     team: Option<&str>,
@@ -3080,15 +3143,6 @@ fn plan_cohort_members(
     if !live.is_empty() {
         return Err(CohortResumeErr::MembersStillLive { labels: live });
     }
-    let relaunch_logins = matches
-        .iter()
-        .map(|matched| {
-            matched
-                .map(|agent| relaunch_login(agent, logins, catalog))
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(CohortResumeErr::LoginMismatch)?;
 
     let newest = matches
         .iter()
@@ -3153,8 +3207,10 @@ fn plan_cohort_members(
         let matched = matches[index];
         let seed = match matched {
             Some(agent) if agent.resumable() && session_backed(agent) => {
+                let login =
+                    relaunch_login(agent, None, true, accounts).map_err(CohortResumeErr::Login)?;
                 CohortSeed::Resume(Box::new(AgentState {
-                    login: relaunch_logins[index].clone().flatten(),
+                    login: (!login.is_default()).then(|| login.name().clone()),
                     ..agent.clone()
                 }))
             }
@@ -3242,6 +3298,48 @@ pub struct ResumeOverrides<'a> {
     pub selection: crate::config::Selection,
 }
 
+/// The account login `cell` launches on for `seed`: the resumed seat's own
+/// login (`default` when unstamped), or the fresh cell's explicit `--account`
+/// (`None` when the room's selection applies).
+pub(crate) fn cohort_seat_login(
+    cell: &crate::harness::spec::AgentCell,
+    seed: &CohortSeed,
+) -> Option<LoginName> {
+    match seed {
+        CohortSeed::Resume(agent) => Some(agent.login.clone().unwrap_or_default()),
+        CohortSeed::Fresh => cell.launch.login.clone(),
+    }
+}
+
+/// The `--account <other>` fix wording when the command accepts `--account`
+/// and another declared account of `login`'s kind can run this launch:
+/// any other declared account for a fresh start (`!resumes`), or another
+/// account in the same history pool when resuming (`resumes`).
+pub fn account_move_hint(
+    login: &crate::agents::ProviderLogin,
+    resumes: bool,
+    accounts: &AccountsConfig,
+) -> Option<&'static str> {
+    if accounts.named(login.kind()).is_none_or(BTreeMap::is_empty) {
+        return None;
+    }
+    let (catalog, _) = crate::agents::LoginCatalog::room_view(accounts);
+    let movable = catalog.all().any(|other| {
+        other.kind() == login.kind()
+            && other.name() != login.name()
+            && (!resumes || other.pool() == login.pool())
+    });
+    movable.then_some("pass `--account <other>` to run it on another account")
+}
+
+/// Attach an [`account_move_hint`] action to `err` when `hint` is `Some`.
+pub fn with_account_move_hint(err: anyhow::Error, hint: Option<&'static str>) -> anyhow::Error {
+    match hint {
+        Some(action) => anyhow::anyhow!("{err:#}; or {action}"),
+        None => err,
+    }
+}
+
 /// Rebuild cohort members before preflight and pane compilation.
 pub fn restore_routed_cells(
     layout: &mut LayoutSpec,
@@ -3256,6 +3354,10 @@ pub fn restore_routed_cells(
             CohortSeed::Resume(agent) => (agent.kind.clone(), agent.profile.clone()),
             CohortSeed::Fresh => (cell.kind.clone(), cell.launch.profile.clone()),
         };
+        let seat_login = cohort_seat_login(cell, seed);
+        let seat_selection = overrides
+            .selection
+            .for_login(kind.as_str(), seat_login.as_ref());
         let (own_profiles, fallback) = match seed {
             CohortSeed::Resume(agent) => {
                 let scope =
@@ -3291,6 +3393,7 @@ pub fn restore_routed_cells(
             own_profiles,
             fallback,
             overrides,
+            &seat_selection,
             None,
             matches!(seed, CohortSeed::Resume(_)),
         )?);
@@ -3298,12 +3401,17 @@ pub fn restore_routed_cells(
     Ok(warnings)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared cell restoration carries seat-scoped selection alongside cohort overrides"
+)]
 fn restore_resume_cell(
     cell: &mut crate::harness::spec::AgentCell,
     request: PostureRequest<'_>,
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
     overrides: &ResumeOverrides<'_>,
+    selection: &crate::config::Selection,
     replayed: Option<&ResumePosture>,
     is_resume: bool,
 ) -> Result<Vec<crate::harness::plan::LaunchFinalizeWarning>, PostureDegrade> {
@@ -3316,7 +3424,7 @@ fn restore_resume_cell(
             .iter()
             .find(|role| cell.launch.role.as_deref() == Some(role.role.as_str()))
     });
-    let flags = overrides.selection.clone().model(preset.model.as_deref());
+    let flags = selection.clone().model(preset.model.as_deref());
     // Legacy unstamped members retain the resolved layout, including role prompt layers.
     let mut posture = if let Some(base_name) = overrides.agent {
         let base = crate::harness::spec::resolve_agent_override(
@@ -3374,7 +3482,16 @@ fn restore_resume_cell(
         }
     } else if let Some(replayed) = replayed {
         replayed.launch.clone()
-    } else if is_resume && (request.record.is_some() || request.stamped_tier.is_some()) {
+    } else if is_resume
+        && (request.record.is_some()
+            || request.stamped_tier.is_some()
+            || (cell.launch.tier.is_some() && flags.has_availability()))
+    {
+        let replay_selection = if request.record.is_some() || request.stamped_tier.is_some() {
+            crate::config::Selection::default()
+        } else {
+            flags.without_flags().resume(kind.as_str(), None, None)
+        };
         resolve_posture_with_role(
             PostureRequest {
                 profile: profile.or(cell.launch.profile.as_deref()),
@@ -3384,7 +3501,7 @@ fn restore_resume_cell(
             fallback,
             role,
             None,
-            &crate::config::Selection::default(),
+            &replay_selection,
         )?
     } else {
         ResumeLaunchPosture::from(&*cell)
@@ -3992,53 +4109,37 @@ impl<'a> CohortAssignments<'a> {
     }
 }
 
-/// A session that cannot be reopened because its account is outside the
-/// history pool of the one the room now launches its kind on.
+/// A session that cannot be reopened on an explicitly requested account because
+/// that account's history pool does not hold the session's conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginMismatch {
     /// `@name`, or the session id of an unnamed session.
     pub agent: String,
     pub kind: crate::ids::AgentKind,
     pub session_login: crate::ids::LoginName,
-    pub room_login: crate::ids::LoginName,
-    pub source: crate::agents::login::LoginSource,
+    pub requested_login: crate::ids::LoginName,
 }
 
 impl std::fmt::Display for LoginMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.source != crate::agents::LoginSource::Pinned {
-            return write!(
-                f,
-                "{}'s session belongs to {} account `{}`; this room launches {} on `{}` ({}). Run `rimz accounts use {} {}` to pin this room to it and resume, then `rimz accounts use --reset {}` to follow the {} again.",
-                self.agent,
-                self.kind,
-                self.session_login,
-                self.kind,
-                self.room_login,
-                self.source,
-                self.kind,
-                self.session_login,
-                self.kind,
-                self.source
-            );
-        }
         write!(
             f,
-            "{}'s session belongs to {} account `{}`; this room now launches {} on `{}`. Run `rimz accounts use {} {}` to resume it, then switch back.",
+            "{}'s session belongs to {} account `{}`, and `{}` keeps its history apart, so the \
+             session cannot resume there; pass an account that shares `{}`'s history, or `{}` \
+             itself",
             self.agent,
             self.kind,
             self.session_login,
-            self.kind,
-            self.room_login,
-            self.kind,
-            self.session_login
+            self.requested_login,
+            self.session_login,
+            self.session_login,
         )
     }
 }
 
 impl std::error::Error for LoginMismatch {}
 
-/// A kind's account could not resolve, or its session belongs to another history pool.
+/// A session's account could not resolve, or an explicit `--account` is in another history pool.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RelaunchLoginErr {
     #[error("{message}")]
@@ -4047,73 +4148,80 @@ pub enum RelaunchLoginErr {
     Mismatch(#[from] LoginMismatch),
 }
 
-/// The account a relaunch of `agent` runs under: the room's current login for
-/// its kind in `logins` when that login shares a history pool with the
-/// session's stamp, else a refusal or mismatch. The answer spells a resolved
-/// `default` as `None`, as the stamp does; a failed kind never becomes native.
+/// The account a reopen or restart of `agent` runs on.
+///
+/// Without `explicit`, the session stays on its own recorded account (`default` when unstamped);
+/// an undeclared recorded account refuses with instructions to re-declare it or launch fresh.
+/// With `explicit`, the launch runs on that account when it is configured for `agent.kind` and,
+/// when `resumes` is true, shares the recorded account's history pool.
 pub fn relaunch_login(
     agent: &AgentState,
-    logins: &crate::agents::RoomAccounts,
-    catalog: &LoginCatalog,
-) -> Result<Option<LoginName>, RelaunchLoginErr> {
-    let session_login = agent.login.clone().unwrap_or_default();
-    let account = logins
-        .account(&agent.kind)
-        .map_err(|error| RelaunchLoginErr::Account {
-            message: error.to_string(),
-        })?;
-    let room_login = account.name;
-    let pool = |name: &LoginName| catalog.pool(&LoginKey::new(agent.kind.clone(), name.clone()));
-    if pool(&session_login) == pool(&room_login) {
-        return Ok((!room_login.is_default()).then_some(room_login));
-    }
-    Err(LoginMismatch {
-        agent: agent
+    explicit: Option<&LoginName>,
+    resumes: bool,
+    accounts: &AccountsConfig,
+) -> Result<crate::agents::ProviderLogin, RelaunchLoginErr> {
+    let label = || {
+        agent
             .name
             .as_ref()
-            .map_or_else(|| agent.agent_id.to_string(), |name| format!("@{name}")),
-        kind: agent.kind.clone(),
-        session_login,
-        room_login,
-        source: account.source,
-    }
-    .into())
-}
-
-/// The account a resume of an ended agent would run on, beside the one it ran on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ResumeLogin {
-    /// The agent's own account.
-    Same,
-    /// Another account whose history pool reads the session.
-    Changed(LoginKey),
-    /// An account that cannot read the session.
-    Unreadable,
-}
-
-/// The account a resume of `agent` would run on, as [`relaunch_login`] resolves it. A room
-/// whose accounts cannot be read (`None`), or whose kind refuses its account, is taken as
-/// the agent's own: the resume reports that refusal itself.
-pub fn resume_login(
-    agent: &AgentState,
-    logins: Option<&crate::agents::RoomAccounts>,
-    catalog: &LoginCatalog,
-) -> ResumeLogin {
-    let Some(logins) = logins else {
-        return ResumeLogin::Same;
+            .map_or_else(|| agent.agent_id.to_string(), |name| format!("@{name}"))
     };
-    match relaunch_login(agent, logins, catalog) {
-        Err(RelaunchLoginErr::Mismatch(_)) => ResumeLogin::Unreadable,
-        Err(RelaunchLoginErr::Account { .. }) => ResumeLogin::Same,
-        Ok(login) => {
-            let key = LoginKey::new(agent.kind.clone(), login.unwrap_or_default());
-            if key == agent.login_key() {
-                ResumeLogin::Same
-            } else {
-                ResumeLogin::Changed(key)
+    let session = agent.login.clone().unwrap_or_default();
+    let resolve_recorded = || {
+        crate::agents::session_login(&agent.kind, agent.login.as_ref(), accounts).map_err(|error| {
+            let message = match error {
+                crate::agents::RoomLoginErr::Login(crate::agents::login::LoginErr::Unknown {
+                    kind,
+                    name,
+                    configured,
+                }) => {
+                    let configured = configured
+                        .iter()
+                        .map(LoginName::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "{}'s session belongs to {kind} account `{name}`, which is not \
+                         configured (configured: {configured}); re-declare it with `rimz accounts \
+                         add {kind} {name}`, or start a fresh session without it",
+                        label(),
+                    )
+                }
+                crate::agents::RoomLoginErr::Login(
+                    crate::agents::login::LoginErr::Unsupported { kind },
+                ) => format!(
+                    "{}'s session belongs to {kind} account `{session}`, but {kind} has no named \
+                     accounts; start a fresh session without it",
+                    label(),
+                ),
+                other => other.to_string(),
+            };
+            RelaunchLoginErr::Account { message }
+        })
+    };
+    let Some(account) = explicit else {
+        return resolve_recorded();
+    };
+    let requested =
+        crate::agents::session_login(&agent.kind, Some(account), accounts).map_err(|error| {
+            RelaunchLoginErr::Account {
+                message: error.to_string(),
             }
-        }
+        })?;
+    if !resumes || session == *account {
+        return Ok(requested);
     }
+    let recorded = resolve_recorded()?;
+    if recorded.pool() != requested.pool() {
+        return Err(LoginMismatch {
+            agent: label(),
+            kind: agent.kind.clone(),
+            session_login: session,
+            requested_login: account.clone(),
+        }
+        .into());
+    }
+    Ok(requested)
 }
 
 /// A resumed agent must have a conversation the provider can still reopen.

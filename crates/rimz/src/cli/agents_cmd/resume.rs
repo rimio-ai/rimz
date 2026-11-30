@@ -270,6 +270,17 @@ fn resume_selected(
     let workspace = &ctx.workspace;
     let store = &ctx.store;
     let snapshot = ctx.alive_snapshot()?;
+    let machine = crate::cli::machine_config();
+    let provider_login = match source {
+        ResumeSource::Recorded(agent) => {
+            rimz::harness::resume::relaunch_login(agent, None, true, &machine.accounts)?
+        }
+        ResumeSource::Provider(observation, _) => rimz::agents::session_login(
+            &observation.kind,
+            observation.login.as_ref(),
+            &machine.accounts,
+        )?,
+    };
     let (kind, cwd, stored_lane) = match source {
         ResumeSource::Recorded(agent) => {
             let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
@@ -290,7 +301,6 @@ fn resume_selected(
         }
     };
     let mux = rimz::room::require_live_mux(globals.mux, workspace)?;
-    let machine = crate::cli::machine_config();
     let room =
         RoomContext::from_resolved(workspace, machine.clone(), mux, RoomSizing::OrdinaryTab)?;
     let caller = resolve_caller(&snapshot.agents);
@@ -323,21 +333,25 @@ fn resume_selected(
         focus,
         true,
     );
-    let logins = rimz::agents::room_accounts(
-        &store.paths().workspace_record,
-        Some(&workspace.project_root),
-        &machine,
-    )?;
-    let catalog = rimz::agents::LoginCatalog::room_view(&machine.accounts).0;
-    let availability = rimz::harness::plan::LaunchAvailability::read(
+    let login_name = provider_login.name().clone();
+    let availability = rimz::harness::plan::LaunchAvailability::read_as(
         ctx.runtime(),
         store.paths(),
         &machine,
         Timestamp::now(),
+        |candidate| {
+            if candidate == kind {
+                rimz::store::writer::LaunchLogin::Pinned(login_name.clone())
+            } else {
+                rimz::store::writer::LaunchLogin::RoomDefault
+            }
+        },
     );
-    let config = LaneRestoreConfig::load(&machine, &workspace.project_root, move |kind, model| {
-        availability.unavailable(kind, model)
-    })?;
+    let config = LaneRestoreConfig::load(
+        &machine,
+        &workspace.project_root,
+        move |kind, _login, model| availability.unavailable(kind, model),
+    )?;
     let resume_ctx = ResumeContext {
         in_place: placement == Placement::SamePane,
         project_root: Some(&workspace.project_root),
@@ -348,8 +362,7 @@ fn resume_selected(
         subagent_profiles: &config.subagent_profiles,
         selection: &config.selection,
         max: machine.resume.max,
-        logins: &logins,
-        catalog: &catalog,
+        accounts: &machine.accounts,
     };
     let options = SingleResumeOptions {
         overrides: super::resume_overrides(&args.overrides, &config.selection)?,
@@ -422,9 +435,11 @@ fn resume_selected(
     }
     crate::cli::launch_interaction::admit_lsp(&tab.cwd, &machine)?;
     rimz::harness::launch::preflight_agent_kind(&workspace.project_root, kind.as_str(), &tab.cwd)?;
-    let login = logins.login(kind, &machine.accounts)?;
+    machine
+        .accounts
+        .validate_budget_for_login(&provider_login.key())?;
     crate::cli::launch_interaction::preflight_hooks(
-        login.health(&rimz::agents::ambient_env()),
+        provider_login.health(&rimz::agents::ambient_env()),
         || {
             caller
                 .as_ref()
@@ -453,7 +468,7 @@ fn resume_selected(
         adapter.folder_trust(
             &tab.cwd,
             repo_root.as_deref(),
-            &login.env(&rimz::agents::ambient_env()),
+            &provider_login.env(&rimz::agents::ambient_env()),
         ),
         None,
     )?;
@@ -534,12 +549,12 @@ pub(super) fn resume_lane(
     let caller = resolve_caller(&projection.agents);
     let focus = LaunchFocus::resolve(bg, caller.as_ref());
     let worktrees = local_worktrees(&workspace)?;
-    let logins = rimz::agents::room_accounts(
+    let room_accounts = rimz::agents::room_accounts(
         &store.paths().workspace_record,
         Some(&workspace.project_root),
-        &rimz::config::MachineConfig::load_lenient(),
-    )?;
-    let catalog = rimz::agents::LoginCatalog::room_view(&machine_config.accounts).0;
+        &machine_config,
+    );
+    let mut warned_room_accounts = false;
     let scope = scope.map(|raw| {
         let path = Path::new(&raw);
         if path.is_absolute() {
@@ -550,7 +565,7 @@ pub(super) fn resume_lane(
     });
     let selector = lane_selector(scope, workspace.worktree_root == workspace.project_root);
     let scoped = matches!(selector, LaneResumeSelector::Scope(_));
-    let action = match plan_lane_resume(
+    let mut action = match plan_lane_resume(
         LaneResumeRequest {
             selector,
             fresh,
@@ -562,24 +577,40 @@ pub(super) fn resume_lane(
             max: machine_config.resume.max,
             rimz_bin: &rimz::proc::rimz_exe(),
             runtime: store.runtime_paths(),
-            logins: &logins,
-            catalog: &catalog,
+            accounts: &machine_config.accounts,
         },
         Path::is_dir,
         resume_session_present,
         rimz::store::runtime::agent_liveness,
-        |path| discover_lane_sessions(path, &machine_config.accounts, &logins),
+        |path| match &room_accounts {
+            Ok(logins) => discover_lane_sessions(path, &machine_config.accounts, logins),
+            Err(error) => {
+                if !warned_room_accounts {
+                    warned_room_accounts = true;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "rimz: skipping local session discovery: {error}"
+                    );
+                }
+                Vec::new()
+            }
+        },
         || {
-            let availability = rimz::harness::plan::LaunchAvailability::read(
+            let availability = rimz::harness::plan::LaunchAvailability::read_for(
                 store.runtime_paths(),
                 store.paths(),
                 &machine_config,
                 jiff::Timestamp::now(),
+                projection
+                    .agents
+                    .iter()
+                    .filter(|agent| agent.parent_agent_id.is_none())
+                    .map(rimz::agents::AgentState::login_key),
             );
             LaneRestoreConfig::load(
                 &machine_config,
                 &workspace.project_root,
-                move |kind, model| availability.unavailable(kind, model),
+                move |kind, login, model| availability.unavailable_for(kind, login, model),
             )
             .map_err(|error| LaneResumeError::RestoreConfig {
                 message: error.to_string(),
@@ -607,7 +638,7 @@ pub(super) fn resume_lane(
                 bg,
                 globals,
                 &machine_config.accounts,
-                &logins,
+                room_accounts,
                 &lanes,
             );
         }
@@ -616,31 +647,76 @@ pub(super) fn resume_lane(
 
     let cwd = match &action {
         LaneResumeAction::SplitClosed { cwd, .. } | LaneResumeAction::RestoreClosed { cwd, .. } => {
-            cwd.as_path()
+            cwd.clone()
         }
         LaneResumeAction::List { .. } | LaneResumeAction::Focus { .. } => {
-            workspace.worktree_root.as_path()
+            workspace.worktree_root.clone()
         }
     };
     let repo_root = if action.agent_kinds_needing_preflight().is_empty() {
         None
     } else {
-        workspace.at_launch_dir(cwd)?.cwd_project_root
+        workspace.at_launch_dir(&cwd)?.cwd_project_root
     };
     let mut admitted = std::collections::HashSet::new();
     let mut noticed_hook_trust = std::collections::HashSet::new();
+    let mut checked_folder_trust = std::collections::HashSet::new();
+    let mut preflight_target = |target_cwd: &Path,
+                                target_repo_root: Option<&Path>,
+                                login: &rimz::agents::ProviderLogin,
+                                profile: Option<&str>,
+                                agent: Option<&rimz::agents::AgentState>|
+     -> Result<()> {
+        let kind = login.kind();
+        if admitted.insert(target_cwd.to_path_buf()) {
+            crate::cli::launch_interaction::admit_lsp(target_cwd, &machine_config)?;
+        }
+        rimz::harness::launch::preflight_agent_kind(
+            &workspace.project_root,
+            kind.as_str(),
+            target_cwd,
+        )?;
+        machine_config
+            .accounts
+            .validate_budget_for_login(&login.key())?;
+        crate::cli::launch_interaction::preflight_hooks(
+            login.health(&rimz::agents::ambient_env()),
+            || {
+                caller
+                    .as_ref()
+                    .map(|_| rimz::launcher::trust::Unattended::Agent)
+            },
+            || {
+                rimz::config::definitions::hook_trust_fix(
+                    kind,
+                    profile,
+                    agent.map(|agent| (agent, "resume")),
+                )
+            },
+            &mut noticed_hook_trust,
+            &mut crate::cli::render::err(),
+        )?;
+        if checked_folder_trust.insert((login.key(), target_cwd.to_path_buf())) {
+            let adapter = rimz::agents::find_definition(kind.as_str())
+                .with_context(|| format!("unknown agent kind `{kind}`"))?;
+            crate::cli::launch_interaction::preflight(
+                kind.as_str(),
+                target_cwd,
+                adapter.folder_trust(
+                    target_cwd,
+                    target_repo_root,
+                    &login.env(&rimz::agents::ambient_env()),
+                ),
+                None,
+            )?;
+        }
+        Ok(())
+    };
     let restored_agents = action.agents_needing_preflight(&projection.agents);
-    for kind in action.agent_kinds_needing_preflight() {
-        let empty_agents = restored_agents
-            .iter()
-            .filter(|agent| {
-                &agent.kind == kind
-                    && agent.checkout.is_some()
-                    && agent.lane_path().map(Path::new) == Some(cwd)
-            })
-            .collect::<Vec<_>>();
-        let mut targets = Vec::new();
-        for agent in &empty_agents {
+    for agent in &restored_agents {
+        let login =
+            rimz::harness::resume::relaunch_login(agent, None, true, &machine_config.accounts)?;
+        let (target_cwd, target_repo_root) = if agent.checkout.is_some() {
             let path = Path::new(
                 agent
                     .worktree_path
@@ -648,72 +724,32 @@ pub(super) fn resume_lane(
                     .context("empty-dir agent has no recorded working directory")?,
             );
             rimz::agents::empty_dir::prepare_reentry(store.paths(), path)?;
-            targets.push((
-                path,
-                None,
-                rimz::agents::session_login(kind, agent.login.as_ref(), &machine_config.accounts)?,
-                Some(**agent),
-            ));
+            (path, None)
+        } else {
+            (cwd.as_path(), repo_root.as_deref())
+        };
+        preflight_target(
+            target_cwd,
+            target_repo_root,
+            &login,
+            agent.profile.as_deref(),
+            Some(agent),
+        )?;
+    }
+    if let LaneResumeAction::RestoreClosed { plan, .. } = &mut action {
+        for (kind, login_name) in plan.discovered_logins() {
+            let login =
+                rimz::agents::session_login(kind, login_name.as_ref(), &machine_config.accounts)?;
+            preflight_target(&cwd, repo_root.as_deref(), &login, None, None)?;
         }
-        if empty_agents.is_empty()
-            || restored_agents.iter().any(|agent| {
-                &agent.kind == kind
-                    && agent.checkout.is_none()
-                    && agent.lane_path().map(Path::new) == Some(cwd)
-            })
-        {
-            targets.push((
-                cwd,
-                repo_root.as_deref(),
-                logins.login(kind, &machine_config.accounts)?,
-                None,
-            ));
-        }
-        for (cwd, repo_root, login, agent) in targets {
-            if admitted.insert(cwd) {
-                crate::cli::launch_interaction::admit_lsp(cwd, &machine_config)?;
-            }
-            rimz::harness::launch::preflight_agent_kind(
-                &workspace.project_root,
-                kind.as_str(),
-                cwd,
-            )?;
-            crate::cli::launch_interaction::preflight_hooks(
-                login.health(&rimz::agents::ambient_env()),
-                || {
-                    caller
-                        .as_ref()
-                        .map(|_| rimz::launcher::trust::Unattended::Agent)
-                },
-                || {
-                    let agent = agent.or_else(|| {
-                        restored_agents
-                            .iter()
-                            .find(|agent| {
-                                &agent.kind == kind
-                                    && agent.checkout.is_none()
-                                    && agent.lane_path().map(Path::new) == Some(cwd)
-                            })
-                            .copied()
-                    });
-                    rimz::config::definitions::hook_trust_fix(
-                        kind,
-                        agent.and_then(|agent| agent.profile.as_deref()),
-                        agent.map(|agent| (agent, "resume")),
-                    )
-                },
-                &mut noticed_hook_trust,
-                &mut crate::cli::render::err(),
-            )?;
-            let adapter = rimz::agents::find_definition(kind.as_str())
-                .with_context(|| format!("unknown agent kind `{kind}`"))?;
-            crate::cli::launch_interaction::preflight(
-                kind.as_str(),
-                cwd,
-                adapter.folder_trust(cwd, repo_root, &login.env(&rimz::agents::ambient_env())),
-                None,
-            )?;
-        }
+        plan.pin_fresh_logins(|kind, profile| {
+            let logins = room_accounts
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let login = logins.login(kind, &machine_config.accounts)?;
+            preflight_target(&cwd, repo_root.as_deref(), &login, profile, None)?;
+            Ok(login.name().clone())
+        })?;
     }
 
     match action {
@@ -909,7 +945,7 @@ fn resume_session_on_lane_miss(
     bg: bool,
     globals: &GlobalFlags,
     accounts: &rimz::config::AccountsConfig,
-    logins: &rimz::agents::RoomAccounts,
+    room_accounts: std::result::Result<rimz::agents::RoomAccounts, rimz::agents::RoomLoginErr>,
     lanes: &str,
 ) -> Result<()> {
     match resume_agent(
@@ -930,6 +966,7 @@ fn resume_session_on_lane_miss(
             "{miss}; a prefix matches only sessions RimZ recorded; the full id also searches the room account's provider homes"
         );
     }
+    let logins = room_accounts?;
     let ambient = rimz::agents::ambient_env();
     let session_id = scope.into();
     let mut found = Vec::new();

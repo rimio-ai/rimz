@@ -25,10 +25,11 @@ use crate::store::{
 };
 
 pub struct LaunchAvailability {
-    spend: BTreeMap<AgentKind, SpendFacts>,
+    defaults: BTreeMap<AgentKind, crate::ids::LoginKey>,
+    spend: BTreeMap<crate::ids::LoginKey, SpendFacts>,
     auto_redeem: crate::config::AutoRedeemConfig,
-    logged_out: BTreeSet<AgentKind>,
-    daily_caps: BTreeMap<AgentKind, TierSkipReason>,
+    logged_out: BTreeSet<crate::ids::LoginKey>,
+    daily_caps: BTreeMap<crate::ids::LoginKey, TierSkipReason>,
     model_pins: BTreeMap<AgentKind, BTreeMap<String, String>>,
     now: jiff::Timestamp,
 }
@@ -45,6 +46,35 @@ impl LaunchAvailability {
         })
     }
 
+    /// Judge each kind's room default and every extra `LoginKey` in `logins`
+    /// independently, reading the shared caches once; an unresolvable login
+    /// contributes no facts.
+    pub fn read_for(
+        runtime: &RuntimePaths,
+        state: &StatePaths,
+        config: &crate::config::MachineConfig,
+        now: jiff::Timestamp,
+        logins: impl IntoIterator<Item = crate::ids::LoginKey>,
+    ) -> Self {
+        let room = crate::agents::room_accounts(&state.workspace_record, None, config).ok();
+        let defaults: BTreeMap<AgentKind, crate::ids::LoginKey> = crate::agents::known_kinds()
+            .filter_map(|kind| {
+                let kind = AgentKind::new_unchecked(kind);
+                let login = room.as_ref()?.login(&kind, &config.accounts).ok()?;
+                Some((kind, login.key()))
+            })
+            .collect();
+        let mut keys: BTreeSet<crate::ids::LoginKey> = defaults.values().cloned().collect();
+        for key in logins {
+            if let Ok(login) =
+                crate::agents::session_login(&key.kind, Some(&key.name), &config.accounts)
+            {
+                keys.insert(login.key());
+            }
+        }
+        Self::read_keys(runtime, state, config, now, defaults, keys)
+    }
+
     /// Judge each kind on the account `login` names for it; a kind where that
     /// account does not resolve contributes no facts.
     pub fn read_as(
@@ -54,39 +84,43 @@ impl LaunchAvailability {
         now: jiff::Timestamp,
         login: impl Fn(&AgentKind) -> crate::store::writer::LaunchLogin,
     ) -> Self {
-        let defaults = crate::agents::room_accounts(&state.workspace_record, None, config).ok();
-        let logins: BTreeMap<_, _> = crate::agents::known_kinds()
+        let room = crate::agents::room_accounts(&state.workspace_record, None, config).ok();
+        let defaults: BTreeMap<AgentKind, crate::ids::LoginKey> = crate::agents::known_kinds()
             .filter_map(|kind| {
                 let kind = AgentKind::new_unchecked(kind);
-                let login = login(&kind)
-                    .resolve(&kind, defaults.as_ref()?, &config.accounts)
-                    .ok()?;
+                let login = match login(&kind) {
+                    crate::store::writer::LaunchLogin::RoomDefault => {
+                        room.as_ref()?.login(&kind, &config.accounts).ok()?
+                    }
+                    crate::store::writer::LaunchLogin::Pinned(name) => {
+                        crate::agents::session_login(&kind, Some(&name), &config.accounts).ok()?
+                    }
+                };
                 Some((kind, login.key()))
             })
             .collect();
+        let keys: BTreeSet<crate::ids::LoginKey> = defaults.values().cloned().collect();
+        Self::read_keys(runtime, state, config, now, defaults, keys)
+    }
+
+    fn read_keys(
+        runtime: &RuntimePaths,
+        state: &StatePaths,
+        config: &crate::config::MachineConfig,
+        now: jiff::Timestamp,
+        defaults: BTreeMap<AgentKind, crate::ids::LoginKey>,
+        keys: BTreeSet<crate::ids::LoginKey>,
+    ) -> Self {
         let accounts = read_accounts_cache(&runtime.shared_accounts_path());
         let now_ms = u64::try_from(now.as_millisecond()).unwrap_or_default();
         let provider = crate::agents::spending::read_provider_spending_cache(
             &runtime.shared_provider_spending_path(),
         );
-        let selected = crate::agents::RoomLoginSet::new(
-            defaults.map(|defaults| {
-                defaults.with_names(
-                    logins
-                        .values()
-                        .map(|key| (key.kind.clone(), key.name.clone()))
-                        .collect(),
-                )
-            }),
-            Some(crate::agents::LoginCatalog::room_view(&config.accounts).0),
-            crate::agents::ambient_env(),
-        );
-        let in_use = selected.keys_in_use();
         let mut result = Self {
-            spend: logins
+            defaults,
+            spend: keys
                 .iter()
-                .filter(|(_, key)| in_use.contains(*key))
-                .map(|(kind, key)| (kind.clone(), SpendFacts::read(runtime, key, now)))
+                .map(|key| (key.clone(), SpendFacts::read(runtime, key, now)))
                 .collect(),
             auto_redeem: config.harness.auto_redeem.clone(),
             logged_out: Default::default(),
@@ -104,14 +138,14 @@ impl LaunchAvailability {
                     .filter(|kind| crate::agents::runs_other_providers_models(kind)),
             )
             .collect();
-        for kind in families {
-            let Some(login) = logins.get(kind) else {
+        for login in &keys {
+            if !families.contains(login.kind.as_str()) {
                 continue;
-            };
+            }
             if ProviderStatus::at_launch(accounts.logins.get(login), now_ms)
                 == ProviderStatus::LoggedOut
             {
-                result.logged_out.insert(login.kind.clone());
+                result.logged_out.insert(login.clone());
             }
             if let Some((spend, cap)) = DailyBudgetScope::account(&catalog, login)
                 .exhausted(runtime, state, config, now, &provider)
@@ -121,7 +155,7 @@ impl LaunchAvailability {
                 )
             {
                 result.daily_caps.insert(
-                    login.kind.clone(),
+                    login.clone(),
                     TierSkipReason::DailyCap {
                         spend_usd,
                         cap_usd,
@@ -134,8 +168,22 @@ impl LaunchAvailability {
         result
     }
 
-    pub fn unavailable(&self, kind: &str, model: &str) -> Option<TierSkipReason> {
-        if self.logged_out.contains(kind) {
+    /// Whether `model` on `kind` is unavailable under `login`, or under the
+    /// default login recorded for `kind` when `login` is `None`.
+    pub fn unavailable_for(
+        &self,
+        kind: &str,
+        login: Option<&crate::ids::LoginName>,
+        model: &str,
+    ) -> Option<TierSkipReason> {
+        let key = match login {
+            Some(name) => Cow::Owned(crate::ids::LoginKey::new(
+                AgentKind::new_unchecked(kind),
+                name.clone(),
+            )),
+            None => Cow::Borrowed(self.defaults.get(kind)?),
+        };
+        if self.logged_out.contains(key.as_ref()) {
             return Some(TierSkipReason::LoggedOut);
         }
         let model = self
@@ -143,7 +191,7 @@ impl LaunchAvailability {
             .get(kind)
             .and_then(|pins| pins.get(model))
             .map_or(model, String::as_str);
-        if let Some(facts) = self.spend.get(kind)
+        if let Some(facts) = self.spend.get(key.as_ref())
             && facts.step(&self.auto_redeem, Some(model), self.now) == SpendStep::Spent
             && let Some(capacity) = &facts.capacity
         {
@@ -151,7 +199,11 @@ impl LaunchAvailability {
                 until: capacity.latest_spent_window_reset_for_model(self.now, Some(model)),
             });
         }
-        self.daily_caps.get(kind).cloned()
+        self.daily_caps.get(key.as_ref()).cloned()
+    }
+
+    pub fn unavailable(&self, kind: &str, model: &str) -> Option<TierSkipReason> {
+        self.unavailable_for(kind, None, model)
     }
 }
 

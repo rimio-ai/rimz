@@ -210,7 +210,7 @@ fn explicit_account_refuses_cohort_resume() {
     let error = validate_resume_inputs(&overrides).expect_err("account override must refuse");
     assert_eq!(
         error.to_string(),
-        "resume reopens sessions on the room's account; rerun without --account"
+        "resume reopens sessions on their own recorded account; rerun without --account"
     );
 }
 
@@ -707,9 +707,9 @@ fn team_resume_still_live_names_focus_and_stop_for_the_typed_address() {
 #[test]
 fn team_resume_keeps_account_refusals() {
     let error = team_resume_error(
-        crate::harness::resume::CohortResumeErr::LoginMismatch(
+        crate::harness::resume::CohortResumeErr::Login(
             crate::harness::resume::RelaunchLoginErr::Account {
-                message: "use `rimz accounts use claude work`".into(),
+                message: "unknown claude account `work`".into(),
             },
         ),
         "forge",
@@ -720,7 +720,7 @@ fn team_resume_keeps_account_refusals() {
         |_| true,
         crate::store::runtime::agent_liveness,
     );
-    assert_eq!(error.to_string(), "use `rimz accounts use claude work`");
+    assert_eq!(error.to_string(), "unknown claude account `work`");
 }
 
 #[test]
@@ -1168,6 +1168,7 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         &workspace,
         &runtime,
         &cell,
+        crate::store::writer::LaunchLogin::RoomDefault,
         crate::config::Isolation::Host,
         CellStart::Launch(None),
         &mut checked_folder_trust,
@@ -1187,6 +1188,7 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         &workspace,
         &runtime,
         &cell,
+        crate::store::writer::LaunchLogin::RoomDefault,
         crate::config::Isolation::Host,
         CellStart::Launch(None),
         &mut checked_folder_trust,
@@ -1202,6 +1204,52 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         err.to_string().contains("unknown skill 'rimz-message'"),
         "unexpected error: {err:#}"
     );
+
+    // An explicit `Pinned(default)` checks the recorded `default` account directly even when the
+    // room's own account selection is blocked (e.g., untrusted project `[accounts]` table).
+    std::fs::create_dir_all(repo.join(".rimz")).unwrap();
+    std::fs::write(
+        repo.join(".rimz/config.toml"),
+        "[accounts]\nclaude = \"work\"\n",
+    )
+    .unwrap();
+    let plain = agent_cell("claude");
+    assert!(
+        check_cell(
+            &workspace,
+            &runtime,
+            &plain,
+            crate::store::writer::LaunchLogin::RoomDefault,
+            crate::config::Isolation::Host,
+            CellStart::Launch(None),
+            &mut checked_folder_trust,
+            &mut noticed_hook_trust,
+            || "rimz hooks trust claude".to_owned(),
+            None,
+            None,
+            crate::harness::launch::PreflightCheckout::Cwd,
+            &mut interaction,
+        )
+        .is_err(),
+        "RoomDefault must fail when the room's project account selection is untrusted"
+    );
+    let (pinned_login, _) = check_cell(
+        &workspace,
+        &runtime,
+        &plain,
+        crate::store::writer::LaunchLogin::Pinned(crate::ids::LoginName::default()),
+        crate::config::Isolation::Host,
+        CellStart::Launch(None),
+        &mut checked_folder_trust,
+        &mut noticed_hook_trust,
+        || "rimz hooks trust claude".to_owned(),
+        None,
+        None,
+        crate::harness::launch::PreflightCheckout::Cwd,
+        &mut interaction,
+    )
+    .expect("Pinned(default) must check default without reading room_accounts");
+    assert!(pinned_login.is_default(), "{pinned_login}");
 }
 
 #[test]
@@ -2741,6 +2789,7 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
             workspace,
             &runtime,
             &cell,
+            crate::store::writer::LaunchLogin::RoomDefault,
             crate::config::Isolation::Host,
             CellStart::Launch(None),
             &mut HashSet::new(),

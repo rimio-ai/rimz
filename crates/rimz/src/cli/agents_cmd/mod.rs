@@ -314,7 +314,7 @@ impl CohortLaunchArgs {
 
 #[derive(Clone, Debug, Default, PartialEq, Args)]
 pub(crate) struct LaunchOverrideArgs {
-    /// Use this provider's account for one fresh launch; relaunches use the room's account.
+    /// Use this provider's account for one fresh launch; reopens keep each session's own account.
     #[arg(long, value_name = "NAME")]
     pub(crate) account: Option<rimz::ids::LoginName>,
     /// Let the agent ask before tool use where supported.

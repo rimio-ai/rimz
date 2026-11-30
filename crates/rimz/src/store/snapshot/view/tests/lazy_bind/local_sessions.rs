@@ -1385,11 +1385,10 @@ fn discovered_codex_agent(login: Option<&str>) -> AgentState {
 
 #[test]
 fn discovered_session_acts_as_the_account_it_was_discovered_under() {
-    let catalog = crate::agents::LoginCatalog::from_config(
-        &toml::from_str("[codex.work]\nhome = \"/srv/codex-work\"\nhistory = \"standalone\"\n")
-            .expect("accounts toml"),
-    )
-    .expect("login catalog");
+    let accounts: crate::config::AccountsConfig =
+        toml::from_str("[codex.work]\nhome = \"/srv/codex-work\"\nhistory = \"standalone\"\n")
+            .expect("accounts toml");
+    let catalog = crate::agents::LoginCatalog::from_config(&accounts).expect("login catalog");
     let work: crate::ids::LoginName = "work".parse().expect("login name");
     let codex = AgentKind::new_unchecked("codex");
     let logins = crate::agents::RoomAccounts::from(crate::ids::RoomLogins::from([(
@@ -1399,8 +1398,9 @@ fn discovered_session_acts_as_the_account_it_was_discovered_under() {
 
     let agent = discovered_codex_agent(Some("work"));
     assert_eq!(
-        crate::harness::resume::relaunch_login(&agent, &logins, &catalog),
-        Ok(Some(work))
+        crate::harness::resume::relaunch_login(&agent, None, true, &accounts)
+            .map(|login| login.name().clone()),
+        Ok(work)
     );
     let in_use = crate::agents::RoomLoginSet::new(Some(logins), Some(catalog), BTreeMap::new())
         .with_agents(&[agent])

@@ -101,17 +101,9 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             .as_deref()
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace.worktree_root.clone());
-        let logins = rimz::agents::room_accounts(
-            &state.workspace_record,
-            Some(&workspace.project_root),
-            &rimz::config::MachineConfig::load_lenient(),
-        )?;
-        let (action, login, note) = rimz::launcher::relaunch::relaunch_action(
-            &agent,
-            &logins,
-            &rimz::agents::machine_login_catalog(),
-            &cwd,
-        )?;
+        let (action, provider_login, note) =
+            rimz::launcher::relaunch::relaunch_action(&agent, &machine.accounts, &cwd)?;
+        let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
         (
             rimz::launcher::swap::relaunch_request(&agent, &posture, action, login, None),
             cwd,

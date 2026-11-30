@@ -918,12 +918,18 @@ fn plan_settlement(
             planned,
         };
     }
-    let availability =
-        crate::harness::plan::LaunchAvailability::read(runtime, paths, machine, Timestamp::now());
+    let availability = crate::harness::plan::LaunchAvailability::read_for(
+        runtime,
+        paths,
+        machine,
+        Timestamp::now(),
+        lost.iter().map(AgentState::login_key),
+    );
     let (teams, profiles, subagent_profiles, failed_definitions, warning) =
         effective_teams_and_profiles(machine, project_root);
-    let selection = crate::config::Selection::new(&machine.tiers)
-        .availability(move |kind, model| availability.unavailable(kind, model));
+    let selection = crate::config::Selection::new(&machine.tiers).availability_by_login(
+        move |kind, login, model| availability.unavailable_for(kind, login, model),
+    );
     let mut planned = plan_recovery(
         projection,
         paths,
@@ -1037,11 +1043,9 @@ fn plan_recovery(
         crate::agents::room_accounts(&paths.workspace_record, Some(project_root), machine)
             .unwrap_or_else(crate::agents::RoomAccounts::unavailable);
     let logins = logins.unwrap_or(&recorded_logins);
-    let catalog = crate::agents::LoginCatalog::room_view(&machine.accounts).0;
     let (mut team, mut flat_agents) = split_team_and_flat(
         agents,
-        logins,
-        &catalog,
+        &machine.accounts,
         teams,
         profiles,
         &machine.agents.commands,
@@ -1055,7 +1059,8 @@ fn plan_recovery(
         agent_liveness,
         |name| failed_definitions.get(name).cloned(),
     );
-    let mut health = BTreeMap::new();
+    let mut health: BTreeMap<crate::ids::LoginKey, Option<crate::agents::BirthLoginErr>> =
+        BTreeMap::new();
     let mut sandbox = None;
     let agent_shell = agent_shell.cloned().or_else(|| {
         machine.agents.shell.as_deref().map(|shell| {
@@ -1063,9 +1068,10 @@ fn plan_recovery(
         })
     });
     let shell_error = agent_shell.and_then(|shell| shell.path.err().map(|error| error.to_string()));
-    let mut unavailable = |kind: &AgentKind,
+    let mut unavailable = |login: &crate::agents::ProviderLogin,
                            isolation: crate::config::Isolation,
                            hook_fix: &dyn Fn() -> String| {
+        let kind = login.kind();
         if let Some(error) = &shell_error {
             return Some((ResumeSkipReason::ConfigurationUnavailable, error.clone()));
         }
@@ -1077,32 +1083,22 @@ fn plan_recovery(
                 error.to_string(),
             ));
         }
-        if let Ok(login) = logins.login(kind, &machine.accounts)
-            && let Err(error) = machine.accounts.validate_budget_for_login(&login.key())
-        {
+        if let Err(error) = machine.accounts.validate_budget_for_login(&login.key()) {
             return Some((
                 ResumeSkipReason::ConfigurationUnavailable,
                 error.to_string(),
             ));
         }
-        let error = health.entry(kind.clone()).or_insert_with(|| {
-            logins
-                .login(kind, &machine.accounts)
-                .and_then(|login| {
-                    login
-                        .health(ambient)
-                        .map_err(|error| crate::agents::RoomLoginErr::Birth(Box::new(error)))
-                })
-                .err()
-        });
+        let error = health
+            .entry(login.key())
+            .or_insert_with(|| login.health(ambient).err());
         if let Some(error) = error {
-            let message = if let crate::agents::RoomLoginErr::Birth(birth) = error
-                && let crate::agents::BirthLoginErr::HooksUntrusted {
-                    kind,
-                    name,
-                    choice: Some(choice),
-                    ..
-                } = birth.as_ref()
+            let message = if let crate::agents::BirthLoginErr::HooksUntrusted {
+                kind,
+                name,
+                choice: Some(choice),
+                ..
+            } = error
             {
                 let hook_fix = hook_fix();
                 format!(
@@ -1131,12 +1127,45 @@ fn plan_recovery(
             .map(|error| (ResumeSkipReason::SandboxUnavailable, error.clone()))
     };
     let mut skipped = Vec::new();
-    team.tabs.retain(|planned| {
+    team.tabs.retain_mut(|planned| {
+        let mut fresh_logins = Vec::new();
         let problem = planned
             .layout
             .agent_cells()
             .zip(&planned.cohort.seeds)
             .find_map(|(cell, seed)| {
+                let login = match seed {
+                    crate::harness::plan::CohortSeed::Resume(agent) => {
+                        match crate::harness::resume::relaunch_login(
+                            agent,
+                            None,
+                            true,
+                            &machine.accounts,
+                        ) {
+                            Ok(login) => login,
+                            Err(error) => {
+                                return Some((
+                                    ResumeSkipReason::AccountUnavailable,
+                                    error.to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    crate::harness::plan::CohortSeed::Fresh => {
+                        match logins.login(&cell.kind, &machine.accounts) {
+                            Ok(login) => {
+                                fresh_logins.push(login.name().clone());
+                                login
+                            }
+                            Err(error) => {
+                                return Some((
+                                    ResumeSkipReason::AccountUnavailable,
+                                    error.to_string(),
+                                ));
+                            }
+                        }
+                    }
+                };
                 let override_ = match seed {
                     crate::harness::plan::CohortSeed::Resume(agent) => {
                         crate::harness::plan::effective_resume_isolation(
@@ -1147,7 +1176,7 @@ fn plan_recovery(
                     crate::harness::plan::CohortSeed::Fresh => cell.launch.isolation,
                 };
                 unavailable(
-                    &cell.kind,
+                    &login,
                     crate::config::Isolation::resolve(
                         override_,
                         cell.isolation_default,
@@ -1172,6 +1201,7 @@ fn plan_recovery(
                 )
             });
         let Some((reason, message)) = problem else {
+            planned.fresh_logins = fresh_logins;
             return true;
         };
         for agent in agents
@@ -1186,15 +1216,20 @@ fn plan_recovery(
     });
     flat_agents.retain(|agent| {
         if !resume_session_present(agent)
-            || crate::harness::resume::relaunch_login(agent, logins, &catalog).is_err()
             || !agent.lane_path().map(Path::new).is_some_and(Path::is_dir)
         {
             return true;
         }
+        let Ok(login) =
+            crate::harness::resume::relaunch_login(agent, None, true, &machine.accounts)
+        else {
+            return true;
+        };
         let (scope, own_profiles) =
             ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child())
                 .resolve_launch(agent.profile.as_deref(), profiles, subagent_profiles);
         let fallback = (scope == ProfileScope::Subagents).then_some(profiles);
+        let seat_selection = selection.for_login(agent.kind.as_str(), Some(login.name()));
         let posture = crate::harness::resume::resolve_posture_under(
             crate::harness::resume::PostureRequest {
                 record: agent.record.as_deref(),
@@ -1205,7 +1240,7 @@ fn plan_recovery(
             },
             own_profiles,
             fallback,
-            selection,
+            &seat_selection,
         );
         let isolation = crate::config::Isolation::resolve(
             crate::harness::plan::effective_resume_isolation(
@@ -1215,7 +1250,7 @@ fn plan_recovery(
             posture.launch.isolation_default,
             machine.agents.isolation,
         );
-        let Some((reason, message)) = unavailable(&agent.kind, isolation, &|| {
+        let Some((reason, message)) = unavailable(&login, isolation, &|| {
             crate::config::definitions::hook_trust_fix(
                 &agent.kind,
                 agent.profile.as_deref(),
@@ -1276,8 +1311,7 @@ fn plan_recovery(
             subagent_profiles,
             selection,
             max: machine.resume.max.saturating_sub(team_panes),
-            logins,
-            catalog: &catalog,
+            accounts: &machine.accounts,
         },
         Path::is_dir,
         resume_session_present,

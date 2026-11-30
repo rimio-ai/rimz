@@ -3042,3 +3042,94 @@ fn attended_start_waits_for_a_birth_to_confirm_its_resume_window() {
     assert_eq!(pending["agents"], serde_json::json!([]));
     wait_for_host_claude(&env);
 }
+
+#[test]
+fn start_folder_trust_covers_recovered_sessions_account_unless_no_resume() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    std::fs::create_dir_all(env.project_root.join(".git")).unwrap();
+    std::fs::write(env.project_root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    // Install a fake `claude` binary on PATH so `folder_trust_rows` inspects Claude.
+    let bin = env.home_root.join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude_bin = bin.join("claude");
+    std::fs::write(&claude_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Room selects `claude@default`, which already trusts the project folder.
+    crate::common::trust_claude_project(&env, &env.project_root);
+    // Declared `claude@work` has hooks installed, but NO folder-trust decision for the project.
+    let work_home = env.home_root.join("claude-work");
+    std::fs::create_dir_all(&work_home).unwrap();
+    let mut work_env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), env.home_root.display().to_string()),
+        (
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            work_home.display().to_string(),
+        ),
+    ]);
+    rimz::agents::find_definition("claude")
+        .unwrap()
+        .managed_integration()
+        .unwrap()
+        .install(&work_env, Default::default())
+        .unwrap();
+    work_env.clear();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        format!("[accounts.claude.work]\nhome = '{}'\n", work_home.display()),
+    )
+    .unwrap();
+
+    // Seed an unended crashed root session stamped `claude@work`.
+    let workspace = env.resolve_workspace(&env.project_root);
+    let store = env.store();
+    store.record_workspace(&workspace).unwrap();
+    let transcript = env.home_root.join("lost.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
+    let mut obs = rimz::agents::AgentLifecycleObservation::new(
+        Some("lost-work".into()),
+        rimz::agents::LifecycleSignal::Registered,
+    );
+    obs.agent_name = Some("walker".into());
+    obs.worktree_path = Some(env.project_root.display().to_string());
+    obs.transcript_path = Some(transcript.display().to_string());
+    obs.launch.login = Some("work".parse().unwrap());
+    store
+        .append_event(&rimz::EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionStart",
+            &obs,
+        ))
+        .unwrap();
+
+    // Crash recovery (`rimz start`) includes `claude@work` in the folder-trust check.
+    let trace = env.project_root.join("zellij-recover.log");
+    let _room = ShimRoom::watch(&env, &trace);
+    let mut cmd = env.rimz();
+    configure_actionable_hooks(&mut cmd, &env, &bin, &trace, "");
+    let recover = cmd.bounded_output().expect("start with recovery");
+    let recover_stderr = String::from_utf8_lossy(&recover.stderr);
+    assert!(recover.status.success(), "{recover_stderr}");
+    assert!(
+        recover_stderr.contains("claude has no trust decision"),
+        "expected folder-trust offer to cover recovered session's `work` account: {recover_stderr}"
+    );
+
+    // With `--no-resume`, recovery is off so only room default (`claude@default`, trusted) is checked.
+    let trace_no_resume = env.project_root.join("zellij-no-resume.log");
+    let _room2 = ShimRoom::watch(&env, &trace_no_resume);
+    let mut cmd_no_resume = env.rimz();
+    configure_actionable_hooks(&mut cmd_no_resume, &env, &bin, &trace_no_resume, "");
+    cmd_no_resume.arg("--no-resume");
+    let no_resume = cmd_no_resume.bounded_output().expect("start --no-resume");
+    let no_resume_stderr = String::from_utf8_lossy(&no_resume.stderr);
+    assert!(no_resume.status.success(), "{no_resume_stderr}");
+    assert!(
+        !no_resume_stderr.contains("claude has no trust decision"),
+        "with --no-resume, only trusted room default should be checked: {no_resume_stderr}"
+    );
+}

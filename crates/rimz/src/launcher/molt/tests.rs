@@ -365,6 +365,12 @@ fn molt_request_copies_the_seat_and_lineage_without_opening_a_peer_turn() {
     assert_eq!(request.name, AgentLaunchName::Soft("fox".into()));
     assert!(request.run_id.is_none());
     assert_eq!(request.launch.profile_scope, Some(ProfileScope::Subagents));
+
+    let default_req = molt_request(&agent, &posture, None).unwrap();
+    assert_eq!(
+        default_req.login,
+        crate::store::writer::LaunchLogin::Pinned(crate::ids::LoginName::default())
+    );
 }
 
 #[test]
@@ -540,4 +546,106 @@ fn plain_molt_takes_code_mode_from_profile_while_replaying_other_recorded_tuning
             "{profile_line}"
         );
     }
+}
+
+#[test]
+fn molt_keeps_source_account_on_same_kind_and_takes_room_account_on_other_kind() {
+    let accounts: crate::config::AccountsConfig = toml::from_str(
+        "[claude.work]\nhome = '/srv/claude-work'\nhistory = 'standalone'\n\
+         [claude.personal]\nhome = '/srv/claude-personal'\nhistory = 'standalone'\n\
+         [codex.team]\nhome = '/srv/codex-team'\n",
+    )
+    .unwrap();
+    let mut source = crate::testkit::agent_state("claude", "session", jiff::Timestamp::UNIX_EPOCH);
+    source.name = Some("fox".into());
+    source.login = Some("personal".parse().unwrap());
+
+    let broken_room = || {
+        Err(agents::RoomLoginErr::Blocked {
+            state: crate::trust::TrustState::Stale,
+        })
+    };
+
+    // Plain same-kind molt keeps source's stamp without reading the room.
+    let login =
+        molt_login(&source, &source.kind, broken_room, &accounts).expect("plain same-kind molt");
+    assert_eq!(login.name().as_str(), "personal");
+
+    // Same-kind profile alias resolved through replacement_posture keeps source's stamp.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("agents")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/claude-alt.md"),
+        "---\ndescription: Claude alt\nagent: claude\nmodel: sonnet\n---\nAlt craft.",
+    )
+    .unwrap();
+    let mut machine = crate::config::MachineConfig {
+        accounts: accounts.clone(),
+        ..Default::default()
+    };
+    let loaded = crate::config::definitions::load(
+        dir.path(),
+        crate::config::definitions::SkillCheck::Skip,
+        &machine.agents.commands,
+        &dir.path().join("config.toml"),
+        &machine.tiers,
+        None,
+    );
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    machine.agents.profiles = loaded.agent_profiles;
+    let effective =
+        crate::config::effective::load_with_roots(&machine, dir.path(), dir.path()).unwrap();
+    let (alias_kind, _) = replacement_posture(
+        &source,
+        &machine,
+        &effective,
+        "claude-alt",
+        None,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(alias_kind, source.kind);
+    let login = molt_login(&source, &alias_kind, broken_room, &accounts)
+        .expect("same-kind profile alias molt");
+    assert_eq!(login.name().as_str(), "personal");
+
+    // Default stamp stays `default` on same-kind molt without reading the room.
+    let mut default_source = source.clone();
+    default_source.login = None;
+    let login = molt_login(
+        &default_source,
+        &default_source.kind,
+        broken_room,
+        &accounts,
+    )
+    .expect("default same-kind molt");
+    assert!(login.is_default());
+
+    // Undeclared recorded account refuses on same-kind molt without offering `--account`.
+    let mut removed = source.clone();
+    removed.login = Some("removed".parse().unwrap());
+    let err = molt_login(&removed, &removed.kind, broken_room, &accounts)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("removed")
+            && err.contains("rimz accounts add claude removed")
+            && !err.contains("--account")
+            && !err.contains("accounts use"),
+        "{err}"
+    );
+
+    // Cross-kind molt reads the room's account for the replacement kind.
+    let codex_room = agents::RoomAccounts::from(crate::ids::RoomLogins::from([(
+        AgentKind::new_unchecked("codex"),
+        "team".parse().unwrap(),
+    )]));
+    let login = molt_login(
+        &source,
+        &AgentKind::new_unchecked("codex"),
+        || Ok(codex_room),
+        &accounts,
+    )
+    .expect("cross-kind molt");
+    assert_eq!(login.name().as_str(), "team");
 }

@@ -3230,17 +3230,18 @@ fn tmux_supervised_print_returns_failed_when_agent_binary_exits_nonzero() {
 }
 
 #[test]
-fn tmux_standalone_account_room_launches_into_its_home_and_refuses_cross_account_resume() {
+fn tmux_standalone_account_room_keeps_session_account_across_rebirth() {
     account_room_journey("standalone");
 }
 
 #[test]
-fn tmux_shared_account_room_resumes_under_the_rooms_new_account() {
+fn tmux_shared_account_room_keeps_session_account_across_rebirth() {
     account_room_journey("shared");
 }
 
-/// Launch on a named Claude account, then rebirth the room on `default`: a
-/// standalone account's session is refused, a shared one's continues there.
+/// Launch on a named Claude account, then rebirth the room on `default`: for
+/// both standalone and shared accounts, the existing session reopens on its
+/// own recorded account, while a fresh launch takes the room's new account.
 fn account_room_journey(history: &str) {
     if which::which("tmux").is_err() {
         crate::common::skip("tmux not on PATH");
@@ -3411,100 +3412,120 @@ fn account_room_journey(history: &str) {
         String::from_utf8_lossy(&reborn.stderr)
     );
     assert!(reborn.status.success(), "rebirth failed: {output}");
-    if history == "shared" {
-        let expected = format!("{}\nnative\n", work_home.display());
-        let deadline = Instant::now() + CAPTURE_BUDGET;
-        let (homes, stamp) = loop {
-            let homes = std::fs::read_to_string(&launched_homes).expect("launched homes trace");
-            // The audit rollup keeps the row once the reopened stand-in exits.
-            let stamp = env
-                .store()
-                .runtime_projection(rimz::RuntimeScope::Audit)
-                .expect("read audit rollup")
-                .agents
-                .iter()
-                .find(|agent| agent.name.as_deref() == Some("account-worker"))
-                .map(|agent| agent.login.clone());
-            if (homes == expected && stamp == Some(None)) || Instant::now() >= deadline {
-                break (homes, stamp);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        assert_eq!(
-            homes,
-            expected,
-            "the work session is reopened under the default account: {output}\n{}",
-            rebirth_evidence(&env, &socket, &agent)
-        );
-        assert_eq!(
-            stamp,
-            Some(None),
-            "the stamp follows the account it now runs on"
-        );
-        return;
-    }
-    let mismatch = "@account-worker's session belongs to claude account `work`; this room now launches claude on `default`. Run `rimz accounts use claude work` to resume it, then switch back.";
     assert!(
-        output.contains(mismatch) && output.contains("(different account)"),
-        "rebirth warns and skips: {output}\n{}",
+        !output.contains("different account") && !output.contains("accounts use"),
+        "rebirth must not skip or advise switching accounts: {output}"
+    );
+    let expected = format!("{0}\n{0}\n", work_home.display());
+    let deadline = Instant::now() + CAPTURE_BUDGET;
+    let (homes, stamp) = loop {
+        let homes = std::fs::read_to_string(&launched_homes).expect("launched homes trace");
+        // The audit rollup keeps the row once the reopened stand-in exits.
+        let stamp = env
+            .store()
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .expect("read audit rollup")
+            .agents
+            .iter()
+            .find(|agent| agent.name.as_deref() == Some("account-worker"))
+            .map(|agent| agent.login.clone());
+        if (homes == expected && stamp == Some(Some("work".parse().unwrap())))
+            || Instant::now() >= deadline
+        {
+            break (homes, stamp);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        homes,
+        expected,
+        "{history}: the work session reopens in its own work home after rebirth on default: {output}\n{}",
         rebirth_evidence(&env, &socket, &agent)
     );
     assert_eq!(
-        std::fs::read_to_string(&launched_homes).expect("launched homes trace"),
-        format!("{}\n", work_home.display()),
-        "no work session is reopened under the default account"
+        stamp,
+        Some(Some("work".parse().unwrap())),
+        "{history}: the session keeps its recorded `work` stamp"
     );
 
-    let resume = || {
-        env.rimz()
-            .env("PATH", &agent_path)
-            .env("TMUX", tmux_env(&socket))
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .args(["--mux", "tmux", "agents", "resume", "#main"])
-            .bounded_output_within(Duration::from_secs(45))
-            .expect("resume the work lane")
-    };
-    let refused = resume();
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        !refused.status.success(),
-        "explicit resume refuses: {stderr}"
-    );
-    assert!(stderr.contains(mismatch), "{stderr}");
-
+    // Explain @account-worker also predicts its own recorded `work` account while the room is on `default`.
     let workspace = env.resolve_workspace(&env.project_root);
-    let switched = env
+    let explained = env
         .rimz()
         .envs(rimz::workspace::pin_env(
             &workspace.workspace_id,
             &workspace.project_root,
         ))
-        .args(["accounts", "use", "claude", "work"])
+        .env("PATH", &agent_path)
+        .args(["agents", "explain", "@account-worker", "--json"])
         .bounded_output_within(Duration::from_secs(30))
-        .expect("switch the room back to work");
+        .expect("explain reopened agent");
     assert!(
-        switched.status.success(),
-        "{}",
-        String::from_utf8_lossy(&switched.stderr)
+        explained.status.success(),
+        "explain failed: {}",
+        String::from_utf8_lossy(&explained.stderr)
     );
-    let resumed = resume();
-    assert!(
-        resumed.status.success(),
-        "same-account resume: {}",
-        String::from_utf8_lossy(&resumed.stderr)
-    );
-    let expected = format!("{0}\n{0}\n", work_home.display());
-    let deadline = Instant::now() + CAPTURE_BUDGET;
-    let homes = loop {
-        let homes = std::fs::read_to_string(&launched_homes).expect("launched homes trace");
-        if homes == expected || Instant::now() >= deadline {
-            break homes;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let explain_json: serde_json::Value = serde_json::from_slice(&explained.stdout).unwrap();
     assert_eq!(
-        homes, expected,
-        "after switching back, the work session resumes in its home"
+        explain_json["account"], "claude@work",
+        "{history}: explain @account-worker reports the session's own account"
+    );
+
+    // A fresh launch after rebirth takes the room's new `default` account.
+    tmux(
+        &socket,
+        &[
+            "set-environment",
+            "-t",
+            &session,
+            "RIMZ_TEST_AGENT_WAIT_STDIN",
+            "1",
+        ],
+    );
+    tmux(
+        &socket,
+        &[
+            "set-environment",
+            "-t",
+            &session,
+            "RIMZ_TEST_AGENT_SESSION",
+            "sess-default-worker",
+        ],
+    );
+    let fresh = env
+        .rimz()
+        .env("PATH", &agent_path)
+        .env("TMUX", tmux_env(&socket))
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("RIMZ_TEST_AGENT_WAIT_STDIN", "1")
+        .env("RIMZ_TEST_AGENT_SESSION", "sess-default-worker")
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "claude",
+            "fresh work on default",
+            "--name",
+            "default-worker",
+            "--bg",
+        ])
+        .bounded_output_within(Duration::from_secs(45))
+        .expect("launch fresh agent on room default");
+    assert!(
+        fresh.status.success(),
+        "fresh launch failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&fresh.stdout),
+        String::from_utf8_lossy(&fresh.stderr)
+    );
+    let fresh_agent = wait_for_named_agent(&env, "default-worker", true, CAPTURE_BUDGET);
+    assert_eq!(
+        fresh_agent.login, None,
+        "{history}: fresh launch takes the room's new `default` account"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&launched_homes).expect("launched homes trace"),
+        format!("{0}\n{0}\nnative\n", work_home.display()),
+        "{history}: fresh launch runs in native home while reopened session ran in work home"
     );
 }
 

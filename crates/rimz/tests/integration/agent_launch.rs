@@ -5263,11 +5263,32 @@ fn restart_refuses_a_continue_on_a_spent_account_before_touching_any_pane() {
     assert!(
         stderr.contains(&format!(
             "restart refused: claude account `default` is spent until {}, so the continue for \
+             @still-silver's interrupted turn would stop again; pass `--no-continue` to reopen it \
+             at rest",
+            rimz::utils::time::format_local_timestamp(reset)
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("--account"), "{stderr}");
+    // With a second shared account declared, the same refusal offers `--account <other>`.
+    let work_home = fixture.env.home_root.join("claude-work");
+    std::fs::create_dir_all(&work_home).unwrap();
+    std::fs::write(
+        fixture.env.rimz_home().join("config.toml"),
+        format!("[accounts.claude.work]\nhome = '{}'\n", work_home.display()),
+    )
+    .unwrap();
+    let with_other = fixture.restart(&[], None);
+    assert!(!with_other.status.success());
+    let with_other_stderr = String::from_utf8_lossy(&with_other.stderr);
+    assert!(
+        with_other_stderr.contains(&format!(
+            "restart refused: claude account `default` is spent until {}, so the continue for \
              @still-silver's interrupted turn would stop again; pass `--account <other>` to run \
              it on another account, or `--no-continue` to reopen it at rest",
             rimz::utils::time::format_local_timestamp(reset)
         )),
-        "{stderr}"
+        "{with_other_stderr}"
     );
     assert!(
         fixture.pane_actions().is_empty(),
@@ -5317,11 +5338,12 @@ fn restart_refuses_a_continue_on_a_model_the_account_refuses() {
     assert!(
         stderr.contains(
             "restart refused: the provider refuses Fable 5.2 on claude account `default`, so the \
-             continue for @still-silver's interrupted turn would stop again; pass `--account \
-             <other>` to run it on another account, or `--no-continue` to reopen it at rest"
+             continue for @still-silver's interrupted turn would stop again; pass `--no-continue` \
+             to reopen it at rest"
         ),
         "{stderr}"
     );
+    assert!(!stderr.contains("--account"), "{stderr}");
     assert!(!stderr.contains("is spent"), "{stderr}");
     assert!(
         fixture.pane_actions().is_empty(),
@@ -5584,6 +5606,153 @@ fn restart_account_falls_back_to_a_fresh_launch_on_the_named_account() {
             .is_some_and(|tail| tail.starts_with("restarted fresh (")
                 && tail.ends_with("); its session did not resume")),
         "{run:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn restart_without_account_keeps_recorded_account_on_resume_and_fresh_fallback_after_room_switch() {
+    // Part 1: resuming restart + explain @handle keep the session's recorded `default` account
+    // even after the room switches to a standalone account (and even when that room account is
+    // broken/unhooked).
+    let Some(fixture) = RestartChild::new(false) else {
+        return;
+    };
+    let env = &fixture.env;
+    let apart_home = env.home_root.join("claude-apart");
+    env.rimz()
+        .args([
+            "accounts",
+            "add",
+            "claude",
+            "apart",
+            "--history",
+            "standalone",
+            "--home",
+        ])
+        .arg(&apart_home)
+        .env("PATH", path_with_front(&fixture.shim))
+        .assert_success_within_timeout("add standalone claude account");
+    let workspace = env.resolve_workspace(&env.project_root);
+    let mut record =
+        rimz::workspace::record::read(&fixture.store.paths().workspace_record).unwrap();
+    record
+        .pins
+        .insert(AgentKind::new_unchecked("claude"), "apart".parse().unwrap());
+    rimz::workspace::record::write(fixture.store.paths(), &record).unwrap();
+    // Break the room's selected account home so any read of the room's selection would fail.
+    std::fs::remove_dir_all(&apart_home).unwrap();
+
+    let explained = env
+        .rimz()
+        .envs(rimz::workspace::pin_env(
+            &workspace.workspace_id,
+            &workspace.project_root,
+        ))
+        .args(["agents", "explain", "@still-silver", "--json"])
+        .env("PATH", path_with_front(&fixture.shim))
+        .bounded_output_within(std::time::Duration::from_secs(30))
+        .unwrap();
+    assert!(
+        explained.status.success(),
+        "explain @handle must not read broken room selection: {}",
+        String::from_utf8_lossy(&explained.stderr)
+    );
+    let explain_json: serde_json::Value = serde_json::from_slice(&explained.stdout).unwrap();
+    assert_eq!(
+        explain_json["account"], "claude@default",
+        "explain @handle reports the session's own account: {explain_json}"
+    );
+
+    let resumed = fixture.restart(&[], None);
+    assert!(
+        resumed.status.success(),
+        "resuming restart must keep recorded `default` account: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert_eq!(
+        fixture.replacement_request().identity.params.login,
+        None,
+        "restarted session stays on `default`, not the room's `apart`"
+    );
+
+    // Part 2: fresh-fallback restart (no conversation on disk) without `--account` also keeps
+    // the session's recorded `default` account and pins it at allocation.
+    let Some(fresh_fixture) = RestartChild::new(true) else {
+        return;
+    };
+    let fresh_env = &fresh_fixture.env;
+    let fresh_apart = fresh_env.home_root.join("claude-apart");
+    fresh_env
+        .rimz()
+        .args([
+            "accounts",
+            "add",
+            "claude",
+            "apart",
+            "--history",
+            "standalone",
+            "--home",
+        ])
+        .arg(&fresh_apart)
+        .env("PATH", path_with_front(&fresh_fixture.shim))
+        .assert_success_within_timeout("add standalone claude account");
+    let mut record =
+        rimz::workspace::record::read(&fresh_fixture.store.paths().workspace_record).unwrap();
+    record
+        .pins
+        .insert(AgentKind::new_unchecked("claude"), "apart".parse().unwrap());
+    rimz::workspace::record::write(fresh_fixture.store.paths(), &record).unwrap();
+    std::fs::remove_file(fresh_env.home_root.join("child.jsonl")).unwrap();
+
+    let fresh = fresh_fixture.restart(&[], None);
+    assert!(
+        fresh.status.success(),
+        "fresh-fallback restart must keep recorded `default` account: {}",
+        String::from_utf8_lossy(&fresh.stderr)
+    );
+    assert_eq!(
+        fresh_fixture.replacement_request().identity.params.login,
+        None,
+        "fresh-fallback restart pins `default`, not the room's `apart`"
+    );
+
+    // Part 3: an undeclared recorded account refuses naming the account and writes no pane action.
+    let Some(gone_fixture) = RestartChild::new(false) else {
+        return;
+    };
+    let mut stamp = rimz::agents::AgentLifecycleObservation::new(
+        Some("child-session".into()),
+        rimz::agents::lifecycle::LifecycleSignal::Registered,
+    );
+    stamp.launch.login = Some("removed".parse().unwrap());
+    gone_fixture
+        .store
+        .append_event(&rimz::EventEnvelope::agent_lifecycle(
+            gone_fixture.store.paths().workspace_id.clone(),
+            &gone_fixture
+                .env
+                .resolve_workspace(&gone_fixture.env.project_root)
+                .session_name,
+            "claude",
+            "SessionStart",
+            &stamp,
+        ))
+        .unwrap();
+    let refused = gone_fixture.restart(&[], None);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("removed")
+            && stderr.contains("rimz accounts add claude removed")
+            && !stderr.contains("--account")
+            && !stderr.contains("accounts use"),
+        "{stderr}"
+    );
+    assert!(
+        gone_fixture.pane_actions().is_empty(),
+        "refused restart writes no pane action: {:?}",
+        gone_fixture.pane_actions()
     );
 }
 

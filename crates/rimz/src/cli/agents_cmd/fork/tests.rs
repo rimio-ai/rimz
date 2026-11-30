@@ -2,57 +2,51 @@ use super::*;
 use rimz::agents::AgentStatus;
 use rimz::config::{Profile, ProfilesConfig};
 
-static NO_LOGINS: std::sync::LazyLock<rimz::agents::RoomAccounts> =
-    std::sync::LazyLock::new(rimz::agents::RoomAccounts::default);
-static NO_ACCOUNTS: std::sync::LazyLock<rimz::agents::LoginCatalog> =
-    std::sync::LazyLock::new(rimz::agents::LoginCatalog::default);
+static NO_ACCOUNTS: std::sync::LazyLock<rimz::config::AccountsConfig> =
+    std::sync::LazyLock::new(rimz::config::AccountsConfig::default);
 
-fn codex_accounts(work_history: &str) -> rimz::agents::LoginCatalog {
-    rimz::agents::LoginCatalog::from_config(
-        &toml::from_str(&format!(
-            "[codex.work]\nhome = \"/srv/codex-work\"\nhistory = \"{work_history}\"\n\
-             [codex.personal]\nhome = \"/srv/codex-personal\"\n"
-        ))
-        .unwrap(),
-    )
+fn codex_accounts(work_history: &str) -> rimz::config::AccountsConfig {
+    toml::from_str(&format!(
+        "[codex.work]\nhome = \"/srv/codex-work\"\nhistory = \"{work_history}\"\n\
+         [codex.personal]\nhome = \"/srv/codex-personal\"\n"
+    ))
     .unwrap()
 }
 
-fn room(kind: &str, name: &str) -> rimz::agents::RoomAccounts {
-    rimz::ids::RoomLogins::from([(AgentKind::new_unchecked(kind), name.parse().unwrap())]).into()
-}
-
 #[test]
-fn fork_validation_refuses_a_source_from_another_account() {
+fn fork_validation_keeps_the_source_account_and_refuses_an_undeclared_one() {
     let mut agent = source("session-1");
     agent.name = Some("x".to_owned());
     agent.login = Some("work".parse().unwrap());
 
-    let seed = validate_fork_source(
-        &agent,
-        None,
-        &room("codex", "personal"),
-        &codex_accounts("shared"),
-        |_| true,
-        |_| true,
-    )
-    .expect("a pooled source forks under the room's account");
-    assert_eq!(seed.launch.login, Some("personal".parse().unwrap()));
+    for history in ["shared", "standalone"] {
+        let seed = validate_fork_source(&agent, None, &codex_accounts(history), |_| true, |_| true)
+            .unwrap_or_else(|err| panic!("{history} source should fork on its own account: {err}"));
+        assert_eq!(
+            seed.launch.login,
+            Some("work".parse().unwrap()),
+            "{history} keeps source account"
+        );
+        assert_eq!(seed.login.name().as_str(), "work");
+    }
 
+    let mut undeclared = agent;
+    undeclared.login = Some("removed".parse().unwrap());
     let err = validate_fork_source(
-        &agent,
+        &undeclared,
         None,
-        &room("codex", "personal"),
         &codex_accounts("standalone"),
         |_| true,
         |_| true,
     )
-    .expect_err("account mismatch");
-
-    assert_eq!(
-        err.to_string(),
-        "@x's session belongs to codex account `work`; this room now launches codex on \
-         `personal`. Run `rimz accounts use codex work` to resume it, then switch back."
+    .expect_err("undeclared source account must refuse");
+    let text = err.to_string();
+    assert!(
+        text.contains("removed")
+            && text.contains("rimz accounts add codex removed")
+            && !text.contains("--account")
+            && !text.contains("accounts use"),
+        "{text}"
     );
 }
 
@@ -63,8 +57,11 @@ fn source(id: &str) -> AgentState {
 }
 
 fn seed(kind: &str, profile: Option<&str>, mode: Option<PermissionMode>) -> ForkSeed {
+    let kind = AgentKind::new_unchecked(kind);
+    let login = rimz::agents::session_login(&kind, None, &NO_ACCOUNTS).unwrap();
     ForkSeed {
-        kind: AgentKind::new_unchecked(kind),
+        kind,
+        login,
         source_session_id: AgentSessionId::from("session-1"),
         cwd: PathBuf::from("/repo/worktree"),
         launch: rimz::agents::LaunchParams {
@@ -506,8 +503,8 @@ fn fork_validation_refuses_subagents() {
     let mut agent = source("session-1");
     agent.parent_agent_id = Some(AgentSessionId::from("parent-1"));
 
-    let err = validate_fork_source(&agent, None, &NO_LOGINS, &NO_ACCOUNTS, |_| true, |_| true)
-        .expect_err("subagent");
+    let err =
+        validate_fork_source(&agent, None, &NO_ACCOUNTS, |_| true, |_| true).expect_err("subagent");
 
     assert!(err.to_string().contains("fork its parent"));
 }
@@ -516,7 +513,7 @@ fn fork_validation_refuses_subagents() {
 fn fork_validation_refuses_provisional_sessions() {
     let agent = source("launch_123");
 
-    let err = validate_fork_source(&agent, None, &NO_LOGINS, &NO_ACCOUNTS, |_| true, |_| true)
+    let err = validate_fork_source(&agent, None, &NO_ACCOUNTS, |_| true, |_| true)
         .expect_err("provisional");
 
     assert!(err.to_string().contains("has not registered"));
@@ -526,7 +523,7 @@ fn fork_validation_refuses_provisional_sessions() {
 fn fork_validation_refuses_missing_session_file() {
     let agent = source("session-1");
 
-    let err = validate_fork_source(&agent, None, &NO_LOGINS, &NO_ACCOUNTS, |_| false, |_| true)
+    let err = validate_fork_source(&agent, None, &NO_ACCOUNTS, |_| false, |_| true)
         .expect_err("session file");
 
     assert!(err.to_string().contains("conversation file is gone"));
@@ -536,27 +533,13 @@ fn fork_validation_refuses_missing_session_file() {
 fn fork_validation_refuses_missing_worktree() {
     let mut unrecorded = source("session-1");
     unrecorded.worktree_path = None;
-    let err = validate_fork_source(
-        &unrecorded,
-        None,
-        &NO_LOGINS,
-        &NO_ACCOUNTS,
-        |_| true,
-        |_| true,
-    )
-    .expect_err("recorded worktree");
+    let err = validate_fork_source(&unrecorded, None, &NO_ACCOUNTS, |_| true, |_| true)
+        .expect_err("recorded worktree");
     assert!(err.to_string().contains("no recorded worktree"));
 
     let missing = source("session-1");
-    let err = validate_fork_source(
-        &missing,
-        None,
-        &NO_LOGINS,
-        &NO_ACCOUNTS,
-        |_| true,
-        |_| false,
-    )
-    .expect_err("worktree path");
+    let err = validate_fork_source(&missing, None, &NO_ACCOUNTS, |_| true, |_| false)
+        .expect_err("worktree path");
     assert!(
         err.to_string()
             .contains("worktree `/repo/worktree` is gone")
@@ -593,8 +576,7 @@ fn fork_validation_inherits_lane_identity_and_drops_cohort_identity() {
     let seed = validate_fork_source(
         &agent,
         None,
-        &room("codex", "work"),
-        &NO_ACCOUNTS,
+        &codex_accounts("standalone"),
         |_| true,
         |_| true,
     )
@@ -628,8 +610,8 @@ fn fork_keeps_the_sources_stored_lane_when_its_path_has_moved() {
     agent.lane = Some(stored.clone());
     agent.channel = Some("other".to_owned());
 
-    let seed = validate_fork_source(&agent, None, &NO_LOGINS, &NO_ACCOUNTS, |_| true, |_| true)
-        .expect("valid fork");
+    let seed =
+        validate_fork_source(&agent, None, &NO_ACCOUNTS, |_| true, |_| true).expect("valid fork");
 
     assert_eq!(seed.cwd, PathBuf::from("/repo/worktree"));
     assert_eq!(seed.launch.lane, Some(stored));
@@ -656,15 +638,8 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
         let state = rimz::StatePaths::for_project_root(&room).unwrap();
         let seed_for = |agent: &AgentState, caller: Option<&AgentState>| {
             let automation = fork_automation(&state, caller)?;
-            validate_fork_source(
-                agent,
-                automation,
-                &NO_LOGINS,
-                &NO_ACCOUNTS,
-                |_| true,
-                |_| true,
-            )
-            .map(|seed| seed.launch.automation)
+            validate_fork_source(agent, automation, &NO_ACCOUNTS, |_| true, |_| true)
+                .map(|seed| seed.launch.automation)
         };
         let mut loop_source = source("session-1");
         loop_source.automation = Some(Automation::Loop);
@@ -831,8 +806,8 @@ fn fork_validation_inherits_the_source_chain_generation() {
         agent_id: AgentSessionId::from("launcher"),
     });
 
-    let seed = validate_fork_source(&agent, None, &NO_LOGINS, &NO_ACCOUNTS, |_| true, |_| true)
-        .expect("valid fork");
+    let seed =
+        validate_fork_source(&agent, None, &NO_ACCOUNTS, |_| true, |_| true).expect("valid fork");
 
     assert_eq!(seed.launch.launch_depth, Some(3));
     assert_eq!(seed.launch.launched_by, None);
@@ -863,8 +838,7 @@ fn fork_validation_records_the_source_profile_doorway_transitively() {
         if recorded {
             agent.profile_scope = Some(ProfileScope::Subagents);
         }
-        let seed = validate_fork_source(&agent, None, &NO_LOGINS, &NO_ACCOUNTS, |_| true, |_| true)
-            .unwrap();
+        let seed = validate_fork_source(&agent, None, &NO_ACCOUNTS, |_| true, |_| true).unwrap();
         actual.push(seed.launch.profile_scope);
     }
     assert_eq!(

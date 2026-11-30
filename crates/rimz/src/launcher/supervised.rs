@@ -444,25 +444,40 @@ fn prepare(
         adapter.manual_skill(),
     )?;
     let prompt = supervised_prompt(request, adapter, agent_cell);
-    let logins = crate::agents::room_accounts(
-        &store.paths().workspace_record,
-        Some(&workspace.project_root),
-        &machine_config,
-    )?;
     let resume = run_layout
         .as_ref()
         .and_then(|(_, leader)| leader.resume.as_ref());
-    let requested_login = if resume.is_some() {
-        crate::store::writer::LaunchLogin::RoomDefault
-    } else if run_layout.is_some() {
-        agent_cell.launch.login.clone().map_or(
-            crate::store::writer::LaunchLogin::RoomDefault,
-            crate::store::writer::LaunchLogin::Pinned,
-        )
+    let login = if let Some(session) = resume {
+        let previous =
+            crate::store::snapshot::find_agent(&projection.agents, &agent_cell.kind, session)
+                .with_context(|| {
+                    format!(
+                        "no recorded {} session {session}; restart fresh instead",
+                        agent_cell.kind
+                    )
+                })?;
+        let login =
+            crate::harness::resume::relaunch_login(previous, None, true, &machine_config.accounts)?;
+        if !crate::harness::resume::resume_session_present(previous) {
+            bail!("session {session} is no longer available; restart fresh instead");
+        }
+        login
     } else {
-        launch_login(request, caller, &agent_cell.kind)
+        let logins = crate::agents::room_accounts(
+            &store.paths().workspace_record,
+            Some(&workspace.project_root),
+            &machine_config,
+        )?;
+        let requested_login = if run_layout.is_some() {
+            agent_cell.launch.login.clone().map_or(
+                crate::store::writer::LaunchLogin::RoomDefault,
+                crate::store::writer::LaunchLogin::Pinned,
+            )
+        } else {
+            launch_login(request, caller, &agent_cell.kind)
+        };
+        requested_login.resolve(&agent_cell.kind, &logins, &machine_config.accounts)?
     };
-    let login = requested_login.resolve(&agent_cell.kind, &logins, &machine_config.accounts)?;
     let hook_fix = || {
         crate::config::definitions::hook_trust_fix(
             &agent_cell.kind,
@@ -485,24 +500,6 @@ fn prepare(
         }
     } else {
         login.preflight(&crate::agents::ambient_env())?;
-    }
-    if let Some(session) = resume {
-        let previous =
-            crate::store::snapshot::find_agent(&projection.agents, &agent_cell.kind, session)
-                .with_context(|| {
-                    format!(
-                        "no recorded {} session {session}; restart fresh instead",
-                        agent_cell.kind
-                    )
-                })?;
-        crate::harness::resume::relaunch_login(
-            previous,
-            &logins,
-            &crate::agents::LoginCatalog::from_config(&machine_config.accounts)?,
-        )?;
-        if !crate::harness::resume::resume_session_present(previous) {
-            bail!("session {session} is no longer available; restart fresh instead");
-        }
     }
     let companion_unattended = run_layout.as_ref().map(|(args, _)| match args.starter {
         Starter::Workflow => Some(trust::Unattended::Workflow),
@@ -918,6 +915,10 @@ fn check_companions(
             workspace,
             runtime,
             cell,
+            cell.launch.login.clone().map_or(
+                crate::store::writer::LaunchLogin::RoomDefault,
+                crate::store::writer::LaunchLogin::Pinned,
+            ),
             crate::config::Isolation::resolve(
                 cell.launch.isolation,
                 cell.isolation_default,

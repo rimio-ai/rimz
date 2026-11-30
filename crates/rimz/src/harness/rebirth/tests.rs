@@ -202,8 +202,25 @@ fn rebirth_skips_an_unsupported_budget_and_keeps_it_pending() {
 #[test]
 fn rebirth_skips_an_unhealthy_account_and_keeps_it_pending() {
     let root = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new(&[("lost", &root.path().join("work"), true)]);
+    let fixture = Fixture::new(&[
+        ("lost", &root.path().join("work"), true),
+        ("sibling", &root.path().join("sibling"), true),
+    ]);
     fixture.conversation("lost");
+    fixture.conversation("sibling");
+    let mut stamp =
+        AgentLifecycleObservation::new(Some("lost".into()), LifecycleSignal::Registered);
+    stamp.launch.login = Some("work".parse().unwrap());
+    Store::open(fixture.paths.clone(), fixture.runtime.clone())
+        .unwrap()
+        .append_event(&crate::EventEnvelope::agent_lifecycle(
+            fixture.paths.workspace_id.clone(),
+            "rimz-test",
+            "claude",
+            "SessionStart",
+            &stamp,
+        ))
+        .unwrap();
     let machine = MachineConfig {
         accounts: toml::from_str(&format!(
             "[claude.work]\nhome = '{}'\n[use]\nclaude = 'work'\n",
@@ -215,8 +232,14 @@ fn rebirth_skips_an_unhealthy_account_and_keeps_it_pending() {
     let plan = fixture.inspect_with(&machine, false);
     assert_eq!(
         plan.preview().pane_count(),
-        0,
-        "an unhealthy account must not be resumed"
+        1,
+        "only the sibling on a healthy recorded account recovers"
+    );
+    assert_eq!(
+        plan.preview().unresumable.len(),
+        1,
+        "{:?}",
+        plan.preview().unresumable
     );
     assert_eq!(
         plan.preview().unresumable[0].reason,
@@ -226,15 +249,454 @@ fn rebirth_skips_an_unhealthy_account_and_keeps_it_pending() {
     plan.settle(RebirthDisposition::RecoverKeep, "rimz-test")
         .confirm(|_, _| Ok::<_, &str>(()));
     assert!(pending(&fixture).contains(&key("lost")));
+    assert!(!pending(&fixture).contains(&key("sibling")));
+}
+
+#[test]
+fn rebirth_two_logins_of_one_kind_recovers_healthy_and_skips_broken_or_bad_budget_despite_broken_room()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let work_home = root.path().join("claude-work");
+    let bad_budget_home = root.path().join("claude-bad-budget");
+    for home in [&work_home, &bad_budget_home] {
+        std::fs::create_dir_all(home).unwrap();
+        let mut env = BTreeMap::from([("HOME".into(), root.path().display().to_string())]);
+        env.insert("CLAUDE_CONFIG_DIR".into(), home.display().to_string());
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .install_hooks(&env, Default::default())
+            .unwrap();
+    }
+
+    let fixture = Fixture::new(&[
+        ("healthy", &root.path().join("wt-healthy"), true),
+        ("broken", &root.path().join("wt-broken"), true),
+        ("bad-budget", &root.path().join("wt-budget"), true),
+        ("undeclared", &root.path().join("wt-undeclared"), true),
+    ]);
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+    for (id, login) in [
+        ("healthy", "work"),
+        ("broken", "missing-home"),
+        ("bad-budget", "bad-budget"),
+        ("undeclared", "removed"),
+    ] {
+        fixture.conversation(id);
+        let mut stamp =
+            AgentLifecycleObservation::new(Some(id.into()), LifecycleSignal::Registered);
+        stamp.launch.login = Some(login.parse().unwrap());
+        store
+            .append_event(&crate::EventEnvelope::agent_lifecycle(
+                fixture.paths.workspace_id.clone(),
+                "rimz-test",
+                "claude",
+                "SessionStart",
+                &stamp,
+            ))
+            .unwrap();
+    }
+    let machine = MachineConfig {
+        accounts: toml::from_str(&format!(
+            "[claude.work]\nhome = '{}'\nhistory = 'standalone'\n\
+             [claude.missing-home]\nhome = '{}'\nhistory = 'standalone'\n\
+             [claude.bad-budget]\nhome = '{}'\nhistory = 'shared'\nbudget = '5/day'\n\
+             [use]\nclaude = 'missing-room'\n",
+            work_home.display(),
+            root.path().join("no-such-dir").display(),
+            bad_budget_home.display(),
+        ))
+        .unwrap(),
+        ..Default::default()
+    };
+    let plan = fixture.inspect_with(&machine, false);
+    assert_eq!(
+        plan.preview().pane_count(),
+        1,
+        "only the healthy recorded login recovers; broken room selection does not block it: {:?}",
+        plan.planned.warnings
+    );
+    let reasons: BTreeMap<_, _> = plan
+        .preview()
+        .unresumable
+        .iter()
+        .map(|row| (row.label.clone(), row.reason.clone()))
+        .collect();
+    assert_eq!(
+        reasons.get("@broken"),
+        Some(&Some(ResumeSkipReason::AccountUnavailable)),
+        "{reasons:?}"
+    );
+    assert_eq!(
+        reasons.get("@bad-budget"),
+        Some(&Some(ResumeSkipReason::ConfigurationUnavailable)),
+        "{reasons:?}"
+    );
+    assert_eq!(
+        reasons.get("claude:wt-undeclared"),
+        Some(&Some(ResumeSkipReason::AccountUnavailable)),
+        "{reasons:?}"
+    );
+    let warnings = plan.planned.warnings.join("\n");
+    assert!(
+        warnings.contains("removed")
+            && warnings.contains("rimz accounts add claude removed")
+            && !warnings.contains("--account")
+            && !warnings.contains("accounts use"),
+        "{warnings}"
+    );
+    park_roster(&fixture.paths).unwrap();
+    let seeded = plan.settle(RebirthDisposition::RecoverKeep, "rimz-test");
+    assert_eq!(seeded.tabs().len(), 1);
+    let argv = &seeded.tabs()[0].layout.columns[0].panes[0].argv;
+    let payload = argv
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+        .unwrap();
+    let request = crate::harness::launch::decode_exec_request(
+        &argv[3],
+        None,
+        &std::fs::read_to_string(payload).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        request
+            .identity
+            .params
+            .login
+            .as_ref()
+            .map(|login| login.as_str()),
+        Some("work")
+    );
+    seeded.confirm(|_, _| Ok::<_, &str>(()));
+    let still_pending = pending(&fixture);
+    assert!(!still_pending.contains(&key("healthy")));
+    assert!(still_pending.contains(&key("broken")));
+    assert!(still_pending.contains(&key("bad-budget")));
+    assert!(still_pending.contains(&key("undeclared")));
+}
+
+#[test]
+fn rebirth_team_fresh_refill_uses_start_birth_pin_while_resumed_seat_keeps_its_stamp() {
+    let root = tempfile::tempdir().unwrap();
+    let work_home = root.path().join("claude-work");
+    let personal_home = root.path().join("claude-personal");
+    for home in [&work_home, &personal_home] {
+        std::fs::create_dir_all(home).unwrap();
+        let mut env = BTreeMap::from([("HOME".into(), root.path().display().to_string())]);
+        env.insert("CLAUDE_CONFIG_DIR".into(), home.display().to_string());
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .install_hooks(&env, Default::default())
+            .unwrap();
+    }
+    let wt = root.path().join("team-wt");
+    let fixture = Fixture::new(&[("planner-sess", &wt, true), ("reviewer-sess", &wt, true)]);
+    // Only planner has a conversation on disk; reviewer has a missing transcript so it refills fresh.
+    fixture.conversation("planner-sess");
+    fixture.stamp_team("planner-sess", &wt, "duo", "planner", "claude-plan");
+    fixture.stamp_team("reviewer-sess", &wt, "duo", "reviewer", "claude-review");
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+    for (id, missing_transcript) in [("planner-sess", false), ("reviewer-sess", true)] {
+        let mut stamp =
+            AgentLifecycleObservation::new(Some(id.into()), LifecycleSignal::Registered);
+        stamp.launch.login = Some("personal".parse().unwrap());
+        if missing_transcript {
+            stamp.transcript_path =
+                Some(fixture.project.join("missing.jsonl").display().to_string());
+        }
+        store
+            .append_event(&crate::EventEnvelope::agent_lifecycle(
+                fixture.paths.workspace_id.clone(),
+                "rimz-test",
+                "claude",
+                "SessionStart",
+                &stamp,
+            ))
+            .unwrap();
+    }
+
+    let mut machine = team_machine();
+    let base_profile = machine.agents.profiles.0["claude-plan"].clone();
+    machine
+        .agents
+        .profiles
+        .0
+        .insert("claude-review".to_owned(), base_profile);
+    machine.agents.teams.0.insert(
+        "duo".to_owned(),
+        Team {
+            keep_warm: None,
+            roles: vec![
+                RoleBinding {
+                    role: "planner".to_owned(),
+                    profile: "claude-plan".to_owned(),
+                    ..machine.agents.teams.0["forge"].roles[0].clone()
+                },
+                RoleBinding {
+                    role: "reviewer".to_owned(),
+                    profile: "claude-review".to_owned(),
+                    ..machine.agents.teams.0["forge"].roles[0].clone()
+                },
+            ],
+            leader: Some("planner".to_owned()),
+            layout: Some("planner,reviewer".to_owned()),
+            ..machine.agents.teams.0["forge"].clone()
+        },
+    );
+    machine.accounts = toml::from_str(&format!(
+        "[claude.work]\nhome = '{}'\nhistory = 'standalone'\n\
+         [claude.personal]\nhome = '{}'\nhistory = 'standalone'\n",
+        work_home.display(),
+        personal_home.display(),
+    ))
+    .unwrap();
+
+    // `rimz start --account claude=work` passes a birth pin into rebirth.
+    let birth_pin = crate::agents::RoomAccounts::from(crate::ids::RoomLogins::from([(
+        AgentKind::new_unchecked("claude"),
+        "work".parse().unwrap(),
+    )]));
+    let plan = inspect_at(
+        fixture.paths.clone(),
+        fixture.runtime.clone(),
+        Some("boot-a".to_owned()),
+        Vec::new(),
+        &fixture.project,
+        &machine,
+        Some(&birth_pin),
+        None,
+        &fixture.ambient,
+        false,
+        OWNER_EXIT_BOUND,
+    )
+    .expect("inspect");
+    assert_eq!(
+        plan.preview().pane_count(),
+        2,
+        "resumed seat and fresh refill both plan: {:?}",
+        plan.planned.warnings
+    );
+
+    // Switch the workspace record pin between preflight and allocation: the fresh
+    // refill must keep the preflighted birth pin (`work`), never reading the switch.
+    let mut record = crate::workspace::record::read(&fixture.paths.workspace_record).unwrap();
+    record.pins.insert(
+        AgentKind::new_unchecked("claude"),
+        crate::ids::LoginName::default(),
+    );
+    crate::workspace::record::write(&fixture.paths, &record).unwrap();
+
+    park_roster(&fixture.paths).unwrap();
+    let seeded = plan.settle(RebirthDisposition::RecoverKeep, "rimz-test");
+    assert_eq!(seeded.tabs().len(), 1);
+    let panes: Vec<_> = seeded.tabs()[0]
+        .layout
+        .columns
+        .iter()
+        .flat_map(|col| &col.panes)
+        .collect();
+    assert_eq!(panes.len(), 2);
+    let decode = |argv: &[String]| {
+        let payload = argv
+            .windows(2)
+            .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+            .unwrap();
+        crate::harness::launch::decode_exec_request(
+            &argv[3],
+            None,
+            &std::fs::read_to_string(payload).unwrap(),
+        )
+        .unwrap()
+    };
+    let resumed_req = decode(&panes[0].argv);
+    let fresh_req = decode(&panes[1].argv);
+    assert!(
+        matches!(&resumed_req.action, crate::harness::launch::ExecAction::Resume { session_id, .. } if session_id == "planner-sess"),
+        "{:?}",
+        resumed_req.action
+    );
+    assert_eq!(
+        resumed_req
+            .identity
+            .params
+            .login
+            .as_ref()
+            .map(|login| login.as_str()),
+        Some("personal"),
+        "resumed seat keeps its recorded standalone stamp"
+    );
+    assert!(
+        matches!(
+            &fresh_req.action,
+            crate::harness::launch::ExecAction::Launch { .. }
+        ),
+        "{:?}",
+        fresh_req.action
+    );
+    assert_eq!(
+        fresh_req
+            .identity
+            .params
+            .login
+            .as_ref()
+            .map(|login| login.as_str()),
+        Some("work"),
+        "fresh refill takes the birth pin and keeps it across a room switch before allocation"
+    );
+}
+
+#[test]
+fn rebirth_routes_recordless_session_on_its_own_account_availability() {
+    use crate::agents::account::{RateLimitCacheEntry, RateLimitsCache};
+
+    let root = tempfile::tempdir().unwrap();
+    let personal_home = root.path().join("claude-personal");
+    let work_home = root.path().join("claude-work");
+    let fixture = Fixture::new(&[("lost", root.path(), true)]);
+    fixture.conversation("lost");
+    for home in [&personal_home, &work_home] {
+        std::fs::create_dir_all(home).unwrap();
+        let mut env = fixture.ambient.clone();
+        env.insert("CLAUDE_CONFIG_DIR".to_owned(), home.display().to_string());
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .managed_integration()
+            .unwrap()
+            .install(&env, Default::default())
+            .unwrap();
+    }
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+    let mut stamp =
+        AgentLifecycleObservation::new(Some("lost".into()), LifecycleSignal::Registered);
+    stamp.launch.profile = Some("routed".into());
+    stamp.launch.login = Some("personal".parse().unwrap());
+    store
+        .append_event(&crate::EventEnvelope::agent_lifecycle(
+            fixture.paths.workspace_id.clone(),
+            "rimz-test",
+            "claude",
+            "SessionStart",
+            &stamp,
+        ))
+        .unwrap();
+    // Room selects `work` (healthy); `personal` is spent on `opus`.
+    let mut record = crate::workspace::record::read(&fixture.paths.workspace_record).unwrap();
+    record
+        .pins
+        .insert(AgentKind::new_unchecked("claude"), "work".parse().unwrap());
+    crate::workspace::record::write(&fixture.paths, &record).unwrap();
+
+    let now = Timestamp::now();
+    let reset = now + jiff::SignedDuration::from_hours(1);
+    let personal_key = crate::ids::LoginKey::new(
+        AgentKind::new_unchecked("claude"),
+        "personal".parse().unwrap(),
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &RateLimitsCache::shared_path(&fixture.runtime),
+        &RateLimitsCache {
+            entries: [(
+                personal_key.into(),
+                RateLimitCacheEntry {
+                    limits: crate::agents::AgentRateLimits {
+                        windows: vec![crate::agents::RateLimitWindow {
+                            scope: Some(crate::agents::RateLimitWindowScope {
+                                id: "model:opus".to_owned(),
+                                label: "opu".to_owned(),
+                            }),
+                            used_percentage: Some(100),
+                            duration_mins: Some(300),
+                            resets_at: Some(reset),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let defs_root = root.path().join("defs");
+    std::fs::create_dir_all(defs_root.join("agents")).unwrap();
+    std::fs::write(
+        defs_root.join("agents/claude.md"),
+        "---\ndescription: Base.\n---\nBase.",
+    )
+    .unwrap();
+    std::fs::write(
+        defs_root.join("agents/routed.md"),
+        "---\ndescription: Routed.\nagent: claude\ntier: senior\ntools: [Read]\n---\nRoute.",
+    )
+    .unwrap();
+    let tiers: crate::config::tiers::TierConfig =
+        toml::from_str("junior = []\nsenior = ['opus', 'sonnet']\n").unwrap();
+    let loaded = crate::config::definitions::load(
+        &defs_root,
+        crate::config::definitions::SkillCheck::Skip,
+        &crate::config::CommandsConfig::default(),
+        &defs_root.join("config.toml"),
+        &tiers,
+        None,
+    );
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let mut machine = MachineConfig {
+        tiers,
+        accounts: toml::from_str(&format!(
+            "[claude.work]\nhome = '{}'\n\
+             [claude.personal]\nhome = '{}'\n",
+            work_home.display(),
+            personal_home.display(),
+        ))
+        .unwrap(),
+        ..Default::default()
+    };
+    machine.agents.profiles = loaded.agent_profiles;
+
+    let plan = fixture.inspect_with(&machine, false);
+    assert_eq!(
+        plan.preview().pane_count(),
+        1,
+        "{:?}",
+        plan.planned.warnings
+    );
+    park_roster(&fixture.paths).unwrap();
+    let seeded = plan.settle(RebirthDisposition::RecoverKeep, "rimz-test");
+    let argv = &seeded.tabs()[0].layout.columns[0].panes[0].argv;
+    let payload = argv
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+        .unwrap();
+    let req = crate::harness::launch::decode_exec_request(
+        &argv[3],
+        None,
+        &std::fs::read_to_string(payload).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        req.identity.params.model.as_deref(),
+        Some("sonnet"),
+        "rebirth must route a record-less session on its stamped account's availability"
+    );
 }
 
 #[test]
 fn rebirth_skips_untrusted_hooks_with_a_user_resume_fix() {
     for (team, profile, fix) in [
         (false, None, "rimz agents resume @lost"),
-        (true, Some("codex-code"), "rimz agents codex-code"),
-        (true, Some("missing.worker"), "rimz agents codex"),
-        (true, None, "rimz agents codex"),
+        (
+            true,
+            Some("codex-code"),
+            "rimz agents forge.coder --continue",
+        ),
+        (
+            true,
+            Some("missing.worker"),
+            "rimz agents forge.coder --continue",
+        ),
+        (true, None, "rimz agents forge.coder --continue"),
     ] {
         let fixture = Fixture::new(&[]);
         let config = PathBuf::from(&fixture.ambient["HOME"]).join(".codex/config.toml");

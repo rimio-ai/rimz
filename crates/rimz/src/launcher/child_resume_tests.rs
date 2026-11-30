@@ -357,14 +357,10 @@ fn a_limit_failure_refuses_until_its_recorded_refill_on_the_same_login_when_no_w
         run
     };
     let ahead = Some(now + std::time::Duration::from_secs(2 * 3600 - 30));
-    let same = crate::agents::RoomAccounts::default();
-    let catalog = crate::agents::LoginCatalog::default();
     let refusal = limit_refusal(
         &store,
         &child,
         &failed(LimitFailureCause::RefillKnown, ahead),
-        &same,
-        &catalog,
     )
     .expect("a refill recorded ahead refuses the message");
     assert!(
@@ -379,33 +375,21 @@ fn a_limit_failure_refuses_until_its_recorded_refill_on_the_same_login_when_no_w
         ),
         failed(LimitFailureCause::RefillUnknown, None),
     ] {
-        assert_eq!(limit_refusal(&store, &child, &run, &same, &catalog), None);
+        assert_eq!(limit_refusal(&store, &child, &run), None);
     }
 
-    // On another login the run's refill names another account's quota: only that
-    // account's cache can refuse, as it did before the run carried one.
-    let room: crate::agents::RoomAccounts =
-        crate::ids::RoomLogins::from([(child.kind.clone(), "work".parse().unwrap())]).into();
-    for history in ["shared", "standalone"] {
-        let accounts = crate::agents::LoginCatalog::from_config(
-            &toml::from_str(&format!(
-                "[claude.work]\nhome = \"/srv/claude-work\"\nhistory = \"{history}\"\n"
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            limit_refusal(
-                &store,
-                &child,
-                &failed(LimitFailureCause::RefillKnown, ahead),
-                &room,
-                &accounts,
-            ),
-            None,
-            "{history}"
-        );
-    }
+    // `limit_refusal` checks only the child's own login regardless of the room's account.
+    child.login = Some("personal".parse().unwrap());
+    let refusal = limit_refusal(
+        &store,
+        &child,
+        &failed(LimitFailureCause::RefillKnown, ahead),
+    )
+    .expect("a child on a named account still checks its own recorded refill");
+    assert!(
+        refusal.starts_with("not sent: @otter's provider limit refills in 2h00m (at "),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -421,8 +405,6 @@ fn a_recorded_refill_yields_on_the_same_login_to_a_newer_available_read_or_ident
     let mut child = AgentState::stub("claude", "child", crate::agents::AgentStatus::Failed);
     child.name = Some("otter".to_owned());
     let key = child.login_key();
-    let same = crate::agents::RoomAccounts::default();
-    let catalog = crate::agents::LoginCatalog::default();
     // An available 5-hour window observed `read_secs_ago`, and a login whose identity last
     // switched `floor_secs_ago`; with `stated`, the window reads 99% (Antigravity's read of a
     // spent quota) and the failure recorded the refill its stop stated, past the hold limit; with
@@ -516,7 +498,7 @@ fn a_recorded_refill_yields_on_the_same_login_to_a_newer_available_read_or_ident
             label: None,
             refill_stated: stated,
         });
-        limit_refusal(&store, &child, &run, &same, &catalog)
+        limit_refusal(&store, &child, &run)
     };
 
     assert!(

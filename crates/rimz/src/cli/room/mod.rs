@@ -669,10 +669,12 @@ fn prepare_room(
     if let RoomEntry::Start { workspace, .. } = &entry
         && let Some(logins) = &logins
     {
-        let logins = rimz::agents::RoomLoginSet::new(
-            Some(logins.clone()),
-            Some(rimz::agents::LoginCatalog::room_view(&machine_config.accounts).0),
-            rimz::agents::ambient_env(),
+        let logins = start_folder_trust_logins(
+            workspace,
+            logins,
+            &machine_config.accounts,
+            was_live,
+            !entry.no_resume() && machine_config.resume.on_rebirth,
         );
         if let Err(error) = prompt_folder_trust(workspace, &logins, posture) {
             writeln!(crate::cli::render::err(), "rimz: folder trust: {error}")?;
@@ -934,7 +936,12 @@ fn folder_trust_offer<'a>(
                 && !dismissed.iter().any(|kind| kind == row.kind)
         })
         .collect();
-    let decline = rows.iter().map(|row| row.kind.to_owned()).collect();
+    let mut decline = Vec::new();
+    for row in &rows {
+        if !decline.iter().any(|kind| kind == row.kind) {
+            decline.push(row.kind.to_owned());
+        }
+    }
     let asks = rows.iter().any(
         |row| matches!(&row.trust, rimz::agents::FolderTrust::Undecided(gap) if gap.grant.is_ok()),
     );
@@ -957,6 +964,36 @@ fn warn_restricted_folder_trust(rows: &[rimz::agents::FolderTrustRow]) -> Result
         }
     }
     Ok(())
+}
+
+fn start_folder_trust_logins(
+    workspace: &rimz::ResolvedWorkspace,
+    logins: &rimz::agents::RoomAccounts,
+    accounts: &rimz::config::AccountsConfig,
+    was_live: bool,
+    recovering: bool,
+) -> rimz::agents::RoomLoginSet {
+    let set = rimz::agents::RoomLoginSet::new(
+        Some(logins.clone()),
+        Some(rimz::agents::LoginCatalog::room_view(accounts).0),
+        rimz::agents::ambient_env(),
+    );
+    if !was_live && !recovering {
+        return set;
+    }
+    let agents: Vec<_> = crate::cli::open_existing_store(workspace)
+        .ok()
+        .flatten()
+        .and_then(|store| store.runtime_projection(rimz::RuntimeScope::Audit).ok())
+        .map(|projection| {
+            projection
+                .agents
+                .into_iter()
+                .filter(|agent| !agent.replaced && (was_live || agent.parent_agent_id.is_none()))
+                .collect()
+        })
+        .unwrap_or_default();
+    set.with_agents(&agents)
 }
 
 fn prompt_folder_trust(
@@ -1002,10 +1039,16 @@ fn prompt_folder_trust(
         rimz::trust::dismiss_folder_trust_prompt(&workspace.project_root, &declined_kinds)?;
         return Ok(());
     }
+    let mut prompt_kinds = Vec::new();
+    for kind in &kinds {
+        if !prompt_kinds.contains(kind) {
+            prompt_kinds.push(kind.clone());
+        }
+    }
     if crate::cli::confirm_with_default(
         &format!(
             "Trust this folder for {} (their folder-trust prompts stop appearing)?",
-            kinds.join(", ")
+            prompt_kinds.join(", ")
         ),
         false,
     )? {

@@ -121,18 +121,22 @@ fn account_flag_takes_an_account_in_the_session_pool_and_refuses_others() {
          [claude.team]\nhome = \"/srv/claude-team\"\n",
     )
     .expect("accounts toml");
-    let catalog = rimz::agents::LoginCatalog::from_config(&config).expect("login catalog");
     let name = |name: &str| -> rimz::ids::LoginName { name.parse().expect("login name") };
+    let resolve = |flag: &str, resumes: bool| {
+        let target = name(flag);
+        rimz::harness::resume::relaunch_login(&agent, Some(&target), resumes, &config)
+            .map(|login| (!login.is_default()).then(|| login.name().clone()))
+            .map_err(|error| match error {
+                rimz::harness::resume::RelaunchLoginErr::Mismatch(mismatch) => {
+                    anyhow::anyhow!("restart refused: {mismatch}")
+                }
+                other => other.into(),
+            })
+    };
 
-    assert_eq!(
-        flag_login(&agent, &name("team"), true, &config, &catalog).unwrap(),
-        Some(name("team"))
-    );
-    assert_eq!(
-        flag_login(&agent, &name("default"), true, &config, &catalog).unwrap(),
-        None
-    );
-    let err = flag_login(&agent, &name("work"), true, &config, &catalog).unwrap_err();
+    assert_eq!(resolve("team", true).unwrap(), Some(name("team")));
+    assert_eq!(resolve("default", true).unwrap(), None);
+    let err = resolve("work", true).unwrap_err();
     assert_eq!(
         err.to_string(),
         "restart refused: @x's session belongs to claude account `personal`, and `work` keeps \
@@ -141,11 +145,8 @@ fn account_flag_takes_an_account_in_the_session_pool_and_refuses_others() {
     );
     assert!(!err.to_string().contains("accounts use"));
     // A fresh fallback resumes nothing, so the pool does not bind it.
-    assert_eq!(
-        flag_login(&agent, &name("work"), false, &config, &catalog).unwrap(),
-        Some(name("work"))
-    );
-    let unknown = flag_login(&agent, &name("nobody"), true, &config, &catalog).unwrap_err();
+    assert_eq!(resolve("work", false).unwrap(), Some(name("work")));
+    let unknown = resolve("nobody", true).unwrap_err();
     assert_eq!(
         unknown.to_string(),
         rimz::agents::session_login(&agent.kind, Some(&name("nobody")), &config)
@@ -155,71 +156,221 @@ fn account_flag_takes_an_account_in_the_session_pool_and_refuses_others() {
 }
 
 #[test]
-fn relaunch_refuses_a_session_from_another_account_and_reopens_its_own() {
+fn relaunch_keeps_the_sessions_own_account_and_refuses_an_undeclared_one() {
     let agent = AgentState {
         login: Some("personal".parse().expect("login name")),
         name: Some("x".to_owned()),
         ..rimz::testkit::agent_state("claude", "session-1", jiff::Timestamp::now())
     };
-    let room = |name: &str| {
-        rimz::agents::RoomAccounts::from(rimz::ids::RoomLogins::from([(
-            rimz::ids::AgentKind::new_unchecked("claude"),
-            name.parse().expect("login name"),
-        )]))
-    };
-
-    let accounts = |work_history: &str| {
-        rimz::agents::LoginCatalog::from_config(
-            &toml::from_str(&format!(
-                "[claude.work]\nhome = \"/srv/claude-work\"\nhistory = \"{work_history}\"\n\
-                 [claude.personal]\nhome = \"/srv/claude-personal\"\n"
-            ))
-            .expect("accounts toml"),
-        )
-        .expect("login catalog")
+    let accounts = |work_history: &str| -> rimz::config::AccountsConfig {
+        toml::from_str(&format!(
+            "[claude.work]\nhome = \"/srv/claude-work\"\nhistory = \"{work_history}\"\n\
+             [claude.personal]\nhome = \"/srv/claude-personal\"\n"
+        ))
+        .expect("accounts toml")
     };
     let standalone = accounts("standalone");
+    let shared = accounts("shared");
 
-    let err = relaunch_action(&agent, &room("work"), &standalone, Path::new("/repo")).unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "@x's session belongs to claude account `personal`; this room now launches claude \
-         on `work`. Run `rimz accounts use claude personal` to resume it, then switch \
-         back."
+    // Standalone or shared, switching the room leaves the session on its own recorded account.
+    for (label, cfg) in [("standalone", &standalone), ("shared", &shared)] {
+        let (action, provider_login, _) = relaunch_action(&agent, cfg, Path::new("/repo"))
+            .unwrap_or_else(|err| panic!("{label}: {err}"));
+        let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+        assert_eq!(login, Some("personal".parse().expect("login name")));
+        let request = relaunch_request(&agent, &ResumePosture::default(), action, login, None);
+        let dir = tempfile::tempdir().unwrap();
+        rimz::harness::launch_plan::testkit::assert_claude_stamped_home(
+            &request,
+            dir.path(),
+            Some("personal"),
+        );
+    }
+
+    // An undeclared recorded account refuses naming the account and fix, without `--account`.
+    let gone = AgentState {
+        login: Some("removed".parse().expect("login name")),
+        ..agent
+    };
+    let err = relaunch_action(&gone, &standalone, Path::new("/repo")).unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("removed")
+            && text.contains("rimz accounts add claude removed")
+            && !text.contains("--account")
+            && !text.contains("accounts use"),
+        "{text}"
     );
+}
 
-    // Resume and fresh alike: a pooled relaunch runs under the room's account.
-    let (action, login, _) = relaunch_action(
-        &agent,
-        &room("work"),
-        &accounts("shared"),
-        Path::new("/repo"),
-    )
-    .expect("pooled relaunch");
-    assert_eq!(login, Some("work".parse().expect("login name")));
-    let request = relaunch_request(&agent, &ResumePosture::default(), action, login, None);
-    assert_eq!(
-        request.identity.params.login,
-        Some("work".parse().expect("login name"))
-    );
-    let (_, login, _) = relaunch_action(
-        &agent,
-        &room("default"),
-        &accounts("shared"),
-        Path::new("/repo"),
-    )
-    .expect("pooled relaunch on the default account");
-    assert_eq!(login, None);
-
-    let (action, login, _) =
-        relaunch_action(&agent, &room("personal"), &standalone, Path::new("/repo"))
-            .expect("same-account relaunch");
-    let request = relaunch_request(&agent, &ResumePosture::default(), action, login, None);
+#[test]
+fn restart_account_move_hint_appears_only_when_the_restart_can_move_accounts() {
     let dir = tempfile::tempdir().unwrap();
-    rimz::harness::launch_plan::testkit::assert_claude_stamped_home(
-        &request,
-        dir.path(),
-        Some("personal"),
+    let workspace_id = rimz::WorkspaceId::from_project_root(dir.path());
+    let runtime = rimz::RuntimePaths::under(workspace_id, &dir.path().join("rt")).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let now = jiff::Timestamp::now();
+    let config: rimz::config::AccountsConfig = toml::from_str(
+        "[claude.work]\nhome = \"/srv/claude-work\"\nhistory = \"standalone\"\n\
+         [claude.personal]\nhome = \"/srv/claude-personal\"\n",
+    )
+    .unwrap();
+    let kind = rimz::ids::AgentKind::new_unchecked("claude");
+    let shared_login =
+        rimz::agents::session_login(&kind, Some(&"personal".parse().unwrap()), &config).unwrap();
+    let standalone_login =
+        rimz::agents::session_login(&kind, Some(&"work".parse().unwrap()), &config).unwrap();
+
+    let base = anyhow::anyhow!("RimZ hooks are missing for claude account `personal`");
+    let movable = rimz::harness::resume::with_account_move_hint(
+        anyhow::anyhow!("{base}"),
+        rimz::harness::resume::account_move_hint(&shared_login, true, &config),
+    )
+    .to_string();
+    assert!(
+        movable.contains("or pass `--account <other>` to run it on another account"),
+        "{movable}"
+    );
+    let fixed = rimz::harness::resume::with_account_move_hint(
+        base,
+        rimz::harness::resume::account_move_hint(&standalone_login, true, &config),
+    )
+    .to_string();
+    assert!(!fixed.contains("--account"), "{fixed}");
+
+    let spent_window = rimz::agents::RateLimitWindow {
+        used_percentage: Some(100),
+        resets_at: Some(now + std::time::Duration::from_secs(3600)),
+        duration_mins: Some(300),
+        observed_at: Some(now),
+        ..Default::default()
+    };
+    let mut entries = std::collections::BTreeMap::new();
+    for login in [&shared_login, &standalone_login] {
+        entries.insert(
+            login.key().into(),
+            rimz::agents::account::RateLimitCacheEntry {
+                limits: rimz::agents::AgentRateLimits {
+                    windows: vec![spent_window.clone()],
+                },
+                ..Default::default()
+            },
+        );
+    }
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &rimz::agents::account::RateLimitsCache::shared_path(&runtime),
+        &rimz::agents::account::RateLimitsCache {
+            entries,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let agent = AgentState {
+        name: Some("coder".to_owned()),
+        ..rimz::testkit::agent_state("claude", "session-1", now)
+    };
+    let auto_redeem = rimz::config::AutoRedeemConfig::default();
+
+    let shared_err = refuse_spent(&runtime, &agent, &shared_login, &config, &auto_redeem, now)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        shared_err.contains("pass `--account <other>`") && shared_err.contains("`--no-continue`"),
+        "{shared_err}"
+    );
+    let standalone_err = refuse_spent(
+        &runtime,
+        &agent,
+        &standalone_login,
+        &config,
+        &auto_redeem,
+        now,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        !standalone_err.contains("--account") && standalone_err.contains("`--no-continue`"),
+        "{standalone_err}"
+    );
+
+    // Shared predicate: never offers `--account <other>` for providers with no named accounts,
+    // or when no other account of the kind can take the launch.
+    let empty_accounts = rimz::config::AccountsConfig::default();
+    for kind_name in ["opencode", "gemini", "claude"] {
+        let kind = rimz::ids::AgentKind::new_unchecked(kind_name);
+        let default_login = rimz::agents::session_login(&kind, None, &empty_accounts).unwrap();
+        for resumes in [false, true] {
+            assert_eq!(
+                rimz::harness::resume::account_move_hint(&default_login, resumes, &empty_accounts),
+                None,
+                "{kind_name} resumes={resumes} with no named accounts"
+            );
+        }
+    }
+    let opencode = rimz::ids::AgentKind::new_unchecked("opencode");
+    let opencode_login = rimz::agents::session_login(&opencode, None, &config).unwrap();
+    let opencode_agent = AgentState {
+        name: Some("coder".to_owned()),
+        ..rimz::testkit::agent_state("opencode", "session-2", now)
+    };
+    let mut entries = std::collections::BTreeMap::new();
+    entries.insert(
+        opencode_login.key().into(),
+        rimz::agents::account::RateLimitCacheEntry {
+            limits: rimz::agents::AgentRateLimits {
+                windows: vec![spent_window],
+            },
+            ..Default::default()
+        },
+    );
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &rimz::agents::account::RateLimitsCache::shared_path(&runtime),
+        &rimz::agents::account::RateLimitsCache {
+            entries,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let opencode_err = refuse_spent(
+        &runtime,
+        &opencode_agent,
+        &opencode_login,
+        &config,
+        &auto_redeem,
+        now,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        !opencode_err.contains("--account") && opencode_err.contains("`--no-continue`"),
+        "opencode has no named accounts: {opencode_err}"
+    );
+    let standalone_only: rimz::config::AccountsConfig =
+        toml::from_str("[claude.work]\nhome = \"/srv/claude-work\"\nhistory = \"standalone\"\n")
+            .unwrap();
+    let claude_default = rimz::agents::session_login(&kind, None, &standalone_only).unwrap();
+    assert_eq!(
+        rimz::harness::resume::account_move_hint(&claude_default, true, &standalone_only),
+        None,
+        "resumed default cannot move when only a standalone named account exists"
+    );
+    assert!(
+        rimz::harness::resume::account_move_hint(&claude_default, false, &standalone_only)
+            .is_some(),
+        "fresh default can move when a standalone named account exists"
+    );
+    assert!(
+        rimz::harness::resume::account_move_hint(&shared_login, true, &config).is_some(),
+        "resumed shared account can move to default"
+    );
+    assert_eq!(
+        rimz::harness::resume::account_move_hint(&standalone_login, true, &config),
+        None,
+        "resumed standalone account cannot move"
+    );
+    assert!(
+        rimz::harness::resume::account_move_hint(&standalone_login, false, &config).is_some(),
+        "fresh launch on standalone account can move to another declared account"
     );
 }
 
