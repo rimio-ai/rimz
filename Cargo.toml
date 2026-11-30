@@ -6,9 +6,11 @@ resolver = "2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/rimio-ai/rimz"
-# True floor for the current source: store locking uses `std::fs::File` locking,
-# stable since Rust 1.89. Verify with `cargo +1.89 check --locked`.
-rust-version = "1.89"
+# Floor for the current lock on Linux: notify 9.0.0 and notify-types 2.3.1 declare
+# Rust 1.91, above the source's own floor (std `File` locking, stable since 1.89).
+# macOS builds also compile sysinfo 0.40, which declares 1.95. Verify with
+# `cargo +1.91 check --locked`.
+rust-version = "1.91"
 version = "0.4.3"
 
 [workspace.lints.clippy]

@@ -4,7 +4,7 @@ The toolchain a build needs, the compile cache, contributor installs, target pru
 
 ## Toolchain
 
-Rust 1.97.1 is pinned exactly in `rust-toolchain.toml`. The workspace is edition 2024 and declares Rust 1.89 as its installable-crate floor. rustup provisions everything below from the pin, and `ci/Dockerfile` installs the CI toolchain from that same file.
+Rust 1.97.1 is pinned exactly in `rust-toolchain.toml`. The workspace is edition 2024 and declares Rust 1.91 as its installable-crate floor. rustup provisions everything below from the pin, and `ci/Dockerfile` installs the CI toolchain from that same file.
 
 - Components: `rustfmt`, `clippy`, `llvm-tools-preview`, `rust-analyzer`.
 - Targets: `wasm32-wasip1` (the Zellij presence plugin), `aarch64-apple-darwin` and `x86_64-apple-darwin` (the [release cross-builds](#release-packaging)), and `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` (CI's [cross-target type-checks](./running-gates.md#cross-target-checks)).
