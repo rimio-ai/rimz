@@ -808,10 +808,11 @@ pub enum LspVerb {
     Symbols,
     Find,
     Show,
+    Check,
 }
 
 impl LspVerb {
-    const ALL: [LspVerb; 9] = [
+    const ALL: [LspVerb; 10] = [
         Self::Def,
         Self::Hover,
         Self::Refs,
@@ -821,6 +822,7 @@ impl LspVerb {
         Self::Symbols,
         Self::Find,
         Self::Show,
+        Self::Check,
     ];
 
     fn as_str(self) -> &'static str {
@@ -834,6 +836,7 @@ impl LspVerb {
             Self::Symbols => "symbols",
             Self::Find => "find",
             Self::Show => "show",
+            Self::Check => "check",
         }
     }
 }
@@ -856,6 +859,9 @@ pub struct LspArgs {
     /// Print the full body of a large item (`show`).
     #[serde(default)]
     pub full: bool,
+    /// Rewrite drifted paths and line hints in place (`check`).
+    #[serde(default)]
+    pub fix: bool,
     /// Checkout directory; defaults to yours.
     pub cwd: Option<PathBuf>,
 }
@@ -878,6 +884,7 @@ impl ToolArgs for LspArgs {
             ("external", self.external, listing),
             ("no_tests", self.no_tests, references),
             ("full", self.full, verb == LspVerb::Show),
+            ("fix", self.fix, verb == LspVerb::Check),
         ]
         .into_iter()
         .find(|(_, given, taken)| *given && !*taken)
@@ -926,11 +933,6 @@ impl Booked for ShellArgs {
     }
 
     fn booking_refusal(&self) -> Option<String> {
-        if self.on.is_some() {
-            return Some(
-                "`arguments.on`: a scheduled command always reports its outcome".to_owned(),
-            );
-        }
         Shell::from(self.clone()).booking_refusal()
     }
 }
@@ -1239,6 +1241,8 @@ struct ScheduleArgs {
     /// Repeating triggers only: policy during a live fire (`skip` default; `allow` for `agent`
     /// only).
     pub overlap: Option<ScheduleOverlap>,
+    /// Message you only on this fire outcome (default either).
+    pub on: Option<On>,
 }
 
 impl From<ScheduleArgs> for Schedule {
@@ -1253,7 +1257,7 @@ impl From<ScheduleArgs> for Schedule {
             repeat: args.repeat,
             worktree: args.worktree,
             overlap: args.overlap,
-            on: None,
+            on: args.on,
             max_strikes: None,
         }
     }

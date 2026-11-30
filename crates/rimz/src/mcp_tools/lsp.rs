@@ -1,7 +1,10 @@
 //! `lsp`: the job of `rimz lsp <verb>`, answered with the text the command
 //! prints.
 
+use std::path::PathBuf;
+
 use super::Tools;
+use crate::lsp::check::Mode;
 use crate::lsp::invoke::{self, QueryContext};
 use crate::lsp::query::{ListOptions, Scope, Verb};
 use crate::mcp::catalog::{LspArgs, LspVerb};
@@ -23,6 +26,11 @@ pub(super) fn run(tools: &Tools, args: &LspArgs) -> Result<Answer, Failure> {
                 Some(error) => Err(Failure::new(error)),
                 None => Ok(Answer::Text(shown.text)),
             };
+        }
+        LspVerb::Check => {
+            let files: Vec<PathBuf> = args.targets.iter().map(PathBuf::from).collect();
+            let mode = if args.fix { Mode::Fix } else { Mode::Check };
+            invoke::check(&context, &files, false, mode, emit)?
         }
         verb => invoke::query(
             &context,
@@ -49,7 +57,7 @@ fn query_verb(verb: LspVerb) -> Verb {
         LspVerb::Callees => Verb::Callees,
         LspVerb::Impl => Verb::Impl,
         LspVerb::Symbols => Verb::Symbols,
-        LspVerb::Find | LspVerb::Show => Verb::Find,
+        LspVerb::Find | LspVerb::Show | LspVerb::Check => Verb::Find,
     }
 }
 
