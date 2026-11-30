@@ -1665,6 +1665,37 @@ fn launch_availability_judges_the_pinned_account_not_the_rooms() {
         Some(TierSkipReason::LoggedOut)
     );
 
+    // `read_for` reads the room default and each requested login independently.
+    publish(&work, &room);
+    let multi = LaunchAvailability::read_for(&runtime, &state, &config, now, [work.clone()]);
+    assert_eq!(
+        multi.unavailable_for("codex", None, "astra"),
+        Some(TierSkipReason::LoggedOut),
+        "room default stays logged out"
+    );
+    assert_eq!(
+        multi.unavailable_for("codex", Some(&work.name), "astra"),
+        Some(TierSkipReason::Exhausted { until: Some(reset) }),
+        "requested named login carries its own spent facts"
+    );
+    publish(&room, &work);
+    let flipped = LaunchAvailability::read_for(&runtime, &state, &config, now, [work.clone()]);
+    assert_eq!(
+        flipped.unavailable_for("codex", None, "astra"),
+        Some(TierSkipReason::Exhausted { until: Some(reset) }),
+        "room default carries its own spent facts"
+    );
+    assert_eq!(
+        flipped.unavailable_for("codex", Some(&work.name), "astra"),
+        Some(TierSkipReason::LoggedOut),
+        "named login carries its own logged-out facts"
+    );
+    assert_eq!(
+        flipped.unavailable_for("codex", Some(&"undeclared".parse().unwrap()), "astra"),
+        None,
+        "an undeclared login contributes no facts"
+    );
+
     // A logout probed while the kind had a live agent keeps the CLI version;
     // the recorded outcome, not the account's presence, is what skips it.
     let version_only = |login| ProviderRecord {

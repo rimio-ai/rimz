@@ -7,7 +7,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::agents::{self, AgentState, IdleStop, LoginCatalog};
+use crate::agents::{self, AgentState, IdleStop};
 use crate::config::MachineConfig;
 use crate::config::effective::ProfileScope;
 use crate::harness::ancestry::{LaunchFocus, resolve_caller, resolve_launch_caller};
@@ -386,20 +386,19 @@ fn launch_replacement(
         .map_err(MoltErr::other)?;
     crate::harness::launch::preflight_agent_kind(&workspace.project_root, kind.as_str(), &cwd)
         .map_err(MoltErr::other)?;
-    let logins = agents::room_accounts(
-        &store.paths().workspace_record,
-        Some(&workspace.project_root),
-        machine,
-    )
-    .map_err(MoltErr::other)?;
-    let catalog = LoginCatalog::room_view(&machine.accounts).0;
-    let login = if alias.is_some() {
-        Some(logins.name(&kind).map_err(MoltErr::other)?)
-    } else {
-        crate::harness::resume::relaunch_login(source, &logins, &catalog).map_err(MoltErr::other)?
-    };
-    let provider_login =
-        agents::session_login(&kind, login.as_ref(), &machine.accounts).map_err(MoltErr::other)?;
+    let provider_login = molt_login(
+        source,
+        &kind,
+        || {
+            agents::room_accounts(
+                &store.paths().workspace_record,
+                Some(&workspace.project_root),
+                machine,
+            )
+        },
+        &machine.accounts,
+    )?;
+    let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
     if let Some(notice) = trust::preflight_hooks(
         provider_login.health(&agents::ambient_env()),
         || Some(trust::Unattended::Agent),
@@ -659,6 +658,23 @@ fn replacement_posture(
             degraded: None,
         },
     ))
+}
+
+/// The account a molt launches its replacement under: cross-kind swaps take the
+/// room's account for the replacement kind; same-kind swaps stay on the source
+/// agent's recorded account, whether or not `--agent` was passed.
+fn molt_login(
+    source: &AgentState,
+    replacement_kind: &AgentKind,
+    room: impl FnOnce() -> std::result::Result<agents::RoomAccounts, agents::RoomLoginErr>,
+    accounts: &crate::config::AccountsConfig,
+) -> Result<agents::ProviderLogin> {
+    if replacement_kind != &source.kind {
+        return room()
+            .and_then(|logins| logins.login(replacement_kind, accounts))
+            .map_err(MoltErr::other);
+    }
+    crate::harness::resume::relaunch_login(source, None, false, accounts).map_err(MoltErr::other)
 }
 
 fn molt_request(

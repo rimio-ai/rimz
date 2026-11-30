@@ -214,7 +214,6 @@ pub(in crate::cli) fn restart_resolved(
         &cwd,
     )?;
 
-    let catalog = rimz::agents::machine_login_catalog();
     let flag_account = restart
         .as_ref()
         .and_then(|restart| restart.account.as_ref());
@@ -225,26 +224,27 @@ pub(in crate::cli) fn restart_resolved(
             .launch
             .validate_fresh_agent_file_lists(&agent.kind)?;
     }
-    let login = match flag_account {
-        Some(account) => flag_login(
-            agent,
-            account,
+    let provider_login = rimz::harness::resume::relaunch_login(
+        agent,
+        flag_account,
+        fresh_reason.is_none(),
+        &machine_config.accounts,
+    )
+    .map_err(|error| match error {
+        rimz::harness::resume::RelaunchLoginErr::Mismatch(mismatch) => {
+            anyhow::anyhow!("restart refused: {mismatch}")
+        }
+        other => other.into(),
+    })?;
+    let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+    let account_hint = restart.as_ref().and_then(|_| {
+        rimz::harness::resume::account_move_hint(
+            &provider_login,
             fresh_reason.is_none(),
             &machine_config.accounts,
-            &catalog,
-        )?,
-        None => {
-            let logins = rimz::agents::room_accounts(
-                &store.paths().workspace_record,
-                Some(&workspace.project_root),
-                &rimz::config::MachineConfig::load_lenient(),
-            )?;
-            rimz::harness::resume::relaunch_login(agent, &logins, &catalog)?
-        }
-    };
-    let provider_login =
-        rimz::agents::session_login(&agent.kind, login.as_ref(), &machine_config.accounts)?;
-    crate::cli::launch_interaction::preflight_hooks(
+        )
+    });
+    if let Err(err) = crate::cli::launch_interaction::preflight_hooks(
         provider_login.health(&rimz::agents::ambient_env()),
         hook_unattended,
         || {
@@ -256,7 +256,12 @@ pub(in crate::cli) fn restart_resolved(
         },
         &mut Default::default(),
         &mut crate::cli::render::err(),
-    )?;
+    ) {
+        return Err(rimz::harness::resume::with_account_move_hint(
+            err,
+            account_hint,
+        ));
+    }
     // Where the agent is once its login's hooks pass, before the folder-trust and process
     // preflights; the swap replaces this pane, checked again once the preflights are done.
     let mut notices = Vec::new();
@@ -320,7 +325,8 @@ pub(in crate::cli) fn restart_resolved(
         refuse_spent(
             store.runtime_paths(),
             agent,
-            login.as_ref(),
+            &provider_login,
+            &machine_config.accounts,
             &machine_config.harness.auto_redeem,
             jiff::Timestamp::now(),
         )?;
@@ -358,11 +364,7 @@ pub(in crate::cli) fn restart_resolved(
     // guarded by `hosting_after_bind`.
     find_replaced_pane(ctx, agent, &old_pane)?;
     let mut request = fresh_launch_request(agent, cell, posture.launch.mode)?;
-    request.login = match (fresh_reason, flag_account) {
-        (Some(_), None) => request.login,
-        (Some(_), Some(account)) => rimz::store::writer::LaunchLogin::Pinned(account.clone()),
-        (None, _) => rimz::store::writer::LaunchLogin::Pinned(login.clone().unwrap_or_default()),
-    };
+    request.login = rimz::store::writer::LaunchLogin::Pinned(provider_login.name().clone());
     let action = match (action, fresh_reason) {
         // A team restart briefs nobody: the member its board wakes takes its stage notice.
         (ExecAction::Launch { extra_args, .. }, Some(_)) if restart.is_some() => {
@@ -497,35 +499,6 @@ fn warn_after_bound(undone: &str, result: Result<()>) {
     }
 }
 
-/// The login `--account` names: an account of the agent's own kind and, when the session
-/// resumes, one in its history pool. The room's selection is neither read nor written.
-fn flag_login(
-    agent: &AgentState,
-    account: &rimz::ids::LoginName,
-    resumes: bool,
-    accounts: &rimz::config::AccountsConfig,
-    catalog: &rimz::agents::LoginCatalog,
-) -> Result<Option<rimz::ids::LoginName>> {
-    rimz::agents::session_login(&agent.kind, Some(account), accounts)?;
-    let session = agent.login.clone().unwrap_or_default();
-    let pool = |name: &rimz::ids::LoginName| {
-        catalog.pool(&rimz::ids::LoginKey {
-            kind: agent.kind.clone(),
-            name: name.clone(),
-        })
-    };
-    if resumes && pool(&session) != pool(account) {
-        bail!(
-            "restart refused: {}'s session belongs to {} account `{session}`, and `{account}` \
-             keeps its history apart, so the session cannot resume there; pass an account that \
-             shares `{session}`'s history, or `{session}` itself",
-            handle(agent),
-            agent.kind
-        );
-    }
-    Ok((!account.is_default()).then(|| account.clone()))
-}
-
 /// Whether the agent was stopped mid-turn: its row, with context folded, displays as running,
 /// paused, or blocked on its own prompt.
 fn interrupted(agent: &AgentState, now: jiff::Timestamp) -> bool {
@@ -542,20 +515,22 @@ fn interrupted(agent: &AgentState, now: jiff::Timestamp) -> bool {
 fn refuse_spent(
     runtime: &rimz::RuntimePaths,
     agent: &AgentState,
-    login: Option<&rimz::ids::LoginName>,
+    login: &rimz::agents::ProviderLogin,
+    accounts: &rimz::config::AccountsConfig,
     config: &rimz::config::AutoRedeemConfig,
     now: jiff::Timestamp,
 ) -> Result<()> {
-    let key = rimz::ids::LoginKey {
-        kind: agent.kind.clone(),
-        name: login.cloned().unwrap_or_default(),
-    };
+    let key = login.key();
     let model = agent.model.as_deref();
     if rimz::harness::spend_ladder::SpendFacts::read(runtime, &key, now).step(config, model, now)
         != rimz::harness::spend_ladder::SpendStep::Spent
     {
         return Ok(());
     }
+    let fix = match rimz::harness::resume::account_move_hint(login, true, accounts) {
+        Some(action) => format!("{action}, or `--no-continue` to reopen it at rest"),
+        None => "pass `--no-continue` to reopen it at rest".to_owned(),
+    };
     let capacity = rimz::agents::account::ProviderCapacity::read(runtime, &key);
     if let Some(model) = model
         && capacity
@@ -564,8 +539,7 @@ fn refuse_spent(
     {
         bail!(
             "restart refused: the provider refuses {} on {} account `{}`, so the continue for \
-             {}'s interrupted turn would stop again; pass `--account <other>` to run it on \
-             another account, or `--no-continue` to reopen it at rest",
+             {}'s interrupted turn would stop again; {fix}",
             rimz::agents::model_display::display_model_for_kind(model, Some(key.kind.as_str())),
             key.kind,
             key.name,
@@ -582,8 +556,7 @@ fn refuse_spent(
         });
     bail!(
         "restart refused: {} account `{}` is spent{reset}, so the continue for {}'s interrupted \
-         turn would stop again; pass `--account <other>` to run it on another account, or \
-         `--no-continue` to reopen it at rest",
+         turn would stop again; {fix}",
         key.kind,
         key.name,
         handle(agent),

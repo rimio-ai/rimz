@@ -239,7 +239,7 @@ fn fresh_lane_refusal_explains_each_failed_team() {
         .current_root("/lane")
         .fresh()
         .restore(|| {
-            LaneRestoreConfig::load(&machine, root.path(), |_, _| None).map_err(|error| {
+            LaneRestoreConfig::load(&machine, root.path(), |_, _, _| None).map_err(|error| {
                 LaneResumeError::RestoreConfig {
                     message: error.to_string(),
                 }
@@ -1674,44 +1674,69 @@ fn recovery_plan_sorts_equal_freshness_by_label() {
 }
 
 #[test]
-fn lane_refuses_a_closed_member_from_another_account() {
+fn lane_keeps_a_closed_members_standalone_account_and_refuses_an_undeclared_one() {
     let agents = [AgentState {
         name: Some("x".to_owned()),
+        login: Some("personal".parse().expect("login name")),
         ..agent("claude", "closed", "/lane", 1)
     }];
-    let room = claude_room("work");
     let standalone = claude_accounts("standalone");
 
-    let error = LaneCase::new(LaneResumeSelector::Current, &agents)
+    let action = LaneCase::new(LaneResumeSelector::Current, &agents)
         .current_root("/lane")
-        .logins(&room)
-        .catalog(&standalone)
+        .accounts(&standalone)
+        .run()
+        .expect("a closed member resumes on its own standalone account");
+
+    let LaneResumeAction::RestoreClosed { plan, .. } = action else {
+        panic!("expected closed lane restore");
+    };
+    let RecoveryEntry::Flat(tab) = &plan.recovery.entries[0] else {
+        panic!("expected flat tab");
+    };
+    let request = decode_exec_request(&first_argv(&tab.tab));
+    assert_eq!(
+        request.identity.params.login,
+        Some("personal".parse().expect("login name"))
+    );
+
+    let undeclared = [AgentState {
+        name: Some("x".to_owned()),
+        login: Some("removed".parse().expect("login name")),
+        ..agent("claude", "closed", "/lane", 1)
+    }];
+    let error = LaneCase::new(LaneResumeSelector::Current, &undeclared)
+        .current_root("/lane")
+        .accounts(&standalone)
         .run()
         .unwrap_err();
-
-    assert_eq!(
-        error.to_string(),
-        "@x's session belongs to claude account `default`; this room now launches claude on \
-         `work`. Run `rimz accounts use claude default` to resume it, then switch back."
+    let text = error.to_string();
+    assert!(
+        text.contains("removed")
+            && text.contains("rimz accounts add claude removed")
+            && !text.contains("--account")
+            && !text.contains("accounts use"),
+        "{text}"
     );
 }
 
 #[test]
-fn lane_resumes_a_pooled_member_under_the_rooms_account() {
+fn lane_split_keeps_a_shared_pool_members_own_account() {
     let agents = [
-        agent("claude", "closed", "/lane", 1),
+        AgentState {
+            login: Some("personal".parse().expect("login name")),
+            ..agent("claude", "closed", "/lane", 1)
+        },
         AgentState {
             pane: Some(PaneRef::from_id(pane_id("live-pane"))),
             ..agent("claude", "live", "/lane", 2)
         },
     ];
-    let room = claude_room("work");
     let shared = claude_accounts("shared");
 
     let action = LaneCase::new(LaneResumeSelector::Current, &agents)
         .current_root("/lane")
-        .logins(&room)
-        .catalog(&shared)
+        .accounts(&shared)
         .liveness(|agent| {
             if agent.agent_id.as_str() == "live" {
                 AgentLiveness::Live { pid: 7 }
@@ -1732,7 +1757,7 @@ fn lane_resumes_a_pooled_member_under_the_rooms_account() {
     ));
     assert_eq!(
         request.identity.params.login,
-        Some("work".parse().expect("login name"))
+        Some("personal".parse().expect("login name"))
     );
 }
 
@@ -1785,5 +1810,156 @@ fn lane_scope_check_agrees_with_resume_and_names_known_lanes() {
             "#docs".to_owned(),
             "#review".to_owned()
         ])
+    );
+}
+
+#[test]
+fn agents_needing_preflight_excludes_other_lanes_and_discovered_collisions() {
+    let other_lane = agent("claude", "shared-id", "/other", 1);
+    let this_lane = agent("claude", "local-id", "/lane", 2);
+    let agents = [other_lane.clone(), this_lane];
+
+    // Recorded lane restore returns only the restored row in this lane.
+    let recorded = LaneCase::new(LaneResumeSelector::Current, &agents)
+        .current_root("/lane")
+        .run()
+        .expect("recorded lane restore");
+    let preflight = recorded.agents_needing_preflight(&agents);
+    assert_eq!(
+        preflight
+            .iter()
+            .map(|agent| agent.agent_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["local-id"]
+    );
+
+    // Discovered lane restore returns no recorded rows even if another lane holds the same id.
+    let worktrees = [lane_worktree("docs", "docs")];
+    let discovered = LaneCase::new(
+        LaneResumeSelector::Scope("docs".into()),
+        std::slice::from_ref(&other_lane),
+    )
+    .worktrees(&worktrees)
+    .discover(|_| vec![local_session("claude", "shared-id", 1, 2)])
+    .run()
+    .expect("discovered lane restore");
+    assert!(
+        discovered
+            .agents_needing_preflight(std::slice::from_ref(&other_lane))
+            .is_empty(),
+        "discovered lane preflight uses discovered_logins, not another lane's recorded row"
+    );
+}
+
+#[test]
+fn lane_restore_routes_recordless_session_on_its_own_account_availability() {
+    use crate::agents::TierSkipReason;
+
+    let tiers: crate::config::tiers::TierConfig =
+        toml::from_str("junior = []\nsenior = ['opus', 'sonnet']\n").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("agents")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/claude.md"),
+        "---\ndescription: Base.\n---\nBase.",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("agents/routed.md"),
+        "---\ndescription: Routed.\nagent: claude\ntier: senior\ntools: [Read]\n---\nRoute.",
+    )
+    .unwrap();
+    let loaded = crate::config::definitions::load(
+        dir.path(),
+        crate::config::definitions::SkillCheck::Skip,
+        &crate::config::CommandsConfig::default(),
+        &dir.path().join("config.toml"),
+        &tiers,
+        None,
+    );
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let profiles = loaded.agent_profiles;
+    let personal: LoginName = "personal".parse().unwrap();
+    let accounts: AccountsConfig =
+        toml::from_str("[claude.personal]\nhome = '/srv/claude-personal'\n").unwrap();
+    let mut member = agent("claude", "sess-1", "/lane", 1);
+    member.profile = Some("routed".into());
+    member.login = Some(personal.clone());
+    let personal_for_closure = personal.clone();
+    let selection =
+        crate::config::Selection::new(&tiers).availability_by_login(move |kind, login, model| {
+            (kind == "claude" && login == Some(&personal_for_closure) && model == "opus")
+                .then_some(TierSkipReason::Exhausted { until: None })
+        });
+    let action = LaneCase::new(LaneResumeSelector::Current, std::slice::from_ref(&member))
+        .current_root("/lane")
+        .accounts(&accounts)
+        .restore(|| {
+            Ok(LaneRestoreConfig {
+                teams: TeamsConfig::default(),
+                profiles: profiles.clone(),
+                subagent_profiles: ProfilesConfig::default(),
+                commands: CommandsConfig::default(),
+                selection: selection.clone(),
+                failed_definitions: BTreeMap::new(),
+            })
+        })
+        .run()
+        .expect("lane restore should succeed");
+    let LaneResumeAction::RestoreClosed { plan, .. } = action else {
+        panic!("expected RestoreClosed, got {action:?}");
+    };
+    let RecoveryEntry::Flat(tab) = &plan.recovery.entries[0] else {
+        panic!("expected Flat recovery entry");
+    };
+    let req = decode_exec_request(&tab.tab.layout.columns[0].panes[0].argv);
+    assert_eq!(
+        req.identity.params.model.as_deref(),
+        Some("sonnet"),
+        "record-less session must route on its stamped account's availability, not the room's"
+    );
+}
+
+#[test]
+fn discovered_lane_refuses_undeclared_recorded_root_and_skips_other_account_root() {
+    // Undeclared recorded root whose account home was deleted (`session_backed = false`),
+    // while its conversation survives in the shared history discovered under the room's login.
+    let mut undeclared = agent("claude", "sess-shared", "/lane", 1);
+    undeclared.name = Some("scout".into());
+    undeclared.login = Some("removed".parse().unwrap());
+    let err = LaneCase::new(
+        LaneResumeSelector::Current,
+        std::slice::from_ref(&undeclared),
+    )
+    .current_root("/lane")
+    .session_backed(|_| false)
+    .discover(|_| vec![local_session("claude", "sess-shared", 1, 2)])
+    .run()
+    .expect_err("discovery must never adopt an undeclared recorded root on the room's account");
+    let LaneResumeError::AccountUnavailable(err) = err else {
+        panic!("expected AccountUnavailable, got {err:?}");
+    };
+    let text = err.to_string();
+    assert!(
+        text.contains("removed") && text.contains("rimz accounts add claude removed"),
+        "{text}"
+    );
+
+    // Declared recorded root on `personal` whose transcript path is missing (`session_backed = false`),
+    // discovered under the room's `default` login: skipped rather than launched on `default`.
+    let accounts: AccountsConfig =
+        toml::from_str("[claude.personal]\nhome = '/srv/claude-personal'\n").unwrap();
+    let mut other = agent("claude", "sess-other", "/lane", 1);
+    other.login = Some("personal".parse().unwrap());
+    let err = LaneCase::new(LaneResumeSelector::Current, std::slice::from_ref(&other))
+        .current_root("/lane")
+        .accounts(&accounts)
+        .session_backed(|_| false)
+        .discover(|_| vec![local_session("claude", "sess-other", 1, 2)])
+        .run()
+        .expect_err("discovery must never launch a recorded root on another account");
+    assert!(
+        matches!(err, LaneResumeError::Nothing { .. }),
+        "expected Nothing when only the other-account root was discovered, got {err:?}"
     );
 }

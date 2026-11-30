@@ -8,10 +8,8 @@ use crate::pane::PaneRef;
 use jiff::Timestamp;
 
 const RIMZ_BIN: &str = "/bin/rimz";
-static NO_LOGINS: std::sync::LazyLock<RoomAccounts> =
-    std::sync::LazyLock::new(RoomAccounts::default);
-static NO_ACCOUNTS: std::sync::LazyLock<LoginCatalog> =
-    std::sync::LazyLock::new(LoginCatalog::default);
+static NO_ACCOUNTS: std::sync::LazyLock<crate::config::AccountsConfig> =
+    std::sync::LazyLock::new(crate::config::AccountsConfig::default);
 static NO_SUBAGENT_PROFILES: std::sync::LazyLock<ProfilesConfig> =
     std::sync::LazyLock::new(ProfilesConfig::default);
 static NO_FLAGS: std::sync::LazyLock<crate::config::Selection> =
@@ -284,31 +282,18 @@ fn ctx<'a>(
         subagent_profiles: &NO_SUBAGENT_PROFILES,
         selection: &NO_FLAGS,
         max,
-        logins: &NO_LOGINS,
-        catalog: &NO_ACCOUNTS,
+        accounts: &NO_ACCOUNTS,
     }
-}
-
-/// A room whose Claude account is `name`.
-fn claude_room(name: &str) -> RoomAccounts {
-    crate::ids::RoomLogins::from([(
-        AgentKind::new_unchecked("claude"),
-        name.parse().expect("login name"),
-    )])
-    .into()
 }
 
 /// Claude accounts `work` and `personal`, both sharing history unless
 /// `work_history` says otherwise.
-fn claude_accounts(work_history: &str) -> LoginCatalog {
-    LoginCatalog::from_config(
-        &toml::from_str(&format!(
-            "[claude.work]\nhome = \"/srv/claude-work\"\nhistory = \"{work_history}\"\n\
-             [claude.personal]\nhome = \"/srv/claude-personal\"\n"
-        ))
-        .expect("accounts toml"),
-    )
-    .expect("login catalog")
+fn claude_accounts(work_history: &str) -> crate::config::AccountsConfig {
+    toml::from_str(&format!(
+        "[claude.work]\nhome = \"/srv/claude-work\"\nhistory = \"{work_history}\"\n\
+         [claude.personal]\nhome = \"/srv/claude-personal\"\n"
+    ))
+    .expect("accounts toml")
 }
 
 fn no_profiles() -> ProfilesConfig {
@@ -524,7 +509,6 @@ fn cohort_with(
 ) -> Result<CohortResumePlan, CohortResumeErr> {
     plan_cohort_resume(
         agents,
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         liveness,
         cells,
@@ -597,8 +581,7 @@ struct LaneCase<'a> {
     worktrees: &'a [LaneWorktree],
     current_root: &'a Path,
     max: usize,
-    logins: &'a RoomAccounts,
-    catalog: &'a LoginCatalog,
+    accounts: &'a crate::config::AccountsConfig,
     path_exists: PathPredicate<'a>,
     session_backed: AgentPredicate<'a>,
     liveness: LivenessFn<'a>,
@@ -615,8 +598,7 @@ impl<'a> LaneCase<'a> {
             worktrees: &[],
             current_root: Path::new("/repo"),
             max: 128,
-            logins: &NO_LOGINS,
-            catalog: &NO_ACCOUNTS,
+            accounts: &NO_ACCOUNTS,
             path_exists: Box::new(|_| true),
             session_backed: Box::new(|_| true),
             liveness: Box::new(dead),
@@ -625,13 +607,8 @@ impl<'a> LaneCase<'a> {
         }
     }
 
-    fn logins(mut self, logins: &'a RoomAccounts) -> Self {
-        self.logins = logins;
-        self
-    }
-
-    fn catalog(mut self, catalog: &'a LoginCatalog) -> Self {
-        self.catalog = catalog;
+    fn accounts(mut self, accounts: &'a crate::config::AccountsConfig) -> Self {
+        self.accounts = accounts;
         self
     }
 
@@ -696,8 +673,7 @@ impl<'a> LaneCase<'a> {
                 max: self.max,
                 rimz_bin: Path::new(RIMZ_BIN),
                 runtime: &RUNTIME,
-                logins: self.logins,
-                catalog: self.catalog,
+                accounts: self.accounts,
             },
             self.path_exists,
             self.session_backed,

@@ -5101,12 +5101,16 @@ fn hook_trust_fix_keeps_team_members_out_of_solo_resume() {
     }
     agent.team = Some("forge".into());
     agent.role = Some("coder".into());
-    assert_eq!(fix(&agent, "resume"), "rimz agents sol");
+    assert_eq!(fix(&agent, "resume"), "rimz agents forge.coder --continue");
     for action in ["restart", "fork"] {
         assert_eq!(fix(&agent, action), format!("rimz agents {action} @worker"));
     }
     agent.profile = None;
-    assert_eq!(fix(&agent, "resume"), "rimz agents codex");
+    assert_eq!(fix(&agent, "resume"), "rimz agents forge.coder --continue");
+    agent.team = None;
+    agent.role = None;
+    agent.profile = Some("forge.coder".into());
+    assert_eq!(fix(&agent, "resume"), "rimz agents forge.coder --continue");
     assert_eq!(
         hook_trust_fix(&agent.kind, Some("sol"), None),
         "rimz agents sol"

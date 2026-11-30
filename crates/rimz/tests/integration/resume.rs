@@ -92,8 +92,7 @@ fn plan_from_rollup_with_profiles(
             subagent_profiles: &rimz::config::ProfilesConfig::default(),
             selection: &rimz::config::Selection::default(),
             max: rimz::config::ResumeConfig::default().max,
-            logins: &rimz::agents::RoomAccounts::default(),
-            catalog: &rimz::agents::LoginCatalog::default(),
+            accounts: &rimz::config::AccountsConfig::default(),
         },
         |_| true,
         |_| true,
@@ -481,8 +480,7 @@ fn empty_dir_missing_cwd_is_still_resumable_on_rebirth() {
             subagent_profiles: &rimz::config::ProfilesConfig::default(),
             selection: &rimz::config::Selection::default(),
             max: 10,
-            logins: &rimz::agents::RoomAccounts::default(),
-            catalog: &rimz::agents::LoginCatalog::default(),
+            accounts: &rimz::config::AccountsConfig::default(),
         },
         |_| false,
         |_| true,
@@ -529,8 +527,7 @@ fn request_write_failure_skips_resume_without_warnings_or_launch_facts() {
                 subagent_profiles: &rimz::config::ProfilesConfig::default(),
                 selection: &rimz::config::Selection::default(),
                 max: 10,
-                logins: &rimz::agents::RoomAccounts::default(),
-                catalog: &rimz::agents::LoginCatalog::default(),
+                accounts: &rimz::config::AccountsConfig::default(),
             },
             &rimz::harness::resume::SingleResumeOptions::default(),
             |_| true,
@@ -827,10 +824,18 @@ mod agent_ref {
         }
 
         fn command_args(&self, args: &[&str]) -> Command {
+            self.subcommand_args("agents", args)
+        }
+
+        fn teams_args(&self, args: &[&str]) -> Command {
+            self.subcommand_args("teams", args)
+        }
+
+        fn subcommand_args(&self, subcommand: &str, args: &[&str]) -> Command {
             let workspace = self.env.resolve_workspace(&self.env.project_root);
             let mut command = self.env.rimz();
             command
-                .args(["--mux", "zellij", "agents"])
+                .args(["--mux", "zellij", subcommand])
                 .args(args)
                 .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
                 .envs(rimz::workspace::pin_env(
@@ -1754,6 +1759,272 @@ mod agent_ref {
     }
 
     #[test]
+    fn fork_recreates_missing_empty_dir_checkout() {
+        let env = Env::new();
+        let store = env.store();
+        let empty_dir = store.paths().empty_room_dir().join(NAME);
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let fixture = Fixture::at_cwd(
+            env,
+            empty_dir.clone(),
+            LaunchParams {
+                checkout: Some(empty_dir.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            None,
+            "claude",
+        );
+        // Provider conversations live in the account home, outside the empty dir.
+        let external_transcript = fixture.env.home_root.join("saved-external.jsonl");
+        std::fs::write(&external_transcript, "{}\n").unwrap();
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let mut obs = AgentLifecycleObservation::new(Some(SESSION.into()), LifecycleSignal::Ended);
+        obs.transcript_path = Some(external_transcript.display().to_string());
+        fixture
+            .env
+            .store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &obs,
+            ))
+            .unwrap();
+        std::fs::remove_dir_all(&empty_dir).unwrap();
+        assert!(!empty_dir.exists());
+
+        let output = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            empty_dir.is_dir(),
+            "fork must recreate the missing empty-dir checkout"
+        );
+    }
+
+    #[test]
+    fn team_continue_and_teams_resume_route_each_seat_on_its_own_login_availability() {
+        use rimz::agents::account::{RateLimitCacheEntry, RateLimitsCache};
+
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                login: Some("personal".parse().unwrap()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let personal_home = fixture.env.home_root.join("claude-personal");
+        let work_home = fixture.env.home_root.join("claude-work");
+        for home in [&personal_home, &work_home] {
+            std::fs::create_dir_all(home).unwrap();
+            let mut env = std::collections::BTreeMap::from([
+                (
+                    "HOME".to_owned(),
+                    fixture.env.home_root.display().to_string(),
+                ),
+                ("CLAUDE_CONFIG_DIR".to_owned(), home.display().to_string()),
+            ]);
+            rimz::agents::find_definition("claude")
+                .unwrap()
+                .managed_integration()
+                .unwrap()
+                .install(&env, Default::default())
+                .unwrap();
+            env.clear();
+        }
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            format!(
+                "[tiers]\njunior = []\nsenior = ['claude-opus-4-6', 'claude-sonnet-4-6']\n\
+                 [accounts.claude.personal]\nhome = '{}'\n\
+                 [accounts.claude.work]\nhome = '{}'\n",
+                personal_home.display(),
+                work_home.display(),
+            ),
+        )
+        .unwrap();
+        let store = fixture.env.store();
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let claude = AgentKind::new_unchecked("claude");
+        let work: rimz::ids::LoginName = "work".parse().unwrap();
+        let personal: rimz::ids::LoginName = "personal".parse().unwrap();
+        store.switch_room_login(&workspace, &claude, &work).unwrap();
+
+        write_definition(
+            &fixture.env,
+            "agents",
+            "routed",
+            "description: Tier-routed Claude\ntier: senior\nmode: ask\ntools: []",
+            "Route.",
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: routed\n    owns: [Plan]\n  - role: coder\n    agent: routed\n    owns: [Build]",
+            "Pair.",
+        );
+
+        // Mark `claude@personal` spent on `claude-opus-4-6`; room default `claude@work` is healthy.
+        let now = jiff::Timestamp::now();
+        let reset = now + jiff::SignedDuration::from_hours(1);
+        let personal_key = rimz::ids::LoginKey {
+            kind: claude.clone(),
+            name: personal,
+        };
+        fixture.env.runtime_paths().ensure_dirs().unwrap();
+        fixture.env.publish_rate_limits(&RateLimitsCache {
+            entries: [(
+                personal_key.into(),
+                RateLimitCacheEntry {
+                    limits: rimz::agents::AgentRateLimits {
+                        windows: vec![rimz::agents::RateLimitWindow {
+                            scope: Some(rimz::agents::RateLimitWindowScope {
+                                id: "model:claude-opus-4-6".to_owned(),
+                                label: "opu".to_owned(),
+                            }),
+                            used_percentage: Some(100),
+                            duration_mins: Some(300),
+                            resets_at: Some(reset),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        });
+
+        // 1. `rimz agents pair --continue --tier senior` and `rimz teams resume pair --tier senior`:
+        // resumed `planner` routes on spent `personal` (`sonnet`); fresh `coder` routes on healthy
+        // room account `work` (`opus`), never on sibling's `personal`.
+        for (label, mut cmd) in [
+            (
+                "agents --continue",
+                fixture.command_args(&["pair", "--continue", "--tier", "senior"]),
+            ),
+            (
+                "teams resume",
+                fixture.teams_args(&["resume", "pair", "--tier", "senior"]),
+            ),
+        ] {
+            std::fs::write(&fixture.trace, "").unwrap();
+            let output = cmd.bounded_output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{label}: {stderr}");
+            let requests = all_exec_requests(&fixture.trace());
+            assert_eq!(requests.len(), 2, "{label}: {requests:?}");
+            let planner = requests
+                .iter()
+                .find(|req| req.identity.params.role.as_deref() == Some("planner"))
+                .expect("planner seat");
+            let coder = requests
+                .iter()
+                .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+                .expect("coder seat");
+            assert_eq!(
+                planner.identity.params.login.as_ref().map(|l| l.as_str()),
+                Some("personal"),
+                "{label}"
+            );
+            assert_eq!(
+                planner.identity.params.model.as_deref(),
+                Some("claude-sonnet-4-6"),
+                "{label}: resumed planner must route on spent `personal`"
+            );
+            assert_eq!(
+                coder.identity.params.login.as_ref().map(|l| l.as_str()),
+                Some("work"),
+                "{label}"
+            );
+            assert_eq!(
+                coder.identity.params.model.as_deref(),
+                Some("claude-opus-4-6"),
+                "{label}: fresh coder must route on healthy room account `work`, not sibling's `personal`"
+            );
+        }
+
+        // 2. Mirror: two resumed seats on two logins (`planner` on spent `personal`,
+        // `coder` on healthy `work`); each routes on its own login regardless of order.
+        let mut coder_launch = store
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .find_map(|event| match event.kind() {
+                rimz::store::event::EventKind::AgentLaunch(payload)
+                    if payload.agent_id.as_str() == SESSION =>
+                {
+                    Some(payload)
+                }
+                _ => None,
+            })
+            .unwrap();
+        coder_launch.agent_id = "coder-session".into();
+        coder_launch.launch_id = Some("coder-launch".into());
+        coder_launch.agent_name = "quiet-cedar".into();
+        coder_launch.launch.team = Some("pair".into());
+        coder_launch.launch.role = Some("coder".into());
+        coder_launch.launch.login = Some(work.clone());
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &claude,
+                coder_launch,
+            ))
+            .unwrap();
+        let mut coder_end =
+            AgentLifecycleObservation::new(Some("coder-session".into()), LifecycleSignal::Ended);
+        coder_end.transcript_path = Some(fixture.transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &coder_end,
+            ))
+            .unwrap();
+
+        std::fs::write(&fixture.trace, "").unwrap();
+        let output = fixture
+            .command_args(&["pair", "--continue", "--tier", "senior"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let requests = all_exec_requests(&fixture.trace());
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        let planner = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("planner"))
+            .expect("planner seat");
+        let coder = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+            .expect("coder seat");
+        assert_eq!(
+            planner.identity.params.model.as_deref(),
+            Some("claude-sonnet-4-6"),
+            "planner on spent `personal` must fall back to sonnet"
+        );
+        assert_eq!(
+            coder.identity.params.model.as_deref(),
+            Some("claude-opus-4-6"),
+            "coder on healthy `work` must keep opus"
+        );
+    }
+
+    #[test]
     fn molt_warns_for_its_own_untrusted_repo() {
         assert_relaunch_folder_trust(&["molt", "continue the work"], false);
     }
@@ -2632,6 +2903,40 @@ mod agent_ref {
             }
         }
     }
+
+    fn all_exec_requests(trace: &str) -> Vec<ExecRequest> {
+        fn collect(document: &kdl::KdlDocument, out: &mut Vec<ExecRequest>) {
+            for node in document.nodes() {
+                if node.name().value() == "pane"
+                    && let Some(args) = node.children().and_then(|children| children.get("args"))
+                {
+                    let argv: Vec<String> = args
+                        .entries()
+                        .iter()
+                        .map(|entry| entry.value().as_string().unwrap().to_owned())
+                        .collect();
+                    if argv.iter().any(|arg| arg == "--request-file") {
+                        out.push(super::decode_exec_request(&argv));
+                    }
+                }
+                if let Some(children) = node.children() {
+                    collect(children, out);
+                }
+            }
+        }
+        let layout: String = serde_json::from_str(
+            trace
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("layout-json\t"))
+                .expect("layout-json line in zellij trace"),
+        )
+        .unwrap();
+        let document: kdl::KdlDocument = layout.parse().unwrap();
+        let mut requests = Vec::new();
+        collect(&document, &mut requests);
+        requests
+    }
 }
 
 #[test]
@@ -2664,7 +2969,7 @@ fn resumes_an_agent_stamped_in_the_real_rollup() {
 }
 
 #[test]
-fn rebirth_skips_a_session_stamped_with_another_account() {
+fn plan_resume_skips_an_undeclared_account_and_keeps_a_declared_standalone_stamp() {
     let h = Harness::new();
     let mut obs = registered(
         "sess-claude",
@@ -2678,24 +2983,78 @@ fn rebirth_skips_a_session_stamped_with_another_account() {
         .append_event(&lifecycle(&h, "claude", "SessionStart", &obs))
         .expect("append");
 
+    // When `personal` is not declared, recovery skips it as AccountUnavailable and names the fix.
     let plan = plan_from_rollup(&h);
 
     assert!(
         plan.tabs.is_empty(),
-        "a personal session never resumes in a default room"
+        "an undeclared recorded account never falls back to the room's account"
     );
     assert_eq!(
         plan.skipped,
         [rimz::harness::resume::ResumeSkip {
             label: "claude:feature".to_owned(),
-            reason: rimz::harness::resume::ResumeSkipReason::LoginMismatch,
+            reason: rimz::harness::resume::ResumeSkipReason::AccountUnavailable,
         }]
     );
+    assert_eq!(plan.warnings.len(), 1);
+    assert!(
+        plan.warnings[0].contains("personal")
+            && plan.warnings[0].contains("rimz accounts add claude personal")
+            && !plan.warnings[0].contains("--account")
+            && !plan.warnings[0].contains("accounts use"),
+        "{:?}",
+        plan.warnings
+    );
+
+    // When `personal` is declared (even standalone while the room is on `default`), recovery keeps it.
+    let projection = h
+        .store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .expect("audit projection");
+    let accounts: rimz::config::AccountsConfig = toml::from_str(
+        "[claude.personal]\nhome = '/srv/claude-personal'\nhistory = 'standalone'\n",
+    )
+    .unwrap();
+    let plan = rimz::harness::resume::plan_resume(
+        &projection.agents,
+        &projection.ended,
+        rimz::harness::resume::ResumeContext {
+            in_place: false,
+            project_root: None,
+            workspace_id: &h.workspace_id,
+            rimz_bin: Path::new("/bin/rimz"),
+            runtime: h.store.runtime_paths(),
+            profiles: &rimz::config::ProfilesConfig::default(),
+            subagent_profiles: &rimz::config::ProfilesConfig::default(),
+            selection: &rimz::config::Selection::default(),
+            max: rimz::config::ResumeConfig::default().max,
+            accounts: &accounts,
+        },
+        |_| true,
+        |_| true,
+    );
+    assert_eq!(plan.skipped, []);
+    assert_eq!(plan.tabs.len(), 1);
+    let argv = &single_column(&plan.tabs[0])[0];
+    let payload = argv
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+        .unwrap();
+    let request = rimz::harness::launch::decode_exec_request(
+        &argv[3],
+        None,
+        &std::fs::read_to_string(payload).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        plan.warnings,
-        [
-            "@warm-drift's session belongs to claude account `personal`; this room launches claude on `default` (provider default). Run `rimz accounts use claude personal` to pin this room to it and resume, then `rimz accounts use --reset claude` to follow the provider default again."
-        ]
+        request
+            .identity
+            .params
+            .login
+            .as_ref()
+            .map(|login| login.as_str()),
+        Some("personal")
     );
 }
 
@@ -2867,8 +3226,7 @@ fn soft_reset_preserves_dead_paneless_resume_identity() {
             subagent_profiles: &rimz::config::ProfilesConfig::default(),
             selection: &rimz::config::Selection::default(),
             max: rimz::config::ResumeConfig::default().max,
-            logins: &rimz::agents::RoomAccounts::default(),
-            catalog: &rimz::agents::LoginCatalog::default(),
+            accounts: &rimz::config::AccountsConfig::default(),
         },
         |_| true,
         |_| true,
@@ -2982,8 +3340,7 @@ fn missing_worktree_candidate_is_stamped_ended_not_reported() {
             subagent_profiles: &rimz::config::ProfilesConfig::default(),
             selection: &rimz::config::Selection::default(),
             max: rimz::config::ResumeConfig::default().max,
-            logins: &rimz::agents::RoomAccounts::default(),
-            catalog: &rimz::agents::LoginCatalog::default(),
+            accounts: &rimz::config::AccountsConfig::default(),
         },
         |_| false,
         |_| true,

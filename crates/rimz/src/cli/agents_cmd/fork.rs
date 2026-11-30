@@ -37,6 +37,7 @@ struct ForkSeed {
     kind: AgentKind,
     source_session_id: AgentSessionId,
     cwd: PathBuf,
+    login: rimz::agents::ProviderLogin,
     launch: rimz::agents::LaunchParams,
 }
 
@@ -53,6 +54,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         .transpose()?;
     let automation = fork_automation(store.paths(), launch_caller)?;
     let source = resolve_fork_source(store, workspace, ctx.runtime(), &snapshot, &args.reference)?;
+    let config = machine_config();
     if source.checkout.is_some() {
         let cwd = source
             .worktree_path
@@ -60,17 +62,10 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
             .context("empty-dir agent has no recorded working directory")?;
         rimz::agents::empty_dir::prepare_reentry(store.paths(), Path::new(cwd))?;
     }
-    let logins = rimz::agents::room_accounts(
-        &store.paths().workspace_record,
-        Some(&workspace.project_root),
-        &rimz::config::MachineConfig::load_lenient(),
-    )?;
-    let catalog = rimz::agents::machine_login_catalog();
     let mut seed = validate_fork_source(
         &source,
         automation,
-        &logins,
-        &catalog,
+        &config.accounts,
         rimz::harness::resume::resume_session_present,
         Path::is_dir,
     )?;
@@ -85,7 +80,6 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
     if let Some(name) = args.name.as_deref() {
         validate_agent_name(name)?;
     }
-    let config = machine_config();
     let adapter = rimz::agents::find_definition(seed.kind.as_str())
         .ok_or_else(|| anyhow::anyhow!("unknown agent kind `{}`", seed.kind))?;
     let effective = rimz::config::effective::load(&config, &workspace.project_root)?;
@@ -128,10 +122,8 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         (!isolation.is_scoped()).then_some(store.runtime_paths()),
         rimz::harness::launch::PreflightCheckout::Cwd,
     )?;
-    let login =
-        rimz::agents::session_login(&seed.kind, seed.launch.login.as_ref(), &config.accounts)?;
     crate::cli::launch_interaction::preflight_hooks(
-        login.health(&rimz::agents::ambient_env()),
+        seed.login.health(&rimz::agents::ambient_env()),
         || {
             caller
                 .as_ref()
@@ -158,7 +150,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         adapter.folder_trust(
             &seed.cwd,
             repo_root.as_deref(),
-            &login.env(&rimz::agents::ambient_env()),
+            &seed.login.env(&rimz::agents::ambient_env()),
         ),
         None,
     )?;
@@ -174,7 +166,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
     let backend = room.backend();
 
     let request = AgentLaunchRequest {
-        login: rimz::store::writer::LaunchLogin::RoomDefault,
+        login: rimz::store::writer::LaunchLogin::Pinned(seed.login.name().clone()),
         kind: seed.kind.clone(),
         agent_id: mint_launch_id(),
         name: args
@@ -380,12 +372,12 @@ fn fork_automation(
 fn validate_fork_source(
     agent: &AgentState,
     automation: Option<rimz::agents::Automation>,
-    logins: &rimz::agents::RoomAccounts,
-    catalog: &rimz::agents::LoginCatalog,
+    accounts: &rimz::config::AccountsConfig,
     session_backed: impl FnOnce(&AgentState) -> bool,
     worktree_exists: impl FnOnce(&Path) -> bool,
 ) -> Result<ForkSeed> {
-    let login = rimz::harness::resume::relaunch_login(agent, logins, catalog)?;
+    let login = rimz::harness::resume::relaunch_login(agent, None, true, accounts)?;
+    let login_stamp = (!login.is_default()).then(|| login.name().clone());
     if agent.is_provider_subagent() {
         bail!(
             "agent `{}` is a subagent; fork its parent instead",
@@ -431,13 +423,14 @@ fn validate_fork_source(
         kind: agent.kind.clone(),
         source_session_id: agent.agent_id.clone(),
         cwd,
+        login,
         launch: rimz::agents::LaunchParams {
             checkout: agent.checkout.clone(),
             add_dirs: agent.add_dirs.clone(),
             untrusted_checkout: agent.untrusted_checkout,
             profile: agent.profile.clone(),
             profile_scope: (scope == ProfileScope::Subagents).then_some(scope),
-            login,
+            login: login_stamp,
             record,
             tier: agent.tier.clone(),
             mode: agent.mode,

@@ -8,12 +8,11 @@
 use std::collections::HashMap;
 
 use anyhow::Context;
-use jiff::Timestamp;
 use rimz::agents::AgentState;
 use rimz::disk::summary::FileSummary;
 use rimz::harness::fleet::FleetRuns;
 use rimz::harness::run;
-use rimz::harness::run::report::{Clock, ReportErr, ResponseFile, ResumeAccount, compose_digest};
+use rimz::harness::run::report::{Clock, ReportErr, ResponseFile, compose_digest};
 use rimz::ids::{AgentKind, AgentSessionId, MessageId, RunId};
 use rimz::message::deliver::{DeliveryPolicy, deliver_one};
 use rimz::message::synthetic::SyntheticMessage;
@@ -164,23 +163,10 @@ pub(super) fn report_fleet_with_kind(
         })
         .collect::<Result<Vec<_>, ReportErr>>()?;
     let clock = Clock::local();
-    let accounts = ResumeAccounts::new(workspace, store, clock.now);
     let digest_rows = rows
         .iter()
         .zip(&responses)
-        .map(|((child, run, answer), response)| {
-            let failed_on_limit = answer
-                .map_or(run.limit_failure.as_ref(), |answer| {
-                    answer.limit_failure.as_ref()
-                })
-                .is_some();
-            let account = if failed_on_limit {
-                accounts.of(child)
-            } else {
-                ResumeAccount::Same
-            };
-            (*child, *run, *answer, response.as_ref(), account)
-        })
+        .map(|((child, run, answer), response)| (*child, *run, *answer, response.as_ref()))
         .collect::<Vec<_>>();
     let held = fleet.held();
 
@@ -348,51 +334,6 @@ fn settle_peer_turns(store: &Store, parent_id: &AgentSessionId) -> Result<(), Re
         run::settle_stranded_park(store, &record, Some(at))?;
     }
     Ok(())
-}
-
-/// Reads the room's accounts once, and only for a row that failed on a limit.
-struct ResumeAccounts<'a> {
-    workspace: &'a ResolvedWorkspace,
-    store: &'a Store,
-    now: Timestamp,
-    logins: std::cell::OnceCell<(
-        Option<rimz::agents::RoomAccounts>,
-        rimz::agents::LoginCatalog,
-    )>,
-}
-
-impl<'a> ResumeAccounts<'a> {
-    fn new(workspace: &'a ResolvedWorkspace, store: &'a Store, now: Timestamp) -> Self {
-        Self {
-            workspace,
-            store,
-            now,
-            logins: std::cell::OnceCell::new(),
-        }
-    }
-
-    fn of(&self, child: &AgentState) -> ResumeAccount {
-        let (logins, catalog) = self.logins.get_or_init(|| {
-            let logins = rimz::agents::room_accounts(
-                &self.store.paths().workspace_record,
-                Some(&self.workspace.project_root),
-                &rimz::config::MachineConfig::load_lenient(),
-            );
-            (logins.ok(), rimz::agents::machine_login_catalog())
-        });
-        match rimz::harness::resume::resume_login(child, logins.as_ref(), catalog) {
-            rimz::harness::resume::ResumeLogin::Same => ResumeAccount::Same,
-            rimz::harness::resume::ResumeLogin::Unreadable => ResumeAccount::Unreadable,
-            rimz::harness::resume::ResumeLogin::Changed(key) => {
-                ResumeAccount::Changed(rimz::harness::park_notice::refill_ahead(
-                    self.store.runtime_paths(),
-                    &key,
-                    child.model.as_deref(),
-                    self.now,
-                ))
-            }
-        }
-    }
 }
 
 #[cfg(test)]

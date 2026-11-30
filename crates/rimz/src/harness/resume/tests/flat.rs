@@ -24,7 +24,7 @@ fn lane_resume_keeps_a_child_forks_profile_table_and_carries_its_scope() {
     let agents = [fork, legacy];
     let action = LaneCase::new(LaneResumeSelector::Current, &agents)
         .current_root("/lane")
-        .restore(|| Ok(LaneRestoreConfig::load(&machine, root.path(), |_, _| None).unwrap()))
+        .restore(|| Ok(LaneRestoreConfig::load(&machine, root.path(), |_, _, _| None).unwrap()))
         .run()
         .unwrap();
     let LaneResumeAction::RestoreClosed { plan, .. } = action else {
@@ -879,7 +879,7 @@ fn resume_session_present_requires_a_redeemable_conversation() {
 }
 
 #[test]
-fn skips_a_session_from_another_account_and_resumes_the_rest() {
+fn skips_an_undeclared_account_and_resumes_declared_sessions_on_their_own_accounts() {
     let personal = AgentState {
         login: Some("personal".parse().expect("login name")),
         ..agent("claude", "a1", "/code/qe", 5)
@@ -888,15 +888,18 @@ fn skips_a_session_from_another_account_and_resumes_the_rest() {
         login: Some("work".parse().expect("login name")),
         ..agent("claude", "a2", "/code/qe-feature", 10)
     };
-    let room = claude_room("work");
+    let gone = AgentState {
+        login: Some("removed".parse().expect("login name")),
+        name: Some("old-fox".to_owned()),
+        ..agent("claude", "a3", "/code/qe-old", 1)
+    };
     let accounts = claude_accounts("standalone");
 
     let plan = plan_resume(
-        &[personal, work],
+        &[personal, work, gone],
         &BTreeSet::new(),
         ResumeContext {
-            logins: &room,
-            catalog: &accounts,
+            accounts: &accounts,
             ..ctx(
                 crate::config::ResumeConfig::default().max,
                 None,
@@ -910,51 +913,58 @@ fn skips_a_session_from_another_account_and_resumes_the_rest() {
     assert_eq!(
         plan.skipped,
         [ResumeSkip {
-            label: "claude:qe".to_owned(),
-            reason: ResumeSkipReason::LoginMismatch,
+            label: "claude:qe-old".to_owned(),
+            reason: ResumeSkipReason::AccountUnavailable,
         }]
     );
     assert_eq!(plan.warnings.len(), 1);
     assert!(
-        plan.warnings[0].contains("rimz accounts use claude personal"),
+        plan.warnings[0].contains("removed")
+            && plan.warnings[0].contains("rimz accounts add claude removed")
+            && !plan.warnings[0].contains("--account")
+            && !plan.warnings[0].contains("accounts use"),
         "{}",
         plan.warnings[0]
     );
-    assert_eq!(plan.tabs.len(), 1);
-    let request = decode_exec_request(&first_argv(&plan.tabs[0]));
-    assert!(
-        matches!(&request.action, crate::harness::launch::ExecAction::Resume { session_id, .. } if session_id == "a2"),
-        "{:?}",
-        request.action
-    );
+    assert_eq!(plan.tabs.len(), 2);
+    let requests: BTreeMap<_, _> = plan
+        .tabs
+        .iter()
+        .map(|tab| {
+            let req = decode_exec_request(&first_argv(tab));
+            let crate::harness::launch::ExecAction::Resume { session_id, .. } = &req.action else {
+                panic!("expected resume: {:?}", req.action);
+            };
+            (session_id.to_string(), req)
+        })
+        .collect();
     let dir = tempfile::tempdir().unwrap();
     crate::harness::launch_plan::testkit::assert_claude_stamped_home(
-        &request,
+        &requests["a1"],
+        dir.path(),
+        Some("personal"),
+    );
+    crate::harness::launch_plan::testkit::assert_claude_stamped_home(
+        &requests["a2"],
         dir.path(),
         Some("work"),
     );
 }
 
 #[test]
-fn resumes_a_pooled_session_under_the_rooms_account() {
+fn resumes_a_shared_pool_session_on_its_own_recorded_account() {
     let accounts = claude_accounts("shared");
-    for (stamp, room_login) in [
-        (Some("work"), "personal"),
-        (None, "work"),
-        (Some("work"), "default"),
-    ] {
+    for stamp in [Some("work"), None, Some("personal")] {
         let session = AgentState {
             login: stamp.map(|name| name.parse().expect("login name")),
             ..agent("claude", "a1", "/code/qe", 5)
         };
-        let room = claude_room(room_login);
 
         let plan = plan_resume(
             &[session],
             &BTreeSet::new(),
             ResumeContext {
-                logins: &room,
-                catalog: &accounts,
+                accounts: &accounts,
                 ..ctx(
                     crate::config::ResumeConfig::default().max,
                     None,
@@ -965,17 +975,18 @@ fn resumes_a_pooled_session_under_the_rooms_account() {
             |_| true,
         );
 
-        assert_eq!(plan.skipped, [], "{stamp:?} -> {room_login}");
+        assert_eq!(plan.skipped, [], "{stamp:?}");
         let request = decode_exec_request(&first_argv(&plan.tabs[0]));
         assert!(
             matches!(&request.action, crate::harness::launch::ExecAction::Resume { session_id, .. } if session_id == "a1"),
             "{:?}",
             request.action
         );
+        let expected = stamp.unwrap_or("default");
         assert_eq!(
             request.identity.params.login.unwrap_or_default().as_str(),
-            room_login,
-            "{stamp:?} -> {room_login}"
+            expected,
+            "{stamp:?} keeps its own stamp"
         );
     }
 }
@@ -986,19 +997,33 @@ fn relaunch_login_answers_by_history_pool() {
         login: stamp.map(|name| name.parse().expect("login name")),
         ..agent("claude", "a1", "/code/qe", 5)
     };
+    let name = |raw: &str| -> crate::ids::LoginName { raw.parse().expect("login name") };
     let shared = claude_accounts("shared");
     let standalone = claude_accounts("standalone");
-    let answer = |stamp, room: &str, catalog: &LoginCatalog| {
-        relaunch_login(&session(stamp), &claude_room(room), catalog)
-            .map(|login| login.unwrap_or_default().to_string())
-            .map_err(|error| {
-                let RelaunchLoginErr::Mismatch(mismatch) = error else {
-                    panic!("unexpected account refusal")
-                };
-                (
+
+    // Without an explicit `--account`, every recorded session reopens on its own account.
+    for (stamp, accounts, expected) in [
+        (Some("work"), &shared, "work"),
+        (None, &shared, "default"),
+        (Some("work"), &standalone, "work"),
+        (Some("personal"), &standalone, "personal"),
+    ] {
+        let login = relaunch_login(&session(stamp), None, true, accounts).unwrap();
+        assert_eq!(login.name().as_str(), expected);
+    }
+
+    // Explicit `--account` on a resume checks the history pool.
+    let answer = |stamp, explicit: &str, accounts: &crate::config::AccountsConfig| {
+        let target = name(explicit);
+        relaunch_login(&session(stamp), Some(&target), true, accounts)
+            .map(|login| login.name().to_string())
+            .map_err(|error| match error {
+                RelaunchLoginErr::Mismatch(mismatch) => (
+                    "mismatch",
                     mismatch.session_login.to_string(),
-                    mismatch.room_login.to_string(),
-                )
+                    mismatch.requested_login.to_string(),
+                ),
+                RelaunchLoginErr::Account { message } => ("account", message, String::new()),
             })
     };
 
@@ -1017,74 +1042,49 @@ fn relaunch_login_answers_by_history_pool() {
     );
     assert_eq!(
         answer(Some("work"), "personal", &standalone),
-        Err(("work".to_owned(), "personal".to_owned()))
+        Err(("mismatch", "work".to_owned(), "personal".to_owned()))
     );
     assert_eq!(
         answer(None, "work", &standalone),
-        Err(("default".to_owned(), "work".to_owned()))
+        Err(("mismatch", "default".to_owned(), "work".to_owned()))
     );
-    // A name the config no longer declares is its own pool.
-    assert_eq!(
-        answer(Some("gone"), "personal", &shared),
-        Err(("gone".to_owned(), "personal".to_owned()))
+    // An undeclared recorded or requested account fails with its declaration error.
+    let err = relaunch_login(&session(Some("gone")), None, true, &shared).unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("gone")
+            && text.contains("rimz accounts add claude gone")
+            && !text.contains("--account")
+            && !text.contains("accounts use"),
+        "{text}"
     );
-    // An account config that did not load pools nothing.
-    assert_eq!(
-        answer(Some("work"), "personal", &NO_ACCOUNTS),
-        Err(("work".to_owned(), "personal".to_owned()))
-    );
-    let root = tempfile::tempdir().unwrap();
-    let machine = crate::config::MachineConfig {
-        accounts: toml::from_str(
-            "[claude.personal]\nhome = \"/srv/claude-personal\"\n[use]\nclaude = \"personal\"\n",
-        )
-        .unwrap(),
-        ..Default::default()
-    };
-    let accounts =
-        crate::agents::resolve_room_accounts(&crate::ids::RoomLogins::new(), root.path(), &machine);
+    assert!(matches!(
+        relaunch_login(&session(Some("work")), Some(&name("gone")), true, &shared),
+        Err(RelaunchLoginErr::Account { .. })
+    ));
+
+    // A fresh fallback resumes nothing, so explicit `--account` ignores the session pool.
+    let fresh = relaunch_login(
+        &session(Some("work")),
+        Some(&name("personal")),
+        false,
+        &standalone,
+    )
+    .unwrap();
+    assert_eq!(fresh.name().as_str(), "personal");
+
+    // Pool-mismatch wording names both accounts and never mentions `accounts use`.
     let mut agent = session(Some("work"));
     agent.name = Some("coder".to_owned());
     let RelaunchLoginErr::Mismatch(mismatch) =
-        relaunch_login(&agent, &accounts, &standalone).unwrap_err()
+        relaunch_login(&agent, Some(&name("personal")), true, &standalone).unwrap_err()
     else {
         panic!("expected history pool mismatch")
     };
     assert_eq!(
         mismatch.to_string(),
-        "@coder's session belongs to claude account `work`; this room launches claude on `personal` (machine default). Run `rimz accounts use claude work` to pin this room to it and resume, then `rimz accounts use --reset claude` to follow the machine default again."
+        "@coder's session belongs to claude account `work`, and `personal` keeps its history \
+         apart, so the session cannot resume there; pass an account that shares `work`'s history, \
+         or `work` itself"
     );
-}
-
-#[test]
-fn resume_login_names_the_account_a_resume_would_run_on() {
-    let session = AgentState {
-        login: Some("work".parse().expect("login name")),
-        ..agent("claude", "a1", "/code/qe", 5)
-    };
-    let shared = claude_accounts("shared");
-    let standalone = claude_accounts("standalone");
-    let answer = |room: Option<&RoomAccounts>, catalog| resume_login(&session, room, catalog);
-
-    assert_eq!(
-        answer(Some(&claude_room("work")), &shared),
-        ResumeLogin::Same
-    );
-    assert_eq!(
-        answer(Some(&claude_room("personal")), &shared),
-        ResumeLogin::Changed(LoginKey::new(
-            AgentKind::new_unchecked("claude"),
-            "personal".parse().expect("login name"),
-        ))
-    );
-    assert_eq!(
-        answer(Some(&claude_room("personal")), &standalone),
-        ResumeLogin::Unreadable
-    );
-    // A room whose accounts cannot be read, or whose kind refuses, runs on the child's own.
-    assert_eq!(answer(None, &shared), ResumeLogin::Same);
-    let refused = RoomAccounts::unavailable(crate::agents::RoomLoginErr::Blocked {
-        state: crate::trust::TrustState::Stale,
-    });
-    assert_eq!(answer(Some(&refused), &shared), ResumeLogin::Same);
 }

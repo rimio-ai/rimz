@@ -219,7 +219,7 @@ Three writers change pins, all under the workspace lock, and generic record writ
 
 `rimz reset` clears pins, and `reset_records_keeping_logins` preserves them. Switching emits no wakeup: the next sidebar heavy pass reads the new account.
 
-Each launch carries an account stamp. A launch batch resolves `LaunchLogin::RoomDefault` live under the workspace lock and stamps each identity, or preserves an explicitly pinned launch name. Only an error for a requested kind fails the batch. Exec resolves the stamp and never rereads the room's account. Reopening a session requires its stamp and the room's current account to share a history pool, and the reopened session is stamped with the current account. Ingress inherits a known parent's stamp, preserves an adopted batch stamp, and resolves live only for hook-first roots. A refusal for that kind warns and stamps `None`, which is native `default`.
+Each launch carries an account stamp. A launch batch resolves `LaunchLogin::RoomDefault` live under the workspace lock and stamps each identity, or preserves an explicitly pinned launch name. Only an error for a requested kind fails the batch. Exec resolves the stamp and never rereads the room's account. Reopening a session keeps its own stamp (an absent stamp means `default`), and only an explicit `--account` moves it within its history pool. Ingress inherits a known parent's stamp, preserves an adopted batch stamp, and resolves live only for hook-first roots. A refusal for that kind warns and stamps `None`, which is native `default`.
 
 ### The per-room runtime tier
 

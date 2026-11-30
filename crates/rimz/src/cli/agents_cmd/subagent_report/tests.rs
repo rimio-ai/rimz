@@ -50,10 +50,7 @@ fn peer_digest_uses_each_turn_task() {
     second.run_id = rimz::ids::RunId::new();
     second.prompt = "second task".into();
     let digest = compose_digest(
-        &[
-            (&child, &first, None, None, ResumeAccount::Same),
-            (&child, &second, None, None, ResumeAccount::Same),
-        ],
+        &[(&child, &first, None, None), (&child, &second, None, None)],
         &[],
         false,
         &Clock::local(),
@@ -105,7 +102,7 @@ fn digest_lists_a_single_result_without_a_trailing_command() {
 
     assert_eq!(
         compose_digest(
-            &[(&child, &result, None, Some(&response), ResumeAccount::Same)],
+            &[(&child, &result, None, Some(&response))],
             &[],
             true,
             &Clock::local()
@@ -126,8 +123,8 @@ fn a_child_canceled_because_its_parent_ended_says_so() {
     assert_eq!(
         compose_digest(
             &[
-                (&orphan, &canceled, None, None, ResumeAccount::Same),
-                (&stopped_child, &stopped, None, None, ResumeAccount::Same),
+                (&orphan, &canceled, None, None),
+                (&stopped_child, &stopped, None, None),
             ],
             &[],
             true,
@@ -170,21 +167,9 @@ fn digest_sizes_non_completed_results_and_appends_reason() {
     assert_eq!(
         compose_digest(
             &[
-                (
-                    &naming,
-                    &completed,
-                    None,
-                    Some(&response),
-                    ResumeAccount::Same
-                ),
-                (&runtime, &blank, None, None, ResumeAccount::Same),
-                (
-                    &reviewer,
-                    &timed_out,
-                    None,
-                    Some(&partial),
-                    ResumeAccount::Same
-                ),
+                (&naming, &completed, None, Some(&response)),
+                (&runtime, &blank, None, None),
+                (&reviewer, &timed_out, None, Some(&partial)),
             ],
             &[],
             true,
@@ -1169,26 +1154,18 @@ fn a_limit_failure_row_names_what_the_parent_can_do() {
     let clock = plus_one_clock("2026-11-11T17:50:00Z");
     let refill = Some("2026-11-11T20:00:00Z");
     let passed = Some("2026-11-11T17:00:00Z");
-    let changed = ResumeAccount::Changed(Some("2026-11-11T20:00:00Z".parse().unwrap()));
     let cases = [
-        (Cause::RefillKnown, refill, ResumeAccount::Unreadable),
-        (Cause::RefillKnown, refill, ResumeAccount::Changed(None)),
-        (Cause::RefillUnknown, None, changed),
-        (Cause::ContinueFailed, None, ResumeAccount::Same),
-        (
-            Cause::BeyondHoldLimit,
-            Some("2026-11-12T03:00:00Z"),
-            ResumeAccount::Same,
-        ),
-        (Cause::RefillKnown, refill, ResumeAccount::Same),
-        (Cause::Refilled, None, ResumeAccount::Same),
-        (Cause::RefillKnown, passed, ResumeAccount::Same),
-        (Cause::BeyondHoldLimit, passed, ResumeAccount::Same),
-        (Cause::RefillUnknown, None, ResumeAccount::Same),
+        (Cause::ContinueFailed, None),
+        (Cause::BeyondHoldLimit, Some("2026-11-12T03:00:00Z")),
+        (Cause::RefillKnown, refill),
+        (Cause::Refilled, None),
+        (Cause::RefillKnown, passed),
+        (Cause::BeyondHoldLimit, passed),
+        (Cause::RefillUnknown, None),
     ];
-    let rows = cases.map(|(cause, refill_at, account)| {
+    let rows = cases.map(|(cause, refill_at)| {
         let record = limit_failed(cause, refill_at);
-        compose_answer_row(&child, &record, None, None, account, &clock)
+        compose_answer_row(&child, &record, None, None, &clock)
     });
     let row = |tail: &str| {
         format!(
@@ -1201,13 +1178,6 @@ fn a_limit_failure_row_names_what_the_parent_can_do() {
     assert_eq!(
         rows,
         [
-            row(
-                ". The room's codex account has changed and cannot read its session: do the task yourself"
-            ),
-            row(
-                ". The room's codex account has changed since it stopped: message it to retry now; if that fails too, do the task yourself"
-            ),
-            after.clone(),
             row(
                 ", and continuing it after the refill failed. Message it to retry; if that fails too, do the task yourself"
             ),
@@ -1227,7 +1197,7 @@ fn a_limit_failure_row_names_what_the_parent_can_do() {
         failure.label = None;
     }
     assert_eq!(
-        compose_answer_row(&child, &unlabeled, None, None, ResumeAccount::Same, &clock),
+        compose_answer_row(&child, &unlabeled, None, None, &clock),
         "- @still-silver: failed in 12m; stopped on a provider limit. Message it to retry; if that fails too, do the task yourself, task: \"review correctness\", no response"
     );
 }
@@ -1256,14 +1226,7 @@ fn an_earlier_answer_renders_its_own_limit_failure() {
     let reopened: RunRecord = serde_json::from_value(value).unwrap();
     let answer = &reopened.earlier_answers[0];
     assert_eq!(
-        compose_answer_row(
-            &child,
-            &reopened,
-            Some(answer),
-            None,
-            ResumeAccount::Same,
-            &clock
-        ),
+        compose_answer_row(&child, &reopened, Some(answer), None, &clock),
         "- @still-silver: failed in 12m; stopped on a provider limit: \"Usage limit reached\"; it refills in 2h10m (at 21:00 +01:00). Message it after the refill to continue it, task: \"review correctness\", no response"
     );
 }
@@ -1307,13 +1270,7 @@ fn a_held_child_gets_a_line_and_the_heading_counts_it() {
             tokens: 1_200,
         },
     };
-    let answer = (
-        &naming,
-        &completed,
-        None,
-        Some(&response),
-        ResumeAccount::Same,
-    );
+    let answer = (&naming, &completed, None, Some(&response));
     let waiting = "- @calm-otter: paused on a provider limit: \"Usage limit reached\"; it refills in 3h05m (at 21:00 +01:00) and RimZ continues it then. Its report follows";
     let continuing = "- @quick-fox: paused on a provider limit: \"Usage limit reached\"; the limit has refilled and RimZ is continuing it. Its report follows";
     let row = "- @naming: completed in 4m12s, task: \"map it\", response: /state/out/planner/naming.output (~1.2k tokens, 2 lines)";

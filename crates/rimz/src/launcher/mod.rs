@@ -783,6 +783,10 @@ pub fn prepare_layout(
                 cell_workspace,
                 store.runtime_paths(),
                 cell,
+                cell.launch.login.clone().map_or(
+                    crate::store::writer::LaunchLogin::RoomDefault,
+                    crate::store::writer::LaunchLogin::Pinned,
+                ),
                 crate::config::Isolation::resolve(
                     cell.launch.isolation,
                     cell.isolation_default,
@@ -1213,7 +1217,7 @@ enum ResumeScope {
 
 pub fn validate_resume_inputs(overrides: &LaunchOverrides) -> Result<()> {
     if overrides.login.is_some() {
-        bail!("resume reopens sessions on the room's account; rerun without --account");
+        bail!("resume reopens sessions on their own recorded account; rerun without --account");
     }
     if overrides.preset.system_prompt_file.is_some() {
         bail!(
@@ -1407,6 +1411,7 @@ fn check_cell(
     workspace: &crate::ResolvedWorkspace,
     runtime: &crate::RuntimePaths,
     cell: &crate::harness::spec::AgentCell,
+    login: crate::store::writer::LaunchLogin,
     isolation: crate::config::Isolation,
     start: CellStart<'_>,
     checked_folder_trust: &mut HashSet<(crate::ids::LoginKey, PathBuf)>,
@@ -1432,23 +1437,17 @@ fn check_cell(
         crate::harness::launch::ExecRequest::bare_launch(cell.kind.clone(), Vec::new());
     let state = crate::StatePaths::for_workspace(runtime.workspace_id.clone())?;
     let machine = crate::config::MachineConfig::load_lenient();
-    let login = cell
-        .launch
-        .login
-        .clone()
-        .map_or(
-            crate::store::writer::LaunchLogin::RoomDefault,
-            crate::store::writer::LaunchLogin::Pinned,
-        )
-        .resolve(
-            &cell.kind,
-            &crate::agents::room_accounts(
-                &state.workspace_record,
-                Some(&workspace.project_root),
-                &machine,
-            )?,
-            &machine.accounts,
-        )?;
+    let login = match login {
+        crate::store::writer::LaunchLogin::Pinned(name) => {
+            crate::agents::session_login(&cell.kind, Some(&name), &machine.accounts)?
+        }
+        crate::store::writer::LaunchLogin::RoomDefault => crate::agents::room_accounts(
+            &state.workspace_record,
+            Some(&workspace.project_root),
+            &machine,
+        )?
+        .login(&cell.kind, &machine.accounts)?,
+    };
     let prepared = match empty_dir {
         Some((agents, name)) => prepare_empty_dir(
             &state,
@@ -1661,16 +1660,10 @@ fn launch_resume_layout(
         ResumeScope::Worktree(path) => worktree_scope_label(path),
         _ => None,
     };
-    let logins = crate::agents::room_accounts(
-        &store.paths().workspace_record,
-        Some(&workspace.project_root),
-        &crate::config::MachineConfig::load_lenient(),
-    )?;
     let team = team_name.as_deref().and_then(|name| teams.0.get(name));
     let mut plan = crate::harness::resume::plan_cohort_resume(
         &agents,
-        &logins,
-        &crate::agents::machine_login_catalog(),
+        &machine_config.accounts,
         crate::store::runtime::agent_liveness,
         &cells,
         team_name.as_deref(),
@@ -1707,14 +1700,28 @@ fn launch_resume_layout(
             }
         }
     }
-    let availability = crate::harness::plan::LaunchAvailability::read(
+    let seat_logins: Vec<crate::ids::LoginKey> = layout
+        .agent_cells()
+        .zip(&plan.seeds)
+        .filter_map(|(cell, seed)| {
+            let kind = match seed {
+                crate::harness::plan::CohortSeed::Resume(agent) => &agent.kind,
+                crate::harness::plan::CohortSeed::Fresh => &cell.kind,
+            };
+            crate::harness::resume::cohort_seat_login(cell, seed)
+                .map(|name| crate::ids::LoginKey::new(kind.clone(), name))
+        })
+        .collect();
+    let availability = crate::harness::plan::LaunchAvailability::read_for(
         store.runtime_paths(),
         store.paths(),
         machine_config,
         jiff::Timestamp::now(),
+        seat_logins,
     );
-    let selection = crate::config::Selection::new(&machine_config.tiers)
-        .availability(move |kind, model| availability.unavailable(kind, model));
+    let selection = crate::config::Selection::new(&machine_config.tiers).availability_by_login(
+        move |kind, login, model| availability.unavailable_for(kind, login, model),
+    );
     let mut overrides = resume_overrides(&args.launch.overrides, selection)?;
     overrides.team = team;
     for warning in crate::harness::resume::restore_routed_cells(
@@ -1742,21 +1749,28 @@ fn launch_resume_layout(
     for (cell, seed) in layout.agent_cells().zip(&plan.seeds) {
         let mut cell = cell.clone();
         let mut preflight_workspace = preflight_workspace.clone();
-        if let crate::harness::plan::CohortSeed::Resume(agent) = seed {
-            cell.launch.checkout.clone_from(&agent.checkout);
-            cell.launch.add_dirs.clone_from(&agent.add_dirs);
-            cell.launch.untrusted_checkout = agent.untrusted_checkout;
-            cell.launch.login.clone_from(&agent.login);
-            if agent.checkout.is_some() {
-                let cwd = agent
-                    .worktree_path
-                    .as_deref()
-                    .context("empty-dir agent has no recorded working directory")?;
-                crate::agents::empty_dir::prepare_reentry(store.paths(), Path::new(cwd))?;
-                preflight_workspace.worktree_root = cwd.into();
-                lsp_admission::admit(Path::new(cwd), machine_config, interaction)?;
+        let cell_login = match seed {
+            crate::harness::plan::CohortSeed::Resume(agent) => {
+                cell.launch.checkout.clone_from(&agent.checkout);
+                cell.launch.add_dirs.clone_from(&agent.add_dirs);
+                cell.launch.untrusted_checkout = agent.untrusted_checkout;
+                cell.launch.login.clone_from(&agent.login);
+                if agent.checkout.is_some() {
+                    let cwd = agent
+                        .worktree_path
+                        .as_deref()
+                        .context("empty-dir agent has no recorded working directory")?;
+                    crate::agents::empty_dir::prepare_reentry(store.paths(), Path::new(cwd))?;
+                    preflight_workspace.worktree_root = cwd.into();
+                    lsp_admission::admit(Path::new(cwd), machine_config, interaction)?;
+                }
+                crate::store::writer::LaunchLogin::Pinned(agent.login.clone().unwrap_or_default())
             }
-        }
+            crate::harness::plan::CohortSeed::Fresh => cell.launch.login.clone().map_or(
+                crate::store::writer::LaunchLogin::RoomDefault,
+                crate::store::writer::LaunchLogin::Pinned,
+            ),
+        };
         let isolation = match seed {
             crate::harness::plan::CohortSeed::Resume(agent) => {
                 crate::harness::plan::effective_resume_isolation(
@@ -1770,6 +1784,7 @@ fn launch_resume_layout(
             &preflight_workspace,
             store.runtime_paths(),
             &cell,
+            cell_login,
             crate::config::Isolation::resolve(
                 isolation,
                 cell.isolation_default,
@@ -2108,7 +2123,7 @@ fn cohort_resume_error(
                 "cannot continue {subject}; {label} has no resumable session; use `rimz agents {spec} --resume` to choose a provider session, or `rimz agents {spec}` to launch fresh"
             )
         }
-        crate::harness::resume::CohortResumeErr::LoginMismatch(mismatch) => mismatch.into(),
+        crate::harness::resume::CohortResumeErr::Login(error) => error.into(),
     }
 }
 
@@ -2234,7 +2249,7 @@ fn team_resume_error(
                 "cannot resume `{address}`; {label} has no resumable session; launch with `{launch}`"
             )
         }
-        CohortResumeErr::LoginMismatch(mismatch) => mismatch.into(),
+        CohortResumeErr::Login(error) => error.into(),
     }
 }
 

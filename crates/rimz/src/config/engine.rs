@@ -49,8 +49,9 @@ impl ParentEngine {
     }
 }
 
-/// Why a model on a kind cannot take a launch now, or `None` when it can.
-type Availability = dyn Fn(&str, &str) -> Option<TierSkipReason> + Send + Sync;
+/// Why a model on a kind (and optional login) cannot take a launch now, or `None` when it can.
+type Availability =
+    dyn Fn(&str, Option<&crate::ids::LoginName>, &str) -> Option<TierSkipReason> + Send + Sync;
 
 /// What a launch asks of every agent cell it starts: `--agent`, `--model`, `--tier`, the tier
 /// table they walk, which models can take a launch now, and, for a resume, the engine the
@@ -63,6 +64,7 @@ pub struct Selection {
     tier: Option<ModelTier>,
     tiers: TierConfig,
     availability: Option<Arc<Availability>>,
+    login: Option<(String, crate::ids::LoginName)>,
     session: Option<Recorded>,
     parent: Option<ParentEngine>,
 }
@@ -134,8 +136,34 @@ impl Selection {
         mut self,
         unavailable: impl Fn(&str, &str) -> Option<TierSkipReason> + Send + Sync + 'static,
     ) -> Self {
+        self.availability = Some(Arc::new(move |kind, _login, model| {
+            unavailable(kind, model)
+        }));
+        self
+    }
+
+    /// Sets which models can take a launch now, keyed by provider kind and
+    /// optional login (`None` means the room's selected login for that kind).
+    #[must_use]
+    pub fn availability_by_login(
+        mut self,
+        unavailable: impl Fn(&str, Option<&crate::ids::LoginName>, &str) -> Option<TierSkipReason>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
         self.availability = Some(Arc::new(unavailable));
         self
+    }
+
+    /// Pins availability lookups for `kind` to `login`, or clears the pin so
+    /// lookups use the room default when `login` is `None`.
+    #[must_use]
+    pub(crate) fn for_login(&self, kind: &str, login: Option<&crate::ids::LoginName>) -> Self {
+        Self {
+            login: login.map(|name| (kind.to_owned(), name.clone())),
+            ..self.clone()
+        }
     }
 
     /// Holds every cell to the resumed session's `kind`, replaying the model its launch
@@ -208,8 +236,17 @@ impl Selection {
         }
     }
 
+    pub(crate) fn has_availability(&self) -> bool {
+        self.availability.is_some()
+    }
+
     pub(crate) fn unavailable(&self, kind: &str, model: &str) -> Option<TierSkipReason> {
-        self.availability.as_ref()?(kind, model)
+        let login = self
+            .login
+            .as_ref()
+            .filter(|(pinned, _)| pinned == kind)
+            .map(|(_, name)| name);
+        self.availability.as_ref()?(kind, login, model)
     }
 }
 

@@ -101,7 +101,6 @@ fn live_team_seats_are_refilled_without_planning_a_team_tab() {
         }
         let (team, flat) = split_team_and_flat(
             &parked,
-            &NO_LOGINS,
             &NO_ACCOUNTS,
             &teams,
             &profiles,
@@ -153,7 +152,6 @@ fn an_ended_parked_row_never_claims_the_seat_a_live_member_refills() {
     roster.push(team_agent("codex", "live-coder", "coder", "/repo/forge", 1));
     let (team, _) = split_team_and_flat(
         &parked,
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         &teams,
         &profiles,
@@ -312,7 +310,6 @@ fn failed_team_restore_warnings(
 ) -> Vec<String> {
     let (team, flat) = split_team_and_flat(
         agents,
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         teams,
         profiles,
@@ -359,7 +356,6 @@ fn team_restore_forwards_skipped_field_warnings_into_recovery() {
     let planner = team_agent("copilot", "planner", "planner", "/repo/forge", 1);
     let team = plan_team_restore_tabs(
         &[planner],
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         &teams,
         &profiles,
@@ -416,7 +412,6 @@ fn recorded_team_restore_keeps_role_layers() {
         });
         let tabs = plan_team_restore_tabs(
             &[planner],
-            &NO_LOGINS,
             &NO_ACCOUNTS,
             &teams,
             &profiles,
@@ -1893,7 +1888,7 @@ fn team_restore_routes_fresh_seats_before_planning() {
     machine.agents.teams = teams;
     machine.agents.profiles = profiles;
     machine.agents.commands = commands;
-    let config = LaneRestoreConfig::load(&machine, root.path(), |kind, _| {
+    let config = LaneRestoreConfig::load(&machine, root.path(), |kind, _, _| {
         (kind == "claude").then_some(crate::agents::TierSkipReason::LoggedOut)
     })
     .unwrap();
@@ -1901,7 +1896,6 @@ fn team_restore_routes_fresh_seats_before_planning() {
     for fresh in [false, true] {
         let tabs = plan_team_restore_tabs(
             std::slice::from_ref(&coder),
-            &NO_LOGINS,
             &NO_ACCOUNTS,
             &config.teams,
             &config.profiles,
@@ -2467,7 +2461,6 @@ fn team_restore_rebuilds_a_fallen_back_seat_on_its_stamped_render() {
     let coder = team_agent("codex", "coder", "coder", "/repo/forge", 5);
     let tabs = plan_team_restore_tabs(
         &[planner, coder],
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         &teams,
         &profiles,
@@ -2717,7 +2710,6 @@ fn team_restore_does_not_reopen_a_placeholder_only_board() {
     let (teams, profiles, commands) = team_configs();
     let team = plan_team_restore_tabs(
         &[member],
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         &teams,
         &profiles,
@@ -3463,7 +3455,6 @@ fn a_team_restore_tab_at_trunk_is_labelled_main() {
     set_trunk(&mut planner);
     let tabs = plan_team_restore_tabs(
         &[planner],
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         &teams,
         &profiles,
@@ -3527,7 +3518,6 @@ fn team_restore_tabs_seed_every_declared_role() {
     ] {
         let tabs = plan_team_restore_tabs(
             &agents,
-            &NO_LOGINS,
             &NO_ACCOUNTS,
             &teams,
             &profiles,
@@ -3586,7 +3576,6 @@ fn a_resumed_cohort_seat_carries_its_rows_lane() {
 
     let tabs = plan_team_restore_tabs(
         &[planner],
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         &teams,
         &profiles,
@@ -3613,7 +3602,6 @@ fn split_team_and_flat_keeps_unmatched_agents_for_flat_resume() {
 
     let (team, flat_agents) = split_team_and_flat(
         &[planner, flat],
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         &teams,
         &profiles,
@@ -3635,32 +3623,39 @@ fn split_team_and_flat_keeps_unmatched_agents_for_flat_resume() {
 }
 
 #[test]
-fn cohort_resume_refuses_a_member_from_another_account() {
+fn cohort_resume_keeps_a_members_recorded_account_and_refuses_an_undeclared_one() {
     let planner = AgentState {
         login: Some("personal".parse().expect("login name")),
         ..team_agent("claude", "planner", "planner", "/code/forge", 1)
     };
-    let room = claude_room("work");
+    for history in ["shared", "standalone"] {
+        let plan = plan_cohort_resume(
+            std::slice::from_ref(&planner),
+            &claude_accounts(history),
+            dead,
+            &[cohort_cell("claude", Some("planner"))],
+            Some("forge"),
+            |_| true,
+            |_| true,
+        )
+        .unwrap_or_else(|err| panic!("{history} member should resume on its stamp: {err:?}"));
+        let [CohortSeed::Resume(seed)] = plan.seeds.as_slice() else {
+            panic!("expected one resume seed, got {:?}", plan.seeds);
+        };
+        assert_eq!(
+            seed.login,
+            Some("personal".parse().expect("login name")),
+            "{history} keeps recorded stamp"
+        );
+    }
 
-    let plan = plan_cohort_resume(
-        std::slice::from_ref(&planner),
-        &room,
-        &claude_accounts("shared"),
-        dead,
-        &[cohort_cell("claude", Some("planner"))],
-        Some("forge"),
-        |_| true,
-        |_| true,
-    )
-    .expect("a pooled member resumes");
-    let [CohortSeed::Resume(seed)] = plan.seeds.as_slice() else {
-        panic!("expected one resume seed, got {:?}", plan.seeds);
+    // An undeclared recorded account on a resumable seat refuses.
+    let removed_planner = AgentState {
+        login: Some("removed".parse().expect("login name")),
+        ..planner.clone()
     };
-    assert_eq!(seed.login, Some("work".parse().expect("login name")));
-
     let err = plan_cohort_resume(
-        &[planner],
-        &room,
+        std::slice::from_ref(&removed_planner),
         &claude_accounts("standalone"),
         dead,
         &[cohort_cell("claude", Some("planner"))],
@@ -3669,11 +3664,38 @@ fn cohort_resume_refuses_a_member_from_another_account() {
         |_| true,
     )
     .unwrap_err();
-
+    let CohortResumeErr::Login(login_err) = err else {
+        panic!("expected account refusal, got {err:?}");
+    };
+    let text = login_err.to_string();
     assert!(
-        matches!(&err, CohortResumeErr::LoginMismatch(RelaunchLoginErr::Mismatch(mismatch)) if mismatch.session_login.as_str() == "personal"),
-        "{err:?}"
+        text.contains("removed")
+            && text.contains("rimz accounts add claude removed")
+            && !text.contains("--account")
+            && !text.contains("accounts use"),
+        "{text}"
     );
+
+    // An unresumable row stamped with an undeclared account refills fresh without vetoing the tab.
+    let unresumable_coder = AgentState {
+        login: Some("removed".parse().expect("login name")),
+        ..team_agent("claude", "coder", "coder", "/code/forge", 2)
+    };
+    let plan = plan_cohort_resume(
+        &[planner, unresumable_coder],
+        &claude_accounts("standalone"),
+        dead,
+        &[
+            cohort_cell("claude", Some("planner")),
+            cohort_cell("claude", Some("coder")),
+        ],
+        Some("forge"),
+        |_| true,
+        |agent| agent.agent_id.as_str() == "planner",
+    )
+    .expect("unresumable row with undeclared account must refill fresh, not veto the cohort");
+    assert!(matches!(plan.seeds[0], CohortSeed::Resume(_)));
+    assert!(matches!(plan.seeds[1], CohortSeed::Fresh));
 }
 
 #[test]
@@ -4012,7 +4034,6 @@ fn degraded_stamped_seat_refuses_its_cohort_restore() {
     };
     let (team, flat) = split_team_and_flat(
         std::slice::from_ref(&planner),
-        &NO_LOGINS,
         &NO_ACCOUNTS,
         &teams,
         &profiles,
@@ -4406,4 +4427,136 @@ fn a_relaunch_on_the_built_in_kind_base_keeps_the_prompt_rule_of_its_launch() {
         seat.starts_with("You are an agent working with the user"),
         "{seat}"
     );
+}
+
+#[test]
+fn restore_routed_cells_routes_each_seat_on_its_own_login_availability() {
+    use crate::agents::TierSkipReason;
+    use crate::config::tiers::ModelTier;
+
+    let (_dir, mut profiles) = tiered_claude("planner", None);
+    let planner_profile = profiles.0["planner"].clone();
+    profiles.0.insert("coder".to_owned(), planner_profile);
+    let tiers: crate::config::tiers::TierConfig =
+        toml::from_str("junior = []\nsenior = ['opus', 'sonnet']\n").unwrap();
+    let personal: LoginName = "personal".parse().unwrap();
+    let work: LoginName = "work".parse().unwrap();
+    let personal_for_closure = personal.clone();
+    // `personal` has `opus` spent; room default (`None`) and `work` are healthy.
+    let base_selection =
+        crate::config::Selection::new(&tiers).availability_by_login(move |kind, login, model| {
+            (kind == "claude" && login == Some(&personal_for_closure) && model == "opus")
+                .then_some(TierSkipReason::Exhausted { until: None })
+        });
+    let two_seat_layout = || {
+        let mut planner_cell = crate::harness::spec::profile_cell_for_replay(
+            "planner",
+            &profiles,
+            None,
+            None,
+            None,
+            &crate::config::Selection::new(&tiers),
+            None,
+        )
+        .unwrap();
+        planner_cell.launch.role = Some("planner".to_owned());
+        let mut coder_cell = crate::harness::spec::profile_cell_for_replay(
+            "coder",
+            &profiles,
+            None,
+            None,
+            None,
+            &crate::config::Selection::new(&tiers),
+            None,
+        )
+        .unwrap();
+        coder_cell.launch.role = Some("coder".to_owned());
+        LayoutSpec {
+            columns: vec![crate::harness::spec::Column {
+                rows: vec![
+                    crate::harness::spec::Cell::Agent(planner_cell),
+                    crate::harness::spec::Cell::Agent(coder_cell),
+                ],
+                stacked: false,
+            }],
+        }
+    };
+
+    // Resumed seat on spent `personal` + fresh refill on healthy room default:
+    // both with `--tier senior` and without `--tier` (record-less resumed seat).
+    for tier_flag in [Some(ModelTier::Senior), None] {
+        let mut layout = two_seat_layout();
+        let mut planner = team_agent("claude", "p1", "planner", "/repo", 1);
+        planner.profile = Some("planner".into());
+        planner.login = Some(personal.clone());
+        let seeds = [CohortSeed::Resume(Box::new(planner)), CohortSeed::Fresh];
+        restore_routed_cells(
+            &mut layout,
+            &seeds,
+            &profiles,
+            None,
+            &ResumeOverrides {
+                selection: base_selection.clone().tier(tier_flag),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cells: Vec<_> = layout.agent_cells().collect();
+        assert_eq!(
+            cells[0].launch.model.as_deref(),
+            Some("sonnet"),
+            "tier_flag={tier_flag:?}: resumed seat on spent `personal` falls back"
+        );
+        assert_eq!(
+            cells[0]
+                .launch
+                .tier
+                .as_deref()
+                .map(|stamp| stamp.model.as_str()),
+            Some("sonnet"),
+            "tier_flag={tier_flag:?}: record-less resumed seat keeps its routed tier stamp"
+        );
+        assert_eq!(
+            cells[1].launch.model.as_deref(),
+            Some("opus"),
+            "tier_flag={tier_flag:?}: fresh refill uses room default availability, not sibling's `personal`"
+        );
+    }
+
+    // Mirror: two resumed seats on two logins (`personal` spent, `work` healthy).
+    for tier_flag in [Some(ModelTier::Senior), None] {
+        let mut layout = two_seat_layout();
+        let mut planner = team_agent("claude", "p1", "planner", "/repo", 1);
+        planner.profile = Some("planner".into());
+        planner.login = Some(personal.clone());
+        let mut coder = team_agent("claude", "c1", "coder", "/repo", 2);
+        coder.profile = Some("coder".into());
+        coder.login = Some(work.clone());
+        let seeds = [
+            CohortSeed::Resume(Box::new(planner)),
+            CohortSeed::Resume(Box::new(coder)),
+        ];
+        restore_routed_cells(
+            &mut layout,
+            &seeds,
+            &profiles,
+            None,
+            &ResumeOverrides {
+                selection: base_selection.clone().tier(tier_flag),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cells: Vec<_> = layout.agent_cells().collect();
+        assert_eq!(
+            cells[0].launch.model.as_deref(),
+            Some("sonnet"),
+            "tier_flag={tier_flag:?}: planner on spent `personal` gets sonnet"
+        );
+        assert_eq!(
+            cells[1].launch.model.as_deref(),
+            Some("opus"),
+            "tier_flag={tier_flag:?}: coder on healthy `work` keeps opus"
+        );
+    }
 }

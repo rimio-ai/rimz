@@ -4621,8 +4621,6 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     .unwrap();
     let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
     let runtime = crate::RuntimePaths::for_state(&state).unwrap();
-    let logins = crate::agents::room_accounts(&state.workspace_record, None, &machine).unwrap();
-    let catalog = crate::agents::LoginCatalog::default();
     let options = crate::harness::resume::SingleResumeOptions::default();
     for (label, agent) in [
         ("sub_worker", &sub_worker),
@@ -4641,8 +4639,7 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
                 subagent_profiles: &launch.subagent_profiles,
                 selection: &crate::config::Selection::default(),
                 max: 10,
-                logins: &logins,
-                catalog: &catalog,
+                accounts: &machine.accounts,
             },
             &options,
             |_| true,

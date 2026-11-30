@@ -1270,7 +1270,7 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let restore_ok =
-        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _| None)
+        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _, _| None)
             .unwrap();
     let record = crate::agents::LaunchRecord {
         effort: Some("high".to_owned()),
@@ -1301,7 +1301,7 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let restore =
-        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _| None)
+        LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _, _| None)
             .unwrap();
     assert!(!restore.profiles.0.contains_key("worker"));
     let bad_posture = resolve_posture(
@@ -1356,8 +1356,6 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     .unwrap();
     let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
     let runtime = crate::RuntimePaths::for_state(&state).unwrap();
-    let logins = crate::agents::room_accounts(&state.workspace_record, None, &machine).unwrap();
-    let catalog = crate::agents::LoginCatalog::default();
     let options = SingleResumeOptions::default();
     for (label, agent) in [
         ("sub_worker", &sub_worker),
@@ -1376,8 +1374,7 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
                 subagent_profiles: &restore.subagent_profiles,
                 selection: &crate::config::Selection::default(),
                 max: 10,
-                logins: &logins,
-                catalog: &catalog,
+                accounts: &machine.accounts,
             },
             &options,
             |_| true,

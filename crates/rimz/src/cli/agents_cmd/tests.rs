@@ -114,7 +114,7 @@ fn cohort_resume_refuses_a_launch_account() {
     let error = validate_resume_inputs(&args.launch).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "resume reopens sessions on the room's account; rerun without --account"
+        "resume reopens sessions on their own recorded account; rerun without --account"
     );
 }
 

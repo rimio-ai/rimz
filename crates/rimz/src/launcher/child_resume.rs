@@ -140,28 +140,17 @@ pub fn resume_child(
     })
 }
 
-/// Refuses a message to a child whose current answer failed on a provider limit while the
-/// account a resume would run on still reads a refill ahead. On another account only its usage
-/// cache's spent window refuses; on the child's own, see [`same_login_refill`].
+/// Refuses a message to a child whose current answer failed on a provider limit while its
+/// own account still reads a refill ahead.
 fn limit_refusal(
     store: &crate::store::Store,
     child: &AgentState,
     run: &RunRecord,
-    logins: &crate::agents::RoomAccounts,
-    catalog: &crate::agents::LoginCatalog,
 ) -> Option<String> {
     let failure = run.limit_failure.as_ref()?;
     let runtime = store.runtime_paths();
     let now = jiff::Timestamp::now();
-    let refill = match crate::harness::resume::resume_login(child, Some(logins), catalog) {
-        crate::harness::resume::ResumeLogin::Same => {
-            same_login_refill(runtime, child, failure, run.completed_at, now)
-        }
-        crate::harness::resume::ResumeLogin::Changed(key) => {
-            crate::harness::park_notice::refill_ahead(runtime, &key, child.model.as_deref(), now)
-        }
-        crate::harness::resume::ResumeLogin::Unreadable => return None,
-    }?;
+    let refill = same_login_refill(runtime, child, failure, run.completed_at, now)?;
     let name = child
         .name
         .as_deref()
@@ -241,8 +230,6 @@ struct PreparedChildResume {
     cwd: PathBuf,
     posture: ResumePosture,
     capped_isolation: Option<crate::config::Isolation>,
-    logins: crate::agents::RoomAccounts,
-    catalog: crate::agents::LoginCatalog,
     action: ExecAction,
     login: Option<crate::ids::LoginName>,
     run: RunRecord,
@@ -327,22 +314,21 @@ fn prepare_child_resume(
         child.kind.as_str(),
         &cwd,
     )?;
-    let logins = crate::agents::room_accounts(
-        &store.paths().workspace_record,
-        Some(&workspace.project_root),
-        &machine,
-    )?;
-    let catalog = crate::agents::machine_login_catalog();
-    let (action, login, fresh_reason) = relaunch_action(child, &logins, &catalog, &cwd)?;
+    let (action, provider_login, fresh_reason) = relaunch_action(child, &machine.accounts, &cwd)?;
     if let Some(reason) = fresh_reason {
         bail!("{reason}");
     }
-    let provider_login =
-        crate::agents::session_login(&child.kind, login.as_ref(), &machine.accounts)?;
+    let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
     if let Some(notice) = super::trust::preflight_hooks(
         provider_login.health(ambient),
         || unattended,
-        || crate::config::definitions::hook_trust_fix(&child.kind, child.profile.as_deref(), None),
+        || {
+            crate::config::definitions::hook_trust_fix(
+                &child.kind,
+                child.profile.as_deref(),
+                Some((child, "resume")),
+            )
+        },
         &mut Default::default(),
     )? {
         interaction.notice(Notice::Trust(&notice))?;
@@ -427,8 +413,6 @@ fn prepare_child_resume(
         cwd,
         posture,
         capped_isolation: capped.isolation,
-        logins,
-        catalog,
         action,
         login,
         run,
@@ -607,13 +591,7 @@ fn resume_resolved(
     if child_already_bound(&current.agents, child, &prepared.launch_id) {
         return Ok(ResumeChildOutcome::AlreadyBound);
     }
-    if let Some(refusal) = limit_refusal(
-        store,
-        child,
-        &prepared.run,
-        &prepared.logins,
-        &prepared.catalog,
-    ) {
+    if let Some(refusal) = limit_refusal(store, child, &prepared.run) {
         return Ok(ResumeChildOutcome::LimitRefusal(refusal));
     }
     dispatch_request.resuming_recipient = Some(child.clone());

@@ -905,12 +905,6 @@ pub fn session_login_env(
     })
 }
 
-/// The machine's read-side catalog for a caller with no config in scope.
-/// Invalid declarations exclude only their kind; other kinds keep their history pools.
-pub fn machine_login_catalog() -> LoginCatalog {
-    LoginCatalog::room_view(&crate::config::MachineConfig::load_lenient().accounts).0
-}
-
 /// Resolving the login a room launches a kind under.
 #[derive(Debug, thiserror::Error)]
 pub enum RoomLoginErr {
@@ -977,20 +971,6 @@ pub struct RoomAccounts {
 }
 
 impl RoomAccounts {
-    /// Carry resolved launch overrides without discarding other kinds' refusals.
-    pub(crate) fn with_names(mut self, names: RoomLogins) -> Self {
-        for (kind, name) in names {
-            self.outcomes.insert(
-                kind,
-                Ok(RoomAccount {
-                    name,
-                    source: LoginSource::Pinned,
-                }),
-            );
-        }
-        self
-    }
-
     pub(crate) fn machine(machine: &crate::config::MachineConfig) -> Self {
         resolve_accounts(&RoomLogins::new(), None, machine)
     }
