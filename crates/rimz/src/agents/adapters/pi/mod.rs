@@ -145,6 +145,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
         definitions: DEFINITIONS,
         program: Some("pi"),
         fixed_args: &[],
+        no_session_flags: &["--no-session"],
         prompt: super::PromptStyle::PositionalAfterDoubleDash,
         resume: Some(super::SessionCommand {
             before_id: &["pi", "--session"],

@@ -103,6 +103,10 @@ fn fixture() -> (tempfile::TempDir, crate::StatePaths, PathBuf, Entry) {
         step: 2,
         wake_error: None,
         reclaimed_bytes: 100,
+        stage: crate::store::hibernate::Stage::Swap,
+        unloaded_at: None,
+        wrapper_pid: None,
+        wrapper_start: None,
     };
     hibernate::record(&paths, entry.clone()).unwrap();
     (dir, paths, slice, entry)
@@ -611,4 +615,188 @@ fn focus_rechecked_after_lock_before_thaw() {
     assert!(!wake_stamp_path(&runtime, Some(&entry.pane_id)).exists());
     assert_eq!(hibernate::read(&paths), [entry]);
     assert!(!paths.audit_path("hibernate.log.jsonl").exists());
+}
+
+#[test]
+fn wake_pane_on_unloaded_entry_withdraws_nudges_and_returns_resuming() {
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
+    let pane: PaneId = "tmux:%7".parse().unwrap();
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let sock = UnixDatagram::bind(&sock_path).unwrap();
+    sock.set_nonblocking(true).unwrap();
+
+    let entry = Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "unloaded-1".into(),
+        pane_id: pane.clone(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 4096,
+        stage: crate::store::hibernate::Stage::Unloaded,
+        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: None,
+    };
+    hibernate::record(&paths, entry.clone()).unwrap();
+
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &pane,
+        dir.path(),
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(
+        woken,
+        Woken::Resuming {
+            kind: entry.kind,
+            agent_id: entry.agent_id,
+        }
+    );
+    assert!(hibernate::read(&paths).is_empty());
+    let mut buf = [0u8; 8];
+    assert!(
+        sock.recv(&mut buf).is_ok(),
+        "waking an unloaded pane must nudge its control socket"
+    );
+}
+
+#[test]
+fn thaw_pane_on_unloaded_entry_withdraws_without_nudging_and_returns_withdrawn() {
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
+    let pane: PaneId = "tmux:%8".parse().unwrap();
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let sock = UnixDatagram::bind(&sock_path).unwrap();
+    sock.set_nonblocking(true).unwrap();
+
+    let entry = Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "unloaded-2".into(),
+        pane_id: pane.clone(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 4096,
+        stage: crate::store::hibernate::Stage::Unloaded,
+        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: None,
+    };
+    hibernate::record(&paths, entry.clone()).unwrap();
+
+    let thawed = thaw_pane_in(&paths, &pane, dir.path()).unwrap();
+    assert_eq!(
+        thawed,
+        Thawed::Withdrawn {
+            kind: entry.kind,
+            agent_id: entry.agent_id,
+        }
+    );
+    assert!(hibernate::read(&paths).is_empty());
+    let mut buf = [0u8; 8];
+    assert_eq!(
+        sock.recv(&mut buf).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "thaw_pane on an unloaded entry must not nudge the wrapper to resume"
+    );
+}
+
+#[test]
+fn reconcile_withdraws_dead_wrapper_unloaded_entry_and_keeps_live_wrapper() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+
+    let live = Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "live-wrap".into(),
+        pane_id: "tmux:%11".parse().unwrap(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 0,
+        stage: crate::store::hibernate::Stage::Unloaded,
+        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let dead = Entry {
+        agent_id: "dead-wrap".into(),
+        pane_id: "tmux:%12".parse().unwrap(),
+        wrapper_pid: Some(999_999_999),
+        wrapper_start: Some("1".to_owned()),
+        ..live.clone()
+    };
+    hibernate::record(&paths, live.clone()).unwrap();
+    hibernate::record(&paths, dead).unwrap();
+
+    let report = reconcile_in(&paths, &id, dir.path()).unwrap();
+    assert_eq!(report.withdrawn, 1);
+    assert_eq!(hibernate::read(&paths), [live]);
+}
+
+#[test]
+fn lock_timeout_wake_does_not_withdraw_unloading_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
+    let pane: PaneId = "tmux:%13".parse().unwrap();
+    let entering = Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "entering-1".into(),
+        pane_id: pane.clone(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 0,
+        stage: crate::store::hibernate::Stage::Unloading,
+        unloaded_at: None,
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    hibernate::record(&paths, entering.clone()).unwrap();
+    let _lock =
+        crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock")).unwrap();
+
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &pane,
+        dir.path(),
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
+    assert_eq!(woken, Woken::NotHibernating);
+    assert_eq!(
+        hibernate::read(&paths),
+        [entering],
+        "no path withdraws an entry that is still entering the unloaded stage"
+    );
 }

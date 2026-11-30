@@ -77,6 +77,7 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
     host_skills: crate::agents::skills::HostSkills::Unsupported,
     launch: crate::agents::LaunchSpec {
         program: Some("muse"),
+        no_session_flags: &["--no-session-log"],
         prompt: crate::agents::PromptStyle::PositionalAfterDoubleDash,
         picker: Some(&["muse", "resume"]),
         resume: Some(crate::agents::SessionCommand {

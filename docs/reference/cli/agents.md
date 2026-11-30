@@ -11,6 +11,7 @@ error: `rimz agents` needs a verb or a launch spec; to list agents, run `rimz ag
 
   See:     list  show  logs  history  top  attribution
   Drive:   focus  wait  stop  restart  compact  refresh  mark  fork  molt  tune
+           hibernate
   Start:   launch  resume  profiles  explain
   Define:  validate  register  check
 ```
@@ -25,7 +26,7 @@ Why you would launch through RimZ instead of the bare CLI is the [agents guide](
 | See what a launch would run | `profiles`, `explain` | [Inspect profiles and launch plans](#inspect-profiles-and-launch-plans) |
 | Check machine definitions | `validate` | [Validate definitions](#validate-definitions) |
 | Add a third-party agent kind | `register`, `check` | [Register a third-party kind](#register-a-third-party-kind) |
-| Read and drive running agents | `list`, `show`, `logs`, `history`, `attribution`, `top`, `focus`, `fork`, `wait`, `refresh`, `mark`, `stop`, `restart`, `compact` | [List and manage agents](#list-and-manage-agents) |
+| Read and drive running agents | `list`, `show`, `logs`, `history`, `attribution`, `top`, `focus`, `fork`, `wait`, `refresh`, `mark`, `stop`, `restart`, `compact`, `hibernate` | [List and manage agents](#list-and-manage-agents) |
 | Retune one agent's keep-warm, compaction, or spend cap | `tune` | [Tune a session](#tune) |
 
 Neighbouring commands have their own pages: [`rimz teams`](./teams.md) launches and drives configured teams, [`rimz subagents`](./subagents.md) launches supervised children from an agent, [`rimz message`](./message.md) talks to live agents, [`rimz transcript`](./transcript.md) reads the chat log, [`rimz pane`](./pane.md) reads and types into raw panes, and [`rimz worktree`](./worktree.md) manages worktree lanes.
@@ -69,7 +70,7 @@ How many matches a command accepts:
 
 | Commands | Rule |
 | --- | --- |
-| `show`, `logs`, `history`, `focus`, `fork`, `compact`, `tune` | Exactly one agent. An address that matches several fails and lists the candidates. |
+| `show`, `logs`, `history`, `focus`, `fork`, `compact`, `tune`, `hibernate` | Exactly one agent. An address that matches several fails and lists the candidates. |
 | `stop`, `restart` | One agent; `--all` acts on every match. |
 | `wait` | One or more references, each resolved independently. |
 | `refresh` | One agent with a reference; every live root agent in the channel without one; the whole workspace with `--all`. |
@@ -754,7 +755,7 @@ Under each row, the sidebar's description rule chooses the error reason, first w
 | `paused` | Parked by a provider limit, overload, or budget cap, or by a live launched child with a provider park. |
 | `sleeping` | At rest on a timer, a one-shot signal, or a condition (a `rimz watch`), including through a child's wait. Standing subscriptions do not count, and running, waiting, failed, or paused take precedence. |
 
-The status is derived for display. Codex launched in `auto` mode shows `running` with no blocking ask during its first 60 seconds of automatic permission review, then `waiting` if the ask is still open; a rollout-proven finish of the asking Code Mode cell closes the ask and keeps `running`; questions and plan approvals remain immediate ([limits](../../internals/agents/adapter_codex.md#asks-and-answers)). [`rimz message --when`](./message.md) matches the raw lifecycle statuses (`running`, `waiting`, `idle`, `success`, `failed`) and never `paused` or `sleeping`, except that an in-review or asking-cell-settled permission matches `running`. An unsettled permission's `waiting` dwell starts at the 60-second visibility instant. Hibernation does not change the displayed status. `show` adds the turn phase and, whenever a hibernation record exists, `hibernating since <t>, step <k> of <n>, <bytes> reclaimed` (cumulative bytes for this frozen stretch).
+The status is derived for display. Codex launched in `auto` mode shows `running` with no blocking ask during its first 60 seconds of automatic permission review, then `waiting` if the ask is still open; a rollout-proven finish of the asking Code Mode cell closes the ask and keeps `running`; questions and plan approvals remain immediate ([limits](../../internals/agents/adapter_codex.md#asks-and-answers)). [`rimz message --when`](./message.md) matches the raw lifecycle statuses (`running`, `waiting`, `idle`, `success`, `failed`) and never `paused` or `sleeping`, except that an in-review or asking-cell-settled permission matches `running`. An unsettled permission's `waiting` dwell starts at the 60-second visibility instant. Hibernation does not change the displayed status. `show` adds the turn phase and, whenever a hibernation record exists, `hibernating since <t>, step <k> of <n>, <bytes> reclaimed` (swap stage) or `unloaded since <t>, <bytes> reclaimed` (unloaded stage), with cumulative bytes for the stretch.
 
 ##### Filter the list
 
@@ -1198,3 +1199,9 @@ The command refuses, printing the reason on stderr with empty stdout and exit `1
 - has no native turn-start hook (a plugin that declares no `turn_start` event), because RimZ could not guarantee a compaction never follows a compaction; use the native command in the agent's pane.
 
 Each compaction is recorded as a message and an audit event, as an operator action rather than an automation assist.
+
+#### `hibernate`
+
+`rimz agents hibernate <TARGET> [--unload]` hibernates one resting agent to free memory and prints the stage entered with reclaimed bytes. Without `--unload`, it swap-freezes the agent where swap hibernation is admitted on Linux and otherwise unloads it. With `--unload`, it enters the unloaded stage directly, thawing any swap-frozen scope first, stopping the provider while the wrapper stays alive in the pane, and resuming the exact session ID on the next wake or keypress in the pane.
+
+Manual hibernation skips only the idle rest-duration threshold; it refuses with the reason and exits `1` when hibernation is disabled in config, the agent is busy, focused, kept warm, on remote control, owed work, or (for unload) lacks a live exec wrapper control socket, has no completed resumable turn, is a launched child, supervises a run, runs with session persistence disabled, or fails resume preflight.

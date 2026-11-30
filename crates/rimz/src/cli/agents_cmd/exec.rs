@@ -46,6 +46,14 @@ fn decode_exec_envelope(args: &ExecArgs) -> Result<rimz::harness::launch::ExecEn
 
 fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
     #[cfg(unix)]
+    if let Some(path) = args.hold_unloaded.as_deref() {
+        return run_hold_unloaded(path, args.control_sock_fd, globals);
+    }
+    #[cfg(not(unix))]
+    if args.hold_unloaded.is_some() {
+        bail!("unloaded hold mode is unavailable on this platform");
+    }
+    #[cfg(unix)]
     if let Some(path) = args.supervise.as_deref() {
         let (exit, workspace) = match supervisor::run(path) {
             Ok(exit) => exit,
@@ -96,6 +104,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
                         abrupt: true,
                         parent_ended: false,
                         parent_watchdog: None,
+                        unloaded: None,
                     },
                     terminal_grace: RUN_EXIT_TERMINAL_GRACE,
                     startup_deaths: None,
@@ -126,6 +135,23 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
             .context("entering the recorded empty directory")?;
     }
     let run_context = run_exec_context(envelope.request(), &invocation)?;
+    #[cfg(unix)]
+    let unload_wake_fallback = envelope.request().unload_wake.clone().and_then(|ctx| {
+        let (kind, agent_id) = exec_attach_target(envelope.request())?;
+        Some((
+            kind,
+            agent_id,
+            envelope
+                .request()
+                .identity
+                .launch_id
+                .as_deref()
+                .map(AgentSessionId::from),
+            envelope.request().identity.name.clone(),
+            envelope.request().identity.params.epoch,
+            ctx,
+        ))
+    });
     let mut provisional_identity = None;
     let mut attached_swap = None;
     let launched = exec_launch_identity(envelope.request()).and_then(|identity| {
@@ -142,6 +168,47 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
     // The one place a wrapper error settles its launch and its run: every exit
     // below the run context returns here, so none can forget either.
     if let Err(err) = &launched {
+        #[cfg(unix)]
+        if let Some((kind, agent_id, launch_id, name, epoch, ctx)) = unload_wake_fallback {
+            let reason = format!("{err:#}");
+            let _ = writeln!(
+                crate::cli::render::err(),
+                "rimz: wake resume failed: {reason}"
+            );
+            let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+                workspace_id: workspace.workspace_id.clone(),
+                session_name: workspace.session_name.clone(),
+                project_root: workspace.project_root.clone(),
+                kind,
+                agent_id,
+                launch_id,
+                name,
+                epoch,
+                cwd: Some(invocation.cwd.clone()),
+                entered_worktree: ctx.entered_worktree,
+                close_pane_on_exit: ctx.close_pane_on_exit,
+                attach_on_start: true,
+                wake_error: Some(reason),
+                frozen_at: Some(ctx.frozen_at),
+                unloaded_at: Some(ctx.unloaded_at),
+                reclaimed_bytes: ctx.reclaimed_bytes,
+            };
+            if let Ok(paths) = rimz::StatePaths::for_project_root(&workspace.project_root)
+                && let Ok(runtime) = rimz::RuntimePaths::for_state(&paths)
+            {
+                let Err(reexec_err) = supervisor::reexec_hold_unloaded(
+                    &runtime,
+                    &hold_request,
+                    &invocation.cwd,
+                    None,
+                );
+                let _ = writeln!(
+                    crate::cli::render::err(),
+                    "rimz: could not return to unloaded hold: {reexec_err:#}"
+                );
+            }
+            return launched;
+        }
         // A bound replacement that fails can end an agent whose old session
         // ended first, so the failure settles the agent here, as an exit does.
         // A resumed swap's attach absorbed its reservation into the resumed
@@ -541,6 +608,16 @@ fn launch_and_supervise(
         } else {
             None
         };
+    #[cfg(unix)]
+    let control_sock = rimz::mux::ambient_pane_id().and_then(|pane| {
+        let paths = rimz::StatePaths::for_project_root(&workspace.project_root).ok()?;
+        let runtime = rimz::RuntimePaths::for_state(&paths).ok()?;
+        supervisor::ControlSocket::bind(&runtime, &pane)
+            .inspect_err(|error| {
+                tracing::debug!(%pane, %error, "wrapper control socket bind failed");
+            })
+            .ok()
+    });
     let provider_terminal = ProviderTerminal::capture();
     let spawned_at = jiff::Timestamp::now();
     let child = command
@@ -565,32 +642,43 @@ fn launch_and_supervise(
             ),
             &request.identity.params,
         );
-        let resume_launch = request
-            .identity
-            .launch_id
-            .as_deref()
-            .map(AgentSessionId::from);
-        match invocation
-            .store()
-            .and_then(|store| Ok(store.list_pending_messages()?))
-        {
-            Ok(pending) => rimz::message::spawn_queued_head(
-                workspace,
-                &pending,
-                resume_queue_card(
-                    target,
-                    request.identity.name.as_deref(),
-                    resume_launch.as_ref(),
+        let defer_unload_wake_delivery = request.unload_wake.is_some()
+            && rimz::agents::spec_by_kind(request.kind.as_str())
+                .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
+        if !defer_unload_wake_delivery {
+            let resume_launch = request
+                .identity
+                .launch_id
+                .as_deref()
+                .map(AgentSessionId::from);
+            match invocation
+                .store()
+                .and_then(|store| Ok(store.list_pending_messages()?))
+            {
+                Ok(pending) => rimz::message::spawn_queued_head(
+                    workspace,
+                    &pending,
+                    resume_queue_card(
+                        target,
+                        request.identity.name.as_deref(),
+                        resume_launch.as_ref(),
+                    ),
+                    |spawn| {
+                        if let Err(error) = rimz::harness::hook_drain::spawn_refresh_detached(
+                            spawn,
+                            "resume-delivery",
+                        ) {
+                            tracing::debug!(
+                                %error,
+                                "could not spawn resumed card's queued delivery"
+                            );
+                        }
+                    },
                 ),
-                |spawn| {
-                    if let Err(error) =
-                        rimz::harness::hook_drain::spawn_refresh_detached(spawn, "resume-delivery")
-                    {
-                        tracing::debug!(%error, "could not spawn resumed card's queued delivery");
-                    }
-                },
-            ),
-            Err(error) => tracing::debug!(%error, "could not read resumed card's queued messages"),
+                Err(error) => {
+                    tracing::debug!(%error, "could not read resumed card's queued messages")
+                }
+            }
         }
     }
     if let Some(context) = run_context {
@@ -637,6 +725,8 @@ fn launch_and_supervise(
         bind_guard,
         #[cfg(unix)]
         host_relay,
+        #[cfg(unix)]
+        control_sock,
         workspace,
     )?;
     settle_after_exit(
@@ -780,7 +870,19 @@ fn settle_after_exit(
         abrupt: child_exit_abrupt,
         parent_ended: observed_parent_end,
         parent_watchdog,
+        unloaded: _,
     } = outcome;
+    #[cfg(unix)]
+    if !child_exit_abrupt
+        && !cleanup_signal_received()
+        && !status.success()
+        && let Some(ctx) = request.unload_wake.as_ref()
+        && let Some((kind, agent_id)) = exec_attach_target(request)
+    {
+        return_to_hold_if_resume_failed(
+            request, invocation, terminal, &status, &kind, &agent_id, ctx,
+        );
+    }
     let parent_ended = || {
         observed_parent_end
             || parent_watchdog
@@ -2709,7 +2811,7 @@ pub(super) fn close_own_pane(globals: &GlobalFlags, session_name: &str) {
     let wake = (|| -> Result<()> {
         if let Some(room) = rimz::room::session::workspace_record_for_session(session_name)? {
             let paths = rimz::StatePaths::for_workspace(room.workspace_id)?;
-            rimz::harness::hibernate::wake_pane_at(&paths, &own)?;
+            rimz::harness::hibernate::thaw_pane_at(&paths, &own)?;
         }
         Ok(())
     })();
@@ -2724,6 +2826,388 @@ pub(super) fn close_own_pane(globals: &GlobalFlags, session_name: &str) {
             "supervised run wrapper could not close its pane",
         );
     }
+}
+
+#[cfg(unix)]
+fn run_hold_unloaded(
+    path: &Path,
+    control_sock_fd: Option<i32>,
+    globals: &GlobalFlags,
+) -> Result<()> {
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt as _;
+
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("reading unloaded hold request {}", path.display()))?;
+    let mut request: rimz::harness::launch::HoldUnloadedRequest = serde_json::from_slice(&bytes)
+        .with_context(|| format!("decoding unloaded hold request {}", path.display()))?;
+    let paths = rimz::StatePaths::for_project_root(&request.project_root)?;
+    let runtime = rimz::RuntimePaths::for_state(&paths)?;
+    let own_pane =
+        rimz::mux::ambient_pane_id().context("unloaded hold requires an ambient mux pane id")?;
+    let mut control_sock = match control_sock_fd {
+        Some(fd) => {
+            supervisor::ControlSocket::handover(fd, runtime.wrapper_control_socket_path(&own_pane))
+                .or_else(|_| supervisor::ControlSocket::bind(&runtime, &own_pane))?
+        }
+        None => supervisor::ControlSocket::bind(&runtime, &own_pane)?,
+    };
+    if request.attach_on_start {
+        attach_and_record_unloaded(&paths, &runtime, &own_pane, &request)?;
+    }
+
+    let label = request.name.as_deref().map_or_else(
+        || request.kind.to_string(),
+        |name| format!("@{name} ({})", request.kind),
+    );
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "rimz: {label} hibernated (unloaded); press any key or send a message to resume"
+    );
+    if let Some(error) = &request.wake_error {
+        let _ = writeln!(std::io::stderr().lock(), "rimz: last wake failed: {error}");
+    }
+
+    let (sig_rx, sig_tx) = UnixStream::pair().context("creating hold signal pipe")?;
+    sig_rx.set_nonblocking(true)?;
+    sig_tx.set_nonblocking(true)?;
+    signal_hook::low_level::pipe::register(
+        signal_hook::consts::signal::SIGHUP,
+        sig_tx.try_clone().context("cloning hold signal pipe")?,
+    )
+    .context("registering hold SIGHUP handler")?;
+    signal_hook::low_level::pipe::register(signal_hook::consts::signal::SIGTERM, sig_tx)
+        .context("registering hold SIGTERM handler")?;
+    rimz::child_process::CleanupSignalMask::unblock()?;
+
+    loop {
+        let stdin = std::io::stdin();
+        let tty = stdin.is_terminal().then(|| stdin.as_fd());
+        let exit = supervisor::hold_loop_with(
+            &paths,
+            &runtime,
+            &own_pane,
+            &request.kind,
+            &request.agent_id,
+            control_sock.socket(),
+            tty,
+            sig_rx.as_fd(),
+            Duration::from_secs(1),
+        )?;
+        match exit {
+            supervisor::HoldExit::Close => {
+                let _ = rimz::store::hibernate::withdraw(&paths, &request.kind, &request.agent_id);
+                rimz::harness::hibernate::clear_pane_closing(&paths, &own_pane);
+                drop(control_sock);
+                settle_closed_unloaded_hold(&request, &own_pane, globals);
+                return Ok(());
+            }
+            supervisor::HoldExit::Resume => {
+                let launched: Result<()> = build_unload_resume_exec(&request, &runtime, globals)
+                    .and_then(|(argv, cwd)| {
+                        control_sock.defuse_unlink();
+                        let mut command = Command::new(&argv[0]);
+                        command.args(&argv[1..]);
+                        if cwd.is_dir() {
+                            command.current_dir(&cwd);
+                        }
+                        let err = command.exec();
+                        control_sock.cancel_handoff();
+                        Err(err).with_context(|| format!("re-execing resumed {}", request.kind))
+                    });
+                if let Err(err) = launched {
+                    let reason = format!("{err:#}");
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "rimz: wake resume failed: {reason}"
+                    );
+                    request.wake_error = Some(reason);
+                    if let Err(record_err) = record_unloaded_entry(&paths, &own_pane, &request) {
+                        tracing::debug!(%record_err, "could not re-record unloaded hold after wake error");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn record_unloaded_entry(
+    paths: &rimz::StatePaths,
+    own_pane: &rimz::ids::PaneId,
+    request: &rimz::harness::launch::HoldUnloadedRequest,
+) -> Result<()> {
+    let now = jiff::Timestamp::now();
+    let pid = std::process::id();
+    rimz::harness::hibernate::clear_pane_closing(paths, own_pane);
+    rimz::store::hibernate::record(
+        paths,
+        rimz::store::hibernate::Entry {
+            kind: request.kind.clone(),
+            agent_id: request.agent_id.clone(),
+            pane_id: own_pane.clone(),
+            scope: PathBuf::new(),
+            provider_pid: 0,
+            frozen_at: request.frozen_at.unwrap_or(now),
+            anon_at_freeze: 0,
+            step: 0,
+            wake_error: request.wake_error.clone(),
+            reclaimed_bytes: request.reclaimed_bytes,
+            stage: rimz::store::hibernate::Stage::Unloaded,
+            unloaded_at: request.unloaded_at.or(Some(now)),
+            wrapper_pid: Some(pid),
+            wrapper_start: rimz::proc::process_start_token(pid),
+        },
+    )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn attach_and_record_unloaded(
+    paths: &rimz::StatePaths,
+    runtime: &rimz::RuntimePaths,
+    own_pane: &rimz::ids::PaneId,
+    request: &rimz::harness::launch::HoldUnloadedRequest,
+) -> Result<()> {
+    if let Some(store) = rimz::Store::open_existing(paths.clone(), runtime.clone()) {
+        let login = store
+            .audit_rows()
+            .ok()
+            .and_then(|rows| {
+                rows.find(&request.kind, &request.agent_id)
+                    .and_then(|row| row.login.clone())
+            })
+            .unwrap_or_default();
+        let owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            request.agent_id.as_str(),
+        );
+        if let Err(error) = store.attach_agent_pane(
+            &request.kind,
+            &request.agent_id,
+            request.launch_id.as_ref(),
+            &login,
+            &request.session_name,
+            own_pane,
+            owner,
+            None,
+            None,
+            Some(&rimz::agents::LaunchParams {
+                epoch: request.epoch,
+                ..rimz::agents::LaunchParams::default()
+            }),
+        ) {
+            tracing::debug!(%error, "could not attach wrapper ownership on unloaded hold start");
+        }
+    }
+    record_unloaded_entry(paths, own_pane, request)
+}
+
+#[cfg(unix)]
+fn build_unload_resume_exec(
+    request: &rimz::harness::launch::HoldUnloadedRequest,
+    runtime: &rimz::RuntimePaths,
+    globals: &GlobalFlags,
+) -> Result<(Vec<String>, PathBuf)> {
+    let workspace =
+        WorkspaceResolver::resolve_participant(&request.project_root, globals.root.clone())
+            .context("resolving workspace for unload resume")?;
+    let store = require_existing_store(&workspace)?;
+    let audit = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .context("reading agent state for unload resume")?;
+    let agent = find_agent(&audit.agents, request.kind.as_str(), &request.agent_id)
+        .context("unloaded agent session is no longer in the store")?;
+    if agent.ended_at.is_some() {
+        bail!("unloaded agent session has already ended");
+    }
+    let machine_config = crate::cli::machine_config();
+    let (posture, warning) =
+        rimz::launcher::swap::restart_posture(agent, &workspace, &machine_config)
+            .context("replaying agent launch posture for unload resume")?;
+    if let Some(warning) = warning {
+        let _ = writeln!(std::io::stderr().lock(), "{warning}");
+    }
+    let cwd = agent
+        .worktree_path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| request.cwd.clone())
+        .unwrap_or_else(|| workspace.worktree_root.clone());
+    if !cwd.is_dir() {
+        bail!("saved working directory {} does not exist", cwd.display());
+    }
+    let provider_login =
+        rimz::harness::resume::relaunch_login(agent, None, true, &machine_config.accounts)?;
+    let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+    let action = rimz::harness::launch::ExecAction::Resume {
+        session_id: agent.agent_id.to_string(),
+        extra_args: Vec::new(),
+    };
+    let mut exec_request =
+        rimz::launcher::swap::relaunch_request(agent, &posture, action, login, None);
+    exec_request.worktree_path = if agent.checkout.is_some() {
+        agent
+            .worktree_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    } else {
+        request.entered_worktree.clone()
+    };
+    exec_request.close_pane_on_exit = request.close_pane_on_exit;
+    exec_request.continue_session = false;
+    exec_request.no_continue = true;
+    let now = jiff::Timestamp::now();
+    exec_request.unload_wake = Some(rimz::harness::launch::UnloadWakeContext {
+        frozen_at: request.frozen_at.unwrap_or(now),
+        unloaded_at: request.unloaded_at.unwrap_or(now),
+        reclaimed_bytes: request.reclaimed_bytes,
+        entered_worktree: request.entered_worktree.clone(),
+        close_pane_on_exit: request.close_pane_on_exit,
+    });
+    let binary = rimz::reload::current_reexec_target().unwrap_or_else(rimz::proc::rimz_exe);
+    let argv = rimz::harness::launch::exec_argv(&binary, runtime, &exec_request)
+        .context("encoding resumed exec request")?;
+    Ok((argv, cwd))
+}
+
+#[cfg(unix)]
+fn settle_closed_unloaded_hold(
+    request: &rimz::harness::launch::HoldUnloadedRequest,
+    own_pane: &rimz::ids::PaneId,
+    globals: &GlobalFlags,
+) {
+    let Ok(workspace) =
+        WorkspaceResolver::resolve_participant(&request.project_root, globals.root.clone())
+    else {
+        return;
+    };
+    let cwd = request
+        .cwd
+        .clone()
+        .unwrap_or_else(|| workspace.worktree_root.clone());
+    let invocation = ExecInvocationContext::new(&workspace, cwd);
+    let Ok(store) = invocation.store() else {
+        return;
+    };
+    let Ok(audit) = store.runtime_projection(rimz::RuntimeScope::Audit) else {
+        return;
+    };
+    if session_bound_to_another_pane(
+        &audit.agents,
+        &request.kind,
+        &request.agent_id,
+        Some(own_pane),
+    ) {
+        return;
+    }
+    let deliberate = close_is_deliberate(
+        true,
+        || session_accepts_agent_close(globals, &request.session_name),
+        || store.is_pending_recovery(&request.kind, &request.agent_id),
+    );
+    if !deliberate {
+        return;
+    }
+    let identity = rimz::harness::launch::ExecIdentity {
+        launch_id: request.launch_id.as_ref().map(ToString::to_string),
+        name: request.name.clone(),
+        params: rimz::agents::LaunchParams {
+            epoch: request.epoch,
+            ..rimz::agents::LaunchParams::default()
+        },
+        ..rimz::harness::launch::ExecIdentity::default()
+    };
+    append_agent_lifecycle_trace(
+        &invocation,
+        &identity,
+        request.kind.clone(),
+        request.agent_id.clone(),
+        rimz::agents::LifecycleSignal::Ended,
+        AGENT_ENDED_EVENT,
+        "unloaded hold close end stamp",
+    );
+    settle_ended_agent(
+        &invocation,
+        &request.kind,
+        &request.agent_id,
+        request.name.as_deref(),
+    );
+    if let Some(path) = request.entered_worktree.as_deref()
+        && let Err(err) = cleanup_worktree_via_ondisk(path, globals, false, true)
+    {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "rimz: worktree cleanup did not complete: {err}"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn return_to_hold_if_resume_failed(
+    request: &rimz::harness::launch::ExecRequest,
+    invocation: &ExecInvocationContext<'_>,
+    terminal: &ProviderTerminal,
+    status: &ExitStatus,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    ctx: &rimz::harness::launch::UnloadWakeContext,
+) {
+    let Ok(store) = invocation.store() else {
+        return;
+    };
+    let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, HOOK_DRAIN_WAIT);
+    let Ok(audit) = store.runtime_projection(rimz::RuntimeScope::Audit) else {
+        return;
+    };
+    let never_reported = find_agent(&audit.agents, kind.as_str(), agent_id)
+        .is_none_or(|agent| agent.resumed_at.is_some());
+    if !never_reported {
+        return;
+    }
+    terminal.restore();
+    let reason = status.code().map_or_else(
+        || "provider exited on a signal before resuming".to_owned(),
+        |code| format!("provider exited with code {code} before resuming"),
+    );
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "rimz: wake resume failed: {reason}"
+    );
+    let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+        workspace_id: invocation.workspace.workspace_id.clone(),
+        session_name: invocation.workspace.session_name.clone(),
+        project_root: invocation.workspace.project_root.clone(),
+        kind: kind.clone(),
+        agent_id: agent_id.clone(),
+        launch_id: request
+            .identity
+            .launch_id
+            .as_deref()
+            .map(AgentSessionId::from),
+        name: request.identity.name.clone(),
+        epoch: request.identity.params.epoch,
+        cwd: Some(invocation.cwd.clone()),
+        entered_worktree: ctx.entered_worktree.clone(),
+        close_pane_on_exit: ctx.close_pane_on_exit,
+        attach_on_start: true,
+        wake_error: Some(reason),
+        frozen_at: Some(ctx.frozen_at),
+        unloaded_at: Some(ctx.unloaded_at),
+        reclaimed_bytes: ctx.reclaimed_bytes,
+    };
+    let Err(err) = supervisor::reexec_hold_unloaded(
+        store.runtime_paths(),
+        &hold_request,
+        &invocation.cwd,
+        None,
+    );
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "rimz: could not return to unloaded hold: {err:#}"
+    );
 }
 
 #[cfg(test)]

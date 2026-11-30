@@ -621,6 +621,7 @@ fn resume_argv(h: &Harness, kind: &str, id: &str, name: &str) -> Vec<String> {
                 ..ExecIdentity::default()
             },
             rimz_capabilities: None,
+            unload_wake: None,
         },
     )
     .expect("resume argv")

@@ -440,6 +440,7 @@ fn relaunch_request_replays_loop_sections_without_replaying_supervision() {
         request,
         ExecRequest {
             result_file: None,
+            unload_wake: None,
             isolation_default: Some(crate::config::Isolation::Scoped),
             kind: agent.kind.clone(),
             action: ExecAction::Resume {

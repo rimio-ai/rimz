@@ -84,6 +84,28 @@ pub fn find(
     .map(|(pane, ())| pane)
 }
 
+/// The pane hosting the agent `(kind, launch)` for a closing or replacing act:
+/// thaws a swap-frozen pane or withdraws an unloaded entry without resuming a
+/// provider, then reads again on the same backend.
+pub fn find_for_close(
+    workspace: &ResolvedWorkspace,
+    store: &Store,
+    mux: Option<MuxName>,
+    kind: &AgentKind,
+    launch: &AgentSessionId,
+    notices: &mut Vec<String>,
+) -> Result<AgentPane, FindErr> {
+    #[cfg(feature = "testkit")]
+    crate::testkit::rendezvous("RIMZ_TEST_AGENT_PANE_BEFORE_READ");
+    find_with(
+        mux,
+        |mux| read_answer(workspace, store, mux, kind, launch, notices),
+        |pane| crate::harness::hibernate::thaw_pane(store, pane).map(drop),
+        |_| Ok(()),
+    )
+    .map(|(pane, ())| pane)
+}
+
 /// The pane hosting the agent `(kind, launch)`, read, woken, locked for writing, and read
 /// again; the writer comes back only when the second read answers the pane it locks, and is
 /// dropped, releasing the lock, otherwise. The notices of both reads are pushed to `notices`

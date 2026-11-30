@@ -448,7 +448,7 @@ fn launch_replacement(
     let mut notices = Vec::new();
     // An accepted window, as at restart's re-find: admission, the briefing, and the reservation
     // run after this read, while the close stays guarded by the post-bind hosting read.
-    let found = agent_pane::find(
+    let found = agent_pane::find_for_close(
         workspace,
         store,
         mux,

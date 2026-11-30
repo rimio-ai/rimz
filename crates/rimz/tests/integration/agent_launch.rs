@@ -210,6 +210,7 @@ fn fresh_exec(kind: &str, prompt: Option<&str>) -> ExecRequest {
         reminder_section: None,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
+        unload_wake: None,
     }
 }
 
@@ -10280,6 +10281,7 @@ fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
             reminder_section: None,
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
+            unload_wake: None,
         };
         resume.identity.params.isolation = Some(rimz::config::Isolation::Host);
         resume.identity.params.record = Some(Box::new(rimz::agents::LaunchRecord {
@@ -10443,6 +10445,7 @@ fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
             reminder_section: None,
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
+            unload_wake: None,
         };
         env.rimz()
             .args(exec_args(&env, &request))
@@ -10725,6 +10728,7 @@ esac"#,
             reminder_section: None,
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
+            unload_wake: None,
         };
         request.identity.params.isolation = Some(rimz::config::Isolation::Host);
         let wrapper = env
@@ -10963,6 +10967,7 @@ esac"#,
         reminder_section: None,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
+        unload_wake: None,
     };
     resume.identity.params.isolation = Some(rimz::config::Isolation::Host);
     let duty_marker = env.home_root.join("supervise-duty.log");

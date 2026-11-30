@@ -68,8 +68,17 @@ pub(crate) const AGENTS_GROUPS: [(&str, &[&str]); 4] = [
     (
         "Drive",
         &[
-            "focus", "wait", "stop", "restart", "compact", "refresh", "mark", "fork", "molt",
+            "focus",
+            "wait",
+            "stop",
+            "restart",
+            "compact",
+            "refresh",
+            "mark",
+            "fork",
+            "molt",
             "tune",
+            "hibernate",
         ],
     ),
     ("Start", &["launch", "resume", "profiles", "explain"]),
@@ -122,12 +131,22 @@ impl Scene {
 pub(crate) fn scene_orientation(scene: Scene) -> String {
     let mut lines = scene.examples().map(str::to_owned).to_vec();
     lines.push(String::new());
-    lines.extend(
-        scene
-            .groups()
-            .iter()
-            .map(|(heading, verbs)| format!("{:<9}{}", format!("{heading}:"), verbs.join("  "))),
-    );
+    for (heading, verbs) in scene.groups() {
+        let mut current = format!("{:<9}", format!("{heading}:"));
+        let mut first_on_line = true;
+        for verb in *verbs {
+            let sep = if first_on_line { "" } else { "  " };
+            if !first_on_line && current.len() + sep.len() + verb.len() > 80 {
+                lines.push(current);
+                current = format!("{:<9}{verb}", "");
+            } else {
+                current.push_str(sep);
+                current.push_str(verb);
+            }
+            first_on_line = false;
+        }
+        lines.push(current);
+    }
     lines.join("\n")
 }
 

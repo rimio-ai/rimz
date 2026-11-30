@@ -958,9 +958,9 @@ impl Stopper<'_> {
                 .as_ref()
                 .is_none_or(|(closed, at)| closed != &pane_id || now >= *at + RECLOSE_AFTER)
             {
-                let woken = crate::harness::hibernate::wake_pane(self.room.store, &pane_id)
+                let thawed = crate::harness::hibernate::thaw_pane(self.room.store, &pane_id)
                     .map_err(|err| format!("{err:#}"))?;
-                if matches!(woken, crate::harness::hibernate::Woken::Thawed { .. }) {
+                if !matches!(thawed, crate::harness::hibernate::Thawed::NotHibernating) {
                     self.fresh = false;
                 }
                 if !self.fresh {

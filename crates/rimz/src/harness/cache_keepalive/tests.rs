@@ -159,6 +159,7 @@ fn frozen_agents_never_receive_cache_pings() {
         step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
+        unloaded_at: None,
     });
     assert!(!should_keepalive(&agent, &config, None, ts(3540)));
     agent.hibernation = None;

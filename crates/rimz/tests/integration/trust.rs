@@ -189,6 +189,7 @@ fn exec_request(kind: &str, action: ExecAction) -> ExecRequest {
         reminder_section: None,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
+        unload_wake: None,
     }
 }
 

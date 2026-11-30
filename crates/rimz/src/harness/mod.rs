@@ -37,6 +37,7 @@ pub mod plan;
 pub mod prompt_compose;
 pub mod rebirth;
 pub mod resume;
+pub(in crate::harness) mod resume_preflight;
 pub mod run;
 pub mod run_timeout;
 pub mod run_wake;

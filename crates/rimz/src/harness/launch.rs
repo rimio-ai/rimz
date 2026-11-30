@@ -811,8 +811,60 @@ pub struct ExecRequest {
     /// copied from the record wherever a request is built for a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_file: Option<PathBuf>,
+    /// Present when this exact-ID resume was triggered by waking an unloaded pane;
+    /// a refusal or pre-session exit returns the wrapper to the hold instead of settling ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unload_wake: Option<UnloadWakeContext>,
     #[serde(default)]
     pub identity: ExecIdentity,
+}
+
+/// Unloaded-stage provenance carried across an unload-wake resume attempt so a
+/// failed resume can return to the hold with the original timestamps and byte count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnloadWakeContext {
+    pub frozen_at: jiff::Timestamp,
+    pub unloaded_at: jiff::Timestamp,
+    pub reclaimed_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entered_worktree: Option<PathBuf>,
+    #[serde(default)]
+    pub close_pane_on_exit: bool,
+}
+
+/// Request payload for starting `rimz agents exec` straight into the providerless
+/// unloaded hold for a named session (shared by unload, failed resume, and rebirth).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldUnloadedRequest {
+    pub workspace_id: crate::ids::WorkspaceId,
+    pub session_name: String,
+    pub project_root: PathBuf,
+    pub kind: AgentKind,
+    pub agent_id: crate::ids::AgentSessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<crate::ids::AgentSessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entered_worktree: Option<PathBuf>,
+    #[serde(default)]
+    pub close_pane_on_exit: bool,
+    /// When true (rebirth or failed resume), attach wrapper ownership and record or
+    /// re-point the unloaded entry before entering the hold loop.
+    #[serde(default)]
+    pub attach_on_start: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen_at: Option<jiff::Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unloaded_at: Option<jiff::Timestamp>,
+    #[serde(default)]
+    pub reclaimed_bytes: u64,
 }
 
 impl ExecRequest {
@@ -1153,6 +1205,7 @@ impl ExecRequest {
             no_continue: false,
             reminder_section: None,
             result_file: None,
+            unload_wake: None,
             identity: ExecIdentity::default(),
         }
     }
@@ -2398,6 +2451,28 @@ pub fn exec_argv(
         write_prompt_artifact(artifact)?;
     }
     Ok(plan.argv)
+}
+
+/// Encode a providerless unloaded-hold launch into `rimz agents exec` argv.
+pub fn hold_unloaded_argv(
+    rimz_bin: &Path,
+    runtime: &RuntimePaths,
+    request: &HoldUnloadedRequest,
+) -> Result<Vec<String>, ExecWireErr> {
+    let payload = serde_json::to_string(request).map_err(ExecWireErr::Serialize)?;
+    let path = prompt_artifact_path(runtime, "hold", &payload).with_extension("json");
+    write_prompt_artifact(&PromptArtifact {
+        path: path.clone(),
+        contents: payload,
+    })?;
+    Ok(vec![
+        rimz_bin.to_string_lossy().into_owned(),
+        "agents".to_owned(),
+        "exec".to_owned(),
+        request.kind.to_string(),
+        "--hold-unloaded".to_owned(),
+        path.to_string_lossy().into_owned(),
+    ])
 }
 
 struct ExecArgvPlan {

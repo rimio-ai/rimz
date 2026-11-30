@@ -11,6 +11,26 @@ pub enum Woken {
         kind: AgentKind,
         agent_id: AgentSessionId,
     },
+    /// Resume requested for an unloaded pane; the provider is starting and not yet ready.
+    Resuming {
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+    },
+}
+
+/// Outcome of the thaw-only entry point used by closing and replacing callers.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Thawed {
+    NotHibernating,
+    Thawed {
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+    },
+    /// An unloaded entry was withdrawn for close without resuming a provider.
+    Withdrawn {
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+    },
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -150,6 +170,7 @@ pub fn wake_request(
     let tty = crate::store::hibernate::read(store.paths())
         .iter()
         .find(|entry| entry.pane_id == request.pane_id)
+        .filter(|entry| entry.provider_pid > 0)
         .and_then(|entry| crate::proc::input_tty(entry.provider_pid));
     let focused = || {
         backend
@@ -202,7 +223,77 @@ pub fn wake_pane_at(paths: &crate::StatePaths, pane: &PaneId) -> Result<Woken, H
     wake_pane_in(paths, pane, Path::new("/sys/fs/cgroup"))
 }
 
-pub(crate) fn wake_pane_in(
+/// Thaw a swap-frozen pane or withdraw an unloaded entry for close without resuming its provider.
+pub fn thaw_pane(store: &Store, pane: &PaneId) -> Result<Thawed, HibernateErr> {
+    thaw_pane_in(store.paths(), pane, Path::new("/sys/fs/cgroup"))
+}
+
+/// Thaw-only entry point taking state paths directly.
+pub fn thaw_pane_at(paths: &crate::StatePaths, pane: &PaneId) -> Result<Thawed, HibernateErr> {
+    thaw_pane_in(paths, pane, Path::new("/sys/fs/cgroup"))
+}
+
+pub(crate) fn thaw_pane_in(
+    paths: &crate::StatePaths,
+    pane: &PaneId,
+    root: &Path,
+) -> Result<Thawed, HibernateErr> {
+    use crate::store::hibernate::Stage;
+
+    if !paths.lock_path("hibernate.lock").exists() && !paths.hibernation.exists() {
+        return Ok(Thawed::NotHibernating);
+    }
+    let lock_path = paths.lock_path("hibernate.lock");
+    let _guard = match crate::disk::lock::WorkspaceLock::acquire_with_timeout(
+        &lock_path,
+        crate::disk::lock::LOCK_TIMEOUT,
+    ) {
+        Ok(guard) => Some(guard),
+        Err(crate::disk::lock::LockErr::Timeout { .. }) => {
+            crate::proc::cgroup::thaw_workspace_in(root, &paths.workspace_id)?;
+            None
+        }
+        Err(error) => return Err(StoreErr::from(error).into()),
+    };
+    let entries: Vec<_> = crate::store::hibernate::read(paths)
+        .into_iter()
+        .filter(|entry| &entry.pane_id == pane && entry.stage() != Stage::Unloading)
+        .collect();
+    let mut result = Thawed::NotHibernating;
+    for entry in entries {
+        match entry.stage() {
+            Stage::Unloading => continue,
+            Stage::Unloaded => {
+                mark_pane_closing(paths, pane);
+                crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
+                result = Thawed::Withdrawn {
+                    kind: entry.kind,
+                    agent_id: entry.agent_id,
+                };
+            }
+            Stage::Swap => {
+                if _guard.is_some() {
+                    let scope = recorded_scope(root, &entry.scope)?;
+                    if scope
+                        .as_path()
+                        .try_exists()
+                        .map_err(crate::proc::cgroup::CgroupErr::from)?
+                    {
+                        crate::proc::cgroup::thaw(&scope)?;
+                    }
+                }
+                crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
+                result = Thawed::Thawed {
+                    kind: entry.kind,
+                    agent_id: entry.agent_id,
+                };
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn wake_pane_in(
     paths: &crate::StatePaths,
     pane: &PaneId,
     root: &Path,
@@ -267,7 +358,9 @@ fn wake_with(
     }
     let entries: Vec<_> = crate::store::hibernate::read(paths)
         .into_iter()
-        .filter(|entry| &entry.pane_id == pane)
+        .filter(|entry| {
+            &entry.pane_id == pane && entry.stage() != crate::store::hibernate::Stage::Unloading
+        })
         .collect();
     if entries.is_empty() {
         return Ok(Woken::NotHibernating);
@@ -281,6 +374,48 @@ fn wake_with(
     };
     let mut result = Woken::NotHibernating;
     for mut entry in entries {
+        if entry.stage() == crate::store::hibernate::Stage::Unloaded {
+            clear_pane_closing(paths, pane);
+            let thawed_at = jiff::Timestamp::now();
+            let thaw_ms = started.elapsed().as_millis() as u64;
+            let (trigger_name, focus_to_thaw_ms) = match &trigger {
+                WakeTrigger::Sync => ("sync", None),
+                WakeTrigger::Helper {
+                    requested_at_ms, ..
+                } => (
+                    "helper",
+                    requested_at_ms.map(|requested| {
+                        (thawed_at.as_millisecond().max(0) as u64).saturating_sub(requested)
+                    }),
+                ),
+            };
+            entry.wake_error = None;
+            record_wake(
+                paths,
+                &entry,
+                trigger_name,
+                thaw_ms,
+                focus_to_thaw_ms,
+                dwell,
+            );
+            if dwell.is_some()
+                && let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(
+                    &wake_stamp_path(runtime, Some(pane)),
+                    &WakeStamp::Focus { focus: thawed_at },
+                )
+            {
+                tracing::debug!(%error, "failed to record hibernation focus wake stamp");
+            }
+            crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
+            if let Err(error) = nudge_wrapper_control_socket(runtime, pane, b'w') {
+                tracing::debug!(%error, %pane, "failed to nudge unloaded wrapper on wake");
+            }
+            result = Woken::Resuming {
+                kind: entry.kind,
+                agent_id: entry.agent_id,
+            };
+            continue;
+        }
         let scope = recorded_scope(root, &entry.scope)?;
         let thaw = if scope
             .as_path()
@@ -346,6 +481,8 @@ fn wake_workspace_unlocked(
     lock_path: &Path,
     started: std::time::Instant,
 ) -> Result<Woken, HibernateErr> {
+    use crate::store::hibernate::Stage;
+
     crate::disk::atomic::write_temp_then_rename_cache(
         &wake_stamp_path(runtime, None),
         &jiff::Timestamp::now(),
@@ -355,6 +492,13 @@ fn wake_workspace_unlocked(
     let mut result = Woken::NotHibernating;
     let mut withdrawn = 0;
     for mut entry in crate::store::hibernate::read(paths) {
+        if entry.stage() == Stage::Unloading {
+            continue;
+        }
+        let is_unloaded = entry.stage() == Stage::Unloaded;
+        if is_unloaded {
+            clear_pane_closing(paths, &entry.pane_id);
+        }
         entry.wake_error = None;
         record_wake(paths, &entry, "lock_timeout", thaw_ms, None, None);
         withdrawn += usize::from(crate::store::hibernate::withdraw(
@@ -362,10 +506,20 @@ fn wake_workspace_unlocked(
             &entry.kind,
             &entry.agent_id,
         )?);
+        if is_unloaded {
+            let _ = nudge_wrapper_control_socket(runtime, &entry.pane_id, b'w');
+        }
         if &entry.pane_id == pane {
-            result = Woken::Thawed {
-                kind: entry.kind,
-                agent_id: entry.agent_id,
+            result = if is_unloaded {
+                Woken::Resuming {
+                    kind: entry.kind,
+                    agent_id: entry.agent_id,
+                }
+            } else {
+                Woken::Thawed {
+                    kind: entry.kind,
+                    agent_id: entry.agent_id,
+                }
             };
         }
     }
@@ -391,9 +545,6 @@ pub fn reconcile_at(
     paths: &crate::StatePaths,
     workspace_id: &WorkspaceId,
 ) -> Result<ReconcileReport, HibernateErr> {
-    if !cfg!(target_os = "linux") {
-        return Ok(ReconcileReport::default());
-    }
     reconcile_in(paths, workspace_id, Path::new("/sys/fs/cgroup"))
 }
 
@@ -402,7 +553,9 @@ fn reconcile_in(
     workspace_id: &WorkspaceId,
     root: &Path,
 ) -> Result<ReconcileReport, HibernateErr> {
-    // A freeze requires a scope, so an unborn room with neither scope nor record has no transaction to join.
+    use crate::store::hibernate::Stage;
+
+    // An unborn room with neither scope nor hibernation record has no transaction to join.
     if !paths.hibernation.exists()
         && crate::proc::cgroup::workspace_scopes_in(root, workspace_id)?.is_empty()
     {
@@ -413,17 +566,53 @@ fn reconcile_in(
     let entries = crate::store::hibernate::read(paths);
     let mut report = ReconcileReport::default();
     for entry in &entries {
-        let scope = recorded_scope(root, &entry.scope)?;
-        if !is_frozen(&scope)? {
-            report.withdrawn += usize::from(crate::store::hibernate::withdraw(
-                paths,
-                &entry.kind,
-                &entry.agent_id,
-            )?);
+        match entry.stage() {
+            Stage::Unloaded => {
+                let live = entry.wrapper_pid.is_some_and(|pid| {
+                    crate::proc::process_is_live(pid, entry.wrapper_start.as_deref())
+                });
+                if !live {
+                    report.withdrawn += usize::from(crate::store::hibernate::withdraw(
+                        paths,
+                        &entry.kind,
+                        &entry.agent_id,
+                    )?);
+                }
+            }
+            Stage::Unloading => {
+                // Reconcile holds hibernate.lock, so any Unloading entry still present
+                // was stranded by a crashed transaction.
+                report.withdrawn += usize::from(crate::store::hibernate::withdraw(
+                    paths,
+                    &entry.kind,
+                    &entry.agent_id,
+                )?);
+            }
+            Stage::Swap => {
+                if !cfg!(target_os = "linux") {
+                    report.withdrawn += usize::from(crate::store::hibernate::withdraw(
+                        paths,
+                        &entry.kind,
+                        &entry.agent_id,
+                    )?);
+                } else {
+                    let scope = recorded_scope(root, &entry.scope)?;
+                    if !is_frozen(&scope)? {
+                        report.withdrawn += usize::from(crate::store::hibernate::withdraw(
+                            paths,
+                            &entry.kind,
+                            &entry.agent_id,
+                        )?);
+                    }
+                }
+            }
         }
     }
     for scope in crate::proc::cgroup::workspace_scopes_in(root, workspace_id)? {
-        if entries.iter().any(|entry| entry.scope == scope.as_path()) {
+        if entries
+            .iter()
+            .any(|entry| entry.stage() == Stage::Swap && entry.scope == scope.as_path())
+        {
             continue;
         }
         if freeze_requested(&scope)? || is_frozen(&scope)? {

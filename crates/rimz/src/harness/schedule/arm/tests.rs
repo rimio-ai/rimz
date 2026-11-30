@@ -310,6 +310,10 @@ fn retiring_hibernating_session_thaws_and_withdraws() {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 100,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         };
         crate::store::hibernate::record(&paths, entry.clone()).unwrap();
         retire_or_release(

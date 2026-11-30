@@ -507,6 +507,7 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
     thread_key: definition::ThreadKey::PerFile,
     launch: LaunchSpec {
         program: Some("omp"),
+        no_session_flags: &["--no-session"],
         picker: Some(&["omp", "--resume"]),
         prompt: PromptStyle::PositionalAfterDoubleDash,
         resume: Some(SessionCommand {

@@ -1042,9 +1042,8 @@ enum AgentsSubcmd {
     /// the time its molt booked.
     #[command(hide = true)]
     MoltClose(HelperRequestArgs<rimz::launcher::molt::MoltCloseRequest>),
-    /// Hidden helper the producer spawns to freeze an eligible idle agent.
-    #[command(hide = true)]
-    Hibernate(HelperRequestArgs<rimz::harness::hibernate::HibernateHelperRequest>),
+    /// Hibernate a resting agent to free memory (freeze where swap admits, else unload).
+    Hibernate(hibernate::HibernateArgs),
     /// Hidden helper that thaws a hibernating pane.
     #[command(hide = true)]
     Wake(HelperRequestArgs<rimz::harness::hibernate::WakeHelperRequest>),
@@ -1135,8 +1134,8 @@ struct ExecArgs {
         long,
         hide = true,
         value_name = "PATH",
-        required_unless_present = "request",
-        conflicts_with = "request"
+        required_unless_present_any = ["request", "hold_unloaded"],
+        conflicts_with_all = ["request", "hold_unloaded"]
     )]
     request_file: Option<PathBuf>,
     // A wrapper started by a pre-request-file binary must still park under the new one.
@@ -1145,11 +1144,18 @@ struct ExecArgs {
         long,
         hide = true,
         value_name = "JSON",
-        required_unless_present = "request_file"
+        required_unless_present_any = ["request_file", "hold_unloaded"],
+        conflicts_with = "hold_unloaded"
     )]
     request: Option<String>,
     #[arg(long, hide = true)]
     supervise: Option<PathBuf>,
+    /// Start the wrapper directly in the providerless unloaded hold for a named session.
+    #[arg(long, hide = true, value_name = "PATH")]
+    hold_unloaded: Option<PathBuf>,
+    /// Inherited control socket fd handed across same-PID exec into `--hold-unloaded`.
+    #[arg(long, hide = true, value_name = "FD", requires = "hold_unloaded")]
+    control_sock_fd: Option<i32>,
 }
 
 pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
@@ -1219,7 +1225,7 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
         Some(AgentsSubcmd::CeilingCompact(args)) => return ceiling_compact::run(args.request),
         Some(AgentsSubcmd::IdleStop(args)) => return run_idle_stop(args.request, globals),
         Some(AgentsSubcmd::MoltClose(args)) => return molt::run_molt_close(args.request),
-        Some(AgentsSubcmd::Hibernate(args)) => return hibernate::run(args.request),
+        Some(AgentsSubcmd::Hibernate(args)) => return hibernate::dispatch(args, globals),
         Some(AgentsSubcmd::Wake(args)) => return hibernate::wake(args.request),
         Some(AgentsSubcmd::WakeRefault(args)) => {
             rimz::harness::hibernate::sample_wake_refault(args.request);

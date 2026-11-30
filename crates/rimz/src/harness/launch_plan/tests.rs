@@ -1084,6 +1084,7 @@ fn antigravity_routine_rules() -> Vec<String> {
 fn request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,
+        unload_wake: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked(kind),
         action,

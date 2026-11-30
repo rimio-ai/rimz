@@ -169,6 +169,10 @@ fn recorded_surplus_pane_is_awake_when_close_runs() {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 0,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();
@@ -176,7 +180,7 @@ fn recorded_surplus_pane_is_awake_when_close_runs() {
         &paths,
         std::slice::from_ref(&pane),
         |pane| {
-            crate::harness::hibernate::wake_pane_in(&paths, pane, dir.path()).unwrap();
+            crate::harness::hibernate::thaw_pane_in(&paths, pane, dir.path()).unwrap();
             true
         },
         |_| {

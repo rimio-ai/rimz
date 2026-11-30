@@ -58,6 +58,7 @@ pub(in crate::backend::zellij) fn zellij_agent_exec_command(
         reminder_section: None,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
+        unload_wake: None,
     };
     let exec = rimz::harness::launch::exec_argv(&env.rimz_bin(), &env.runtime_paths(), &request)
         .expect("exec argv");

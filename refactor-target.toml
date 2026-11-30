@@ -1884,7 +1884,8 @@ allowed-dependencies = [
 # join and the pull request lane's demand, as bookings_path does for bookings (+1).
 # A workflow run's home and the files under it (`WorkflowRunPaths`, its fields and accessors,
 # `StatePaths::workflow_run`, `StatePaths::workflow_runs_dir`) (+7).
-surface-budget = 356
+# `RuntimePaths::wrapper_control_socket_path` places each pane's per-wrapper unload/wake control socket (+1).
+surface-budget = 357
 
 [[verdict]]
 kind = "item"
@@ -2835,7 +2836,11 @@ path = "crates/rimz/src/harness"
 # `runtime_env::Claim`, `Claim::check`, and `Claim::spend` replace `PromptSubmit` so the hook frontend checks the once-marker before sampling and spends it before replying (+2).
 # `scratch::nearest_team_checkout` moves from the board CLI so `runtime_env` and board commands share one team-link walk (+1).
 # `auto_redeem::RedeemReason::as_str` shares the wire spelling with the CLI quota redeem append (+1).
-surface-budget = 1443
+# Unload hibernation stage: `launch::{UnloadWakeContext, HoldUnloadedRequest, hold_unloaded_argv}`
+# and `hibernate::{RequestedStage, EnteredStage, HibernateOutcome, HibernateTarget, hibernate_agent,
+# Hold::reason, Thawed, thaw_pane, thaw_pane_at, clear_pane_closing, is_pane_marked_closing,
+# bind_wrapper_control_socket, process_tree_rss_bytes}` (+16).
+surface-budget = 1459
 
 [[verdict]]
 kind = "item"
@@ -3277,7 +3282,8 @@ path = "crates/rimz/src/launcher"
 # workflow_start::refuse_embedded_trees gives `rimz workflow validate` the sentence a path start
 # of a folder holding embedded definition trees meets at the seal (+1).
 # `checkout::caller_host_path` removed in favor of `sandbox::map_caller_path` (-1).
-surface-budget = 217
+# `agent_pane::find_for_close` thaws swap-frozen panes and withdraws unloaded entries without resuming them (+1).
+surface-budget = 218
 
 [[verdict]]
 kind = "item"
@@ -5042,7 +5048,8 @@ path = "crates/rimz/src/store"
 # `workflow_run::Record::open_bases` gives the directories a run's open steps hold, one rule for the two worktree protections and the forced removal's cancel (+1).
 # `workflow_run::Paused` records when a paused step or run timer stopped counting and which waiting step holds it (+1).
 # `store::workflow_run` stored step-fact types (`StepAgent`, `StepSeat`, `TimeoutAgentState`, `TimeoutAgent` + `from_agent`, `TimeoutChildKind`, `TimeoutChildStop`, `TimeoutChild`, `TimeoutSnapshot` + `not_registered`, `WatchLook`, `DroppedStep`), `STARTS`, `first_attempt`, `Record::step_attempts`, `is_seat_launch`, `Step` (+ `number`, `parent`), `display_calls`, and `steps` carry settled step facts, shared attempt/launch encodings, and the merged run-step view across the store/engine/CLI seam (+21).
-surface-budget = 684
+# `store::hibernate::{Stage, Stage::is_unload, Entry::stage}` distinguish swap-frozen, unloading, and unloaded entries (+3).
+surface-budget = 687
 
 [[verdict]]
 kind = "item"
@@ -5638,7 +5645,9 @@ surface-budget = 7
 path = "crates/rimz/src/cli/agents_cmd/exec/supervisor.rs"
 # park/run/error termination and the four-field outcome cross only to fat settlement (+8).
 # Fold-free handoff and run finalizers cover errors before and after park (+2).
-surface-budget = 10
+# Unload hold handoff and control socket: `ControlSocket::{bind, socket, cancel_handoff,
+# defuse_unlink, handover}`, `reexec_hold_unloaded`, `HoldExit`, and `hold_loop_with` (+7).
+surface-budget = 17
 
 [[module]]
 path = "crates/rimz/src/cli/agents_cmd/launch.rs"
@@ -6083,6 +6092,7 @@ allowed-dependencies = [
     "harness::fleet",
     "harness::lanes",
     "harness::plan",
+    "harness::resume_preflight",
     "harness::scratch",
     "harness::spec",
     "harness::team_notes",
@@ -6096,6 +6106,7 @@ allowed-dependencies = [
     "worktree",
 ]
 # Rebirth admission reads distinct checkout roots before materializing tabs.
+# Resume and unload hibernation share one account-pool and saved-session preflight (`harness::resume_preflight`).
 # Resume tabs carry the pane identity pin from `workspace::pane_pin_env`.
 # Cohort preflight shares stamped-family reconstruction with unattended restore.
 # TeamTabLaunch carries fresh-seat batches to CLI placement for fallback recording or failure.
@@ -6179,7 +6190,8 @@ allowed-dependencies = [
 # Launch reminders and the plan warning read `ExecRequest::yields_to_native` (+1).
 # ExecRequest::default_always left with the consensus-layer load rule, which the seat rule in
 # LaunchReminders::up_front replaced (-1).
-surface-budget = 70
+# `UnloadWakeContext`, `HoldUnloadedRequest`, and `hold_unloaded_argv` carry the thin `--hold-unloaded` wrapper handoff (+3).
+surface-budget = 73
 
 [[verdict]]
 kind = "item"
