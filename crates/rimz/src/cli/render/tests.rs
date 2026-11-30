@@ -1144,6 +1144,26 @@ fn blocker_and_already_reported_errors_need_no_start_hint() {
     let declined: anyhow::Error = AlreadyReported.into();
     assert_eq!(strip(|out| write_report_with_args(out, &declined, &[])), "");
 }
+
+#[test]
+fn run_mark_uses_ring_for_waiting_and_matches_workflow_glyphs() {
+    use status::StateRole;
+    assert_eq!(
+        [
+            run_mark(StateRole::Success),
+            run_mark(StateRole::Working),
+            run_mark(StateRole::Waiting),
+            run_mark(StateRole::Failed),
+        ],
+        [
+            ("✓", status::role(StateRole::Success)),
+            ("▸", status::role(StateRole::Working)),
+            ("○", status::role(StateRole::Waiting)),
+            ("✗", status::role(StateRole::Failed)),
+        ]
+    );
+}
+
 fn window_cell(window: &rimz::agents::RateLimitWindow, now: Timestamp) -> Option<Cell> {
     window_cells(std::iter::once(Some(window)), now)
         .pop()

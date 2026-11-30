@@ -133,7 +133,13 @@ pub(crate) fn report_text(record: &crate::store::workflow_run::Record) -> String
         .map(|branch| format!(" on branch {branch}"))
         .unwrap_or_default();
     lines.push(format!("checkout {}{branch}", record.checkout.display()));
-    lines.push(format!("history: rimz workflow show {}", record.id));
+    let history = match ended {
+        Some(Ending::Failed {
+            step: Some(step), ..
+        }) => format!("history: rimz workflow show {} {step}", record.id),
+        _ => format!("history: rimz workflow show {}", record.id),
+    };
+    lines.push(history);
     lines.join("\n")
 }
 
@@ -256,5 +262,48 @@ mod tests {
             );
             assert!(!owes(None, result, Ran::Launch), "{result:?}");
         }
+    }
+
+    #[test]
+    fn report_text_names_the_failed_step_in_its_history_command() {
+        use crate::ids::WorkflowRunId;
+        use crate::store::workflow_run::{Ended, Ending, Record};
+        use jiff::Timestamp;
+
+        let id = WorkflowRunId::parse("wf_0190b8172c0070008000000000000001").unwrap();
+        let make = |ending: Ending| {
+            let mut record = Record::sample(id.clone(), std::path::Path::new("/tmp/repo"));
+            record.ended = Some(Ended {
+                ending,
+                at: Timestamp::UNIX_EPOCH,
+                open: Vec::new(),
+            });
+            report_text(&record)
+        };
+        let failed_step = make(Ending::Failed {
+            reason: "the call ran past its timeout of 3h".into(),
+            step: Some(3),
+            failure: None,
+        });
+        let failed_no_step = make(Ending::Failed {
+            reason: "the script threw".into(),
+            step: None,
+            failure: None,
+        });
+        let done = make(Ending::Done {
+            result: serde_json::Value::Null,
+        });
+        assert_eq!(
+            [
+                failed_step.lines().last().unwrap(),
+                failed_no_step.lines().last().unwrap(),
+                done.lines().last().unwrap(),
+            ],
+            [
+                "history: rimz workflow show wf_0190b8172c0070008000000000000001 3",
+                "history: rimz workflow show wf_0190b8172c0070008000000000000001",
+                "history: rimz workflow show wf_0190b8172c0070008000000000000001",
+            ]
+        );
     }
 }
