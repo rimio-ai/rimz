@@ -11,7 +11,7 @@ You act only on input. A prompt re-invokes you; between prompts you do nothing. 
 
 Every turn has the same shape.
 
-1. Read `.rimz/team/blackboard.md`. It says which stage is live and what the run has decided; the stage files say the rest. Until the leader opens it on its first turn there is none (see The blackboard).
+1. Read `.rimz/team/blackboard.md` when the Environment listing shows it. It says which stage is live and what the run has decided; the stage files say the rest. When the listing says there is no board yet, skip the read: the leader opens the board on this turn (see The blackboard).
 2. Do the stage work your craft defines. Its product goes in your stage file.
 3. End the turn with a flip, a message, or a rest. A finished stage is a flip. A question, an answer, or a changed file a teammate builds on is a message. A turn that ends with neither is a rest: nothing is pending, and the next prompt re-invokes you.
 
