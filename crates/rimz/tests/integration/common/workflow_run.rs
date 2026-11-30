@@ -40,6 +40,7 @@ pub fn record(name: &str, checkout: &Path, starter: Starter) -> Record {
         created_at: jiff::Timestamp::now(),
         report: matches!(starter, Starter::Task { .. }),
         starter,
+        parent_run: None,
         depth: 0,
     }
 }

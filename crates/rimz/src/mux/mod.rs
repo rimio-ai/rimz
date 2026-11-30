@@ -568,11 +568,15 @@ pub fn pane_from_env_value(mux: MuxName, raw_env: &str) -> PaneId {
     }
 }
 
+/// Every multiplexer's per-pane env var: the keys [`own_pane_id`] and [`ambient_pane_id`] read,
+/// and the pane identity a workflow step command or loop child drops.
+pub(crate) const PANE_ENV_KEYS: [&str; 2] = ["ZELLIJ_PANE_ID", "TMUX_PANE"];
+
 /// The multiplexer's per-pane env var — the one place the key mapping lives.
 fn pane_env_key(mux: MuxName) -> &'static str {
     match mux {
-        MuxName::Zellij => "ZELLIJ_PANE_ID",
-        MuxName::Tmux => "TMUX_PANE",
+        MuxName::Zellij => PANE_ENV_KEYS[0],
+        MuxName::Tmux => PANE_ENV_KEYS[1],
     }
 }
 

@@ -179,7 +179,7 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
             let ctx = super::ctx::Ctx::open(globals)?;
             let by = match loop_fire_json {
                 Some(raw) => task_start(&raw)?,
-                None => caller(&ctx.store, detach),
+                None => caller(&ctx.store, detach)?,
             };
             let machine = super::machine_config();
             let started = workflow_start::start(
@@ -262,15 +262,21 @@ fn json_value(raw: &str) -> Result<Value, String> {
     serde_json::from_str(raw).map_err(|error| format!("not JSON: {error}"))
 }
 
-/// Who a start from this process is by: the agent it runs under, or a person.
-fn caller(store: &rimz::Store, detach: bool) -> StartBy {
+/// Who a start from this process is by: the calling run when running a step command, the agent it
+/// runs under, or a person.
+fn caller(store: &rimz::Store, detach: bool) -> Result<StartBy> {
+    if let Some(raw) = rimz::harness::ancestry::workflow_run_env() {
+        let run = WorkflowRunId::parse(&raw)
+            .with_context(|| format!("invalid RIMZ_WORKFLOW_RUN `{raw}`; nothing was started"))?;
+        return Ok(StartBy::Run { run });
+    }
     let under_agent = store.snapshot().is_ok_and(|snapshot| {
         rimz::harness::ancestry::resolve_calling_agent(&snapshot.agents).is_ok()
     });
     if under_agent {
-        StartBy::Agent { detach }
+        Ok(StartBy::Agent { detach })
     } else {
-        StartBy::Hand
+        Ok(StartBy::Hand)
     }
 }
 

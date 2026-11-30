@@ -490,7 +490,10 @@ fn collect_run(state: &crate::StatePaths, run: &crate::ids::WorkflowRunId) {
 
 /// Whether `record` ended with its report still owed to a loop task.
 fn owes_loop_report(record: &crate::store::workflow_run::Record) -> bool {
-    record.report && record.ended.is_some() && record.starter.fire().is_some()
+    record.report
+        && record.parent_run.is_none()
+        && record.ended.is_some()
+        && record.starter.fire().is_some()
 }
 
 /// Collect every finished run of the task named `task` in `root` that still owes its report, and
@@ -663,7 +666,7 @@ fn dead_fire_row(
     if !matches!(mark.kind, Some(LaunchKind::Agent | LaunchKind::Team)) {
         let runs: Vec<_> = crate::store::workflow_run::list(state)?
             .into_iter()
-            .filter(|run| run.starter.fire() == Some(fire))
+            .filter(|run| run.parent_run.is_none() && run.starter.fire() == Some(fire))
             .collect();
         if runs.is_empty() {
             return Ok(Some(row(
@@ -1718,7 +1721,7 @@ fn in_flight(
         .unwrap_or_default();
     let mut rows: Vec<_> = runs
         .into_iter()
-        .filter(|run| run.report)
+        .filter(|run| run.report && run.parent_run.is_none())
         .filter_map(|run| {
             let fire = run.starter.fire()?.clone();
             let task = fire.task();

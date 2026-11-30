@@ -959,7 +959,7 @@ Workflow runs chain the same way: an agent or a running workflow can start anoth
 max-workflow-depth = 3
 ```
 
-A run started by hand, or by a loop task, is at depth 0; a run started by one of a run's agents, or by an agent that agent launched, sits one deeper, while a script's own `workflow` call runs inside its run and adds none. A start past the limit fails before it creates a worktree or a run, and tells the calling agent not to retry. `rimz config set agents.max-workflow-depth <N>` takes a whole number from 1 to 255. A value written by hand outside that range makes `config.toml` unreadable, which [falls back to defaults](#when-a-file-is-broken) with a warning, so the limit reads as three. The [workflow reference](../reference/cli/workflow.md#starters-and-depth) spells out who a run's starter is.
+A run started by hand, or by a loop task, is at depth 0; a run started by one of a run's `shell` step commands, by an agent launched from its `agent`, `team`, or `shell` steps, or by an agent that agent launched sits one deeper, while a script's own `workflow` call runs inside its run and adds none. A start past the limit fails before it creates a worktree or a run, whoever started the chain. `rimz config set agents.max-workflow-depth <N>` takes a whole number from 1 to 255. A value written by hand outside that range makes `config.toml` unreadable, which [falls back to defaults](#when-a-file-is-broken) with a warning, so the limit reads as three. The [workflow reference](../reference/cli/workflow.md#starters-and-depth) spells out who a run's starter is.
 
 #### Startup relaunches
 

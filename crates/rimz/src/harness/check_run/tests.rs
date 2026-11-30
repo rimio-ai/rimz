@@ -540,3 +540,79 @@ fn wait_for_process_exit(pid: u32, grace: Duration) -> bool {
     }
     true
 }
+
+#[test]
+#[cfg(unix)]
+fn drop_room_identity_removes_every_inherited_room_and_waker_key() {
+    const CHILD_ENV: &str = "RIMZ_TEST_DROP_ROOM_IDENTITY_CHILD";
+    let test_name = concat!(
+        "harness::check_run::tests::",
+        "drop_room_identity_removes_every_inherited_room_and_waker_key"
+    );
+    let dirty = [
+        ("RIMZ_CHANNEL", "stale-channel"),
+        ("RIMZ_WORKTREE_PATH", "/foreign/checkout"),
+        ("RIMZ_AGENT_ID", "stale-launch"),
+        ("RIMZ_AGENT_KIND", "claude"),
+        ("RIMZ_AGENT_NAME", "stale-agent"),
+        ("RIMZ_AGENT_PROFILE", "stale-profile"),
+        ("RIMZ_AGENT_ROLE", "stale-role"),
+        ("RIMZ_AGENT_MODEL", "stale-model"),
+        ("RIMZ_AGENT_EFFORT", "high"),
+        ("RIMZ_AGENT_BUDGET", "99"),
+        ("RIMZ_AGENT_PID", "42"),
+        ("RIMZ_LOOP_TASK", "foreign-task"),
+        ("RIMZ_LOOP_FIRE", "fire_0190b8172c0070008000000000000009"),
+        ("RIMZ_LOOP_TRIGGER", "foreign trigger"),
+        ("RIMZ_LOOP_BOOKED_BY", "[]"),
+        ("RIMZ_LOOP_ON", "{}"),
+        ("RIMZ_RUN_ID", "run_stale"),
+        ("RIMZ_TEAM", "forge"),
+        ("RIMZ_LAUNCH_GROUP", "group-1"),
+        ("RIMZ_LAUNCH_ORDINAL", "2"),
+        ("RIMZ_WORKFLOW_RUN", "wf_0190b8172c0070008000000000000009"),
+        ("RIMZ_WORKFLOW_STEP", "9.1"),
+        ("RIMZ_ISOLATION", "scoped"),
+        ("RIMZ_SANDBOX_HOST_PATHS", "[]"),
+        ("RIMZ_HOST_MNT_NS", "5:100"),
+        ("RIMZ_HOST_RELAY", "/tmp/fake-relay.sock"),
+        ("ZELLIJ_PANE_ID", "7"),
+        ("TMUX_PANE", "%7"),
+    ];
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD_ENV, "1")
+            .envs(dirty)
+            .env("RIMZ_TEST_USER_KEEP", "kept-value")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let mut command = std::process::Command::new("sh");
+    drop_room_identity(&mut command);
+    let keys = dirty.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(" ");
+    let script = format!(
+        "leaked=''; \
+         for k in {keys}; do \
+           eval \"is_set=\\${{$k+set}}\"; \
+           if [ -n \"$is_set\" ]; then leaked=\"$leaked $k\"; fi; \
+         done; \
+         printf 'leaked=%s|keep=%s' \"$leaked\" \"${{RIMZ_TEST_USER_KEEP-}}\""
+    );
+    let output = command.args(["-c", &script]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, "leaked=|keep=kept-value");
+}

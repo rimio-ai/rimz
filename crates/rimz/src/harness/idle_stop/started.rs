@@ -682,7 +682,8 @@ impl<'a> List<'a> {
             self.push_team(Group::Holding, &team.instance, status);
         }
         for record in script_runs(store) {
-            if script_starter(&record, self.agent) == Some(false)
+            if record.parent_run.is_none()
+                && script_starter(&record, self.agent) == Some(false)
                 && (record.ended.is_none() || record.report)
             {
                 self.push_script_run(Group::Holding, &record);

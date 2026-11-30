@@ -73,6 +73,7 @@ pub(crate) struct Start {
     pub give_up: Option<String>,
     pub skip_capacity: bool,
     pub starter: Starter,
+    pub parent_run: Option<WorkflowRunId>,
     pub depth: u32,
     /// Refuse a script that does not load before its home exists, by a pass in this process:
     /// the short-lived CLI's start. Any other start leaves it to the run's first pass.
@@ -179,8 +180,9 @@ pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> R
         owed: Vec::new(),
         ended: None,
         created_at: now,
-        report: input.starter.owed(),
+        report: input.parent_run.is_none() && input.starter.owed(),
         starter: input.starter,
+        parent_run: input.parent_run,
         depth: input.depth,
     };
     let created = WorkspaceLock::acquire(&state.workspace_lock)
@@ -336,8 +338,11 @@ pub(crate) fn resume(
                 next.files = files;
                 next.ended = None;
                 next.covered = None;
-                // A task's fire keeps its one ending; an agent is owed the resumed run's.
-                if matches!(next.starter, Starter::Agent { detach: false, .. }) {
+                // A task's fire keeps its one ending, and a nested run reports to nobody; a
+                // top-level agent starter is owed the resumed run's ending.
+                if next.parent_run.is_none()
+                    && matches!(next.starter, Starter::Agent { detach: false, .. })
+                {
                     next.report = true;
                 }
                 if let Some(launches) = max_launches {

@@ -285,6 +285,7 @@ impl RoomContext {
         for key in [
             crate::harness::loop_task::LOOP_TASK_ENV,
             crate::harness::loop_task::LOOP_FIRE_ENV,
+            "RIMZ_WORKFLOW_RUN",
         ] {
             extra_env.insert(key.to_owned(), String::new());
         }
@@ -871,5 +872,45 @@ mod tests {
         assert!(unknown.contains("`zellij attach 'rimz-demo'`"));
         assert!(!unknown.contains("delete-session"));
         assert!(!unknown.contains("rimz reset"));
+    }
+
+    #[test]
+    fn room_birth_blanks_workflow_run_and_loop_identity_for_both_mux_backends() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = ResolvedWorkspace {
+            workspace_id: WorkspaceId::from_project_root(dir.path()),
+            project_root: dir.path().to_path_buf(),
+            cwd_project_root: None,
+            root_class: RootClass::Directory,
+            worktree_root: dir.path().to_path_buf(),
+            worktree_branch: None,
+            session_name: "rimz-birth-blank".to_owned(),
+            mux_hint: None,
+        };
+        for mux in [MuxName::Zellij, MuxName::Tmux] {
+            let ctx = RoomContext::new(
+                workspace.clone(),
+                Arc::new(MachineConfig::default()),
+                mux,
+                RoomSizing::OrdinaryTab,
+                PathBuf::from("rimz"),
+            )
+            .expect("room context");
+            let zellij = ctx.sidebar_options(dir.path());
+            let tmux = ctx.session_options(dir.path());
+            for (label, env) in [("zellij", &zellij.extra_env), ("tmux", &tmux.extra_env)] {
+                for key in [
+                    crate::harness::loop_task::LOOP_TASK_ENV,
+                    crate::harness::loop_task::LOOP_FIRE_ENV,
+                    "RIMZ_WORKFLOW_RUN",
+                ] {
+                    assert_eq!(
+                        env.get(key).map(String::as_str),
+                        Some(""),
+                        "{mux:?} {label} birth must blank {key}"
+                    );
+                }
+            }
+        }
     }
 }

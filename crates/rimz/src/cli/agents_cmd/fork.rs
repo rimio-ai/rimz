@@ -51,6 +51,8 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         .as_ref()
         .map(|caller| resolve_launch_caller(&snapshot.agents, caller))
         .transpose()?;
+    let automation =
+        rimz::launcher::context::launch_automation(store.paths(), None, launch_caller, false)?;
     let source = resolve_fork_source(store, workspace, ctx.runtime(), &snapshot, &args.reference)?;
     if source.checkout.is_some() {
         let cwd = source
@@ -73,6 +75,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         rimz::harness::resume::resume_session_present,
         Path::is_dir,
     )?;
+    seed.launch.automation = automation;
     let source_name = source.name.as_deref().unwrap_or("unnamed").to_owned();
     let channel = seed
         .launch

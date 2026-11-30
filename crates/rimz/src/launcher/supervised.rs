@@ -385,16 +385,14 @@ fn prepare(
         (layout, team_name, inferred_lane, 0)
     };
     let mut layout = layout;
-    let automation = run_layout
-        .as_ref()
-        .and_then(|(layout, _)| layout.automation.clone())
-        .or_else(|| {
-            request
-                .loop_fire
-                .is_some()
-                .then_some(crate::agents::Automation::Loop)
-        })
-        .or_else(|| caller.and_then(|caller| caller.automation.clone()));
+    let automation = super::context::launch_automation(
+        store.paths(),
+        run_layout
+            .as_ref()
+            .and_then(|(layout, _)| layout.automation.clone()),
+        caller,
+        request.loop_fire.is_some(),
+    )?;
     for row in layout
         .columns
         .iter_mut()

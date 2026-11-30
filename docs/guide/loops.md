@@ -75,7 +75,7 @@ A bare `-w` among the arguments gives each fire's launch a fresh worktree, as it
 
 For an agent or team task, RimZ appends one line to the launched agent's prompt saying which task fired and why, such as ``Rule `ci-fix` fired here. ci.failed on feature #42 @88824c2``. An unattended agent then knows what happened without asking. A plain command, and each command of a workflow task's run, reads the same line from the `RIMZ_LOOP_TRIGGER` environment variable, `RIMZ_LOOP_TASK` holds the task's name, and `RIMZ_LOOP_FIRE` the id of this one fire. A workflow task's agent steps get the line at the end of their prompt. A clock fire or a manual fire carries no such line, unless the manual fire names a signal with `--signal`.
 
-A [workflow](./workflows.md) task (`--workflow <name>`) starts the deployed workflow's run as the task's own, and the fire's outcome is the run's. A `rimz workflow run` that a shell task's script runs starts an ordinary run instead, which carries the fire's id and reports to nobody.
+A [workflow](./workflows.md) task (`--workflow <name>`) starts the deployed workflow's run as the task's own, and the fire's outcome is the run's. A `rimz workflow run` that a shell task's script runs starts a nested run that counts as part of the task's run and reports to nobody ([starters and depth](../reference/cli/workflow.md#starters-and-depth)).
 
 ## Who keeps time
 

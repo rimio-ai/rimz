@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
 use super::Interaction;
@@ -111,8 +111,11 @@ pub fn resolve_target(target: &Path) -> Result<Origin> {
 
 /// Who starts a run, as its caller resolved it.
 pub enum StartBy {
-    /// A person, from a shell, or a command of another run.
+    /// A person, from a shell.
     Hand,
+    /// A step command of an existing workflow run: carries the calling run's starter at
+    /// `depth + 1` and reports its ending to nobody.
+    Run { run: WorkflowRunId },
     /// The agent this process runs under, with the call's `detach`.
     Agent { detach: bool },
     /// A loop task's fire.
@@ -153,8 +156,20 @@ pub fn start(
     interaction: &mut dyn Interaction,
 ) -> Result<Option<WorkflowRunId>> {
     let state = request.store.paths();
-    let (starter, depth) = match request.by {
-        StartBy::Hand => (Starter::Hand, 0),
+    let (starter, depth, parent_run) = match request.by {
+        StartBy::Hand => (Starter::Hand, 0, None),
+        StartBy::Run { run } => {
+            let parent = calling_run(state, &run)?;
+            let depth = parent.depth.saturating_add(1);
+            let limit = u32::from(request.machine.agents.max_workflow_depth);
+            if depth > limit {
+                bail!(
+                    "this run would sit {depth} deep, past [agents] max-workflow-depth = {limit}; \
+                     nothing was started"
+                );
+            }
+            (parent.starter, depth, Some(run))
+        }
         StartBy::Task {
             task,
             fire,
@@ -174,6 +189,7 @@ pub fn start(
                 on,
             },
             0,
+            None,
         ),
         StartBy::Agent { detach } => {
             let (kind, launch, depth) = calling_agent(request.store)?;
@@ -191,6 +207,7 @@ pub fn start(
                     detach,
                 },
                 depth,
+                None,
             )
         }
     };
@@ -247,6 +264,7 @@ pub fn start(
             give_up: request.give_up,
             skip_capacity: request.skip_capacity,
             starter,
+            parent_run,
             depth,
             check_loads: request.inline,
         },
@@ -260,9 +278,32 @@ pub fn start(
     Ok(Some(id))
 }
 
+/// The calling run's record for a step command's `RIMZ_WORKFLOW_RUN`, read from `state` first and
+/// then any other recorded room under RimZ home (so `--root B` from a step in room A still finds
+/// its calling run in A). Fails fast when missing or unreadable so a step command never falls back
+/// to a start by hand or an unstamped launch.
+pub(super) fn calling_run(state: &StatePaths, run: &WorkflowRunId) -> Result<Record> {
+    if let Some(record) = crate::store::workflow_run::load(&state.workflow_run(run))
+        .with_context(|| format!("reading calling workflow run {run} from RIMZ_WORKFLOW_RUN"))?
+    {
+        return Ok(record);
+    }
+    for room in paths::recorded_rooms_under(&paths::rimz_home())? {
+        if room.root == state.root {
+            continue;
+        }
+        if let Some(record) = crate::store::workflow_run::load(&room.workflow_run(run))
+            .with_context(|| format!("reading calling workflow run {run} from RIMZ_WORKFLOW_RUN"))?
+        {
+            return Ok(record);
+        }
+    }
+    bail!("RIMZ_WORKFLOW_RUN names unknown workflow run {run}; nothing was started")
+}
+
 /// The agent this process runs under, by its kind and launch id, and the depth a run it starts
-/// sits at: one past the run its automation stamp names, which a step's agent and every peer or
-/// child it launches carry, else zero.
+/// sits at: one past the run its automation stamp names, which a step's agent, an agent launched
+/// from a `shell` step command, and every peer or child they launch carry, else zero.
 fn calling_agent(
     store: &Store,
 ) -> Result<(crate::ids::AgentKind, crate::ids::AgentSessionId, u32)> {
@@ -308,6 +349,7 @@ pub fn start_task_command(
             give_up: None,
             skip_capacity: false,
             starter: start.starter.clone(),
+            parent_run: None,
             depth: 0,
             check_loads: false,
         },
