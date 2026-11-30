@@ -623,7 +623,7 @@ Content:
 | `WORKFLOW_REPORT` | A workflow run's ending, its result or failure reason, checkout and branch, and history command, queued once for the live agent that started it without `--detach` ([workflow CLI](../../reference/cli/workflow.md#the-report)) | `@rimz` |
 | `SUBAGENT_RESTARTED` | A launched child `rimz agents restart` handed to a replacement pane with its run open, queued for its parent once per handover (none when the parent ran the restart) and withdrawn if its run ends before delivery | `@rimz` |
 | `SUBAGENT_STALLED` | A launched child silent mid-turn, not yet started, or stopped on a turn error nothing will retry, past the same stall window, queued for its parent once per run and withdrawn if its run ends before delivery ([backstops](./subagents.md#backstops)) | `@rimz` |
-| `TEAM_STALLED` | An unfinished team quiet for 55m, queued once per stage visit to its last-active member when enabled | `@rimz` |
+| `TEAM_STALLED` | An unfinished team quiet past `stage_stalled_after_secs`, queued once per stage visit to its last-active member when `harness.stall_nudge` is enabled | `@rimz` |
 | `MESSAGE_UNDELIVERED` | An agent-sent message ended without delivery, sent once to its live sender | `@rimz` |
 | `MESSAGE_QUEUED` | An agent-sent message stays queued past its receiver-class delay, sent once to its live sender | `@rimz` |
 | `DEADLINE` | The deadline ladder's stop rung, typed into a supervised child's pane: an interrupt, sent at the deadline for a kind whose hook context does not carry the stop and, for a kind whose hook context does, once its hook has left the rung unclaimed past the delay. A stop left queued is withdrawn if its run ends, or ends and reopens, before delivery | `@rimz` |

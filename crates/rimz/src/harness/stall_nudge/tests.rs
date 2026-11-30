@@ -87,23 +87,16 @@ fn evaluate(
 }
 
 #[test]
-fn decision_is_opt_in_and_requires_the_stuck_warning_first() {
-    let actual =
-        [(false, 3_300), (true, 3_299), (true, 3_300), (true, 3_301)].map(|(enabled, window)| {
-            let mut config = MachineConfig::default();
-            config.harness.stall_nudge = enabled;
-            config.agents.attention =
-                toml::from_str(&format!("stalled_after_secs = {window}")).unwrap();
-            decision(&config)
-        });
+fn spawns_on_first_pass_carrying_stalled_since_with_default_config() {
+    let mut snapshot = staged();
+    snapshot.now = ts(6_701);
+    let requests = evaluate(&snapshot, &MachineConfig::default(), &team_table());
     assert_eq!(
-        actual,
-        [
-            Decision::Off,
-            Decision::On,
-            Decision::Shadowed,
-            Decision::Shadowed
-        ]
+        requests
+            .iter()
+            .map(|request| request.stalled_since)
+            .collect::<Vec<_>>(),
+        [ts(6_700)]
     );
 }
 
@@ -127,16 +120,6 @@ fn linked_worktree_uses_the_host_resolved_team_leader() {
 #[test]
 fn no_spawn_without_a_host_resolved_team() {
     assert!(evaluate(&staged(), &enabled(), &TeamsConfig::default()).is_empty());
-}
-
-#[test]
-fn spawns_at_3300_seconds_but_not_3299() {
-    let actual = [9_999, 10_000].map(|now| {
-        let mut snapshot = staged();
-        snapshot.now = ts(now);
-        evaluate(&snapshot, &enabled(), &team_table()).len()
-    });
-    assert_eq!(actual, [0, 1]);
 }
 
 #[test]
@@ -168,25 +151,27 @@ fn no_spawn_without_a_stage_visit_identity() {
 #[test]
 fn no_spawn_when_the_flag_is_off() {
     let snapshot = staged();
+    let mut off = MachineConfig::default();
+    off.harness.stall_nudge = false;
     assert_eq!(
         [
-            evaluate(&snapshot, &enabled(), &team_table()).len(),
-            evaluate(&snapshot, &MachineConfig::default(), &team_table()).len()
+            evaluate(&snapshot, &MachineConfig::default(), &team_table()).len(),
+            evaluate(&snapshot, &off, &team_table()).len()
         ],
         [1, 0]
     );
 }
 
 #[test]
-fn no_spawn_when_the_flag_is_shadowed() {
+fn large_agent_stall_window_does_not_shadow_team_nudge() {
     let snapshot = staged();
-    let mut config = enabled();
-    let before = evaluate(&snapshot, &config, &team_table()).len();
-    config.agents.attention = toml::from_str("stalled_after_secs = 3300").unwrap();
-    assert_eq!(
-        [before, evaluate(&snapshot, &config, &team_table()).len()],
-        [1, 0]
-    );
+    let actual = [3_299, 3_300, 7_200].map(|window| {
+        let mut config = enabled();
+        config.agents.attention =
+            toml::from_str(&format!("stalled_after_secs = {window}")).unwrap();
+        evaluate(&snapshot, &config, &team_table()).len()
+    });
+    assert_eq!(actual, [1, 1, 1]);
 }
 
 #[test]

@@ -510,6 +510,7 @@ const LEGACY_SET_KEYS: &[&str] = &[
     "sidebar.afk_after_secs",
     "agents.attention.active_grace_secs",
     "agents.attention.stalled_after_secs",
+    "agents.attention.stage_stalled_after_secs",
     "agents.attention.tool_repeat_warn_after",
     "agents.attention.tool_repeat_attention_after",
     "agents.attention.inactive_after_secs",
@@ -2416,6 +2417,51 @@ fn derived_set_keys_keep_legacy_surface() {
     assert_eq!(
         err,
         "unknown config key `theme.display.context_meter.green.percent`"
+    );
+}
+
+#[test]
+fn validates_stage_stalled_after_secs_edits() {
+    let key = parse_key("agents.attention.stage_stalled_after_secs").unwrap();
+    validate_set_key(&test_files(), &key).unwrap();
+    let agents_home = std::path::Path::new("missing-agents-home");
+
+    let mut doc = Kind::Core
+        .template()
+        .parse::<DocumentMut>()
+        .expect("template parses");
+    let value = parse_set_value(&key, "1500");
+    assert_eq!(value.as_integer(), Some(1500));
+    apply_logical_key(
+        &mut doc,
+        std::path::Path::new("config.toml"),
+        &key,
+        value,
+        agents_home,
+    )
+    .expect("positive stage_stalled_after_secs sets cleanly");
+    let parsed = MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        &doc.to_string(),
+        agents_home,
+    )
+    .expect("reparse edited config");
+    assert_eq!(parsed.agents.attention.stage_stalled_after_secs.get(), 1500);
+
+    let mut bad = Kind::Core
+        .template()
+        .parse::<DocumentMut>()
+        .expect("template parses");
+    assert!(
+        apply_logical_key(
+            &mut bad,
+            std::path::Path::new("config.toml"),
+            &key,
+            parse_set_value(&key, "0"),
+            agents_home,
+        )
+        .is_err(),
+        "zero stage_stalled_after_secs must be rejected"
     );
 }
 

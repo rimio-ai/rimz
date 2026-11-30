@@ -160,9 +160,9 @@ A cohort uses the sidebar's shared unit verdict. Attention from any member takes
 | `idle` | The stage owner is `idle` or `success` before `Done`, or an ownerless team's members are all `idle` or `success` without a board at `Done`. |
 | `done` | The board is at `Done`. |
 
-With no projected rows, the same ownerless rule uses the live members' display statuses. An all-resting stage past the [stall window](../../guide/configuration.md#sidebar-rendering) makes its owner `failed`, so the cohort reads `blocked`.
+With no projected rows, the same ownerless rule uses the live members' display statuses. An all-resting stage past the [stage stall window](../../guide/configuration.md#sidebar-rendering) (`agents.attention.stage_stalled_after_secs`, 20 minutes by default) makes its owner `failed`, so the cohort reads `blocked`.
 
-Optional [`harness.stall_nudge`](../../guide/configuration.md#stalled-team-nudge), default off, adds one `TEAM_STALLED` boundary notice to the last-active teammate after 55 minutes of quiet in an unfinished stage visit, only with no pending wait or real message. It does not change the earlier `!` or the cohort verdict.
+[`harness.stall_nudge`](../../guide/configuration.md#stalled-team-nudge), default on, adds one `TEAM_STALLED` boundary notice to the last-active teammate on the first pass carrying that stuck-stage mark in an unfinished stage visit, only with no pending wait or real message. It does not change the `!` or the cohort verdict.
 
 ### Board stage
 

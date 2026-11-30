@@ -366,9 +366,9 @@ flip_compact = "180k"
 stall_nudge = true
 ```
 
-`stall_nudge` defaults to `false`. When enabled, an unfinished [team](./teams.md) that has raised the sidebar's stuck-stage `!` gets one `TEAM_STALLED` notice after 55 minutes without real member activity or a stage flip. RimZ addresses the last-active teammate at its next turn boundary, only while everyone is at rest with no armed wait or real message pending. The notice asks it to check the board and stage file and continue, or reach the leader when the user is needed. The leader asks the user. Reading or focusing a card and keep-warm pings do not restart this clock.
+`stall_nudge` defaults to `true`. When enabled, an unfinished [team](./teams.md) whose stage raises the sidebar's stuck-stage `!` after `[agents.attention] stage_stalled_after_secs` (default `1200`, 20 minutes) without real member activity or a stage flip gets one `TEAM_STALLED` notice on the first pass carrying that mark. RimZ addresses the last-active teammate at its next turn boundary, only while everyone is at rest with no armed wait or real message pending. The notice asks it to check the board and stage file and continue, or reach the leader when the user is needed. The leader asks the user. Reading or focusing a card and keep-warm pings do not restart this clock.
 
-The delay is fixed, and the `!` still comes first at `[agents.attention] stalled_after_secs`. If that window is `3300` seconds (55m) or more, room entry warns, records the warning for the sidebar and `rimz doctor`, and disables the nudge; lower the window below `3300` or turn `stall_nudge` off. Flipping away and back opens a new visit; re-flipping the same stage does not. Even a failed delivery attempt consumes the visit's nudge. [`rimz stats`](../reference/cli/stats.md) records it under `stall_nudges`.
+Set `stall_nudge = false` to keep the stuck-stage `!` without sending the nudge. Flipping away and back opens a new visit; re-flipping the same stage does not. Even a failed delivery attempt consumes the visit's nudge. [`rimz stats`](../reference/cli/stats.md) records it under `stall_nudges`.
 
 ### Garbage collection
 
@@ -418,6 +418,7 @@ With `[room] style = "native"`, `focus_key` is the multiplexer chord that focuse
 [agents.attention]
 active_grace_secs = 180
 stalled_after_secs = 900
+stage_stalled_after_secs = 1200
 no_request_after_secs = 60
 tool_repeat_warn_after = 3
 tool_repeat_attention_after = 20
@@ -430,7 +431,8 @@ archive_after_secs = 86400
 | Key | Default | Boundary it moves |
 | --- | --- | --- |
 | `active_grace_secs` | `180` | How much silence inside an open working span still counts as active time. |
-| `stalled_after_secs` | `900` | When a silent running agent, including native and launched children, escalates to the actionable `!` bucket. The same window covers a launched child given a task whose first turn has not started, and an unfinished team stage whose members are all idle or done, measured since the latest member activity or stage start. A native child silent for three hours leaves its card, so a window of `10800` or more never flags one. |
+| `stalled_after_secs` | `900` | When a silent running agent, including native and launched children, escalates to the actionable `!` bucket. The same window covers a launched child given a task whose first turn has not started. A native child silent for three hours leaves its card, so a window of `10800` or more never flags one. |
+| `stage_stalled_after_secs` | `1200` | When an unfinished team stage whose members are all idle or done raises `!` on its owner and triggers the [stalled-team nudge](#stalled-team-nudge), measured since the latest member activity or stage start. |
 | `no_request_after_secs` | `60` | When a running agent whose turn has sent no request to the model since the prompt escalates to the actionable `?` bucket, reading `sent no request to the model 1m after the prompt; look at its pane`. A tool call, a compaction, or a running subagent since the prompt holds it. Only Claude Code 2.1.300 and later records request starts; every other agent, and a Claude session whose version the sidebar has not read, waits out `stalled_after_secs` instead. |
 | `tool_repeat_warn_after` | `3` | Identical tool calls in a row before `⟲` appears on the selected or held card's stats line, or under `expanded` density. |
 | `tool_repeat_attention_after` | `20` | Identical tool calls in a row before that agent escalates to `!`. |
@@ -439,7 +441,7 @@ archive_after_secs = 86400
 
 Keep `archive_after_secs` above `inactive_after_secs`: a lower value is lifted to the first second after the inactive window.
 
-The stuck-stage `!` is independent of the optional [55-minute stalled-team nudge](#stalled-team-nudge).
+The stuck-stage `!` shows even when [`harness.stall_nudge`](#stalled-team-nudge) is `false`.
 
 ### Room keymap
 

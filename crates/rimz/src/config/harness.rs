@@ -504,7 +504,7 @@ pub struct HarnessConfig {
     pub typing_hold: Option<Duration>,
     /// Keep waiting agents' provider prompt caches warm.
     pub cache_keepalive: bool,
-    /// Nudge a resting unfinished team once per stage visit after 55 minutes.
+    /// Nudge a resting unfinished team once per stalled stretch once its stage stalls.
     pub stall_nudge: bool,
     /// Stop keepalive pings that would start this long after the agent's last request of its own; `None` (`off`) never stops them.
     #[serde(with = "cache_keepalive_max_serde")]
@@ -563,7 +563,7 @@ impl Default for HarnessConfig {
         Self {
             typing_hold: Some(Duration::from_secs(30)),
             cache_keepalive: true,
-            stall_nudge: false,
+            stall_nudge: true,
             cache_keepalive_max: Some(Duration::from_secs(6 * 3600)),
             prompt_cache_ttl: BTreeMap::new(),
             budget: None,

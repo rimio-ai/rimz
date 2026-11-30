@@ -49,6 +49,14 @@ fn default_stall_secs() -> i64 {
     )
 }
 
+fn default_stage_stall_secs() -> i64 {
+    i64::from(
+        crate::config::AttentionConfig::default()
+            .stage_stalled_after_secs
+            .get(),
+    )
+}
+
 #[test]
 fn displayed_idle_origin_at_rest_is_the_cache_request_and_in_flight_own_activity() {
     use crate::store::snapshot::{CacheClock, agent_idle_since};

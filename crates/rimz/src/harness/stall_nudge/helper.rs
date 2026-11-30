@@ -22,8 +22,8 @@ pub enum NudgeErr {
     Store(#[from] crate::store::StoreErr),
 }
 
-/// Queue the nudge for the stage owner, returning it with the owner's pane as read now, for the
-/// immediate attempt.
+/// Queue the nudge for the target member (the latest-active teammate), returning it with that
+/// member's pane as read now, for the immediate attempt.
 pub fn queue(
     request: &StallNudgeRequest,
     workspace: &ResolvedWorkspace,

@@ -259,7 +259,8 @@ pane_border_status = "top"           # "top" (default), "bottom", "off", or "inh
 
 # [agents.attention]
 # active_grace_secs = 180              # silence credited to active time before the estimate pauses
-# stalled_after_secs = 900             # silent running agent or idle unfinished stage becomes actionable
+# stalled_after_secs = 900             # silent running agent becomes actionable
+# stage_stalled_after_secs = 1200      # idle unfinished team stage becomes actionable and triggers its nudge
 # no_request_after_secs = 60           # running turn that sent no model request becomes actionable
 # tool_repeat_warn_after = 3            # identical calls before the card gains a warning marker
 # tool_repeat_attention_after = 20      # identical calls before the agent becomes actionable
@@ -298,7 +299,7 @@ pane_border_status = "top"           # "top" (default), "bottom", "off", or "inh
 ## compact_instruction = ""       # text for compact commands that accept it; unset = RimZ's brief for the seat (solo or team member), "" = bare command
 # idle_compact = "100k"           # compact an idle agent at or above this many tokens before its prompt cache expires (TTL minus prompt_cache_margin); a profile or role may set its own idle-compact; off disables it
 # cache_keepalive = true          # keep waiting agents' prompt caches warm
-# stall_nudge = false             # nudge a resting unfinished team once per stage visit at 55m
+# stall_nudge = true              # nudge a resting unfinished team once per stalled stretch at stage_stalled_after_secs
 # Stop subsequent pings this long after the agent's last request of its own.
 # The first sleeping ping is uncapped; the maximum also limits keep-warm holds.
 # cache_keepalive_max = "6h"      # off, or a duration longer than prompt_cache_margin
