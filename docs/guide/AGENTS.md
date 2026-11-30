@@ -50,6 +50,7 @@ The left column is the word to use. A synonym for one of these is a bug, and a t
 | profile, kind base | The two definition shapes: `agents/<kind>.md` or `agents/<alias>.md` is a kind base, every other file under `agents/` is a profile. |
 | permission mode | What an agent may do without asking. Never "posture", which the reference reserves for launch posture. |
 | cohort | One live copy of a team. |
+| the subagents and waits line | The counted line on an agent card, above its subagent, wait, launched, and booked entries. Never "delegation title" (the code's name for it), "section line", or "done title". |
 | the per-machine config | The `~/.rimz` TOML set. |
 | project config | `<repo>/.rimz/config.toml`. |
 | `~/.rimz/ws/<workspace-dir>/...` | A state directory. |
