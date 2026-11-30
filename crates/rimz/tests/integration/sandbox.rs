@@ -581,14 +581,6 @@ fn spawn_parked_drainer_wrapper(
         release = listener.accept().ok().map(|(stream, _)| stream);
         release.is_some()
     });
-    let argv = rimz::proc::argv(wrapper.id()).unwrap();
-    let state_index = argv.iter().position(|arg| arg == "--supervise").unwrap() + 1;
-    let state: serde_json::Value =
-        serde_json::from_reader(std::fs::File::open(&argv[state_index]).unwrap()).unwrap();
-    assert!(
-        state["drainer_lease_fd"].as_i64().is_some(),
-        "park state must carry the inherited drainer lease fd"
-    );
     let socket_targets = || -> std::collections::BTreeSet<String> {
         std::fs::read_dir(format!("/proc/{}/fd", wrapper.id()))
             .unwrap()
@@ -598,8 +590,18 @@ fn spawn_parked_drainer_wrapper(
             .filter(|target| target.starts_with("socket:["))
             .collect()
     };
+    // The parked image panics when no release arrives within 10 s of its connect, so
+    // only the read the release needs runs before it.
     let before_sockets = socket_targets();
     release.unwrap().write_all(&[1]).unwrap();
+    let argv = rimz::proc::argv(wrapper.id()).unwrap();
+    let state_index = argv.iter().position(|arg| arg == "--supervise").unwrap() + 1;
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&argv[state_index]).unwrap()).unwrap();
+    assert!(
+        state["drainer_lease_fd"].as_i64().is_some(),
+        "park state must carry the inherited drainer lease fd"
+    );
     // Successful handover closes the rendezvous socket and then, after its own lease is
     // answered, the CLOEXEC-adopted inherited lease socket.
     wait_for_drainer("parked image never acquired its own drainer lease", || {
