@@ -10,7 +10,7 @@ use crate::ids::{AgentKind, AgentSessionId, LaneName, MessageId};
 use crate::store::event::{EventEnvelope, MessageEventMethod};
 use crate::store::message::{
     AutoCompact, DeliveryGate, HarnessNotice, MAX_DELIVERY_ATTEMPTS, MessageBody, MessageRecord,
-    MessageStatus, SoftCompactStep, TypingHold, TypingHoldReplay, claim_expired,
+    MessageSender, MessageStatus, SoftCompactStep, TypingHold, TypingHoldReplay, claim_expired,
     delivery_batch_indices, fresh_boundary_blocker, sender_notice, steer_batch_indices,
 };
 
@@ -1104,8 +1104,9 @@ impl Store {
         })
     }
 
-    /// Retire the premises of the open record `message_id` that end at RimZ's own key
-    /// (`MessageRecord::retire_premises_at_key`), once that key has ended the receiver's turn.
+    /// Record that RimZ pressed the receiver's interrupt key for the open record `message_id`
+    /// (`MessageRecord::key_pressed`) and retire any premises that end at that key
+    /// (`MessageRecord::retire_premises_at_key`).
     #[must_use = "durability barrier; check the result"]
     pub(crate) fn retire_premises_at_key(&self, message_id: &MessageId) -> Result<()> {
         self.commit_queue(|queue| {
@@ -1115,7 +1116,9 @@ impl Store {
             else {
                 return Ok(());
             };
-            if message.retire_premises_at_key() {
+            let retired = message.retire_premises_at_key();
+            if retired || !message.key_pressed {
+                message.key_pressed = true;
                 message.updated_at = Timestamp::now();
                 queue.upsert(message);
             }
@@ -1901,7 +1904,7 @@ impl Store {
                     report.held_on_ingress += 1;
                     return MessageUpdate::SilentRewrite;
                 }
-                if message.body.resends_unconfirmed()
+                if message.resends_unconfirmed()
                     && agents.iter().any(|agent| {
                         message.same_agent_card(agent)
                             && agent.resumed_at.is_some_and(|resumed_at| {
@@ -1913,9 +1916,16 @@ impl Store {
                     message.retry_after = Some(now + window);
                     return MessageUpdate::SilentRewrite;
                 }
-                if message.on_argv || !message.body.resends_unconfirmed() {
+                if message.on_argv || !message.resends_unconfirmed() {
                     message.last_error = Some(if message.on_argv {
                         "the provider took this prompt on its command line and did not confirm it; not typed".to_owned()
+                    } else if matches!(
+                        message.sender,
+                        MessageSender::Harness {
+                            notice: HarnessNotice::StallInterrupt
+                        }
+                    ) {
+                        "delivery unconfirmed; stall interrupt not resent".to_owned()
                     } else {
                         "delivery unconfirmed; command not resent".to_owned()
                     });

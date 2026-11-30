@@ -14,6 +14,7 @@ pub mod dispatch;
 pub(crate) mod fire;
 mod premise;
 pub mod send;
+pub mod stall_interrupt;
 pub mod synthetic;
 pub mod turn_wait;
 

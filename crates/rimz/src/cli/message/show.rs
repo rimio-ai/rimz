@@ -328,6 +328,12 @@ fn premise_label(premise: &rimz::store::message::Premise, now: Timestamp) -> Str
         Premise::OverCeiling { threshold } => {
             format!("open turn still at or over the {threshold}-token auto-compact ceiling")
         }
+        Premise::StillStalled { quiet_since } => {
+            format!(
+                "open turn still quiet since {}",
+                time_with_absolute(*quiet_since, now)
+            )
+        }
         Premise::Other(_) => "a premise a newer RimZ wrote".to_owned(),
     }
 }
@@ -1143,6 +1149,7 @@ mod tests {
             },
             Premise::OverHandOffLimit { threshold: 160_000 },
             Premise::OverCeiling { threshold: 272_000 },
+            Premise::StillStalled { quiet_since: now },
         ];
         assert_eq!(
             premise_labels(&MessageListRow::from_record(message), now),
@@ -1154,6 +1161,10 @@ mod tests {
                 "msg_00000001 still queued".to_owned(),
                 "still over the 160000-token hand-off limit, cache warm".to_owned(),
                 "open turn still at or over the 272000-token auto-compact ceiling".to_owned(),
+                format!(
+                    "open turn still quiet since {}",
+                    time_with_absolute(now, now)
+                ),
             ]
         );
     }

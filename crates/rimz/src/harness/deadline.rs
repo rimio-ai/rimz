@@ -171,8 +171,8 @@ pub fn interrupt_expired(record: &RunRecord, now: Timestamp) -> bool {
 }
 
 /// The settle instant of an Interrupted marker on `record`'s child card that
-/// would open a hold, for the room host to pass to its helper. A stop RimZ made to
-/// compact the child (`AgentState::ends_turn_for_compaction`) opens none.
+/// would open a hold, for the room host to pass to its helper. A stop RimZ made
+/// (`AgentState::ends_turn_for_rimz`) opens none.
 pub(super) fn interrupt_evidence(record: &RunRecord, agents: &[AgentState]) -> Option<Timestamp> {
     let child = find_agent(agents, record.kind.as_str(), record.agent_id.as_ref()?)?;
     let context = child.context.as_ref();
@@ -182,7 +182,7 @@ pub(super) fn interrupt_evidence(record: &RunRecord, agents: &[AgentState]) -> O
         return None;
     }
     let at = context?.resting_marker()?.at;
-    (!child.ends_turn_for_compaction(at) && opens_interrupt_hold(record, at)).then_some(at)
+    (!child.ends_turn_for_rimz(at) && opens_interrupt_hold(record, at)).then_some(at)
 }
 
 #[cfg(test)]

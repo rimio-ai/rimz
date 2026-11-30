@@ -2,7 +2,9 @@ use super::panel::{kv, two_column};
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
-use rimz::harness::assist_log::{self, Assist, AssistRecord, AssistWindowReset};
+use rimz::harness::assist_log::{
+    self, Assist, AssistRecord, AssistWindowReset, StallInterruptOutcome,
+};
 use rimz::harness::auto_redeem::RedeemReason;
 use rimz::ids::{AgentKind, AgentSessionId};
 use rimz::store::event::SessionDeathCause;
@@ -31,6 +33,7 @@ pub(super) struct AssistRollup {
     pub(super) molts: usize,
     pub(super) stall_notices: usize,
     pub(super) stall_nudges: usize,
+    pub(super) stall_interrupts: usize,
     pub(super) resident_launches: usize,
     pub(super) judge_declines: usize,
     pub(super) model_aliases: usize,
@@ -175,6 +178,18 @@ pub(super) enum AssistEvent {
         quiet_secs: u64,
         message_id: String,
         delivered: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    StallInterrupt {
+        at: Timestamp,
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        silent_secs: u64,
+        message_id: String,
+        outcome: StallInterruptOutcome,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -498,6 +513,7 @@ impl AssistStats {
                 }
                 AssistEvent::StallNotice { .. } => rollup.stall_notices += 1,
                 AssistEvent::StallNudge { .. } => rollup.stall_nudges += 1,
+                AssistEvent::StallInterrupt { .. } => rollup.stall_interrupts += 1,
                 AssistEvent::Compact { .. } | AssistEvent::CeilingCompact { .. } => {
                     rollup.compacts += 1
                 }
@@ -568,6 +584,9 @@ impl AssistEvent {
         let effective = match self {
             // A queued notice took effect; only an error means it failed.
             Self::StallNotice { error, .. } | Self::StallNudge { error, .. } => error.is_none(),
+            Self::StallInterrupt { outcome, error, .. } => {
+                !matches!(outcome, StallInterruptOutcome::NotSent { .. }) && error.is_none()
+            }
             Self::Continue { delivered, .. }
             | Self::CacheKeepalive { delivered, .. }
             | Self::IdleCompact { delivered, .. }
@@ -630,6 +649,7 @@ impl AssistEvent {
             Self::JudgeDecline { .. } => "judge_declines",
             Self::StallNotice { .. } => "stall_notices",
             Self::StallNudge { .. } => "stall_nudges",
+            Self::StallInterrupt { .. } => "stall_interrupts",
             Self::ResidentLaunch { .. } => "resident_launches",
             Self::ModelAlias { .. } => "model_aliases",
             Self::TierFallback { .. } => "tier_fallbacks",
@@ -837,6 +857,24 @@ impl AssistEvent {
                 quiet_secs,
                 message_id,
                 delivered,
+                error,
+            },
+            Assist::StallInterrupt {
+                kind,
+                agent_id,
+                label,
+                silent_secs,
+                message_id,
+                outcome,
+                error,
+            } => Self::StallInterrupt {
+                at: record.at,
+                kind,
+                agent_id,
+                label,
+                silent_secs,
+                message_id,
+                outcome,
                 error,
             },
             Assist::ResidentLaunch {
@@ -1213,6 +1251,7 @@ impl AssistEvent {
             | Self::WorkflowEnd { at, .. }
             | Self::StallNotice { at, .. }
             | Self::StallNudge { at, .. }
+            | Self::StallInterrupt { at, .. }
             | Self::ResidentLaunch { at, .. }
             | Self::JudgeDecline { at, .. }
             | Self::ModelAlias { at, .. }
@@ -1394,6 +1433,7 @@ enum RepeatKey<'a> {
     Molt(&'a AgentSessionId),
     Stall(&'a str, bool),
     TeamStall(&'a str, &'a str, bool),
+    StallInterrupt(&'a StallInterruptOutcome),
     Retry(Option<i32>),
     Judge(&'a str),
     Resident(&'a [String]),
@@ -1423,7 +1463,8 @@ impl AssistEvent {
             | Self::TierFallback { kind, agent_id, .. }
             | Self::Molt { kind, agent_id, .. }
             | Self::StallNotice { kind, agent_id, .. }
-            | Self::StallNudge { kind, agent_id, .. } => RepeatSubject::Agent(kind, agent_id),
+            | Self::StallNudge { kind, agent_id, .. }
+            | Self::StallInterrupt { kind, agent_id, .. } => RepeatSubject::Agent(kind, agent_id),
             Self::LaunchRetry {
                 kind,
                 label,
@@ -1506,6 +1547,7 @@ impl AssistEvent {
                 delivered,
                 ..
             } => RepeatKey::TeamStall(team, stage, *delivered),
+            Self::StallInterrupt { outcome, .. } => RepeatKey::StallInterrupt(outcome),
             Self::LaunchRetry { exit_code, .. } => RepeatKey::Retry(*exit_code),
             Self::JudgeDecline { profile, .. } => RepeatKey::Judge(profile),
             Self::ResidentLaunch { stopped, .. } => RepeatKey::Resident(stopped),
@@ -1548,7 +1590,8 @@ impl AssistRow {
             AssistEvent::CacheKeepalive { idle_secs, .. }
             | AssistEvent::IdleCompact { idle_secs, .. }
             | AssistEvent::IdleStop { idle_secs, .. } => Some(*idle_secs),
-            AssistEvent::StallNotice { silent_secs, .. } => Some(*silent_secs),
+            AssistEvent::StallNotice { silent_secs, .. }
+            | AssistEvent::StallInterrupt { silent_secs, .. } => Some(*silent_secs),
             AssistEvent::StallNudge { quiet_secs, .. } => Some(*quiet_secs),
             AssistEvent::LaunchRetry { startup_ms, .. } => Some(*startup_ms),
             _ => None,
@@ -1706,6 +1749,12 @@ pub(super) fn category_entries(
     };
     row("Stall notice:", "stall_notices", rollup.stall_notices, None);
     row("Stall nudge:", "stall_nudges", rollup.stall_nudges, None);
+    row(
+        "Stall interrupt:",
+        "stall_interrupts",
+        rollup.stall_interrupts,
+        None,
+    );
     row(
         "Untrusted cwd:",
         "untrusted_cwd_fallbacks",
@@ -1934,6 +1983,32 @@ fn row_benefit_line(
                 .map(|error| format!(" ({})", first_line(error)))
                 .unwrap_or_default();
             format!("{time} {agent} quiet {quiet} — stall nudge for {team} / {stage}{error}")
+        }
+        AssistEvent::StallInterrupt {
+            kind,
+            label,
+            silent_secs,
+            outcome,
+            error,
+            ..
+        } => {
+            let agent = label.as_deref().unwrap_or(kind.as_str());
+            let silence =
+                repeat_duration_range(*silent_secs, duration, rimz::theme::fmt::active_duration);
+            let detail = match (outcome, error.as_deref()) {
+                (StallInterruptOutcome::StopConfirmed, None) => "stall interrupt".to_owned(),
+                (StallInterruptOutcome::StopNotConfirmed, None) => {
+                    "stall interrupt (stop not confirmed)".to_owned()
+                }
+                (StallInterruptOutcome::StoppedNotTyped { reason }, None) => {
+                    format!("stall interrupt (note not typed: {})", first_line(reason))
+                }
+                (StallInterruptOutcome::NotSent { reason }, None) => {
+                    format!("stall interrupt not sent ({})", first_line(reason))
+                }
+                (_, Some(error)) => format!("stall interrupt failed ({})", first_line(error)),
+            };
+            format!("{time} {agent} silent {silence} — {detail}")
         }
         AssistEvent::ResidentLaunch { task, handles, .. } => {
             format!("{time} ▶ loop {task} opened {}", handles.join(", "))
@@ -2483,6 +2558,24 @@ fn forensic_row_line(event: &AssistEvent, zone: &jiff::tz::TimeZone, benefit: &s
         } => format!(
             "{at} {benefit} · agent {agent_id} · message {message_id} · delivered {delivered}"
         ),
+        AssistEvent::StallInterrupt {
+            agent_id,
+            message_id,
+            outcome,
+            ..
+        } => {
+            let outcome_label = match outcome {
+                StallInterruptOutcome::StopConfirmed => "stop confirmed".to_owned(),
+                StallInterruptOutcome::StopNotConfirmed => "stop not confirmed".to_owned(),
+                StallInterruptOutcome::StoppedNotTyped { reason } => {
+                    format!("stop pressed, note not typed ({})", first_line(reason))
+                }
+                StallInterruptOutcome::NotSent { reason } => {
+                    format!("not sent ({})", first_line(reason))
+                }
+            };
+            format!("{at} {benefit} · agent {agent_id} · message {message_id} · {outcome_label}")
+        }
         AssistEvent::SoftCompact {
             agent_id,
             message_id,

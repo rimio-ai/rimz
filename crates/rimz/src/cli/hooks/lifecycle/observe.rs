@@ -328,16 +328,15 @@ fn record_mapped_lifecycle_observation(
         store,
         &mut observation,
     );
-    // A stop while RimZ ends the turn for a compaction is RimZ's own: it records as the clean turn
-    // end a soft compaction waits for, so no reader cancels, holds, or drops the owed continue.
+    // A stop while RimZ ends the turn for a hard compaction or a stall interrupt is RimZ's own:
+    // it records as a clean turn end so no reader cancels, holds, or drops the owed continue or
+    // wake.
     if let LifecycleSignal::TurnInterrupted { turn_id } = &observation.signal
         && observation
             .agent_id
             .as_ref()
             .and_then(|id| super::transcript::agent_state(store, agent, id))
-            .is_some_and(|row| {
-                row.ends_turn_for_compaction(rimz::harness::hook_drain::frame_timestamp())
-            })
+            .is_some_and(|row| row.ends_turn_for_rimz(rimz::harness::hook_drain::frame_timestamp()))
     {
         observation.signal = LifecycleSignal::TurnEnded {
             errored: false,

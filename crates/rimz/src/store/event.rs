@@ -466,6 +466,8 @@ pub struct MessageEventPayload {
     pub soft_compact: Option<SoftCompactStep>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub past_stop: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_pressed: bool,
 }
 
 impl MessageEventPayload {
@@ -493,6 +495,7 @@ impl MessageEventPayload {
             compacted_context_tokens: message.compacted_context_tokens,
             soft_compact: message.soft_compact,
             past_stop: message.past_stop,
+            key_pressed: message.key_pressed,
         }
     }
 
@@ -528,6 +531,7 @@ impl MessageEventPayload {
             compacted_context_tokens: None,
             soft_compact: None,
             past_stop: false,
+            key_pressed: false,
         }
     }
 }

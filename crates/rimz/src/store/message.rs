@@ -117,6 +117,8 @@ pub enum HarnessNotice {
     SubagentStalled,
     /// An unfinished team at rest; queued once per stage visit.
     TeamStalled,
+    /// A stalled agent RimZ interrupted mid-turn; queued at most once per turn.
+    StallInterrupt,
     /// An agent-sent message ended without delivery.
     MessageUndelivered,
     /// An agent-sent message is still queued past its class delay.
@@ -142,6 +144,7 @@ impl HarnessNotice {
             | Self::SubagentRestarted
             | Self::SubagentStalled
             | Self::TeamStalled
+            | Self::StallInterrupt
             | Self::MessageUndelivered
             | Self::MessageQueued
             | Self::Other(_) => SectionOrigin::Notice(sender),
@@ -167,6 +170,7 @@ impl HarnessNotice {
             Self::SubagentRestarted => "SUBAGENT_RESTARTED".to_owned(),
             Self::SubagentStalled => "SUBAGENT_STALLED".to_owned(),
             Self::TeamStalled => "TEAM_STALLED".to_owned(),
+            Self::StallInterrupt => "STALL_INTERRUPT".to_owned(),
             Self::MessageUndelivered => "MESSAGE_UNDELIVERED".to_owned(),
             Self::MessageQueued => "MESSAGE_QUEUED".to_owned(),
             Self::WorkflowReport => "WORKFLOW_REPORT".to_owned(),
@@ -538,6 +542,9 @@ pub enum Premise {
     /// ceiling's hard compaction, judged in `MessageRecord::broken_row_premise` and retired at
     /// the key (`MessageRecord::retire_premises_at_key`).
     OverCeiling { threshold: u64 },
+    /// Holds while the receiver's row holds an open turn, its quiet clock is no later than
+    /// `quiet_since`, and its stall mark names this record, until RimZ's own key ends that turn.
+    StillStalled { quiet_since: Timestamp },
     /// A premise a newer binary wrote, kept verbatim through queue rewrites; it holds.
     #[serde(untagged)]
     Other(serde_json::Value),
@@ -550,7 +557,7 @@ impl Premise {
     /// Whether this premise stops being judged once RimZ's own key ends the receiver's turn:
     /// past that key the stop is RimZ's, and the record waits for the boundary it made.
     pub(crate) fn ends_at_key(&self) -> bool {
-        matches!(self, Self::OverCeiling { .. })
+        matches!(self, Self::OverCeiling { .. } | Self::StillStalled { .. })
     }
 }
 
@@ -775,6 +782,12 @@ pub struct MessageRecord {
     /// (`Store::record_argv_prompt`): left unconfirmed, it times out instead of being typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_argv: bool,
+    /// An interrupt delivery pressed the receiver's interrupt key for this record
+    /// (`Store::retire_premises_at_key`). Mirrored into terminal message events so a
+    /// `STALL_INTERRUPT` that pressed the key keeps its once-per-turn mark even when its
+    /// text was never typed; omitted when false, and cleared on `requeue_from`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_pressed: bool,
 }
 
 /// A team member a `rimz teams resume` prompt's return brings back: the launch and the epoch it
@@ -923,6 +936,7 @@ impl MessageRecord {
             batch_id: None,
             team_return: Vec::new(),
             on_argv: false,
+            key_pressed: false,
         }
     }
 
@@ -1187,6 +1201,21 @@ impl MessageRecord {
                     .to_owned(),
             );
         }
+        if let Some(quiet_since) = self.premises.iter().find_map(|premise| match premise {
+            Premise::StillStalled { quiet_since } => Some(*quiet_since),
+            _ => None,
+        }) && !row.is_some_and(|row| {
+            row.holds_open_turn()
+                && row.quiet_since() <= quiet_since
+                && row
+                    .stall_interrupt
+                    .as_ref()
+                    .is_some_and(|mark| mark.message_id == self.message_id)
+        }) {
+            return Some(
+                "turn moved, closed, or was already interrupted before delivery".to_owned(),
+            );
+        }
         let row = row?;
         if self.body == MessageBody::Command
             && row
@@ -1439,7 +1468,27 @@ impl MessageRecord {
         self.body == MessageBody::Prompt
             && !self.forced_keepalive
             && self.soft_compact != Some(SoftCompactStep::Continue)
+            && !matches!(
+                self.sender,
+                MessageSender::Harness {
+                    notice: HarnessNotice::StallInterrupt
+                }
+            )
             && !opens_slash_command(&self.text)
+    }
+
+    /// Whether an unconfirmed `Sent` record may be requeued by stale-message
+    /// reconciliation. Commands and stall-interrupt notes are never resent:
+    /// typing a second slash command or second stall interrupt would double-act
+    /// on a turn that may still be running.
+    pub(in crate::store) fn resends_unconfirmed(&self) -> bool {
+        self.body.resends_unconfirmed()
+            && !matches!(
+                self.sender,
+                MessageSender::Harness {
+                    notice: HarnessNotice::StallInterrupt
+                }
+            )
     }
 }
 
@@ -1943,6 +1992,25 @@ pub(crate) fn prompt_is_wake_only(prompt: &str) -> bool {
                 )
             })
         })
+}
+
+/// True when a submitted prompt carries at least one non-empty section that is neither a
+/// `STALL_INTERRUPT` nor a `CACHE_KEEPALIVE` notice, re-arming the per-turn stall-interrupt mark.
+pub(in crate::store) fn prompt_rearms_stall_interrupt(prompt: &str) -> bool {
+    !prompt.trim().is_empty()
+        && split_batched_prompt(prompt)
+            .into_iter()
+            .filter(|section| !section.trim().is_empty())
+            .any(|section| {
+                !parse_message_header(section.trim_start()).is_some_and(|(kind, ..)| {
+                    matches!(
+                        kind,
+                        HeaderKind::Notice(
+                            HarnessNotice::StallInterrupt | HarnessNotice::CacheKeepalive
+                        )
+                    )
+                })
+            })
 }
 
 /// A classified section and the queue record that supplied it, when known.

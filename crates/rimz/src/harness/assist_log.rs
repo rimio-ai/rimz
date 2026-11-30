@@ -132,6 +132,17 @@ pub enum Assist {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    StallInterrupt {
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        silent_secs: u64,
+        message_id: String,
+        outcome: StallInterruptOutcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     ResidentLaunch {
         task: String,
         checkout: PathBuf,
@@ -383,6 +394,20 @@ pub enum Assist {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StallInterruptOutcome {
+    StopConfirmed,
+    StopNotConfirmed,
+    /// The interrupt key was pressed, then the follow-up note was withheld or stopped.
+    StoppedNotTyped {
+        reason: String,
+    },
+    NotSent {
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistWindowReset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_mins: Option<u64>,
@@ -584,6 +609,46 @@ mod tests {
                 "soft-compaction attempts are durable assists: {decoded:?}"
             );
             assert_eq!(serde_json::to_value(decoded.unwrap()).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn stall_interrupt_attempts_round_trip_every_outcome() {
+        for (outcome, error) in [
+            (StallInterruptOutcome::StopConfirmed, None),
+            (StallInterruptOutcome::StopNotConfirmed, None),
+            (
+                StallInterruptOutcome::StoppedNotTyped {
+                    reason: "claim expired; sender gone".to_owned(),
+                },
+                None,
+            ),
+            (
+                StallInterruptOutcome::NotSent {
+                    reason: "someone is using the receiver's pane".to_owned(),
+                },
+                Some("pane typing hold".to_owned()),
+            ),
+        ] {
+            let record = AssistRecord {
+                at: ts(42),
+                assist: Assist::StallInterrupt {
+                    kind: AgentKind::new_unchecked("antigravity"),
+                    agent_id: AgentSessionId::from("sess-stalled"),
+                    label: Some("@bold-pillar".to_owned()),
+                    silent_secs: 920,
+                    message_id: "msg_stall_1".to_owned(),
+                    outcome,
+                    error,
+                },
+            };
+            let json = serde_json::to_value(&record).expect("serialize");
+            assert_eq!(json["assist"], "stall_interrupt");
+            assert_eq!(json["silent_secs"], 920);
+            assert_eq!(
+                serde_json::from_value::<AssistRecord>(json).expect("deserialize"),
+                record
+            );
         }
     }
 

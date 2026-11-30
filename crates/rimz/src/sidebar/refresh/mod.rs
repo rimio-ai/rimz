@@ -372,6 +372,9 @@ pub(super) fn refresh_heavy_lanes(
     steps.step("stall_nudge", || {
         crate::harness::stall_nudge::nudge_stalled_teams(base, runtime, config, teams)
     });
+    steps.step("stall_interrupt", || {
+        crate::harness::stall_interrupt::interrupt_stalled_agents(base, runtime, config)
+    });
     steps.step("idle_compact", || {
         crate::harness::idle_compact::compact_idle_agents(
             base,

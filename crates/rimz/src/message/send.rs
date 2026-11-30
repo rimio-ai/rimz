@@ -286,7 +286,14 @@ fn interrupt_first(
         });
     }
     writer.press_keys(receiver_keys(head, Some(running)).interrupt)?;
-    if head.premises.iter().any(Premise::ends_at_key) {
+    if head.premises.iter().any(Premise::ends_at_key)
+        || matches!(
+            head.sender,
+            MessageSender::Harness {
+                notice: HarnessNotice::StallInterrupt
+            }
+        )
+    {
         store.retire_premises_at_key(&head.message_id)?;
     }
     let window = super::interrupt_confirmation_window_from_env();
@@ -397,6 +404,7 @@ fn write_live(
     if send.key_pressed {
         for message in &mut batch {
             message.retire_premises_at_key();
+            message.key_pressed = true;
         }
     }
     let (fresh, batch, interrupt) = match interrupted {

@@ -454,7 +454,7 @@ fn a_held_hard_compaction_types_nothing_and_leaves_what_the_soft_request_leaves(
         [MessageStatus::Canceled]
     );
     let row = fixture.env.store().snapshot().unwrap().agents[0].clone();
-    assert!(!row.ends_turn_for_compaction(jiff::Timestamp::now()));
+    assert!(!row.ends_turn_for_rimz(jiff::Timestamp::now()));
     assert!(
         row.soft_compact
             .and_then(|mark| mark.continue_owed)
@@ -520,7 +520,7 @@ fn a_held_hard_join_keeps_the_continue_owed_before_it() {
         "{live:?}"
     );
     let row = fixture.env.store().snapshot().unwrap().agents[0].clone();
-    assert!(!row.ends_turn_for_compaction(jiff::Timestamp::now()));
+    assert!(!row.ends_turn_for_rimz(jiff::Timestamp::now()));
     assert!(
         row.soft_compact
             .and_then(|mark| mark.continue_owed)

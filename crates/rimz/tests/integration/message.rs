@@ -25,6 +25,7 @@ use crate::common::{
 mod pane_acts;
 mod premise;
 mod soft_compact;
+mod stall_interrupt;
 mod typing_hold;
 
 #[test]

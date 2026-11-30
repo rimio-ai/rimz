@@ -426,6 +426,7 @@ fn submitted_sections_cover_every_sender_and_body() {
         HarnessNotice::SubagentRestarted,
         HarnessNotice::SubagentStalled,
         HarnessNotice::TeamStalled,
+        HarnessNotice::StallInterrupt,
         HarnessNotice::MessageUndelivered,
         HarnessNotice::MessageQueued,
         HarnessNotice::WorkflowReport,
@@ -3012,6 +3013,7 @@ fn every_named_harness_notice() -> Vec<HarnessNotice> {
         HarnessNotice::SubagentRestarted,
         HarnessNotice::SubagentStalled,
         HarnessNotice::TeamStalled,
+        HarnessNotice::StallInterrupt,
         HarnessNotice::MessageUndelivered,
         HarnessNotice::MessageQueued,
         HarnessNotice::WorkflowReport,
@@ -3029,6 +3031,7 @@ fn every_named_harness_notice() -> Vec<HarnessNotice> {
             | HarnessNotice::SubagentRestarted
             | HarnessNotice::SubagentStalled
             | HarnessNotice::TeamStalled
+            | HarnessNotice::StallInterrupt
             | HarnessNotice::MessageUndelivered
             | HarnessNotice::MessageQueued
             | HarnessNotice::WorkflowReport => {}
@@ -3698,6 +3701,233 @@ fn over_ceiling_premise_holds_only_open_turn_at_or_above_threshold() {
         ),
         None,
         "past RimZ's key the command waits for the boundary its stop made"
+    );
+    assert!(!retired.retire_premises_at_key());
+}
+
+#[test]
+fn stall_interrupt_prompt_rearm_and_unconfirmed_resend_rules() {
+    let note = "Type: STALL_INTERRUPT\nFrom: @rimz\nContent:\nYour turn was quiet for 15m.";
+    let keepalive =
+        "Type: CACHE_KEEPALIVE\nFrom: @rimz\nContent:\nCache keepalive, no action needed.";
+    let agent_msg = "Type: AGENT_MESSAGE\nFrom: @peer\nContent:\ncheck this";
+    let wait_notice = "Type: WAIT\nFrom: @rimz\nContent:\nwatch fired";
+    let report = "Type: SUBAGENT_REPORT\nFrom: @child\nContent:\nfinished";
+
+    for (label, prompt) in [
+        ("empty", ""),
+        ("whitespace", "  \n\t "),
+        ("stall note only", note),
+        ("keepalive only", keepalive),
+        (
+            "stall note batched with keepalive",
+            &format!("{note}\n\n{keepalive}"),
+        ),
+    ] {
+        assert!(
+            !prompt_rearms_stall_interrupt(prompt),
+            "{label} must not re-arm stall_interrupt"
+        );
+    }
+
+    for (label, prompt) in [
+        ("human text", "please continue"),
+        ("agent message", agent_msg),
+        ("wait notice", wait_notice),
+        ("subagent report", report),
+        (
+            "human text joined with stall note",
+            &format!("actually do this\n\n{note}"),
+        ),
+        (
+            "stall note batched with agent message",
+            &format!("{note}\n\n{agent_msg}"),
+        ),
+        (
+            "stall note batched with another notice",
+            &format!("{note}\n\n{wait_notice}"),
+        ),
+    ] {
+        assert!(
+            prompt_rearms_stall_interrupt(prompt),
+            "{label} must re-arm stall_interrupt"
+        );
+    }
+
+    let receiver = agent("sess", None);
+    let stall_record = delivery_message(1, &receiver, DeliveryGate::Done, None).with_sender(
+        MessageSender::Harness {
+            notice: HarnessNotice::StallInterrupt,
+        },
+    );
+    let plain_record = delivery_message(2, &receiver, DeliveryGate::Done, None);
+    assert!(
+        !stall_record.resends_unconfirmed(),
+        "an unconfirmed stall interrupt is never resent"
+    );
+    assert!(
+        !stall_record.batchable(),
+        "a stall interrupt never joins a prompt batch"
+    );
+    assert!(plain_record.resends_unconfirmed());
+    assert!(plain_record.batchable());
+}
+
+#[test]
+fn still_stalled_premise_holds_only_matching_open_stalled_turn_and_retires_at_key() {
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case", tag = "premise")]
+    enum OlderPremise {
+        Lifespan {
+            until: Timestamp,
+        },
+        #[serde(untagged)]
+        Other(serde_json::Value),
+    }
+
+    let quiet = Timestamp::from_second(9_000).unwrap();
+    let now = Timestamp::from_second(10_000).unwrap();
+    let encoded = serde_json::to_value(Premise::StillStalled { quiet_since: quiet }).unwrap();
+    assert_eq!(
+        encoded,
+        serde_json::json!({"premise": "still_stalled", "quiet_since": quiet})
+    );
+    let older: OlderPremise = serde_json::from_value(encoded.clone()).unwrap();
+    assert!(matches!(older, OlderPremise::Other(_)), "{older:?}");
+    assert_eq!(serde_json::to_value(&older).unwrap(), encoded);
+
+    let record = delivery_message(1, &agent("sess", None), DeliveryGate::Done, None)
+        .with_sender(MessageSender::Harness {
+            notice: HarnessNotice::StallInterrupt,
+        })
+        .with_automated(true)
+        .with_premises(vec![
+            Premise::StillStalled { quiet_since: quiet },
+            Premise::Lifespan {
+                until: Timestamp::from_second(10_030).unwrap(),
+            },
+        ]);
+
+    let make_row = |status: AgentStatus,
+                    phase: crate::agents::TurnPhase,
+                    last_activity: Timestamp,
+                    mark: Option<MessageId>| {
+        let mut row = agent("sess", None);
+        row.status = status;
+        row.phase = phase;
+        row.last_activity = last_activity;
+        row.stall_interrupt = mark.map(|message_id| crate::agents::state::StallInterruptMark {
+            message_id,
+            queued_at: now,
+            typed_at: None,
+            settled_at: None,
+        });
+        row
+    };
+
+    assert_eq!(
+        record.broken_row_premise(
+            Some(&make_row(
+                AgentStatus::Running,
+                crate::agents::TurnPhase::Reasoning,
+                quiet,
+                Some(record.message_id.clone()),
+            )),
+            now,
+        ),
+        None,
+        "holds at exact quiet_since with matching open-turn mark"
+    );
+    assert_eq!(
+        record.broken_row_premise(
+            Some(&make_row(
+                AgentStatus::Running,
+                crate::agents::TurnPhase::Reasoning,
+                Timestamp::from_second(8_500).unwrap(),
+                Some(record.message_id.clone()),
+            )),
+            now,
+        ),
+        None,
+        "holds when event-log quiet_since is earlier than heartbeat quiet_since"
+    );
+
+    let other_id = MessageId::new();
+    for (case, row) in [
+        ("no row", None),
+        (
+            "closed turn",
+            Some(make_row(
+                AgentStatus::Success,
+                crate::agents::TurnPhase::Idle,
+                quiet,
+                Some(record.message_id.clone()),
+            )),
+        ),
+        (
+            "parked turn",
+            Some(make_row(
+                AgentStatus::Running,
+                crate::agents::TurnPhase::Parked,
+                quiet,
+                Some(record.message_id.clone()),
+            )),
+        ),
+        (
+            "quiet_since moved forward",
+            Some(make_row(
+                AgentStatus::Running,
+                crate::agents::TurnPhase::Reasoning,
+                Timestamp::from_second(9_001).unwrap(),
+                Some(record.message_id.clone()),
+            )),
+        ),
+        (
+            "mark absent",
+            Some(make_row(
+                AgentStatus::Running,
+                crate::agents::TurnPhase::Reasoning,
+                quiet,
+                None,
+            )),
+        ),
+        (
+            "mark names different message",
+            Some(make_row(
+                AgentStatus::Running,
+                crate::agents::TurnPhase::Reasoning,
+                quiet,
+                Some(other_id),
+            )),
+        ),
+    ] {
+        assert!(
+            record.broken_row_premise(row.as_ref(), now).is_some(),
+            "StillStalled must break on `{case}`, got None"
+        );
+    }
+
+    let mut retired = record.clone();
+    assert!(retired.retire_premises_at_key());
+    assert_eq!(
+        retired.premises,
+        vec![Premise::Lifespan {
+            until: Timestamp::from_second(10_030).unwrap(),
+        }],
+        "retire_premises_at_key drops StillStalled and keeps Lifespan"
+    );
+    assert_eq!(
+        retired.broken_row_premise(
+            Some(&make_row(
+                AgentStatus::Success,
+                crate::agents::TurnPhase::Idle,
+                Timestamp::from_second(10_005).unwrap(),
+                Some(record.message_id.clone()),
+            )),
+            now,
+        ),
+        None,
+        "past RimZ's key the note still follows a confirmed stop"
     );
     assert!(!retired.retire_premises_at_key());
 }

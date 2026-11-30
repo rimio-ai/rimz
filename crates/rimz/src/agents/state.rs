@@ -1415,6 +1415,19 @@ pub struct OwedContinue {
     pub past_stop: bool,
 }
 
+/// The once-per-turn stall interrupt held on a card: the note that claimed this turn, the instant
+/// it was queued, the instant it was typed if it reached the pane, and the instant its message
+/// reached a terminal status if the mark survived past settlement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StallInterruptMark {
+    pub message_id: MessageId,
+    pub queued_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<Timestamp>,
+}
+
 /// The session settings accepted by the tuning audit wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1958,6 +1971,9 @@ pub struct AgentState {
         skip_serializing_if = "Option::is_none"
     )]
     pub soft_compact: Option<SoftCompactMark>,
+    /// The once-per-turn stall interrupt note claimed for this session's current silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_interrupt: Option<StallInterruptMark>,
     /// Named tool calls observed for this session.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_calls: BTreeMap<String, u32>,
@@ -2522,6 +2538,7 @@ impl AgentState {
             compaction_count: 0,
             compacted_at: None,
             soft_compact: None,
+            stall_interrupt: None,
             tool_calls: BTreeMap::new(),
             tool_repeat: None,
             last_compact_command_tokens: None,
@@ -3001,22 +3018,32 @@ impl AgentState {
             && reported_at > self.last_activity
     }
 
-    /// Whether a stop at `at` is the one RimZ makes to end this live card's turn for a
-    /// compaction a request asked for now: the continue it owes survives a stop
-    /// (`OwedContinue::past_stop`) and was queued no later than `at`, so the stop records as a
-    /// clean turn end. A stop from before the request is the person's.
-    pub fn ends_turn_for_compaction(&self, at: Timestamp) -> bool {
-        self.ended_at.is_none()
-            && self
-                .soft_compact
-                .as_ref()
-                .and_then(|mark| mark.continue_owed.as_ref())
-                .is_some_and(|owed| owed.past_stop && owed.queued_at <= at)
+    /// Whether a stop at `at` is RimZ's own stop for this live card: a hard compaction whose
+    /// continue survives the stop (`OwedContinue::past_stop`), or a stall interrupt from its
+    /// queuing until a new turn starts or its note reaches a terminal status. Such a stop
+    /// records as a clean turn end rather than a person's interrupt.
+    pub fn ends_turn_for_rimz(&self, at: Timestamp) -> bool {
+        if self.ended_at.is_some() {
+            return false;
+        }
+        let for_compaction = self
+            .soft_compact
+            .as_ref()
+            .and_then(|mark| mark.continue_owed.as_ref())
+            .is_some_and(|owed| owed.past_stop && owed.queued_at <= at);
+        let for_stall = self.stall_interrupt.as_ref().is_some_and(|mark| {
+            mark.queued_at <= at
+                && self
+                    .turn_started_at
+                    .is_none_or(|started| started <= mark.queued_at)
+                && mark.settled_at.is_none_or(|settled| at < settled)
+        });
+        for_compaction || for_stall
     }
 
     /// Whether this live card is still owed the continue queued behind its compaction command:
     /// the fold's mark owes it and no interrupt the provider settled after its queue withdrew it,
-    /// unless the continue is owed past that stop (`ends_turn_for_compaction`).
+    /// unless the continue is owed past that stop (`ends_turn_for_rimz`).
     /// A settle is compared with the queue instant, not `last_activity`, since the compaction's
     /// own hooks move activity past an Esc that came before them.
     pub(crate) fn soft_compact_in_flight(&self) -> bool {

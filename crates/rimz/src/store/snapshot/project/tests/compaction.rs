@@ -1888,3 +1888,318 @@ fn soft_compact_mark_tracks_lowest_fold_fill_since_reminder_and_ignores_retired_
     assert_eq!(mark.low_water_tokens, None);
     assert_eq!(mark.low_water_pct, None);
 }
+
+#[test]
+fn stall_interrupt_mark_lifecycle_first_wins_and_rearm_rules() {
+    use crate::agents::state::StallInterruptMark;
+    use crate::ids::MessageId;
+
+    let ts = |secs: i64| Timestamp::from_second(secs).unwrap();
+    let msg_event =
+        |secs: i64, id: &MessageId, method: &str, status: &str, reason: Option<&str>| {
+            let mut params = serde_json::json!({
+                "message_id": id,
+                "kind": "codex",
+                "agent_id": "sess-1",
+                "gate": "done",
+                "status": status,
+                "body": "prompt",
+                "forced": false,
+                "text_len": 40,
+                "attempts": 0,
+                "sender": { "origin": "harness", "notice": "stall_interrupt" },
+            });
+            if let Some(reason) = reason {
+                params["reason"] = serde_json::json!(reason);
+            }
+            let mut event = EventEnvelope::new(
+                WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+                "session",
+                "codex",
+                "message",
+                method,
+                params,
+            );
+            event.timestamp = ts(secs);
+            event
+        };
+    let turn_started = |secs: i64, turn_id: Option<&str>, prompt: Option<&str>| {
+        let mut sig = serde_json::json!({ "signal": "turn_started" });
+        if let Some(tid) = turn_id {
+            sig["turn_id"] = serde_json::json!(tid);
+        }
+        let mut params = serde_json::json!({
+            "event_name": "UserPromptSubmit",
+            "agent_id": "sess-1",
+            "signal": sig,
+        });
+        if let Some(prompt) = prompt {
+            params["prompt"] = serde_json::json!(prompt);
+        }
+        let mut event = raw_lifecycle("codex", params);
+        event.timestamp = ts(secs);
+        event
+    };
+
+    let m1 = MessageId::new();
+    let m2 = MessageId::new();
+    let start = turn_started(1, Some("t1"), Some("initial task"));
+
+    // 1. First queued StallInterrupt wins; a second queued one does not overwrite it.
+    let after_two_queues = reduce_agent_states(&[
+        start.clone(),
+        msg_event(10, &m1, "message.queued", "queued", None),
+        msg_event(11, &m2, "message.queued", "queued", None),
+    ])
+    .remove(0);
+    assert_eq!(
+        after_two_queues.stall_interrupt,
+        Some(StallInterruptMark {
+            message_id: m1.clone(),
+            queued_at: ts(10),
+            typed_at: None,
+            settled_at: None,
+        }),
+        "first queued stall interrupt owns the mark"
+    );
+
+    // 2. Second message ending leaves the first mark intact; first message ending untyped with no
+    //    key pressed drops it, while a key-pressed untyped ending keeps it and stamps settled_at.
+    let after_m2_canceled = reduce_agent_states(&[
+        start.clone(),
+        msg_event(10, &m1, "message.queued", "queued", None),
+        msg_event(11, &m2, "message.queued", "queued", None),
+        msg_event(12, &m2, "message.canceled", "canceled", Some("broken")),
+    ])
+    .remove(0);
+    assert_eq!(
+        after_m2_canceled.stall_interrupt,
+        Some(StallInterruptMark {
+            message_id: m1.clone(),
+            queued_at: ts(10),
+            typed_at: None,
+            settled_at: None,
+        }),
+    );
+    for (method, status) in [
+        ("message.canceled", "canceled"),
+        ("message.expired", "expired"),
+        ("message.errored", "errored"),
+        ("message.timed_out", "timed_out"),
+    ] {
+        let dropped = reduce_agent_states(&[
+            start.clone(),
+            msg_event(10, &m1, "message.queued", "queued", None),
+            msg_event(12, &m1, method, status, Some("untyped")),
+        ])
+        .remove(0);
+        assert_eq!(
+            dropped.stall_interrupt, None,
+            "untyped terminal {status} with no key pressed drops the mark"
+        );
+    }
+    let mut pressed_cancel_params = serde_json::json!({
+        "message_id": m1,
+        "kind": "codex",
+        "agent_id": "sess-1",
+        "gate": "done",
+        "status": "canceled",
+        "body": "prompt",
+        "forced": false,
+        "text_len": 40,
+        "attempts": 1,
+        "sender": { "origin": "harness", "notice": "stall_interrupt" },
+        "reason": "lifespan ended before delivery",
+        "key_pressed": true,
+    });
+    let mut pressed_cancel = EventEnvelope::new(
+        WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+        "session",
+        "codex",
+        "message",
+        "message.canceled",
+        pressed_cancel_params.take(),
+    );
+    pressed_cancel.timestamp = ts(20);
+    let after_pressed_cancel = reduce_agent_states(&[
+        start.clone(),
+        msg_event(10, &m1, "message.queued", "queued", None),
+        pressed_cancel,
+    ])
+    .remove(0);
+    assert_eq!(
+        after_pressed_cancel.stall_interrupt,
+        Some(StallInterruptMark {
+            message_id: m1.clone(),
+            queued_at: ts(10),
+            typed_at: None,
+            settled_at: Some(ts(20)),
+        }),
+        "key-pressed untyped terminal keeps the mark and stamps settled_at"
+    );
+    assert!(after_pressed_cancel.ends_turn_for_rimz(ts(15)));
+    assert!(!after_pressed_cancel.ends_turn_for_rimz(ts(20)));
+
+    // 3. Sent stamps typed_at; terminal TimedOut or Delivered afterward keeps the mark and stamps
+    //    settled_at so a later stop in the same turn does not count as RimZ's.
+    for (method, status) in [
+        ("message.delivered", "delivered"),
+        ("message.timed_out", "timed_out"),
+    ] {
+        let kept = reduce_agent_states(&[
+            start.clone(),
+            msg_event(10, &m1, "message.queued", "queued", None),
+            msg_event(12, &m1, "message.sent", "sent", None),
+            msg_event(20, &m1, method, status, None),
+        ])
+        .remove(0);
+        assert_eq!(
+            kept.stall_interrupt,
+            Some(StallInterruptMark {
+                message_id: m1.clone(),
+                queued_at: ts(10),
+                typed_at: Some(ts(12)),
+                settled_at: Some(ts(20)),
+            }),
+            "typed mark survives {status} with settled_at stamped"
+        );
+        assert!(kept.ends_turn_for_rimz(ts(19)), "{status}: before settle");
+        assert!(!kept.ends_turn_for_rimz(ts(20)), "{status}: at settle");
+        assert!(!kept.ends_turn_for_rimz(ts(25)), "{status}: after settle");
+    }
+    let after_timeout_interrupt = reduce_agent_states(&[
+        start.clone(),
+        msg_event(10, &m1, "message.queued", "queued", None),
+        msg_event(12, &m1, "message.sent", "sent", None),
+        msg_event(20, &m1, "message.timed_out", "timed_out", Some("reconcile")),
+        raw_lifecycle_at(
+            "codex",
+            25,
+            serde_json::json!({
+                "event_name": "Interrupt",
+                "agent_id": "sess-1",
+                "signal": { "signal": "turn_interrupted", "turn_id": "t1" }
+            }),
+        ),
+    ])
+    .remove(0);
+    assert_eq!(
+        after_timeout_interrupt.status,
+        AgentStatus::Idle,
+        "TurnInterrupted after a timed-out stall note settles the card as interrupted, not Success"
+    );
+    assert_eq!(
+        after_timeout_interrupt
+            .stall_interrupt
+            .as_ref()
+            .and_then(|mark| mark.settled_at),
+        Some(ts(20))
+    );
+
+    // 4. Typed mark is kept across promptless starts, note-only prompts, keepalive-only prompts,
+    //    and ignored transitions.
+    let base_typed = vec![
+        start.clone(),
+        msg_event(10, &m1, "message.queued", "queued", None),
+        msg_event(12, &m1, "message.sent", "sent", None),
+        raw_lifecycle_at(
+            "codex",
+            13,
+            serde_json::json!({
+                "event_name": "Stop",
+                "agent_id": "sess-1",
+                "signal": {
+                    "signal": "turn_ended",
+                    "errored": false,
+                    "parked_on_background": false,
+                    "turn_id": "t1"
+                }
+            }),
+        ),
+    ];
+    let note_prompt = "Type: STALL_INTERRUPT\nFrom: @rimz\nContent:\nTurn quiet for 15m.";
+    let keepalive_prompt =
+        "Type: CACHE_KEEPALIVE\nFrom: @rimz\nContent:\nCache keepalive, no action needed.";
+    let state_snapshot_start = raw_lifecycle_at(
+        "codex",
+        15,
+        serde_json::json!({
+            "event_name": "SessionState",
+            "agent_id": "sess-1",
+            "state_snapshot": true,
+            "prompt": "polled prompt",
+            "signal": { "signal": "turn_started", "turn_id": "t2" },
+        }),
+    );
+    let ignored_subagent_start = raw_lifecycle_at(
+        "codex",
+        15,
+        serde_json::json!({
+            "event_name": "SubagentStart",
+            "agent_id": "sess-1",
+            "signal": { "signal": "subagent_started" },
+        }),
+    );
+    for (label, next) in [
+        ("promptless start", turn_started(15, Some("t2"), None)),
+        (
+            "note-only prompt",
+            turn_started(15, Some("t2"), Some(note_prompt)),
+        ),
+        (
+            "keepalive-only prompt",
+            turn_started(15, Some("t2"), Some(keepalive_prompt)),
+        ),
+        ("state-snapshot turn_started", state_snapshot_start),
+        ("ignored transition after stop", ignored_subagent_start),
+    ] {
+        let mut seq = base_typed.clone();
+        seq.push(next);
+        let row = reduce_agent_states(&seq).remove(0);
+        assert!(
+            row.stall_interrupt.is_some(),
+            "{label} must keep stall_interrupt"
+        );
+    }
+
+    // 5. Mark is dropped on human text, agent message, another notice, note joined with other
+    //    text, and registration.
+    let agent_msg = "Type: AGENT_MESSAGE\nFrom: @peer\nContent:\nnext task";
+    let wait_notice = "Type: WAIT\nFrom: @rimz\nContent:\nwatch fired";
+    let joined_human = format!("actually do this\n\n{note_prompt}");
+    let joined_agent = format!("{note_prompt}\n\n{agent_msg}");
+    for (label, next) in [
+        (
+            "human text",
+            turn_started(15, Some("t2"), Some("keep going")),
+        ),
+        (
+            "agent message",
+            turn_started(15, Some("t2"), Some(agent_msg)),
+        ),
+        (
+            "another notice",
+            turn_started(15, Some("t2"), Some(wait_notice)),
+        ),
+        (
+            "human text joined to note",
+            turn_started(15, Some("t2"), Some(&joined_human)),
+        ),
+        (
+            "note batched with agent message",
+            turn_started(15, Some("t2"), Some(&joined_agent)),
+        ),
+        (
+            "registration",
+            lifecycle_at("codex", 15, "SessionStart", signal("registered")),
+        ),
+    ] {
+        let mut seq = base_typed.clone();
+        seq.push(next);
+        let row = reduce_agent_states(&seq).remove(0);
+        assert_eq!(
+            row.stall_interrupt, None,
+            "{label} must clear stall_interrupt"
+        );
+    }
+}
