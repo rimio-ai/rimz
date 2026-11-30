@@ -202,7 +202,7 @@ A branch that bumps `SNAPSHOT_VERSION` or `ROLLUP_CACHE_VERSION` re-checks each 
 
 ## Cross-target checks
 
-`gate` compiles the host target only. Run CI's four cross-target type-checks when a change touches `nix`, `libc`, or platform-gated code, or adds a call to a `#[cfg(target_os = ...)]` item (a test helper included):
+`gate` compiles the host target only. Run CI's four cross-target type-checks when a change touches `nix`, `libc`, `rustix`, or platform-gated code, or adds a call to a `#[cfg(target_os = ...)]` item (a test helper included):
 
 ```sh
 # Linux-only items in the shipped library and binary, on macOS
