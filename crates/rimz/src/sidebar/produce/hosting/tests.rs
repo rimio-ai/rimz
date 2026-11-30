@@ -628,6 +628,50 @@ fn a_tab_closes_only_beside_another_with_every_working_pane_a_target_and_no_call
     assert!(!read.closing_empties_tab(&id("terminal_7"), None));
 }
 
+#[test]
+fn tab_panes_returns_tiled_non_sidebar_panes_of_the_panes_tab_and_refuses_unlisted() {
+    let fixture = Fixture::new();
+    let sidebar = crate::pane::SIDEBAR_CHROME_TITLE;
+    let id = |raw: &str| PaneId::from_parts(MuxName::Zellij, raw);
+    let mut no_view_a = test_support::pane("terminal_20", Some("sh"), Some("/repo/main"));
+    no_view_a.view_id = None;
+    let mut no_view_b = test_support::pane("terminal_21", Some("sh"), Some("/repo/main"));
+    no_view_b.view_id = None;
+    let panes = vec![
+        in_tab("terminal_1", "tab_0", sidebar, false),
+        in_tab("terminal_7", "tab_0", "claude", false),
+        in_tab("terminal_8", "tab_0", "sh", false),
+        in_tab("terminal_11", "tab_0", "sh", true),
+        in_tab("terminal_9", "tab_1", "claude", false),
+        no_view_a,
+        no_view_b,
+    ];
+    let read = fixture.read(Vec::new(), panes);
+    assert_eq!(
+        read.tab_panes(&id("terminal_7")),
+        Ok(vec![id("terminal_7"), id("terminal_8")])
+    );
+    assert_eq!(
+        read.tab_panes(&id("terminal_11")),
+        Ok(vec![id("terminal_7"), id("terminal_8")]),
+        "a floating pane in the tab selects the tab's tiled non-sidebar panes"
+    );
+    assert_eq!(
+        read.tab_panes(&id("terminal_9")),
+        Ok(vec![id("terminal_9")])
+    );
+    assert_eq!(
+        read.tab_panes(&id("terminal_20")),
+        Ok(vec![id("terminal_20")]),
+        "panes with no view_id never group together"
+    );
+    let refusal = read.tab_panes(&id("terminal_99")).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        "pane zellij:terminal_99 is not in session room"
+    );
+}
+
 fn owner_id(read: &HostingRead, pane: &str) -> Result<Option<String>, PaneUnlisted> {
     read.pane_owner(&PaneId::from_parts(MuxName::Zellij, pane))
         .map(|owner| owner.map(|agent| agent.agent_id.to_string()))

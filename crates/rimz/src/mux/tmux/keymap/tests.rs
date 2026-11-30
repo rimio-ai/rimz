@@ -353,6 +353,57 @@ fn card_close_runs_the_close_of_the_pressed_pane_in_every_bundled_keymap_and_a_u
 }
 
 #[test]
+fn tab_close_runs_the_close_of_the_pressed_pane_tab_in_every_bundled_keymap_and_a_user_bind() {
+    let user = "[room]\nstyle='rimz'\n[keys.bind.normal]\n'Alt+;'='tab.close'\n";
+    let bundled = ["rimz", "tmux", "zellij", "vim"]
+        .map(|keymap| format!("[room]\nstyle='rimz'\n[keys]\nkeymap='{keymap}'\n"));
+    let mut bundled_checked = 0;
+    for (index, config) in bundled.iter().map(String::as_str).chain([user]).enumerate() {
+        let commands = commands(config, "", None);
+        let machine: MachineConfig = toml::from_str(config).unwrap();
+        let mut checked = 0;
+        for (&mode, bindings) in &machine.room_keymap().modes {
+            for (&key, action) in bindings {
+                if action.to_string() != "tab.close" {
+                    continue;
+                }
+                assert_eq!(
+                    *action,
+                    KeyAction::Named(KeyActionName::TabClose),
+                    "{config} {key:?}"
+                );
+                let body = bind(&commands, table(mode), &keys(key)[0]);
+                assert_eq!(body[..2], words(&["run-shell", "-b"]), "{config} {key:?}");
+                assert_eq!(
+                    parsed(&body[2]),
+                    words(&[
+                        "/bin/rimz",
+                        "--mux",
+                        "tmux",
+                        "sidebar",
+                        "close",
+                        "--tab",
+                        "--from-pane",
+                        "tmux:#{pane_id}",
+                        "--session-name",
+                        "#{session_name}",
+                    ]),
+                    "{config} {key:?}"
+                );
+                checked += 1;
+            }
+        }
+        if index == 0 || index == bundled.len() {
+            assert!(checked >= 1, "{config}: tab.close must be bound");
+        }
+        if index < bundled.len() {
+            bundled_checked += checked;
+        }
+    }
+    assert!(bundled_checked >= 1, "rimz keymap must bind tab.close");
+}
+
+#[test]
 fn send_prefix_focus_next_and_arrow_keys_compile() {
     for (prefix, sent) in [("Ctrl+b", "C-b"), ("Alt+w", "M-w"), ("Alt+;", "M-\\;")] {
         let commands = commands(

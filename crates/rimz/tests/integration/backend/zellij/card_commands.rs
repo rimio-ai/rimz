@@ -25,13 +25,13 @@ fn walk_slot_last_close_and_reopen_follow_the_attached_view() {
     let mut client = AttachedClient::attach_with_lineage(&room, "0123456789abcdef", 160, 50);
     wait_for_human_client_count(room.backend(), &session, 1);
     client.send_line("true");
-    let mut press_close = || client.press_alt('x');
+    let mut press_alt = |key| client.press_alt(key);
     check_cards(
         &env,
         room.backend(),
         &session,
         room.path(),
         command,
-        &mut press_close,
+        &mut press_alt,
     );
 }

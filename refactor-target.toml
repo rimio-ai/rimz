@@ -4483,7 +4483,8 @@ path = "crates/rimz/src/sidebar"
 # not the host's lagging fold (+2).
 # `cache::fresh_pane_focused` shares the fresh pane-frame and focus-anchor check with the subagent wrapper's idle-close duty (+1).
 # `agent_projection::AgentProjectionState` and `seeded` keep producer-owned watched-wait memory separate from the disk-seeded publish cache (+2).
-surface-budget = 273
+# HostingRead::tab_panes lists the tiled non-sidebar panes of a pressed pane's tab from the close's own read (+1).
+surface-budget = 274
 
 [[verdict]]
 kind = "item"

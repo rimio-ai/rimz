@@ -15,7 +15,8 @@
 //! it, else its launch's holder. [`HostingRead::pane_owner`] takes a pane a close names and
 //! answers the agent that close stops, or none for a raw pane. From the same listing,
 //! [`HostingRead::closing_empties_tab`] says whether closing a pane leaves its tab without a
-//! working pane, and [`HostingRead::tab_anchor`] picks a listed pane to close a tab by.
+//! working pane, [`HostingRead::tab_panes`] lists a pane's tab's tiled non-sidebar panes, and
+//! [`HostingRead::tab_anchor`] picks a listed pane to close a tab by.
 
 use crate::agents::AgentState;
 use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
@@ -68,7 +69,8 @@ pub struct HostingRead {
     panes: Vec<PaneRef>,
 }
 
-/// A pane [`HostingRead::pane_owner`] was asked about that its listing does not hold.
+/// A pane [`HostingRead::pane_owner`] or [`HostingRead::tab_panes`] was asked about that its
+/// listing does not hold.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("pane {pane} is not in session {session}")]
 pub struct PaneUnlisted {
@@ -251,6 +253,28 @@ impl HostingRead {
     /// `pane` as this read's listing has it.
     pub fn listed(&self, pane: &PaneId) -> Option<&PaneRef> {
         self.panes.iter().find(|listed| &listed.pane_id == pane)
+    }
+
+    /// Every tiled non-sidebar pane in `pane`'s tab, in this read's listing order. A pane
+    /// this read does not list is refused. Frame assembly gives a pane with no backend view
+    /// its own synthetic `pane:<id>` view, so two such panes never group together.
+    pub fn tab_panes(&self, pane: &PaneId) -> Result<Vec<PaneId>, PaneUnlisted> {
+        let Some(view) = self.view_of(pane) else {
+            return Err(PaneUnlisted {
+                pane: pane.clone(),
+                session: self.session_name.clone(),
+            });
+        };
+        Ok(self
+            .panes
+            .iter()
+            .filter(|candidate| {
+                candidate.view_id.as_deref() == Some(view)
+                    && !candidate.is_floating
+                    && !candidate.is_rimz_sidebar()
+            })
+            .map(|candidate| candidate.pane_id.clone())
+            .collect())
     }
 
     /// The backend this read listed.

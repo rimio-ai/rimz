@@ -23,6 +23,6 @@ fn walk_slot_last_close_and_reopen_follow_the_attached_view() {
         &session,
         &env.runtime_root,
         command,
-        &mut || client.send(b"\x1bx"),
+        &mut |key| client.send(&[0x1b, key as u8]),
     );
 }

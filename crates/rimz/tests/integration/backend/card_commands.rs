@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 
 use rimz::agents::{AgentLifecycleObservation, AgentStatus, LifecycleSignal};
 use rimz::ids::PaneId;
-use rimz::mux::{ClientFocusOptions, MuxBackend, PaneListOptions, PaneReadConsistency};
+use rimz::mux::{
+    ClientFocusOptions, MuxBackend, PaneListOptions, PaneReadConsistency, SplitDirection,
+    SplitPaneOptions, SplitPlacement, SplitTarget,
+};
 use rimz::store::event::EventEnvelope;
 use rimz::store::snapshot::SidebarSnapshot;
 
@@ -15,8 +18,8 @@ use crate::common::{
     write_path_shim,
 };
 
-/// The room style whose keymap binds Alt+x to `card.close`; written before the room starts,
-/// since the keymap installs at room entry.
+/// The room style whose keymap binds Alt+x to `card.close` and Alt+X to `tab.close`;
+/// written before the room starts, since the keymap installs at room entry.
 pub(super) fn write_rimz_style(env: &Env) {
     std::fs::write(
         env.rimz_home().join("config.toml"),
@@ -25,15 +28,16 @@ pub(super) fn write_rimz_style(env: &Env) {
     .unwrap();
 }
 
-/// Drives the card commands, then the bundled Alt+x through `press_close`, which presses it
-/// on the room's attached client; the room was started after `write_rimz_style`.
+/// Drives the card commands, then the bundled Alt+x and Alt+X through `press_alt`, which
+/// presses `Alt+<key>` on the room's attached client; the room was started after
+/// `write_rimz_style`.
 pub(super) fn check_cards(
     env: &Env,
     backend: &dyn MuxBackend,
     session: &str,
     runtime_root: &Path,
     command: impl Fn() -> Command,
-    press_close: &mut dyn FnMut(),
+    press_alt: &mut dyn FnMut(char),
 ) {
     env.install_agent_hooks("claude");
     let bin = write_hook_firing_agent(env, "claude");
@@ -321,19 +325,21 @@ pub(super) fn check_cards(
     );
     quiet(reopen());
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !store.snapshot().unwrap().agents.iter().any(|agent| {
-        agent.agent_id == agents[1].agent_id
-            && agent
-                .pane
-                .as_ref()
-                .is_some_and(|pane| pane.pane_id != new_pane)
-    }) {
+    let reopened_b = loop {
+        if let Some(pane) = store.snapshot().unwrap().agents.iter().find_map(|agent| {
+            (agent.agent_id == agents[1].agent_id)
+                .then(|| agent.pane.as_ref().map(|pane| pane.pane_id.clone()))
+                .flatten()
+                .filter(|pane| pane != &new_pane)
+        }) {
+            break pane;
+        }
         assert!(
             Instant::now() < deadline,
             "the tab-closed card never reopened"
         );
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
 
     // Alt+x on a card's sidebar closes nothing; in the card's own pane it closes that card, and
     // its tab with it as the tab's last working pane.
@@ -349,7 +355,7 @@ pub(super) fn check_cards(
     };
     backend.focus_pane(sidebar, Some(session)).unwrap();
     wait_client_focus(backend, session, sidebar);
-    press_close();
+    press_alt('x');
     // A close the sidebar press wrongly ran would take this long at most on a loaded host;
     // nothing reports a press that did nothing.
     std::thread::sleep(Duration::from_secs(5));
@@ -359,7 +365,7 @@ pub(super) fn check_cards(
         "Alt+x on the sidebar closed nothing"
     );
     focus(a);
-    press_close();
+    press_alt('x');
     let deadline = Instant::now() + Duration::from_secs(30);
     let closed = loop {
         let now = pane_views(backend, session, &runtime);
@@ -379,6 +385,82 @@ pub(super) fn check_cards(
         .filter(|pane| !a_tab.contains(pane))
         .collect();
     assert_eq!(left, others, "Alt+x closed the pressed card alone");
+
+    // Alt+X pressed in a raw split beside a live agent closes the whole tab (agent, raw pane,
+    // and sidebar) without disturbing any other tab.
+    focus(&reopened_b);
+    backend
+        .split_pane(SplitPaneOptions {
+            target: SplitTarget::SessionPane {
+                session_name: session.to_owned(),
+                pane_id: reopened_b.clone(),
+            },
+            placement: SplitPlacement::Directional(SplitDirection::Down),
+            command: Some(vec!["sleep".to_owned(), "300".to_owned()]),
+            ..Default::default()
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (before_tab_close, b_tab, raw_pane) = loop {
+        let now = pane_views(backend, session, &runtime);
+        if let Some(b_view) = now.get(&reopened_b) {
+            let tab_panes: Vec<_> = now
+                .iter()
+                .filter(|(_, view)| *view == b_view)
+                .map(|(pane, _)| pane.clone())
+                .collect();
+            if tab_panes.len() == 3 {
+                let raw = backend
+                    .list_panes(PaneListOptions {
+                        session_name: Some(session.to_owned()),
+                        consistency: PaneReadConsistency::RequireAuthoritative,
+                        ..Default::default()
+                    })
+                    .unwrap()
+                    .panes
+                    .into_iter()
+                    .find(|pane| {
+                        tab_panes.contains(&pane.pane_id)
+                            && pane.pane_id != reopened_b
+                            && !pane.is_rimz_sidebar()
+                    })
+                    .map(|pane| pane.pane_id);
+                if let Some(raw) = raw {
+                    break (now, tab_panes, raw);
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "raw split beside reopened card never appeared"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    backend.focus_pane(&raw_pane, Some(session)).unwrap();
+    wait_client_focus(backend, session, &raw_pane);
+    press_alt('X');
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let after_tab_close = loop {
+        let now = pane_views(backend, session, &runtime);
+        if b_tab.iter().all(|pane| !now.contains_key(pane)) {
+            break now;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Alt+X in the split pane never closed its tab: {now:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let remaining: HashSet<_> = after_tab_close.into_keys().collect();
+    let expected: HashSet<_> = before_tab_close
+        .into_keys()
+        .filter(|pane| !b_tab.contains(pane))
+        .collect();
+    assert_eq!(remaining, expected, "Alt+X closed only the pressed tab");
+    assert!(
+        remaining.contains(&first_born),
+        "first_born tab must survive Alt+X"
+    );
 }
 
 fn quiet(output: Output) {

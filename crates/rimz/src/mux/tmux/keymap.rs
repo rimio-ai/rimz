@@ -280,6 +280,12 @@ fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>)
         KeyActionName::CardClose => {
             run_command(rimz_bin, &words(&["sidebar", "close"]), true, FROM_PANE)
         }
+        KeyActionName::TabClose => run_command(
+            rimz_bin,
+            &words(&["sidebar", "close", "--tab"]),
+            true,
+            FROM_PANE,
+        ),
         KeyActionName::TabNew => words(&["new-window", "-c", "#{pane_current_path}"]),
         KeyActionName::TabNext => words(&["next-window"]),
         KeyActionName::TabPrev => words(&["previous-window"]),
