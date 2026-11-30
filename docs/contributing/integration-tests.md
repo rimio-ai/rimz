@@ -39,7 +39,7 @@ Every builder that runs `rimz` or creates a mux server scrubs the ambient sessio
 | Sets `RIMZ_PRICING_OFFLINE=1` | No child fetches live pricing lists |
 | Sets `RIMZ_TEST_PRESSURE_ROOT` to a missing root | No child reads the host's pressure |
 
-- A test that needs a variable the scrub removes sets it on its command after the builder.
+- A test sets a variable it needs on its command after the builder, never on the test process.
 - A test of a child that must reach another room sets a room pin on that child that disagrees with the target room: the builders scrub the pin, and a test without one passes whatever the child resolves.
 - A pressure test sets its fixture root after the scrub. A test that needs prices calls `agents::pricing::testkit::seed_cache` in its own fixture home. A test that needs a real fetch sets `RIMZ_PRICING_OFFLINE` to `0` after the scrub.
 - A fake `codex` on `PATH` stands in for the agent a test launches, never for the app-server, broker, or login probe. A test about those sets `RIMZ_CODEX_BIN` to `codex_appserver_stub()` or its own fake, on the command that births the room.

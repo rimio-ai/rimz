@@ -290,6 +290,10 @@ impl Env {
     }
 
     /// Base command using a caller-supplied rimz executable path.
+    ///
+    /// A change here also runs `cargo xtask test -P journey` and `-P live`,
+    /// which `gate` does not run (docs/contributing/integration-tests.md,
+    /// Live backend and journey tests).
     pub fn rimz_at(&self, rimz_bin: &Path) -> Command {
         let mut cmd = Command::new(rimz_bin);
         cmd.stdin(Stdio::null())
@@ -323,6 +327,10 @@ impl Env {
     /// Apply the same disposable host-state and mux roots as [`Self::rimz`] to
     /// a PTY command. Interactive integration tests use this instead of
     /// reconstructing a partial environment that can miss tmux isolation.
+    ///
+    /// A change here also runs `cargo xtask test -P journey` and `-P live`,
+    /// which `gate` does not run (docs/contributing/integration-tests.md,
+    /// Live backend and journey tests).
     pub fn pin_pty_command(&self, cmd: &mut portable_pty::CommandBuilder) {
         cmd.scrub_session_env();
         cmd.env("RIMZ_HOME", self.rimz_home());
