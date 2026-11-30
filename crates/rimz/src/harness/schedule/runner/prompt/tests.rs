@@ -59,6 +59,7 @@ fn assert_watch(verdict: WatchVerdict, label: &str) {
                             tokens: 6,
                         }
                     },
+                    readings: std::collections::BTreeMap::new(),
                 }),
                 ..signal("wait.test", serde_json::json!({}))
             };
@@ -169,6 +170,7 @@ fn watch_checkin_keeps_nonempty_summary_path_and_next_actions() {
                             tokens: 3,
                         }
                     },
+                    readings: std::collections::BTreeMap::new(),
                 }),
                 ..signal("wait.test", serde_json::json!({}))
             };
@@ -197,11 +199,11 @@ fn watch_checkin_keeps_nonempty_summary_path_and_next_actions() {
 #[test]
 fn a_watch_check_in_names_its_condition_and_how_to_stop_it() {
     let task = TaskEntry {
-        when: Some(vec!["pr=merged".to_owned()]),
+        when: Some(vec!["ci=passed,failed && pr=merged".to_owned()]),
         timeout: Some("30m".to_owned()),
         ..task()
     };
-    let signal = Signal {
+    let legacy = Signal {
         watch: Some(WatchOutcome {
             verdict: WatchVerdict::NotMet {
                 elapsed_ms: 1_800_000,
@@ -209,6 +211,7 @@ fn a_watch_check_in_names_its_condition_and_how_to_stop_it() {
             output: String::new(),
             output_path: None,
             summary: FileSummary::default(),
+            readings: std::collections::BTreeMap::new(),
         }),
         ..signal("watch.watch-test", serde_json::json!({}))
     };
@@ -217,12 +220,96 @@ fn a_watch_check_in_names_its_condition_and_how_to_stop_it() {
             "watch-test",
             &task,
             Some(&meta("@coder")),
-            Evidence::Signal(&signal),
+            Evidence::Signal(&legacy),
             "",
             now()
         ),
-        "waited on pr=merged\nstill not met after 30m · still watching [watch-test]\n\nStop it: \
+        "waited on ci=passed,failed && pr=merged\nstill not met after 30m · still watching [watch-test]\n\nStop it: \
          rimz watch cancel watch-test"
+    );
+    let with_readings = Signal {
+        watch: Some(WatchOutcome {
+            verdict: WatchVerdict::NotMet {
+                elapsed_ms: 1_800_000,
+            },
+            output: String::new(),
+            output_path: None,
+            summary: FileSummary::default(),
+            readings: std::collections::BTreeMap::from([
+                ("ci".to_owned(), Some("none".to_owned())),
+                ("pr".to_owned(), None),
+            ]),
+        }),
+        ..signal("watch.watch-test", serde_json::json!({}))
+    };
+    assert_eq!(
+        compose_wait(
+            "watch-test",
+            &task,
+            Some(&meta("@coder")),
+            Evidence::Signal(&with_readings),
+            "",
+            now()
+        ),
+        "waited on ci=passed,failed && pr=merged\nstill not met after 30m · still watching [watch-test]\nci: none\npr: unknown\n\nStop it: \
+         rimz watch cancel watch-test"
+    );
+}
+
+#[test]
+fn a_watch_expiry_names_its_readings_and_legacy_signals_keep_the_old_text() {
+    let task = TaskEntry {
+        when: Some(vec!["ci=passed,failed && pr=merged".to_owned()]),
+        ..task()
+    };
+    let expiry = Signal {
+        watch: Some(WatchOutcome {
+            verdict: WatchVerdict::TimedOut {
+                elapsed_ms: 3_600_000,
+            },
+            output: String::new(),
+            output_path: None,
+            summary: FileSummary::default(),
+            readings: std::collections::BTreeMap::from([
+                ("ci".to_owned(), Some("none".to_owned())),
+                ("pr".to_owned(), None),
+            ]),
+        }),
+        ..signal("watch.watch-test", serde_json::json!({}))
+    };
+    assert_eq!(
+        compose_wait(
+            "watch-test",
+            &task,
+            Some(&meta("@coder")),
+            Evidence::Signal(&expiry),
+            "",
+            now()
+        ),
+        "waited on ci=passed,failed && pr=merged\ntimed out after 1h [watch-test]\nci: none\npr: unknown"
+    );
+    let legacy: Signal = serde_json::from_value(serde_json::json!({
+        "name": "watch.watch-test",
+        "payload": {},
+        "source": "watch",
+        "watch": {
+            "result": "timed_out",
+            "elapsed_ms": 3_600_000,
+            "output": "",
+            "output_path": null
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        compose_wait(
+            "watch-test",
+            &task,
+            Some(&meta("@coder")),
+            Evidence::Signal(&legacy),
+            "",
+            now()
+        ),
+        "waited on ci=passed,failed && pr=merged\ntimed out after 1h [watch-test]"
     );
 }
 

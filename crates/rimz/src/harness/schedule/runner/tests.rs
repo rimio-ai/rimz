@@ -1570,6 +1570,7 @@ fn a_delivery_gates_scope_then_run_lock_then_deadline_then_watch() {
             output: String::new(),
             output_path: None,
             summary: Default::default(),
+            readings: Default::default(),
         }),
     };
     let mut fire = delivery_fire(&root, &catalog, watched, Some(passed));

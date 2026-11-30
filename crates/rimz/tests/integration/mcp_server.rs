@@ -4771,6 +4771,7 @@ fn a_watch_past_its_timeout_wakes_once_naming_it() {
         "{}",
         wake.text
     );
+    assert_eq!(lines[2..], ["window.5h.left: 10"], "{}", wake.text);
 }
 
 /// `rimz shell --input --timeout` arms the shell the tool's `input` and `timeout` arm: its
@@ -4894,12 +4895,14 @@ fn a_cli_watch_past_its_timeout_wakes_once_naming_it() {
     let [wake] = messages.as_slice() else {
         panic!("one wake: {messages:?}");
     };
-    let timed_out = wake.text.lines().nth(1).unwrap_or_default();
+    let lines: Vec<_> = wake.text.lines().collect();
+    let timed_out = lines.get(1).copied().unwrap_or_default();
     assert!(
         timed_out.starts_with("timed out after ") && timed_out.ends_with(&format!(" [{name}]")),
         "{}",
         wake.text
     );
+    assert_eq!(lines[2..], ["window.5h.left: 10"], "{}", wake.text);
 }
 
 /// A shell canceled while a join holds its claim ends that join at once as `ended`, saying it

@@ -24,7 +24,7 @@ The expression is one positional argument: quote it when it holds a shell charac
 | --- | --- |
 | `--label <TEXT>` | Short description: one line, 1 to 60 characters after trimming. It follows the expression as ` · <label>` in lists and the message. |
 | `--check-in <DURATION>` | When to send one check-in. Greater than zero and less than `24h`. The default is in [check-ins](#check-ins---check-in). |
-| `--timeout <DURATION>` | Stop watching once this long has passed with the expression false, at most `365d`. One message names the timeout: `timed out after <ELAPSED>`. |
+| `--timeout <DURATION>` | Stop watching once this long has passed with the expression false, at most `365d`. One message names the timeout: `timed out after <ELAPSED>`, followed by each key's reading. |
 | `--json` | Print the receipt as JSON. |
 
 A duration is one whole number and one unit, `s`, `m`, `h`, or `d` ([durations](../cli.md#durations)). A compound value such as `1h30m` is an argument error.
@@ -67,7 +67,7 @@ Bare `pr` reads the pull request of your checkout's branch. In a RimZ worktree i
 
 ### Check-ins: `--check-in`
 
-A check-in is one message sent while the expression still reads false. It cancels nothing: RimZ sends it once per watch, on the first tick at or after the watch's arm time plus the check-in that reads the expression false, and the watch stays armed. It reads `still not met after <ELAPSED>`. A paused or disabled watch checks in once it is live again, and a watch canceled or fired before its check-in is due sends none.
+A check-in is one message sent while the expression still reads false. It cancels nothing: RimZ sends it once per watch, on the first tick at or after the watch's arm time plus the check-in that reads the expression false, and the watch stays armed. It reads `still not met after <ELAPSED>`, followed by each key's reading (`unknown` for an unread key). A paused or disabled watch checks in once it is live again, and a watch canceled or fired before its check-in is due sends none.
 
 An explicit `--check-in` always applies. Without one, RimZ decides at arm time, from what it knows of the calling agent:
 
@@ -181,13 +181,22 @@ fired after 1s [watch-mint-spring]
 team.stage: Review
 ```
 
-A check-in reads `still not met after <ELAPSED>`, puts `· still watching` right after it, and ends with the command that cancels the watch:
+A check-in reads `still not met after <ELAPSED>`, puts `· still watching` right after it, prints each key's reading from that tick (`unknown` for an unread key), and ends with the command that cancels the watch:
 
 ```text
 waited on team.stage=Done · ship it
 still not met after 1m · still watching [watch-handy-silver]
+team.stage: Build
 
 Stop it: rimz watch cancel watch-handy-silver
+```
+
+A watch that passes its `--timeout` still unmet retires and delivers `timed out after <ELAPSED>` with each key's reading from that tick (`unknown` for an unread key):
+
+```text
+waited on ci=passed,failed
+timed out after 1h [watch-handy-silver]
+ci: none
 ```
 
 A row an older RimZ armed for a delay delivers one line, `waited <DURATION> [<name>]`, and one for a clock time `waited until <YYYY-MM-DD HH:MM> [<name>]`.

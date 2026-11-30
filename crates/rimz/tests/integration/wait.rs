@@ -3134,7 +3134,11 @@ fn a_watch_checks_in_once_at_its_due_time_and_keeps_waiting() {
     );
     assert_eq!(
         lines[2..],
-        ["", &format!("Stop it: rimz watch cancel {name}")],
+        [
+            "window.5h.left: 10",
+            "",
+            &format!("Stop it: rimz watch cancel {name}")
+        ],
         "{}",
         notice.text
     );

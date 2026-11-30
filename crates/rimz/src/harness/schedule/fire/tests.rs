@@ -896,7 +896,7 @@ fn a_watch_past_its_timeout_expires_once_unless_it_reads_true() {
         let (third, _, _) = tick(&task, &kept, false);
         assert_eq!(third, vec![], "the latch outlives a tick that reads unmet");
         let (due, _) = check_ins(
-            &one(task),
+            &one(task.clone()),
             &reads(false),
             &BTreeMap::new(),
             &states,
@@ -904,6 +904,19 @@ fn a_watch_past_its_timeout_expires_once_unless_it_reads_true() {
             now.timestamp(),
         );
         assert_eq!(due, vec![], "an expired watch sends no check-in");
+        let readings = BTreeMap::from([
+            ("ci".to_owned(), Some("none".to_owned())),
+            ("pr".to_owned(), None),
+        ]);
+        let signal = when_signal(
+            &task,
+            NAME,
+            now.timestamp(),
+            readings.clone(),
+            |elapsed_ms| WatchVerdict::TimedOut { elapsed_ms },
+        )
+        .unwrap();
+        assert_eq!(signal.watch.unwrap().readings, readings);
     }
 }
 
@@ -1054,6 +1067,19 @@ fn a_watch_checks_in_once_at_its_due_time() {
             "{case}"
         );
     }
+    let readings = BTreeMap::from([
+        ("ci".to_owned(), Some("none".to_owned())),
+        ("pr".to_owned(), None),
+    ]);
+    let signal = when_signal(
+        &watch("30m", armed_at),
+        NAME,
+        now.timestamp(),
+        readings.clone(),
+        |elapsed_ms| WatchVerdict::NotMet { elapsed_ms },
+    )
+    .unwrap();
+    assert_eq!(signal.watch.unwrap().readings, readings);
 }
 
 fn condition_tick(
