@@ -89,7 +89,7 @@ struct CancelArgs {
 /// The options every wait takes but `--check-in`, whose help each verb words for itself.
 #[derive(Debug, Default, Args)]
 struct WaitOptions {
-    /// Short description: one line of 1 to 60 characters after trimming.
+    /// Short description: one non-empty line, trimmed and cut past 60 characters.
     #[arg(long, value_name = "TEXT", allow_hyphen_values = true, value_parser = super::parse_task_label)]
     label: Option<String>,
     /// Print the receipt as JSON, or the list when given nothing to wait on.

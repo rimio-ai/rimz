@@ -205,7 +205,7 @@ Forge terms read the existing room cache only: explain does not keep a selected 
 | `--workflow <NAME>` | all | A workflow task: each fire runs `rimz workflow run <NAME>` with the arguments after `--`. |
 | `--agent <SPEC>` | all | An agent task: each fire runs `rimz agents <SPEC>` with the arguments after `--`. |
 | `--team <TEAM[#LANE]>` | all | A team task: each fire runs `rimz teams launch <TEAM[#LANE]>` with the arguments after `--`. |
-| `--label <TEXT>` | all | Short description of 1 to 60 characters after trimming, on one line. Stored as `label`; `loop show` prints it beside the command. |
+| `--label <TEXT>` | all | Short description: one non-empty line, trimmed, cut to 59 characters and `…` when longer than 60. Stored as `label`; `loop show` prints it beside the command. |
 | `--timeout <DUR>` | `--shell` | Cap for the command, stored on the row; default `loop.default-timeout`, else `2h`. See [the command](#the-command). |
 | `--each-worktree` | `--when` with `--repeat`, or `--cron` | Evaluate the trigger and fire separately per RimZ-owned worktree. |
 | `--when <EXPR>` | all | Repeatable state condition; see [conditions](#conditions). |

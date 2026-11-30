@@ -897,7 +897,7 @@ impl ToolArgs for LspArgs {
 struct ShellArgs {
     /// POSIX `sh -c` command run at the checkout root.
     pub command: String,
-    /// Wake label, 1-60 chars.
+    /// Wake label, one line (cut past 60 chars).
     pub label: Option<String>,
     /// Wake only on this outcome (default either; `fail` for a server).
     pub on: Option<On>,
@@ -942,7 +942,7 @@ impl Booked for ShellArgs {
 struct WatchArgs {
     /// Condition expression (e.g. `ci=passed,failed`, `pr=merged`).
     pub when: String,
-    /// Wake label, 1-60 chars.
+    /// Wake label, one line (cut past 60 chars).
     pub label: Option<String>,
     /// Checkout directory; defaults to yours.
     pub cwd: Option<PathBuf>,

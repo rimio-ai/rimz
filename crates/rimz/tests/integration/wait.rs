@@ -816,14 +816,13 @@ fn wait_and_loop_labels_refuse_invalid_text_before_writing() {
     for label in [
         String::new(),
         "   ".into(),
-        "x".repeat(61),
-        "é".repeat(61),
         "two\nlines".into(),
         "line\rreturn".into(),
         "end\n".into(),
     ] {
         for args in [
             vec!["watch", "--label", &label, "pr=merged"],
+            vec!["shell", "--label", &label, "--", "true"],
             vec![
                 "loop",
                 "add",
@@ -840,12 +839,70 @@ fn wait_and_loop_labels_refuse_invalid_text_before_writing() {
             let error = String::from_utf8_lossy(&output.stderr);
             assert!(!output.status.success(), "invalid label accepted");
             assert!(
-                error.contains("label must be one line of 1 to 60 characters"),
+                error.contains("label must be one non-empty line"),
                 "{error}"
             );
             assert!(!loop_instances_path(&env).exists());
             assert!(!env.rimz_home().join("loop.toml").exists());
         }
+    }
+
+    env.record(&env.project_root);
+    register_calling_agent(&env);
+    let exact = "x".repeat(60);
+    let over_ascii = "x".repeat(61);
+    let cut_ascii = format!("{}…", "x".repeat(59));
+    let over_unicode = "é".repeat(61);
+    let cut_unicode = format!("{}…", "é".repeat(59));
+
+    for (verb, subject, raw, expected) in [
+        ("watch", "pr=merged", exact.as_str(), exact.as_str()),
+        (
+            "watch",
+            "ci=passed",
+            over_ascii.as_str(),
+            cut_ascii.as_str(),
+        ),
+        (
+            "shell",
+            "exec sleep 300",
+            over_unicode.as_str(),
+            cut_unicode.as_str(),
+        ),
+    ] {
+        let mut argv = vec![verb, "--label", raw, "--json"];
+        if verb == "shell" {
+            argv.push("--");
+        }
+        argv.push(subject);
+        let receipt: serde_json::Value = serde_json::from_str(&wait_ok(&env, &argv)).unwrap();
+        let name = receipt["name"].as_str().unwrap();
+        let tasks = serde_json::to_value(wait_instances(&env)).unwrap();
+        assert_eq!(tasks[name]["label"], expected, "{verb} label");
+        wait_ok(&env, &[verb, "cancel", name]);
+    }
+
+    for (name, raw, expected) in [
+        ("exact", exact.as_str(), exact.as_str()),
+        ("cut", over_ascii.as_str(), cut_ascii.as_str()),
+    ] {
+        wait_ok(
+            &env,
+            &[
+                "loop",
+                "add",
+                name,
+                "--cron",
+                "0 * * * *",
+                "--label",
+                raw,
+                "--",
+                "true",
+            ],
+        );
+        let text = std::fs::read_to_string(env.rimz_home().join("loop.toml")).unwrap();
+        let value = toml::from_str::<toml::Value>(&text).unwrap();
+        assert_eq!(value["tasks"][name]["label"].as_str(), Some(expected));
     }
 }
 

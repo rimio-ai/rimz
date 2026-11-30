@@ -22,7 +22,7 @@ The expression is one positional argument: quote it when it holds a shell charac
 
 | Flag | Meaning |
 | --- | --- |
-| `--label <TEXT>` | Short description: one line, 1 to 60 characters after trimming. It follows the expression as ` · <label>` in lists and the message. |
+| `--label <TEXT>` | Short description: one non-empty line, trimmed, cut to 59 characters and `…` when longer than 60. It follows the expression as ` · <label>` in lists and the message. |
 | `--check-in <DURATION>` | When to send one check-in. Greater than zero and less than `24h`. The default is in [check-ins](#check-ins---check-in). |
 | `--timeout <DURATION>` | Stop watching once this long has passed with the expression false, at most `365d`. One message names the timeout: `timed out after <ELAPSED>`, followed by each key's reading. |
 | `--json` | Print the receipt as JSON. |
