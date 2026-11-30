@@ -301,6 +301,7 @@ impl PaneProducer {
                 diag,
                 metrics: &mut self.metrics,
                 sampled: false,
+                sample_clients: true,
                 hibernated_panes: &self.hibernated_panes,
                 agent_panes: &self.agent_panes,
                 native_tenants: &mut native_tenants,
@@ -480,6 +481,7 @@ pub(crate) fn read_pane_frame(
         diag,
         metrics: &mut metrics,
         sampled: false,
+        sample_clients: true,
         hibernated_panes: &HashSet::new(),
         agent_panes: &HashSet::new(),
         native_tenants: &mut HashMap::new(),
@@ -495,10 +497,10 @@ pub(crate) fn read_pane_frame(
 }
 
 /// The session's panes as the multiplexer answers now, asked at
-/// [`PaneReadConsistency::RequireAuthoritative`] and assembled with no prior frame: no
-/// carried pane, held frame, or cached topology stands in for a failed query, which is
-/// the mux's own error. The pane fixture stands in for the mux as it does for
-/// [`read_pane_frame`].
+/// [`PaneReadConsistency::RequireAuthoritative`] and assembled with no prior frame and no
+/// client-focus sample: hosting reads drop client presence, and no carried pane, held
+/// frame, or cached topology stands in for a failed query, which is the mux's own error.
+/// The pane fixture stands in for the mux as it does for [`read_pane_frame`].
 pub(super) fn read_authoritative_pane_frame(
     runtime: &crate::RuntimePaths,
     mux: MuxName,
@@ -520,6 +522,7 @@ pub(super) fn read_authoritative_pane_frame(
         diag,
         metrics: &mut MetricsSampleCache::default(),
         sampled: false,
+        sample_clients: false,
         hibernated_panes: &HashSet::new(),
         agent_panes: &HashSet::new(),
         native_tenants: &mut HashMap::new(),
@@ -541,6 +544,7 @@ struct FrameContext<'a> {
     diag: &'a crate::diag::DiagSink,
     metrics: &'a mut MetricsSampleCache,
     sampled: bool,
+    sample_clients: bool,
     hibernated_panes: &'a HashSet<PaneId>,
     agent_panes: &'a HashSet<PaneId>,
     native_tenants: &'a mut HashMap<PaneId, (u32, Option<String>)>,
@@ -1326,9 +1330,13 @@ impl FrameContext<'_> {
         // topology push carries it; backends without pushed presence fall back
         // to a direct client sample.
         let (viewed_panes, client_views, client_modes, presence, client_view_resolved, unrouted) =
-            frame_client_view(pushed_client_view, prior, self.mux, || {
-                client_view(self.mux, self.session)
-            });
+            if self.sample_clients {
+                frame_client_view(pushed_client_view, prior, self.mux, || {
+                    client_view(self.mux, self.session)
+                })
+            } else {
+                (Vec::new(), Vec::new(), Vec::new(), None, false, Vec::new())
+            };
         let (mut frame, diagnostics) =
             crate::sidebar::frame::assemble_frame_from_inputs(FrameInputs {
                 panes,
