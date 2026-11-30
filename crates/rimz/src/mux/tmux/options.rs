@@ -271,6 +271,8 @@ pub(super) fn tmux_extended_key_bindings(config: &TmuxConfig) -> Vec<Vec<String>
             ]
         })
         .collect();
+    // Copy mode leaves User240 unbound, so tmux falls back to this root binding,
+    // and a key-named `send-keys Escape` runs the mode table's own Escape binding.
     bindings.push(vec![
         "bind-key".to_owned(),
         "-n".to_owned(),
