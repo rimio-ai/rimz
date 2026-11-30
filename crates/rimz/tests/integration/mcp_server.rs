@@ -1531,7 +1531,7 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_
         "{receipt}"
     );
     assert!(
-        !receipt.contains("leader"),
+        !receipt.contains("<- leader"),
         "only the leader's seat is marked: {receipt}"
     );
     let joined_run = rimz::harness::run::open_team_run_for(
