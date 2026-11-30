@@ -393,6 +393,7 @@ struct PreparedLayout {
     ancestry: Option<LaunchAncestry>,
     focus: LaunchFocus,
     receipt_leader_index: Option<usize>,
+    prompt_seat_index: Option<usize>,
     prompt_agent_index: Option<usize>,
     checked_folder_trust: HashSet<(LoginKey, PathBuf)>,
     noticed_hook_trust: HashSet<LoginKey>,
@@ -671,12 +672,19 @@ pub fn prepare_layout(
         .as_deref()
         .filter(|prompt| !prompt.trim().is_empty());
     let leader = crate::harness::spec::prompt_leader(&layout);
-    let receipt_leader_index = if prompt.is_some() {
+    let prompt_seat_index = if prompt.is_some() {
         Some(leader?)
     } else {
         leader.ok()
     };
-    let prompt_agent_index = prompt.and(receipt_leader_index);
+    let prompt_agent_index = prompt.and(prompt_seat_index);
+    // A team is led by its leader's seat, which a launch of another role alone leaves out; any
+    // other layout by the cell its prompt reaches.
+    let receipt_leader_index = if team_name.is_some() {
+        layout.agent_cells().position(|cell| cell.leads_team)
+    } else {
+        prompt_seat_index
+    };
     let mut checked_folder_trust = HashSet::new();
     let mut noticed_hook_trust = HashSet::new();
     let mut preflighted_logins = Vec::new();
@@ -820,6 +828,7 @@ pub fn prepare_layout(
             ancestry,
             focus,
             receipt_leader_index,
+            prompt_seat_index,
             prompt_agent_index,
             checked_folder_trust,
             noticed_hook_trust,
@@ -887,6 +896,7 @@ fn settle_layout(
         ancestry,
         focus,
         receipt_leader_index,
+        prompt_seat_index,
         prompt_agent_index,
         checked_folder_trust,
         noticed_hook_trust,
@@ -1067,6 +1077,7 @@ fn settle_layout(
             spec_display,
             team_name.as_deref(),
             &cells,
+            prompt_seat_index,
             receipt_leader_index,
             prompt,
             args.launch.cohort.existing,

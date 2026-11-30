@@ -288,7 +288,7 @@ Launching a named team, or an inline spec of two or more cells, into a named wor
 
 | Existing cohort | Result |
 | --- | --- |
-| live | With a prompt, sends or queues it to the leader at a completed-turn boundary and prints a message receipt. If the leader is not live, refuses with exit 1 and commands to message the live members instead. Without a prompt, focuses the cohort and exits 0. Focus stays put with `--bg` or an agent caller. The focused pane is the one the room's pane listing shows the member in; when no listed pane hosts it, or it leaves that pane while it is woken, the cohort is reported running without a focus. |
+| live | With a prompt, sends or queues it to the leader (for a `<team>.<role>` launch, to that role's seat) at a completed-turn boundary and prints a message receipt. If that seat is not live, refuses with exit 1 and commands to message the live members instead. Without a prompt, focuses the cohort and exits 0. Focus stays put with `--bg` or an agent caller. The focused pane is the one the room's pane listing shows the member in; when no listed pane hosts it, or it leaves that pane while it is woken, the cohort is reported running without a focus. |
 | closed, RimZ-owned worktree holding no work | Entered with new sessions, with or without a terminal. |
 | closed, RimZ-owned worktree with work in progress | Refuses with exit 1 (with or without a terminal), printing the resume and `--existing` commands followed by the tree's facts. |
 | closed, worktree RimZ did not create | Asks to enter the worktree, as above; add `--continue` to resume the cohort. |

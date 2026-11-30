@@ -314,8 +314,9 @@ fn write_launch_receipt(w: &mut impl Write, receipt: &LaunchReceipt<'_>) -> Resu
         writeln!(w, "launched {subject}{lane} ({})", cwd.display())?;
     }
     let leader = receipt.leader_index.and_then(|index| members.get(index));
-    if let Some((identity, handle)) = leader
-        && let Some(prompt) = identity.prompt.as_deref()
+    if let Some((prompt, handle)) = members
+        .iter()
+        .find_map(|(identity, handle)| Some((identity.prompt.as_deref()?, handle)))
     {
         let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
         let prompt = prompt.replace('\\', "\\\\").replace('"', "\\\"");
