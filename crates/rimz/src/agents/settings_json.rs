@@ -8,34 +8,40 @@ use crate::disk::atomic;
 
 use super::{AgentErr, Result, provider_file};
 
+/// Parses the object in `text`, after one leading UTF-8 byte order mark; an
+/// empty or whitespace-only document parses as an empty object.
+pub(super) fn parse_json_object(
+    agent: &'static str,
+    path: &Path,
+    text: &str,
+) -> Result<Map<String, Value>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let value: Value = serde_json::from_str(text).map_err(|source| AgentErr::InstallParse {
+        agent,
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })?;
+    match value {
+        Value::Object(root) => Ok(root),
+        other => Err(AgentErr::Install {
+            agent,
+            reason: format!(
+                "expected JSON object at the top level of {}; found {}",
+                path.display(),
+                json_type_name(&other)
+            ),
+        }),
+    }
+}
+
 /// Reads the object at `path`, after one leading UTF-8 byte order mark; a rewrite through
 /// `render_json` writes none.
 pub(super) fn read_json_object(agent: &'static str, path: &Path) -> Result<Map<String, Value>> {
-    let text = std::fs::read_to_string(path).map(|text| match text.strip_prefix('\u{feff}') {
-        Some(rest) => rest.to_owned(),
-        None => text,
-    });
-    match text {
-        Ok(text) if text.trim().is_empty() => Ok(Map::new()),
-        Ok(text) => {
-            let value: Value =
-                serde_json::from_str(&text).map_err(|source| AgentErr::InstallParse {
-                    agent,
-                    path: path.to_path_buf(),
-                    source: Box::new(source),
-                })?;
-            match value {
-                Value::Object(root) => Ok(root),
-                other => Err(AgentErr::Install {
-                    agent,
-                    reason: format!(
-                        "expected JSON object at the top level of {}; found {}",
-                        path.display(),
-                        json_type_name(&other)
-                    ),
-                }),
-            }
-        }
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse_json_object(agent, path, &text),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
         Err(source) => Err(AgentErr::InstallIo {
             agent,
