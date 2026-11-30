@@ -251,9 +251,18 @@ fn recorded_posture_replays_verbatim_model_without_observed_switch() {
 }
 
 #[test]
-fn relaunch_renders_code_mode_from_the_current_profile() {
-    let resolve = |text: &str, kind: &str, record: Option<&crate::agents::LaunchRecord>| {
-        let profile: Profile = toml::from_str(text).unwrap();
+fn recorded_code_mode_replays_over_the_current_profile() {
+    use crate::harness::spec::TuningSource;
+
+    let resolve = |text: &str,
+                   tools: Option<&[&str]>,
+                   kind: &str,
+                   record: Option<&crate::agents::LaunchRecord>| {
+        let mut profile: Profile = toml::from_str(text).unwrap();
+        profile.tools = tools.map(|entries| {
+            let owned: Vec<String> = entries.iter().map(|entry| (*entry).to_owned()).collect();
+            crate::agents::ToolSet::parse(&owned).unwrap()
+        });
         resolve_posture(
             PostureRequest {
                 record,
@@ -266,52 +275,475 @@ fn relaunch_renders_code_mode_from_the_current_profile() {
             None,
         )
     };
-    let switch = ["--tools", "+codemode"];
-    let record = crate::agents::LaunchRecord::default();
-    for record in [None, Some(&record)] {
-        let on = resolve("agent = \"pi\"\ncode-mode = true", "pi", record);
-        assert!(on.degraded.is_none(), "{:?}", on.degraded);
-        assert_eq!(on.launch.code_mode, Some(true));
-        let fresh = crate::harness::spec::profile_cell(
-            "coder",
-            &profiles(
-                "coder",
-                toml::from_str("agent = \"pi\"\ncode-mode = true").unwrap(),
-            ),
-        )
-        .unwrap();
-        assert_eq!(on.launch.args, fresh.args);
-        assert!(
-            on.launch.args.windows(2).any(|part| part == switch),
-            "{:?}",
-            on.launch.args
-        );
+    let count = |args: &[String], needle: &[&str]| {
+        args.windows(needle.len())
+            .filter(|part| part.iter().zip(needle).all(|(arg, want)| arg == want))
+            .count()
+    };
+    let tools_arg = |args: &[String]| {
+        args.windows(2)
+            .find_map(|pair| (pair[0] == "--tools").then(|| pair[1].clone()))
+    };
+    let rec = |code_mode| crate::agents::LaunchRecord {
+        code_mode,
+        ..Default::default()
+    };
 
-        let off = resolve("agent = \"pi\"\ncode-mode = false", "pi", record);
-        // The exclusion joins the final argv at compile, from this replayed state.
-        assert_eq!(off.launch.code_mode, Some(false));
-        let auto = resolve("agent = \"pi\"\ncode-mode = \"auto\"", "pi", record);
-        assert_eq!(auto.launch.code_mode, None);
-        assert!(!auto.launch.args.iter().any(|arg| arg.contains("codemode")));
-
-        let claude = resolve("agent = \"claude\"\ncode-mode = true", "claude", record);
-        assert_eq!(
-            claude.launch.code_mode,
+    // Codex: recorded on/off wins over any profile value and re-renders exact -c switches;
+    // a record without code_mode follows the current profile without pinning it onto the record.
+    let codex_on = ["-c", "features.code_mode_only=true"];
+    let codex_off = [
+        "-c",
+        "features.code_mode=false",
+        "-c",
+        "features.code_mode_only=false",
+    ];
+    let mut codex_cases = Vec::new();
+    for (profile_text, recorded, want, want_source) in [
+        (
+            "agent = \"codex\"\ncode-mode = false",
+            Some(Some(true)),
             Some(true),
-            "the env rides the posture"
-        );
-        let claude = resolve("agent = \"claude\"\ncode-mode = \"off\"", "claude", record);
-        assert_eq!(
-            claude.launch.code_mode,
+            Some(TuningSource::Recorded),
+        ),
+        (
+            "agent = \"codex\"",
+            Some(Some(true)),
+            Some(true),
+            Some(TuningSource::Recorded),
+        ),
+        (
+            "agent = \"codex\"\ncode-mode = true",
+            Some(Some(false)),
             Some(false),
-            "the env rides the posture"
+            Some(TuningSource::Recorded),
+        ),
+        (
+            "agent = \"codex\"",
+            Some(Some(false)),
+            Some(false),
+            Some(TuningSource::Recorded),
+        ),
+        (
+            "agent = \"codex\"\ncode-mode = true",
+            Some(None),
+            Some(true),
+            Some(TuningSource::Profile("coder".into())),
+        ),
+        (
+            "agent = \"codex\"\ncode-mode = false",
+            Some(None),
+            Some(false),
+            Some(TuningSource::Profile("coder".into())),
+        ),
+        (
+            "agent = \"codex\"\ncode-mode = \"auto\"",
+            Some(None),
+            None,
+            Some(TuningSource::Profile("coder".into())),
+        ),
+        (
+            "agent = \"codex\"\ncode-mode = true",
+            None,
+            Some(true),
+            Some(TuningSource::Profile("coder".into())),
+        ),
+    ] {
+        let storage = recorded.map(rec);
+        let posture = resolve(profile_text, None, "codex", storage.as_ref());
+        assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+        let replayed_record = crate::agents::LaunchRecord::replay_or_new(
+            posture.launch.record.as_deref(),
+            posture.launch.model.as_deref(),
+            posture.launch.effort.as_deref(),
+            posture.launch.fast,
+        );
+        codex_cases.push((
+            (profile_text, recorded),
+            (
+                posture.launch.code_mode,
+                posture.launch.record.as_deref().map(|r| r.code_mode),
+                replayed_record.code_mode,
+                posture.launch.tuning.code_mode,
+                count(&posture.launch.args, &codex_on),
+                count(&posture.launch.args, &codex_off),
+            ),
+            (
+                want,
+                recorded,
+                recorded.flatten(),
+                want_source,
+                usize::from(want == Some(true)),
+                usize::from(want == Some(false)),
+            ),
+        ));
+    }
+    assert_eq!(
+        codex_cases
+            .iter()
+            .map(|(k, got, _)| (*k, got.clone()))
+            .collect::<Vec<_>>(),
+        codex_cases
+            .iter()
+            .map(|(k, _, want)| (*k, want.clone()))
+            .collect::<Vec<_>>(),
+    );
+
+    // Pi: recorded value drives --tools +codemode (no list) and codemode (with tools list).
+    let pi_switch = ["--tools", "+codemode"];
+    let read_tools: &[&str] = &["Read"];
+    let mut pi_cases = Vec::new();
+    for (profile_text, tools, recorded, want, want_source, want_tools) in [
+        (
+            "agent = \"pi\"\ncode-mode = false",
+            None,
+            Some(Some(true)),
+            Some(true),
+            Some(TuningSource::Recorded),
+            Some("+codemode"),
+        ),
+        (
+            "agent = \"pi\"\ncode-mode = true",
+            None,
+            Some(Some(false)),
+            Some(false),
+            Some(TuningSource::Recorded),
+            None,
+        ),
+        (
+            "agent = \"pi\"\ncode-mode = false",
+            Some(read_tools),
+            Some(Some(true)),
+            Some(true),
+            Some(TuningSource::Recorded),
+            Some("read,codemode"),
+        ),
+        (
+            "agent = \"pi\"\ncode-mode = true",
+            Some(read_tools),
+            Some(Some(false)),
+            Some(false),
+            Some(TuningSource::Recorded),
+            Some("read"),
+        ),
+        (
+            "agent = \"pi\"\ncode-mode = true",
+            None,
+            Some(None),
+            Some(true),
+            Some(TuningSource::Profile("coder".into())),
+            Some("+codemode"),
+        ),
+        (
+            "agent = \"pi\"\ncode-mode = false",
+            None,
+            Some(None),
+            Some(false),
+            Some(TuningSource::Profile("coder".into())),
+            None,
+        ),
+        (
+            "agent = \"pi\"\ncode-mode = \"auto\"",
+            None,
+            Some(None),
+            None,
+            Some(TuningSource::Profile("coder".into())),
+            None,
+        ),
+        (
+            "agent = \"pi\"\ncode-mode = true",
+            None,
+            None,
+            Some(true),
+            Some(TuningSource::Profile("coder".into())),
+            Some("+codemode"),
+        ),
+    ] {
+        let storage = recorded.map(rec);
+        let posture = resolve(profile_text, tools, "pi", storage.as_ref());
+        assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+        pi_cases.push((
+            (profile_text, tools.is_some(), recorded),
+            (
+                posture.launch.code_mode,
+                posture.launch.record.as_deref().map(|r| r.code_mode),
+                posture.launch.tuning.code_mode,
+                tools_arg(&posture.launch.args),
+            ),
+            (want, recorded, want_source, want_tools.map(str::to_owned)),
+        ));
+    }
+    assert_eq!(
+        pi_cases
+            .iter()
+            .map(|(k, got, _)| (*k, got.clone()))
+            .collect::<Vec<_>>(),
+        pi_cases
+            .iter()
+            .map(|(k, _, want)| (*k, want.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let fresh_pi = crate::harness::spec::profile_cell(
+        "coder",
+        &profiles(
+            "coder",
+            toml::from_str("agent = \"pi\"\ncode-mode = true").unwrap(),
+        ),
+    )
+    .unwrap();
+    let empty_record = rec(None);
+    let pi_unrecorded = resolve(
+        "agent = \"pi\"\ncode-mode = true",
+        None,
+        "pi",
+        Some(&empty_record),
+    );
+    assert_eq!(pi_unrecorded.launch.args, fresh_pi.args);
+    assert!(
+        pi_unrecorded
+            .launch
+            .args
+            .windows(2)
+            .any(|part| part == pi_switch)
+    );
+
+    // Claude: recorded value drives LaunchParams::code_mode and REPL/Poll in rendered --tools.
+    let mut claude_cases = Vec::new();
+    for (profile_text, tools, recorded, want, want_source, want_tools) in [
+        (
+            "agent = \"claude\"\ncode-mode = false",
+            Some(read_tools),
+            Some(Some(true)),
+            Some(true),
+            Some(TuningSource::Recorded),
+            Some("Read,REPL,Poll"),
+        ),
+        (
+            "agent = \"claude\"\ncode-mode = true",
+            Some(read_tools),
+            Some(Some(false)),
+            Some(false),
+            Some(TuningSource::Recorded),
+            Some("Read"),
+        ),
+        (
+            "agent = \"claude\"\ncode-mode = true",
+            None,
+            Some(None),
+            Some(true),
+            Some(TuningSource::Profile("coder".into())),
+            None,
+        ),
+        (
+            "agent = \"claude\"\ncode-mode = false",
+            None,
+            Some(None),
+            Some(false),
+            Some(TuningSource::Profile("coder".into())),
+            None,
+        ),
+        (
+            "agent = \"claude\"\ncode-mode = \"off\"",
+            None,
+            None,
+            Some(false),
+            Some(TuningSource::Profile("coder".into())),
+            None,
+        ),
+    ] {
+        let storage = recorded.map(rec);
+        let posture = resolve(profile_text, tools, "claude", storage.as_ref());
+        assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+        claude_cases.push((
+            (profile_text, tools.is_some(), recorded),
+            (
+                posture.launch.code_mode,
+                posture.launch.record.as_deref().map(|r| r.code_mode),
+                posture.launch.tuning.code_mode,
+                tools_arg(&posture.launch.args),
+            ),
+            (want, recorded, want_source, want_tools.map(str::to_owned)),
+        ));
+    }
+    assert_eq!(
+        claude_cases
+            .iter()
+            .map(|(k, got, _)| (*k, got.clone()))
+            .collect::<Vec<_>>(),
+        claude_cases
+            .iter()
+            .map(|(k, _, want)| (*k, want.clone()))
+            .collect::<Vec<_>>(),
+    );
+
+    // Unsupported kind drops code_mode from both the posture and its record.
+    for recorded in [Some(true), Some(false), None] {
+        let record = rec(recorded);
+        let copilot = resolve(
+            "agent = \"copilot\"\ncode-mode = true",
+            None,
+            "copilot",
+            Some(&record),
+        );
+        assert!(copilot.degraded.is_none(), "{:?}", copilot.degraded);
+        assert_eq!(copilot.launch.code_mode, None, "{recorded:?}");
+        assert_eq!(
+            copilot.launch.record.as_deref().and_then(|r| r.code_mode),
+            None,
+            "{recorded:?}"
         );
     }
 
-    // A profile that moved to another kind degrades and loses it with the rest.
-    let moved = resolve("agent = \"pi\"\ncode-mode = true", "claude", Some(&record));
-    assert!(moved.degraded.is_some());
-    assert_eq!(moved.launch.code_mode, None);
+    // A posture with no record and no profile stays bare with no code mode.
+    let bare = resolve_posture(
+        PostureRequest {
+            record: None,
+            profile: None,
+            kind: &AgentKind::new_unchecked("claude"),
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &ProfilesConfig::default(),
+        None,
+    );
+    assert!(bare.degraded.is_none(), "{:?}", bare.degraded);
+    assert_eq!(bare.launch.code_mode, None);
+    assert!(bare.launch.record.is_none());
+}
+
+#[test]
+fn bare_fallback_keeps_recorded_code_mode_and_switch_argv() {
+    use crate::harness::spec::TuningSource;
+
+    let codex_on = vec!["-c", "features.code_mode_only=true"];
+    let codex_off = vec![
+        "-c",
+        "features.code_mode=false",
+        "-c",
+        "features.code_mode_only=false",
+    ];
+    let pi_on = vec!["--tools", "+codemode"];
+
+    let mut cases = Vec::new();
+    for (cause, kind, recorded, loop_section, want_cm, want_args) in [
+        // Missing profile with code_mode as the record's only content.
+        ("missing", "claude", Some(true), None, Some(true), vec![]),
+        ("missing", "claude", Some(false), None, Some(false), vec![]),
+        ("missing", "claude", None, None, None, vec![]),
+        (
+            "missing",
+            "codex",
+            Some(true),
+            None,
+            Some(true),
+            codex_on.clone(),
+        ),
+        (
+            "missing",
+            "codex",
+            Some(false),
+            None,
+            Some(false),
+            codex_off.clone(),
+        ),
+        ("missing", "pi", Some(true), None, Some(true), pi_on.clone()),
+        ("missing", "pi", Some(false), None, Some(false), vec![]),
+        ("missing", "opencode", Some(true), None, Some(true), vec![]),
+        (
+            "missing",
+            "opencode",
+            Some(false),
+            None,
+            Some(false),
+            vec![],
+        ),
+        ("missing", "copilot", Some(true), None, None, vec![]),
+        // Kind-changed profile keeps code_mode + switch argv and loop_section beside it.
+        (
+            "kind_changed",
+            "claude",
+            Some(true),
+            Some("Keep the loop brief."),
+            Some(true),
+            vec![],
+        ),
+        ("kind_changed", "claude", None, None, None, vec![]),
+        (
+            "kind_changed",
+            "codex",
+            Some(true),
+            None,
+            Some(true),
+            codex_on.clone(),
+        ),
+        (
+            "kind_changed",
+            "pi",
+            Some(true),
+            None,
+            Some(true),
+            pi_on.clone(),
+        ),
+    ] {
+        let profiles_cfg = if cause == "missing" {
+            ProfilesConfig::default()
+        } else {
+            let other = if kind == "claude" { "pi" } else { "claude" };
+            let other_profile: Profile =
+                toml::from_str(&format!("agent = \"{other}\"\ncode-mode = true")).unwrap();
+            profiles("coder", other_profile)
+        };
+        let record = crate::agents::LaunchRecord {
+            code_mode: recorded,
+            loop_section: loop_section.map(str::to_owned),
+            ..Default::default()
+        };
+        let posture = resolve_posture(
+            PostureRequest {
+                record: Some(&record),
+                profile: Some("coder"),
+                kind: &AgentKind::new_unchecked(kind),
+                stamped_mode: None,
+                stamped_tier: None,
+            },
+            &profiles_cfg,
+            None,
+        );
+        assert!(posture.degraded.is_some(), "{cause} {kind} {recorded:?}");
+        let expected_record =
+            (want_cm.is_some() || loop_section.is_some()).then(|| crate::agents::LaunchRecord {
+                code_mode: want_cm,
+                loop_section: loop_section.map(str::to_owned),
+                ..Default::default()
+            });
+        let mut expected_args = bare_posture(None, &AgentKind::new_unchecked(kind)).args;
+        expected_args.extend(want_args.into_iter().map(str::to_owned));
+        cases.push((
+            (cause, kind, recorded, loop_section),
+            (
+                posture.launch.code_mode,
+                posture.launch.tuning.code_mode,
+                posture.launch.record.as_deref().cloned(),
+                posture.launch.args,
+            ),
+            (
+                want_cm,
+                want_cm.map(|_| TuningSource::Recorded),
+                expected_record,
+                expected_args,
+            ),
+        ));
+    }
+    assert_eq!(
+        cases
+            .iter()
+            .map(|(k, got, _)| (*k, got.clone()))
+            .collect::<Vec<_>>(),
+        cases
+            .iter()
+            .map(|(k, _, want)| (*k, want.clone()))
+            .collect::<Vec<_>>(),
+    );
 }
 
 #[test]
@@ -978,6 +1410,7 @@ fn recorded_base_replays_and_missing_base_degrades() {
         model: Some("opus[1m]".into()),
         effort: Some("medium".into()),
         fast: None,
+        code_mode: None,
         agent: Some("reviewer".into()),
         auto_compact: None,
         loop_section: Some("Keep the loop brief across relaunches.".into()),

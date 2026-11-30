@@ -407,7 +407,8 @@ pub enum PostureDegrade {
 }
 
 impl ResumePosture {
-    /// The resolved posture, or the bare posture carrying why resolution failed.
+    /// The resolved posture, or the bare posture carrying why resolution failed, along with any
+    /// recorded `loop_section` and supported `code_mode` (plus its bare switch argv).
     fn degrade_to_bare(
         request: PostureRequest<'_>,
         resolved: Result<ResumeLaunchPosture, PostureDegrade>,
@@ -419,15 +420,36 @@ impl ResumePosture {
             },
             Err(reason) => {
                 let mut launch = bare_posture(request.stamped_mode, request.kind);
-                launch.record = request
+                let code_mode = request
                     .record
-                    .filter(|record| record.loop_section.is_some())
-                    .map(|record| {
-                        Box::new(crate::agents::LaunchRecord {
-                            loop_section: record.loop_section.clone(),
-                            ..Default::default()
+                    .and_then(|record| record.code_mode)
+                    .filter(|_| {
+                        find_definition(request.kind.as_str()).is_some_and(|adapter| {
+                            adapter.spec().launch.presets.code_mode
+                                != crate::agents::definition::CodeModeSwitch::Unsupported
                         })
                     });
+                if let Some(on) = code_mode {
+                    launch.code_mode = Some(on);
+                    launch.tuning.code_mode = Some(TuningSource::Recorded);
+                    if let Ok((args, _)) = crate::agents::render_launch_tool_args(
+                        request.kind.as_str(),
+                        None,
+                        Some(on),
+                    ) {
+                        launch.args.extend(args);
+                    }
+                }
+                let loop_section = request
+                    .record
+                    .and_then(|record| record.loop_section.clone());
+                launch.record = (loop_section.is_some() || code_mode.is_some()).then(|| {
+                    Box::new(crate::agents::LaunchRecord {
+                        code_mode,
+                        loop_section,
+                        ..Default::default()
+                    })
+                });
                 Self {
                     launch,
                     degraded: Some(reason),
@@ -593,6 +615,7 @@ fn resolve_posture_with_role(
             base.as_ref(),
             role,
             recorded.as_ref().unwrap_or(selection),
+            request.record.and_then(|record| record.code_mode),
         )
     });
     let mut cell = match resolved {
@@ -3327,6 +3350,7 @@ fn restore_resume_cell(
             base.as_ref(),
             role,
             &selection,
+            request.record.and_then(|record| record.code_mode),
         )
         .map_err(|err| error(err.to_string()))?;
         ResumeLaunchPosture {
@@ -3340,6 +3364,7 @@ fn restore_resume_cell(
                 effort: overridden.launch.effort.clone(),
                 agent: Some(base_name.to_owned()),
                 fast: overridden.launch.fast,
+                code_mode: request.record.and_then(|record| record.code_mode),
                 auto_compact: None,
                 loop_section: request
                     .record
@@ -3410,6 +3435,7 @@ fn restore_resume_cell(
             recorded_agent.as_ref(),
             role,
             &selection,
+            None,
         )
         .map_err(|err| error(err.to_string()))?;
         posture.model = tiered.launch.model;
@@ -3492,6 +3518,7 @@ fn restore_resume_cell(
             max_turns: None,
             machine_config: None,
         },
+        is_resume,
         &mut warnings,
     )
     .map_err(|error| PostureDegrade::Unresolved {

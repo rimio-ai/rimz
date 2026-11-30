@@ -383,6 +383,114 @@ fn fork_posture_degrades_missing_profile_to_bare() {
 }
 
 #[test]
+fn fork_posture_replays_recorded_code_mode_and_carries_it_on_bare_fallback() {
+    let codex_on = ["-c", "features.code_mode_only=true"];
+    let codex_off = [
+        "-c",
+        "features.code_mode=false",
+        "-c",
+        "features.code_mode_only=false",
+    ];
+    let has = |args: &[String], needle: &[&str]| {
+        args.windows(needle.len())
+            .any(|win| win.iter().zip(needle).all(|(a, b)| a == b))
+    };
+
+    let mut results = Vec::new();
+    for (profile_toml, recorded, want_launch, want_record) in [
+        (
+            "agent = \"codex\"\ncode-mode = false",
+            Some(Some(true)),
+            Some(true),
+            Some(true),
+        ),
+        (
+            "agent = \"codex\"\ncode-mode = true",
+            Some(Some(false)),
+            Some(false),
+            Some(false),
+        ),
+        (
+            "agent = \"codex\"\ncode-mode = false",
+            Some(None),
+            Some(false),
+            None,
+        ),
+        (
+            "agent = \"codex\"\ncode-mode = false",
+            None,
+            Some(false),
+            None,
+        ),
+    ] {
+        let mut s = seed("codex", Some("coder"), None);
+        s.launch.record = recorded.map(|code_mode| {
+            Box::new(rimz::agents::LaunchRecord {
+                code_mode,
+                ..Default::default()
+            })
+        });
+        let profs = profiles("coder", toml::from_str(profile_toml).unwrap());
+        let posture = posture_with_profiles(&s, &profs).unwrap();
+        assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+        apply_fork_posture(&mut s, &posture);
+        results.push((
+            (profile_toml, recorded),
+            (
+                posture.launch.code_mode,
+                posture.launch.record.as_deref().and_then(|r| r.code_mode),
+                s.launch.code_mode,
+                s.launch.record.as_deref().and_then(|r| r.code_mode),
+                has(&posture.launch.args, &codex_on),
+                has(&posture.launch.args, &codex_off),
+            ),
+            (
+                want_launch,
+                want_record,
+                want_launch,
+                want_record,
+                want_launch == Some(true),
+                want_launch == Some(false),
+            ),
+        ));
+    }
+    assert_eq!(
+        results
+            .iter()
+            .map(|(k, got, _)| (*k, *got))
+            .collect::<Vec<_>>(),
+        results
+            .iter()
+            .map(|(k, _, want)| (*k, *want))
+            .collect::<Vec<_>>(),
+    );
+
+    // Missing profile degrades to bare while keeping recorded code_mode and its switch argv.
+    let mut bare_codex = seed("codex", Some("retired"), None);
+    bare_codex.launch.record = Some(Box::new(rimz::agents::LaunchRecord {
+        code_mode: Some(true),
+        ..Default::default()
+    }));
+    let degraded = posture_with_profiles(&bare_codex, &ProfilesConfig::default()).unwrap();
+    assert!(degraded.degraded.is_some());
+    apply_fork_posture(&mut bare_codex, &degraded);
+    assert_eq!(
+        (
+            degraded.launch.code_mode,
+            degraded.launch.record.as_deref().and_then(|r| r.code_mode),
+            bare_codex.launch.code_mode,
+            bare_codex
+                .launch
+                .record
+                .as_deref()
+                .and_then(|r| r.code_mode),
+            has(&degraded.launch.args, &codex_on),
+        ),
+        (Some(true), Some(true), Some(true), Some(true), true)
+    );
+}
+
+#[test]
 fn fork_posture_keeps_bare_source_permission_argv() {
     let seed = seed("claude", None, Some(PermissionMode::Yolo));
 

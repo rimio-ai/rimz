@@ -2026,6 +2026,302 @@ fn stamped_cohort_resume_replays_and_rewrites_fast() {
 }
 
 #[test]
+fn stamped_cohort_resume_replays_recorded_code_mode_over_differing_profile() {
+    use crate::harness::spec::TuningSource;
+
+    let on_args = |cell: &crate::harness::spec::AgentCell| {
+        cell.args
+            .windows(2)
+            .filter(|pair| *pair == ["-c", "features.code_mode_only=true"])
+            .count()
+    };
+    let off_args = |cell: &crate::harness::spec::AgentCell| {
+        cell.args
+            .windows(4)
+            .filter(|win| {
+                *win == [
+                    "-c",
+                    "features.code_mode=false",
+                    "-c",
+                    "features.code_mode_only=false",
+                ]
+            })
+            .count()
+    };
+    let mut results = Vec::new();
+    for (profile_toml, recorded, want, want_source) in [
+        (
+            "agent = 'codex'\ncode-mode = false",
+            Some(Some(true)),
+            Some(true),
+            Some(TuningSource::Recorded),
+        ),
+        (
+            "agent = 'codex'\ncode-mode = true",
+            Some(Some(false)),
+            Some(false),
+            Some(TuningSource::Recorded),
+        ),
+        (
+            "agent = 'codex'\ncode-mode = true",
+            Some(None),
+            Some(true),
+            Some(TuningSource::Profile("coder".into())),
+        ),
+        (
+            "agent = 'codex'\ncode-mode = false",
+            Some(None),
+            Some(false),
+            Some(TuningSource::Profile("coder".into())),
+        ),
+        (
+            "agent = 'codex'\ncode-mode = false",
+            None,
+            Some(false),
+            Some(TuningSource::Profile("coder".into())),
+        ),
+    ] {
+        let profiles = profiles("coder", toml::from_str(profile_toml).unwrap());
+        let agent = AgentState {
+            profile: Some("coder".into()),
+            record: recorded.map(|code_mode| {
+                Box::new(crate::agents::LaunchRecord {
+                    code_mode,
+                    ..Default::default()
+                })
+            }),
+            ..agent("codex", "cm", "/repo/forge", 1)
+        };
+        let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
+            crate::harness::spec::profile_cell("coder", &profiles).unwrap(),
+        ));
+        restore_routed_cells(
+            &mut layout,
+            &[CohortSeed::Resume(Box::new(agent))],
+            &profiles,
+            None,
+            &ResumeOverrides::default(),
+        )
+        .unwrap();
+        let cell = layout.agent_cells().next().unwrap();
+        results.push((
+            (profile_toml, recorded),
+            (
+                cell.launch.code_mode,
+                cell.launch.record.as_deref().and_then(|r| r.code_mode),
+                cell.tuning.code_mode.clone(),
+                on_args(cell),
+                off_args(cell),
+            ),
+            (
+                want,
+                recorded.flatten(),
+                want_source,
+                usize::from(want == Some(true)),
+                usize::from(want == Some(false)),
+            ),
+        ));
+    }
+    assert_eq!(
+        results
+            .iter()
+            .map(|(k, got, _)| (*k, got.clone()))
+            .collect::<Vec<_>>(),
+        results
+            .iter()
+            .map(|(k, _, want)| (*k, want.clone()))
+            .collect::<Vec<_>>(),
+    );
+
+    // A fresh seat in a resumed cohort starts a new conversation and stamps its profile code mode.
+    let fresh_profiles = profiles(
+        "coder",
+        toml::from_str("agent = 'codex'\ncode-mode = true").unwrap(),
+    );
+    let mut fresh_layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
+        crate::harness::spec::profile_cell("coder", &fresh_profiles).unwrap(),
+    ));
+    restore_routed_cells(
+        &mut fresh_layout,
+        &[CohortSeed::Fresh],
+        &fresh_profiles,
+        None,
+        &ResumeOverrides::default(),
+    )
+    .unwrap();
+    let fresh_cell = fresh_layout.agent_cells().next().unwrap();
+    assert_eq!(
+        (
+            fresh_cell.launch.code_mode,
+            fresh_cell
+                .launch
+                .record
+                .as_deref()
+                .and_then(|r| r.code_mode),
+        ),
+        (Some(true), Some(true))
+    );
+}
+
+#[test]
+fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_when_unrecorded() {
+    use crate::harness::spec::TuningSource;
+
+    let mut profiles = project_profiles(
+        "[profiles.plain]\ndescription = 'Plain'\nagent = 'codex'\n\
+         [profiles.planner]\ndescription = 'Planner'\nagent = 'codex'\ncode-mode = true\n\
+         [profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'codex'\ncode-mode = false\n",
+    );
+    profiles.0.insert(
+        "claude_plain".into(),
+        toml::from_str("agent = 'claude'").unwrap(),
+    );
+    let mut claude_off: Profile = toml::from_str("agent = 'claude'\ncode-mode = false").unwrap();
+    claude_off.tools = Some(crate::agents::ToolSet::parse(&["Read".to_owned()]).unwrap());
+    profiles.0.insert("claude_off".into(), claude_off);
+    let codex_on = ["-c", "features.code_mode_only=true"];
+    let codex_off = [
+        "-c",
+        "features.code_mode=false",
+        "-c",
+        "features.code_mode_only=false",
+    ];
+    let has = |args: &[String], needle: &[&str]| {
+        args.windows(needle.len())
+            .any(|win| win.iter().zip(needle).all(|(a, b)| a == b))
+    };
+
+    let mut codex_cases = Vec::new();
+    for (saved_profile, recorded, override_agent, want, want_source) in [
+        (
+            "plain",
+            Some(Some(true)),
+            "reviewer",
+            Some(true),
+            Some(TuningSource::Recorded),
+        ),
+        (
+            "plain",
+            Some(Some(false)),
+            "planner",
+            Some(false),
+            Some(TuningSource::Recorded),
+        ),
+        (
+            "plain",
+            Some(None),
+            "reviewer",
+            Some(false),
+            Some(TuningSource::Profile("reviewer".into())),
+        ),
+        (
+            "plain",
+            None,
+            "planner",
+            Some(true),
+            Some(TuningSource::Profile("planner".into())),
+        ),
+        // Saved profile sits above the --agent base in the effective chain when unrecorded.
+        (
+            "planner",
+            Some(None),
+            "reviewer",
+            Some(true),
+            Some(TuningSource::Profile("planner".into())),
+        ),
+    ] {
+        let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
+            crate::harness::spec::profile_cell(saved_profile, &profiles).unwrap(),
+        ));
+        let mut seat = agent("codex", "a1", "/repo", 1);
+        seat.profile = Some(saved_profile.into());
+        seat.record = recorded.map(|code_mode| {
+            Box::new(crate::agents::LaunchRecord {
+                code_mode,
+                ..Default::default()
+            })
+        });
+        restore_routed_cells(
+            &mut layout,
+            &[CohortSeed::Resume(Box::new(seat))],
+            &profiles,
+            None,
+            &ResumeOverrides {
+                agent: Some(override_agent),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cell = layout.agent_cells().next().unwrap();
+        let rec = cell.launch.record.as_deref().unwrap();
+        codex_cases.push((
+            (saved_profile, recorded, override_agent),
+            (
+                cell.launch.code_mode,
+                rec.code_mode,
+                rec.agent.clone(),
+                cell.tuning.code_mode.clone(),
+                has(&cell.args, &codex_on),
+                has(&cell.args, &codex_off),
+            ),
+            (
+                want,
+                recorded.flatten(),
+                Some(override_agent.to_owned()),
+                want_source,
+                want == Some(true),
+                want == Some(false),
+            ),
+        ));
+    }
+    assert_eq!(
+        codex_cases
+            .iter()
+            .map(|(k, got, _)| (*k, got.clone()))
+            .collect::<Vec<_>>(),
+        codex_cases
+            .iter()
+            .map(|(k, _, want)| (*k, want.clone()))
+            .collect::<Vec<_>>(),
+    );
+
+    // Claude with a tools list also renders REPL/Poll from the recorded code_mode under --agent.
+    let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
+        crate::harness::spec::profile_cell("claude_plain", &profiles).unwrap(),
+    ));
+    let mut seat = agent("claude", "c1", "/repo", 1);
+    seat.profile = Some("claude_plain".into());
+    seat.record = Some(Box::new(crate::agents::LaunchRecord {
+        code_mode: Some(true),
+        ..Default::default()
+    }));
+    restore_routed_cells(
+        &mut layout,
+        &[CohortSeed::Resume(Box::new(seat))],
+        &profiles,
+        None,
+        &ResumeOverrides {
+            agent: Some("claude_off"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cell = layout.agent_cells().next().unwrap();
+    let tools = cell
+        .args
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--tools").then(|| pair[1].clone()));
+    assert_eq!(
+        (
+            cell.launch.code_mode,
+            cell.launch.record.as_deref().and_then(|r| r.code_mode),
+            tools.as_deref(),
+        ),
+        (Some(true), Some(true), Some("Read,REPL,Poll"))
+    );
+}
+
+#[test]
 fn cohort_resume_ignores_launched_children() {
     let parent = AgentState {
         profile: Some("astra".to_owned()),

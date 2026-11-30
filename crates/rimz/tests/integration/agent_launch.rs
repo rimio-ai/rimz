@@ -8548,6 +8548,95 @@ fn explain_seat_credits_the_record_only_with_what_it_holds() {
 
 #[cfg(unix)]
 #[test]
+fn explain_seat_marks_recorded_code_mode_as_recorded() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let provider_home = env.home_root.join(".claude");
+    std::fs::create_dir_all(provider_home.join("projects")).expect("empty conversation catalog");
+    std::fs::create_dir_all(env.rimz_home()).expect("mkdir config");
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = \"host\"\n",
+    )
+    .expect("write machine config");
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "claude",
+        "description: Claude base\ncode-mode: on",
+        "Claude base.",
+    );
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nagent: claude\ntools: []",
+        "",
+    );
+    let workspace = env.resolve_workspace(&env.project_root);
+    for (name, profile, code_mode) in [
+        ("worker", "worker", false),
+        ("retired", "missing-profile", true),
+    ] {
+        env.store()
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: AgentSessionId::from(format!("session-{name}")),
+                    launch_id: Some(AgentSessionId::from(format!("launch-{name}"))),
+                    agent_name: name.to_owned(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        profile: Some(profile.to_owned()),
+                        record: Some(Box::new(rimz::agents::LaunchRecord {
+                            code_mode: Some(code_mode),
+                            ..Default::default()
+                        })),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(env.project_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .expect("seed durable seat");
+    }
+    let explain = |handle: &str| {
+        let output = env
+            .rimz()
+            .env("CLAUDE_CONFIG_DIR", &provider_home)
+            .args(["agents", "explain", handle, "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        (
+            report["code_mode"].clone(),
+            report["code_mode_source"].clone(),
+        )
+    };
+    assert_eq!(
+        (explain("@worker"), explain("@retired")),
+        (
+            (serde_json::json!(false), serde_json::json!("recorded")),
+            (serde_json::json!(true), serde_json::json!("recorded")),
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn explain_seat_replays_the_team_prompt_layer() {
     let env = Env::new();
     env.record(&env.project_root);

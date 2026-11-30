@@ -933,6 +933,107 @@ fn restart_posture_resolves_subagent_recorded_override_from_agents_table() {
 }
 
 #[test]
+fn restart_replays_recorded_code_mode_over_differing_profile() {
+    let codex_on = ["-c", "features.code_mode_only=true"];
+    let codex_off = [
+        "-c",
+        "features.code_mode=false",
+        "-c",
+        "features.code_mode_only=false",
+    ];
+    let has = |args: &[String], needle: &[&str]| {
+        args.windows(needle.len())
+            .any(|win| win.iter().zip(needle).all(|(a, b)| a == b))
+    };
+
+    let mut results = Vec::new();
+    for (profile_cm, recorded, want_launch, want_record) in [
+        ("off", Some(Some(true)), Some(true), Some(true)),
+        ("on", Some(Some(false)), Some(false), Some(false)),
+        ("off", Some(None), Some(false), None),
+        ("off", None, Some(false), None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("rimz-home");
+        std::fs::create_dir_all(home.join("agents")).unwrap();
+        std::fs::write(
+            home.join("agents/coder.md"),
+            format!("---\ndescription: Coder\nagent: codex\ncode-mode: {profile_cm}\n---\n"),
+        )
+        .unwrap();
+        let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
+        let machine =
+            crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+        let mut agent = crate::testkit::agent_state("codex", "s1", jiff::Timestamp::UNIX_EPOCH);
+        agent.profile = Some("coder".into());
+        agent.record = recorded.map(|code_mode| {
+            Box::new(crate::agents::LaunchRecord {
+                code_mode,
+                ..Default::default()
+            })
+        });
+
+        let (posture, warning) = restart_posture(&agent, &workspace, &machine).unwrap();
+        assert!(warning.is_none(), "{warning:?}");
+        assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+
+        let Cell::Agent(cell) = restart_cell(&agent, &posture) else {
+            panic!("restart_cell must return Cell::Agent");
+        };
+        let req = relaunch_request(
+            &agent,
+            &posture,
+            ExecAction::Resume {
+                session_id: "s1".into(),
+                extra_args: Vec::new(),
+            },
+            None,
+            None,
+        );
+        let ExecAction::Resume { extra_args, .. } = &req.action else {
+            panic!("expected Resume action");
+        };
+        results.push((
+            (profile_cm, recorded),
+            (
+                posture.launch.code_mode,
+                posture.launch.record.as_deref().and_then(|r| r.code_mode),
+                cell.launch.code_mode,
+                cell.launch.record.as_deref().and_then(|r| r.code_mode),
+                req.identity.params.code_mode,
+                req.identity
+                    .params
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.code_mode),
+                has(extra_args, &codex_on),
+                has(extra_args, &codex_off),
+            ),
+            (
+                want_launch,
+                want_record,
+                want_launch,
+                want_record,
+                want_launch,
+                want_record,
+                want_launch == Some(true),
+                want_launch == Some(false),
+            ),
+        ));
+    }
+    assert_eq!(
+        results
+            .iter()
+            .map(|(k, got, _)| (*k, *got))
+            .collect::<Vec<_>>(),
+        results
+            .iter()
+            .map(|(k, _, want)| (*k, *want))
+            .collect::<Vec<_>>(),
+    );
+}
+
+#[test]
 fn fresh_relaunch_exec_uses_the_allocated_login() {
     let agent = crate::testkit::agent_state("claude", "old", jiff::Timestamp::UNIX_EPOCH);
     for allocated in [Some("team".parse().unwrap()), None] {

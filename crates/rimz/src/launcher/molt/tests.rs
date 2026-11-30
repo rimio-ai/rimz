@@ -1,0 +1,543 @@
+use super::*;
+use crate::agents::PermissionMode;
+use crate::store::writer::AgentLaunchName;
+
+/// Build a temp home + project with kind bases, optional Markdown definitions, and optional
+/// trusted `.rimz/config.toml` loaded through the real definition loader.
+fn loaded_molt_fixture(
+    defs: &[(&str, &str)],
+    project_toml: Option<&str>,
+) -> (
+    tempfile::TempDir,
+    crate::config::MachineConfig,
+    crate::config::effective::LaunchAgents,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(home.join("subagents")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    for (kind, extra) in [
+        ("claude", "tools: [Read]\n"),
+        ("codex", "tools: [Read]\n"),
+        ("opencode", ""),
+    ] {
+        std::fs::write(
+            home.join(format!("agents/{kind}.md")),
+            format!("---\ndescription: {kind} base\n{extra}---\n{kind} house.\n"),
+        )
+        .unwrap();
+    }
+    for (rel, body) in defs {
+        let path = home.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "unexpected definition errors: {:?}",
+        machine.notices.definition_errors
+    );
+    if let Some(toml) = project_toml {
+        std::fs::create_dir_all(project.join(".rimz")).unwrap();
+        std::fs::write(project.join(".rimz/config.toml"), toml).unwrap();
+        crate::trust::grant_with_roots(&project, &home).unwrap();
+    }
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    assert!(
+        effective.project_definition_errors().is_empty(),
+        "unexpected project definition errors: {:?}",
+        effective.project_definition_errors()
+    );
+    (dir, machine, effective)
+}
+
+#[test]
+fn replacement_resolves_a_child_fork_and_its_alias_in_the_subagent_table() {
+    let (_dir, machine, effective) = loaded_molt_fixture(
+        &[
+            (
+                "subagents/worker.md",
+                "---\ndescription: Worker\nagent: claude\nmodel: opus\n---\n",
+            ),
+            (
+                "subagents/replacement.md",
+                "---\ndescription: Replacement\nagent: codex\nmodel: gpt-6.1-sol\n---\n",
+            ),
+        ],
+        None,
+    );
+    let mut agent = crate::testkit::agent_state("claude", "fork", jiff::Timestamp::UNIX_EPOCH);
+    agent.profile = Some("worker".into());
+    agent.profile_scope = Some(ProfileScope::Subagents);
+    let actual = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        "replacement",
+        None,
+        &mut |_| Ok(()),
+    )
+    .map(|(kind, posture)| (kind.to_string(), posture.launch.model))
+    .map_err(|error| error.to_string());
+    assert_eq!(actual, Ok(("codex".into(), Some("gpt-6.1-sol".into()))));
+}
+
+#[test]
+fn replacement_on_model_inherit_child_uses_replacement_kind_base_without_parent() {
+    let (_dir, machine, effective) = loaded_molt_fixture(
+        &[
+            (
+                "agents/claude.md",
+                "---\ndescription: Claude base\nmodel: sonnet\ntools: [Read]\n---\nClaude base.\n",
+            ),
+            (
+                "subagents/general.md",
+                "---\ndescription: General\nmodel: inherit\neffort: low\ncapabilities: [read]\n---\nGeneral.\n",
+            ),
+        ],
+        None,
+    );
+    let mut agent = crate::testkit::agent_state("claude", "fork", jiff::Timestamp::UNIX_EPOCH);
+    agent.profile = Some("general".into());
+    agent.profile_scope = Some(ProfileScope::Subagents);
+    let (kind, posture) = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        "claude",
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect("molt with --agent claude on model: inherit child");
+    assert_eq!(kind.as_str(), "claude");
+    assert_eq!(posture.launch.model.as_deref(), Some("sonnet"));
+    assert!(
+        !posture.launch.args.iter().any(|arg| arg == "inherit"),
+        "{:?}",
+        posture.launch.args
+    );
+}
+
+#[test]
+fn mini_molt_rebases_the_variant_without_losing_the_role() {
+    let (_dir, machine, effective) = loaded_molt_fixture(
+        &[(
+            "agents/worker.md",
+            "---\ndescription: Mini worker\nagent: opencode-mini\n---\n",
+        )],
+        None,
+    );
+    let mut agent = crate::testkit::agent_state("opencode", "mini", jiff::Timestamp::UNIX_EPOCH);
+    agent.profile = Some("worker".into());
+    let actual = ["opencode-mini", "opencode"].map(|base| {
+        replacement_posture(&agent, &machine, &effective, base, None, &mut |_| Ok(()))
+            .map(|(kind, posture)| {
+                (
+                    kind.to_string(),
+                    posture.launch.args.first().map(String::as_str) == Some("mini"),
+                    posture.launch.record.unwrap().agent,
+                )
+            })
+            .map_err(|error| error.to_string())
+    });
+    assert_eq!(
+        actual,
+        [
+            Ok(("opencode".into(), true, Some("opencode-mini".into()))),
+            Ok(("opencode".into(), false, Some("opencode".into()))),
+        ]
+    );
+}
+
+#[test]
+fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
+    let prompt_dir = tempfile::tempdir().unwrap();
+    let role_prompt = prompt_dir.path().join("role.md");
+    std::fs::write(&role_prompt, "Keep the role's job").unwrap();
+    let project_toml = |extra_args: &str| {
+        format!(
+            "[profiles.worker]\n\
+             description = 'Worker'\n\
+             agent = 'claude'\n\
+             model = 'opus'\n\
+             [profiles.replacement]\n\
+             description = 'Replacement'\n\
+             agent = 'codex'\n\
+             model = 'gpt-6.1-sol'\n\
+             effort = 'medium'\n\
+             auto-compact = '200k'\n\
+             {extra_args}\
+             [agents.teams.forge]\nleader = 'coder'\n\
+             roles = [{{ role = 'coder', profile = 'worker', system-prompt-file = '{}' }}]\n",
+            role_prompt.display()
+        )
+    };
+    let (dir, machine, effective) = loaded_molt_fixture(&[], Some(&project_toml("")));
+    let mut agent = crate::testkit::agent_state("claude", "old", jiff::Timestamp::UNIX_EPOCH);
+    agent.profile = Some("worker".into());
+    agent.team = Some("forge".into());
+    agent.role = Some("coder".into());
+    agent.mode = Some(PermissionMode::Ask);
+    agent.isolation = Some(crate::config::Isolation::Scoped);
+    agent.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("old-record".into()),
+        effort: Some("xhigh".into()),
+        fast: Some(true),
+        code_mode: None,
+        agent: None,
+        auto_compact: None,
+        loop_section: None,
+    }));
+    let mut record = serde_json::to_value(&agent.record).unwrap();
+    record["loop_section"] = "The original loop fire".into();
+    agent.record = serde_json::from_value(record).unwrap();
+    let (kind, posture) = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        "replacement",
+        None,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(kind.as_str(), "codex");
+    assert_eq!(posture.launch.model.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(posture.launch.effort.as_deref(), Some("medium"));
+    assert_eq!(posture.launch.fast, None);
+    assert_eq!(
+        serde_json::to_value(&posture.launch.record).unwrap()["loop_section"],
+        "The original loop fire",
+        "replacement molt keeps the original loop context"
+    );
+    assert_eq!(
+        serde_json::to_value(posture.launch.record.as_ref().unwrap()).unwrap()["auto_compact"],
+        200_000
+    );
+    assert_eq!(posture.launch.mode, agent.mode);
+    assert_eq!(posture.launch.isolation, agent.isolation);
+    assert_eq!(
+        posture.launch.system_prompt_file,
+        Some(role_prompt.clone().into())
+    );
+    assert_eq!(
+        posture.launch.record.as_ref().unwrap().agent.as_deref(),
+        Some("replacement")
+    );
+
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::write(
+        project.join(".rimz/config.toml"),
+        project_toml("args = '-c approvals_reviewer=user'\n"),
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(&project, &home).unwrap();
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    agent.mode = Some(PermissionMode::Auto);
+    let (_, posture) = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        "replacement",
+        None,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        posture.launch.mode, None,
+        "raw reviewer makes the replay unknown"
+    );
+}
+
+#[test]
+fn molt_under_already_recorded_agent_does_not_duplicate_crafts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("agents")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/claude.md"),
+        "---\ndescription: Claude\n---\nClaude base.",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("agents/codex.md"),
+        "---\ndescription: Codex\n---\nCodex base.",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("agents/astra.md"),
+        "---\ndescription: Astra\nagent: codex\nmodel: astra\ntools: [Bash]\n---\nAstra craft.",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("agents/worker.md"),
+        "---\ndescription: Worker\nagent: claude\nmodel: opus\ntools: [Read]\n---\nWorker craft.",
+    )
+    .unwrap();
+    let mut machine = crate::config::MachineConfig::default();
+    let loaded = crate::config::definitions::load(
+        dir.path(),
+        crate::config::definitions::SkillCheck::Skip,
+        &machine.agents.commands,
+        &dir.path().join("config.toml"),
+        &machine.tiers,
+        None,
+    );
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    machine.agents.profiles = loaded.agent_profiles;
+    let effective =
+        crate::config::effective::load_with_roots(&machine, dir.path(), dir.path()).unwrap();
+    let mut agent = crate::testkit::agent_state("codex", "old", jiff::Timestamp::UNIX_EPOCH);
+    agent.profile = Some("worker".into());
+    agent.record = Some(Box::new(crate::agents::LaunchRecord {
+        agent: Some("astra".into()),
+        model: Some("astra".into()),
+        ..Default::default()
+    }));
+    let (kind, first) =
+        replacement_posture(&agent, &machine, &effective, "astra", None, &mut |_| Ok(())).unwrap();
+    let (_, second) =
+        replacement_posture(&agent, &machine, &effective, "astra", None, &mut |_| Ok(())).unwrap();
+    assert_eq!(kind.as_str(), "codex");
+    assert_eq!(first.launch.append_system_prompt_files.len(), 2);
+    assert_eq!(
+        first.launch.append_system_prompt_files,
+        second.launch.append_system_prompt_files
+    );
+    assert_eq!(
+        first.launch.record.as_ref().unwrap().agent.as_deref(),
+        Some("astra")
+    );
+}
+
+#[test]
+fn molt_request_copies_the_seat_and_lineage_without_opening_a_peer_turn() {
+    let mut agent = crate::testkit::agent_state("claude", "session", jiff::Timestamp::UNIX_EPOCH);
+    agent.name = Some("fox".into());
+    agent.launch_id = Some("launch_old".into());
+    agent.team = Some("forge".into());
+    agent.role = Some("coder".into());
+    agent.profile = Some("worker".into());
+    agent.worktree_path = Some("/repo".into());
+    crate::testkit::set_lane(&mut agent, "lane");
+    agent.launch_group = Some("group".into());
+    agent.launch_ordinal = Some(2);
+    agent.launch_depth = Some(3);
+    agent.loop_task = Some("fixer".into());
+    agent.launched_by = Some(crate::agents::LaunchedBy {
+        kind: AgentKind::new_unchecked("codex"),
+        agent_id: "launch_root".into(),
+    });
+    agent.profile_scope = Some(ProfileScope::Subagents);
+    let posture = ResumePosture {
+        launch: Default::default(),
+        degraded: None,
+    };
+    let request = molt_request(&agent, &posture, Some("work".parse().unwrap())).unwrap();
+    assert_eq!(request.launch.launch_depth, agent.launch_depth);
+    assert_eq!(
+        request.launch.launched_by.as_deref(),
+        agent.launched_by.as_ref()
+    );
+    assert_eq!(request.launch.parent_agent_id, agent.parent_agent_id);
+    assert_eq!(request.launch.parent_agent_kind, agent.parent_agent_kind);
+    assert_eq!(request.launch.team, agent.team);
+    assert_eq!(request.launch.role, agent.role);
+    assert_eq!(request.launch.profile, agent.profile);
+    assert_eq!(
+        request
+            .launch
+            .lane
+            .as_ref()
+            .map(|lane| String::from(lane.routing_name())),
+        Some("lane".to_owned())
+    );
+    assert_eq!(request.launch.launch_group, agent.launch_group);
+    assert_eq!(request.launch.launch_ordinal, agent.launch_ordinal);
+    assert_eq!(request.launch.loop_task, agent.loop_task);
+    assert_eq!(
+        request.login,
+        crate::store::writer::LaunchLogin::Pinned("work".parse().unwrap())
+    );
+    assert_eq!(request.name, AgentLaunchName::Soft("fox".into()));
+    assert!(request.run_id.is_none());
+    assert_eq!(request.launch.profile_scope, Some(ProfileScope::Subagents));
+}
+
+#[test]
+fn plain_molt_takes_code_mode_from_profile_while_replaying_other_recorded_tuning() {
+    let codex_on = ["-c", "features.code_mode_only=true"];
+    let codex_off = [
+        "-c",
+        "features.code_mode=false",
+        "-c",
+        "features.code_mode_only=false",
+    ];
+    let has = |args: &[String], needle: &[&str]| {
+        args.windows(needle.len())
+            .any(|win| win.iter().zip(needle).all(|(a, b)| a == b))
+    };
+
+    let mut results = Vec::new();
+    for (profile_line, want) in [
+        ("code-mode: off\n", Some(false)),
+        ("code-mode: auto\n", None),
+        ("", None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("rimz-home");
+        std::fs::create_dir_all(home.join("agents")).unwrap();
+        // Override the built-in codex kind base (which enables code-mode) so an omitted
+        // profile field resolves to None.
+        std::fs::write(
+            home.join("agents/codex.md"),
+            "---\ndescription: Codex base\ntools: [Read]\n---\nCodex base.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("agents/coder.md"),
+            format!("---\ndescription: Coder\nagent: codex\n{profile_line}---\n"),
+        )
+        .unwrap();
+        let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
+        let machine =
+            crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+        let mut source = crate::testkit::agent_state("codex", "old", jiff::Timestamp::UNIX_EPOCH);
+        source.profile = Some("coder".into());
+        source.record = Some(Box::new(crate::agents::LaunchRecord {
+            model: Some("gpt-5.4".into()),
+            effort: Some("high".into()),
+            fast: Some(true),
+            code_mode: Some(true),
+            ..Default::default()
+        }));
+
+        let (posture, warning) = plain_molt_posture(&source, &workspace, &machine).unwrap();
+        assert!(warning.is_none(), "{warning:?}");
+        assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+        let launch_req = molt_request(&source, &posture, None).unwrap();
+        let exec_req = swap::relaunch_request(
+            &source,
+            &posture,
+            ExecAction::Launch {
+                prompt: None,
+                extra_args: Vec::new(),
+            },
+            None,
+            None,
+        );
+        let ExecAction::Launch { extra_args, .. } = &exec_req.action else {
+            panic!("expected Launch action");
+        };
+        results.push((
+            profile_line,
+            (
+                posture.launch.model.clone(),
+                posture.launch.effort.clone(),
+                posture.launch.fast,
+                posture.launch.code_mode,
+                posture.launch.record.as_deref().and_then(|r| r.code_mode),
+                launch_req.launch.code_mode,
+                launch_req
+                    .launch
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.code_mode),
+                exec_req.identity.params.code_mode,
+                exec_req
+                    .identity
+                    .params
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.code_mode),
+                has(extra_args, &codex_on),
+                has(extra_args, &codex_off),
+            ),
+            (
+                Some("gpt-5.4".to_owned()),
+                Some("high".to_owned()),
+                Some(true),
+                want,
+                want,
+                want,
+                want,
+                want,
+                want,
+                false,
+                want == Some(false),
+            ),
+        ));
+    }
+    assert_eq!(
+        results
+            .iter()
+            .map(|(k, got, _)| (*k, got.clone()))
+            .collect::<Vec<_>>(),
+        results
+            .iter()
+            .map(|(k, _, want)| (*k, want.clone()))
+            .collect::<Vec<_>>(),
+    );
+
+    // A record-less source molting under a profile with code-mode on/off also stamps a new record.
+    for (profile_line, want) in [
+        ("code-mode: on\n", Some(true)),
+        ("code-mode: off\n", Some(false)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("rimz-home");
+        std::fs::create_dir_all(home.join("agents")).unwrap();
+        std::fs::write(
+            home.join("agents/codex.md"),
+            "---\ndescription: Codex base\ntools: [Read]\n---\nCodex base.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("agents/coder.md"),
+            format!("---\ndescription: Coder\nagent: codex\n{profile_line}---\n"),
+        )
+        .unwrap();
+        let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
+        let machine =
+            crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+        let mut source = crate::testkit::agent_state("codex", "old", jiff::Timestamp::UNIX_EPOCH);
+        source.profile = Some("coder".into());
+        source.record = None;
+
+        let (posture, warning) = plain_molt_posture(&source, &workspace, &machine).unwrap();
+        assert!(warning.is_none(), "{warning:?}");
+        let launch_req = molt_request(&source, &posture, None).unwrap();
+        let exec_req = swap::relaunch_request(
+            &source,
+            &posture,
+            ExecAction::Launch {
+                prompt: None,
+                extra_args: Vec::new(),
+            },
+            None,
+            None,
+        );
+        assert_eq!(
+            (
+                posture.launch.code_mode,
+                posture.launch.record.as_deref().and_then(|r| r.code_mode),
+                launch_req
+                    .launch
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.code_mode),
+                exec_req
+                    .identity
+                    .params
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.code_mode),
+            ),
+            (want, want, want, want),
+            "{profile_line}"
+        );
+    }
+}

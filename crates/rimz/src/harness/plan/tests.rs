@@ -1199,6 +1199,93 @@ fn off_launch_record_keeps_its_wire_bytes() {
 }
 
 #[test]
+fn code_mode_launch_record_keeps_wire_bytes_and_round_trips() {
+    let record = crate::agents::LaunchRecord {
+        model: Some("opus".into()),
+        effort: None,
+        agent: None,
+        fast: None,
+        code_mode: None,
+        auto_compact: None,
+        ..Default::default()
+    };
+    let legacy = r#"{"model":"opus","effort":null,"agent":null}"#;
+    let on_record = crate::agents::LaunchRecord {
+        code_mode: Some(true),
+        ..record.clone()
+    };
+    let off_record = crate::agents::LaunchRecord {
+        code_mode: Some(false),
+        ..record.clone()
+    };
+    let wire_unset = serde_json::to_string(&record).unwrap();
+    let decoded_legacy: Result<crate::agents::LaunchRecord, _> = serde_json::from_str(legacy);
+    let wire_on = serde_json::to_string(&on_record).unwrap();
+    let decoded_on: Result<crate::agents::LaunchRecord, _> = serde_json::from_str(&wire_on);
+    let wire_off = serde_json::to_string(&off_record).unwrap();
+    let decoded_off: Result<crate::agents::LaunchRecord, _> = serde_json::from_str(&wire_off);
+    assert_eq!(
+        (
+            wire_unset.as_str(),
+            decoded_legacy.ok(),
+            wire_on.as_str(),
+            decoded_on.ok(),
+            wire_off.as_str(),
+            decoded_off.ok(),
+        ),
+        (
+            legacy,
+            Some(record),
+            r#"{"model":"opus","effort":null,"agent":null,"code_mode":true}"#,
+            Some(on_record),
+            r#"{"model":"opus","effort":null,"agent":null,"code_mode":false}"#,
+            Some(off_record),
+        )
+    );
+}
+
+#[test]
+fn finalize_stamps_effective_code_mode_on_launch_record() {
+    let mut results = Vec::new();
+    for (kind, input, expected) in [
+        ("claude", Some(true), Some(true)),
+        ("claude", Some(false), Some(false)),
+        ("claude", None, None),
+        ("codex", Some(true), Some(true)),
+        ("codex", Some(false), Some(false)),
+        ("opencode", Some(true), Some(true)),
+        ("pi", Some(false), Some(false)),
+        ("copilot", Some(true), None),
+        ("copilot", Some(false), None),
+    ] {
+        let mut cell = preset_cell(kind, &[], None, None);
+        if let Cell::Agent(cell) = &mut cell {
+            cell.launch.code_mode = input;
+        }
+        let mut layout = LayoutSpec::single(cell);
+        finalize(&mut layout, &Default::default(), &[]).unwrap();
+        let cell = layout.agent_cells().next().unwrap();
+        results.push((
+            kind,
+            input,
+            cell.launch.code_mode,
+            cell.launch.record.as_deref().and_then(|r| r.code_mode),
+            expected,
+        ));
+    }
+    assert_eq!(
+        results
+            .iter()
+            .map(|(k, i, c, r, _)| (*k, *i, *c, *r))
+            .collect::<Vec<_>>(),
+        results
+            .iter()
+            .map(|(k, i, _, _, e)| (*k, *i, *e, *e))
+            .collect::<Vec<_>>(),
+    );
+}
+
+#[test]
 fn launch_availability_matches_aliases_to_model_sub_caps() {
     let root = tempfile::tempdir().unwrap();
     let id = crate::WorkspaceId::from_project_root(root.path());

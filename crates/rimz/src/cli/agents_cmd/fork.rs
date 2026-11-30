@@ -112,19 +112,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
             seed.kind
         )?;
     }
-    seed.launch.mode = posture.launch.mode;
-    seed.launch.model.clone_from(&posture.launch.model);
-    seed.launch.effort.clone_from(&posture.launch.effort);
-    seed.launch.fast = posture.launch.fast;
-    seed.launch.code_mode = posture.launch.code_mode;
-    seed.launch.budget.clone_from(&posture.launch.budget);
-    seed.launch.tier.clone_from(&posture.launch.tier);
-    seed.launch.record = Some(rimz::agents::LaunchRecord::replay_or_new(
-        posture.launch.record.as_deref(),
-        posture.launch.model.as_deref(),
-        posture.launch.effort.as_deref(),
-        posture.launch.fast,
-    ));
+    apply_fork_posture(&mut seed, &posture);
     let mut preflight = posture.launch.exec_request(
         seed.kind.clone(),
         rimz::harness::launch::ExecAction::Fork {
@@ -343,6 +331,22 @@ fn fork_posture(
         bail!("{reason}");
     }
     Ok(posture)
+}
+
+fn apply_fork_posture(seed: &mut ForkSeed, posture: &ResumePosture) {
+    seed.launch.mode = posture.launch.mode;
+    seed.launch.model.clone_from(&posture.launch.model);
+    seed.launch.effort.clone_from(&posture.launch.effort);
+    seed.launch.fast = posture.launch.fast;
+    seed.launch.code_mode = posture.launch.code_mode;
+    seed.launch.budget.clone_from(&posture.launch.budget);
+    seed.launch.tier.clone_from(&posture.launch.tier);
+    seed.launch.record = Some(rimz::agents::LaunchRecord::replay_or_new(
+        posture.launch.record.as_deref(),
+        posture.launch.model.as_deref(),
+        posture.launch.effort.as_deref(),
+        posture.launch.fast,
+    ));
 }
 
 fn resolve_fork_source(

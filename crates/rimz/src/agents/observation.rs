@@ -59,6 +59,12 @@ pub struct LaunchRecord {
     /// auto, rendering nothing, as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
+    /// Provider code mode stamped when a conversation starts from a profile (fresh launch or
+    /// molt): `true` on, `false` forced off, omitted for auto or records written before it was
+    /// recorded. A recorded value wins on replay and survives bare fallback; an absent key
+    /// follows the current profile on each relaunch without writing a value onto the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_mode: Option<bool>,
     /// Configured native compaction count in tokens, before the provider's runtime cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<u64>,
@@ -79,6 +85,7 @@ impl LaunchRecord {
             effort: effort.map(str::to_owned),
             agent: None,
             fast,
+            code_mode: None,
             auto_compact: None,
             loop_section: None,
         }))
@@ -352,8 +359,9 @@ pub struct LaunchParams {
     /// `false` forced off, omitted for auto, so auto launches keep their wire bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
-    /// The profile's provider code mode for this cell, in the same three states as
-    /// `fast`.
+    /// The effective provider code mode for this cell, in the same three states as `fast`.
+    /// Stamped into `record` only when a conversation starts from a profile (fresh launch or
+    /// molt); relaunches carry the effective value without stamping a keyless record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_mode: Option<bool>,
     /// The launcher-selected dollar cap, passed through `RIMZ_AGENT_BUDGET`.
