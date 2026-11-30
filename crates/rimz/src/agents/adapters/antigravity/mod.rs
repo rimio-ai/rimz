@@ -79,7 +79,7 @@ const MOUNTED_LOGIN_FILES: [MountedLoginFile; 2] = [
 /// The settings document an ask launch passes: an empty `agentMode` starts agy in its Default
 /// mode, which asks before a write or a command, and wins over `--mode` in either order without
 /// being saved (agy 1.5.14). With no mode flag agy 1.5.7 and later start in Auto instead.
-/// `fold_permission_settings` folds it into the launch's one `--settings`.
+/// `configure_launch_settings` folds it into the launch's one `--settings`.
 const ASK_SETTINGS: [&str; 2] = ["--settings", r#"{"agentMode":""}"#];
 struct AntigravityHook {
     pub(super) hook: HookEventSpec,
@@ -171,7 +171,6 @@ const ANTIGRAVITY_EVENT_NAMES: [&str; 6] = antigravity_event_names(&ANTIGRAVITY_
 
 static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
     tool_rules: crate::agents::skills::ToolRules::Settings {
-        render: permissions::render,
         translate: permissions::translate,
     },
     host_skills: crate::agents::skills::HostSkills::Unsupported,
@@ -768,52 +767,66 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
         AddedDirs::Workspace
     }
 
-    fn allow_added_dirs_args(
+    fn configure_launch_args(
         &self,
-        dirs: &[String],
-        _paths: (&Path, &Path),
+        request: &crate::agents::capabilities::LaunchArgsRequest<'_>,
         extra_args: &mut Vec<String>,
-        _artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        let present: Vec<String> =
-            crate::agents::PresetArgMatcher::Flag(vec![ADD_DIR_FLAG.to_owned()])
-                .occurrences(extra_args)
-                .into_iter()
-                .map(|entry| entry.value)
-                .collect();
-        for dir in dirs.iter().filter(|dir| !present.contains(dir)) {
-            extra_args.extend([ADD_DIR_FLAG.to_owned(), dir.clone()]);
+    ) {
+        if request.permission_roots.is_some()
+            && request.isolation == crate::config::Isolation::Sandbox
+            && !extra_args.iter().any(|arg| arg == SANDBOX_FLAG)
+        {
+            extra_args.push(SANDBOX_FLAG.to_owned());
         }
+        if !request.added_dirs.is_empty() {
+            let present: Vec<String> =
+                crate::agents::PresetArgMatcher::Flag(vec![ADD_DIR_FLAG.to_owned()])
+                    .occurrences(extra_args)
+                    .into_iter()
+                    .map(|entry| entry.value)
+                    .collect();
+            for dir in request
+                .added_dirs
+                .iter()
+                .filter(|dir| !present.contains(dir))
+            {
+                extra_args.extend([ADD_DIR_FLAG.to_owned(), dir.clone()]);
+            }
+        }
+    }
+
+    fn configure_launch_settings(
+        &self,
+        request: &crate::agents::capabilities::LaunchSettingsRequest<'_>,
+        (cwd, artifact_dir): (&Path, &Path),
+        extra_args: &mut Vec<String>,
+        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
+    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
+        let ask = permissions::take_ask_pin(&ASK_SETTINGS, extra_args);
+        *artifact = crate::agents::launch_settings::merge_settings(
+            cwd,
+            artifact_dir,
+            extra_args,
+            artifact.as_ref(),
+            false,
+            |object| {
+                permissions::apply_modes(object, ask);
+                permissions::apply_tool_rules(object, request.allowed_tools)?;
+                if request.routine_rimz_dirs.is_some() {
+                    permissions::apply_routine_rimz(object)?;
+                }
+                folder_trust::apply_bridge(request.login_env, cwd, object)?;
+                permissions::apply_write_dirs(object, request.notes_dirs.iter().copied())?;
+                if let Some(roots) = request.permission_roots {
+                    permissions::apply_write_dirs(object, roots.iter().map(PathBuf::as_path))?;
+                    if let Some(common_dir) = crate::worktree::common_git_dir(cwd) {
+                        permissions::apply_read_dirs(object, [common_dir.as_path()])?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
         Ok(())
-    }
-
-    fn fold_permission_settings(
-        &self,
-        paths: (&Path, &Path),
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        permissions::pin_modes(&ASK_SETTINGS, paths, extra_args, artifact)
-    }
-
-    fn bridge_saved_settings_args(
-        &self,
-        login_env: &BTreeMap<String, String>,
-        paths: (&Path, &Path),
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        folder_trust::bridge(login_env, paths, extra_args, artifact)
-    }
-
-    fn allow_team_notes_args(
-        &self,
-        run: &Path,
-        paths: (&Path, &Path),
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        permissions::allow_write_dirs([run], paths, extra_args, artifact)
     }
 
     /// `--sandbox` confines agy's terminal commands to the workspace and added dirs, with no
@@ -825,52 +838,6 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
     /// The skip flag runs commands outside the sandbox even beside `--sandbox` (agy 1.5.14).
     fn native_sandbox_overridden(&self, argv: &[String]) -> bool {
         argv.iter().any(|arg| arg == SKIP_PERMISSIONS_FLAG)
-    }
-
-    fn configure_room_permissions(
-        &self,
-        extra_args: &mut Vec<String>,
-        _login_env: &BTreeMap<String, String>,
-        _paths: (&Path, Option<&Path>),
-        _roots: &[PathBuf],
-        isolation: crate::config::Isolation,
-    ) {
-        if isolation == crate::config::Isolation::Sandbox
-            && !extra_args.iter().any(|arg| arg == SANDBOX_FLAG)
-        {
-            extra_args.push(SANDBOX_FLAG.to_owned());
-        }
-    }
-
-    fn configure_sandbox_settings(
-        &self,
-        paths: (&Path, &Path),
-        roots: &[PathBuf; 3],
-        _isolation: crate::config::Isolation,
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        permissions::allow_write_dirs(
-            roots.iter().map(PathBuf::as_path),
-            paths,
-            extra_args,
-            artifact,
-        )?;
-        if let Some(common_dir) = crate::worktree::common_git_dir(paths.0) {
-            permissions::allow_read_dirs([common_dir.as_path()], paths, extra_args, artifact)?;
-        }
-        Ok(())
-    }
-
-    fn allow_routine_rimz_args(
-        &self,
-        paths: (&Path, &Path),
-        _skill_roots: (Option<&Path>, Option<&crate::agents::skills::SkillChain>),
-        _dirs: &[PathBuf; 2],
-        extra_args: &mut Vec<String>,
-        artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
-    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        permissions::allow_routine_rimz(paths, extra_args, artifact)
     }
 
     /// The list rides the agent file (`agent_file`) and the server the rimz plugin's

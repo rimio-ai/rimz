@@ -303,8 +303,12 @@ impl LaunchCapability for MuseAdapter {
         Some(self.config_home(env)?.join("skills"))
     }
 
-    fn disable_native_sandbox_args(&self, args: &mut Vec<String>) {
-        if !args.iter().any(|arg| arg == "--disable-sandbox") {
+    fn configure_launch_args(
+        &self,
+        request: &crate::agents::capabilities::LaunchArgsRequest<'_>,
+        args: &mut Vec<String>,
+    ) {
+        if request.disable_native_sandbox && !args.iter().any(|arg| arg == "--disable-sandbox") {
             args.push("--disable-sandbox".to_owned());
         }
     }

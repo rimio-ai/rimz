@@ -3682,8 +3682,8 @@ fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask
         let (lead, coder) = (format!("crew-{kind}.lead"), format!("crew-{kind}.coder"));
         // On a home base whose tools list omits AskUserQuestion, Antigravity renders `tools:` in
         // its agent file without `ask_question`. For Claude and Codex, `compile_with` does not put
-        // rendered tool argv into `provider_argv`, so `native` measures only
-        // `disable_native_ask_args` (subagents and non-leader seats); in production a `tools:` list
+        // rendered tool argv into `provider_argv`, so `native` measures only native ask denial in
+        // `configure_launch_args` (subagents and non-leader seats); in production a `tools:` list
         // without `AskUserQuestion` renders no picker on either kind.
         let home_kept = if kind == "antigravity" {
             (false, false)

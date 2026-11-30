@@ -159,7 +159,7 @@ Smart and idle compaction append the configured summary brief after `/compact `.
 
 ### Settings merge
 
-Claude honours only the last `--settings` on its command line, so every RimZ addition merges into one settings document. [`merge_settings`](../../../crates/rimz/src/agents/launch_settings.rs), shared with Antigravity, reads the profile's last `--settings` value (inline JSON, or a file path resolved against the cwd, both parsed as JSONC), applies one step's change, removes every `--settings` occurrence, and appends one. Arrays it extends gain only new entries, and profile entries stay first. The process compiler in `crates/rimz/src/harness/launch.rs` runs the steps in this order:
+Claude honours only the last `--settings` on its command line, so every RimZ addition merges into one settings document. [`merge_settings`](../../../crates/rimz/src/agents/launch_settings.rs), shared with Antigravity, reads the profile's last `--settings` value (inline JSON, or a file path resolved against the cwd, both parsed as JSONC), applies the phase's edits, removes every `--settings` occurrence, and appends one. Arrays it extends gain only new entries, and profile entries stay first. Host skills merge first in `crates/rimz/src/agents/skills.rs::HostSkills::apply`, and `ClaudeAdapter::configure_launch_settings` applies steps 2 to 10 in one `merge_settings` call, skipping the merge when none applies:
 
 1. Host skill list. `skillOverrides` marks each unlisted skill directory `user-invocable-only` ([host mode](../sandbox.md#host-mode)).
 2. Listed skill permissions. Each name in the profile's `skills` list adds an exact `Skill(<directory name>)` rule to `permissions.allow`. A name containing `*` gets no rule, and an empty set leaves argv untouched.
@@ -174,18 +174,18 @@ Claude honours only the last `--settings` on its command line, so every RimZ add
 
 Steps 2 to 7 apply to every permission mode, every isolation level, and child, resume, and fork launches alike. A preflight compile has no room roots and skips routine RimZ permissions, notes, command sandbox settings, native idle compaction, and native auto-continue (steps 4, 5, 7, 8, and 9); it still merges added directories. Other user settings, other `autoMode` classifier arrays, and other sandbox keys survive the merge. RimZ checks no sandbox dependency, so Claude's own behaviour applies when its sandbox cannot start ([upstream contract and probes](../../externals/agent-adapter/claude-reference.md#per-launch-permissions-and-auto-mode)).
 
-Routine skill names come from the provider skill root (RimZ-owned links skipped), then the RimZ library, then installed packs, through `crates/rimz/src/agents/skills.rs::enumerate`: only `rimz-*` directories that hold a `SKILL.md`, sorted by directory name. Higher tiers win; conflicting pack copies contribute no rule. The tmp path is the one the agent sees (`/tmp` in the scoped view, the temp unit's host path otherwise). The shared path is the room's host `shared/` at every level. `crates/rimz/src/agents/capabilities.rs::LaunchCapability::allow_routine_rimz_args` is also implemented by Antigravity ([adapter_antigravity.md](./adapter_antigravity.md#permission-rules-sandbox-and-added-dirs)) and is a no-op for other providers.
+Routine skill names come from the provider skill root (RimZ-owned links skipped), then the RimZ library, then installed packs, through `crates/rimz/src/agents/skills.rs::enumerate`: only `rimz-*` directories that hold a `SKILL.md`, sorted by directory name. Higher tiers win; conflicting pack copies contribute no rule. The tmp path is the one the agent sees (`/tmp` in the scoped view, the temp unit's host path otherwise). The shared path is the room's host `shared/` at every level. Antigravity also adds routine RimZ rules in `LaunchCapability::configure_launch_settings` ([adapter_antigravity.md](./adapter_antigravity.md#permission-rules-sandbox-and-added-dirs)), and other providers add none.
 
 The merged document lands in one of two places. A profile settings file becomes a private content-addressed `settings.<sha256>.json` artifact under the runtime prompt directory. The host-skills step also makes inline profile settings private. Everything else stays inline JSON on argv. A later step reads the pending artifact's value, since the file does not exist yet, and re-digests it. Compilation writes nothing, and apply publishes the one artifact at every isolation level. Reapplying the merge is idempotent.
 
-Invalid JSON, a non-object settings value, or a wrongly typed key a step extends refuses the launch before exec. The error names the source and the key, and each step adds its own fix:
+Invalid JSON, a non-object settings value, or a wrongly typed key a step extends refuses the launch before exec. Parse, read, and top-level non-object failures name the source and reason alone. A wrongly typed key names the source and key, and each step adds its own fix:
 
 | Step | Fix the error offers |
 | --- | --- |
 | listed skill permissions | `correct that key, or remove the profile's skills list` |
 | definition permission rules | `correct that key, or remove the definition's allowed-tools list` |
 | routine RimZ permissions | `correct that key, or set allow-routine-rimz = false`. An unreadable skill root names that root and offers fixing access or turning the switch off. |
-| host skill list, notes, command sandbox, native idle compaction, fast mode | none beyond the source and key |
+| host skill list, notes, added directories, command sandbox, native idle compaction, native auto-continue, fast mode | none beyond the source and key |
 
 ### System prompt
 
@@ -197,7 +197,7 @@ The step reads the version of the program it resolved on the pane's `PATH`, afte
 
 ### Native LSP denial
 
-Effective shared-language-server configuration calls `disable_native_lsp_args` only when the launch hands over the `lsp` tool of RimZ's MCP server or its tools and skills make `rimz-lsp` callable, and it merges `LSP` into one `--disallowedTools` flag before native delegation denial adds `Agent` and native question denial adds `AskUserQuestion`. The denial follows configuration even when optional admission is refused, and profile `--tools` allowlists stay unchanged. Without either, RimZ leaves the profile's flags alone, a user-configured `LSP` denial included. The [pinned precedence probe](../../externals/agent-adapter/claude-reference.md#native-lsp-denial) shows why this keeps Claude from starting private servers. Server lifecycle, callability, and reminders belong to [shared language servers](../lsp.md).
+Effective shared-language-server configuration sets `disable_native_lsp` in `LaunchCapability::configure_launch_args` only when the launch hands over the `lsp` tool of RimZ's MCP server or its tools and skills make `rimz-lsp` callable, and `ClaudeAdapter::configure_launch_args` merges `LSP` into one `--disallowedTools` flag before native delegation denial adds `Agent` and native question denial adds `AskUserQuestion`. The denial follows configuration even when optional admission is refused, and profile `--tools` allowlists stay unchanged. Without either, RimZ leaves the profile's flags alone, a user-configured `LSP` denial included. The [pinned precedence probe](../../externals/agent-adapter/claude-reference.md#native-lsp-denial) shows why this keeps Claude from starting private servers. Server lifecycle, callability, and reminders belong to [shared language servers](../lsp.md).
 
 ### Folder trust
 

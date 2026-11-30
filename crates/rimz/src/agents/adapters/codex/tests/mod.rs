@@ -6,7 +6,8 @@ use super::transcript::{
 use super::*;
 
 use crate::agents::PermissionMode;
-use crate::agents::testkit::hook_output;
+use crate::agents::capabilities::LaunchArgsRequest;
+use crate::agents::testkit::{EMPTY_ENV, hook_output};
 use crate::agents::{
     HookIngressAcceptance, HookIngressDecision, HookIngressIgnoreReason, HookIngressOwner,
 };
@@ -18,6 +19,17 @@ mod install;
 mod lifecycle;
 mod project_trust;
 mod transcript;
+
+fn codex_args<'a>(
+    cwd: &'a Path,
+    env: &'a BTreeMap<String, String>,
+    args: &mut Vec<String>,
+    set: impl FnOnce(&mut LaunchArgsRequest<'a>),
+) {
+    let mut request = LaunchArgsRequest::empty(cwd, env);
+    set(&mut request);
+    CodexAdapter.configure_launch_args(&request, args);
+}
 
 #[test]
 fn deadline_context_reply_matches_native_post_tool_contract() {
@@ -598,13 +610,9 @@ fn host_room_grants_follow_the_users_permission_selection() {
             .iter()
             .map(|arg| (*arg).to_owned())
             .collect::<Vec<_>>();
-        CodexAdapter.configure_room_permissions(
-            &mut args,
-            &env,
-            (home.path(), None),
-            &roots,
-            crate::config::Isolation::Host,
-        );
+        codex_args(home.path(), &env, &mut args, |r| {
+            r.permission_roots = Some(&roots);
+        });
         if args[..overrides.len()] != overrides || args[overrides.len()..] != expected {
             failures.push(format!(
                 "config={content:?}, args={overrides:?}: appended {:?}, expected {expected:?}",
@@ -716,13 +724,10 @@ fn provider_sandbox_defaults_only_without_a_selection_and_reads_profile_layers()
                 .iter()
                 .map(|arg| (*arg).to_owned())
                 .collect::<Vec<_>>();
-            CodexAdapter.configure_room_permissions(
-                &mut args,
-                &env,
-                (home.path(), None),
-                &roots,
-                isolation,
-            );
+            codex_args(home.path(), &env, &mut args, |r| {
+                r.permission_roots = Some(&roots);
+                r.isolation = isolation;
+            });
             assert_eq!(
                 args.windows(2)
                     .filter(|pair| *pair == ["--sandbox", "workspace-write"])
@@ -785,7 +790,9 @@ fn native_subagent_denial_replaces_codex_multi_agent_overrides() {
         .map(ToOwned::to_owned),
     );
 
-    CodexAdapter.disable_native_subagent_args(&mut args);
+    codex_args(Path::new("."), &EMPTY_ENV, &mut args, |r| {
+        r.disable_native_subagents = true;
+    });
 
     assert_eq!(
         args,
@@ -821,7 +828,9 @@ fn native_ask_denial_replaces_codex_request_user_input_overrides() {
     .map(ToOwned::to_owned)
     .into();
 
-    CodexAdapter.disable_native_ask_args(&mut args);
+    codex_args(Path::new("."), &EMPTY_ENV, &mut args, |r| {
+        r.disable_native_ask = true;
+    });
 
     assert_eq!(
         args,
@@ -958,13 +967,10 @@ fn provider_sandbox_respects_trusted_project_permission_layers() {
             .iter()
             .map(|flag| (*flag).to_owned())
             .collect::<Vec<_>>();
-        CodexAdapter.configure_room_permissions(
-            &mut args,
-            &env,
-            (&cwd, None),
-            &roots,
-            Isolation::Sandbox,
-        );
+        codex_args(&cwd, &env, &mut args, |r| {
+            r.permission_roots = Some(&roots);
+            r.isolation = Isolation::Sandbox;
+        });
         assert_eq!(
             args.windows(2)
                 .any(|pair| pair == ["--sandbox", "workspace-write"]),
@@ -1037,15 +1043,20 @@ fn scoped_isolation_preserves_codex_sandbox_overrides() {
     .map(ToOwned::to_owned)
     .to_vec();
 
+    let disable_sandbox = |args: &mut Vec<String>| {
+        codex_args(Path::new("."), &EMPTY_ENV, args, |r| {
+            r.disable_native_sandbox = true;
+        });
+    };
     let original = args.clone();
-    CodexAdapter.disable_native_sandbox_args(&mut args);
+    disable_sandbox(&mut args);
     assert_eq!(args, original);
 
     let mut ask = CodexAdapter
         .spec()
         .launch
         .permission_args(PermissionMode::Ask);
-    CodexAdapter.disable_native_sandbox_args(&mut ask);
+    disable_sandbox(&mut ask);
     assert_eq!(
         ask,
         [
@@ -1057,11 +1068,11 @@ fn scoped_isolation_preserves_codex_sandbox_overrides() {
     );
 
     let mut approve_for_me = vec!["--not-so-yolo".to_owned(), "--approve-for-me".to_owned()];
-    CodexAdapter.disable_native_sandbox_args(&mut approve_for_me);
+    disable_sandbox(&mut approve_for_me);
     assert_eq!(approve_for_me, ["--not-so-yolo", "--approve-for-me"]);
 
     let mut yolo = vec!["--dangerously-bypass-approvals-and-sandbox".to_owned()];
-    CodexAdapter.disable_native_sandbox_args(&mut yolo);
+    disable_sandbox(&mut yolo);
     assert_eq!(yolo, ["--dangerously-bypass-approvals-and-sandbox"]);
 }
 

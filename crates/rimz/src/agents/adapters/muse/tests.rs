@@ -179,7 +179,12 @@ fn launch_resume_permissions_and_native_sandbox_switch_are_explicit() {
     assert!(spec.launch.fork.is_none());
     assert!(spec.capabilities.registers_lazily);
     let mut args = vec!["--yolo".to_owned()];
-    adapter.disable_native_sandbox_args(&mut args);
+    let mut request = crate::agents::capabilities::LaunchArgsRequest::empty(
+        std::path::Path::new("."),
+        &crate::agents::testkit::EMPTY_ENV,
+    );
+    request.disable_native_sandbox = true;
+    adapter.configure_launch_args(&request, &mut args);
     assert_eq!(args, ["--yolo", "--disable-sandbox"]);
 }
 

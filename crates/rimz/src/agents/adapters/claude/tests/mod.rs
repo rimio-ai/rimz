@@ -2,6 +2,8 @@ use super::*;
 
 use crate::agents::PermissionMode;
 use crate::agents::TurnErrorClass;
+use crate::agents::capabilities::{LaunchArgsRequest, LaunchCapability, LaunchSettingsRequest};
+use crate::agents::testkit::EMPTY_ENV;
 use crate::agents::{HookIngressAcceptance, HookIngressDecision, HookIngressIgnoreReason};
 use serde_json::json;
 use std::path::Path;
@@ -13,6 +15,23 @@ mod install_statusline;
 mod lifecycle;
 mod local_context;
 mod subagents;
+
+fn claude_settings<'a>(
+    root: &Path,
+    args: &mut Vec<String>,
+    artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
+    set: impl FnOnce(&mut LaunchSettingsRequest<'a>),
+) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
+    let mut request = LaunchSettingsRequest::empty(&EMPTY_ENV);
+    set(&mut request);
+    ClaudeAdapter.configure_launch_settings(&request, (root, root), args, artifact)
+}
+
+fn claude_args<'a>(args: &mut Vec<String>, set: impl FnOnce(&mut LaunchArgsRequest<'a>)) {
+    let mut request = LaunchArgsRequest::empty(Path::new("."), &EMPTY_ENV);
+    set(&mut request);
+    ClaudeAdapter.configure_launch_args(&request, args);
+}
 
 #[test]
 fn provider_native_sandbox_capability_is_declared() {
@@ -52,12 +71,32 @@ fn system_prompt_snapshot_requires_a_known_supported_version() {
 
 #[test]
 fn fast_mode_merges_into_the_one_settings_flag() {
-    use crate::agents::capabilities::LaunchCapability;
     let root = tempfile::tempdir().unwrap();
+    let launch = ClaudeAdapter.spec().launch;
     let fast = || vec!["--settings".to_owned(), r#"{"fastMode":true}"#.to_owned()];
 
+    // Non-settings fast switches stay in argv untouched.
+    for (kind, raw) in [
+        (
+            "codex",
+            &["-c", "service_tier=fast", "-c", "features.fast_mode=true"][..],
+        ),
+        ("amp", &["--fast"][..]),
+        ("pi", &["--settings", r#"{"fastMode":true}"#][..]),
+    ] {
+        let mut args: Vec<String> = raw.iter().map(|arg| (*arg).to_owned()).collect();
+        let before = args.clone();
+        let def = crate::agents::find_definition(kind).unwrap();
+        assert_eq!(
+            def.spec().launch.take_fast_settings(&mut args),
+            None,
+            "{kind}"
+        );
+        assert_eq!(args, before, "{kind}");
+    }
+
     let mut unset = vec!["--settings".to_owned(), r#"{"theme":"dark"}"#.to_owned()];
-    assert_eq!(ClaudeAdapter.take_fast_settings(&mut unset), None);
+    assert_eq!(launch.take_fast_settings(&mut unset), None);
     assert_eq!(unset, vec!["--settings", r#"{"theme":"dark"}"#]);
 
     // Off forces `fastMode: false` over a saved `/fast`, in the same one document.
@@ -66,22 +105,24 @@ fn fast_mode_merges_into_the_one_settings_flag() {
         vec!["--settings".to_owned(), r#"{"fastMode":false}"#.to_owned()],
     ]
     .concat();
-    assert_eq!(ClaudeAdapter.take_fast_settings(&mut off), Some(false));
+    assert_eq!(launch.take_fast_settings(&mut off), Some(false));
     let mut artifact = None;
-    ClaudeAdapter
-        .merge_fast_settings((root.path(), root.path()), false, &mut off, &mut artifact)
-        .unwrap();
+    claude_settings(root.path(), &mut off, &mut artifact, |r| {
+        r.fast = Some(false)
+    })
+    .unwrap();
     assert_eq!(off.iter().filter(|arg| *arg == "--settings").count(), 1);
     let settings: serde_json::Value = serde_json::from_str(off.last().unwrap()).unwrap();
     assert_eq!(settings, json!({"theme": "dark", "fastMode": false}));
 
     let mut alone = [vec!["--model".to_owned(), "opus".to_owned()], fast()].concat();
-    assert_eq!(ClaudeAdapter.take_fast_settings(&mut alone), Some(true));
+    assert_eq!(launch.take_fast_settings(&mut alone), Some(true));
     assert_eq!(alone, vec!["--model", "opus"]);
     let mut artifact = None;
-    ClaudeAdapter
-        .merge_fast_settings((root.path(), root.path()), true, &mut alone, &mut artifact)
-        .unwrap();
+    claude_settings(root.path(), &mut alone, &mut artifact, |r| {
+        r.fast = Some(true)
+    })
+    .unwrap();
     assert_eq!(
         alone,
         vec!["--model", "opus", "--settings", r#"{"fastMode":true}"#]
@@ -95,19 +136,14 @@ fn fast_mode_merges_into_the_one_settings_flag() {
         fast(),
     ]
     .concat();
-    assert_eq!(ClaudeAdapter.take_fast_settings(&mut inline), Some(true));
+    assert_eq!(launch.take_fast_settings(&mut inline), Some(true));
     let mut artifact = None;
-    ClaudeAdapter
-        .allow_listed_skill_args(
-            &["merge".parse().unwrap()],
-            (root.path(), root.path()),
-            &mut inline,
-            &mut artifact,
-        )
-        .unwrap();
-    ClaudeAdapter
-        .merge_fast_settings((root.path(), root.path()), true, &mut inline, &mut artifact)
-        .unwrap();
+    let merge_skills = ["merge".parse().unwrap()];
+    claude_settings(root.path(), &mut inline, &mut artifact, |r| {
+        r.allowed_skills = &merge_skills;
+        r.fast = Some(true);
+    })
+    .unwrap();
     assert_eq!(inline.iter().filter(|arg| *arg == "--settings").count(), 1);
     let settings: serde_json::Value = serde_json::from_str(inline.last().unwrap()).unwrap();
     assert_eq!(settings["theme"], "dark");
@@ -121,11 +157,12 @@ fn fast_mode_merges_into_the_one_settings_flag() {
         vec!["--settings".to_owned(), "profile.json".to_owned()],
     ]
     .concat();
-    assert_eq!(ClaudeAdapter.take_fast_settings(&mut file), Some(true));
+    assert_eq!(launch.take_fast_settings(&mut file), Some(true));
     let mut artifact = None;
-    ClaudeAdapter
-        .merge_fast_settings((root.path(), root.path()), true, &mut file, &mut artifact)
-        .unwrap();
+    claude_settings(root.path(), &mut file, &mut artifact, |r| {
+        r.fast = Some(true)
+    })
+    .unwrap();
     assert_eq!(file.iter().filter(|arg| *arg == "--settings").count(), 1);
     let (path, settings, _) = artifact.unwrap();
     assert_eq!(file.last().unwrap(), &path.display().to_string());
@@ -156,7 +193,6 @@ fn prompt_context_reply_matches_native_prompt_submit_contract() {
 
 #[test]
 fn routine_rimz_settings_union_and_idempotence() {
-    use crate::agents::capabilities::LaunchCapability;
     let root = tempfile::tempdir().unwrap();
     let provider = root.path().join("provider");
     let chain = crate::agents::skills::SkillChain::from_home(root.path());
@@ -177,6 +213,13 @@ fn routine_rimz_settings_union_and_idempotence() {
     }
     std::fs::create_dir(provider.join("rimz-c")).unwrap();
     let dirs = [root.path().join("tmp"), root.path().join("shared")];
+    let run = |args: &mut _, artifact: &mut _| {
+        claude_settings(root.path(), args, artifact, |r| {
+            r.routine_rimz_dirs = Some(&dirs);
+            r.skill_home = Some(&provider);
+            r.skill_chain = Some(&chain);
+        })
+    };
     for profile in [
         None,
         Some(
@@ -188,15 +231,7 @@ fn routine_rimz_settings_union_and_idempotence() {
             .map(|value| vec!["--settings".into(), value.to_string()])
             .unwrap_or_default();
         let mut artifact = None;
-        ClaudeAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (Some(&provider), Some(&chain)),
-                &dirs,
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        run(&mut args, &mut artifact).unwrap();
         assert_eq!(args.len(), 2);
         assert!(artifact.is_none());
         let value: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
@@ -284,22 +319,13 @@ fn routine_rimz_settings_union_and_idempotence() {
             json!(expected_dirs)
         );
         let before = args.clone();
-        ClaudeAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (Some(&provider), Some(&chain)),
-                &dirs,
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        run(&mut args, &mut artifact).unwrap();
         assert_eq!(args, before);
     }
 }
 
 #[test]
 fn routine_rimz_file_and_pending_skills_artifact() {
-    use crate::agents::capabilities::LaunchCapability;
     let root = tempfile::tempdir().unwrap();
     let provider = root.path().join("provider");
     let chain = crate::agents::skills::SkillChain::from_home(root.path());
@@ -309,6 +335,13 @@ fn routine_rimz_file_and_pending_skills_artifact() {
     )
     .unwrap();
     let dirs = [root.path().join("tmp"), root.path().join("shared")];
+    let run = |args: &mut _, artifact: &mut _| {
+        claude_settings(root.path(), args, artifact, |r| {
+            r.routine_rimz_dirs = Some(&dirs);
+            r.skill_home = Some(&provider);
+            r.skill_chain = Some(&chain);
+        })
+    };
     for skills in [false, true] {
         let mut args = vec![
             "--settings={}".into(),
@@ -320,15 +353,7 @@ fn routine_rimz_file_and_pending_skills_artifact() {
         } else {
             None
         };
-        ClaudeAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (Some(&provider), Some(&chain)),
-                &dirs,
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        run(&mut args, &mut artifact).unwrap();
         let (path, value, _) = artifact.as_ref().unwrap();
         assert_eq!(args, ["--settings", path.to_str().unwrap()]);
         assert!(!path.exists());
@@ -337,28 +362,12 @@ fn routine_rimz_file_and_pending_skills_artifact() {
         assert_eq!(value["skillOverrides"].is_object(), skills);
         assert!(value["permissions"]["allow"].is_array());
         let before = (args.clone(), artifact.clone());
-        ClaudeAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (Some(&provider), Some(&chain)),
-                &dirs,
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        run(&mut args, &mut artifact).unwrap();
         assert_eq!((&args, &artifact), (&before.0, &before.1));
         let (path, value, _) = artifact.as_ref().unwrap();
         std::fs::write(path, value.to_string()).unwrap();
         artifact = None;
-        ClaudeAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (Some(&provider), Some(&chain)),
-                &dirs,
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        run(&mut args, &mut artifact).unwrap();
         assert_eq!(args, before.0);
         assert_eq!(
             artifact.map(|(path, value, _)| (path, value)),
@@ -369,11 +378,28 @@ fn routine_rimz_file_and_pending_skills_artifact() {
 
 #[test]
 fn routine_rimz_invalid_settings_refuse_with_fix() {
-    use crate::agents::capabilities::LaunchCapability;
     let root = tempfile::tempdir().unwrap();
+    let dirs = [root.path().join("scratch"), root.path().join("shared")];
+    let skills = ["commit".parse().unwrap()];
+    let tools = ["Read".parse().unwrap()];
+    // Parse or top-level shape errors report the plain reason with no step-specific hint,
+    // even when several steps are active together.
+    for (contents, key) in [("{broken", "JSON"), ("[]", "object")] {
+        std::fs::write(root.path().join("profile.json"), contents).unwrap();
+        let mut args = vec!["--settings".into(), "profile.json".into()];
+        let error = claude_settings(root.path(), &mut args, &mut None, |r| {
+            r.allowed_skills = &skills;
+            r.allowed_tools = &tools;
+            r.routine_rimz_dirs = Some(&dirs);
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("profile.json"), "{error}");
+        assert!(error.contains(key), "{error}");
+        assert!(!error.contains("correct that key"), "{error}");
+    }
+    // Key-shape failures keep their own step's hint.
     for (contents, key) in [
-        ("{broken", "JSON"),
-        ("[]", "object"),
         (r#"{"permissions":{"allow":null}}"#, "permissions.allow"),
         (
             r#"{"permissions":{"additionalDirectories":{}}}"#,
@@ -388,16 +414,11 @@ fn routine_rimz_invalid_settings_refuse_with_fix() {
     ] {
         std::fs::write(root.path().join("profile.json"), contents).unwrap();
         let mut args = vec!["--settings".into(), "profile.json".into()];
-        let error = ClaudeAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (None, None),
-                &[root.path().join("scratch"), root.path().join("shared")],
-                &mut args,
-                &mut None,
-            )
-            .unwrap_err()
-            .to_string();
+        let error = claude_settings(root.path(), &mut args, &mut None, |r| {
+            r.routine_rimz_dirs = Some(&dirs);
+        })
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("profile.json"), "{error}");
         assert!(error.contains(key), "{error}");
         assert!(
@@ -409,7 +430,6 @@ fn routine_rimz_invalid_settings_refuse_with_fix() {
 
 #[test]
 fn listed_skills_union_private_artifact_and_empty_rules() {
-    use crate::agents::capabilities::LaunchCapability;
     let root = tempfile::tempdir().unwrap();
     let listed = ["commit", "rimz-lsp", "bad*"].map(|name| name.parse().unwrap());
     let profile = json!({"env":{"TOKEN":"private-secret"}, "permissions":{"allow":["Bash(custom *)", "Skill(rimz-lsp)"]}});
@@ -424,14 +444,10 @@ fn listed_skills_union_private_artifact_and_empty_rules() {
             },
         ];
         let mut artifact = None;
-        ClaudeAdapter
-            .allow_listed_skill_args(
-                &listed,
-                (root.path(), root.path()),
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        claude_settings(root.path(), &mut args, &mut artifact, |r| {
+            r.allowed_skills = &listed;
+        })
+        .unwrap();
         let value = if file {
             let (path, value, _) = artifact.as_ref().unwrap();
             assert_eq!(args, ["--settings", path.to_str().unwrap()]);
@@ -453,34 +469,32 @@ fn listed_skills_union_private_artifact_and_empty_rules() {
         );
         assert_eq!(value["env"], profile["env"]);
         let before = (args.clone(), artifact.clone());
-        ClaudeAdapter
-            .allow_listed_skill_args(
-                &listed,
-                (root.path(), root.path()),
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        claude_settings(root.path(), &mut args, &mut artifact, |r| {
+            r.allowed_skills = &listed;
+        })
+        .unwrap();
         assert_eq!((args, artifact), before);
     }
     for listed in [vec![], vec!["bad*".parse().unwrap()]] {
         let mut args = vec!["--model".into(), "sonnet".into()];
         let before = args.clone();
-        ClaudeAdapter
-            .allow_listed_skill_args(&listed, (root.path(), root.path()), &mut args, &mut None)
-            .unwrap();
+        claude_settings(root.path(), &mut args, &mut None, |r| {
+            r.allowed_skills = &listed;
+        })
+        .unwrap();
         assert_eq!(args, before);
     }
 }
 
 #[test]
 fn allowed_tools_union_profile_skill_and_routine_rules_in_private_artifacts() {
-    use crate::agents::capabilities::LaunchCapability;
     let root = tempfile::tempdir().unwrap();
     let profile = json!({"env":{"TOKEN":"private-secret"}, "permissions":{"allow":["Read", "Skill(commit)", "Bash(rimz agents *)"]}});
     std::fs::write(root.path().join("profile.json"), profile.to_string()).unwrap();
+    let commit = ["commit".parse().unwrap()];
     let rules =
         ["Bash(git *)", "Skill(commit)", "Bash(rimz agents *)"].map(|rule| rule.parse().unwrap());
+    let dirs = [root.path().join("scratch"), root.path().join("shared")];
     for file in [false, true] {
         let mut args = vec![
             "--settings".into(),
@@ -491,15 +505,11 @@ fn allowed_tools_union_profile_skill_and_routine_rules_in_private_artifacts() {
             },
         ];
         let mut artifact = None;
-        ClaudeAdapter
-            .allow_listed_skill_args(
-                &["commit".parse().unwrap()],
-                (root.path(), root.path()),
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
-        render_tool_rules(&rules, (root.path(), root.path()), &mut args, &mut artifact).unwrap();
+        claude_settings(root.path(), &mut args, &mut artifact, |r| {
+            r.allowed_skills = &commit;
+            r.allowed_tools = &rules;
+        })
+        .unwrap();
         let value = if file {
             let (path, value, _) = artifact.as_ref().unwrap();
             assert_eq!(args, ["--settings", path.to_str().unwrap()]);
@@ -519,17 +529,15 @@ fn allowed_tools_union_profile_skill_and_routine_rules_in_private_artifacts() {
         );
         assert_eq!(value["env"], profile["env"]);
         let before = (args.clone(), artifact.clone());
-        render_tool_rules(&rules, (root.path(), root.path()), &mut args, &mut artifact).unwrap();
+        claude_settings(root.path(), &mut args, &mut artifact, |r| {
+            r.allowed_tools = &rules;
+        })
+        .unwrap();
         assert_eq!((args.clone(), artifact.clone()), before);
-        ClaudeAdapter
-            .allow_routine_rimz_args(
-                (root.path(), root.path()),
-                (None, None),
-                &[root.path().join("scratch"), root.path().join("shared")],
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap();
+        claude_settings(root.path(), &mut args, &mut artifact, |r| {
+            r.routine_rimz_dirs = Some(&dirs);
+        })
+        .unwrap();
         let merged = artifact
             .as_ref()
             .map(|(_, value, _)| value.clone())
@@ -552,6 +560,7 @@ fn allowed_tools_union_profile_skill_and_routine_rules_in_private_artifacts() {
 #[test]
 fn allowed_tools_invalid_settings_refuse_with_own_fix_and_empty_is_inert() {
     let root = tempfile::tempdir().unwrap();
+    let read = ["Read".parse().unwrap()];
     for profile in [
         r#"{"permissions":false}"#,
         r#"{"permissions":{"allow":false}}"#,
@@ -559,14 +568,11 @@ fn allowed_tools_invalid_settings_refuse_with_own_fix_and_empty_is_inert() {
         std::fs::write(root.path().join("profile.json"), profile).unwrap();
         let mut args = vec!["--settings".into(), "profile.json".into()];
         let before = args.clone();
-        render_tool_rules(&[], (root.path(), root.path()), &mut args, &mut None).unwrap();
+        claude_settings(root.path(), &mut args, &mut None, |_| {}).unwrap();
         assert_eq!(args, before);
-        let error = render_tool_rules(
-            &["Read".parse().unwrap()],
-            (root.path(), root.path()),
-            &mut args,
-            &mut None,
-        )
+        let error = claude_settings(root.path(), &mut args, &mut None, |r| {
+            r.allowed_tools = &read;
+        })
         .unwrap_err()
         .to_string();
         assert!(
@@ -582,8 +588,8 @@ fn allowed_tools_invalid_settings_refuse_with_own_fix_and_empty_is_inert() {
 
 #[test]
 fn listed_skills_invalid_settings_refuse_with_own_fix() {
-    use crate::agents::capabilities::LaunchCapability;
     let root = tempfile::tempdir().unwrap();
+    let commit = ["commit".parse().unwrap()];
     std::fs::write(root.path().join("profile.json"), r#"{"permissions":false}"#).unwrap();
     for host in [false, true] {
         let mut args = vec!["--settings".into(), "profile.json".into()];
@@ -592,15 +598,11 @@ fn listed_skills_invalid_settings_refuse_with_own_fix() {
         } else {
             None
         };
-        let error = ClaudeAdapter
-            .allow_listed_skill_args(
-                &["commit".parse().unwrap()],
-                (root.path(), root.path()),
-                &mut args,
-                &mut artifact,
-            )
-            .unwrap_err()
-            .to_string();
+        let error = claude_settings(root.path(), &mut args, &mut artifact, |r| {
+            r.allowed_skills = &commit;
+        })
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("profile.json"), "{error}");
         assert!(error.contains("permissions"), "{error}");
         assert!(
@@ -613,20 +615,16 @@ fn listed_skills_invalid_settings_refuse_with_own_fix() {
 
 #[test]
 fn routine_skills_unreadable_root_refuses_with_fix() {
-    use crate::agents::capabilities::LaunchCapability;
     let root = tempfile::tempdir().unwrap();
     let bad = root.path().join("not-directory");
     std::fs::write(&bad, "file").unwrap();
-    let error = ClaudeAdapter
-        .allow_routine_rimz_args(
-            (root.path(), root.path()),
-            (Some(&bad), None),
-            &[root.path().join("scratch"), root.path().join("shared")],
-            &mut vec![],
-            &mut None,
-        )
-        .unwrap_err()
-        .to_string();
+    let dirs = [root.path().join("scratch"), root.path().join("shared")];
+    let error = claude_settings(root.path(), &mut vec![], &mut None, |r| {
+        r.routine_rimz_dirs = Some(&dirs);
+        r.skill_home = Some(&bad);
+    })
+    .unwrap_err()
+    .to_string();
     assert!(error.contains(bad.to_str().unwrap()), "{error}");
     assert!(
         error.ends_with("or set allow-routine-rimz = false"),
@@ -636,7 +634,6 @@ fn routine_skills_unreadable_root_refuses_with_fix() {
 
 #[test]
 fn routine_skills_ignore_unreadable_non_rimz_dirs() {
-    use crate::agents::capabilities::LaunchCapability;
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let provider = root.path().join("provider");
@@ -648,13 +645,11 @@ fn routine_skills_ignore_unreadable_non_rimz_dirs() {
     std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000)).unwrap();
     let denied = other.join("SKILL.md").try_exists().is_err();
     let mut args = Vec::new();
-    let result = ClaudeAdapter.allow_routine_rimz_args(
-        (root.path(), root.path()),
-        (Some(&provider), None),
-        &[root.path().join("scratch"), root.path().join("shared")],
-        &mut args,
-        &mut None,
-    );
+    let dirs = [root.path().join("scratch"), root.path().join("shared")];
+    let result = claude_settings(root.path(), &mut args, &mut None, |r| {
+        r.routine_rimz_dirs = Some(&dirs);
+        r.skill_home = Some(&provider);
+    });
     std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
     if !denied {
         return; // Running as root: mode 000 denies nothing, so there is no unreadable entry to skip.
@@ -929,7 +924,7 @@ fn native_subagent_denial_merges_claude_disallowed_tools_once() {
     .map(ToOwned::to_owned)
     .to_vec();
 
-    ClaudeAdapter.disable_native_subagent_args(&mut args);
+    claude_args(&mut args, |r| r.disable_native_subagents = true);
 
     assert_eq!(
         args,
@@ -950,11 +945,11 @@ fn native_subagent_denial_merges_claude_disallowed_tools_once() {
 #[test]
 fn native_subagent_denial_handles_claude_equals_and_empty_forms() {
     let mut equals = vec!["--disallowedTools=Read".to_owned()];
-    ClaudeAdapter.disable_native_subagent_args(&mut equals);
+    claude_args(&mut equals, |r| r.disable_native_subagents = true);
     assert_eq!(equals, vec!["--disallowedTools", "Read", "Agent"]);
 
     let mut empty = vec!["--model".to_owned(), "opus".to_owned()];
-    ClaudeAdapter.disable_native_subagent_args(&mut empty);
+    claude_args(&mut empty, |r| r.disable_native_subagents = true);
     assert_eq!(empty, vec!["--model", "opus", "--disallowedTools", "Agent"]);
 }
 
@@ -971,12 +966,12 @@ fn shared_lsp_denial_composes_with_native_subagent_denial_in_either_order() {
         .map(str::to_owned)
         .to_vec();
         if child_first {
-            ClaudeAdapter.disable_native_subagent_args(&mut args);
+            claude_args(&mut args, |r| r.disable_native_subagents = true);
         }
-        ClaudeAdapter.disable_native_lsp_args(&mut args);
+        claude_args(&mut args, |r| r.disable_native_lsp = true);
         if !child_first {
             assert!(!args.iter().any(|arg| arg == "Agent"));
-            ClaudeAdapter.disable_native_subagent_args(&mut args);
+            claude_args(&mut args, |r| r.disable_native_subagents = true);
         }
         assert_eq!(
             args.iter()

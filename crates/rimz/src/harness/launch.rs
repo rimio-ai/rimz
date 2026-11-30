@@ -1581,40 +1581,35 @@ fn compile_agent_process_in(
         });
     }
     let mut action = request.action.clone();
-    if reminders.lsp_configured && reminders.lsp_callable(request) {
-        adapter.disable_native_lsp_args(action.extra_args_mut());
-    }
-    if reminders.disable_native_subagents(request) {
-        adapter.disable_native_subagent_args(action.extra_args_mut());
-    }
-    if reminders.disable_native_ask(request) {
-        adapter.disable_native_ask_args(action.extra_args_mut());
-    }
-    if reminders.sandbox {
-        adapter.disable_native_sandbox_args(action.extra_args_mut());
-    }
     let isolation = crate::config::Isolation::ambient(extra_env).unwrap_or_default();
-    if let Some(roots) = &reminders.permission_roots {
-        let linked = crate::worktree::linked_worktree(cwd);
-        let roots = roots
-            .iter()
-            .cloned()
-            .chain(request.identity.params.add_dirs.iter().map(PathBuf::from))
-            .collect::<Vec<_>>();
-        adapter.configure_room_permissions(
-            action.extra_args_mut(),
-            &login_env,
-            (
-                cwd,
-                linked.as_ref().map(|worktree| worktree.primary.as_path()),
-            ),
-            &roots,
+    let linked = reminders
+        .permission_roots
+        .as_ref()
+        .and_then(|_| crate::worktree::linked_worktree(cwd));
+    adapter.configure_launch_args(
+        &crate::agents::capabilities::LaunchArgsRequest {
+            disable_native_lsp: reminders.lsp_configured && reminders.lsp_callable(request),
+            disable_native_subagents: reminders.disable_native_subagents(request),
+            disable_native_ask: reminders.disable_native_ask(request),
+            disable_native_sandbox: reminders.sandbox,
+            login_env: &login_env,
+            cwd,
+            main_root: linked.as_ref().map(|worktree| worktree.primary.as_path()),
+            permission_roots: reminders
+                .permission_roots
+                .as_ref()
+                .map(<[PathBuf; 3]>::as_slice),
+            added_dirs: &request.identity.params.add_dirs,
             isolation,
-        );
-    }
+        },
+        action.extra_args_mut(),
+    );
     // A settings-member fast switch rides outside the settings document until
     // every other settings mutation has run, then merges into the one result.
-    let fast_settings = adapter.take_fast_settings(action.extra_args_mut());
+    let fast_settings = adapter
+        .spec()
+        .launch
+        .take_fast_settings(action.extra_args_mut());
     let reminder =
         crate::harness::launch_reminders::render(request, reminders, cwd, shell.as_deref());
     let channel = adapter.append_system_text_channel();
@@ -1628,6 +1623,7 @@ fn compile_agent_process_in(
         )?;
     }
     let skill_env = login_env;
+    let skill_home = adapter.skills_home(&skill_env);
     let skill_chain = crate::agents::skills::SkillChain::from_env(&skill_env);
     let withheld = reminders.withheld_skills(request);
     let listed = request.launch_skills(&withheld);
@@ -1657,11 +1653,11 @@ fn compile_agent_process_in(
         && preflight.is_some()
         && adapter.manual_skill() != crate::agents::ManualSkill::Unsupported
         && let Some(listed) = listed.as_deref()
-        && let Some(root) = adapter.skills_home(&skill_env)
+        && let Some(root) = skill_home.as_deref()
         && let Some(project) =
             project().map_err(|error| listed_skill_refusal(request, error.into()))?
     {
-        scoped_listed_skill(&root, &project, skill_chain.as_ref(), listed).map_err(|error| {
+        scoped_listed_skill(root, &project, skill_chain.as_ref(), listed).map_err(|error| {
             match listed_profile(request) {
                 Some(profile) => AgentProcessCompileErr::ListedSkill {
                     profile,
@@ -1684,7 +1680,7 @@ fn compile_agent_process_in(
         match project().map_err(Into::into).and_then(|project| {
             adapter.spec().host_skills.apply(
                 (listed.as_deref(), &withheld, grant),
-                adapter.skills_home(&skill_env).as_deref(),
+                skill_home.as_deref(),
                 project.as_ref(),
                 skill_chain.as_ref(),
                 (cwd, &artifact_dir),
@@ -1707,108 +1703,52 @@ fn compile_agent_process_in(
     } else {
         (None, None)
     };
-    adapter.fold_permission_settings(
-        (
-            cwd,
-            reminders
-                .settings
-                .as_ref()
-                .map_or(cwd, |(dir, _)| dir.as_path()),
-        ),
-        action.extra_args_mut(),
-        &mut settings_artifact,
-    )?;
-    if let (Some(listed), Some((artifact_dir, _))) = (&listed, &reminders.settings) {
-        adapter.allow_listed_skill_args(
-            &request.allowed_skills(listed, &withheld),
-            (cwd, artifact_dir),
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
-    if let (Some(rules), Some((artifact_dir, _))) = (&request.allowed_tools, &reminders.settings)
-        && let crate::agents::skills::ToolRules::Settings { render, .. } = adapter.spec().tool_rules
-    {
-        render(
-            rules,
-            (cwd, artifact_dir),
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
-    if let Some((artifact_dir, dirs)) = &reminders.routine_rimz {
-        adapter.allow_routine_rimz_args(
-            (cwd, artifact_dir),
-            (
-                adapter.skills_home(&skill_env).as_deref(),
-                skill_chain.as_ref(),
-            ),
-            dirs,
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
     let artifact_dir = reminders
         .settings
         .as_ref()
-        .map_or(cwd, |(dir, _)| dir.as_path());
-    adapter.bridge_saved_settings_args(
-        &skill_env,
+        .map(|(dir, _)| dir.as_path())
+        .or_else(|| {
+            reminders
+                .routine_rimz
+                .as_ref()
+                .map(|(dir, _)| dir.as_path())
+        })
+        .unwrap_or(cwd);
+    let allowed_skills = match (&listed, &reminders.settings) {
+        (Some(listed), Some(_)) => request.allowed_skills(listed, &withheld),
+        _ => Vec::new(),
+    };
+    let allowed_tools = reminders
+        .settings
+        .as_ref()
+        .and(request.allowed_tools.as_deref())
+        .unwrap_or(&[]);
+    let notes_dirs: Vec<&Path> = reminders
+        .team_notes_run
+        .iter()
+        .chain(&reminders.notes_store)
+        .map(PathBuf::as_path)
+        .collect();
+    adapter.configure_launch_settings(
+        &crate::agents::capabilities::LaunchSettingsRequest {
+            login_env: &skill_env,
+            allowed_skills: &allowed_skills,
+            allowed_tools,
+            routine_rimz_dirs: reminders.routine_rimz.as_ref().map(|(_, dirs)| dirs),
+            skill_home: skill_home.as_deref(),
+            skill_chain: skill_chain.as_ref(),
+            notes_dirs: &notes_dirs,
+            added_dirs: &request.identity.params.add_dirs,
+            permission_roots: reminders.permission_roots.as_ref(),
+            isolation,
+            disable_native_idle_compaction: reminders.disable_native_idle_compaction,
+            enable_native_auto_continue: reminders.enable_native_auto_continue,
+            fast: fast_settings,
+        },
         (cwd, artifact_dir),
         action.extra_args_mut(),
         &mut settings_artifact,
     )?;
-    for run in reminders
-        .team_notes_run
-        .iter()
-        .chain(&reminders.notes_store)
-    {
-        adapter.allow_team_notes_args(
-            run,
-            (cwd, artifact_dir),
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
-    if !request.identity.params.add_dirs.is_empty() {
-        adapter.allow_added_dirs_args(
-            &request.identity.params.add_dirs,
-            (cwd, artifact_dir),
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
-    if let Some(roots) = &reminders.permission_roots {
-        adapter.configure_sandbox_settings(
-            (cwd, artifact_dir),
-            roots,
-            isolation,
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
-    if reminders.disable_native_idle_compaction {
-        adapter.disable_native_idle_compaction_args(
-            (cwd, artifact_dir),
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
-    if reminders.enable_native_auto_continue {
-        adapter.enable_native_auto_continue_args(
-            (cwd, artifact_dir),
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
-    if let Some(on) = fast_settings {
-        adapter.merge_fast_settings(
-            (cwd, artifact_dir),
-            on,
-            action.extra_args_mut(),
-            &mut settings_artifact,
-        )?;
-    }
     // After the passthrough joined the args, so the exclusion lands in the list the
     // provider honours.
     if request.identity.params.code_mode == Some(false) {

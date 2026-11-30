@@ -569,34 +569,29 @@ impl LaunchSpec {
         let FastSwitch::Args { on, off } = self.presets.fast else {
             return;
         };
-        for switch in [on, off] {
-            if switch.is_empty() {
-                continue;
-            }
-            while let Some(index) = args
-                .windows(switch.len())
-                .position(|part| part.iter().zip(switch).all(|(arg, want)| arg == want))
-            {
-                args.drain(index..index + switch.len());
-            }
-        }
+        strip_exact_args(args, on);
+        strip_exact_args(args, off);
     }
 
-    /// Which exact fast switch `args` carries, on before off.
-    pub fn rendered_fast(self, args: &[String]) -> Option<bool> {
+    /// Take a fast switch rendered as a `--settings` flag out of launch argv, returning whether
+    /// it was on or off (on before off). Plain argv fast switches stay in place.
+    pub fn take_fast_settings(self, args: &mut Vec<String>) -> Option<bool> {
         let FastSwitch::Args { on, off } = self.presets.fast else {
             return None;
         };
-        let carries = |switch: &[&str]| {
-            !switch.is_empty()
-                && args
-                    .windows(switch.len())
-                    .any(|part| part.iter().zip(switch).all(|(arg, want)| arg == want))
+        let settings_switch = |switch: &'static [&'static str]| -> &'static [&'static str] {
+            if switch.first() == Some(&"--settings") {
+                switch
+            } else {
+                &[]
+            }
         };
-        if carries(on) {
+        let saw_on = strip_exact_args(args, settings_switch(on));
+        let saw_off = strip_exact_args(args, settings_switch(off));
+        if saw_on {
             Some(true)
         } else {
-            carries(off).then_some(false)
+            saw_off.then_some(false)
         }
     }
 
@@ -711,6 +706,21 @@ impl LaunchSpec {
         }
         Some(argv)
     }
+}
+
+fn strip_exact_args(args: &mut Vec<String>, switch: &[&str]) -> bool {
+    if switch.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    while let Some(index) = args
+        .windows(switch.len())
+        .position(|part| part.iter().zip(switch).all(|(arg, want)| arg == want))
+    {
+        args.drain(index..index + switch.len());
+        found = true;
+    }
+    found
 }
 
 #[derive(Clone, Copy, Debug)]

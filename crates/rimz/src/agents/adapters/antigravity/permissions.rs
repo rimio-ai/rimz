@@ -5,9 +5,11 @@
 //! target covers a directory's descendants on its resolved path and expands no glob or `~`, and a
 //! rule string agy cannot read is accepted and matches nothing, so an `allowed-tools` rule with no
 //! translation is left out, never passed on. The same document carries every launch's
-//! `queuedMessages` pin and an ask launch's `agentMode` pin (`pin_modes`).
+//! `queuedMessages` pin and an ask launch's `agentMode` pin (`take_ask_pin`/`apply_modes`).
 
 use std::path::Path;
+
+use serde_json::{Map, Value};
 
 use crate::agents::launch_settings::{merge_settings, union_settings_array};
 use crate::agents::skills::{LaunchSettingsArtifact, LaunchSettingsErr};
@@ -108,105 +110,67 @@ fn mcp_target(name: &str) -> Option<String> {
     (tool == "*" || !tool.contains('*')).then(|| format!("{server}/{tool}"))
 }
 
-/// Pin `queuedMessages` to `"queue"` in the launch's one settings document, since message
-/// delivery presses Enter to queue and Alt+M to send now, keys a `send-immediately` setting
-/// swaps. Fold the ask launch's own `--settings` document, `ask_pin`, into that document too,
-/// its empty `agentMode` winning over any mode a passthrough document sets: agy keeps only
-/// the last `--settings`, and a passthrough one follows the mode's arguments. Both pins win
-/// over a passthrough value.
-pub(super) fn pin_modes(
-    ask_pin: &[&str],
-    (cwd, artifact_dir): (&Path, &Path),
-    extra_args: &mut Vec<String>,
-    artifact: &mut Option<LaunchSettingsArtifact>,
-) -> Result<(), LaunchSettingsErr> {
-    let ask = extra_args
+/// Strip the ask launch's own `--settings` document, `ask_pin`, from argv so `apply_modes` can
+/// fold its empty `agentMode` into the launch's one settings document over any passthrough mode.
+pub(super) fn take_ask_pin(ask_pin: &[&str], extra_args: &mut Vec<String>) -> bool {
+    let Some(start) = extra_args
         .windows(ask_pin.len())
-        .position(|args| args.iter().map(String::as_str).eq(ask_pin.iter().copied()));
-    if let Some(start) = ask {
-        extra_args.drain(start..start + ask_pin.len());
-    }
-    *artifact = merge_settings(
-        cwd,
-        artifact_dir,
-        extra_args,
-        artifact.as_ref(),
-        false,
-        |object| {
-            if ask.is_some() {
-                object.insert("agentMode".to_owned(), serde_json::Value::from(""));
-            }
-            object.insert(
-                "queuedMessages".to_owned(),
-                serde_json::Value::from("queue"),
-            );
-            Ok(())
-        },
-    )?;
-    Ok(())
+        .position(|args| args.iter().map(String::as_str).eq(ask_pin.iter().copied()))
+    else {
+        return false;
+    };
+    extra_args.drain(start..start + ask_pin.len());
+    true
 }
 
-pub(super) fn render(
+/// Pin `queuedMessages` to `"queue"` in the launch's one settings document, since message
+/// delivery presses Enter to queue and Alt+M to send now, keys a `send-immediately` setting
+/// swaps. When `ask` is set, also pin `agentMode` to `""`. Both pins win over a passthrough value.
+pub(super) fn apply_modes(object: &mut Map<String, Value>, ask: bool) {
+    if ask {
+        object.insert("agentMode".to_owned(), Value::from(""));
+    }
+    object.insert("queuedMessages".to_owned(), Value::from("queue"));
+}
+
+pub(super) fn apply_tool_rules(
+    object: &mut Map<String, Value>,
     rules: &[ToolRule],
-    (cwd, artifact_dir): (&Path, &Path),
-    extra_args: &mut Vec<String>,
-    artifact: &mut Option<LaunchSettingsArtifact>,
-) -> Result<(), LaunchSettingsErr> {
+) -> Result<(), String> {
     let allow: Vec<String> = rules.iter().filter_map(translate).collect();
     if allow.is_empty() {
         return Ok(());
     }
-    *artifact = merge_settings(
-        cwd,
-        artifact_dir,
-        extra_args,
-        artifact.as_ref(),
-        false,
-        |object| union_settings_array(object, "permissions", "allow", allow),
-    )
-    .map_err(|error| match error {
-        LaunchSettingsErr::Settings { path, reason } => LaunchSettingsErr::Settings {
-            path,
-            reason: format!(
-                "{reason}; correct that key, or remove the definition's allowed-tools list"
-            ),
-        },
-        error => error,
-    })?;
-    Ok(())
+    union_settings_array(object, "permissions", "allow", allow).map_err(|reason| {
+        format!("{reason}; correct that key, or remove the definition's allowed-tools list")
+    })
 }
 
 /// Union `write_file(<resolved path>)` allow rules into the launch's one settings document.
 /// agy matches file permission rules on the resolved path (observed on agy 1.5.16), so each
 /// path is canonicalized, falling back to the path as written when it does not exist yet.
-pub(super) fn allow_write_dirs<'a>(
+pub(super) fn apply_write_dirs<'a>(
+    object: &mut Map<String, Value>,
     dirs: impl IntoIterator<Item = &'a Path>,
-    paths: (&Path, &Path),
-    extra_args: &mut Vec<String>,
-    artifact: &mut Option<LaunchSettingsArtifact>,
-) -> Result<(), LaunchSettingsErr> {
-    allow_file_dirs("write_file", dirs, paths, extra_args, artifact)
+) -> Result<(), String> {
+    apply_file_dirs(object, "write_file", dirs)
 }
 
 /// Union `read_file(<resolved path>)` allow rules into the launch's one settings document.
 /// agy matches file permission rules on the resolved path (observed on agy 1.5.16), so each
 /// path is canonicalized, falling back to the path as written when it does not exist yet.
-pub(super) fn allow_read_dirs<'a>(
+pub(super) fn apply_read_dirs<'a>(
+    object: &mut Map<String, Value>,
     dirs: impl IntoIterator<Item = &'a Path>,
-    paths: (&Path, &Path),
-    extra_args: &mut Vec<String>,
-    artifact: &mut Option<LaunchSettingsArtifact>,
-) -> Result<(), LaunchSettingsErr> {
-    allow_file_dirs("read_file", dirs, paths, extra_args, artifact)
+) -> Result<(), String> {
+    apply_file_dirs(object, "read_file", dirs)
 }
 
-fn allow_file_dirs<'a>(
+fn apply_file_dirs<'a>(
+    object: &mut Map<String, Value>,
     action: &str,
     dirs: impl IntoIterator<Item = &'a Path>,
-    (cwd, artifact_dir): (&Path, &Path),
-    extra_args: &mut Vec<String>,
-    artifact: &mut Option<LaunchSettingsArtifact>,
-) -> Result<(), LaunchSettingsErr> {
+) -> Result<(), String> {
     let rules: Vec<String> = dirs
         .into_iter()
         .map(|dir| {
@@ -214,36 +178,19 @@ fn allow_file_dirs<'a>(
             format!("{action}({})", resolved.display())
         })
         .collect();
-    *artifact = merge_settings(
-        cwd,
-        artifact_dir,
-        extra_args,
-        artifact.as_ref(),
-        false,
-        |object| union_settings_array(object, "permissions", "allow", rules),
-    )?;
-    Ok(())
+    if rules.is_empty() {
+        return Ok(());
+    }
+    union_settings_array(object, "permissions", "allow", rules)
 }
 
 /// Union `command(<prefix>)` allow rules for the shared routine RimZ prefixes into the launch's
 /// one settings document.
-pub(super) fn allow_routine_rimz(
-    (cwd, artifact_dir): (&Path, &Path),
-    extra_args: &mut Vec<String>,
-    artifact: &mut Option<LaunchSettingsArtifact>,
-) -> Result<(), LaunchSettingsErr> {
+pub(super) fn apply_routine_rimz(object: &mut Map<String, Value>) -> Result<(), String> {
     let allow = crate::agents::ROUTINE_RIMZ_PREFIXES
         .iter()
         .map(|prefix| format!("command({prefix})"));
-    *artifact = merge_settings(
-        cwd,
-        artifact_dir,
-        extra_args,
-        artifact.as_ref(),
-        false,
-        |object| union_settings_array(object, "permissions", "allow", allow),
-    )?;
-    Ok(())
+    union_settings_array(object, "permissions", "allow", allow)
 }
 
 /// Union the allow rule for RimZ's plugin MCP server into the launch's one settings document.
