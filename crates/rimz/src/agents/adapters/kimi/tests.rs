@@ -152,6 +152,7 @@ fn main_wire_observation(event: &str, records: &[Value]) -> Option<AgentLifecycl
         &decode_or_default(&payload),
         Some(dir.path()),
         None,
+        &BTreeMap::new(),
     )
 }
 
@@ -1200,5 +1201,72 @@ fn stop_failure_with_blank_message_classifies_from_error_type() {
     assert_eq!(
         class("APIProviderOverloadedError"),
         TurnErrorClass::PausedOverloaded
+    );
+}
+
+#[test]
+fn configured_identity_and_decode_hook_read_passed_login_env() {
+    let homes = crate::agents::testkit::AccountHomes::new("KIMI_CODE_HOME");
+    homes.unset("RIMZ_KIMI_CONFIG");
+    homes.write_pair(
+        "config.toml",
+        "default_model = \"kimi-ambient\"\n",
+        "default_model = \"kimi-named\"\n",
+    );
+    homes.write_pair(
+        "sessions/wd/s1/state.json",
+        r#"{"cwd":"/workspace"}"#,
+        r#"{"cwd":"/workspace"}"#,
+    );
+    let wire = |reply, child| {
+        format!(
+            "{{\"type\":\"context.append_loop_event\",\"time\":1770000000300,\"event\":{{\"type\":\"content.part\",\"stepUuid\":\"s1\",\"part\":{{\"type\":\"text\",\"text\":\"{reply}\"}}}}}}\n\
+             {{\"type\":\"subagent.spawned\",\"subagentId\":\"{child}\",\"subagentName\":\"coder\"}}\n"
+        )
+    };
+    let expected_wire = homes
+        .write_pair(
+            "sessions/wd/s1/agents/main/wire.jsonl",
+            &wire("ambient reply", "ambient-child"),
+            &wire("named reply", "named-child"),
+        )
+        .canonicalize()
+        .unwrap();
+
+    assert_eq!(
+        KimiAdapter.configured_identity(&homes.named_env),
+        (Some("kimi-named".to_owned()), None)
+    );
+    let payload = json!({ "session_id": "s1", "cwd": "/workspace" });
+    let start = KimiAdapter
+        .decode_hook("SessionStart", &payload, &homes.named_env)
+        .unwrap();
+    assert_eq!(
+        start
+            .lifecycle()
+            .and_then(|obs| obs.transcript_path.as_deref()),
+        Some(expected_wire.to_string_lossy().as_ref())
+    );
+    let stop = KimiAdapter
+        .decode_hook("Stop", &payload, &homes.named_env)
+        .unwrap();
+    assert_eq!(stop.final_message(), Some("named reply"));
+
+    let parent_id = AgentSessionId::from("s1");
+    let derive = |login_env| {
+        KimiAdapter
+            .derive_subagent_observations(crate::agents::SubagentSpawnInput {
+                parent_agent_id: &parent_id,
+                parent_transcript_path: None,
+                parent_workspace: None,
+                login_env,
+            })
+            .into_iter()
+            .filter_map(|obs| obs.agent_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (derive(&homes.named_env), derive(&BTreeMap::new())),
+        (vec![AgentSessionId::from("s1:named-child")], Vec::new())
     );
 }

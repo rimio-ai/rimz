@@ -366,7 +366,7 @@ fn create_plan_message() -> Vec<u8> {
 }
 
 struct CursorSubagentFixture {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     home: PathBuf,
     workspace: PathBuf,
     bucket: PathBuf,
@@ -375,15 +375,19 @@ struct CursorSubagentFixture {
 impl CursorSubagentFixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("cursor-home");
-        let workspace = dir.path().join("workspace");
+        let mut fixture = Self::at(dir.path().join("cursor-home"), dir.path().join("workspace"));
+        fixture._dir = Some(dir);
+        fixture
+    }
+
+    fn at(home: PathBuf, workspace: PathBuf) -> Self {
         std::fs::create_dir_all(&workspace).unwrap();
         let bucket = home.join("chats").join(hex::encode(Md5::digest(
             workspace.to_str().unwrap().as_bytes(),
         )));
         std::fs::create_dir_all(&bucket).unwrap();
         Self {
-            _dir: dir,
+            _dir: None,
             home,
             workspace,
             bucket,
@@ -994,6 +998,35 @@ fn cursor_chats_store_bounds_newest_workspace_directories() {
         );
     }
     assert_eq!(fixture.records().len(), 32);
+}
+
+#[test]
+fn derive_subagent_observations_reads_passed_login_env() {
+    let mut homes = crate::agents::testkit::AccountHomes::new("HOME");
+    homes.bind_path("CURSOR_CONFIG_DIR", "config");
+    let workspace = homes.named.join("workspace");
+    let ambient = CursorSubagentFixture::at(homes.ambient.join("config"), workspace.clone());
+    ambient.add_child("child-ambient", Some("parent-1"), Some("explore"), 1, 1);
+    let named = CursorSubagentFixture::at(homes.named.join("config"), workspace.clone());
+    named.add_child("child-named", Some("parent-1"), Some("explore"), 2, 1);
+
+    let parent_id = AgentSessionId::from("parent-1");
+    let derive = |login_env| {
+        CursorAdapter
+            .derive_subagent_observations(SubagentSpawnInput {
+                parent_agent_id: &parent_id,
+                parent_transcript_path: None,
+                parent_workspace: Some(&workspace),
+                login_env,
+            })
+            .into_iter()
+            .filter_map(|obs| obs.agent_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (derive(&homes.named_env), derive(&BTreeMap::new())),
+        (vec![AgentSessionId::from("child-named")], Vec::new())
+    );
 }
 
 #[test]

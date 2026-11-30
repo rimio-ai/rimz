@@ -3,6 +3,7 @@
 //! adapter suite drives its native payloads through.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -11,6 +12,86 @@ use crate::agents::lifecycle::{LifecycleSignal, ToolEffect};
 use crate::agents::{
     AgentLifecycleObservation, AskKind, BackgroundScriptReport, BackgroundShellReport, HookOutput,
 };
+
+/// Empty login environment for unit tests that build requests without account overrides.
+pub(crate) static EMPTY_ENV: BTreeMap<String, String> = BTreeMap::new();
+
+/// Two-home fixture for proving an adapter reads the passed `login_env` instead of the
+/// process environment. Sets `env_key` in the process env to `ambient` and puts `named`
+/// in `named_env`.
+pub(crate) struct AccountHomes {
+    _dir: tempfile::TempDir,
+    pub(crate) ambient: PathBuf,
+    pub(crate) named: PathBuf,
+    pub(crate) ambient_env: BTreeMap<String, String>,
+    pub(crate) named_env: BTreeMap<String, String>,
+}
+
+impl AccountHomes {
+    pub(crate) fn new(env_key: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ambient = dir.path().join("ambient");
+        let named = dir.path().join("named");
+        std::fs::create_dir_all(&ambient).unwrap();
+        std::fs::create_dir_all(&named).unwrap();
+        let mut homes = Self {
+            _dir: dir,
+            ambient,
+            named,
+            ambient_env: BTreeMap::new(),
+            named_env: BTreeMap::new(),
+        };
+        homes.bind_path(env_key, "");
+        homes
+    }
+
+    /// Bind `env_key` in the process env and `ambient_env` to `ambient.join(rel)` and in
+    /// `named_env` to `named.join(rel)`.
+    pub(crate) fn bind_path(&mut self, env_key: &str, rel: &str) {
+        let ambient = if rel.is_empty() {
+            self.ambient.clone()
+        } else {
+            self.ambient.join(rel)
+        };
+        let named = if rel.is_empty() {
+            self.named.clone()
+        } else {
+            self.named.join(rel)
+        };
+        self.ambient_env
+            .insert(env_key.to_owned(), ambient.to_string_lossy().into_owned());
+        self.named_env
+            .insert(env_key.to_owned(), named.to_string_lossy().into_owned());
+        #[expect(
+            unsafe_code,
+            reason = "nextest runs each test in its own process, so process env edits are isolated"
+        )]
+        unsafe {
+            std::env::set_var(env_key, &ambient);
+        }
+    }
+
+    pub(crate) fn unset(&self, env_key: &str) {
+        #[expect(
+            unsafe_code,
+            reason = "nextest runs each test in its own process, so process env edits are isolated"
+        )]
+        unsafe {
+            std::env::remove_var(env_key);
+        }
+    }
+
+    /// Write `rel` inside both `ambient` and `named`, creating parent directories, and return
+    /// the named file path.
+    pub(crate) fn write_pair(&self, rel: &str, ambient: &str, named: &str) -> PathBuf {
+        for (root, contents) in [(&self.ambient, ambient), (&self.named, named)] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, contents).unwrap();
+        }
+        self.named.join(rel)
+    }
+}
 
 pub(super) fn outdated_json_source(
     source: &super::managed_source::ManagedSource,
@@ -121,9 +202,8 @@ pub(crate) fn deadline_context_replies(
         .iter()
         .find(|sample| sample.event_name == post_event)
         .unwrap();
-    let empty = BTreeMap::new();
     let mut decoded = adapter
-        .decode_hook(post.event_name, &post.payload, &empty)
+        .decode_hook(post.event_name, &post.payload, &EMPTY_ENV)
         .unwrap();
     assert!(adapter.attach_hook_context(&mut decoded, "deadline context"));
     let post_reply = decoded.json_reply().cloned();
@@ -132,7 +212,7 @@ pub(crate) fn deadline_context_replies(
         .find(|sample| sample.event_name != post_event)
         .unwrap();
     let mut decoded = adapter
-        .decode_hook(other.event_name, &other.payload, &empty)
+        .decode_hook(other.event_name, &other.payload, &EMPTY_ENV)
         .unwrap();
     let before = decoded.reply().clone();
     assert!(!adapter.attach_hook_context(&mut decoded, "deadline context"));
@@ -150,7 +230,7 @@ pub(crate) fn prompt_context_stdout(kind: &str, prompt_event: &str) -> String {
         .find(|sample| sample.event_name == prompt_event)
         .unwrap();
     let mut decoded = adapter
-        .decode_hook(prompt.event_name, &prompt.payload, &BTreeMap::new())
+        .decode_hook(prompt.event_name, &prompt.payload, &EMPTY_ENV)
         .unwrap();
     assert!(adapter.attach_prompt_context(&mut decoded, "prompt context"));
     decoded.json_reply().unwrap().to_string()
@@ -164,7 +244,7 @@ pub(crate) fn hook_output(
 ) -> HookOutput {
     let kind = adapter.spec().kind;
     adapter
-        .decode_hook(event, payload, &BTreeMap::new())
+        .decode_hook(event, payload, &EMPTY_ENV)
         .unwrap_or_else(|err| panic!("{kind} decodes {event}: {err}"))
 }
 

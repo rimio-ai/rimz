@@ -1282,3 +1282,36 @@ fn presence_matches_launcher_and_chat_engine() {
     assert!(definition.runs_as("kiro-cli-chat"));
     assert!(!definition.runs_as("kiro-cli-term"));
 }
+
+#[test]
+fn decode_hook_stop_reads_last_reply_from_passed_login_env() {
+    let homes = crate::agents::testkit::AccountHomes::new("KIRO_HOME");
+    let workspace = Path::new("/workspace/project");
+    let id = "sess_44444444-4444-4444-8444-444444444444";
+    let session_rel = format!(
+        "sessions/{}/{id}",
+        session::workspace_bucket(workspace).unwrap()
+    );
+    let meta = json!({
+        "id": id,
+        "schemaVersion": "1.0.0",
+        "dataModelVersion": 1,
+        "workspacePaths": [workspace],
+        "createdAt": "2025-01-03T00:00:00Z"
+    })
+    .to_string();
+    let say = |reply| {
+        records(&[json!({ "type": "assistant", "operationType": "Say", "content": reply })])
+    };
+    homes.write_pair(&format!("{session_rel}/session.json"), &meta, &meta);
+    homes.write_pair(
+        &format!("{session_rel}/messages.jsonl"),
+        &say("ambient reply"),
+        &say("named reply"),
+    );
+
+    let decoded = KiroAdapter
+        .decode_hook("Stop", &json!({ "session_id": id }), &homes.named_env)
+        .unwrap();
+    assert_eq!(decoded.final_message(), Some("named reply"));
+}

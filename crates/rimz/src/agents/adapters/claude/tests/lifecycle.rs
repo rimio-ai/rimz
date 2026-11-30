@@ -1363,3 +1363,30 @@ fn post_tool_use_decode_hands_readers_the_kept_tool_output() {
     };
     assert_eq!(read.tool_response, Some(json!({})));
 }
+
+#[test]
+fn decode_hook_reads_account_key_from_passed_login_env() {
+    let homes = crate::agents::testkit::AccountHomes::new("CLAUDE_CONFIG_DIR");
+    homes.write_pair(
+        ".credentials.json",
+        r#"{"claudeAiOauth":{"refreshToken":"ambient-refresh-token"}}"#,
+        r#"{"claudeAiOauth":{"refreshToken":"named-refresh-token"}}"#,
+    );
+    let ambient_key = oauth_usage::load_account_key(&homes.ambient_env).unwrap();
+    let named_key = oauth_usage::load_account_key(&homes.named_env).unwrap();
+    assert_ne!(ambient_key, named_key);
+
+    let decoded = ClaudeAdapter
+        .decode_hook(
+            "SessionStart",
+            &json!({ "session_id": "sess-1", "source": "startup" }),
+            &homes.named_env,
+        )
+        .unwrap();
+    assert_eq!(
+        decoded
+            .lifecycle()
+            .and_then(|obs| obs.account_key.as_deref()),
+        Some(named_key.as_str())
+    );
+}

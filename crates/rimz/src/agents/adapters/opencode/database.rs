@@ -24,8 +24,8 @@ pub(super) fn logical_stat(path: &Path) -> Option<TranscriptStat> {
     Some(stat)
 }
 
-pub(super) fn files() -> Vec<PathBuf> {
-    let mut files = data_dirs()
+pub(super) fn files(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let mut files = data_dirs(login_env)
         .into_iter()
         .filter_map(|dir| file_in_dir(&dir))
         .collect::<Vec<_>>();
@@ -34,16 +34,16 @@ pub(super) fn files() -> Vec<PathBuf> {
     files
 }
 
-pub(super) fn newest_file() -> Option<PathBuf> {
-    files()
+pub(super) fn newest_file(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    files(login_env)
         .into_iter()
         .filter_map(|path| logical_stat(&path).map(|stat| (path, logical_mtime(stat))))
         .max_by_key(|(_, stamp)| *stamp)
         .map(|(path, _)| path)
 }
 
-pub(super) fn data_dirs() -> Vec<PathBuf> {
-    if let Ok(value) = std::env::var("RIMZ_OPENCODE_DATA_DIR") {
+fn data_dirs(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    if let Some(value) = login_env.get("RIMZ_OPENCODE_DATA_DIR") {
         return value
             .split(',')
             .map(str::trim)
@@ -51,18 +51,20 @@ pub(super) fn data_dirs() -> Vec<PathBuf> {
             .map(PathBuf::from)
             .collect();
     }
-
-    let data_home = std::env::var_os("XDG_DATA_HOME")
+    let data_home = login_env
+        .get("XDG_DATA_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME")
+            login_env
+                .get("HOME")
                 .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .map(|home| home.join(".local/share"))
-        })
-        .unwrap_or_else(|| PathBuf::from("/").join(".local/share"));
-    vec![data_home.join("opencode")]
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        });
+    data_home
+        .into_iter()
+        .map(|home| home.join("opencode"))
+        .collect()
 }
 
 fn file_in_dir(dir: &Path) -> Option<PathBuf> {
@@ -140,7 +142,7 @@ pub(super) struct MessageTime {
 }
 
 pub(super) fn latest_message_provider() -> Option<String> {
-    files()
+    files(&crate::agents::ambient_env())
         .into_iter()
         .filter_map(|path| latest_provider_in_file(&path))
         .max_by_key(|(created, _)| *created)
@@ -193,7 +195,7 @@ fn credentials_in_file(
 pub(super) fn load_credentials() -> crate::agents::delegated_account::Credentials {
     use crate::agents::delegated_account::{Credentials, Error};
 
-    let Some(path) = newest_file() else {
+    let Some(path) = newest_file(&crate::agents::ambient_env()) else {
         return Credentials {
             stamp: None,
             entries: Err(Error::NoCredentials {

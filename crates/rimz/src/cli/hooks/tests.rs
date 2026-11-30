@@ -7347,3 +7347,84 @@ fn a_result_file_runs_deadline_context_names_its_file() {
         ))
     );
 }
+
+#[test]
+fn record_lifecycle_seeds_configured_identity_from_frame_env() {
+    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
+
+    let (dir, store) = hooks_test_store();
+    let (ambient, named) = (dir.path().join("ambient"), dir.path().join("named"));
+    for (root, model, effort) in [
+        (&ambient, "gpt-ambient", "low"),
+        (&named, "gpt-named", "xhigh"),
+    ] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(
+            root.join("config.toml"),
+            format!("model = \"{model}\"\nmodel_reasoning_effort = \"{effort}\"\n"),
+        )
+        .unwrap();
+    }
+    #[expect(
+        unsafe_code,
+        reason = "nextest runs each test in its own process, so process env edits are isolated"
+    )]
+    unsafe {
+        std::env::set_var("CODEX_HOME", &ambient);
+        std::env::set_var("RIMZ_CODEX_CONFIG", ambient.join("config.toml"));
+    }
+
+    let adapter = rimz::agents::definition_by_kind("codex").unwrap();
+    let workspace = hooks_test_workspace(Some("main"));
+    let payload = serde_json::json!({
+        "session_id": "codex-env-seed",
+        "source": "startup",
+        "cwd": workspace.project_root,
+    });
+    let frame_env = std::collections::BTreeMap::from([
+        ("CODEX_HOME".into(), named.to_string_lossy().into_owned()),
+        (
+            "RIMZ_CODEX_CONFIG".into(),
+            named.join("config.toml").to_string_lossy().into_owned(),
+        ),
+    ]);
+    let frame = rimz::store::ingress::HookIngress {
+        soft_compact_claim: None,
+        boot_id: None,
+        schema_version: "1".into(),
+        event_id: rimz::EventId::new(),
+        ts: jiff::Timestamp::now(),
+        source: adapter.spec().kind_id(),
+        event: Some("SessionStart".into()),
+        payload: serde_json::to_string(&payload).unwrap(),
+        cwd: workspace.project_root.clone(),
+        hook_pid: std::process::id(),
+        env: frame_env.clone(),
+    };
+    with_frame_env(&frame, FrameAttempt::First, || {
+        let mut decoded = adapter
+            .decode_hook("SessionStart", &payload, &frame_env)
+            .unwrap();
+        handle_lifecycle_hook(
+            &workspace,
+            &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
+            adapter,
+            &mut decoded,
+            &payload,
+            rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
+            &hooks_test_globals(),
+        )
+        .unwrap();
+    });
+
+    let snapshot = store.snapshot().unwrap();
+    let row = snapshot
+        .agents
+        .iter()
+        .find(|row| row.agent_id.as_str() == "codex-env-seed")
+        .expect("registered root row");
+    assert_eq!(
+        (row.model.as_deref(), row.effort.as_deref()),
+        (Some("gpt-named"), Some("xhigh"))
+    );
+}

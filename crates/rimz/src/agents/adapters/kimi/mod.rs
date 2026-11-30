@@ -335,6 +335,7 @@ fn kimi_observation(
     parsed: &payloads::KimiHookPayload,
     session_dir: Option<&Path>,
     ask_detail: Option<String>,
+    login_env: &BTreeMap<String, String>,
 ) -> Option<AgentLifecycleObservation> {
     if matches!(event_name, "SubagentStart" | "SubagentStop") {
         return None;
@@ -366,7 +367,7 @@ fn kimi_observation(
         && let Some(session_id) = parsed.session_id.as_deref()
     {
         observation.transcript_path =
-            wire::wire_path(session_id, parsed.cwd.as_deref().map(Path::new))
+            wire::wire_path(session_id, parsed.cwd.as_deref().map(Path::new), login_env)
                 .map(|path| path.to_string_lossy().into_owned());
     }
     Some(observation)
@@ -440,12 +441,17 @@ fn kimi_root_signal(
     }
 }
 
-fn kimi_final_message(event_name: &str, parsed: &payloads::KimiHookPayload) -> Option<String> {
+fn kimi_final_message(
+    event_name: &str,
+    parsed: &payloads::KimiHookPayload,
+    login_env: &BTreeMap<String, String>,
+) -> Option<String> {
     matches!(event_name, "Stop" | "StopFailure")
         .then(|| {
             let path = wire::wire_path(
                 parsed.session_id.as_deref()?,
                 parsed.cwd.as_deref().map(Path::new),
+                login_env,
             )?;
             let lines = std::fs::read_to_string(path).ok()?;
             transcript::latest_assistant(&lines)
@@ -511,7 +517,7 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
         &self,
         input: crate::agents::SubagentSpawnInput<'_>,
     ) -> Vec<AgentLifecycleObservation> {
-        wire::session_dir(input.parent_agent_id, None)
+        wire::session_dir(input.parent_agent_id, None, input.login_env)
             .map(|session| subagents::derive_at(&session, input.parent_agent_id))
             .unwrap_or_default()
     }
@@ -520,7 +526,7 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
         &self,
         event_name: &str,
         payload: &Value,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let parsed: payloads::KimiHookPayload = decode_or_default(payload);
         let ask = kimi_ask_kind(self, event_name, &parsed);
@@ -540,7 +546,7 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
             event_name,
             "Stop" | "StopFailure" | "Interrupt" | "TurnStarted"
         )
-        .then(|| wire::session_dir(parsed.session_id.as_deref()?, None))
+        .then(|| wire::session_dir(parsed.session_id.as_deref()?, None, login_env))
         .flatten();
         let observation = kimi_observation(
             self,
@@ -549,10 +555,11 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
             &parsed,
             session_dir.as_deref(),
             ask_detail,
+            login_env,
         );
         if let Some(observation) = observation {
             decoded.set_turn_error(kimi_turn_error(event_name, &parsed));
-            decoded.set_final_message(kimi_final_message(event_name, &parsed));
+            decoded.set_final_message(kimi_final_message(event_name, &parsed, login_env));
             decoded.attach_lifecycle(observation);
         }
         Ok(decoded)
@@ -587,9 +594,9 @@ impl crate::agents::capabilities::LaunchCapability for KimiAdapter {
 
     fn configured_identity(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> (Option<String>, Option<String>) {
-        (spend::configured_model(), None)
+        (spend::configured_model(login_env), None)
     }
 
     fn launch_command(&self, extra_args: &[String], prompt: Option<&str>) -> Option<Vec<String>> {
@@ -670,12 +677,12 @@ impl crate::agents::capabilities::SpendingCapability for KimiAdapter {
         &self,
         session_id: &str,
         prior_path: Option<&Path>,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Option<PathBuf> {
         if let Some(path) = prior_path.filter(|path| valid_main_wire(path, session_id)) {
             return Some(path.to_path_buf());
         }
-        wire::wire_path(session_id, None)
+        wire::wire_path(session_id, None, login_env)
     }
 
     fn parse_spend(
@@ -728,7 +735,8 @@ fn refresh_wire_path(
     let records = snapshot.tail_records();
     let attribution = wire::effective_attribution(records);
     let latest_usage = wire::latest_turn_usage(records);
-    let configured = spend::configured_model().map(|model| wire::normalize_model_alias(&model));
+    let configured =
+        spend::configured_model(ctx.login_env).map(|model| wire::normalize_model_alias(&model));
     let model_id = attribution
         .display_model()
         .or_else(|| ctx.model_hint.map(wire::normalize_model_alias))

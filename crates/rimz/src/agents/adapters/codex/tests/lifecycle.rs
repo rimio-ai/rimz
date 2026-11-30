@@ -1134,3 +1134,66 @@ fn post_tool_use_decode_hands_readers_the_kept_tool_output() {
     };
     assert_eq!(shell.tool_response, Some(json!({})));
 }
+
+#[test]
+fn launch_identity_and_decode_hook_read_passed_login_env() {
+    let mut homes = crate::agents::testkit::AccountHomes::new("CODEX_HOME");
+    homes.bind_path("RIMZ_CODEX_CONFIG", "config.toml");
+    homes.write_pair(
+        "config.toml",
+        "model = \"gpt-ambient\"\nmodel_reasoning_effort = \"low\"\n",
+        "model = \"gpt-named\"\nmodel_reasoning_effort = \"xhigh\"\n",
+    );
+    let named_root = homes.write_pair(
+        "sessions/2026/06/26/rollout-2026-06-26T00-00-00-sess-1.jsonl",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"sess-1\"}}\n",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"sess-1\",\"forked_from_id\":\"prev-named\"}}\n",
+    );
+    let named_child = homes.write_pair(
+        "sessions/2026/06/26/rollout-2026-06-26T00-00-01-child-1.jsonl",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"child-1\",\"thread_source\":\"subagent\",\"parent_thread_id\":\"sess-1\",\"agent_nickname\":\"Ambient\"}}\n",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"child-1\",\"thread_source\":\"subagent\",\"parent_thread_id\":\"sess-1\",\"agent_nickname\":\"Named\"}}\n",
+    );
+
+    assert_eq!(
+        CodexAdapter
+            .default_launch_model(&homes.named_env)
+            .as_deref(),
+        Some("gpt-named")
+    );
+    assert_eq!(
+        CodexAdapter.configured_identity(&homes.named_env),
+        (Some("gpt-named".to_owned()), Some("xhigh".to_owned()))
+    );
+
+    let root = CodexAdapter
+        .decode_hook(
+            "SessionStart",
+            &json!({ "session_id": "sess-1", "source": "compact" }),
+            &homes.named_env,
+        )
+        .unwrap();
+    let root_obs = root.lifecycle().unwrap();
+    assert_eq!(
+        root_obs.transcript_path.as_deref(),
+        Some(named_root.to_string_lossy().as_ref())
+    );
+    assert_eq!(root_obs.origin, Some(SessionOrigin::Forked));
+    assert_eq!(root_obs.compacted_from.as_deref(), Some("prev-named"));
+
+    let child = CodexAdapter
+        .decode_hook(
+            "SubagentStart",
+            &json!({ "session_id": "sess-1", "agent_id": "child-1" }),
+            &homes.named_env,
+        )
+        .unwrap();
+    let child_obs = child.lifecycle().unwrap();
+    assert_eq!(
+        child_obs.transcript_path.as_deref(),
+        Some(named_child.to_string_lossy().as_ref())
+    );
+    assert_eq!(child_obs.agent_name.as_deref(), Some("Named"));
+    assert_eq!(child_obs.launch.model.as_deref(), Some("gpt-named"));
+    assert_eq!(child_obs.launch.effort.as_deref(), Some("xhigh"));
+}

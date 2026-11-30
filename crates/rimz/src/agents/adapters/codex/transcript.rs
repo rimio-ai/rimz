@@ -226,8 +226,11 @@ fn code_mode_status(output: &Value) -> Option<&str> {
 /// Read a session's origin from the first rollout line. `None` means unknown:
 /// the rollout was absent, unreadable, malformed, or did not start with
 /// `session_meta`, so callers keep every session.
-pub fn session_origin(session_id: &str) -> Option<SessionOrigin> {
-    let path = find_session_transcript(session_id, &crate::agents::ambient_env())?;
+pub fn session_origin(
+    session_id: &str,
+    login_env: &std::collections::BTreeMap<String, String>,
+) -> Option<SessionOrigin> {
+    let path = find_session_transcript(session_id, login_env)?;
     let header = read_rollout_header(&path)?;
     Some(if header.forked_from_id.is_some() {
         SessionOrigin::Forked
@@ -237,8 +240,11 @@ pub fn session_origin(session_id: &str) -> Option<SessionOrigin> {
 }
 
 /// Read the predecessor id named by a forked Codex rollout.
-pub(super) fn session_forked_from(session_id: &str) -> Option<AgentSessionId> {
-    let path = find_session_transcript(session_id, &crate::agents::ambient_env())?;
+pub(super) fn session_forked_from(
+    session_id: &str,
+    login_env: &std::collections::BTreeMap<String, String>,
+) -> Option<AgentSessionId> {
+    let path = find_session_transcript(session_id, login_env)?;
     read_rollout_header(&path)?
         .forked_from_id
         .map(AgentSessionId::from)

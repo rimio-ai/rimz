@@ -517,8 +517,7 @@ impl crate::agents::capabilities::HookCapability for CursorAdapter {
         let Some(workspace) = input.parent_workspace else {
             return Vec::new();
         };
-        let Some(roots) = session::CursorRoots::resolve(&crate::agents::login::ambient_env())
-        else {
+        let Some(roots) = session::CursorRoots::resolve(input.login_env) else {
             return Vec::new();
         };
         self.derive_subagent_observations_under(&roots, workspace)

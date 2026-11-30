@@ -410,7 +410,7 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
         &self,
         event_name: &str,
         payload: &Value,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let parsed: payloads::CopilotHookPayload = decode_or_default(payload);
         let tools = parsed.normalized_tool_calls();
@@ -540,7 +540,8 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
                 .as_deref()
                 .and_then(|path| paths::validated_transcript_path(Path::new(path), session_id))
                 .or_else(|| {
-                    paths::session_transcript_path(session_id).filter(|path| path.is_file())
+                    paths::session_transcript_path(session_id, login_env)
+                        .filter(|path| path.is_file())
                 })
                 .map(|path| path.to_string_lossy().into_owned());
         }
@@ -583,7 +584,7 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
         let parent_transcript = input
             .parent_transcript_path
             .map(Path::to_path_buf)
-            .or_else(|| paths::session_transcript_path(parent_id.as_str()))?;
+            .or_else(|| paths::session_transcript_path(parent_id.as_str(), input.login_env))?;
         let correlated =
             subagent::correlate(&parent_transcript, parent_id.as_str(), child_id.as_str())?;
         Some(SubagentCorrelation {
@@ -596,10 +597,13 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
     }
 
     fn spawned_subagents(&self, input: SubagentSpawnInput<'_>) -> Vec<SpawnedSubagent> {
-        let Some(parent_transcript) = input
-            .parent_transcript_path
-            .map(Path::to_path_buf)
-            .or_else(|| paths::session_transcript_path(input.parent_agent_id.as_str()))
+        let Some(parent_transcript) =
+            input
+                .parent_transcript_path
+                .map(Path::to_path_buf)
+                .or_else(|| {
+                    paths::session_transcript_path(input.parent_agent_id.as_str(), input.login_env)
+                })
         else {
             return Vec::new();
         };
@@ -744,7 +748,7 @@ impl crate::agents::capabilities::SpendingCapability for CopilotAdapter {
         &self,
         session_id: &str,
         prior_path: Option<&Path>,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Option<PathBuf> {
         if let Some(path) = prior_path
             .and_then(|path| paths::validated_transcript_path(path, session_id))
@@ -752,7 +756,7 @@ impl crate::agents::capabilities::SpendingCapability for CopilotAdapter {
         {
             return Some(path);
         }
-        paths::session_transcript_path(session_id)
+        paths::session_transcript_path(session_id, login_env)
     }
 
     fn spending_sources(

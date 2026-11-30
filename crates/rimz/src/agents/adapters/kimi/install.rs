@@ -102,6 +102,17 @@ pub(super) fn config_path() -> Result<PathBuf> {
         .unwrap_or_else(|| super::wire::kimi_home().join("config.toml")))
 }
 
+pub(super) fn config_path_in(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    if let Some(path) = login_env
+        .get("RIMZ_KIMI_CONFIG")
+        .filter(|value| !value.is_empty())
+    {
+        return Some(PathBuf::from(path));
+    }
+    crate::agents::capabilities::LaunchCapability::config_home(&super::KimiAdapter, login_env)
+        .map(|home| home.join("config.toml"))
+}
+
 fn read_table(path: &Path) -> Result<toml::Table> {
     match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => Ok(toml::Table::new()),
