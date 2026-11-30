@@ -138,6 +138,7 @@ fn requested_pidless_pane_keeps_its_cached_binding_across_topology_frames() {
         diag: &crate::diag::DiagSink::disabled(),
         metrics: &mut history,
         sampled: false,
+        sample_clients: true,
         hibernated_panes: &requested,
         agent_panes: &HashSet::new(),
         native_tenants: &mut HashMap::new(),

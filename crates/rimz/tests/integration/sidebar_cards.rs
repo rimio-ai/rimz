@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::common::{
-    DeliveryRendezvous, Env, ScrubSessionEnvExt, trace_lines, write_path_shim, zellij_trace_shim,
+    DeliveryRendezvous, Env, ScrubSessionEnvExt, path_with_front, trace_lines, write_path_shim,
+    zellij_trace_shim,
 };
 
 fn closed_path(env: &Env) -> PathBuf {
@@ -912,15 +913,20 @@ fn close_tab_cancels_a_live_run_before_it_closes_the_tab() {
             .any(|line| line == "run-before-tab-close\tCanceled"),
         "the run was not cancelled before the tab close: {log:?}"
     );
-    // Each hosting read samples the clients once, as the tab's focus check does; the tab
-    // close's own stable-id lookup lists panes alone.
+    // Only the tab's focus check samples clients; neither hosting read does.
     let samples = log
         .iter()
         .take_while(|line| !line.contains("close-tab"))
         .filter(|line| line.contains("list-clients"))
         .count();
-    // The tab's focus check, the card read, and the read after the cancel.
-    assert_eq!(samples, 3, "{log:?}");
+    assert_eq!(samples, 1, "{log:?}");
+    // The focus check, the card read, the read after the cancel, and close-tab's lookup.
+    let listings = log
+        .iter()
+        .take_while(|line| !line.contains("close-tab"))
+        .filter(|line| line.contains("list-panes"))
+        .count();
+    assert_eq!(listings, 4, "{log:?}");
 }
 
 #[test]
@@ -1410,4 +1416,147 @@ fn reopen_failure_drops_only_the_failed_entry_and_next_reopen_reaches_older() {
     let args = std::fs::read_to_string(env.home_root.join("resume-args")).unwrap();
     assert_eq!(args.lines().last(), Some("@older"));
     assert_eq!(read_closed(&env), json!([]));
+}
+
+/// A fake `tmux` on PATH that logs each invocation to `tmux.log`, reads its rows from
+/// `tmux-panes.txt`, and drops closed panes or windows from that file.
+fn tmux_command(env: &Env, args: &[&str]) -> Command {
+    let bin = env.home_root.join("tmux-bin");
+    let log = env.home_root.join("tmux.log");
+    let panes = env.home_root.join("tmux-panes.txt");
+    let clients = env.home_root.join("tmux-clients.txt");
+    let session_name = session(env);
+    if !panes.exists() {
+        let rows = format!(
+            "{session_name},@1,%1,rimz-sidebar,,,,rimz-sidebar\n\
+             {session_name},@1,%7,claude\n\
+             {session_name},@1,%8,claude\n\
+             {session_name},@1,%10,sh\n\
+             {session_name},@2,%9,claude\n"
+        );
+        std::fs::write(&panes, rows).unwrap();
+    }
+    if !clients.exists() {
+        std::fs::write(&clients, "").unwrap();
+    }
+    write_path_shim(
+        &bin,
+        "tmux",
+        r#"while [ "$1" = -S ] || [ "$1" = -L ] || [ "$1" = -f ]; do shift 2; done
+if [ "$1" = -u ]; then shift; fi
+printf '%s\n' "$*" >> "$RIMZ_TEST_TMUX_LOG"
+case "$1" in
+  -V) printf 'tmux 3.8\n' ;;
+  list-sessions) printf '%s\n' "$RIMZ_TEST_TMUX_SESSION" ;;
+  list-clients) cat "$RIMZ_TEST_TMUX_CLIENTS" ;;
+  list-panes) cat "$RIMZ_TEST_TMUX_PANES" ;;
+  kill-pane)
+    target="$3"
+    grep -v ",$target," "$RIMZ_TEST_TMUX_PANES" > "$RIMZ_TEST_TMUX_PANES.tmp" || true
+    mv "$RIMZ_TEST_TMUX_PANES.tmp" "$RIMZ_TEST_TMUX_PANES"
+    ;;
+  kill-window)
+    target="$3"
+    win=$(awk -F, -v p="$target" '$3 == p { print $2; exit }' "$RIMZ_TEST_TMUX_PANES")
+    if [ -n "$win" ]; then
+      grep -v ",$win," "$RIMZ_TEST_TMUX_PANES" > "$RIMZ_TEST_TMUX_PANES.tmp" || true
+      mv "$RIMZ_TEST_TMUX_PANES.tmp" "$RIMZ_TEST_TMUX_PANES"
+    fi
+    ;;
+esac"#,
+    );
+    let mut cmd = env.rimz();
+    cmd.current_dir(&env.home_root)
+        .env("PATH", path_with_front(&bin))
+        .env("RIMZ_TEST_TMUX_LOG", log)
+        .env("RIMZ_TEST_TMUX_PANES", panes)
+        .env("RIMZ_TEST_TMUX_CLIENTS", clients)
+        .env("RIMZ_TEST_TMUX_SESSION", &session_name)
+        .args(["--mux", "tmux", "sidebar"])
+        .args(args)
+        .args(["--session-name", &session_name]);
+    cmd
+}
+
+/// Hosting reads take no client sample on either backend, while the host producer's frame
+/// read still samples clients.
+#[test]
+fn hosting_reads_sample_no_clients_on_either_backend_while_the_producer_still_does() {
+    // Zellij: hosting read (`close --from-pane`) samples no clients; producer (`snapshot`) does.
+    let zellij = Env::new();
+    zellij.record(&zellij.project_root);
+    tab_room_rows(&zellij, true);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let topology_path = zellij.runtime_paths().lane_path("pane-topology.json");
+    std::fs::create_dir_all(topology_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &topology_path,
+        serde_json::to_vec(&json!({
+            "session_name": session(&zellij),
+            "produced_at_ms": now_ms,
+            "panes": [
+                {"id": 10, "is_plugin": false, "stable_tab_id": 1, "tab_position": 0, "pane_command": "claude"},
+                {"id": 20, "is_plugin": false, "stable_tab_id": 2, "tab_position": 1, "pane_command": "claude"},
+            ],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = command(&zellij, &["close", "--from-pane", "zellij:terminal_10"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let log = trace_lines(&zellij.home_root.join("mux.log"));
+    let hosting_clients = log
+        .iter()
+        .filter(|line| line.contains("list-clients"))
+        .count();
+    assert_eq!(
+        hosting_clients, 0,
+        "zellij hosting read sampled clients: {log:?}"
+    );
+    let mut snap = command(&zellij, &["snapshot"]);
+    snap.current_dir(&zellij.project_root);
+    let output = snap.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = trace_lines(&zellij.home_root.join("mux.log"));
+    let producer_clients = log
+        .iter()
+        .filter(|line| line.contains("list-clients"))
+        .count();
+    assert!(
+        producer_clients >= 1,
+        "zellij producer must still sample clients: {log:?}"
+    );
+
+    // tmux: hosting read (`close --from-pane`) samples no clients; producer (`snapshot`) does.
+    let tmux = Env::new();
+    tmux.record(&tmux.project_root);
+    let output = tmux_command(&tmux, &["close", "--from-pane", "tmux:%10"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let log = trace_lines(&tmux.home_root.join("tmux.log"));
+    let hosting_clients = log
+        .iter()
+        .filter(|line| line.contains("list-clients"))
+        .count();
+    assert_eq!(
+        hosting_clients, 0,
+        "tmux hosting read sampled clients: {log:?}"
+    );
+    let output = tmux_command(&tmux, &["snapshot"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let log = trace_lines(&tmux.home_root.join("tmux.log"));
+    let producer_clients = log
+        .iter()
+        .filter(|line| line.contains("list-clients"))
+        .count();
+    assert!(
+        producer_clients >= 1,
+        "tmux producer must still sample clients: {log:?}"
+    );
 }
