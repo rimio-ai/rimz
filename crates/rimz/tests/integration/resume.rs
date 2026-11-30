@@ -68,6 +68,13 @@ fn registered(
 /// Plan a resume from the workspace's real audit rollup, the way `plan_room_resume`
 /// does, so the `AgentState` under test is whatever the fold actually produces.
 fn plan_from_rollup(h: &Harness) -> rimz::harness::resume::ResumePlan {
+    plan_from_rollup_with_profiles(h, &rimz::config::ProfilesConfig::default())
+}
+
+fn plan_from_rollup_with_profiles(
+    h: &Harness,
+    profiles: &rimz::config::ProfilesConfig,
+) -> rimz::harness::resume::ResumePlan {
     let projection = h
         .store
         .runtime_projection(rimz::RuntimeScope::Audit)
@@ -81,7 +88,7 @@ fn plan_from_rollup(h: &Harness) -> rimz::harness::resume::ResumePlan {
             workspace_id: &h.workspace_id,
             rimz_bin: Path::new("/bin/rimz"),
             runtime: h.store.runtime_paths(),
-            profiles: &rimz::config::ProfilesConfig::default(),
+            profiles,
             subagent_profiles: &rimz::config::ProfilesConfig::default(),
             selection: &rimz::config::Selection::default(),
             max: rimz::config::ResumeConfig::default().max,
@@ -153,6 +160,288 @@ fn recordless_resume_attach_preserves_mode_and_profile_replay() {
         .unwrap();
     let settings: serde_json::Value = serde_json::from_str(&settings[1]).unwrap();
     assert_eq!(settings["fastMode"], true);
+}
+
+#[test]
+fn bare_fallback_wrapper_attach_preserves_recorded_code_mode_across_resumes() {
+    let h = Harness::new();
+    let project_root = tempfile::tempdir().unwrap();
+    let mut observation = registered(
+        "saved-cm",
+        "triager",
+        "terminal_2",
+        &project_root.path().display().to_string(),
+        "main",
+    );
+    observation.launch.profile = Some("triager".to_owned());
+    observation.launch.isolation = Some(rimz::config::Isolation::Host);
+    observation.launch.record = Some(Box::new(rimz::agents::LaunchRecord {
+        model: Some("opus".to_owned()),
+        code_mode: Some(true),
+        ..Default::default()
+    }));
+    h.store
+        .append_event(&lifecycle(&h, "claude", "SessionStart", &observation))
+        .unwrap();
+
+    // First resume: profile `triager` is missing so plan_resume degrades to bare.
+    let first_plan = plan_from_rollup(&h);
+    assert_eq!(first_plan.tabs.len(), 1, "{first_plan:?}");
+    let first_argv = &single_column(&first_plan.tabs[0])[0];
+    let payload_path = first_argv
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+        .expect("exec request path");
+    let payload = std::fs::read_to_string(payload_path).expect("exec request contents");
+    let worktree = first_argv
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--worktree-path").then(|| Path::new(&pair[1])));
+    let envelope = rimz::harness::launch::decode_exec_envelope("claude", worktree, &payload)
+        .expect("decode exec envelope");
+
+    // Run the real exec wrapper planner (resolve_model + compile), not a direct attach bypass.
+    let machine = rimz::config::MachineConfig::default();
+    let initial_agents = h
+        .store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents;
+    let prepared = rimz::harness::launch_plan::prepare_exec(
+        envelope,
+        project_root.path(),
+        project_root.path(),
+        Path::new("/bin/rimz"),
+        &machine,
+        None,
+        &|| Ok(initial_agents.clone()),
+        |_, _| Ok(None),
+        None,
+    );
+    let (plan, _) = prepared
+        .outcome
+        .expect("wrapper prepare_exec succeeds on bare fallback");
+    assert_eq!(
+        (
+            plan.request.identity.params.code_mode,
+            plan.request
+                .identity
+                .params
+                .record
+                .as_deref()
+                .and_then(|r| r.code_mode),
+            plan.process()
+                .env
+                .get("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE")
+                .map(String::as_str),
+        ),
+        (Some(true), Some(true), Some("1")),
+        "first bare fallback must compile with code mode and keep it on the wrapper record"
+    );
+
+    // Wrapper attaches the pane with its resolved params (which overwrites state.record on fold).
+    h.store
+        .attach_agent_pane(
+            &AgentKind::new_unchecked("claude"),
+            &"saved-cm".into(),
+            Some(&"saved-cm".into()),
+            &Default::default(),
+            "rimz-test",
+            &PaneId::from_parts(MuxName::Zellij, "terminal_3"),
+            rimz::store::runtime::current_process_owner(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                "saved-cm",
+            ),
+            plan.request.identity.params.isolation,
+            Some(rimz::config::Isolation::Host),
+            Some(&plan.request.identity.params),
+        )
+        .unwrap();
+
+    // Folded state keeps code_mode, and a second bare-fallback resume resolves it again.
+    let projection = h
+        .store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap();
+    let row = projection.agents.first().unwrap();
+    assert_eq!(
+        row.record.as_deref().and_then(|r| r.code_mode),
+        Some(true),
+        "folded record after wrapper attach must keep code_mode: {:?}",
+        row.record
+    );
+    let second_posture = rimz::harness::resume::resolve_posture(
+        rimz::harness::resume::PostureRequest {
+            record: row.record.as_deref(),
+            profile: row.profile.as_deref(),
+            kind: &row.kind,
+            stamped_mode: row.mode,
+            stamped_tier: row.tier.as_deref(),
+        },
+        &rimz::config::ProfilesConfig::default(),
+        None,
+    );
+    assert!(second_posture.degraded.is_some());
+    assert_eq!(
+        (
+            second_posture.launch.code_mode,
+            second_posture
+                .launch
+                .record
+                .as_deref()
+                .and_then(|r| r.code_mode),
+        ),
+        (Some(true), Some(true))
+    );
+}
+
+#[test]
+fn keyless_record_stays_keyless_across_wrapper_attach_and_profile_revert() {
+    let profiles_with = |code_mode: bool| {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "triager".to_owned(),
+            toml::from_str(&format!("agent = \"claude\"\ncode-mode = {code_mode}")).unwrap(),
+        );
+        rimz::config::ProfilesConfig::from(map)
+    };
+    let profiles_off = profiles_with(false);
+    let profiles_on = profiles_with(true);
+
+    for (case, initial_record) in [
+        (
+            "keyless_record",
+            Some(Box::new(rimz::agents::LaunchRecord {
+                model: Some("opus".to_owned()),
+                code_mode: None,
+                ..Default::default()
+            })),
+        ),
+        ("no_record", None),
+    ] {
+        let h = Harness::new();
+        let project_root = tempfile::tempdir().unwrap();
+        let mut observation = registered(
+            "legacy-cm",
+            "triager",
+            "terminal_2",
+            &project_root.path().display().to_string(),
+            "main",
+        );
+        observation.launch.profile = Some("triager".to_owned());
+        observation.launch.isolation = Some(rimz::config::Isolation::Host);
+        observation.launch.record = initial_record;
+        h.store
+            .append_event(&lifecycle(&h, "claude", "SessionStart", &observation))
+            .unwrap();
+
+        // Resume once while the profile says code-mode: off through the real wrapper path.
+        let plan_off = plan_from_rollup_with_profiles(&h, &profiles_off);
+        assert_eq!(plan_off.tabs.len(), 1, "{case}: {plan_off:?}");
+        let argv = &single_column(&plan_off.tabs[0])[0];
+        let payload_path = argv
+            .windows(2)
+            .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+            .expect("exec request path");
+        let payload = std::fs::read_to_string(payload_path).expect("exec request contents");
+        let worktree = argv
+            .windows(2)
+            .find_map(|pair| (pair[0] == "--worktree-path").then(|| Path::new(&pair[1])));
+        let envelope = rimz::harness::launch::decode_exec_envelope("claude", worktree, &payload)
+            .expect("decode exec envelope");
+
+        let machine = rimz::config::MachineConfig::default();
+        let initial_agents = h
+            .store
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .unwrap()
+            .agents;
+        let prepared = rimz::harness::launch_plan::prepare_exec(
+            envelope,
+            project_root.path(),
+            project_root.path(),
+            Path::new("/bin/rimz"),
+            &machine,
+            None,
+            &|| Ok(initial_agents.clone()),
+            |_, _| Ok(None),
+            None,
+        );
+        let (plan, _) = prepared.outcome.expect("wrapper prepare_exec succeeds");
+        assert_eq!(
+            (
+                plan.request.identity.params.code_mode,
+                plan.request
+                    .identity
+                    .params
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.code_mode),
+                plan.process()
+                    .env
+                    .get("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE")
+                    .map(String::as_str),
+            ),
+            (Some(false), None, Some("0")),
+            "{case}: resuming a keyless session under an off profile must run off without pinning code_mode"
+        );
+
+        // Wrapper attaches the pane with its resolved params and folds the event log.
+        h.store
+            .attach_agent_pane(
+                &AgentKind::new_unchecked("claude"),
+                &"legacy-cm".into(),
+                Some(&"legacy-cm".into()),
+                &Default::default(),
+                "rimz-test",
+                &PaneId::from_parts(MuxName::Zellij, "terminal_3"),
+                rimz::store::runtime::current_process_owner(
+                    rimz::pane::RuntimeOwnerKind::Agent,
+                    "legacy-cm",
+                ),
+                plan.request.identity.params.isolation,
+                Some(rimz::config::Isolation::Host),
+                Some(&plan.request.identity.params),
+            )
+            .unwrap();
+
+        let projection = h
+            .store
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .unwrap();
+        let row = projection.agents.first().unwrap();
+        assert_eq!(
+            row.record.as_deref().and_then(|r| r.code_mode),
+            None,
+            "{case}: folded record after wrapper attach must stay keyless: {:?}",
+            row.record
+        );
+
+        // Restoring the profile to on recovers the session and still keeps the record keyless.
+        let reverted = rimz::harness::resume::resolve_posture(
+            rimz::harness::resume::PostureRequest {
+                record: row.record.as_deref(),
+                profile: row.profile.as_deref(),
+                kind: &row.kind,
+                stamped_mode: row.mode,
+                stamped_tier: row.tier.as_deref(),
+            },
+            &profiles_on,
+            None,
+        );
+        assert!(
+            reverted.degraded.is_none(),
+            "{case}: {:?}",
+            reverted.degraded
+        );
+        assert_eq!(
+            (
+                reverted.launch.code_mode,
+                reverted.launch.record.as_deref().and_then(|r| r.code_mode),
+            ),
+            (Some(true), None),
+            "{case}: restoring the profile to on must resolve on while keeping record keyless"
+        );
+    }
 }
 
 #[test]

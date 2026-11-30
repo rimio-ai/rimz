@@ -406,9 +406,9 @@ fn code_mode_on_warns_when_it_replaces_or_ignores_inherited_config() {
             (
                 Some(json!({"theme":"dark","experimental":{"full_codemode":true}})),
                 vec![
-                    "OPENCODE_CONFIG_CONTENT set experimental.full_codemode to false; the \
-                     profile's code-mode on replaced it with true for this launch; remove it \
-                     from the variable, or turn code-mode off in the profile"
+                    "OPENCODE_CONFIG_CONTENT set experimental.full_codemode to false; this \
+                     launch's effective code-mode on replaced it with true; remove it from the \
+                     variable, or change code-mode in the profile for new launches"
                         .to_owned()
                 ]
             ),
@@ -447,9 +447,9 @@ fn code_mode_off_forces_full_code_mode_off_over_inherited_config() {
             (
                 Some(json!({"theme":"dark","experimental":{"full_codemode":false}})),
                 vec![
-                    "OPENCODE_CONFIG_CONTENT set experimental.full_codemode to true; the \
-                     profile's code-mode off replaced it with false for this launch; remove it \
-                     from the variable, or turn code-mode on in the profile"
+                    "OPENCODE_CONFIG_CONTENT set experimental.full_codemode to true; this \
+                     launch's effective code-mode off replaced it with false; remove it from the \
+                     variable, or change code-mode in the profile for new launches"
                         .to_owned()
                 ]
             ),

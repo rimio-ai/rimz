@@ -2959,7 +2959,9 @@ pub(super) fn profile_cell_with_base_override(
 }
 
 /// The cell a relaunch of `name` starts under X and `selection`, which holds it to a resumed
-/// session's recorded engine when it carries one.
+/// session's recorded engine when it carries one. When `recorded_code_mode` is `Some`, it
+/// replaces the profile's code mode (and marks its source `TuningSource::Recorded`) before
+/// profile args render so argv, `LaunchParams::code_mode`, and `explain` agree.
 pub(super) fn profile_cell_for_replay(
     name: &str,
     profiles: &ProfilesConfig,
@@ -2967,8 +2969,9 @@ pub(super) fn profile_cell_for_replay(
     base_override: Option<&AgentOverride<'_>>,
     role: Option<&RoleBinding>,
     selection: &Selection,
+    recorded_code_mode: Option<bool>,
 ) -> Result<AgentCell> {
-    let resolved = resolve_profile_with_fallback(
+    let mut resolved = resolve_profile_with_fallback(
         name,
         profiles,
         fallback,
@@ -2978,6 +2981,10 @@ pub(super) fn profile_cell_for_replay(
         },
         role,
     )?;
+    if let Some(on) = recorded_code_mode {
+        resolved.code_mode = Some(on.into());
+        resolved.sources.code_mode = Some(TuningSource::Recorded);
+    }
     cell_from_profile(name, &resolved)
 }
 

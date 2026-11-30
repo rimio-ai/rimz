@@ -217,6 +217,113 @@ fn child_resume_resolves_recorded_agent_override_from_agents_table() {
 }
 
 #[test]
+fn child_resume_replays_recorded_code_mode_over_differing_profile() {
+    let codex_on = ["-c", "features.code_mode_only=true"];
+    let codex_off = [
+        "-c",
+        "features.code_mode=false",
+        "-c",
+        "features.code_mode_only=false",
+    ];
+    let has = |args: &[String], needle: &[&str]| {
+        args.windows(needle.len())
+            .any(|win| win.iter().zip(needle).all(|(a, b)| a == b))
+    };
+
+    let mut results = Vec::new();
+    for (profile_cm, recorded, want_launch, want_record) in [
+        ("off", Some(Some(true)), Some(true), Some(true)),
+        ("on", Some(Some(false)), Some(false), Some(false)),
+        ("off", Some(None), Some(false), None),
+        ("off", None, Some(false), None),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("subagents")).unwrap();
+        std::fs::write(
+            root.path().join("subagents/advisor.md"),
+            format!("---\ndescription: Advisor\nagent: codex\ncode-mode: {profile_cm}\n---\n"),
+        )
+        .unwrap();
+        let machine = crate::config::MachineConfig::parse_text(
+            &root.path().join("config.toml"),
+            "",
+            root.path(),
+        )
+        .unwrap();
+        let launch =
+            crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
+        let mut child = AgentState::stub("codex", "child", crate::agents::AgentStatus::Success);
+        child.profile = Some("advisor".into());
+        child.parent_agent_id = Some("parent".into());
+        child.parent_agent_kind = Some(crate::ids::AgentKind::new_unchecked("claude"));
+        child.launch_depth = Some(1);
+        child.record = recorded.map(|code_mode| {
+            Box::new(crate::agents::LaunchRecord {
+                code_mode,
+                ..Default::default()
+            })
+        });
+
+        let posture = child_posture(&child, &launch);
+        assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+        let run = RunRecord::new(
+            crate::ids::WorkspaceId::from_project_root(root.path()),
+            child.kind.clone(),
+            crate::agents::PermissionMode::Auto,
+            "task".to_owned(),
+            root.path().to_path_buf(),
+        );
+        let req = resume_request(
+            &child,
+            &run,
+            &posture,
+            ExecAction::Resume {
+                session_id: child.agent_id.to_string(),
+                extra_args: Vec::new(),
+            },
+            None,
+            None,
+        );
+        let ExecAction::Resume { extra_args, .. } = &req.action else {
+            panic!("expected Resume action");
+        };
+        results.push((
+            (profile_cm, recorded),
+            (
+                posture.launch.code_mode,
+                posture.launch.record.as_deref().and_then(|r| r.code_mode),
+                req.identity.params.code_mode,
+                req.identity
+                    .params
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.code_mode),
+                has(extra_args, &codex_on),
+                has(extra_args, &codex_off),
+            ),
+            (
+                want_launch,
+                want_record,
+                want_launch,
+                want_record,
+                want_launch == Some(true),
+                want_launch == Some(false),
+            ),
+        ));
+    }
+    assert_eq!(
+        results
+            .iter()
+            .map(|(k, got, _)| (*k, *got))
+            .collect::<Vec<_>>(),
+        results
+            .iter()
+            .map(|(k, _, want)| (*k, *want))
+            .collect::<Vec<_>>(),
+    );
+}
+
+#[test]
 fn a_limit_failure_refuses_until_its_recorded_refill_on_the_same_login_when_no_window_reads_spent()
 {
     use crate::store::run::{LimitFailure, LimitFailureCause};

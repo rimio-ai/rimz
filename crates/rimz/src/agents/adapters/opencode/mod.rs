@@ -830,11 +830,11 @@ fn edit_core_config(
             .pointer(FULL_CODE_MODE)
             .filter(|prior| **prior != Value::Bool(on))
         {
-            let (state, other) = if on { ("on", "off") } else { ("off", "on") };
+            let state = if on { "on" } else { "off" };
             warnings.push(format!(
-                "OPENCODE_CONFIG_CONTENT set experimental.full_codemode to {prior}; the profile's \
-                 code-mode {state} replaced it with {on} for this launch; remove it from the \
-                 variable, or turn code-mode {other} in the profile"
+                "OPENCODE_CONFIG_CONTENT set experimental.full_codemode to {prior}; this launch's \
+                 effective code-mode {state} replaced it with {on}; remove it from the variable, \
+                 or change code-mode in the profile for new launches"
             ));
         }
         // parse_inline_config admitted experimental only as an object or absent.

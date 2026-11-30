@@ -1816,7 +1816,7 @@ pub fn finalize_launch_layout(
 ) -> std::result::Result<Vec<LaunchFinalizeWarning>, LaunchFinalizeError> {
     let mut warnings = Vec::new();
     for cell in layout.agent_cells_mut() {
-        finalize_agent_cell(cell, options, &mut warnings)?;
+        finalize_agent_cell(cell, options, false, &mut warnings)?;
         if let Some(stamp) = cell.launch.tier.as_ref().filter(|stamp| stamp.moved()) {
             warnings.push(LaunchFinalizeWarning::TierMoved {
                 profile: cell
@@ -1853,6 +1853,7 @@ pub fn finalize_launch_layout(
 pub(super) fn finalize_agent_cell(
     cell: &mut AgentCell,
     options: LaunchFinalizeOptions<'_>,
+    is_resume: bool,
     warnings: &mut Vec<LaunchFinalizeWarning>,
 ) -> std::result::Result<(), LaunchFinalizeError> {
     let mut preset = options.preset.clone();
@@ -2020,6 +2021,14 @@ pub(super) fn finalize_agent_cell(
                 .and_then(|record| record.agent.clone())
         }),
         fast: cell.launch.fast,
+        code_mode: if is_resume {
+            cell.launch
+                .record
+                .as_ref()
+                .and_then(|record| record.code_mode)
+        } else {
+            cell.launch.code_mode
+        },
         auto_compact: cell
             .auto_compact
             .as_deref()
@@ -2063,10 +2072,13 @@ pub(super) fn normalize_cell_preset(
     }
     if adapter.spec().launch.presets.code_mode
         == crate::agents::definition::CodeModeSwitch::Unsupported
-        && let Some(on) = cell.launch.code_mode.take()
-        && on
     {
-        skipped.push(crate::agents::definition::SkippedPresetField::CodeMode);
+        if cell.launch.code_mode.take() == Some(true) {
+            skipped.push(crate::agents::definition::SkippedPresetField::CodeMode);
+        }
+        if let Some(record) = &mut cell.launch.record {
+            record.code_mode = None;
+        }
     }
     cell.auto_compact = enforced_auto_compact.or(preset.auto_compact);
     cell.launch.effort = preset.effort;
