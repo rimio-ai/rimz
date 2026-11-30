@@ -113,6 +113,10 @@ fn ambient_session_keys() -> impl Iterator<Item = String> {
 /// point child profile output at the null device: several fixtures intentionally
 /// SIGKILL long-lived child `rimz` processes, and a half-written `.profraw`
 /// poisons the merge even though the test process itself exited cleanly.
+///
+/// A change here also runs `cargo xtask test -P journey` and `-P live`,
+/// which `gate` does not run (docs/contributing/integration-tests.md,
+/// Live backend and journey tests).
 pub trait ScrubSessionEnvExt {
     fn scrub_session_env(&mut self) -> &mut Self;
 }
