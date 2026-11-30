@@ -14,7 +14,7 @@ expression: screen
 ▌  Workflow language redesign plan     ▐
 ▌  ▣ ╸───────────────────────────  1.0%▐
 ▌  ▤ 0                                 ▐
-▌  ▷ 6                        2 running▐
+▌  ▷ 7            2 running  ✓ done (1)▐
 ▌    ⣾ coder · type the workflow     1h▐
 ▌    ? team forge#lane… · ◉ Build   50m▐
 ▌    ▷ writer · document the lane reade▐

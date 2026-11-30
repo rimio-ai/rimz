@@ -123,8 +123,8 @@ pub(crate) enum Component {
     SubagentHeader,
     /// The `▸ +N done` / `+M more` line that pages a card's finished delegation entries.
     DelegationPager,
-    /// The dimmed `✓ done (N)` count on a delegation section's title while nothing is in
-    /// flight.
+    /// The dimmed `✓ done (N)` count on a delegation section's title whenever at least one
+    /// finished entry exists.
     DelegationDone,
     /// A paneless subagent entry that cannot be reopened (provider-native, or a launched child
     /// whose recorded session cannot resume).
@@ -153,7 +153,7 @@ pub(crate) enum Component {
     BookingWaiting,
     /// The `–` lead of a fired booking with nothing it launched alive.
     BookingEnded,
-    /// The `⚠` segment of the section line and the lead of a booking that needs a fix.
+    /// The `⚠` segment of the delegation title and the lead of a booking that needs a fix.
     BookingFix,
     /// An agent entry's profile word (`coder`, or `agent` with none known) when no provider
     /// brand applies (awaited agents, booked launches, and kindless launched solos).

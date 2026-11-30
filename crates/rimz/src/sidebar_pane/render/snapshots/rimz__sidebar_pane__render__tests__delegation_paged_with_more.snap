@@ -14,7 +14,7 @@ expression: screen
 ▌  build feature                                     ▐
 ▌  ▢ ────────────────────────────────────  0.0%      ▐
 ▌  ▤ 0                                               ▐
-▌  ⧉ subagents                            ✓ done (22)▐
+▌  ⧉ subagents (22)                       ✓ done (22)▐
 ▌    ✓ worker-22 · task p22                          ▐
 ▌    ! worker-21 · task p21                          ▐
 ▌    ✓ worker-20 · task p20                          ▐

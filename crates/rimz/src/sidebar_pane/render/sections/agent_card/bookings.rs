@@ -1,10 +1,12 @@
-//! Booked launches on an agent card: the `▷ booked (N)` half of the section line over the
-//! unfinished bookings, the booked line a resting card keeps while its plan is unfinished,
-//! and one entry per booking. The rows arrive in draw order with their bands, so this
-//! module adds no ordering or health rule, and an entry takes `⚠` exactly when the loop
-//! gave it a reason; which entries list is the section's paging rule. Only the `⚠` segment
-//! of the section line takes the warning tone. A fired entry with a live pane targets that
-//! pane on each of its lines; every other entry selects the card.
+//! Booked launches on an agent card: the shared `title_line` layout for both the
+//! delegation title (where `▷ booked (N)` counts every booking while the `⚠` fix segment
+//! and right-side summaries read unfinished bookings) and the stand-alone booked line a
+//! resting shape without a delegation slot keeps while its plan is unfinished, plus one
+//! entry per booking. The rows arrive in draw order with their bands, so this module adds
+//! no ordering or health rule, and an entry takes `⚠` exactly when the loop gave it a
+//! reason; which entries list is the section's paging rule. Only the `⚠` segment of the
+//! title takes the warning tone. A fired entry with a live pane targets that pane on each
+//! of its lines; every other entry selects the card.
 
 use crate::store::snapshot::{
     BookingBand, BookingBlocker, BookingFire, BookingPr, BookingSibling, BookingStarts,
@@ -40,23 +42,14 @@ pub(super) fn fire(booking: &SidebarBooking) -> Option<&BookingFire> {
     }
 }
 
-/// The width the `▷ booked (N)` half takes with its long label, plus the least of its `⚠`
-/// segment that still lands (`least_fix`) after the seam.
-pub(super) fn booked_width(ctx: &RowCtx<'_>, agent: &AgentCard) -> usize {
-    let theme = ctx.theme;
-    let fix = fix_segment(ctx, agent).map_or(0, |fix| {
-        text_width(&value_seam(theme)) + least_fix(theme, &fix)
-    });
-    text_width(theme.glyph(GlyphRole::CardBooked)) + text_width(&long_label(agent)) + fix
-}
-
 /// The least of a `⚠` segment that still lands: the glyph, its space, a cell of the words
 /// and the ellipsis, or the whole segment when it is shorter.
 fn least_fix(theme: &Theme, fix: &str) -> usize {
     text_width(fix).min(text_width(theme.glyph(GlyphRole::ChromeAlert)) + 3)
 }
 
-/// The bookings not finished: what the `▷ booked (N)` half counts and its `⚠` segment names.
+/// The bookings not finished: what the stand-alone booked line counts, what the `⚠`
+/// segment names, and what `open_plan` checks.
 fn unfinished(agent: &AgentCard) -> impl Iterator<Item = &SidebarBooking> {
     agent
         .bookings
@@ -64,74 +57,132 @@ fn unfinished(agent: &AgentCard) -> impl Iterator<Item = &SidebarBooking> {
         .filter(|booking| !booking.is_finished())
 }
 
-fn long_label(agent: &AgentCard) -> String {
-    format!(" booked ({})", unfinished(agent).count())
-}
-
-/// Finish a section line whose leading halves are `left` and whose cost is `cost`:
-/// the `▷ booked (N)` half, long when `long`, its `⚠` segment, and the right-side
-/// summary. The summary gives way first (`N running`, then the next entry's reading,
-/// then `K ended, no PR` shortens), then the cost, and the `⚠` segment clips its reason
-/// but keeps its glyph and a cell of its words.
-pub(super) fn finish_line(
+/// Lay out a delegation title or stand-alone booked line: `halves(true)` at `Tier::L2` when
+/// the long halves fit beside the full `⚠` segment, the widest unfinished booking summary,
+/// optional `✓ done (N)`, and subagent cost, else `halves(false)`; then any unfinished
+/// booking's `⚠` fix segment and, pinned right, the widest unfinished booking summary
+/// fitting beside the full `⚠` segment, `done_mark`, and `cost`. As width narrows: long
+/// labels shorten together first, the booking summary steps down and drops (`N running`,
+/// then the next entry's reading, then `K ended, no PR` shortens), the `⚠` reason clips to
+/// its glyph and a cell, the cost drops, `done_mark` drops, the `⚠` segment drops once it
+/// cannot keep its glyph and a cell, and last the halves trim at the pane edge.
+pub(super) fn title_line(
     ctx: &RowCtx<'_>,
     agent: &AgentCard,
-    mut left: Vec<Span<'static>>,
+    halves: impl Fn(bool) -> Vec<Span<'static>>,
+    done_mark: Option<Span<'static>>,
     cost: Vec<Span<'static>>,
-    long: bool,
 ) -> Line<'static> {
     let theme = ctx.theme;
     let width = content_width(ctx.width);
-    let label = if long {
-        long_label(agent)
-    } else {
-        format!(" {}", unfinished(agent).count())
-    };
-    left.extend([
-        Span::styled(
-            theme.glyph(GlyphRole::CardBooked).to_owned(),
-            theme.styled(Component::BookedHeader, Modifier::empty()),
-        ),
-        Span::styled(label, theme.body()),
-    ]);
     let fix = fix_segment(ctx, agent);
     let fix_seam = if fix.is_some() {
         text_width(&value_seam(theme))
     } else {
         0
     };
-    let fixed = spans_width(&left) + fix_seam;
-    let fits = |right: &[Span<'static>], fix: usize| fixed + fix + 1 + spans_width(right) <= width;
-    let fix_width = fix.as_deref().map_or(0, text_width);
-    let right = summaries(ctx, agent)
+    let fix_full = fix.as_deref().map_or(0, text_width);
+    let fix_least = fix.as_deref().map_or(0, |fix| least_fix(theme, fix));
+    let right_room = |right: &[Span<'static>]| {
+        if right.is_empty() {
+            0
+        } else {
+            1 + spans_width(right)
+        }
+    };
+
+    let base_right = join_title_right(None, done_mark.as_ref(), &cost);
+    let summary_rights: Vec<_> = summaries(ctx, agent)
         .into_iter()
-        .map(|summary| join_right(theme, summary, &cost))
-        .chain([cost.clone()])
-        .find(|right| fits(right, fix_width))
-        .unwrap_or_else(|| match fix.as_deref() {
-            Some(fix) if !fits(&cost, least_fix(theme, fix)) => Vec::new(),
-            _ => cost,
+        .map(|summary| {
+            join_title_right(
+                Some(Span::styled(summary, theme.muted())),
+                done_mark.as_ref(),
+                &cost,
+            )
+        })
+        .collect();
+    let widest_right = summary_rights.first().unwrap_or(&base_right);
+    let mut left = if ctx.tier == Tier::L2 {
+        let long_halves = halves(true);
+        if spans_width(&long_halves) + fix_seam + fix_full + right_room(widest_right) <= width {
+            long_halves
+        } else {
+            halves(false)
+        }
+    } else {
+        halves(false)
+    };
+
+    let fixed = spans_width(&left) + fix_seam;
+    let fits =
+        |right: &[Span<'static>], fix_width: usize| fixed + fix_width + right_room(right) <= width;
+    let done_only = join_title_right(None, done_mark.as_ref(), &[]);
+    let right = summary_rights
+        .into_iter()
+        .chain([base_right.clone()])
+        .find(|right| fits(right, fix_full))
+        .unwrap_or_else(|| {
+            if fits(&base_right, fix_least) {
+                base_right
+            } else if !done_only.is_empty() && fits(&done_only, fix_least) {
+                done_only
+            } else {
+                Vec::new()
+            }
         });
+
     if let Some(fix) = fix {
-        let room = width
-            .saturating_sub(fixed + usize::from(!right.is_empty()) + spans_width(&right))
-            .max(1);
-        left.push(Span::styled(value_seam(theme), theme.muted()));
-        left.push(Span::styled(
-            ellipsize(&fix, room),
-            theme.styled(Component::BookingFix, Modifier::empty()),
-        ));
+        let room = width.saturating_sub(fixed + right_room(&right));
+        if room >= fix_least {
+            left.push(Span::styled(value_seam(theme), theme.muted()));
+            left.push(Span::styled(
+                ellipsize(&fix, room),
+                theme.styled(Component::BookingFix, Modifier::empty()),
+            ));
+        }
     }
     pin_right(left, right, width)
 }
 
-fn join_right(theme: &Theme, summary: String, cost: &[Span<'static>]) -> Vec<Span<'static>> {
-    let mut right = vec![Span::styled(summary, theme.muted())];
+/// Join the right-side clusters of a title line in order: optional booking summary,
+/// optional `✓ done (N)`, and optional subagent cost, separated by two spaces.
+fn join_title_right(
+    summary: Option<Span<'static>>,
+    done_mark: Option<&Span<'static>>,
+    cost: &[Span<'static>],
+) -> Vec<Span<'static>> {
+    let mut right = Vec::new();
+    if let Some(summary) = summary {
+        right.push(summary);
+    }
+    if let Some(done_mark) = done_mark {
+        if !right.is_empty() {
+            right.push(Span::raw("  "));
+        }
+        right.push(done_mark.clone());
+    }
     if !cost.is_empty() {
-        right.push(Span::raw(" "));
+        if !right.is_empty() {
+            right.push(Span::raw("  "));
+        }
         right.extend(cost.iter().cloned());
     }
     right
+}
+
+/// The stand-alone `▷ booked (N)` line for a card shape without a `Delegation` slot
+/// (stale, fresh, or compact unselected) while `open_plan` holds: unfinished count only,
+/// its `⚠` segment, and the right-side summary, with no done mark or subagent cost.
+pub(super) fn booked_line(ctx: &RowCtx<'_>, agent: &AgentCard) -> Line<'static> {
+    let count = unfinished(agent).count();
+    title_line(
+        ctx,
+        agent,
+        |long| title_halves(ctx.theme, 0, 0, 0, count, long),
+        None,
+        Vec::new(),
+    )
 }
 
 /// `⚠ <task>: <reason>` for one unfinished entry needing a fix, `⚠ N need a fix` for more;

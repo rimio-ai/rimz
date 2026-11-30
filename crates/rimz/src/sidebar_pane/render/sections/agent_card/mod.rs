@@ -152,8 +152,9 @@ pub(super) fn has_finished(agent: &AgentCard) -> bool {
     bands::has_finished(&agent.sub_agents, &agent.launched, &agent.bookings)
 }
 
-/// Whether the card holds an entry its section line counts: a current-round subagent or
-/// launched entry, a wait, or an unfinished booking.
+/// Whether the card holds a current-round entry (a current-round subagent or launched
+/// entry, an open wait, or an unfinished booking), which keeps the delegation title drawn
+/// at rest and gates unasked done-pile paging.
 pub(super) fn has_current_round(agent: &AgentCard, now: jiff::Timestamp) -> bool {
     wait_count(agent, now) > 0
         || bands::has_current_round(&agent.sub_agents, &agent.launched, &agent.bookings)
@@ -381,13 +382,13 @@ pub(super) fn row_lines(
                 CardSlot::Cache => inner.extend(cache_line(ctx, row).map(CardLine::from)),
                 CardSlot::Delegation => {
                     // With the current round empty, a card its selection or density opens
-                    // keeps the done title while a pin closes the section, so the title
-                    // can reopen it.
+                    // keeps the delegation title while a pin closes the section, so the
+                    // title can reopen it.
                     let titled = expanded.delegation
                         || expanded.reach.opens_card()
                         || ctx.card_density == CardDensityMode::Expanded;
-                    let line = delegation_line(ctx, agent)
-                        .or_else(|| titled.then(|| done_title(ctx, agent)).flatten());
+                    let show = has_current_round(agent, ctx.now) || (titled && has_finished(agent));
+                    let line = show.then(|| delegation_title(ctx, agent)).flatten();
                     inner.extend(line.map(|line| CardLine {
                         line,
                         target: Some(HitTarget::ToggleDelegation {
@@ -397,13 +398,7 @@ pub(super) fn row_lines(
                     }));
                 }
                 CardSlot::Booked => inner.push(CardLine {
-                    line: bookings::finish_line(
-                        ctx,
-                        agent,
-                        vec![Span::raw("  ")],
-                        Vec::new(),
-                        ctx.tier == Tier::L2,
-                    ),
+                    line: bookings::booked_line(ctx, agent),
                     target: Some(HitTarget::ToggleDelegation {
                         row: row.id.clone(),
                         open: !expanded.delegation,
@@ -608,7 +603,7 @@ fn message_mark_spans(ctx: &RowCtx<'_>, row: &SidebarRow, mut width: usize) -> V
 }
 
 /// The known cost of every subagent on the card, of any turn, running or finished, as the
-/// section line and the done title pin it right; empty below half a cent.
+/// delegation title pins it right; empty below half a cent.
 fn subagents_cost(theme: &Theme, agent: &AgentCard) -> Vec<Span<'static>> {
     agent
         .sub_agents
@@ -626,180 +621,91 @@ fn subagents_cost(theme: &Theme, agent: &AgentCard) -> Vec<Span<'static>> {
         .unwrap_or_default()
 }
 
-/// The standing delegation line names each kind present in the current round, with its
-/// count: every subagent of the current round (working or finished), armed waits with
-/// background shells, every launched entry of the current round, and the booked half last
-/// over the unfinished bookings, with the cost of every subagent pinned right. It reads no
-/// selection or section state, so opening the card only appends entries. `None` while the
-/// current round is empty.
-fn delegation_line(ctx: &RowCtx<'_>, agent: &AgentCard) -> Option<Line<'static>> {
-    let children = agent.current_sub_agents().count();
-    let wait_count = wait_count(agent, ctx.now);
-    let launched = agent
-        .launched
-        .iter()
-        .filter(|entry| !entry.prior_turn)
-        .count();
-    let booked = bookings::open_plan(agent);
-    if children == 0 && wait_count == 0 && launched == 0 && !booked {
+/// The delegation section's title in every state: the card's total subagents, total
+/// launched entries, open waits, and total bookings, in that order (each omitted at zero),
+/// any unfinished booking's `⚠` fix segment, and, pinned right, any unfinished booking
+/// summary, the dimmed `✓ done (N)` count over finished entries when above zero, and every
+/// subagent's known cost. It reads no selection or section state, so opening a card only
+/// appends entries. `None` when every count is zero.
+fn delegation_title(ctx: &RowCtx<'_>, agent: &AgentCard) -> Option<Line<'static>> {
+    let children = agent.sub_agents.len();
+    let launched = agent.launched.len();
+    let waits = wait_count(agent, ctx.now);
+    let booked = agent.bookings.len();
+    if children == 0 && launched == 0 && waits == 0 && booked == 0 {
         return None;
     }
-    let width = content_width(ctx.width);
     let theme = ctx.theme;
-    let right = subagents_cost(theme, agent);
-    let halves = |long: bool| delegation_halves(ctx, children, wait_count, launched, long);
-    let leading = children > 0 || wait_count > 0 || launched > 0;
-    // With launched entries or bookings on the line, the labels take their short forms
-    // before the line trims, so the `⚠` segment always lands beside the cost.
-    let long = ctx.tier == Tier::L2
-        && ((!booked && launched == 0) || {
-            let booked_width = if !booked {
-                0
-            } else if leading {
-                text_width(&value_seam(ctx.theme)) + bookings::booked_width(ctx, agent)
-            } else {
-                bookings::booked_width(ctx, agent)
-            };
-            let cost = if right.is_empty() {
-                0
-            } else {
-                1 + spans_width(&right)
-            };
-            spans_width(&halves(true)) + booked_width + cost <= width
-        });
-    let mut left = halves(long);
-    if !booked {
-        return Some(pin_right(left, right, width));
-    }
-    if leading {
-        left.push(Span::styled(value_seam(theme), theme.muted()));
-    }
-    Some(bookings::finish_line(ctx, agent, left, right, long))
-}
-
-/// The section's title while the current round is empty: the kinds its finished entries hold, in
-/// the line's order and uncounted, long at the long tier where the title fits, and the
-/// dimmed `✓ done (N)` pinned right, followed by the subagents' cost when one is known.
-/// The kinds shorten to their glyphs, then drop, then the cost drops, before the done count
-/// loses a cell. `None` without a finished entry.
-fn done_title(ctx: &RowCtx<'_>, agent: &AgentCard) -> Option<Line<'static>> {
     let done = bands::finished_count(&agent.sub_agents, &agent.launched, &agent.bookings);
-    if done == 0 {
-        return None;
-    }
-    let theme = ctx.theme;
-    let width = content_width(ctx.width);
-    let present = bands::finished_kinds(&agent.sub_agents, &agent.launched, &agent.bookings);
-    let kinds = |long: bool| {
-        let mut spans = vec![Span::raw("  ")];
-        let headers = [
-            (
-                GlyphRole::CardSubagents,
-                Component::SubagentHeader,
-                " subagents",
-            ),
-            (
-                GlyphRole::CardLaunched,
-                Component::LaunchedHeader,
-                " launched",
-            ),
-            (GlyphRole::CardBooked, Component::BookedHeader, " booked"),
-        ];
-        for (_, (glyph, component, label)) in present
-            .into_iter()
-            .zip(headers)
-            .filter(|(present, _)| *present)
-        {
-            if spans.len() > 1 {
-                spans.push(if long {
-                    Span::styled(value_seam(theme), theme.muted())
-                } else {
-                    Span::raw(" ")
-                });
-            }
-            spans.push(Span::styled(
-                theme.glyph(glyph).to_owned(),
-                theme.styled(component, Modifier::empty()),
-            ));
-            if long {
-                spans.push(Span::styled(label, theme.body()));
-            }
-        }
-        spans
-    };
-    let mark = vec![Span::styled(
-        format!("{} done ({done})", theme.glyph(GlyphRole::StatusDone)),
-        theme.styled(Component::DelegationDone, Modifier::empty()),
-    )];
+    let done_mark = (done > 0).then(|| {
+        Span::styled(
+            format!("{} done ({done})", theme.glyph(GlyphRole::StatusDone)),
+            theme.styled(Component::DelegationDone, Modifier::empty()),
+        )
+    });
     let cost = subagents_cost(theme, agent);
-    let priced = if cost.is_empty() {
-        mark.clone()
-    } else {
-        [mark.clone(), vec![Span::raw("  ")], cost].concat()
-    };
-    let fits = |(left, right): &(Vec<Span<'static>>, Vec<Span<'static>>)| {
-        spans_width(left) + usize::from(!left.is_empty()) + spans_width(right) <= width
-    };
-    let (left, right) = [true, false]
-        .into_iter()
-        .filter(|long| !long || ctx.tier == Tier::L2)
-        .map(|long| (kinds(long), priced.clone()))
-        .chain([(Vec::new(), priced.clone()), (Vec::new(), mark.clone())])
-        .find(fits)
-        .unwrap_or((Vec::new(), mark));
-    Some(pin_right(left, right, width))
+    Some(bookings::title_line(
+        ctx,
+        agent,
+        |long| title_halves(theme, children, launched, waits, booked, long),
+        done_mark,
+        cost,
+    ))
 }
 
-/// The subagents, waits and launched halves of the section line, with long labels when
-/// `long`. A count of 0 draws no half.
-fn delegation_halves(
-    ctx: &RowCtx<'_>,
+/// The subagents, launched, waits, and booked halves of the delegation title, with long
+/// labels when `long`. A count of 0 draws no half.
+fn title_halves(
+    theme: &Theme,
     children: usize,
-    wait_count: usize,
     launched: usize,
+    waits: usize,
+    booked: usize,
     long: bool,
 ) -> Vec<Span<'static>> {
-    let theme = ctx.theme;
-    let subagents_label = if long {
-        format!(" subagents ({children})")
-    } else {
-        format!(" {children}")
-    };
-    let waits_label = if long {
-        format!(" waits ({wait_count})")
-    } else {
-        format!(" {wait_count}")
-    };
     let mut left = vec![Span::raw("  ")];
-    // The `⧉` marker wears the violet of the delegation/meta family (the
-    // compacting head, the `⇅ rc` flag); the label text reads at the soft
-    // middle weight like the children below it.
-    if children > 0 {
-        left.extend([
-            Span::styled(
-                theme.glyph(GlyphRole::CardSubagents).to_owned(),
-                theme.styled(Component::SubagentHeader, Modifier::empty()),
-            ),
-            Span::styled(subagents_label, theme.body()),
-        ]);
-    }
-    if wait_count > 0 {
-        if children > 0 {
+    // The header glyphs wear the violet of the delegation/meta family; the label text
+    // reads at the soft middle weight like the entries below it.
+    let kinds = [
+        (
+            children,
+            GlyphRole::CardSubagents,
+            Component::SubagentHeader,
+            "subagents",
+        ),
+        (
+            launched,
+            GlyphRole::CardLaunched,
+            Component::LaunchedHeader,
+            "launched",
+        ),
+        (waits, GlyphRole::CardWaits, Component::WaitHeader, "waits"),
+        (
+            booked,
+            GlyphRole::CardBooked,
+            Component::BookedHeader,
+            "booked",
+        ),
+    ];
+    for (count, glyph, component, name) in kinds {
+        if count == 0 {
+            continue;
+        }
+        if left.len() > 1 {
             left.push(Span::styled(value_seam(theme), theme.muted()));
         }
+        let label = if long {
+            format!(" {name} ({count})")
+        } else {
+            format!(" {count}")
+        };
         left.extend([
             Span::styled(
-                theme.glyph(GlyphRole::CardWaits).to_owned(),
-                theme.styled(Component::WaitHeader, Modifier::empty()),
+                theme.glyph(glyph).to_owned(),
+                theme.styled(component, Modifier::empty()),
             ),
-            Span::styled(waits_label, theme.body()),
+            Span::styled(label, theme.body()),
         ]);
-    }
-    if launched > 0 {
-        if children > 0 || wait_count > 0 {
-            left.push(Span::styled(value_seam(theme), theme.muted()));
-        }
-        left.extend(launched::launched_half(theme, launched, long));
     }
     left
 }

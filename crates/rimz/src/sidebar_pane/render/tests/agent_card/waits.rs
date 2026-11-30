@@ -1163,18 +1163,30 @@ fn pending_waits_line_counts_armed_waits() {
         "a command wait carries its command on line 2 and the finished child stays one line"
     );
 
-    for width in [24, 30, 36, 45, 46] {
+    for (width, expected_left, expected_right) in [
+        (23, "▌  ⧉ 1 · ⧖ 2", ""),
+        (24, "▌  ⧉ 1 · ⧖ 2", "✓ done (1)"),
+        (30, "▌  ⧉ 1 · ⧖ 2", "✓ done (1)"),
+        (31, "▌  ⧉ 1 · ⧖ 2", "✓ done (1)  $0.42"),
+        (46, "▌  ⧉ 1 · ⧖ 2", "✓ done (1)  $0.42"),
+        (50, "▌  ⧉ 1 · ⧖ 2", "✓ done (1)  $0.42"),
+        (51, "▌  ⧉ subagents (1) · ⧖ waits (2)", "✓ done (1)  $0.42"),
+    ] {
         let narrow = group_lines_at_width(&snapshot, &theme, 0, width);
         let narrow_text = line_texts(&narrow);
         let line = narrow_text[selected_stats].strip_suffix('▐').unwrap();
-        let counts = line.strip_suffix("$0.42").unwrap_or(line).trim_end();
-        let expected = if width < 46 {
-            "▌  ⧉ 1 · ⧖ 2"
+        let trimmed = line.trim_end();
+        if expected_right.is_empty() {
+            assert_eq!(trimmed, expected_left, "pane width {width}: {line:?}");
         } else {
-            "▌  ⧉ subagents (1) · ⧖ waits (2)"
-        };
-        assert_eq!(counts, expected, "pane width {width}");
-        assert!(line.ends_with(" $0.42"), "pane width {width}: {line}");
+            let left = trimmed
+                .strip_suffix(expected_right)
+                .unwrap_or_else(|| {
+                    panic!("pane width {width}: missing {expected_right:?} in {line:?}")
+                })
+                .trim_end();
+            assert_eq!(left, expected_left, "pane width {width}: {line:?}");
+        }
         assert_eq!(narrow[selected_stats].width(), width);
         let collapsed = line_texts(&group_lines_at_width(&snapshot, &theme, usize::MAX, width));
         assert_eq!(
@@ -1245,8 +1257,8 @@ fn pending_waits_line_counts_armed_waits() {
     );
     assert!(!cleared.iter().any(|line| line.contains("⧖")));
 
-    // Once that child belongs to an earlier round, the done title names its kind and keeps
-    // its cost.
+    // Once that child belongs to an earlier round, the opened card keeps its total count,
+    // done mark, and cost.
     std::sync::Arc::make_mut(
         &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
     )[0]
@@ -1256,7 +1268,7 @@ fn pending_waits_line_counts_armed_waits() {
         .prior_turn = true;
     let cleared = line_texts(&group_lines_paged(&snapshot, &theme, 0));
     assert!(
-        cleared[stats].contains("  ⧉ subagents ")
+        cleared[stats].contains("  ⧉ subagents (1) ")
             && cleared[stats]
                 .trim_end_matches('▐')
                 .ends_with("✓ done (1)  $0.42"),
@@ -1265,7 +1277,7 @@ fn pending_waits_line_counts_armed_waits() {
     );
     let narrow = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 36));
     assert!(
-        narrow[stats].starts_with("▌  ⧉ ")
+        narrow[stats].starts_with("▌  ⧉ 1 ")
             && narrow[stats]
                 .trim_end_matches('▐')
                 .ends_with("✓ done (1)  $0.42")

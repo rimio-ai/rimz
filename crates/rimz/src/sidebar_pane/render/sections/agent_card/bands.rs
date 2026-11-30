@@ -64,27 +64,15 @@ pub(super) fn finished_child(child: &SidebarSubAgent) -> bool {
     child.prior_turn || sub_agent_finished(child)
 }
 
-/// Which of a card's `children`, `launched` and `bookings` hold a finished entry, in that
-/// order.
-pub(super) fn finished_kinds(
-    children: &[SidebarSubAgent],
-    launched: &[SidebarLaunched],
-    bookings: &[SidebarBooking],
-) -> [bool; 3] {
-    [
-        children.iter().any(finished_child),
-        launched.iter().any(SidebarLaunched::is_finished),
-        bookings.iter().any(SidebarBooking::is_finished),
-    ]
-}
-
 /// Whether a card's `children`, `launched` or `bookings` hold a finished entry.
 pub(super) fn has_finished(
     children: &[SidebarSubAgent],
     launched: &[SidebarLaunched],
     bookings: &[SidebarBooking],
 ) -> bool {
-    finished_kinds(children, launched, bookings).contains(&true)
+    children.iter().any(finished_child)
+        || launched.iter().any(SidebarLaunched::is_finished)
+        || bookings.iter().any(SidebarBooking::is_finished)
 }
 
 /// How many of a card's `children`, `launched` and `bookings` are finished: the done

@@ -1832,7 +1832,7 @@ fn the_pager_pages_from_the_painted_count_when_a_child_starts_before_the_input()
                 Some(render::EntryCursor::DelegationPage)
             );
         }
-        // The paint lists the first page under the done title, with nothing in flight.
+        // The paint lists the first page under the delegation title, with nothing in flight.
         rig.state.pane.dirty = true;
         let now = rig.state.pane.clock.now();
         rig.state.paint_now(&mut rig.terminal, now).unwrap();

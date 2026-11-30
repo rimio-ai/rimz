@@ -1,10 +1,11 @@
-//! Launched peers on an agent card: the `▶ launched (N)` half of the section line and one
-//! single-line entry per agent or team the card's agent launched directly. A live entry
-//! reads an agent's card text or a team's board stage and targets its pane; a starting
-//! entry reads `starting` in the headline position; a finished entry pins its pull request
-//! reading when read (`no PR` included), else its frozen runtime. A closed reopenable solo
-//! agent keeps its verdict mark and name tone, mutes its text, and reopens on click or
-//! `Enter`; a closed team or non-reopenable agent draws dimmed and inert.
+//! Launched peers on an agent card: one single-line entry per agent or team the card's
+//! agent launched directly (counted in total on the delegation title's `▶ launched (N)`
+//! half). A live entry reads an agent's card text or a team's board stage and targets its
+//! pane; a starting entry reads `starting` in the headline position; a finished entry
+//! pins its pull request reading when read (`no PR` included), else its frozen runtime. A
+//! closed reopenable solo agent keeps its verdict mark and name tone, mutes its text, and
+//! reopens on click or `Enter`; a closed team or non-reopenable agent draws dimmed and
+//! inert.
 
 use crate::store::snapshot::{BookingStarts, LaunchedVerdict, SidebarLaunched};
 
@@ -17,22 +18,6 @@ pub(super) fn launched_in_motion(entry: &SidebarLaunched) -> bool {
         .live
         .as_ref()
         .is_some_and(|live| live.status == AgentStatus::Running)
-}
-
-/// The `▶ launched (N)` half, `▶ N` unless `long`.
-pub(super) fn launched_half(theme: &Theme, count: usize, long: bool) -> [Span<'static>; 2] {
-    let label = if long {
-        format!(" launched ({count})")
-    } else {
-        format!(" {count}")
-    };
-    [
-        Span::styled(
-            theme.glyph(GlyphRole::CardLaunched).to_owned(),
-            theme.styled(Component::LaunchedHeader, Modifier::empty()),
-        ),
-        Span::styled(label, theme.body()),
-    ]
 }
 
 pub(super) fn launched_cursor(launched: &SidebarLaunched) -> Option<EntryCursor> {
