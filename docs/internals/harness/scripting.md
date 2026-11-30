@@ -164,7 +164,7 @@ A wrapper that fails before or while supervising the provider settles in one pla
 
 ## Parked runs
 
-A clean turn end does not complete a run while its session is still owed a harness wake, or a prompt a person or an agent sent it. `harness::owed::owed_wake` decides that, and the hook calls it only for a root `Completed` disposition, before the fold takes the run's workspace lock. A read error logs and counts as nothing owed. The signal classifier stays pure, and failures and cancellation are never held open.
+A clean turn end does not complete a run while its session is still owed a harness wake, or a prompt a person or an agent sent it. `harness::owed::owed_wake` decides that, and the hook calls it only for a root `Completed` disposition, before the fold takes the run's workspace lock. Any reflex that asks an agent to end its turn registers its remaining work in `owed.rs`, or a supervised run completes at that turn end. A read error logs and counts as nothing owed. The signal classifier stays pure, and failures and cancellation are never held open.
 
 | `OwedWake` | Owed when |
 | --- | --- |
