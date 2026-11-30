@@ -402,6 +402,12 @@ pub fn cancel(state: &StatePaths, id: &WorkflowRunId) -> Result<()> {
     Ok(())
 }
 
+/// Whether `resume` would admit `record` right now (ended other than done, with no launch or owed
+/// command alive). Read-only; `resume` calls the same predicate.
+pub fn can_resume(state: &StatePaths, record: &Record) -> bool {
+    engine::can_resume(record, &WorkflowRoom::new(state, &record.id))
+}
+
 /// Run the ended run `id` again from the first call that must run, in this process.
 pub fn resume(
     state: &StatePaths,

@@ -810,3 +810,1008 @@ fn seen_launches_reports_asking_for_live_agents_leaders_and_follower_seats() {
         "asking follower seat"
     );
 }
+
+fn test_room_store(dir: &Path) -> (StatePaths, RuntimePaths, Store, PathBuf) {
+    let project_root = dir.join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let state = StatePaths::for_project_root_under(&project_root, dir).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let store = Store::open(state.clone(), runtime.clone()).unwrap();
+    let record = crate::workspace::record::WorkspaceRecord {
+        layout: crate::disk::paths::WORKSPACE_LAYOUT,
+        workspace_id: state.workspace_id.clone(),
+        project_root: project_root.clone(),
+        worktree_root: Some(project_root.clone()),
+        session_name: "test-session".to_owned(),
+        root_class: crate::workspace::RootClass::Repo,
+        rimz_bin: None,
+        rimz_build: None,
+        pins: Default::default(),
+        remote_control_off: Default::default(),
+        agent_shell: None,
+        terminal_path: None,
+        skipped: Vec::new(),
+        updated_at: Timestamp::now(),
+    };
+    crate::workspace::record::write(&state, &record).unwrap();
+    (state, runtime, store, project_root)
+}
+
+#[test]
+fn step_facts_records_agent_metadata_timeout_states_heartbeats_and_live_children() {
+    use crate::agents::{AgentLifecycleObservation, AskKind, LaunchParams, LifecycleSignal};
+    use crate::ids::{AgentKind, AgentSessionId, AskId};
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use crate::store::workflow_run::{
+        TimeoutAgentState, TimeoutChildKind, TimeoutChildStop, TimeoutSnapshot,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, runtime, store, checkout) = test_room_store(dir.path());
+    let wf_id = WorkflowRunId::new();
+    let room = WorkflowRoom::new(&state, &wf_id);
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+    let ts = |secs: i64| t0 + jiff::SignedDuration::from_secs(secs);
+
+    let append_at = |mut env: EventEnvelope, at: Timestamp| {
+        env.timestamp = at;
+        store.append_event(&env).unwrap();
+    };
+
+    // 1) Never-registered pin (no RunRecord): NotRegistered on timeout, empty on settle.
+    let missing_pin = Pin {
+        run: wf_id.clone(),
+        step: 1,
+        attempt: 0,
+    };
+    let missing_settle = room.step_facts(BlockName::Agent, &missing_pin, false);
+    assert_eq!(missing_settle.agent, None);
+    assert_eq!(missing_settle.at_timeout, None);
+    let missing_timeout = room.step_facts(BlockName::Agent, &missing_pin, true);
+    assert_eq!(missing_timeout.agent, None);
+    assert_eq!(
+        missing_timeout.at_timeout,
+        Some(TimeoutSnapshot::not_registered())
+    );
+
+    // 2) Agent at rest with heartbeat + one live subagent child and one ended child.
+    let root_kind = AgentKind::new_unchecked("antigravity");
+    let root_launch = AgentSessionId::from("launch_root_1");
+    let root_session = AgentSessionId::from("sess-root-1");
+    let pin_rest = Pin {
+        run: wf_id.clone(),
+        step: 2,
+        attempt: 1,
+    };
+    let mut root_run = RunRecord::new(
+        state.workspace_id.clone(),
+        root_kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "sweep".to_owned(),
+        checkout.clone(),
+    );
+    root_run.launch_id = Some(root_launch.clone());
+    root_run.agent_id = Some(root_session.clone());
+    root_run.agent_name = Some("bold-pillar".to_owned());
+    root_run.transcript_path = Some("/tmp/root.jsonl".to_owned());
+    root_run.workflow_step = Some(pin_rest.clone());
+    crate::harness::run::create(&state, &root_run).unwrap();
+
+    append_at(
+        EventEnvelope::agent_launched(
+            state.workspace_id.clone(),
+            "test-session",
+            &root_kind,
+            AgentLaunchPayload {
+                agent_id: root_session.clone(),
+                launch_id: Some(root_launch.clone()),
+                system_prompt_digest: None,
+                agent_name: "bold-pillar".to_owned(),
+                agent_name_explicit: false,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: Some(root_run.run_id.clone()),
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(checkout.display().to_string()),
+                worktree_branch: None,
+                prompt: Some("sweep".to_owned()),
+                description: None,
+            },
+        ),
+        ts(10),
+    );
+    let mut reg =
+        AgentLifecycleObservation::new(Some(root_session.clone()), LifecycleSignal::Registered);
+    reg.launch_id = Some(root_launch.clone());
+    reg.transcript_path = Some("/tmp/root.jsonl".to_owned());
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            root_kind.as_str(),
+            "SessionStart",
+            &reg,
+        ),
+        ts(12),
+    );
+    let mut started = AgentLifecycleObservation::new(
+        Some(root_session.clone()),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    started.launch_id = Some(root_launch.clone());
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            root_kind.as_str(),
+            "UserPromptSubmit",
+            &started,
+        ),
+        ts(15),
+    );
+    let mut stopped = AgentLifecycleObservation::new(
+        Some(root_session.clone()),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    stopped.launch_id = Some(root_launch.clone());
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            root_kind.as_str(),
+            "Stop",
+            &stopped,
+        ),
+        ts(60),
+    );
+
+    // Live subagent child of root_launch.
+    let child_kind = AgentKind::new_unchecked("codex");
+    let child_launch = AgentSessionId::from("launch_child_1");
+    let child_session = AgentSessionId::from("sess-child-1");
+    let mut child_run = RunRecord::new(
+        state.workspace_id.clone(),
+        child_kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "Run the full gate on HEAD.".to_owned(),
+        checkout.clone(),
+    );
+    child_run.launch_id = Some(child_launch.clone());
+    child_run.agent_id = Some(child_session.clone());
+    child_run.agent_name = Some("simple-cable".to_owned());
+    child_run.transcript_path = Some("/tmp/child.jsonl".to_owned());
+    child_run.subagent = true;
+    child_run.started_at = ts(55);
+    crate::harness::run::create(&state, &child_run).unwrap();
+
+    let child_params = LaunchParams {
+        parent_agent_id: Some(root_launch.clone()),
+        parent_agent_kind: Some(root_kind.clone()),
+        launch_depth: Some(1),
+        profile: Some("gatekeeper".to_owned()),
+        profile_scope: Some(crate::config::effective::ProfileScope::Subagents),
+        ..Default::default()
+    };
+    append_at(
+        EventEnvelope::agent_launched(
+            state.workspace_id.clone(),
+            "test-session",
+            &child_kind,
+            AgentLaunchPayload {
+                agent_id: child_session.clone(),
+                launch_id: Some(child_launch.clone()),
+                system_prompt_digest: None,
+                agent_name: "simple-cable".to_owned(),
+                agent_name_explicit: false,
+                launch: child_params,
+                state: AgentLaunchState::Bound,
+                run_id: Some(child_run.run_id.clone()),
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(checkout.display().to_string()),
+                worktree_branch: None,
+                prompt: Some("Run the full gate on HEAD.".to_owned()),
+                description: Some("Run the full gate on HEAD.".to_owned()),
+            },
+        ),
+        ts(56),
+    );
+    let mut child_turn = AgentLifecycleObservation::new(
+        Some(child_session.clone()),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    child_turn.launch_id = Some(child_launch.clone());
+    child_turn.transcript_path = Some("/tmp/child.jsonl".to_owned());
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            child_kind.as_str(),
+            "UserPromptSubmit",
+            &child_turn,
+        ),
+        ts(58),
+    );
+    // Activity heartbeat advances child's last_activity to ts(95).
+    crate::agent_activity::touch(
+        &runtime,
+        child_kind.as_str(),
+        child_session.as_str(),
+        crate::agent_activity::ToolRun::Reset,
+        true,
+        ts(95),
+    )
+    .unwrap();
+
+    // Ended child of root_launch: must be excluded from at_timeout.children.
+    let ended_child_session = AgentSessionId::from("sess-child-ended");
+    let ended_params = LaunchParams {
+        parent_agent_id: Some(root_launch.clone()),
+        parent_agent_kind: Some(root_kind.clone()),
+        launch_depth: Some(1),
+        ..Default::default()
+    };
+    append_at(
+        EventEnvelope::agent_launched(
+            state.workspace_id.clone(),
+            "test-session",
+            &child_kind,
+            AgentLaunchPayload {
+                agent_id: ended_child_session.clone(),
+                launch_id: Some("launch_child_ended".into()),
+                system_prompt_digest: None,
+                agent_name: "old-child".to_owned(),
+                agent_name_explicit: false,
+                launch: ended_params,
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(checkout.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ),
+        ts(20),
+    );
+    let ended_obs =
+        AgentLifecycleObservation::new(Some(ended_child_session.clone()), LifecycleSignal::Ended);
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            child_kind.as_str(),
+            "SessionEnd",
+            &ended_obs,
+        ),
+        ts(40),
+    );
+
+    let settle = room.step_facts(BlockName::Agent, &pin_rest, false);
+    assert_eq!(settle.at_timeout, None);
+    let agent = settle.agent.expect("agent facts present");
+    assert_eq!(agent.handle.as_deref(), Some("@bold-pillar"));
+    assert_eq!(agent.provider, "antigravity");
+    assert_eq!(agent.session.as_deref(), Some("sess-root-1"));
+    assert_eq!(agent.run.as_deref(), Some(root_run.run_id.as_str()));
+    assert_eq!(agent.transcript.as_deref(), Some("/tmp/root.jsonl"));
+
+    let timed_out = room.step_facts(BlockName::Agent, &pin_rest, true);
+    let snap = timed_out.at_timeout.expect("timeout snapshot present");
+    assert_eq!(snap.agent.state, TimeoutAgentState::AtRest);
+    assert_eq!(snap.agent.since, Some(ts(60)));
+    assert_eq!(snap.agent.last_activity, Some(ts(60)));
+    assert_eq!(snap.agent.ask, None);
+    assert_eq!(snap.children.len(), 1, "{:#?}", snap.children);
+    let kid = &snap.children[0];
+    assert_eq!(kid.handle.as_deref(), Some("@simple-cable"));
+    assert_eq!(kid.kind, TimeoutChildKind::Subagent);
+    assert_eq!(kid.profile.as_deref(), Some("gatekeeper"));
+    assert_eq!(kid.provider, "codex");
+    assert_eq!(kid.session.as_deref(), Some("sess-child-1"));
+    assert_eq!(kid.run.as_deref(), Some(child_run.run_id.as_str()));
+    assert_eq!(kid.transcript.as_deref(), Some("/tmp/child.jsonl"));
+    assert_eq!(kid.started, Some(ts(55)));
+    assert_eq!(kid.state, TimeoutAgentState::MidTurn);
+    assert_eq!(kid.last_activity, Some(ts(95)));
+    assert_eq!(kid.task.as_deref(), Some("Run the full gate on HEAD."));
+    assert_eq!(kid.stop, TimeoutChildStop::WithParent);
+
+    // 3) Mid-turn and AskingUser states on a second agent step.
+    let ask_kind = AgentKind::new_unchecked("claude");
+    let ask_launch = AgentSessionId::from("launch_ask_1");
+    let ask_session = AgentSessionId::from("sess-ask-1");
+    let pin_ask = Pin {
+        run: wf_id.clone(),
+        step: 3,
+        attempt: 1,
+    };
+    let mut ask_run = RunRecord::new(
+        state.workspace_id.clone(),
+        ask_kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "ask".to_owned(),
+        checkout.clone(),
+    );
+    ask_run.launch_id = Some(ask_launch.clone());
+    ask_run.agent_id = Some(ask_session.clone());
+    ask_run.agent_name = Some("calm-oak".to_owned());
+    ask_run.workflow_step = Some(pin_ask.clone());
+    crate::harness::run::create(&state, &ask_run).unwrap();
+
+    append_at(
+        EventEnvelope::agent_launched(
+            state.workspace_id.clone(),
+            "test-session",
+            &ask_kind,
+            AgentLaunchPayload {
+                agent_id: ask_session.clone(),
+                launch_id: Some(ask_launch.clone()),
+                system_prompt_digest: None,
+                agent_name: "calm-oak".to_owned(),
+                agent_name_explicit: false,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: Some(ask_run.run_id.clone()),
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(checkout.display().to_string()),
+                worktree_branch: None,
+                prompt: Some("ask".to_owned()),
+                description: None,
+            },
+        ),
+        ts(100),
+    );
+    let mut ask_start = AgentLifecycleObservation::new(
+        Some(ask_session.clone()),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    ask_start.launch_id = Some(ask_launch.clone());
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            ask_kind.as_str(),
+            "UserPromptSubmit",
+            &ask_start,
+        ),
+        ts(105),
+    );
+    let mid = room
+        .step_facts(BlockName::Agent, &pin_ask, true)
+        .at_timeout
+        .unwrap();
+    assert_eq!(mid.agent.state, TimeoutAgentState::MidTurn);
+    assert_eq!(mid.agent.since, Some(ts(105)));
+
+    let mut asking = AgentLifecycleObservation::new(
+        Some(ask_session.clone()),
+        LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: AskKind::Question,
+            ask_id: Some(AskId::new()),
+            detail: Some("Ship now?".to_owned()),
+            native_key: None,
+        },
+    );
+    asking.launch_id = Some(ask_launch.clone());
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            ask_kind.as_str(),
+            "AskUserQuestion",
+            &asking,
+        ),
+        ts(120),
+    );
+    let waiting = room
+        .step_facts(BlockName::Agent, &pin_ask, true)
+        .at_timeout
+        .unwrap();
+    assert_eq!(waiting.agent.state, TimeoutAgentState::AskingUser);
+    assert_eq!(waiting.agent.since, Some(ts(120)));
+    assert_eq!(waiting.agent.ask.as_deref(), Some("Ship now?"));
+
+    // 4) Provisional launch row -> state Unknown, session None (never provisional),
+    // and never pairs a stale transcript_path from another session.
+    let prov_launch = AgentSessionId::from("launch_provisional_1");
+    let pin_prov = Pin {
+        run: wf_id.clone(),
+        step: 4,
+        attempt: 1,
+    };
+    let mut prov_run = RunRecord::new(
+        state.workspace_id.clone(),
+        ask_kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "prov".to_owned(),
+        checkout.clone(),
+    );
+    prov_run.launch_id = Some(prov_launch.clone());
+    prov_run.agent_id = Some(prov_launch.clone());
+    prov_run.agent_name = Some("shy-pine".to_owned());
+    prov_run.transcript_path = Some("/tmp/stale.jsonl".to_owned());
+    prov_run.workflow_step = Some(pin_prov.clone());
+    crate::harness::run::create(&state, &prov_run).unwrap();
+
+    append_at(
+        EventEnvelope::agent_launched(
+            state.workspace_id.clone(),
+            "test-session",
+            &ask_kind,
+            AgentLaunchPayload {
+                agent_id: prov_launch.clone(),
+                launch_id: Some(prov_launch.clone()),
+                system_prompt_digest: None,
+                agent_name: "shy-pine".to_owned(),
+                agent_name_explicit: false,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: Some(prov_run.run_id.clone()),
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(checkout.display().to_string()),
+                worktree_branch: None,
+                prompt: Some("prov".to_owned()),
+                description: None,
+            },
+        ),
+        ts(130),
+    );
+    let prov = room.step_facts(BlockName::Agent, &pin_prov, true);
+    assert_eq!(prov.agent.as_ref().and_then(|a| a.session.as_deref()), None);
+    assert_eq!(
+        prov.agent.as_ref().and_then(|a| a.transcript.as_deref()),
+        None
+    );
+    assert_eq!(
+        prov.at_timeout.as_ref().map(|s| s.agent.state),
+        Some(TimeoutAgentState::Unknown)
+    );
+}
+
+#[test]
+fn step_facts_records_team_seats_including_ended_and_non_done_board_stage() {
+    use crate::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
+    use crate::ids::{AgentKind, AgentSessionId};
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _runtime, store, checkout) = test_room_store(dir.path());
+    let wf_id = WorkflowRunId::new();
+    let room = WorkflowRoom::new(&state, &wf_id);
+    let t0 = Timestamp::from_second(1_700_001_000).unwrap();
+    let ts = |secs: i64| t0 + jiff::SignedDuration::from_secs(secs);
+
+    let append_at = |mut env: EventEnvelope, at: Timestamp| {
+        env.timestamp = at;
+        store.append_event(&env).unwrap();
+    };
+    let launch_seat = |kind: &str,
+                       session: &str,
+                       launch: &str,
+                       name: &str,
+                       role: &str,
+                       ordinal: u32,
+                       at: Timestamp| {
+        let params = LaunchParams {
+            team: Some("spot".to_owned()),
+            role: Some(role.to_owned()),
+            launch_ordinal: Some(ordinal),
+            ..Default::default()
+        };
+        append_at(
+            EventEnvelope::agent_launched(
+                state.workspace_id.clone(),
+                "test-session",
+                &AgentKind::new_unchecked(kind),
+                AgentLaunchPayload {
+                    agent_id: AgentSessionId::from(session),
+                    launch_id: Some(AgentSessionId::from(launch)),
+                    system_prompt_digest: None,
+                    agent_name: name.to_owned(),
+                    agent_name_explicit: false,
+                    launch: params,
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(checkout.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ),
+            at,
+        );
+    };
+
+    // Earlier sequential cohort in the same lane/team BEFORE step_opened (ts(50)): excluded!
+    launch_seat(
+        "claude",
+        "sess-old",
+        "launch_old",
+        "old-lead",
+        "coder",
+        0,
+        ts(10),
+    );
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            "claude",
+            "SessionEnd",
+            &AgentLifecycleObservation::new(
+                Some(AgentSessionId::from("sess-old")),
+                LifecycleSignal::Ended,
+            ),
+        ),
+        ts(20),
+    );
+
+    // Current cohort started at/after step_opened = ts(50).
+    let step_opened = ts(50);
+    let pin = Pin {
+        run: wf_id.clone(),
+        step: 5,
+        attempt: 1,
+    };
+    let mut leader_run = RunRecord::new(
+        state.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
+        "build".to_owned(),
+        checkout.clone(),
+    );
+    leader_run.started_at = step_opened;
+    leader_run.lifecycle = RunLifecycle::Session;
+    leader_run.launch_id = Some("launch_lead".into());
+    leader_run.agent_id = Some("sess-lead".into());
+    leader_run.agent_name = Some("glad-hazel".to_owned());
+    leader_run.workflow_step = Some(pin.clone());
+    crate::harness::run::create(&state, &leader_run).unwrap();
+
+    launch_seat(
+        "claude",
+        "sess-lead",
+        "launch_lead",
+        "glad-hazel",
+        "coder",
+        0,
+        ts(55),
+    );
+    launch_seat(
+        "codex",
+        "sess-rev",
+        "launch_rev",
+        "steady-quill",
+        "reviewer",
+        1,
+        ts(56),
+    );
+    // End the reviewer seat before settle: must STILL appear in seats!
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            "codex",
+            "SessionEnd",
+            &AgentLifecycleObservation::new(
+                Some(AgentSessionId::from("sess-rev")),
+                LifecycleSignal::Ended,
+            ),
+        ),
+        ts(80),
+    );
+
+    // Board is at a non-Done stage ("Build").
+    let board = crate::harness::scratch::board_path(&checkout);
+    std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+    std::fs::write(&board, "# Board\n\nStage: Build (@coder)\n").unwrap();
+
+    // WorkflowRoom::board still returns None for non-Done stage.
+    assert_eq!(room.board(&pin), None);
+
+    let facts = room.step_facts(BlockName::Team, &pin, false);
+    assert_eq!(facts.board.as_deref(), Some("Build"));
+    assert_eq!(
+        facts.agent.as_ref().and_then(|a| a.handle.as_deref()),
+        Some("@glad-hazel")
+    );
+    assert_eq!(facts.seats.len(), 2, "{:#?}", facts.seats);
+    assert!(facts.seats[0].leader);
+    assert_eq!(facts.seats[0].handle.as_deref(), Some("@glad-hazel"));
+    assert_eq!(facts.seats[0].name.as_deref(), Some("glad-hazel"));
+    assert_eq!(facts.seats[0].role.as_deref(), Some("coder"));
+    assert_eq!(facts.seats[0].provider, "claude");
+    assert_eq!(facts.seats[0].session.as_deref(), Some("sess-lead"));
+    assert_eq!(
+        facts.seats[0].run.as_deref(),
+        Some(leader_run.run_id.as_str())
+    );
+    assert!(!facts.seats[1].leader);
+    assert_eq!(facts.seats[1].handle.as_deref(), Some("@steady-quill"));
+    assert_eq!(facts.seats[1].name.as_deref(), Some("steady-quill"));
+    assert_eq!(facts.seats[1].role.as_deref(), Some("reviewer"));
+    assert_eq!(facts.seats[1].provider, "codex");
+    assert_eq!(facts.seats[1].session.as_deref(), Some("sess-rev"));
+    assert_eq!(facts.seats[1].run, None);
+}
+
+#[test]
+fn workflow_start_can_resume_reflects_live_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _runtime, _store, checkout) = test_room_store(dir.path());
+    let mut record = Record::sample(WorkflowRunId::new(), &checkout);
+
+    // Running -> false.
+    assert!(!crate::launcher::workflow_start::can_resume(
+        &state, &record
+    ));
+
+    // Ended failed with no live launches/commands -> true.
+    record.ended = Some(crate::store::workflow_run::Ended {
+        ending: Ending::Failed {
+            reason: "boom".to_owned(),
+            step: Some(1),
+            failure: None,
+        },
+        at: Timestamp::now(),
+        open: Vec::new(),
+    });
+    assert!(crate::launcher::workflow_start::can_resume(&state, &record));
+
+    // Ended done -> false.
+    record.ended.as_mut().unwrap().ending = Ending::Done {
+        result: serde_json::json!(1),
+    };
+    assert!(!crate::launcher::workflow_start::can_resume(
+        &state, &record
+    ));
+}
+
+#[test]
+fn step_facts_team_timeout_takes_asking_seat_while_keeping_leader_identity() {
+    use crate::agents::{AgentLifecycleObservation, AskKind, LaunchParams, LifecycleSignal};
+    use crate::ids::{AgentKind, AgentSessionId, AskId};
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use crate::store::workflow_run::TimeoutAgentState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _runtime, store, checkout) = test_room_store(dir.path());
+    let wf_id = WorkflowRunId::new();
+    let room = WorkflowRoom::new(&state, &wf_id);
+    let t0 = Timestamp::from_second(1_700_002_000).unwrap();
+    let ts = |secs: i64| t0 + jiff::SignedDuration::from_secs(secs);
+
+    let append_at = |mut env: EventEnvelope, at: Timestamp| {
+        env.timestamp = at;
+        store.append_event(&env).unwrap();
+    };
+    let pin = Pin {
+        run: wf_id.clone(),
+        step: 2,
+        attempt: 1,
+    };
+    let mut leader_run = RunRecord::new(
+        state.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
+        "build".to_owned(),
+        checkout.clone(),
+    );
+    leader_run.started_at = ts(50);
+    leader_run.lifecycle = RunLifecycle::Session;
+    leader_run.launch_id = Some("launch_lead".into());
+    leader_run.agent_id = Some("sess-lead".into());
+    leader_run.agent_name = Some("glad-hazel".to_owned());
+    leader_run.workflow_step = Some(pin.clone());
+    crate::harness::run::create(&state, &leader_run).unwrap();
+
+    for (kind, sid, lid, name, role, ord, at) in [
+        (
+            "claude",
+            "sess-lead",
+            "launch_lead",
+            "glad-hazel",
+            "coder",
+            0,
+            ts(55),
+        ),
+        (
+            "codex",
+            "sess-rev",
+            "launch_rev",
+            "steady-quill",
+            "reviewer",
+            1,
+            ts(56),
+        ),
+    ] {
+        append_at(
+            EventEnvelope::agent_launched(
+                state.workspace_id.clone(),
+                "test-session",
+                &AgentKind::new_unchecked(kind),
+                AgentLaunchPayload {
+                    agent_id: AgentSessionId::from(sid),
+                    launch_id: Some(AgentSessionId::from(lid)),
+                    system_prompt_digest: None,
+                    agent_name: name.to_owned(),
+                    agent_name_explicit: false,
+                    launch: LaunchParams {
+                        team: Some("spot".to_owned()),
+                        role: Some(role.to_owned()),
+                        launch_ordinal: Some(ord),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(checkout.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ),
+            at,
+        );
+    }
+    // Leader finished its turn (at rest).
+    let mut lead_end = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-lead")),
+        LifecycleSignal::TurnEnded {
+            turn_id: None,
+            errored: false,
+            parked_on_background: false,
+        },
+    );
+    lead_end.launch_id = Some(AgentSessionId::from("launch_lead"));
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            "claude",
+            "Stop",
+            &lead_end,
+        ),
+        ts(60),
+    );
+    // Reviewer seat is asking the user.
+    let mut rev_ask = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-rev")),
+        LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: AskKind::Question,
+            ask_id: Some(AskId::new()),
+            detail: Some("Keep existing migration?".to_owned()),
+            native_key: None,
+        },
+    );
+    rev_ask.launch_id = Some(AgentSessionId::from("launch_rev"));
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            "codex",
+            "AskUserQuestion",
+            &rev_ask,
+        ),
+        ts(75),
+    );
+
+    let facts = room.step_facts(BlockName::Team, &pin, true);
+    assert_eq!(
+        facts.agent.as_ref().and_then(|a| a.handle.as_deref()),
+        Some("@glad-hazel"),
+        "leader stays step identity"
+    );
+    let snap = facts.at_timeout.expect("timeout snapshot");
+    assert_eq!(snap.agent.handle.as_deref(), Some("@steady-quill"));
+    assert_eq!(snap.agent.provider.as_deref(), Some("codex"));
+    assert_eq!(snap.agent.state, TimeoutAgentState::AskingUser);
+    assert_eq!(snap.agent.since, Some(ts(75)));
+    assert_eq!(snap.agent.ask.as_deref(), Some("Keep existing migration?"));
+
+    // Once the asking seat ends, `StepAgents::asking` no longer selects it and the snapshot
+    // falls back to the at-rest leader.
+    let mut rev_end = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-rev")),
+        LifecycleSignal::Ended,
+    );
+    rev_end.launch_id = Some(AgentSessionId::from("launch_rev"));
+    append_at(
+        EventEnvelope::agent_lifecycle(
+            state.workspace_id.clone(),
+            "test-session".to_owned(),
+            "codex",
+            "SessionEnd",
+            &rev_end,
+        ),
+        ts(80),
+    );
+    let after_end = room
+        .step_facts(BlockName::Team, &pin, true)
+        .at_timeout
+        .expect("timeout snapshot after asking seat ended");
+    assert_eq!(after_end.agent.handle.as_deref(), Some("@glad-hazel"));
+    assert_eq!(after_end.agent.provider.as_deref(), Some("claude"));
+    assert_eq!(after_end.agent.state, TimeoutAgentState::AtRest);
+    assert_eq!(after_end.agent.since, Some(ts(60)));
+    assert_eq!(after_end.agent.ask, None);
+}
+
+#[test]
+fn step_facts_team_restart_excludes_earlier_attempts_ended_seats() {
+    use crate::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
+    use crate::ids::{AgentKind, AgentSessionId};
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _runtime, store, checkout) = test_room_store(dir.path());
+    let wf_id = WorkflowRunId::new();
+    let room = WorkflowRoom::new(&state, &wf_id);
+    let t0 = Timestamp::from_second(1_700_003_000).unwrap();
+    let ts = |secs: i64| t0 + jiff::SignedDuration::from_secs(secs);
+
+    let append_at = |mut env: EventEnvelope, at: Timestamp| {
+        env.timestamp = at;
+        store.append_event(&env).unwrap();
+    };
+    let launch_seat =
+        |kind: &str, sid: &str, lid: &str, name: &str, role: &str, ord: u32, at: Timestamp| {
+            append_at(
+                EventEnvelope::agent_launched(
+                    state.workspace_id.clone(),
+                    "test-session",
+                    &AgentKind::new_unchecked(kind),
+                    AgentLaunchPayload {
+                        agent_id: AgentSessionId::from(sid),
+                        launch_id: Some(AgentSessionId::from(lid)),
+                        system_prompt_digest: None,
+                        agent_name: name.to_owned(),
+                        agent_name_explicit: false,
+                        launch: LaunchParams {
+                            team: Some("spot".to_owned()),
+                            role: Some(role.to_owned()),
+                            launch_ordinal: Some(ord),
+                            ..Default::default()
+                        },
+                        state: AgentLaunchState::Bound,
+                        run_id: None,
+                        pane_id: None,
+                        runtime_owner: None,
+                        worktree_path: Some(checkout.display().to_string()),
+                        worktree_branch: None,
+                        prompt: None,
+                        description: None,
+                    },
+                ),
+                at,
+            );
+        };
+
+    // Step opened at ts(10). Attempt 1 launched at ts(15) and died at ts(40).
+    let _step_opened = ts(10);
+    launch_seat(
+        "claude",
+        "sess-a1-lead",
+        "launch_a1_lead",
+        "old-lead",
+        "coder",
+        0,
+        ts(15),
+    );
+    launch_seat(
+        "codex",
+        "sess-a1-rev",
+        "launch_a1_rev",
+        "old-rev",
+        "reviewer",
+        1,
+        ts(16),
+    );
+    for (kind, sid) in [("claude", "sess-a1-lead"), ("codex", "sess-a1-rev")] {
+        append_at(
+            EventEnvelope::agent_lifecycle(
+                state.workspace_id.clone(),
+                "test-session".to_owned(),
+                kind,
+                "SessionEnd",
+                &AgentLifecycleObservation::new(
+                    Some(AgentSessionId::from(sid)),
+                    LifecycleSignal::Ended,
+                ),
+            ),
+            ts(40),
+        );
+    }
+
+    // Attempt 2 restarted at ts(100) while step_opened stayed ts(10).
+    let pin2 = Pin {
+        run: wf_id.clone(),
+        step: 5,
+        attempt: 2,
+    };
+    let mut run2 = RunRecord::new(
+        state.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
+        "build".to_owned(),
+        checkout.clone(),
+    );
+    run2.started_at = ts(100);
+    run2.lifecycle = RunLifecycle::Session;
+    run2.launch_id = Some("launch_a2_lead".into());
+    run2.agent_id = Some("sess-a2-lead".into());
+    run2.agent_name = Some("new-lead".to_owned());
+    run2.workflow_step = Some(pin2.clone());
+    crate::harness::run::create(&state, &run2).unwrap();
+
+    launch_seat(
+        "claude",
+        "sess-a2-lead",
+        "launch_a2_lead",
+        "new-lead",
+        "coder",
+        0,
+        ts(102),
+    );
+    launch_seat(
+        "codex",
+        "sess-a2-rev",
+        "launch_a2_rev",
+        "new-rev",
+        "reviewer",
+        1,
+        ts(103),
+    );
+
+    let facts = room.step_facts(BlockName::Team, &pin2, false);
+    let names: Vec<_> = facts
+        .seats
+        .iter()
+        .filter_map(|seat| seat.name.as_deref())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["new-lead", "new-rev"],
+        "attempt 1 seats started before leader_run.started_at must be excluded: {:#?}",
+        facts.seats
+    );
+}
+
+#[test]
+fn step_facts_returns_no_snapshot_when_run_list_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _runtime, _store, _checkout) = test_room_store(dir.path());
+    let wf_id = WorkflowRunId::new();
+    let room = WorkflowRoom::new(&state, &wf_id);
+
+    // Replace owned/runs with a regular file so `harness::run::list` fails with an I/O error.
+    let runs_dir = &state.runs_dir;
+    let _ = std::fs::remove_dir_all(runs_dir);
+    std::fs::create_dir_all(runs_dir.parent().unwrap()).unwrap();
+    std::fs::write(runs_dir, b"not-a-dir").unwrap();
+
+    let pin = Pin {
+        run: wf_id,
+        step: 1,
+        attempt: 1,
+    };
+    let facts = room.step_facts(BlockName::Agent, &pin, true);
+    assert_eq!(
+        facts.at_timeout, None,
+        "run::list error must store no snapshot, never NotRegistered"
+    );
+}
