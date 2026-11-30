@@ -537,6 +537,49 @@ fn builds_github_bulk_query_with_ordered_escaped_aliases() {
         (2, 2, 2),
         "review fields belong to each existing facts alias: {query}"
     );
+    let suites_fields = "checkSuites(last: 20) { nodes { status conclusion checkRuns { totalCount } workflowRun { runNumber workflow { id } } } }";
+    assert_eq!(
+        query.matches("checkSuites(").count(),
+        2,
+        "only sha aliases carry checkSuites when no ref alias is requested: {query}"
+    );
+    assert_eq!(
+        query.matches(suites_fields).count(),
+        2,
+        "each sha alias requests the last 20 suites with run number and workflow id: {query}"
+    );
+    for alias in ["pr0:", "pr1:", "facts0:", "facts1:"] {
+        let segment = query.split(alias).nth(1).unwrap();
+        let next_alias = [" pr1:", " facts0:", " facts1:", " sha0:"]
+            .into_iter()
+            .filter_map(|marker| segment.find(marker))
+            .min()
+            .unwrap_or(segment.len());
+        assert!(
+            !segment[..next_alias].contains("checkSuites"),
+            "{alias} must not query checkSuites: {query}"
+        );
+    }
+    let with_ref = github_bulk_query(false, "org/repo", &["feature"], &["head-one"], &[0]);
+    let ref_segment = with_ref
+        .split("ref0:")
+        .nth(1)
+        .unwrap()
+        .split(" pr0:")
+        .next()
+        .unwrap();
+    let pr_segment = with_ref
+        .split("pr0:")
+        .nth(1)
+        .unwrap()
+        .split(" facts0:")
+        .next()
+        .unwrap();
+    let sha_segment = with_ref.split("sha0:").nth(1).unwrap();
+    assert!(ref_segment.contains(suites_fields), "{with_ref}");
+    assert!(sha_segment.contains(suites_fields), "{with_ref}");
+    assert!(!pr_segment.contains("checkSuites"), "{with_ref}");
+    assert_eq!(with_ref.matches("checkSuites(").count(), 2, "{with_ref}");
 }
 
 #[test]
@@ -1471,4 +1514,199 @@ fn github_branch_aliases_ignore_fork_prs_but_checkout_aliases_keep_them() {
         response.prs[1].as_ref().map(|pr| (pr.number, pr.state)),
         Some((42, WorktreePrState::Merged))
     );
+}
+
+#[test]
+fn github_null_rollup_falls_back_to_actions_check_suites_on_sha_and_ref() {
+    use serde_json::{Value, json};
+
+    let actions = |workflow: &str, run: u64, status: &str, conclusion: Option<&str>, runs: u64| {
+        json!({
+            "status": status,
+            "conclusion": conclusion,
+            "checkRuns": {"totalCount": runs},
+            "workflowRun": {"runNumber": run, "workflow": {"id": workflow}}
+        })
+    };
+    let cursor_empty = || {
+        json!({
+            "status": "QUEUED",
+            "conclusion": null,
+            "checkRuns": {"totalCount": 0},
+            "workflowRun": null
+        })
+    };
+
+    for (case, rollup, suites, expected) in [
+        (
+            "failed dispatch beside empty cursor suite (d68dd43ac3 shape)",
+            Value::Null,
+            json!({"nodes": [
+                cursor_empty(),
+                actions("W_ci", 4634, "COMPLETED", Some("FAILURE"), 12)
+            ]}),
+            Some(WorktreeCi::Failing),
+        ),
+        (
+            "running dispatch with null conclusion (8198ea2cd5 shape)",
+            Value::Null,
+            json!({"nodes": [
+                cursor_empty(),
+                actions("W_ci", 4637, "IN_PROGRESS", None, 3)
+            ]}),
+            Some(WorktreeCi::Pending),
+        ),
+        (
+            "completed suite with null conclusion is pending",
+            Value::Null,
+            json!({"nodes": [actions("W_ci", 1, "COMPLETED", None, 2)]}),
+            Some(WorktreeCi::Pending),
+        ),
+        (
+            "pending workflow beats failed sibling workflow",
+            Value::Null,
+            json!({"nodes": [
+                actions("W_lint", 10, "COMPLETED", Some("FAILURE"), 1),
+                actions("W_ci", 11, "IN_PROGRESS", None, 4)
+            ]}),
+            Some(WorktreeCi::Pending),
+        ),
+        (
+            "newer passed dispatch beats older failed run of same workflow regardless of node order",
+            Value::Null,
+            json!({"nodes": [
+                actions("W_ci", 4505, "COMPLETED", Some("SUCCESS"), 12),
+                actions("W_ci", 4504, "COMPLETED", Some("FAILURE"), 12)
+            ]}),
+            Some(WorktreeCi::Passing),
+        ),
+        (
+            "newer failed dispatch beats older passed run of same workflow regardless of node order",
+            Value::Null,
+            json!({"nodes": [
+                actions("W_ci", 4505, "COMPLETED", Some("FAILURE"), 12),
+                actions("W_ci", 4504, "COMPLETED", Some("SUCCESS"), 12)
+            ]}),
+            Some(WorktreeCi::Failing),
+        ),
+        (
+            "newer skipped dispatch supersedes older failed run of same workflow",
+            Value::Null,
+            json!({"nodes": [
+                actions("W_ci", 4505, "COMPLETED", Some("SKIPPED"), 1),
+                actions("W_ci", 4504, "COMPLETED", Some("FAILURE"), 12)
+            ]}),
+            None,
+        ),
+        (
+            "two workflows with one failed read failed",
+            Value::Null,
+            json!({"nodes": [
+                actions("W_ci", 10, "COMPLETED", Some("SUCCESS"), 12),
+                actions("W_docs", 20, "COMPLETED", Some("FAILURE"), 2)
+            ]}),
+            Some(WorktreeCi::Failing),
+        ),
+        (
+            "zero-run queued workflow_run suite and non-Actions suites alone read no CI",
+            Value::Null,
+            json!({"nodes": [
+                cursor_empty(),
+                actions("W_wf_run", 3764, "QUEUED", None, 0),
+                {"status": "COMPLETED", "conclusion": "FAILURE", "checkRuns": {"totalCount": 2}, "workflowRun": null}
+            ]}),
+            None,
+        ),
+        (
+            "skipped-only commit reads no CI (f9d5f962f6 workflow_run shape)",
+            Value::Null,
+            json!({"nodes": [
+                cursor_empty(),
+                actions("W_wf_run", 2976, "COMPLETED", Some("SKIPPED"), 1)
+            ]}),
+            None,
+        ),
+        (
+            "neutral-only commit reads no CI",
+            Value::Null,
+            json!({"nodes": [actions("W_ci", 1, "COMPLETED", Some("NEUTRAL"), 1)]}),
+            None,
+        ),
+        (
+            "cancelled dispatch reads failed (cffb3e65b3 shape)",
+            Value::Null,
+            json!({"nodes": [actions("W_ci", 3021, "COMPLETED", Some("CANCELLED"), 3)]}),
+            Some(WorktreeCi::Failing),
+        ),
+        (
+            "failed dispatch beside a SUCCESS rollup reads passed (464afef79b shape)",
+            json!({"state": "SUCCESS"}),
+            json!({"nodes": [actions("W_ci", 1, "COMPLETED", Some("FAILURE"), 12)]}),
+            Some(WorktreeCi::Passing),
+        ),
+        (
+            "failed dispatch beside a non-null UNKNOWN rollup does not fall back",
+            json!({"state": "UNKNOWN"}),
+            json!({"nodes": [actions("W_ci", 1, "COMPLETED", Some("FAILURE"), 12)]}),
+            None,
+        ),
+        (
+            "null and missing suite fields parse cleanly as no CI",
+            Value::Null,
+            json!({"nodes": [
+                null,
+                {},
+                {"status": null, "conclusion": null, "checkRuns": null, "workflowRun": null},
+                {"status": "COMPLETED", "conclusion": "SUCCESS", "checkRuns": {}, "workflowRun": {}}
+            ]}),
+            None,
+        ),
+        (
+            "null checkSuites connection parses cleanly as no CI",
+            Value::Null,
+            Value::Null,
+            None,
+        ),
+        (
+            "null checkSuites.nodes parses cleanly as no CI",
+            Value::Null,
+            json!({"nodes": null}),
+            None,
+        ),
+    ] {
+        let commit = json!({
+            "oid": "d68dd43ac332b2294acd922366a3547622bf553f",
+            "statusCheckRollup": rollup,
+            "checkSuites": suites,
+        });
+        let raw = json!({"data": {"repository": {
+            "pr0": {"nodes": []},
+            "facts0": {"nodes": []},
+            "ref0": {"target": commit},
+            "sha0": commit,
+        }}});
+        let response = parse_github_bulk_response(false, &raw.to_string(), 1, 1)
+            .unwrap_or_else(|err| panic!("{case}: {err}"));
+        assert_eq!(response.commits[0], expected, "sha alias: {case}");
+        assert_eq!(response.refs.get(&0), Some(&expected), "ref alias: {case}");
+    }
+
+    // PR aliases and their mergeCommit keep the rollup alone.
+    let pr_raw = json!({"data": {"repository": {
+        "pr0": {"nodes": [{
+            "number": 2051,
+            "state": "MERGED",
+            "statusCheckRollup": null,
+            "mergeCommit": {
+                "oid": "merge-sha",
+                "statusCheckRollup": null,
+                "checkSuites": {"nodes": [actions("W_ci", 1, "COMPLETED", Some("FAILURE"), 12)]}
+            }
+        }]},
+        "facts0": {"nodes": []}
+    }}});
+    let pr_response = parse_github_bulk_response(false, &pr_raw.to_string(), 1, 0).unwrap();
+    let pr = pr_response.prs[0].as_ref().unwrap();
+    assert_eq!(pr.head_ci, None);
+    assert_eq!(pr.merge_ci, None);
 }

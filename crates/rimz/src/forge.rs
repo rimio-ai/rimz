@@ -577,7 +577,10 @@ fn clean_segment(segment: &str) -> &str {
     segment.split(['?', '#']).next().unwrap_or(segment).trim()
 }
 
-/// Build one aliased GitHub GraphQL query for branch PRs and commit rollups.
+const GH_COMMIT_CI_FIELDS: &str = "oid statusCheckRollup { state } checkSuites(last: 20) { nodes { status conclusion checkRuns { totalCount } workflowRun { runNumber workflow { id } } } }";
+
+/// Build one aliased GitHub GraphQL query for branch PRs, commit rollups, and commit check suites
+/// (queried on `sha` and `ref` aliases only, as the fallback when a commit has no rollup).
 pub(crate) fn github_bulk_query(
     include_open: bool,
     repo_slug: &str,
@@ -595,7 +598,7 @@ pub(crate) fn github_bulk_query(
     for (index, branch) in branches.iter().enumerate() {
         if refs.contains(&index) {
             fields.push(format!(
-                "ref{index}: ref(qualifiedName: {}) {{ target {{ ... on Commit {{ oid statusCheckRollup {{ state }} }} }} }}",
+                "ref{index}: ref(qualifiedName: {}) {{ target {{ ... on Commit {{ {GH_COMMIT_CI_FIELDS} }} }} }}",
                 graphql_string(&format!("refs/heads/{branch}"))
             ));
         }
@@ -611,7 +614,7 @@ pub(crate) fn github_bulk_query(
     }
     for (index, oid) in oids.iter().enumerate() {
         fields.push(format!(
-            "sha{index}: object(oid: {}) {{ ... on Commit {{ oid statusCheckRollup {{ state }} }} }}",
+            "sha{index}: object(oid: {}) {{ ... on Commit {{ {GH_COMMIT_CI_FIELDS} }} }}",
             graphql_string(oid)
         ));
     }
@@ -628,6 +631,10 @@ fn graphql_string(raw: &str) -> String {
 }
 
 /// Parse the indexed aliases from a GitHub bulk GraphQL response.
+///
+/// For `sha` and `ref` commit aliases, CI comes from `statusCheckRollup` when present, falling
+/// back to the commit's Actions `checkSuites` only when `statusCheckRollup` is null. Pull-request
+/// aliases and their merge commits read only `statusCheckRollup`.
 pub(crate) fn parse_github_bulk_response(
     include_open: bool,
     raw: &str,
@@ -745,10 +752,112 @@ pub(crate) fn parse_github_bulk_response(
     }
 
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Commit {
         oid: String,
-        #[serde(rename = "statusCheckRollup")]
         status_check_rollup: Option<Rollup>,
+        check_suites: Option<CheckSuiteConnection>,
+    }
+
+    #[derive(Deserialize)]
+    struct CheckSuiteConnection {
+        nodes: Option<Vec<Option<CheckSuite>>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CheckSuite {
+        status: Option<String>,
+        conclusion: Option<String>,
+        check_runs: Option<CheckRunCount>,
+        workflow_run: Option<WorkflowRun>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CheckRunCount {
+        total_count: Option<u64>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WorkflowRun {
+        run_number: Option<u64>,
+        workflow: Option<Workflow>,
+    }
+
+    #[derive(Deserialize)]
+    struct Workflow {
+        id: Option<String>,
+    }
+
+    /// The CI of a commit GitHub gives no rollup, from its Actions suites that ran anything.
+    /// Only the newest run of each workflow counts: every dispatch adds a suite of its own, so
+    /// an older failed one would otherwise outlive the run that replaced it.
+    fn ci_from_check_suites(connection: &CheckSuiteConnection) -> Option<WorktreeCi> {
+        let mut latest: BTreeMap<Option<&str>, (Option<u64>, &CheckSuite)> = BTreeMap::new();
+        for suite in connection.nodes.iter().flatten().flatten() {
+            let Some(run) = suite.workflow_run.as_ref() else {
+                continue;
+            };
+            let ran = suite
+                .check_runs
+                .as_ref()
+                .and_then(|runs| runs.total_count)
+                .is_some_and(|count| count > 0);
+            if !ran {
+                continue;
+            }
+            let workflow = run
+                .workflow
+                .as_ref()
+                .and_then(|workflow| workflow.id.as_deref());
+            let newest = latest.entry(workflow).or_insert((run.run_number, suite));
+            if run.run_number > newest.0 {
+                *newest = (run.run_number, suite);
+            }
+        }
+
+        let mut saw_passing = false;
+        let mut saw_failing = false;
+        for (_, suite) in latest.into_values() {
+            let finished = suite
+                .status
+                .as_deref()
+                .is_some_and(|status| status.trim().eq_ignore_ascii_case("COMPLETED"));
+            let conclusion = suite
+                .conclusion
+                .as_deref()
+                .map(str::trim)
+                .filter(|conclusion| !conclusion.is_empty());
+            let Some(conclusion) = conclusion.filter(|_| finished) else {
+                return Some(WorktreeCi::Pending);
+            };
+            if conclusion.eq_ignore_ascii_case("SKIPPED")
+                || conclusion.eq_ignore_ascii_case("NEUTRAL")
+            {
+                continue;
+            }
+            if conclusion.eq_ignore_ascii_case("SUCCESS") {
+                saw_passing = true;
+            } else {
+                saw_failing = true;
+            }
+        }
+        if saw_failing {
+            Some(WorktreeCi::Failing)
+        } else if saw_passing {
+            Some(WorktreeCi::Passing)
+        } else {
+            None
+        }
+    }
+
+    fn commit_ci(commit: &Commit) -> Option<WorktreeCi> {
+        match &commit.status_check_rollup {
+            Some(rollup) => rollup.state.as_deref().and_then(ci_from_gh_rollup_state),
+            None => commit.check_suites.as_ref().and_then(ci_from_check_suites),
+        }
     }
 
     #[derive(Deserialize)]
@@ -940,13 +1049,7 @@ pub(crate) fn parse_github_bulk_response(
         } else {
             Some(serde_json::from_value::<Commit>(value.clone()).map_err(|err| err.to_string())?)
         };
-        commits.push(
-            commit
-                .and_then(|commit| commit.status_check_rollup)
-                .and_then(|rollup| rollup.state)
-                .as_deref()
-                .and_then(ci_from_gh_rollup_state),
-        );
+        commits.push(commit.as_ref().and_then(commit_ci));
     }
     let open = if include_open {
         let value = repository
@@ -979,11 +1082,7 @@ pub(crate) fn parse_github_bulk_response(
             if let Some(head) = target.as_ref().and_then(|commit| nonempty(&commit.oid)) {
                 ref_heads.insert(index, head);
             }
-            let ci = target
-                .and_then(|commit| commit.status_check_rollup)
-                .and_then(|rollup| rollup.state)
-                .as_deref()
-                .and_then(ci_from_gh_rollup_state);
+            let ci = target.as_ref().and_then(commit_ci);
             refs.insert(index, ci);
         }
     }

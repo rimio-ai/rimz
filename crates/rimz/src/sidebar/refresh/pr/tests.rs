@@ -3046,3 +3046,105 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
         BTreeSet::from([repo.clone()])
     );
 }
+
+#[test]
+fn pr_less_checkout_and_branch_take_folded_dispatched_ci_from_null_rollup() {
+    use serde_json::json;
+
+    let mut checkout = target("/repo/dispatch", "feat/dispatch");
+    checkout.head_sha = Some("d68dd43ac332b2294acd922366a3547622bf553f".to_owned());
+    let mut branch = target("\0feat/other", "feat/other");
+    branch.branch_only = true;
+    branch.head_sha = None;
+    let group = repo_group(vec![checkout.clone(), branch.clone()]);
+
+    let suite = |run: u64, status: &str, conclusion: Option<&str>| {
+        json!({
+            "status": status,
+            "conclusion": conclusion,
+            "checkRuns": {"totalCount": 12},
+            "workflowRun": {"runNumber": run, "workflow": {"id": "W_ci"}}
+        })
+    };
+    let cursor = json!({
+        "status": "QUEUED",
+        "conclusion": null,
+        "checkRuns": {"totalCount": 0},
+        "workflowRun": null
+    });
+
+    for (checkout_suite, branch_suite, expected_checkout, expected_branch) in [
+        (
+            suite(1, "IN_PROGRESS", None),
+            suite(2, "COMPLETED", Some("FAILURE")),
+            WorktreeCi::Pending,
+            WorktreeCi::Failing,
+        ),
+        (
+            suite(1, "COMPLETED", Some("FAILURE")),
+            suite(3, "COMPLETED", Some("SUCCESS")),
+            WorktreeCi::Failing,
+            WorktreeCi::Passing,
+        ),
+    ] {
+        let mut plans = plan_github_queries(&group);
+        assert_eq!(plans.len(), 1);
+        let plan = plans.remove(0);
+        assert!(plan.query.contains("checkSuites(last: 20)"));
+        let raw = json!({"data": {"repository": {
+            "open": {"nodes": []},
+            "pr0": {"nodes": []},
+            "facts0": {"nodes": []},
+            "pr1": {"nodes": []},
+            "facts1": {"nodes": []},
+            "ref1": {"target": {
+                "oid": "c5f28b2c7c000000000000000000000000000000",
+                "statusCheckRollup": null,
+                "checkSuites": {"nodes": [cursor.clone(), branch_suite]}
+            }},
+            "sha0": {
+                "oid": "d68dd43ac332b2294acd922366a3547622bf553f",
+                "statusCheckRollup": null,
+                "checkSuites": {"nodes": [cursor.clone(), checkout_suite]}
+            }
+        }}});
+        let response = forge::parse_github_bulk_response(
+            plan.include_open,
+            &raw.to_string(),
+            plan.pr_targets.len(),
+            plan.oids.len(),
+        )
+        .unwrap();
+        let batches = [(plan, response)];
+        let (states, branch_ci) = project_github_group(&group, &batches, &BTreeMap::new());
+        let mut cache = PrStateCache::default();
+        apply_repo_probe(
+            &mut cache,
+            &PrStateCache::default(),
+            RepoGroupProbe {
+                open: None,
+                repo_key: checkout.repo_key.clone(),
+                targets: group.targets.clone(),
+                states,
+                branch_ci,
+                branch_heads: github_branch_heads(&group, &batches),
+                unread_ci: BTreeSet::new(),
+                failed: BTreeSet::new(),
+            },
+            1000,
+        );
+        assert!(!cache.states.contains_key(&checkout.path));
+        assert_eq!(
+            cache.branch_ci.get(&checkout.path),
+            Some(&expected_checkout)
+        );
+        assert_eq!(
+            path_has_pending_ci(&cache, &checkout.path),
+            expected_checkout == WorktreeCi::Pending
+        );
+        assert_eq!(
+            cache.branches[&branch.repo_key]["feat/other"].ci,
+            Some(expected_branch)
+        );
+    }
+}
