@@ -356,7 +356,12 @@ impl crate::agents::capabilities::LaunchCapability for KiroAdapter {
 }
 
 impl crate::agents::capabilities::HookCapability for KiroAdapter {
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let mut decoded = decode_catalog_hook(KIRO_HOOKS, event_name, None);
         let agent_id = optional_payload_string(payload, &["session_id"]).map(AgentSessionId::from);
         decoded.set_routing(HookRouting::session(agent_id.clone()));

@@ -298,7 +298,12 @@ impl crate::agents::capabilities::CoreCapability for AmpAdapter {
 }
 
 impl crate::agents::capabilities::HookCapability for AmpAdapter {
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let ask_kind = (event_name == "permission_ask").then_some(AskKind::Permission);
         let mut decoded = decode_catalog_hook(AMP_HOOKS, event_name, ask_kind);
         let parsed: payloads::AmpHookPayload = decode_or_default(payload);

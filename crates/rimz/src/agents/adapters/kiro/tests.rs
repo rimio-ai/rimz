@@ -378,7 +378,9 @@ fn native_hooks_decode_session_turn_tool_and_stop() {
         ),
     ];
     for (event, payload) in cases {
-        let decoded = agent.decode_hook(event, &payload).expect("hook decodes");
+        let decoded = agent
+            .decode_hook(event, &payload, &BTreeMap::new())
+            .expect("hook decodes");
         assert_eq!(decoded.class(), AgentHookClass::Lifecycle, "{event}");
         assert_eq!(decoded.records_progress(), event != "SessionEnd", "{event}");
         assert_eq!(decoded.json_reply().cloned(), None, "{event} stays neutral");
@@ -415,7 +417,7 @@ fn native_hooks_decode_session_turn_tool_and_stop() {
     }
 
     let unknown = agent
-        .decode_hook("PreToolUse", &json!({}))
+        .decode_hook("PreToolUse", &json!({}), &BTreeMap::new())
         .expect("unknown hook decodes");
     assert!(!unknown.records_progress());
     assert!(unknown.lifecycle().is_none());

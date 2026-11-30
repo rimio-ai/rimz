@@ -1373,7 +1373,12 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         queued_post_tool_use(event_name, payload, payloads::read_tool_response)
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let hook = ClaudeHook::parse(event_name, payload);
         let terminal_tail = matches!(hook, ClaudeHook::Stop(_))
             .then(|| transcript_tail_from_payload(payload))

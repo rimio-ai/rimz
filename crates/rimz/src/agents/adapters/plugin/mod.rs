@@ -150,7 +150,12 @@ impl crate::agents::capabilities::CoreCapability for PluginAdapter {
 }
 
 impl crate::agents::capabilities::HookCapability for PluginAdapter {
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let Some(envelope) = Envelope::parse(event_name, payload) else {
             return Ok(HookOutput::new(unknown(event_name)));
         };
@@ -1073,7 +1078,7 @@ globs = ["history/**/*.jsonl"]
             value["errored"] = json!(true);
             value["error_message"] = json!(message);
             let decoded = adapter
-                .decode_hook("turn_end", &value)
+                .decode_hook("turn_end", &value, &BTreeMap::new())
                 .expect("test hook decodes");
             let marker = decoded.turn_error().expect("errored turn end marker");
             assert_eq!(
@@ -1104,7 +1109,7 @@ globs = ["history/**/*.jsonl"]
             }
             assert_eq!(
                 adapter
-                    .decode_hook(event, &value)
+                    .decode_hook(event, &value, &BTreeMap::new())
                     .expect("test hook decodes")
                     .lifecycle()
                     .unwrap()
@@ -1118,7 +1123,7 @@ globs = ["history/**/*.jsonl"]
         let mut child = payload("subagent_start");
         child["agent_id"] = json!("child");
         let observed = adapter
-            .decode_hook("subagent_start", &child)
+            .decode_hook("subagent_start", &child, &BTreeMap::new())
             .expect("test hook decodes")
             .lifecycle()
             .cloned()
@@ -1131,7 +1136,7 @@ globs = ["history/**/*.jsonl"]
         child_end["agent_id"] = json!("child");
         assert_eq!(
             adapter
-                .decode_hook("subagent_end", &child_end)
+                .decode_hook("subagent_end", &child_end, &BTreeMap::new())
                 .expect("test hook decodes")
                 .lifecycle()
                 .unwrap()
@@ -1169,14 +1174,14 @@ globs = ["history/**/*.jsonl"]
         let mut ask = payload("awaiting_input");
         ask["ask"] = json!("permission");
         let decoded = adapter
-            .decode_hook("awaiting_input", &ask)
+            .decode_hook("awaiting_input", &ask, &BTreeMap::new())
             .expect("test hook decodes");
         assert_eq!(decoded.class(), AgentHookClass::AwaitingUser);
         assert_eq!(decoded.ask_kind(), Some(AskKind::Permission));
         assert_eq!(decoded.event_name(), "awaiting_input");
         assert_eq!(
             adapter
-                .decode_hook("future", &payload("future"))
+                .decode_hook("future", &payload("future"), &BTreeMap::new())
                 .expect("test hook decodes")
                 .class(),
             AgentHookClass::Unknown
@@ -1185,7 +1190,8 @@ globs = ["history/**/*.jsonl"]
             adapter
                 .decode_hook(
                     "turn_end",
-                    &json!({ "protocol": 2, "hook_event_name": "turn_end" })
+                    &json!({ "protocol": 2, "hook_event_name": "turn_end" }),
+                    &BTreeMap::new(),
                 )
                 .expect("test hook decodes")
                 .class(),
@@ -1193,14 +1199,14 @@ globs = ["history/**/*.jsonl"]
         );
         assert!(
             adapter
-                .decode_hook("turn_end", &json!({}))
+                .decode_hook("turn_end", &json!({}), &BTreeMap::new())
                 .expect("test hook decodes")
                 .lifecycle()
                 .is_none()
         );
         assert_eq!(
             adapter
-                .decode_hook("awaiting_input", &Value::Null)
+                .decode_hook("awaiting_input", &Value::Null, &BTreeMap::new())
                 .expect("test hook decodes")
                 .json_reply(),
             None
@@ -1213,14 +1219,14 @@ globs = ["history/**/*.jsonl"]
         let turn = payload("turn_start");
         assert_eq!(
             adapter
-                .decode_hook("turn_start", &turn)
+                .decode_hook("turn_start", &turn, &BTreeMap::new())
                 .expect("test hook decodes")
                 .class(),
             AgentHookClass::Lifecycle
         );
         assert_eq!(
             adapter
-                .decode_hook("turn_start", &turn)
+                .decode_hook("turn_start", &turn, &BTreeMap::new())
                 .expect("test hook decodes")
                 .lifecycle()
                 .unwrap()

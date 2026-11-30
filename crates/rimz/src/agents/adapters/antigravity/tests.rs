@@ -314,33 +314,27 @@ fn bare_compact_hooks_bracket_a_manual_compaction() {
                 Some("noted."),
             ),
         ] {
-            let decoded = AntigravityAdapter.decode_hook("Stop", &stop).unwrap();
+            let decoded = hook_output(&AntigravityAdapter, "Stop", &stop);
             assert_eq!(
                 decoded.lifecycle().map(|observation| &observation.signal),
                 Some(&expected),
                 "{stop}"
             );
             assert_eq!(decoded.final_message(), expected_message, "{stop}");
-            assert_eq!(
-                hook_output(&AntigravityAdapter, "Stop", &stop)
-                    .json_reply()
-                    .cloned(),
-                Some(json!({"decision": ""}))
-            );
+            assert_eq!(decoded.json_reply().cloned(), Some(json!({"decision": ""})));
         }
     }
-    let ended = AntigravityAdapter
-        .decode_hook(
-            "Stop",
-            &with(
-                &common,
-                [
-                    ("terminationReason", json!("NO_TOOL_CALL")),
-                    ("fullyIdle", json!(true)),
-                ],
-            ),
-        )
-        .unwrap();
+    let ended = hook_output(
+        &AntigravityAdapter,
+        "Stop",
+        &with(
+            &common,
+            [
+                ("terminationReason", json!("NO_TOOL_CALL")),
+                ("fullyIdle", json!(true)),
+            ],
+        ),
+    );
     assert_eq!(ended.final_message(), Some("noted."));
 }
 
@@ -2163,9 +2157,11 @@ fn statusline_reports_rest_only_when_idle_with_no_background_work() {
 #[test]
 fn a_rest_frame_decodes_to_a_rest_report_routed_to_its_conversation() {
     let payload = json!({"conversation_id": SESSION_ID, "agent_state": "idle", "quota": {}});
-    let rest = AntigravityAdapter
-        .decode_hook(crate::agents::PROVIDER_REST_EVENT, &payload)
-        .unwrap();
+    let rest = hook_output(
+        &AntigravityAdapter,
+        crate::agents::PROVIDER_REST_EVENT,
+        &payload,
+    );
     assert!(rest.reports_provider_rest());
     assert!(
         rest.lifecycle().is_none(),
@@ -2177,8 +2173,7 @@ fn a_rest_frame_decodes_to_a_rest_report_routed_to_its_conversation() {
         Some(SESSION_ID)
     );
     assert_eq!(rest.reply(), &crate::agents::HookReply::Silent);
-    let stop = AntigravityAdapter.decode_hook("Stop", &payload).unwrap();
-    assert!(!stop.reports_provider_rest());
+    assert!(!hook_output(&AntigravityAdapter, "Stop", &payload).reports_provider_rest());
 }
 
 #[test]
@@ -2199,10 +2194,7 @@ fn only_a_native_childs_first_invocation_reports_a_subagent_opener() {
         if let Some(input) = input {
             payload["lastUserInput"] = json!(input);
         }
-        AntigravityAdapter
-            .decode_hook(event, &payload)
-            .unwrap()
-            .opens_native_subagent()
+        hook_output(&AntigravityAdapter, event, &payload).opens_native_subagent()
     };
     let cases = [
         (
@@ -2327,7 +2319,7 @@ fn statusline_reports_rest_scope_without_reading_transcript() {
                 .observe_context("antigravity", &payload)
                 .unwrap();
             let decoded = AntigravityAdapter
-                .decode_hook_in(
+                .decode_hook(
                     crate::agents::PROVIDER_REST_EVENT,
                     &payload,
                     &BTreeMap::new(),
@@ -2403,7 +2395,7 @@ fn statusline_reports_rest_scope_without_reading_transcript() {
         "subagents": [{"name": "self", "status": "completed"}],
     });
     let complete = AntigravityAdapter
-        .decode_hook_in(
+        .decode_hook(
             crate::agents::PROVIDER_REST_EVENT,
             &complete_payload,
             &login_env,
@@ -2415,7 +2407,7 @@ fn statusline_reports_rest_scope_without_reading_transcript() {
         "subagents": [{"name": "self", "status": "running"}],
     });
     let running = AntigravityAdapter
-        .decode_hook_in(
+        .decode_hook(
             crate::agents::PROVIDER_REST_EVENT,
             &running_payload,
             &login_env,
@@ -2427,7 +2419,7 @@ fn statusline_reports_rest_scope_without_reading_transcript() {
         missing_home.path().to_string_lossy().into_owned(),
     )]);
     let unreadable = AntigravityAdapter
-        .decode_hook_in(
+        .decode_hook(
             crate::agents::PROVIDER_REST_EVENT,
             &complete_payload,
             &missing_env,
@@ -3966,7 +3958,7 @@ fn background_shell_reports_follow_parked_stop_finish_kill_and_idle_repair() {
     };
     let decode = |event: &str, payload: &Value| {
         AntigravityAdapter
-            .decode_hook_in(event, payload, &login_env)
+            .decode_hook(event, payload, &login_env)
             .unwrap()
             .lifecycle()
             .cloned()
@@ -4264,7 +4256,7 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
     ]);
     let decode = |event: &str, payload: &Value| {
         AntigravityAdapter
-            .decode_hook_in(event, payload, &login_env)
+            .decode_hook(event, payload, &login_env)
             .expect("hook decode must not fail")
             .lifecycle()
             .cloned()
@@ -6730,7 +6722,7 @@ fn parked_turn_compaction_capture_decodes_every_hook_by_its_opener_and_stop_reas
             let path = write_transcript_named(dir.path(), id, "transcript_full.jsonl", &content);
             let payload = with(payload, [("transcriptPath", json!(path))]);
             let output = AntigravityAdapter
-                .decode_hook_in(event, &payload, &env)
+                .decode_hook(event, &payload, &env)
                 .unwrap();
             assert_eq!(
                 output.event_agent_id().map(AgentSessionId::as_str),
@@ -6956,7 +6948,7 @@ fn steered_altm_compact_capture_decodes_without_panicking() {
         let path = write_transcript_named(dir.path(), id, "transcript_full.jsonl", transcript);
         let payload = with(payload, [("transcriptPath", json!(path))]);
         let output = AntigravityAdapter
-            .decode_hook_in(event, &payload, &env)
+            .decode_hook(event, &payload, &env)
             .unwrap();
         signals.push(output.lifecycle().map(|obs| obs.signal.clone()));
     }
@@ -7023,7 +7015,7 @@ fn steered_compact_continue_captures_decode_to_in_turn_close_with_stripped_promp
             let path = write_transcript_named(dir.path(), id, "transcript_full.jsonl", transcript);
             let payload = with(payload, [("transcriptPath", json!(path))]);
             let output = AntigravityAdapter
-                .decode_hook_in(event, &payload, &env)
+                .decode_hook(event, &payload, &env)
                 .unwrap();
             if let Some(obs) = output.lifecycle()
                 && matches!(obs.signal, LifecycleSignal::CompactionEnded { .. })
@@ -7087,7 +7079,7 @@ fn turn_end_compact_continue_capture_decodes_to_turn_started_then_close_then_tur
             let path = write_transcript_named(dir.path(), id, "transcript_full.jsonl", transcript);
             let payload = with(payload, [("transcriptPath", json!(path))]);
             let output = AntigravityAdapter
-                .decode_hook_in(event, &payload, &env)
+                .decode_hook(event, &payload, &env)
                 .unwrap();
             output.lifecycle().map(|obs| {
                 (
@@ -7177,7 +7169,7 @@ fn post_invocation_checkpoint_falls_back_to_whole_file_past_large_tool_output() 
         "lastUserInput": "/compact continue"
     });
     let output = AntigravityAdapter
-        .decode_hook_in("PostInvocation", &payload, &env)
+        .decode_hook("PostInvocation", &payload, &env)
         .unwrap();
     let obs = output.lifecycle().expect("close observation");
     assert_eq!(

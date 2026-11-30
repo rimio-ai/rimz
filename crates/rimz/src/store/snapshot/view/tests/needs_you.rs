@@ -8,7 +8,7 @@ fn opencode_parallel_tool_preserves_attention_and_pane_input() {
     let observe = |name: &str, mut payload: serde_json::Value, age: u64| {
         payload["session_id"] = serde_json::json!("ses_ask");
         let mut observation = definition
-            .decode_hook(name, &payload)
+            .decode_hook(name, &payload, &std::collections::BTreeMap::new())
             .unwrap()
             .lifecycle()
             .cloned()

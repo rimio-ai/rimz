@@ -56,6 +56,7 @@ fn assistant_redo_never_opens_buckets_before_frame() {
             &serde_json::json!({
                 "conversation_id": "conv-1", "text": "final answer",
             }),
+            &frame.env,
         )
         .unwrap();
     for attempt in [
@@ -244,7 +245,9 @@ fn claude_wrapped_stage_records_only_the_delivered_notice() {
         "session_id": "sess-1",
         "prompt": format!("<pasted_content id=\"e676\">\nType: STAGE\nFrom: @rimz\nContent:\n{}\n</pasted_content id=\"e676\">", message.text),
     });
-    let decoded = agent.decode_hook("UserPromptSubmit", &payload).unwrap();
+    let decoded = agent
+        .decode_hook("UserPromptSubmit", &payload, &Default::default())
+        .unwrap();
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
     started.observation.prompt = decoded.lifecycle().unwrap().prompt.clone();
 
@@ -278,7 +281,9 @@ fn claude_human_paste_keeps_typed_and_pasted_text_in_one_prompt() {
         "session_id": "sess-1",
         "prompt": "look at this\n\n<pasted_content id=\"a\">\npanic at foo.rs:1\n</pasted_content id=\"a\">\n\nwhat now?",
     });
-    let decoded = agent.decode_hook("UserPromptSubmit", &payload).unwrap();
+    let decoded = agent
+        .decode_hook("UserPromptSubmit", &payload, &Default::default())
+        .unwrap();
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
     started.observation.prompt = decoded.lifecycle().unwrap().prompt.clone();
 
@@ -827,7 +832,9 @@ fn feed_peer_hook(store: &Store, event: &str, fields: serde_json::Value) {
         .as_object_mut()
         .unwrap()
         .extend(fields.as_object().unwrap().clone());
-    let mut decoded = adapter.decode_hook(event, &payload).unwrap();
+    let mut decoded = adapter
+        .decode_hook(event, &payload, &Default::default())
+        .unwrap();
     super::super::handle_lifecycle_hook(
         &workspace(),
         store,
@@ -2078,7 +2085,7 @@ fn cursor_response_hook_is_the_only_assistant_text_authority() {
     });
     let decoded = rimz::agents::definition_by_kind("cursor")
         .unwrap()
-        .decode_hook("afterAgentResponse", &payload)
+        .decode_hook("afterAgentResponse", &payload, &Default::default())
         .unwrap();
     let recorded_response = record_assistant_response(
         &workspace,

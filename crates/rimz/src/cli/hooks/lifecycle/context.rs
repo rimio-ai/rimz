@@ -481,7 +481,7 @@ mod tests {
         };
         let agent = rimz::agents::definition_by_kind("antigravity").unwrap();
         let stop = serde_json::json!({"conversationId": session, "fullyIdle": true});
-        let decoded = agent.decode_hook("Stop", &stop).unwrap();
+        let decoded = agent.decode_hook("Stop", &stop, &frame.env).unwrap();
         let turn_ended =
             super::super::ends_turn(decoded.lifecycle().map(|observation| &observation.signal));
         let mut refresh = None;
@@ -512,10 +512,11 @@ mod tests {
             &self,
             event_name: &str,
             payload: &Value,
+            login_env: &std::collections::BTreeMap<String, String>,
         ) -> rimz::agents::Result<rimz::agents::HookOutput> {
             rimz::agents::definition_by_kind("grok")
                 .unwrap()
-                .decode_hook(event_name, payload)
+                .decode_hook(event_name, payload, login_env)
         }
     }
 
@@ -558,7 +559,7 @@ mod tests {
             "cwd": "/tmp/hooks-test"
         });
         let mut decoded = definition
-            .decode_hook("SessionEnd", &payload)
+            .decode_hook("SessionEnd", &payload, &std::collections::BTreeMap::new())
             .expect("session end decodes");
         assert!(decoded.ends_session());
         let event_name = decoded.event_name().to_owned();
@@ -630,7 +631,7 @@ mod tests {
             "agent_type": "Explore",
         });
         let mut decoded = definition
-            .decode_hook("SubagentStop", &payload)
+            .decode_hook("SubagentStop", &payload, &std::collections::BTreeMap::new())
             .expect("subagent stop decodes");
 
         manage_agent_context(AgentContextHook {

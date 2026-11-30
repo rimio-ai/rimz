@@ -912,7 +912,12 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
         )
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let hook = CodexHook::parse(event_name, payload);
         let ask_kind = match &hook {
             CodexHook::PermissionRequest(_) => Some(AskKind::Permission),
@@ -1343,11 +1348,14 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
         process::is_interactive_process(command)
     }
 
-    fn default_launch_model(&self) -> Option<String> {
+    fn default_launch_model(&self, _login_env: &BTreeMap<String, String>) -> Option<String> {
         configured_model(&crate::agents::ambient_env())
     }
 
-    fn configured_identity(&self) -> (Option<String>, Option<String>) {
+    fn configured_identity(
+        &self,
+        _login_env: &BTreeMap<String, String>,
+    ) -> (Option<String>, Option<String>) {
         let login_env = crate::agents::ambient_env();
         (
             configured_model(&login_env),

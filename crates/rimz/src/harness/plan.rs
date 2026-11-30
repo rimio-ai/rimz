@@ -1987,7 +1987,7 @@ pub(super) fn finalize_agent_cell(
     warnings.extend(LaunchFinalizeWarning::take_cell_notices(cell, &profile));
     if let Some(adapter) = adapter
         && cell.launch.model.is_none()
-        && let Some(default) = adapter.default_launch_model()
+        && let Some(default) = adapter.default_launch_model(&crate::agents::ambient_env())
     {
         cell.args.extend(
             adapter

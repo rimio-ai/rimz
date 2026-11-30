@@ -3,7 +3,9 @@ use crate::agents::lifecycle::{LifecycleSignal, LifecycleState, PriorTurnIds, Tu
 use serde_json::json;
 
 fn decode(event: &str, payload: Value) -> HookOutput {
-    OmpAdapter.decode_hook(event, &payload).unwrap()
+    OmpAdapter
+        .decode_hook(event, &payload, &BTreeMap::new())
+        .unwrap()
 }
 
 fn signal(event: &str, payload: Value) -> Option<LifecycleSignal> {

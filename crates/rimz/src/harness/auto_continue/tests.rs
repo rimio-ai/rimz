@@ -387,7 +387,9 @@ fn folded_hook_frames(
     let mut events = Vec::new();
     let mut activity: Option<AgentActivity> = None;
     for (name, payload, at) in hooks {
-        let decoded = definition.decode_hook(name, payload).expect("decode hook");
+        let decoded = definition
+            .decode_hook(name, payload, &std::collections::BTreeMap::new())
+            .expect("decode hook");
         let tool_used = decoded.lifecycle().is_some_and(|observation| {
             observation.parent_agent_id.is_none()
                 && matches!(observation.signal, LifecycleSignal::ToolUsed { .. })

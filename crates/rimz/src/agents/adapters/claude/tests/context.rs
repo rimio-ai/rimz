@@ -180,6 +180,7 @@ fn stop_hook_reads_turn_error_from_the_transcript_path() {
                 "session_id": "sess-1",
                 "transcript_path": transcript.to_str().unwrap(),
             }),
+            &BTreeMap::new(),
         )
         .expect("Stop decodes")
         .turn_error()
@@ -190,7 +191,7 @@ fn stop_hook_reads_turn_error_from_the_transcript_path() {
 
     assert!(
         ClaudeAdapter
-            .decode_hook("Stop", &json!({ "session_id": "sess-1" }))
+            .decode_hook("Stop", &json!({ "session_id": "sess-1" }), &BTreeMap::new())
             .expect("Stop decodes")
             .turn_error()
             .cloned()
@@ -205,6 +206,7 @@ fn stop_hook_reads_turn_error_from_the_transcript_path() {
                     "session_id": "sess-1",
                     "transcript_path": dir.path().join("gone.jsonl").to_str().unwrap(),
                 }),
+                &BTreeMap::new(),
             )
             .expect("Stop decodes")
             .turn_error()

@@ -70,6 +70,7 @@ fn decode(event: &str, extra: Value) -> HookOutput {
         .decode_hook(
             event,
             &json!({"hook_event_name":event,"session_id":"parent","cwd":"/repo","extra":extra}),
+            &BTreeMap::new(),
         )
         .unwrap()
 }
@@ -97,6 +98,7 @@ fn session_start_and_reset_register_without_ending_the_card() {
             .decode_hook(
                 event,
                 &json!({"session_id":"new","extra":{"reason":"new_session"}}),
+                &BTreeMap::new(),
             )
             .unwrap();
         assert_eq!(output.event_agent_id().unwrap().as_str(), "new");
@@ -122,6 +124,7 @@ fn turns_and_tools_reach_the_consumer_state() {
             .decode_hook(
                 "post_tool_call",
                 &json!({"session_id":"parent","tool_name":tool,"extra":{}}),
+                &BTreeMap::new(),
             )
             .unwrap();
         assert!(
@@ -221,11 +224,14 @@ fn every_installed_event_has_empty_stdout() {
 
 #[test]
 fn malformed_payloads_are_neutral_and_empty_identity_is_absent() {
-    let missing = HermesAdapter.decode_hook("", &json!({})).unwrap();
+    let missing = HermesAdapter
+        .decode_hook("", &json!({}), &BTreeMap::new())
+        .unwrap();
     let malformed = HermesAdapter
         .decode_hook(
             "on_human_input_request",
             &json!({"session_id":"","extra":42}),
+            &BTreeMap::new(),
         )
         .unwrap();
     insta::assert_debug_snapshot!((missing.class(), missing.reply(), malformed.event_agent_id(), malformed.ask_kind(), malformed.reply()), @r"

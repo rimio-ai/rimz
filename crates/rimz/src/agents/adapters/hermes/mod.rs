@@ -254,7 +254,12 @@ impl CoreCapability for HermesAdapter {
     }
 }
 impl HookCapability for HermesAdapter {
-    fn decode_hook(&self, event: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let mut output = decode_catalog_hook(HERMES_HOOKS, event, None);
         let mut agent_id = optional_payload_string(payload, &["session_id"])
             .filter(|id| !id.trim().is_empty())

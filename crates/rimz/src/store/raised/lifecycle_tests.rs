@@ -104,6 +104,7 @@ fn armed_ask_survives_a_codex_async_question_answer_until_its_clean_end() {
             &serde_json::json!({
                 "session_id": "session", "prompt": prompt,
             }),
+            &std::collections::BTreeMap::new(),
         )
         .unwrap();
     let obs = decoded.lifecycle().unwrap();

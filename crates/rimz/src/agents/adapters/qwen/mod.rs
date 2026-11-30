@@ -546,7 +546,12 @@ impl crate::agents::capabilities::HookCapability for QwenAdapter {
         ))
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let tool = matches!(event_name, "PermissionRequest" | "PreToolUse")
             .then(|| parse_tool_use(payload));
         let ask_kind = match event_name {

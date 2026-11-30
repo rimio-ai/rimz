@@ -4,6 +4,7 @@
 //! same table so a new adapter inherits the classification/render contracts
 //! without adding a second hand-maintained per-agent switch.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -135,13 +136,13 @@ fn declared_hook_context_reply_attaches_on_a_decoded_event() {
         let mut attached = false;
         for sample in adapter.conformance().classification {
             let mut decoded = adapter
-                .decode_hook(sample.event_name, &sample.payload)
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                 .unwrap();
             let before = decoded.reply().clone();
             if adapter.attach_hook_context(&mut decoded, "deadline context") {
                 attached = true;
                 let mut prompt = adapter
-                    .decode_hook(sample.event_name, &sample.payload)
+                    .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                     .unwrap();
                 assert!(
                     !adapter.attach_prompt_context(&mut prompt, "prompt context"),
@@ -176,7 +177,7 @@ fn prompt_context_capability_agrees_with_native_reply_support() {
         let mut attached = false;
         for sample in adapter.conformance().classification {
             let mut decoded = adapter
-                .decode_hook(sample.event_name, &sample.payload)
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                 .unwrap();
             let before = decoded.reply().clone();
             if adapter.attach_prompt_context(&mut decoded, "prompt context") {
@@ -194,7 +195,7 @@ fn prompt_context_capability_agrees_with_native_reply_support() {
                     "{kind}"
                 );
                 let mut post_tool = adapter
-                    .decode_hook(sample.event_name, &sample.payload)
+                    .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                     .unwrap();
                 assert!(
                     !adapter.attach_hook_context(&mut post_tool, "deadline context"),
@@ -1324,7 +1325,7 @@ fn turn_start_control_blocks_never_become_prompts() {
                 let mut payload = sample.payload.clone();
                 set_prompt(&mut payload, "a real request");
                 adapter
-                    .decode_hook(sample.event_name, &payload)
+                    .decode_hook(sample.event_name, &payload, &BTreeMap::new())
                     .unwrap()
                     .lifecycle()
                     .is_some_and(|observation| {
@@ -1335,7 +1336,9 @@ fn turn_start_control_blocks_never_become_prompts() {
         for tag in super::CONTROL_TAG_PREFIXES {
             let mut payload = sample.payload.clone();
             set_prompt(&mut payload, &format!("{tag}synthetic control text"));
-            let decoded = adapter.decode_hook(sample.event_name, &payload).unwrap();
+            let decoded = adapter
+                .decode_hook(sample.event_name, &payload, &BTreeMap::new())
+                .unwrap();
             let observation = decoded.lifecycle().unwrap();
             assert_eq!(observation.signal.kind(), LifecycleSignalKind::TurnStarted);
             assert!(observation.prompt.is_none(), "{kind}: {tag}");
@@ -1350,7 +1353,7 @@ fn classify_matches_corpus() {
         let conformance = adapter.conformance();
         for sample in conformance.classification {
             let decoded = adapter
-                .decode_hook(sample.event_name, &sample.payload)
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                 .expect("corpus payload decodes");
             let actual = ClassifiedHook {
                 class: decoded.class(),
@@ -1380,7 +1383,7 @@ fn classification_corpus_samples_decode_to_declared_channels() {
             );
             assert_ne!(
                 adapter
-                    .decode_hook(sample.event_name, &sample.payload)
+                    .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                     .expect("corpus payload decodes")
                     .class(),
                 AgentHookClass::Unknown,
@@ -1600,7 +1603,7 @@ fn session_end_policy_follows_native_catalog_event() {
                 .find(|sample| sample.event_name == event)
                 .is_some_and(|sample| {
                     adapter
-                        .decode_hook(sample.event_name, &sample.payload)
+                        .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                         .expect("catalog payload decodes")
                         .ends_session()
                 })
@@ -1889,7 +1892,7 @@ fn assert_coverage_honest(
                 .filter(|sample| native_events.contains(&sample.event_name))
                 .any(|sample| {
                     adapter
-                        .decode_hook(sample.event_name, &sample.payload)
+                        .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                         .expect("native event decodes")
                         .ends_session()
                 }),
@@ -2007,13 +2010,13 @@ fn sample_produces_signal(
     if signal_kind == LifecycleSignalKind::AwaitingInput {
         return adapter.spec().capabilities.native_ask_ui
             && adapter
-                .decode_hook(sample.event_name, &sample.payload)
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                 .expect("corpus payload decodes")
                 .class()
                 == AgentHookClass::AwaitingUser;
     }
     adapter
-        .decode_hook(sample.event_name, &sample.payload)
+        .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
         .expect("corpus payload decodes")
         .lifecycle()
         .is_some_and(|observation| observation.signal.kind() == signal_kind)
@@ -2231,7 +2234,9 @@ fn produced_model_fields(
             event_name,
             payload,
         } => {
-            let decoded = adapter.decode_hook(event_name, payload).ok()?;
+            let decoded = adapter
+                .decode_hook(event_name, payload, &BTreeMap::new())
+                .ok()?;
             let launch = &decoded.lifecycle()?.launch;
             Some((launch.model.clone(), None, launch.effort.clone()))
         }
@@ -2298,7 +2303,7 @@ fn derived_ask_kind(
         serde_json::json!(path.to_string_lossy()),
     );
     let observed = adapter
-        .decode_hook(fixture.event_name, &payload)
+        .decode_hook(fixture.event_name, &payload, &BTreeMap::new())
         .expect("derived ask payload decodes")
         .lifecycle()
         .and_then(|observation| match &observation.signal {
@@ -2339,7 +2344,7 @@ fn observes_turn_lifecycle(adapter: &AgentDefinition, samples: &[ClassificationS
     samples.iter().any(|sample| {
         sample.expected.class == AgentHookClass::Lifecycle
             && adapter
-                .decode_hook(sample.event_name, &sample.payload)
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                 .expect("corpus payload decodes")
                 .lifecycle()
                 .is_some_and(|obs| {
@@ -2357,7 +2362,7 @@ fn observes_compaction(adapter: &AgentDefinition, samples: &[ClassificationSampl
     samples.iter().any(|sample| {
         sample.expected.class == AgentHookClass::Lifecycle
             && adapter
-                .decode_hook(sample.event_name, &sample.payload)
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                 .expect("corpus payload decodes")
                 .lifecycle()
                 .is_some_and(|obs| {
@@ -2372,7 +2377,7 @@ fn observes_compaction(adapter: &AgentDefinition, samples: &[ClassificationSampl
 fn reports_background_shells(adapter: &AgentDefinition, samples: &[ClassificationSample]) -> bool {
     samples.iter().any(|sample| {
         adapter
-            .decode_hook(sample.event_name, &sample.payload)
+            .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
             .expect("corpus payload decodes")
             .lifecycle()
             .is_some_and(|obs| obs.background_shells.is_some())
@@ -2387,7 +2392,7 @@ fn observes_subagent_lifecycle(
         sample.expected.class == AgentHookClass::Lifecycle
             && sample.event_name.to_ascii_lowercase().contains("subagent")
             && adapter
-                .decode_hook(sample.event_name, &sample.payload)
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                 .expect("corpus payload decodes")
                 .lifecycle()
                 .is_some_and(|obs| {
@@ -2411,7 +2416,7 @@ fn native_event_classifies(
         && samples.iter().any(|sample| {
             sample.event_name == event_name
                 && adapter
-                    .decode_hook(sample.event_name, &sample.payload)
+                    .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
                     .expect("corpus payload decodes")
                     .class()
                     == AgentHookClass::Lifecycle

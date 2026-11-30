@@ -393,7 +393,12 @@ impl HookCapability for MiniMaxAdapter {
         &["MAVIS_DATA_DIR"]
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         if payload.get("agent_id").is_some() {
             return Ok(decode_catalog_hook([], event_name, None));
         }

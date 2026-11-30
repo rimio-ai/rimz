@@ -5762,7 +5762,7 @@ fn antigravity_parked_turn_compaction_keeps_row_parked_acks_compact_once_and_set
             second_compact_id = Some(send_compact(&store).message_id);
         }
 
-        let mut decoded = agy.decode_hook_in(event, &payload, &login_env).unwrap();
+        let mut decoded = agy.decode_hook(event, &payload, &login_env).unwrap();
         let final_message = decoded.final_message().map(ToOwned::to_owned);
         let observation = decoded.take_lifecycle();
         if ROUTING_ONLY_INDICES.contains(&index) {

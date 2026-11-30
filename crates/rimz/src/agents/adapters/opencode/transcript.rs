@@ -457,6 +457,7 @@ mod tests {
                 .decode_hook(
                     "session_idle",
                     &serde_json::json!({"session_id":"ses-main","transcript_path":path}),
+                    &std::collections::BTreeMap::new(),
                 )
                 .expect("test hook decodes")
                 .final_message(),
@@ -467,6 +468,7 @@ mod tests {
                 .decode_hook(
                     "chat_message",
                     &serde_json::json!({"session_id":"ses-main","transcript_path":path}),
+                    &std::collections::BTreeMap::new(),
                 )
                 .expect("test hook decodes")
                 .final_message(),

@@ -516,7 +516,12 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
             .unwrap_or_default()
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let parsed: payloads::KimiHookPayload = decode_or_default(payload);
         let ask = kimi_ask_kind(self, event_name, &parsed);
         let questions = kimi_questions(event_name, &parsed);
@@ -580,7 +585,10 @@ impl crate::agents::capabilities::LaunchCapability for KimiAdapter {
         ManualSkill::Frontmatter
     }
 
-    fn configured_identity(&self) -> (Option<String>, Option<String>) {
+    fn configured_identity(
+        &self,
+        _login_env: &BTreeMap<String, String>,
+    ) -> (Option<String>, Option<String>) {
         (spend::configured_model(), None)
     }
 

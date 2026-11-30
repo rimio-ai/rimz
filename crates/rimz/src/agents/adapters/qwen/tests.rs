@@ -75,7 +75,7 @@ fn launch_and_permission_argv_match_qwen_cli() {
         Some(["qwen", "--resume"].as_slice())
     );
     let adapter = QwenAdapter;
-    assert_eq!(adapter.default_launch_model(), None);
+    assert_eq!(adapter.default_launch_model(&BTreeMap::new()), None);
     assert_eq!(
         adapter.launch_command(&[], None),
         Some(vec!["qwen".to_owned()])

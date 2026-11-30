@@ -327,7 +327,12 @@ impl HookCapability for MuseAdapter {
         HookIngressDecision::Accept(HookIngressAcceptance::agent(pid))
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let parsed: payloads::HookPayload = decode_or_default(payload);
         let ask = (event_name == "PermissionRequest").then_some(AskKind::Permission);
         let mut decoded = decode_catalog_hook(MUSE_HOOKS, event_name, ask);

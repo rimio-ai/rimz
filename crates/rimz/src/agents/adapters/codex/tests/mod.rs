@@ -1085,11 +1085,15 @@ fn codex_descriptor_declares_lazy_registration() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "").unwrap();
-    let launch_model = with_codex_config_path(&path, || CodexAdapter.default_launch_model());
+    let launch_model = with_codex_config_path(&path, || {
+        CodexAdapter.default_launch_model(&BTreeMap::new())
+    });
     assert_eq!(launch_model, None);
 
     std::fs::write(&path, "model = \"gpt-6-astra\"\n").unwrap();
-    let launch_model = with_codex_config_path(&path, || CodexAdapter.default_launch_model());
+    let launch_model = with_codex_config_path(&path, || {
+        CodexAdapter.default_launch_model(&BTreeMap::new())
+    });
     assert_eq!(launch_model.as_deref(), Some("gpt-6-astra"));
 }
 
@@ -1177,7 +1181,8 @@ model_reasoning_effort = "xhigh"
     )
     .unwrap();
 
-    let (model, effort) = with_codex_config_path(&path, || CodexAdapter.configured_identity());
+    let (model, effort) =
+        with_codex_config_path(&path, || CodexAdapter.configured_identity(&BTreeMap::new()));
 
     assert_eq!(model.as_deref(), Some("gpt-5.5-codex"));
     assert_eq!(effort.as_deref(), Some("xhigh"));

@@ -1084,6 +1084,7 @@ mod tests {
                     "session_id": "root-session",
                     "agent_id": "foreign-child"
                 }),
+                &std::collections::BTreeMap::new(),
             )
             .expect("session end decodes");
         assert!(decoded.ends_session());
@@ -1443,6 +1444,7 @@ mod tests {
             .decode_hook(
                 rimz::agents::PROVIDER_REST_EVENT,
                 &serde_json::json!({"conversation_id": "sess-1", "agent_state": "idle"}),
+                &std::collections::BTreeMap::new(),
             )
             .unwrap();
         let foreground = adapter
@@ -1453,12 +1455,14 @@ mod tests {
                     "agent_state": "idle",
                     "subagents": [{"name": "self", "status": "running"}],
                 }),
+                &std::collections::BTreeMap::new(),
             )
             .unwrap();
         let ignored = adapter
             .decode_hook(
                 "SessionStart",
                 &serde_json::json!({"conversationId": "sess-1"}),
+                &std::collections::BTreeMap::new(),
             )
             .unwrap();
         assert!(is_workflow_edge(&complete));

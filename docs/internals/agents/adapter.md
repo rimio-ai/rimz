@@ -135,7 +135,7 @@ rimz hooks feed            ingress policy, room, payload, append, reply      (fa
   │
   ▼  ingress frame
 hook drainer               frames in order, each in the idle rimz hooks apply child of its environment
-  │  decode_hook(event, json) with the frame's captured environment
+  │  decode_hook(event, json, login_env) with the frame's captured environment
   ├── lifecycle ─────────► bind identity, record agent.lifecycle, run enrichment
   ├── awaiting-user ─────► record the ask when the agent has its own UI
   └── unknown ───────────► record nothing

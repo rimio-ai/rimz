@@ -344,26 +344,20 @@ pub trait HookCapability: CoreCapability {
         HookIngressDecision::Accept(HookIngressAcceptance::agent(pid))
     }
 
-    /// Decode one native hook payload into every normalized hook output.
-    /// An agent with no native hook decoder classifies every event as unknown,
-    /// which the shared hook path reads as "nothing to record".
-    fn decode_hook(&self, event_name: &str, _payload: &Value) -> Result<HookOutput> {
+    /// Decode one native hook payload into every normalized hook output, reading any
+    /// provider home from `login_env`. An agent with no native hook decoder classifies
+    /// every event as unknown, which the shared hook path reads as "nothing to record".
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        _payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         Ok(HookOutput::new(ClassifiedHook {
             class: AgentHookClass::Unknown,
             ask_kind: None,
             event_name: event_name.to_owned(),
         }))
-    }
-
-    /// [`Self::decode_hook`] for a frame whose login environment is `login_env`, for an adapter
-    /// that reads its provider home while decoding.
-    fn decode_hook_in(
-        &self,
-        event_name: &str,
-        payload: &Value,
-        _login_env: &BTreeMap<String, String>,
-    ) -> Result<HookOutput> {
-        self.decode_hook(event_name, payload)
     }
 
     /// Derive provider-store-backed subagent lifecycle observations after a root observation.
@@ -849,8 +843,8 @@ pub trait LaunchCapability: CoreCapability {
     /// Model slug to use when `rimz agents` launches without a configured
     /// model, and before a lazy-registering agent reports a real session
     /// model. Defaults to the descriptor's provider fallback; adapters with
-    /// user-configured launch defaults override it.
-    fn default_launch_model(&self) -> Option<String> {
+    /// user-configured launch defaults read them from `login_env`.
+    fn default_launch_model(&self, _login_env: &BTreeMap<String, String>) -> Option<String> {
         self.spec().default_model.map(ToOwned::to_owned)
     }
 
@@ -867,10 +861,13 @@ pub trait LaunchCapability: CoreCapability {
         ))
     }
 
-    /// The agent's configured launch model and reasoning effort, used only as
-    /// the lowest-priority card-identity fallback after native payloads and the
-    /// launcher-selected preset env.
-    fn configured_identity(&self) -> (Option<String>, Option<String>) {
+    /// The agent's configured launch model and reasoning effort from `login_env`,
+    /// used only as the lowest-priority card-identity fallback after native payloads
+    /// and the launcher-selected preset env.
+    fn configured_identity(
+        &self,
+        _login_env: &BTreeMap<String, String>,
+    ) -> (Option<String>, Option<String>) {
         (None, None)
     }
 
