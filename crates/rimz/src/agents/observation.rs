@@ -232,6 +232,15 @@ impl Automation {
 /// `Nobody` is the default for persistent agent and team launches, and comes from `--report=false`
 /// / `report: false` on a one-task run, workflow steps, or legacy subagent records: its answer is
 /// never owed, so no digest lists it and no launcher waits on it.
+///
+/// Fleet report and hold predicates live in `harness::fleet` (`FleetRuns`, `owed_team_runs`,
+/// `ended_team_runs`); run settlement, team settlement, receipts, and subagent notices read
+/// `report_to` directly, so a change to it sweeps them:
+///
+/// ```text
+/// rg -n 'report_to (==|!=)|\.report_to \{|match .*report_to' \
+///   crates/rimz/src -g '!*tests*' -g '!**/tests/**'
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportTo {
