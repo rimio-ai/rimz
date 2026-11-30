@@ -1,8 +1,19 @@
 //! Per-agent activity liveness heartbeat.
 //!
-//! A latency hint, not store truth. Named or mutating tool observations can enter the durable log; anonymous progress need not. Hooks touch this heartbeat on every progress-proving event, and snapshots fold the freshest touch into `last_activity`. The separate `tool_at` clock records root tool observations and survives turn-boundary touches, providing a best-effort request anchor for cache timers. Missing hints can cost a cache write, and one decision reads the tool clock: the auto-continue progress test in `harness/auto_continue.rs` grants a nudged turn a fresh retry allowance only when a root tool observation follows the nudge. A lost touch there fails toward the cap: a productive turn reads as a bare reply and spends one attempt, never the reverse, so it cannot cause endless nudging.
+//! A latency hint, not store truth. Named or mutating tool observations can enter the durable log;
+//! anonymous progress need not. Hooks touch this heartbeat on every progress-proving event, and
+//! snapshots fold the freshest touch into `last_activity`. The separate `tool_at` clock records
+//! root tool observations and survives turn-boundary touches, providing a best-effort request
+//! anchor for cache timers. Two decisions read the tool clock: message delivery's cache-warmth
+//! checks (`message/send.rs`, `message/premise.rs`) fold the receiver's heartbeat so they agree
+//! with the keepalive producer, where a lost touch can read a warm cache as cold and cost a cache
+//! write; and the auto-continue progress test in `harness/auto_continue.rs` grants a nudged turn a
+//! fresh retry allowance only when a root tool observation follows the nudge, where a lost touch
+//! fails toward the cap and never causes endless nudging.
 //!
-//! Both `at` and `tool_at` use the caller's observation time (hook ingress, not apply time). Out-of-order observations never move either clock backward, so delayed hook application cannot hide a newer turn-error marker.
+//! Both `at` and `tool_at` use the caller's observation time (hook ingress, not apply time).
+//! Out-of-order observations never move either clock backward, so delayed hook application cannot
+//! hide a newer turn-error marker.
 //!
 //! The file is overwritten in place (one per `(kind, agent_id)`), so a live
 //! agent's touch never grows the directory, and a stale touch left by a dead
@@ -150,6 +161,19 @@ pub fn touch_tool_clock(
 fn read_one(path: PathBuf) -> Option<AgentActivity> {
     let bytes = fs::read(path).ok()?;
     serde_json::from_slice::<AgentActivity>(&bytes).ok()
+}
+
+/// Read one agent's activity heartbeat straight from disk, without consulting or
+/// pruning `TOUCH_PARSE_CACHE`. One-shot callers such as message delivery use
+/// this so they never evict another agent's cached entry on a shared thread.
+/// Missing, unreadable, corrupt, or identity-mismatched files return `None`.
+pub(crate) fn read_direct(
+    runtime: &RuntimePaths,
+    kind: &str,
+    agent_id: &str,
+) -> Option<AgentActivity> {
+    read_one(activity_path(runtime, kind, agent_id))
+        .filter(|record| record.kind == kind && record.agent_id == agent_id)
 }
 
 /// One parsed touch, gated by the stat that validated it. `record` is `None`
@@ -655,5 +679,64 @@ mod tests {
     fn absent_dir_reads_empty() {
         let (_dir, runtime) = runtime();
         assert!(read_all(&runtime).is_empty());
+    }
+
+    #[test]
+    fn read_direct_bypasses_and_preserves_the_parse_cache() {
+        let (_dir, runtime) = runtime();
+        assert_eq!(read_direct(&runtime, "claude", "sess-live"), None);
+
+        let t1 = Timestamp::from_second(1_700_000_100).unwrap();
+        let t2 = Timestamp::from_second(1_700_000_200).unwrap();
+        touch(&runtime, "claude", "sess-live", ToolRun::Reset, true, t1).expect("touch live");
+        touch(&runtime, "claude", "sess-other", ToolRun::Reset, true, t1).expect("touch other");
+        // Prime TOUCH_PARSE_CACHE with both keys.
+        read_for_keys(
+            &runtime,
+            [("claude", "sess-live"), ("claude", "sess-other")],
+        );
+
+        // Rewrite `sess-live` in place under an unchanged file stamp: a cached
+        // read would keep `t1`, while `read_direct` reads straight from disk.
+        let live_path = activity_path(&runtime, "claude", "sess-live");
+        let live_mtime = std::fs::metadata(&live_path).unwrap().modified().unwrap();
+        let live_bytes = std::fs::read_to_string(&live_path)
+            .unwrap()
+            .replace(&t1.to_string(), &t2.to_string());
+        std::fs::write(&live_path, live_bytes).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&live_path)
+            .unwrap();
+        f.set_modified(live_mtime).unwrap();
+        drop(f);
+
+        let direct = read_direct(&runtime, "claude", "sess-live").expect("direct read");
+        assert_eq!(direct.at, t2);
+        assert_eq!(direct.tool_at, Some(t2));
+
+        // Rewrite `sess-other` in place under an unchanged file stamp and query
+        // it through `read_for_keys`: seeing the cached `sess-other` proves
+        // `read_direct` did not prune `TOUCH_PARSE_CACHE`.
+        let other_path = activity_path(&runtime, "claude", "sess-other");
+        let other_mtime = std::fs::metadata(&other_path).unwrap().modified().unwrap();
+        let other_swapped = std::fs::read_to_string(&other_path)
+            .unwrap()
+            .replace("sess-other", "sess-99999");
+        std::fs::write(&other_path, other_swapped).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&other_path)
+            .unwrap();
+        f.set_modified(other_mtime).unwrap();
+        drop(f);
+
+        let cached_other = read_for_keys(&runtime, [("claude", "sess-other")]);
+        assert_eq!(cached_other[0].agent_id, "sess-other");
+
+        // Identity mismatch inside the file and corrupt JSON both read as None.
+        assert_eq!(read_direct(&runtime, "claude", "sess-other"), None);
+        std::fs::write(&live_path, b"{ not json").unwrap();
+        assert_eq!(read_direct(&runtime, "claude", "sess-live"), None);
     }
 }

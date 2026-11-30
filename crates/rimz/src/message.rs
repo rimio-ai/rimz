@@ -415,5 +415,49 @@ pub fn max_delivery_attempts_from_env() -> u32 {
         .unwrap_or(DEFAULT_MAX_DELIVERY_ATTEMPTS)
 }
 
+/// Fold this row's runtime activity heartbeat straight from disk, matching
+/// [`SidebarSnapshot::with_agent_activity`] without touching the sidebar's parse cache. A missing,
+/// corrupt, or identity-mismatched file leaves the row as the store gave it.
+fn attach_delivery_activity(runtime: &crate::RuntimePaths, row: &mut AgentState) {
+    if let Some(touch) = crate::agent_activity::read_direct(runtime, &row.kind, &row.agent_id) {
+        row.apply_activity(&touch);
+    }
+}
+
+/// Stamp this row's billing classification from the published accounts cache, using the same
+/// room-login resolution and `in_use` filter as the sidebar fold. A missing or unreadable cache,
+/// or a login outside the room's resolved set, leaves `sign_in` unset (`None`).
+fn attach_delivery_sign_in(
+    workspace: &crate::ResolvedWorkspace,
+    store: &crate::Store,
+    row: &mut AgentState,
+) {
+    let config = crate::config::MachineConfig::load_lenient();
+    let logins = crate::agents::RoomLoginSet::resolve(
+        &store.paths().workspace_record,
+        Some(&workspace.project_root),
+        &config,
+    )
+    .with_agents(std::slice::from_ref(row));
+    let accounts =
+        crate::agents::account::read_accounts_cache(&store.runtime_paths().shared_accounts_path())
+            .in_use(&logins);
+    row.sign_in = accounts
+        .get(&row.login_key())
+        .and_then(crate::agents::AgentAccount::sign_in);
+}
+
+/// Enrich a live receiver row for delivery's decision checks with both its runtime activity
+/// heartbeat and its resolved account sign-in, matching the sidebar fold's inputs.
+fn delivery_row(
+    workspace: &crate::ResolvedWorkspace,
+    store: &crate::Store,
+    mut row: AgentState,
+) -> AgentState {
+    attach_delivery_activity(store.runtime_paths(), &mut row);
+    attach_delivery_sign_in(workspace, store, &mut row);
+    row
+}
+
 #[cfg(test)]
 mod tests;

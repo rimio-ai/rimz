@@ -376,8 +376,12 @@ fn write_live(
             send,
         )
     };
-    let (fresh, batch) = match decide(send, batch, false)? {
-        Decided::Write { row, batch } => (row, batch),
+    let (fresh, fallback, batch) = match decide(send, batch, false)? {
+        Decided::Write {
+            row,
+            fallback,
+            batch,
+        } => (row, fallback, batch),
         Decided::Stop(receipt) => return Ok(receipt),
     };
     let head = batch
@@ -407,8 +411,8 @@ fn write_live(
             message.key_pressed = true;
         }
     }
-    let (fresh, batch, interrupt) = match interrupted {
-        Interrupted::NoKey => (fresh, batch, InterruptConfirmation::NotChecked),
+    let (fresh, fallback, batch, interrupt) = match interrupted {
+        Interrupted::NoKey => (fresh, fallback, batch, InterruptConfirmation::NotChecked),
         // The stop wait outlasts every decision made before the key, so they are made again
         // on the receiver as the wait left it.
         Interrupted::Pressed(confirmation) => match decide_now(
@@ -422,7 +426,11 @@ fn write_live(
             false,
             send,
         )? {
-            Decided::Write { row, batch } => (row, batch, confirmation),
+            Decided::Write {
+                row,
+                fallback,
+                batch,
+            } => (row, fallback, batch, confirmation),
             Decided::Stop(receipt) => return Ok(receipt),
         },
         Interrupted::Withheld { cause, pressed } => {
@@ -436,7 +444,6 @@ fn write_live(
     let head = batch
         .first()
         .expect("a write decision keeps at least one message");
-    let checked = |row: &Option<AgentState>| row.as_ref().or(bound).cloned();
     let sent = |compacted| Receipt::Sent {
         compacted,
         interrupt,
@@ -447,14 +454,13 @@ fn write_live(
                 || (batch.len() == 2
                     && batch[1].follows_command.as_ref() == Some(&head.message_id))
         );
-        let receiver = checked(&fresh);
         write_text(
             workspace,
             store,
             snapshot,
             writer,
             &batch,
-            receiver.as_ref(),
+            fresh.as_ref().or(fallback.as_ref()),
             send,
         )?;
         return Ok(sent(false));
@@ -474,14 +480,13 @@ fn write_live(
         })
         .flatten();
     let Some((command, threshold, agent)) = compact else {
-        let receiver = checked(&fresh);
         write_text(
             workspace,
             store,
             snapshot,
             writer,
             &batch,
-            receiver.as_ref(),
+            fresh.as_ref().or(fallback.as_ref()),
             send,
         )?;
         return Ok(sent(false));
@@ -496,19 +501,26 @@ fn write_live(
         snapshot,
         writer,
         std::slice::from_ref(&command),
-        checked(&fresh).as_ref(),
+        fresh.as_ref().or(fallback.as_ref()),
         send,
     ) {
         store.record_send_error(&command, &err.to_string(), &workspace.session_name)?;
         return Err(err);
     }
     let peers = crate::address::addressable_agents(snapshot);
+    // `agent` carries the under-lock heartbeat and sign-in, so whole-row equality against
+    // `snapshot`'s peers misses; resolve the peer by card identity to match the sidebar handle.
+    let handle_agent = peers
+        .iter()
+        .copied()
+        .find(|peer| agent.card_ref().matches(peer.card_ref()))
+        .unwrap_or(agent);
     crate::harness::assist_log::append(&crate::harness::assist_log::AssistRecord {
         at: Timestamp::now(),
         assist: crate::harness::assist_log::Assist::AutoCompact {
             kind: target.kind.clone(),
             agent_id: agent.agent_id.clone(),
-            label: Some(crate::address::agent_handle(agent, &peers, false)),
+            label: Some(crate::address::agent_handle(handle_agent, &peers, false)),
             threshold,
             occupied_tokens: command.compacted_context_tokens,
             message_id: command.message_id.to_string(),
@@ -518,25 +530,28 @@ fn write_live(
         return Ok(Receipt::CompactionPending);
     }
     // The prompts wait their own turn and decide on the row as it stands after the command.
-    let (fresh, batch) = match decide(send, &batch, true)? {
-        Decided::Write { row, batch } => (row, batch),
+    let (fresh, fallback, batch) = match decide(send, &batch, true)? {
+        Decided::Write {
+            row,
+            fallback,
+            batch,
+        } => (row, fallback, batch),
         Decided::Stop(receipt) => return Ok(receipt),
     };
-    let receiver = checked(&fresh);
     write_text(
         workspace,
         store,
         snapshot,
         writer,
         &batch,
-        receiver.as_ref(),
+        fresh.as_ref().or(fallback.as_ref()),
         send,
     )?;
     Ok(sent(true))
 }
 
-/// The receiver's live holder row as it stands now; a session a restart or molt replaced is
-/// never the receiver.
+/// The receiver's live holder row as it stands now, with its live context and runtime activity
+/// heartbeat folded in; a session a restart or molt replaced is never the receiver.
 fn row_under_lock(store: &Store, head: &MessageRecord) -> Result<Option<AgentState>> {
     let current = store.snapshot_with_context(|_, _| false)?;
     let holders = crate::agents::state::LaunchHolders::new(current.agents.iter());
@@ -546,7 +561,11 @@ fn row_under_lock(store: &Store, head: &MessageRecord) -> Result<Option<AgentSta
         }))
         .into_iter()
         .next()
-        .map(std::borrow::Cow::into_owned))
+        .map(|row| {
+            let mut row = row.into_owned();
+            super::attach_delivery_activity(store.runtime_paths(), &mut row);
+            row
+        }))
 }
 
 /// The agent moved off the claim's pane while the write waited, or a launch record's agent has
@@ -694,9 +713,11 @@ impl Pacer {
     reason = "built once per pane write and matched at once"
 )]
 enum Decided {
-    /// Write `batch`, the members whose premises still hold, deciding on `row`.
+    /// Write `batch`, the members whose premises still hold, deciding on `row` (the live holder
+    /// row) or `fallback` (the enriched `bound` row when no live holder existed).
     Write {
         row: Option<AgentState>,
+        fallback: Option<AgentState>,
         batch: Vec<MessageRecord>,
     },
     Stop(Receipt),
@@ -786,10 +807,21 @@ fn decide_now(
     if !store.message_claims_held(batch)? {
         return Ok(Decided::Stop(Receipt::ClaimLost { compacted }));
     }
+    let enrich_judged = |fresh: &mut Option<AgentState>| -> Option<AgentState> {
+        if let Some(row) = fresh.as_mut() {
+            super::attach_delivery_sign_in(workspace, store, row);
+            None
+        } else {
+            bound
+                .cloned()
+                .map(|row| super::delivery_row(workspace, store, row))
+        }
+    };
     let mut fresh = row_under_lock(store, head)?;
     if claim_moved(head, fresh.as_ref(), pane) {
         return Ok(Decided::Stop(Receipt::ClaimLost { compacted }));
     }
+    let mut fallback = enrich_judged(&mut fresh);
     let mut batch = batch.to_vec();
     // A withdrawal commit waits on the workspace lock, behind any hook frame applied meanwhile,
     // and can cancel a "still queued" warning in the batch: judge the survivors again on a
@@ -798,7 +830,7 @@ fn decide_now(
         workspace,
         store,
         &batch,
-        fresh.as_ref().or(bound),
+        fresh.as_ref().or(fallback.as_ref()),
         compacted,
     )? {
         if survivors.is_empty() {
@@ -814,12 +846,13 @@ fn decide_now(
         if claim_moved(head, fresh.as_ref(), pane) {
             return Ok(Decided::Stop(Receipt::ClaimLost { compacted }));
         }
+        fallback = enrich_judged(&mut fresh);
         batch = survivors;
     }
     if batch.len() > 1 && batch[0].body == MessageBody::Command {
         let live_kind = fresh
             .as_ref()
-            .or(bound)
+            .or(fallback.as_ref())
             .map_or(&batch[0].kind, |row| &row.kind);
         if !crate::store::message::next_prompt_compact_kind(live_kind) {
             store.release_message_claims(
@@ -832,8 +865,12 @@ fn decide_now(
         }
     }
     let head = &batch[0];
-    let Some(agent) = fresh.as_ref().or(bound) else {
-        return Ok(Decided::Write { row: fresh, batch });
+    let Some(agent) = fresh.as_ref().or(fallback.as_ref()) else {
+        return Ok(Decided::Write {
+            row: fresh,
+            fallback,
+            batch,
+        });
     };
     if matches!(
         head.sender,
@@ -875,7 +912,11 @@ fn decide_now(
     {
         return Ok(Decided::Stop(Receipt::Deferred(Deferral::ProviderStarting)));
     }
-    Ok(Decided::Write { row: fresh, batch })
+    Ok(Decided::Write {
+        row: fresh,
+        fallback,
+        batch,
+    })
 }
 
 /// Withdraw each member of `batch` whose premise no longer holds and return the rest, in order,

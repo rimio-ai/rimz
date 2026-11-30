@@ -2225,6 +2225,17 @@ impl AgentState {
         }
     }
 
+    /// Fold one runtime activity heartbeat onto this row: the tool clock always takes the
+    /// heartbeat's reading so it survives turn boundaries, while `last_activity` and `tool_repeat`
+    /// advance only when the heartbeat is no older than the row's current `last_activity`.
+    pub(crate) fn apply_activity(&mut self, touch: &crate::agent_activity::AgentActivity) {
+        self.last_tool_at = touch.tool_at;
+        if touch.at >= self.last_activity {
+            self.last_activity = touch.at;
+            self.tool_repeat = touch.repeat.clone();
+        }
+    }
+
     /// The last request the cache counts from, shared by every cache-aligned timer
     /// (keepalive, keep-warm holds, the run cap, idle compaction, the card's clock): the
     /// provider's own record of it while that record is current

@@ -206,7 +206,7 @@ fn produce_accounts_with(
         |login| adapter_inputs_stamp(logins, login),
         probe,
     );
-    accounts_in_use(&cache, logins)
+    cache.in_use(logins)
 }
 
 /// The published account records as they stand, without probing: what a
@@ -407,10 +407,7 @@ pub(in crate::sidebar) fn cached_accounts_for_snapshot(
     runtime: &RuntimePaths,
     logins: &RoomLoginSet,
 ) -> BTreeMap<LoginKey, AgentAccount> {
-    accounts_in_use(
-        &read_accounts_cache(&runtime.shared_accounts_path()),
-        logins,
-    )
+    read_accounts_cache(&runtime.shared_accounts_path()).in_use(logins)
 }
 
 /// Fold each in-use login's live session readings into its account record:
@@ -1177,20 +1174,6 @@ fn account_version(account: Option<&AgentAccount>) -> Option<String> {
         .as_ref()
         .filter(|version| !version.is_empty())
         .cloned()
-}
-
-/// The in-use logins' recorded accounts: what every display fold reads.
-fn accounts_in_use(
-    cache: &AccountsCache,
-    logins: &RoomLoginSet,
-) -> BTreeMap<LoginKey, AgentAccount> {
-    let in_use = logins.keys_in_use();
-    cache
-        .logins
-        .iter()
-        .filter(|(key, _)| in_use.contains(*key))
-        .filter_map(|(key, record)| Some((key.clone(), record.display_account()?)))
-        .collect()
 }
 
 fn active_version_probe_kinds(snapshot: &SidebarSnapshot) -> BTreeSet<String> {

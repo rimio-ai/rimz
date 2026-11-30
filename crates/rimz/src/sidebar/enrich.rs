@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use crate::agents::AgentState;
-use crate::agents::context::SignIn;
 use crate::agents::spending::SpendingCaches;
 use crate::forge::pr_state::{PrLink, PrQueueFact, SettledMergeability, read_pr_state_cache};
 use crate::ids::{AgentKind, AgentSessionId, PaneId, WorkspaceId};
@@ -1368,13 +1367,9 @@ pub(super) fn fold_machine_config_with(
     snapshot.apply_machine_config(config);
 
     let sign_in = |agent: &crate::agents::AgentState| {
-        accounts.get(&agent.login_key())?.metered.map(|metered| {
-            if metered {
-                SignIn::Subscription
-            } else {
-                SignIn::ApiKey
-            }
-        })
+        accounts
+            .get(&agent.login_key())
+            .and_then(crate::agents::AgentAccount::sign_in)
     };
     if snapshot
         .agents

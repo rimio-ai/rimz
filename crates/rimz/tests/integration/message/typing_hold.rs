@@ -2,6 +2,7 @@ use super::*;
 
 struct Fixture {
     env: Env,
+    kind: String,
     bin: PathBuf,
     clients: PathBuf,
     trace: PathBuf,
@@ -15,6 +16,24 @@ impl Fixture {
     }
 
     fn for_kind(kind: &str, running: bool) -> Self {
+        Self::for_kind_at(
+            kind,
+            running,
+            jiff::Timestamp::now() - Duration::from_secs(3),
+            None,
+        )
+    }
+
+    /// Build a fixture whose initial lifecycle events land at `anchor`. Pass `agent_pid` when
+    /// `anchor` predates `session_death::GHOST_SESSION_TTL_SECS` (3 hours), since
+    /// `SidebarSnapshot::reap_stale_sessions` drops older ownerless rows as ghosts; leave it
+    /// `None` otherwise so spawned `rimz` children do not match the test runner's pid as self.
+    fn for_kind_at(
+        kind: &str,
+        running: bool,
+        anchor: jiff::Timestamp,
+        agent_pid: Option<u32>,
+    ) -> Self {
         let env = Env::new();
         env.record(&env.project_root);
         env.install_agent_hooks(kind);
@@ -40,7 +59,6 @@ esac"#
         std::fs::write(&clients, "").unwrap();
         let trace = env.project_root.join("tmux.log");
         let pane_id = PaneId::from_parts(MuxName::Tmux, "%3");
-        let anchor = jiff::Timestamp::now() - Duration::from_secs(3);
         for signal in [
             LifecycleSignal::Registered,
             LifecycleSignal::TurnStarted { turn_id: None },
@@ -55,6 +73,7 @@ esac"#
                 AgentLifecycleObservation::new(Some("typing-session".into()), signal);
             observation.pane_id = Some(pane_id.clone());
             observation.worktree_path = Some(env.project_root.display().to_string());
+            observation.agent_pid = agent_pid;
             let mut event = EventEnvelope::agent_lifecycle(
                 env.workspace_id.clone(),
                 "rimz-test",
@@ -98,6 +117,7 @@ esac"#
         .unwrap();
         let fixture = Self {
             env,
+            kind: kind.to_owned(),
             bin,
             clients,
             trace,
@@ -778,14 +798,21 @@ impl Fixture {
     }
 
     fn keepalive(&self, forced: bool) -> rimz::harness::cache_keepalive::CacheKeepaliveRequest {
-        let agent = self.env.store().snapshot().unwrap().agents[0].clone();
+        let heartbeats = rimz::agent_activity::read_all(&self.env.runtime_paths());
+        let snapshot = self
+            .env
+            .store()
+            .snapshot()
+            .unwrap()
+            .with_agent_activity(&heartbeats);
+        let agent = snapshot.agents[0].clone();
         rimz::harness::cache_keepalive::CacheKeepaliveRequest {
             workspace_id: self.env.workspace_id.clone(),
             kind: agent.kind.clone(),
             agent_id: agent.agent_id.clone(),
             pane_id: PaneId::from_parts(MuxName::Tmux, "%3"),
             anchor: agent.request_key().unwrap(),
-            label: "@claude".into(),
+            label: format!("@{}", agent.kind),
             forced,
         }
     }
@@ -1124,7 +1151,7 @@ impl Fixture {
         let mut event = EventEnvelope::agent_lifecycle(
             self.env.workspace_id.clone(),
             "rimz-test",
-            "claude",
+            &self.kind,
             "typing-test",
             &observation,
         );
@@ -1133,14 +1160,126 @@ impl Fixture {
     }
 
     fn record_request(&self, at: jiff::Timestamp) {
-        let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
+        let mut context = rimz::agents::AgentContext::new(&self.kind, jiff::Timestamp::now());
         context.recorded_request_at = Some(at);
         let record = rimz::agents::context::record::AgentContextRecord::new(
-            "claude",
+            &self.kind,
             "typing-session",
             context,
         );
         rimz::store::agent_context::write_record(&self.env.runtime_paths(), &record).unwrap();
+    }
+
+    fn touch_activity(&self, tool_used: bool, at: jiff::Timestamp) {
+        rimz::agent_activity::touch(
+            &self.env.runtime_paths(),
+            &self.kind,
+            "typing-session",
+            rimz::agent_activity::ToolRun::Reset,
+            tool_used,
+            at,
+        )
+        .unwrap();
+    }
+
+    fn publish_default_account_metered(&self, metered: bool) {
+        let mut logins = std::collections::BTreeMap::new();
+        logins.insert(
+            rimz::ids::LoginKey::default_for(rimz::ids::AgentKind::new_unchecked(&self.kind)),
+            rimz::agents::account::ProviderRecord {
+                login: Some(rimz::agents::account::RecordedLogin::LoggedIn),
+                probed_at_ms: rimz::utils::time::unix_now_ms(),
+                ok: true,
+                account: Some(rimz::agents::AgentAccount {
+                    metered: Some(metered),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        self.env
+            .publish_accounts(&rimz::agents::account::AccountsCache { logins });
+    }
+
+    fn deliver_bare_keepalive_ping(&self, label: &str) {
+        let agent = self.env.store().snapshot().unwrap().agents[0].clone();
+        let mut ping = MessageRecord::new(
+            self.env.workspace_id.clone(),
+            &agent,
+            "Keep warm.".to_owned(),
+            DeliveryGate::Done,
+        )
+        .with_sender(MessageSender::Harness {
+            notice: HarnessNotice::CacheKeepalive,
+        });
+        ping.message_id = fixed_message_id(1);
+        queue_messages(&self.env, &[&ping]);
+        run_success(
+            self.command().args([
+                "message",
+                "deliver",
+                "--message-id",
+                ping.message_id.as_str(),
+            ]),
+            label,
+        );
+    }
+
+    fn tool_clock_keepalive_case(
+        kind: &str,
+        now: jiff::Timestamp,
+        warm: bool,
+        stale_record_offset: Option<Duration>,
+    ) -> (bool, MessageStatus, Option<String>, bool) {
+        let turn_start = if warm {
+            now - Duration::from_secs(63 * 60 + 30)
+        } else {
+            now - Duration::from_secs(65 * 60)
+        };
+        let tool_at = turn_start + Duration::from_secs(4 * 60);
+        let stop_at = turn_start + Duration::from_secs(4 * 60 + 10);
+        let fixture = Self::for_kind_at(kind, true, turn_start, None);
+        for (key, value) in [
+            ("harness.keep_warm", "2h"),
+            ("harness.keep_warm_min_ttl", "off"),
+        ] {
+            run_success(
+                fixture.command().args(["config", "set", key, value]),
+                "keepalive config",
+            );
+        }
+        if let Some(offset) = stale_record_offset {
+            fixture.record_request(turn_start + offset);
+        }
+        fixture.touch_activity(true, tool_at);
+        fixture.lifecycle_at(
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+            None,
+            stop_at,
+        );
+        fixture.touch_activity(false, stop_at);
+        fixture.clear_input();
+
+        if warm {
+            run_success(
+                &mut fixture.keepalive_command(&fixture.keepalive(true)),
+                &format!("warm {kind} keepalive"),
+            );
+        } else {
+            fixture.deliver_bare_keepalive_ping(&format!("cold {kind} keepalive"));
+        }
+        let pings = fixture.pings();
+        assert_eq!(pings.len(), 1, "kind={kind} warm={warm}: {pings:?}");
+        (
+            warm,
+            pings[0].status,
+            pings[0].last_error.clone(),
+            fixture.writes() > 0,
+        )
     }
 }
 
@@ -1272,6 +1411,156 @@ fn the_cold_check_under_the_pane_lock_reads_the_recorded_request() {
             );
         }
     }
+}
+
+/// An Antigravity keepalive ping on a tool-bearing turn (start T, tool T+4m, Stop T+4m10s,
+/// 1h TTL) delivers while `now < T + 4m + 1h` (even past `T + 1h`) and is refused as cold
+/// once `now >= T + 4m + 1h`.
+#[test]
+fn antigravity_keepalive_ping_uses_the_heartbeat_tool_clock() {
+    let now = jiff::Timestamp::now();
+    let results = [true, false]
+        .map(|warm| Fixture::tool_clock_keepalive_case("antigravity", now, warm, None));
+    assert_eq!(
+        results,
+        [
+            (true, MessageStatus::Sent, None, true),
+            (
+                false,
+                MessageStatus::Errored,
+                Some("the receiver's prompt cache went cold before the ping was written".into()),
+                false,
+            ),
+        ]
+    );
+}
+
+/// A Codex receiver whose login reads `metered: true` in the published accounts cache (with
+/// `prompt_cache_ttl.codex` unset and no observed split cache write) delivers a keepalive ping
+/// resting past 30m and inside 12h, while an API-key login (`metered: false`) is refused cold.
+#[test]
+fn codex_subscription_keepalive_ping_uses_the_published_accounts_cache() {
+    let now = jiff::Timestamp::now();
+    let rest_at = now - Duration::from_secs(45 * 60);
+    let deliver_direct = |metered: bool| {
+        let fixture = Fixture::for_kind_at("codex", false, rest_at, None);
+        fixture.publish_default_account_metered(metered);
+        fixture.clear_input();
+        fixture.deliver_bare_keepalive_ping("deliver codex keepalive");
+        let pings = fixture.pings();
+        assert_eq!(pings.len(), 1, "metered={metered}: {pings:?}");
+        (
+            metered,
+            pings[0].status,
+            pings[0].last_error.clone(),
+            fixture.writes() > 0,
+        )
+    };
+    let helper_case = || {
+        let rest_11h59m30s = now - Duration::from_secs(11 * 3600 + 59 * 60 + 30);
+        // Past the 3-hour `GHOST_SESSION_TTL_SECS` threshold, so stamp a live pid to keep
+        // `reap_stale_sessions` from dropping the row as an ownerless ghost.
+        let fixture =
+            Fixture::for_kind_at("codex", false, rest_11h59m30s, Some(std::process::id()));
+        for (key, value) in [
+            ("harness.keep_warm", "13h"),
+            ("harness.cache_keepalive_max", "off"),
+            ("harness.keep_warm_min_ttl", "off"),
+        ] {
+            run_success(
+                fixture.command().args(["config", "set", key, value]),
+                "codex keepalive config",
+            );
+        }
+        fixture.publish_default_account_metered(true);
+        fixture.clear_input();
+        run_success(
+            &mut fixture.keepalive_command(&fixture.keepalive(true)),
+            "helper codex subscription keepalive",
+        );
+        let pings = fixture.pings();
+        assert_eq!(pings.len(), 1, "helper: {pings:?}");
+        (
+            true,
+            pings[0].status,
+            pings[0].last_error.clone(),
+            fixture.writes() > 0,
+        )
+    };
+
+    let results = vec![deliver_direct(true), helper_case(), deliver_direct(false)];
+    assert_eq!(
+        results,
+        vec![
+            (true, MessageStatus::Sent, None, true),
+            (true, MessageStatus::Sent, None, true),
+            (
+                false,
+                MessageStatus::Errored,
+                Some("the receiver's prompt cache went cold before the ping was written".into()),
+                false,
+            ),
+        ]
+    );
+}
+
+/// A Claude row whose `recorded_request_at` is older than the heartbeat's `tool_at` ignores
+/// the stale record at delivery and judges warmth from the tool clock.
+#[test]
+fn claude_keepalive_delivery_ignores_a_recorded_request_older_than_the_heartbeat_tool_clock() {
+    let now = jiff::Timestamp::now();
+    let results = [true, false].map(|warm| {
+        Fixture::tool_clock_keepalive_case("claude", now, warm, Some(Duration::from_secs(10)))
+    });
+    assert_eq!(
+        results,
+        [
+            (true, MessageStatus::Sent, None, true),
+            (
+                false,
+                MessageStatus::Errored,
+                Some("the receiver's prompt cache went cold before the ping was written".into()),
+                false,
+            ),
+        ]
+    );
+}
+
+/// An interrupt's stop wait folds the heartbeat alongside `decide_now`: when a heartbeat
+/// postdates a stale `TurnSettle::Complete` marker and no stop arrives, Escape is pressed and
+/// the stop wait times out unconfirmed instead of confirming on the first poll.
+#[test]
+fn an_interrupt_does_not_confirm_a_stop_on_a_stale_settle_marker_cleared_by_a_heartbeat() {
+    let anchor = jiff::Timestamp::now() - Duration::from_secs(3);
+    let fixture = Fixture::for_kind_at("claude", true, anchor, None);
+    let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
+    context.settle = Some(rimz::agents::TurnSettle {
+        outcome: rimz::agents::TurnSettleOutcome::Complete,
+        at: anchor + Duration::from_secs(1),
+    });
+    let record =
+        rimz::agents::context::record::AgentContextRecord::new("claude", "typing-session", context);
+    rimz::store::agent_context::write_record(&fixture.env.runtime_paths(), &record).unwrap();
+    fixture.touch_activity(true, anchor + Duration::from_secs(2));
+    fixture.clear_input();
+
+    let output = run_success(
+        fixture
+            .command()
+            .env("RIMZ_MESSAGE_INTERRUPT_CONFIRM_MS", "100")
+            .args(["message", "--interrupt", "@claude", "--", "stop now"]),
+        "interrupt past stale settle marker",
+    );
+    let trace = trace_lines(&fixture.trace);
+    let escaped = trace
+        .iter()
+        .any(|line| line.contains("send-keys ") && line.contains("Escape"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(escaped, "expected Escape before paste; trace={trace:#?}");
+    assert!(
+        stderr.contains("interrupt not confirmed within 100 ms"),
+        "expected unconfirmed stop warning, not a poll-1 false confirmation; stderr={stderr:?}"
+    );
 }
 
 #[test]
