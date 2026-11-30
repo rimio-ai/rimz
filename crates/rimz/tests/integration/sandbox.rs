@@ -7440,8 +7440,8 @@ fn host_relay_eof_after_hello_reports_ended_host_command() {
         "CLI stderr must report ended host command on post-hello EOF, got: {cli_err:?}"
     );
     assert!(
-        !cli_err.contains("started before RimZ ran pane launches on the host"),
-        "post-hello EOF must not claim old pane: {cli_err:?}"
+        !cli_err.contains("rimz agents restart"),
+        "post-hello EOF must not ask for a restart: {cli_err:?}"
     );
 
     let call_resp = call_mcp(&after_sock);
@@ -7451,8 +7451,8 @@ fn host_relay_eof_after_hello_reports_ended_host_command() {
         "MCP post-hello EOF must report ended host command, got: {resp_text}"
     );
     assert!(
-        !resp_text.contains("started before RimZ ran pane launches on the host"),
-        "MCP post-hello EOF must not claim old pane, got: {resp_text}"
+        !resp_text.contains("rimz agents restart"),
+        "MCP post-hello EOF must not ask for a restart, got: {resp_text}"
     );
     after_thread.join().unwrap();
 
@@ -7469,16 +7469,16 @@ fn host_relay_eof_after_hello_reports_ended_host_command() {
         .unwrap();
     assert!(!cli_before.status.success());
     let cli_before_err = String::from_utf8_lossy(&cli_before.stderr);
+    let host_changed = "RimZ on the host changed since this agent (@scout) started";
     assert!(
-        cli_before_err.contains("started before RimZ ran pane launches on the host"),
+        cli_before_err.contains(host_changed)
+            && cli_before_err.contains("rimz agents restart @scout"),
         "pre-hello EOF must keep restart refusal, got: {cli_before_err:?}"
     );
 
-    let before_resp = call_mcp(&before_sock);
+    let before_resp = call_mcp(&before_sock).to_string();
     assert!(
-        before_resp
-            .to_string()
-            .contains("started before RimZ ran pane launches on the host"),
+        before_resp.contains(host_changed) && before_resp.contains("rimz agents restart @scout"),
         "MCP pre-hello EOF must keep restart refusal, got: {before_resp}"
     );
     before_thread.join().unwrap();
@@ -8412,8 +8412,9 @@ while [ ! -f "$RIMZ_TEST_GO" ]; do /usr/bin/sleep 0.02; done
     );
 }
 
-/// A1: Both CLI and MCP classify a malformed or unknown-version `ServerHello` as the Contract 3
-/// restart refusal (`VersionMismatch`), not `invalid relay frame`.
+/// A1: Both CLI and MCP classify a malformed or unknown-version `ServerHello`, and the host's
+/// `version_mismatch` answer, as the restart refusal (`VersionMismatch`) whose fact is a host-side
+/// RimZ change, not `invalid relay frame`.
 #[test]
 #[cfg(target_os = "linux")]
 fn host_relay_malformed_hello_refuses_with_restart_on_both_cli_and_mcp() {
@@ -8424,12 +8425,17 @@ fn host_relay_malformed_hello_refuses_with_restart_on_both_cli_and_mcp() {
     let env = Env::new();
     let sock_dir = env.runtime_paths().sock_dir.clone();
     std::fs::create_dir_all(&sock_dir).unwrap();
+    let host_changed = "RimZ on the host changed since this agent (@scout) started";
 
     for (label, bad_hello) in [
         ("garbage", "not-json\n"),
         (
             "future-version",
             "{\"v\":99,\"status\":{\"kind\":\"future_variant\"}}\n",
+        ),
+        (
+            "host-mismatch",
+            "{\"v\":1,\"status\":{\"kind\":\"version_mismatch\",\"handle\":\"scout\"}}\n",
         ),
     ] {
         let sock_path = sock_dir.join(format!("mock-bad-hello-{label}.sock"));
@@ -8461,8 +8467,7 @@ fn host_relay_malformed_hello_refuses_with_restart_on_both_cli_and_mcp() {
         assert!(!cli_out.status.success(), "{label}: CLI must refuse");
         let cli_err = String::from_utf8_lossy(&cli_out.stderr);
         assert!(
-            cli_err.contains("started before RimZ ran pane launches on the host")
-                && cli_err.contains("rimz agents restart @scout"),
+            cli_err.contains(host_changed) && cli_err.contains("rimz agents restart @scout"),
             "{label}: CLI must give restart refusal, got: {cli_err:?}"
         );
 
@@ -8512,8 +8517,7 @@ fn host_relay_malformed_hello_refuses_with_restart_on_both_cli_and_mcp() {
 
         let resp_text = resp.to_string();
         assert!(
-            resp_text.contains("started before RimZ ran pane launches on the host")
-                && resp_text.contains("rimz agents restart @scout"),
+            resp_text.contains(host_changed) && resp_text.contains("rimz agents restart @scout"),
             "{label}: MCP must give restart refusal (not invalid relay frame), got: {resp_text}"
         );
     }
