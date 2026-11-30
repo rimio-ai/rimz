@@ -51,10 +51,7 @@ fn a_call_that_panics_answers_a_failure_and_the_next_call_succeeds() {
             &runner,
             "tasks",
             json!({}),
-            Call::Tasks(TasksArgs {
-                kind: None,
-                full: false
-            }),
+            Call::Tasks(TasksArgs { full: false }),
             &|| false,
         ),
         Answer::Failure(Failure::new("the call panicked: boom"))

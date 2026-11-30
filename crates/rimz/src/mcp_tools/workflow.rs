@@ -31,14 +31,14 @@ pub(super) fn start(tools: &Tools, args: &WorkflowArgs) -> Result<Answer, Failur
     let mut notices = CollectedNotices::default();
     let started = workflow_start::start(
         StartRequest {
-            target: Path::new(&args.value),
+            target: Path::new(&args.name),
             args: args.args.clone(),
             worktree: args.worktree.as_deref(),
             worktree_arg: "`worktree`",
             timeout: args.timeout.clone(),
             max_launches: args.max_launches,
-            give_up: args.give_up.clone(),
-            skip_capacity: args.skip_capacity,
+            give_up: None,
+            skip_capacity: false,
             by: StartBy::Agent {
                 detach: args.detach,
             },

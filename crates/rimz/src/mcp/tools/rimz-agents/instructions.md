@@ -1,1 +1,1 @@
-Use `agent` for a persistent peer the user can watch and talk to: a specialist profile's craft, its own worktree, or a mind that outlives one brief.
+Use `agent` for a persistent peer in its own worktree, specialist craft, or multi-turn session.

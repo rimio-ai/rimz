@@ -15,7 +15,7 @@ use crate::common::Env;
 
 const REPLY_DEADLINE: Duration = Duration::from_secs(60);
 
-const ALL_TOOLS: [&str; 22] = [
+const ALL_TOOLS: [&str; 21] = [
     "lsp",
     "shell",
     "watch",
@@ -31,7 +31,6 @@ const ALL_TOOLS: [&str; 22] = [
     "stop",
     "self_stop",
     "self_compact",
-    "self_tune",
     "self_molt",
     "notes",
     "blackboard_flip",
@@ -1105,7 +1104,7 @@ fn an_agent_call_opens_a_peer_of_the_caller_from_outside_the_room() {
     let trace = std::fs::read_to_string(&room.trace).unwrap();
     assert!(trace.contains("new-tab"), "{trace}");
 
-    let (listed, is_error) = server.answer(5, "tasks", json!({"kind": "agent"}));
+    let (listed, is_error) = server.answer(5, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id.as_str()], "{listed}");
     assert_eq!(
@@ -1150,21 +1149,19 @@ fn an_agent_call_opens_a_peer_of_the_caller_from_outside_the_room() {
     assert_eq!(opted_run.report_to, rimz::store::run::ReportTo::Launcher);
 }
 
-/// An `agent` call with `stay: false`, a `schema`, and a `timeout` opens one task that closes
-/// once its turn ends, and records the call its answer and deadline are read from.
+/// An `agent` call with `stay: false` and a `timeout` opens one task that closes once its turn
+/// ends, and records the call its deadline is read from.
 #[cfg(unix)]
 #[test]
-fn an_agent_call_for_one_task_records_its_schema_and_deadline() {
+fn an_agent_call_for_one_task_records_its_deadline() {
     let room = LayoutRoom::new();
     let mut server = room.serve("parent-launch");
-    let schema = json!({"type": "object", "required": ["verdict"]});
     let call = json!({
         "profile": "worker",
         "prompt": "audit the parser",
         "name": "tasker",
         "worktree": "audit",
         "stay": false,
-        "schema": schema,
         "timeout": "30m",
     });
     let (refused, is_error) = server.answer(
@@ -1213,18 +1210,14 @@ fn an_agent_call_for_one_task_records_its_schema_and_deadline() {
         .unwrap()
         .expect("the call record");
     assert!(!record.stay, "{record:?}");
-    assert_eq!(
-        record.schema.clone().map(Value::Object),
-        Some(schema),
-        "{record:?}"
-    );
+    assert_eq!(record.schema, None, "{record:?}");
     assert_eq!(
         record
             .deadline
             .map(|deadline| deadline.duration_since(record.created_at)),
         Some(jiff::SignedDuration::from_mins(30)),
     );
-    assert!(record.owes_answer());
+    assert!(!record.owes_answer());
 
     // `stay: false` with `report: false` suppresses the report while keeping the one-task run.
     let (silent, is_error) = server.answer(
@@ -1352,7 +1345,7 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
     assert_eq!(team_run.report_to, rimz::store::run::ReportTo::Nobody);
     assert!(room.env.home_root.join("project-worktrees/demo").exists());
 
-    let (listed, is_error) = server.answer(4, "tasks", json!({"kind": "team"}));
+    let (listed, is_error) = server.answer(4, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id.as_str()], "{listed}");
     let (joined, is_error) = server.answer(5, "join", json!({"id": id, "timeout": "1s"}));
@@ -1411,11 +1404,11 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
 /// 2. `report: true` on a `team.role` seat says no `AGENT_REPORT` comes (opening the team's run
 ///    names `TEAM_REPORT` at Done; seating into an already-open team says a seat does not report
 ///    on its own, and so does the seat's CLI receipt from the leader's shell).
-/// 3. `schema` and `timeout` on a no-report launch promise no report, keep `ReportTo::Nobody`,
-///    and leave the handed-in answer readable via `join`.
+/// 3. `timeout` on a no-report launch promises no report, keeps `ReportTo::Nobody`, and leaves
+///    the answer readable via `join`.
 #[cfg(unix)]
 #[test]
-fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_timeout() {
+fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_timeout() {
     let room = LayoutRoom::new();
     let reg = room
         .env
@@ -1577,27 +1570,26 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_
     live_lead.kill().unwrap();
     live_lead.wait().unwrap();
 
-    // 3. `schema` + `timeout` on a no-report staying launch promises no report (not even on
-    // timeout), records `Nobody`, and lets `join` read the handed-in answer.
-    let (timed_schema, is_error) = server.answer(
+    // 3. `timeout` on a no-report staying launch promises no report (not even on timeout) and
+    // records `Nobody`.
+    let (timed_stay, is_error) = server.answer(
         3,
         "agent",
         json!({
             "profile": "worker",
             "prompt": "verdict?",
             "name": "judger",
-            "schema": {"type": "object", "required": ["ok"]},
             "timeout": "1h",
         }),
     );
-    assert!(!is_error, "{timed_schema}");
+    assert!(!is_error, "{timed_stay}");
     assert_eq!(
-        timed_schema["report"],
+        timed_stay["report"],
         json!(
             "no report comes; `join` on the id is the way to its answers (pass `report: true` \
              for an AGENT_REPORT)"
         ),
-        "{timed_schema}"
+        "{timed_stay}"
     );
     let judger = room
         .agents()
@@ -1616,8 +1608,8 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_
         .expect("judger launch run");
     assert_eq!(judger_run.report_to, rimz::store::run::ReportTo::Nobody);
     // `owed_wake` checks `OwedWake::Subagents` before `OwedWake::Team`: returning `Some(Team)`
-    // (from case 2's `report: true` team) proves `judger` (with `schema` + `timeout` and no
-    // `report`) holds no agent wait on its launcher.
+    // (from case 2's `report: true` team) proves `judger` (with `timeout` and no `report`) holds
+    // no agent wait on its launcher.
     let snapshot = room.store.snapshot().unwrap();
     let parent = snapshot
         .agents
@@ -1629,7 +1621,7 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_
             wait.trigger,
             rimz::agents::PendingWaitTrigger::Subagent { .. }
         )),
-        "no-report schema+timeout launch holds no agent wait on the launcher: {:?}",
+        "no-report timeout launch holds no agent wait on the launcher: {:?}",
         parent.pending_waits
     );
     assert_eq!(
@@ -1669,28 +1661,12 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_
         room.env.drain_hooks();
     };
     judger_hook("UserPromptSubmit", "verdict?", "");
-    let submitted = room
-        .env
-        .rimz()
-        .args(["submit", r#"{"ok": true}"#])
-        .env("RIMZ_AGENT_KIND", "claude")
-        .env("RIMZ_AGENT_ID", judger.agent_id.as_str())
-        .output()
-        .unwrap();
-    assert!(
-        submitted.status.success(),
-        "judger submit failed: {}",
-        String::from_utf8_lossy(&submitted.stderr)
-    );
-    judger_hook("Stop", "", "ignored prose");
+    judger_hook("Stop", "", "verdict: ok");
     let (joined, is_error) =
         server.answer(4, "join", json!({"id": "agent:judger", "timeout": "1s"}));
     assert!(!is_error, "{joined}");
     assert_eq!(joined["status"], json!("done"), "{joined}");
-    let parsed_result: Value =
-        serde_json::from_str(joined["result"].as_str().expect("result string"))
-            .expect("schema JSON result");
-    assert_eq!(parsed_result, json!({"ok": true}), "{joined}");
+    assert_eq!(joined["result"], json!("verdict: ok"), "{joined}");
     live_judger.kill().unwrap();
     live_judger.wait().unwrap();
 }
@@ -2864,12 +2840,6 @@ fn self_stop_answers_what_holds_it_and_control_calls_answer_data() {
     let (withdrawn, is_error) = server.answer(3, "self_stop", json!({"when_idle": "off"}));
     assert!(!is_error, "{withdrawn}");
     assert_eq!(withdrawn, json!({"booking": "withdrawn"}));
-    let (tuned, is_error) = server.answer(
-        4,
-        "self_tune",
-        json!({"setting": "keep-warm", "value": "2h"}),
-    );
-    assert!(!is_error, "{tuned}");
     let (stopped, is_error) = server.answer(5, "stop", json!({"id": id}));
     assert!(!is_error, "{stopped}");
     assert_eq!(stopped, json!({"id": id, "status": "stopped"}));
@@ -4645,33 +4615,26 @@ fn overlapping_calls_act_on_their_own_checkouts_inside_the_server() {
     server.initialize();
     server.start_call(
         1,
-        "lsp",
-        json!({"verb": "check", "targets": ["held.md"], "cwd": first}),
+        "notes",
+        json!({"kind": "fifo", "title": "held", "file": first.join("held.md")}),
     );
     let held = HeldFifo::when_read(&first);
-    let (text, is_error) = server.answer(
+    let (added, is_error) = server.answer(
         2,
-        "lsp",
-        json!({"verb": "check", "targets": ["free.md"], "cwd": second}),
+        "notes",
+        json!({"kind": "fifo", "title": "free", "file": second.join("free.md")}),
     );
-    assert!(!is_error, "{text}");
-    let text = text.as_str().unwrap();
-    assert!(
-        text.contains("free.md:1  missing-path  src/gone.rs::Gone"),
-        "{text}"
-    );
+    assert!(!is_error, "{added}");
+    let free_note = std::fs::read_to_string(added["path"].as_str().unwrap()).unwrap();
+    assert!(free_note.contains("see `src/gone.rs::Gone`"), "{free_note}");
     assert!(server.unclaimed.is_empty(), "{:?}", server.unclaimed);
     assert_eq!(children(server.pid()), Vec::<String>::new());
 
     held.release("see `src/held.rs::Held`\n");
-    let (text, is_error) = tool_answer("lsp", &server.reply(&json!(1)));
-    assert!(!is_error, "{text}");
-    assert!(
-        text.as_str()
-            .unwrap()
-            .contains("held.md:1  missing-path  src/held.rs::Held"),
-        "{text}"
-    );
+    let (added, is_error) = tool_answer("notes", &server.reply(&json!(1)));
+    assert!(!is_error, "{added}");
+    let held_note = std::fs::read_to_string(added["path"].as_str().unwrap()).unwrap();
+    assert!(held_note.contains("see `src/held.rs::Held`"), "{held_note}");
 }
 
 /// A cancelled call gets no reply, even once its work ends, and the server
@@ -4685,8 +4648,8 @@ fn a_cancelled_call_gets_no_reply_and_the_server_keeps_answering() {
     server.initialize();
     server.start_call(
         1,
-        "lsp",
-        json!({"verb": "check", "targets": ["held.md"], "cwd": checkout}),
+        "notes",
+        json!({"kind": "fifo", "title": "cancelled", "file": checkout.join("held.md")}),
     );
     let held = HeldFifo::when_read(&checkout);
     server.send(&json!({
@@ -4763,7 +4726,7 @@ fn tasks_join_and_stop_act_on_a_wait_by_its_id() {
     );
     assert!(!is_error, "{start}");
     let id = start["id"].as_str().unwrap().to_owned();
-    let (listed, is_error) = server.answer(2, "tasks", json!({"kind": "watch"}));
+    let (listed, is_error) = server.answer(2, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     let [row] = listed["tasks"].as_array().unwrap().as_slice() else {
         panic!("one task: {listed}");
@@ -4785,8 +4748,6 @@ fn tasks_join_and_stop_act_on_a_wait_by_its_id() {
         ),
         "{listed}"
     );
-    let (listed, _) = server.answer(3, "tasks", json!({"kind": "agent"}));
-    assert_eq!(listed, json!({"tasks": []}));
 
     let (joined, is_error) = server.answer(4, "join", json!({"id": id}));
     assert!(!is_error, "{joined}");
@@ -5044,11 +5005,10 @@ fn a_shell_past_its_timeout_is_killed_whole_and_reads_timed_out() {
     }
 }
 
-/// A shell with a timeout still sends its one still-running notice, and `stop` ends its command
-/// whole with no wake of its outcome.
+/// `stop` on a shell with a timeout ends its command whole with no wake of its outcome.
 #[cfg(target_os = "linux")]
 #[test]
-fn check_in_and_stop_work_on_a_shell_with_a_timeout() {
+fn stop_works_on_a_shell_with_a_timeout() {
     let env = Env::new();
     env.record(&env.project_root);
     env.install_agent_hooks("claude");
@@ -5060,17 +5020,17 @@ fn check_in_and_stop_work_on_a_shell_with_a_timeout() {
         "sleep 300 & printf '%s %s' $$ $! > {}; wait",
         pids.display()
     );
-    let (start, is_error) = server.answer(
-        1,
-        "shell",
-        json!({"command": command, "check_in": "1s", "timeout": "1h"}),
-    );
+    let (start, is_error) = server.answer(1, "shell", json!({"command": command, "timeout": "1h"}));
     assert!(!is_error, "{start}");
     let id = start["id"].as_str().unwrap().to_owned();
     let name = id.strip_prefix("shell:").unwrap().to_owned();
     let deadline = Instant::now() + REPLY_DEADLINE;
-    while all_messages(&env).is_empty() {
-        assert!(Instant::now() < deadline, "no check-in came");
+    while !pids.is_file()
+        || std::fs::read_to_string(&pids)
+            .unwrap_or_default()
+            .is_empty()
+    {
+        assert!(Instant::now() < deadline, "command never wrote pids");
         std::thread::sleep(Duration::from_millis(50));
     }
     let written = written_pids(&pids);
@@ -5079,54 +5039,7 @@ fn check_in_and_stop_work_on_a_shell_with_a_timeout() {
     assert_eq!(stopped, json!({"id": id, "status": "stopped"}));
     wait_for_row_gone(&env, &name);
     assert_processes_gone(&written);
-    let messages = all_messages(&env);
-    let [checkin] = messages.as_slice() else {
-        panic!("only the check-in: {messages:?}");
-    };
-    assert!(
-        checkin.text.contains("still running after "),
-        "{}",
-        checkin.text
-    );
-}
-
-/// A shell given `input` runs a command that reads `{ "input": … }` from
-/// `$RIMZ_WORKFLOW_DIR/context.json`, in a directory beside its output file; a shell without
-/// one sees `RIMZ_WORKFLOW_DIR` as the server's environment has it.
-#[test]
-fn a_shells_input_reaches_its_command_through_the_workflow_dir() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    env.install_agent_hooks("claude");
-    crate::common::wait::register_calling_agent(&env);
-    let mut command = crate::common::wait::agent_wait(&env);
-    command
-        .args(["mcp", "serve"])
-        .env("RIMZ_WORKFLOW_DIR", "/outer-step");
-    let mut server = McpServer::spawn(command);
-    server.initialize();
-    let input = json!({"brief": "--force", "items": [1, "two"]});
-    let mut outputs = Vec::new();
-    for (id, arguments) in [
-        (
-            1,
-            json!({"command": "cat \"$RIMZ_WORKFLOW_DIR/context.json\"", "input": input}),
-        ),
-        (3, json!({"command": "printf %s \"$RIMZ_WORKFLOW_DIR\""})),
-    ] {
-        let (start, is_error) = server.answer(id, "shell", arguments);
-        assert!(!is_error, "{start}");
-        let (joined, is_error) =
-            server.answer(id + 1, "join", json!({"id": start["id"], "timeout": "60s"}));
-        assert!(!is_error, "{joined}");
-        let output = std::path::PathBuf::from(joined["result"].as_str().expect("the output"));
-        outputs.push((std::fs::read_to_string(&output).unwrap(), output));
-    }
-    let (context, output) = &outputs[0];
-    let context: Value = serde_json::from_str(context).expect("context.json");
-    assert_eq!(context, json!({"input": input}));
-    assert!(output.with_extension("").join("context.json").is_file());
-    assert_eq!(outputs[1].0, "/outer-step");
+    assert!(all_messages(&env).is_empty(), "no wake after stop");
 }
 
 /// A watch given `timeout` that still reads unmet when it passes wakes its agent once, naming
@@ -5485,7 +5398,7 @@ fn tasks_reads_a_lingering_terminal_subagent_as_done() {
 
     let mut server = serve_as_agent(&env);
     server.initialize();
-    let (listed, is_error) = server.answer(1, "tasks", json!({"kind": "subagent"}));
+    let (listed, is_error) = server.answer(1, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     let rows = listed["tasks"].as_array().unwrap();
     let status_of = |id: &str| {
@@ -5520,7 +5433,7 @@ fn stop_refuses_a_subscription_another_armed_for_the_caller() {
     let mut server = serve_as_agent(&env);
     server.initialize();
 
-    let (listed, is_error) = server.answer(3, "tasks", json!({"kind": "watch"}));
+    let (listed, is_error) = server.answer(3, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     let ids: Vec<&Value> = listed["tasks"]
         .as_array()
@@ -5631,7 +5544,7 @@ fn join_answers_running_at_its_deadline_then_a_finished_subagents_result() {
     let mut server = serve_live(&env, &[3]);
     server.initialize();
 
-    let (listed, is_error) = server.answer(10, "tasks", json!({"kind": "subagent"}));
+    let (listed, is_error) = server.answer(10, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), ["subagent:otter"], "{listed}");
     let began = Instant::now();
@@ -5763,7 +5676,7 @@ fn stop_ends_every_seat_of_a_team_the_caller_launched() {
     server.initialize();
 
     let id = "team:forge#feature-team";
-    let (listed, is_error) = server.answer(10, "tasks", json!({"kind": "team"}));
+    let (listed, is_error) = server.answer(10, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id], "{listed}");
     let (joined, is_error) = server.answer(11, "join", json!({"id": id, "timeout": "1s"}));
@@ -5996,7 +5909,7 @@ fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
     let id = format!("workflow:{run}");
     let mut server = serve_as_agent(&env);
     server.initialize();
-    let (listed, is_error) = server.answer(1, "tasks", json!({"kind": "workflow"}));
+    let (listed, is_error) = server.answer(1, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     let row = listed["tasks"]
         .as_array()
@@ -6099,7 +6012,7 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     let (start, is_error) = server.answer(
         1,
         "workflow",
-        json!({"source": "name", "value": "held", "args": args.clone(), "timeout": "8h"}),
+        json!({"name": "held", "args": args.clone(), "timeout": "8h"}),
     );
     assert!(!is_error, "{start}");
     let [run] = live_run_ids(&env).try_into().expect("one live run");
@@ -6124,7 +6037,7 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     assert_eq!(record["args"], args, "{record:#}");
     assert!(record["bounds"]["expires"].is_string(), "{record:#}");
 
-    let (listed, is_error) = server.answer(2, "tasks", json!({"kind": "workflow"}));
+    let (listed, is_error) = server.answer(2, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id.as_str()], "{listed}");
     let (joined, is_error) = server.answer(3, "join", json!({"id": id, "timeout": "1s"}));
@@ -6169,13 +6082,13 @@ fn a_scripts_schedule_books_as_its_runs_starter() {
         1,
         "schedule",
         json!({"name": "direct", "trigger": "at", "value": "1h", "tool": "workflow",
-               "arguments": {"source": "name", "value": "held"}}),
+               "arguments": {"name": "held"}}),
     );
     assert!(!is_error, "{direct}");
     let (start, is_error) = server.answer(
         2,
         "workflow",
-        json!({"source": "name", "value": "booker", "args": "scripted", "detach": true}),
+        json!({"name": "booker", "args": "scripted", "detach": true}),
     );
     assert!(!is_error, "{start}");
     let (joined, is_error) = server.answer(3, "join", json!({"id": start["id"], "timeout": "30s"}));
@@ -6248,8 +6161,7 @@ fn a_workflow_an_agent_starts_watches_the_usage_window_of_its_provider() {
     );
     let mut server = serve_as_agent(&env);
     server.initialize();
-    let (start, is_error) =
-        server.answer(1, "workflow", json!({"source": "name", "value": "roomy"}));
+    let (start, is_error) = server.answer(1, "workflow", json!({"name": "roomy"}));
     assert!(!is_error, "{start}");
     let (joined, is_error) = server.answer(2, "join", json!({"id": start["id"], "timeout": "30s"}));
     assert!(!is_error, "{joined}");
@@ -6324,8 +6236,7 @@ fn an_agent_of_a_run_starts_one_deeper_and_one_past_the_depth_limit_is_refused()
         seeded::seed(&state, &parent);
         let mut server = serve_as_agent(&env);
         server.initialize();
-        let (start, is_error) =
-            server.answer(1, "workflow", json!({"source": "name", "value": "held"}));
+        let (start, is_error) = server.answer(1, "workflow", json!({"name": "held"}));
         let started: Vec<String> = live_run_ids(&env)
             .into_iter()
             .filter(|id| *id != parent.id.to_string())
@@ -6375,11 +6286,7 @@ fn a_detached_workflow_answers_that_no_report_comes() {
     deploy_workflow(&env, "held", HELD_WORKFLOW);
     let mut server = serve_as_agent(&env);
     server.initialize();
-    let (start, is_error) = server.answer(
-        1,
-        "workflow",
-        json!({"source": "name", "value": "held", "detach": true}),
-    );
+    let (start, is_error) = server.answer(1, "workflow", json!({"name": "held", "detach": true}));
     assert!(!is_error, "{start}");
     assert_eq!(
         start["report"],
@@ -6418,23 +6325,23 @@ fn the_workflow_tool_refuses_what_the_command_refuses() {
         failure["error"].as_str().unwrap().to_owned()
     };
     assert_eq!(
-        start(&mut server, 1, json!({"source": "name", "value": "ghost"})),
+        start(&mut server, 1, json!({"name": "ghost"})),
         format!(
             "ghost: no workflow of that name in {} or an installed pack",
             home.display()
         )
     );
     assert_eq!(
-        start(&mut server, 2, json!({"source": "name", "value": "./held"})),
-        "invalid arguments: `value` is an installed workflow's name, not a path"
+        start(&mut server, 2, json!({"name": "./held"})),
+        "invalid arguments: `name` is an installed workflow's name, not a path"
     );
     assert!(
         start(&mut server, 3, json!({"source": "path", "value": "held"}))
             .starts_with("invalid arguments: "),
-        "a source other than `name` is not served yet"
+        "legacy source/value fields are refused"
     );
     assert_eq!(
-        start(&mut server, 4, json!({"source": "name", "value": "table"})),
+        start(&mut server, 4, json!({"name": "table"})),
         format!(
             "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
              script in {} (`rimz workflow types` prints the globals a script calls)",
@@ -6443,11 +6350,7 @@ fn the_workflow_tool_refuses_what_the_command_refuses() {
         )
     );
     assert_eq!(
-        start(
-            &mut server,
-            6,
-            json!({"source": "name", "value": "held", "worktree": "feat"})
-        ),
+        start(&mut server, 6, json!({"name": "held", "worktree": "feat"})),
         "`worktree` requires a git repository-backed room"
     );
     assert_eq!(live_run_ids(&env), Vec::<String>::new());
@@ -6458,8 +6361,7 @@ fn the_workflow_tool_refuses_what_the_command_refuses() {
     );
     // The tool starts a script without loading it, and the run's first pass ends it failed with
     // the load error the command refuses with before it makes a home.
-    let (started, is_error) =
-        server.answer(5, "workflow", json!({"source": "name", "value": "broken"}));
+    let (started, is_error) = server.answer(5, "workflow", json!({"name": "broken"}));
     assert!(!is_error, "{started}");
     let run = started["id"]
         .as_str()
@@ -6512,8 +6414,7 @@ fn the_workflow_tool_starts_nothing_for_a_caller_it_could_not_own_it_for() {
     command.args(["mcp", "serve"]);
     let mut stranger = McpServer::spawn(command);
     stranger.initialize();
-    let (failure, is_error) =
-        stranger.answer(1, "workflow", json!({"source": "name", "value": "held"}));
+    let (failure, is_error) = stranger.answer(1, "workflow", json!({"name": "held"}));
     assert!(is_error, "{failure}");
     assert_eq!(
         failure["error"],
@@ -6561,7 +6462,7 @@ fn stopping_a_schedule_removes_its_booking_and_leaves_its_run_running() {
     };
     let mut server = serve_as_agent(&env);
     server.initialize();
-    let (listed, _) = server.answer(1, "tasks", json!({"kind": "schedule"}));
+    let (listed, _) = server.answer(1, "tasks", json!({}));
     assert_eq!(
         listed["tasks"][0]["id"],
         json!("schedule:nightly"),
@@ -6592,7 +6493,7 @@ fn stopping_a_schedule_removes_its_booking_and_leaves_its_run_running() {
         .expect("the run's home");
     assert!(found.ended.is_none(), "the run runs on");
     // The stop's write of `loop.toml` drops the server's memo of it, so the next read is fresh.
-    let (listed, _) = server.answer(4, "tasks", json!({"kind": "schedule"}));
+    let (listed, _) = server.answer(4, "tasks", json!({}));
     assert_eq!(listed, json!({"tasks": []}));
     let (again, _) = server.answer(5, "stop", json!({"id": "schedule:nightly"}));
     assert_eq!(
@@ -6762,8 +6663,8 @@ fn a_server_swaps_builds_only_when_quiet_and_loses_no_request() {
     server.initialize();
     server.start_call(
         1,
-        "lsp",
-        json!({"verb": "check", "targets": ["held.md"], "cwd": checkout}),
+        "notes",
+        json!({"kind": "fifo", "title": "follow", "file": checkout.join("held.md")}),
     );
     let held = HeldFifo::when_read(&checkout);
     builds.record(&env, &builds.second);
@@ -6775,8 +6676,8 @@ fn a_server_swaps_builds_only_when_quiet_and_loses_no_request() {
     );
 
     held.release("no anchors\n");
-    let (text, is_error) = tool_answer("lsp", &server.reply(&json!(1)));
-    assert!(!is_error, "{text}");
+    let (added, is_error) = tool_answer("notes", &server.reply(&json!(1)));
+    assert!(!is_error, "{added}");
     assert_eq!(server.request(2, "ping", json!({}))["result"], json!({}));
     server.list_changed();
     assert_eq!(executable(server.pid()), builds.second);
@@ -6984,13 +6885,13 @@ fn a_schedule_the_tool_books_is_listed_and_stopped_by_its_caller() {
         booked["report"],
         json!("a message to you follows each fire; `tasks` lists it and `stop` removes it")
     );
-    let (listed, _) = server.answer(2, "tasks", json!({"kind": "schedule"}));
+    let (listed, _) = server.answer(2, "tasks", json!({}));
     assert_eq!(task_ids(&listed), ["schedule:nightly"], "{listed}");
     let (stopped, is_error) = server.answer(3, "stop", json!({"id": "schedule:nightly"}));
     assert!(!is_error, "{stopped}");
     assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
     assert!(!loop_rows(&env).contains_key("nightly"));
-    let (listed, _) = server.answer(4, "tasks", json!({"kind": "schedule"}));
+    let (listed, _) = server.answer(4, "tasks", json!({}));
     assert_eq!(listed, json!({"tasks": []}));
 
     let (once, is_error) = server.answer(
@@ -7006,7 +6907,7 @@ fn a_schedule_the_tool_books_is_listed_and_stopped_by_its_caller() {
         }),
     );
     assert!(!is_error, "{once}");
-    let (listed, _) = server.answer(6, "tasks", json!({"kind": "schedule"}));
+    let (listed, _) = server.answer(6, "tasks", json!({}));
     assert_eq!(task_ids(&listed), ["schedule:later"], "{listed}");
     let (stopped, _) = server.answer(7, "stop", json!({"id": "schedule:later"}));
     assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
@@ -7183,13 +7084,10 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
             "0 9 * * mon",
             "workflow",
             json!({
-                "source": "name",
-                "value": "held",
+                "name": "held",
                 "args": {"note": "--look at the flaky test"},
                 "timeout": "8h",
-                "give_up": "2h",
                 "max_launches": 4,
-                "skip_capacity": true,
             }),
             None,
         ),
@@ -7203,7 +7101,6 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
                 "profile": "worker",
                 "prompt": "go",
                 "stay": "10m",
-                "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}},
                 "timeout": "4h",
             }),
             None,
@@ -7276,12 +7173,7 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
         ),
         (
             "to-resting",
-            vec![
-                "--stay=10m",
-                r#"--schema={"properties":{"ok":{"type":"boolean"}},"type":"object"}"#,
-                "--timeout=4h",
-                "--prompt=go",
-            ],
+            vec!["--stay=10m", "--timeout=4h", "--prompt=go"],
         ),
         (
             "to-timed-crew",
@@ -7361,20 +7253,12 @@ fn each_target_a_schedule_books_passes_the_commands_launch_check() {
     }
 }
 
-/// A booking carrying `cwd`, `name`, `agent`, and `description` resolves relative `cwd` at the
-/// call, routes `agent` into a usage-window condition's provider lookup, stores the checkout it
-/// was booked from, and stores a row `rimz loop add` accepts.
+/// A booking carrying `cwd`, `name`, and `description` resolves relative `cwd` at the call,
+/// resolves a usage-window condition's provider lookup, stores the checkout it was booked from,
+/// and stores a row `rimz loop add` accepts.
 #[test]
-fn a_schedule_carrying_cwd_name_agent_and_description_stores_a_row_the_command_accepts() {
+fn a_schedule_carrying_cwd_name_and_description_stores_a_row_the_command_accepts() {
     let env = schedule_room();
-    crate::common::write_definition(&env, "agents", "codex", "description: Codex base", "Base.");
-    crate::common::write_definition(
-        &env,
-        "agents",
-        "codex-worker",
-        "description: Codex worker\nagent: codex\ntools: []",
-        "",
-    );
     env.install_agent_hooks("claude");
     crate::common::wait::publish_claude_5h(&env, 10);
     let sub = env.project_root.join("nested-dir");
@@ -7392,11 +7276,10 @@ fn a_schedule_carrying_cwd_name_agent_and_description_stores_a_row_the_command_a
             "value": "window.5h.left>=40",
             "tool": "agent",
             "arguments": {
-                "profile": "codex-worker",
+                "profile": "worker",
                 "prompt": "check the queue",
                 "cwd": "nested-dir",
                 "name": "helper",
-                "agent": "claude",
                 "description": "- nightly check",
             },
         }),
@@ -7460,7 +7343,6 @@ fn a_schedule_carrying_cwd_name_agent_and_description_stores_a_row_the_command_a
         "expected {expected_cwd_flag} in {tail:?}"
     );
     assert!(tail.contains(&"--name=helper"), "{tail:?}");
-    assert!(tail.contains(&"--agent=claude"), "{tail:?}");
     assert!(tail.contains(&"--description=- nightly check"), "{tail:?}");
 
     let output = env
@@ -7470,7 +7352,7 @@ fn a_schedule_carrying_cwd_name_agent_and_description_stores_a_row_the_command_a
             "add",
             "check-full",
             "--agent",
-            "codex-worker",
+            "worker",
             "--cron",
             "0 * * * *",
             "--",
@@ -7696,21 +7578,33 @@ fn each_fire_of_a_booking_messages_its_booker_while_it_lives() {
     );
     let mut server = serve_as_agent(&env);
     server.initialize();
-    for (id, name, command, on) in [
-        (1, "passes", "true", None),
-        (2, "breaks", "exit 3", None),
-        (3, "passes-quietly", "true", Some("fail")),
-        (4, "breaks-quietly", "exit 3", Some("success")),
+    for (id, name, command) in [
+        (1, "passes", "true"),
+        (2, "breaks", "exit 3"),
+        (3, "passes-quietly", "true"),
+        (4, "breaks-quietly", "exit 3"),
     ] {
-        let mut call = json!({"name": name, "trigger": "cron", "value": "0 0 1 1 *",
-                              "tool": "shell", "arguments": {"command": command}});
-        if let Some(on) = on {
-            call["on"] = json!(on);
-        }
+        let call = json!({"name": name, "trigger": "cron", "value": "0 0 1 1 *",
+                          "tool": "shell", "arguments": {"command": command}});
         let (booked, is_error) = server.answer(id, "schedule", call);
         assert!(!is_error, "{name}: {booked}");
     }
     server.close();
+    // Workflow scripts and loop.toml still carry `on` outcome filters even though MCP `schedule`
+    // omits the parameter; set `on` on the two quiet rows to keep testing outcome filtering.
+    let loop_path = env.rimz_home().join("loop.toml");
+    let mut loop_doc =
+        toml::from_str::<toml::Table>(&std::fs::read_to_string(&loop_path).unwrap()).unwrap();
+    let tasks = loop_doc["tasks"].as_table_mut().unwrap();
+    tasks["passes-quietly"]
+        .as_table_mut()
+        .unwrap()
+        .insert("on".to_owned(), toml::Value::String("fail".to_owned()));
+    tasks["breaks-quietly"]
+        .as_table_mut()
+        .unwrap()
+        .insert("on".to_owned(), toml::Value::String("success".to_owned()));
+    std::fs::write(&loop_path, toml::to_string_pretty(&loop_doc).unwrap()).unwrap();
     let reports = || -> Vec<(String, String)> {
         env.store()
             .list_messages()
@@ -7799,7 +7693,7 @@ fn a_workflow_fire_messages_its_booker_when_its_run_ends() {
         1,
         "schedule",
         json!({"name": "flow", "trigger": "cron", "value": "0 0 1 1 *", "tool": "workflow",
-               "arguments": {"source": "name", "value": "quick"}}),
+               "arguments": {"name": "quick"}}),
     );
     assert!(!is_error, "{booked}");
     server.close();
@@ -8088,7 +7982,7 @@ fn a_when_booking_stores_a_row_the_command_accepts() {
     let (booked, is_error) = server.answer(
         1,
         "schedule",
-        json!({"name": "on-green", "trigger": "when", "value": "ci=passed", "for": "10m",
+        json!({"name": "on-green", "trigger": "when", "value": "ci=passed",
                "repeat": true, "overlap": "replace", "tool": "agent",
                "arguments": {"profile": "worker", "prompt": "fix it"}}),
     );
@@ -8098,7 +7992,6 @@ fn a_when_booking_stores_a_row_the_command_accepts() {
     let text = |row: &toml::Table, key: &str| row[key].as_str().unwrap().to_owned();
     let row = rows["on-green"].as_table().unwrap();
     assert_eq!(row["when"], toml::Value::from(vec!["ci=passed"]), "{row:?}");
-    assert_eq!(text(row, "for"), "10m", "{row:?}");
     assert_eq!(row["repeat"], toml::Value::from(true), "{row:?}");
     let tail: Vec<&str> = row["args"]
         .as_array()
@@ -8110,12 +8003,7 @@ fn a_when_booking_stores_a_row_the_command_accepts() {
         .rimz()
         .args(["loop", "add", "check-on-green", "--agent"])
         .arg(row["target"].as_str().unwrap())
-        .args([
-            "--when",
-            row["when"][0].as_str().unwrap(),
-            "--for",
-            &text(row, "for"),
-        ])
+        .args(["--when", row["when"][0].as_str().unwrap()])
         .args(["--repeat", "--overlap", &text(row, "overlap"), "--"])
         .args(&tail)
         .output()
@@ -8132,7 +8020,7 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
     server.initialize();
     let agent = json!({"profile": "worker", "prompt": "go"});
     let held = |extra: Value| {
-        let mut workflow = json!({"source": "name", "value": "held"});
+        let mut workflow = json!({"name": "held"});
         workflow
             .as_object_mut()
             .unwrap()
@@ -8147,10 +8035,6 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         (
             json!({"name": "bad", "trigger": "at", "value": "1h", "overlap": "queue", "tool": "agent", "arguments": agent}),
             "invalid arguments: `overlap` takes a repeating trigger".to_owned(),
-        ),
-        (
-            json!({"name": "bad", "trigger": "cron", "value": "@daily", "for": "1m", "tool": "agent", "arguments": agent}),
-            "invalid arguments: `for` takes a `when` trigger".to_owned(),
         ),
         (
             json!({"name": "bad", "trigger": "at", "value": "0s", "tool": "agent", "arguments": agent}),
@@ -8227,8 +8111,8 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         ),
         (
             json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
-                   "arguments": {"source": "name", "value": "-nightly"}}),
-            "invalid arguments: `arguments.value` starts with `-`, which a fire's launch reads as a flag"
+                   "arguments": {"name": "-nightly"}}),
+            "invalid arguments: `arguments.name` starts with `-`, which a fire's launch reads as a flag"
                 .to_owned(),
         ),
         (
@@ -8327,7 +8211,7 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         100,
         "schedule",
         json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
-               "arguments": {"source": "name", "value": "ghost"}}),
+               "arguments": {"name": "ghost"}}),
     );
     assert!(is_error, "{failure}");
     assert!(
@@ -8390,7 +8274,7 @@ fn a_schedule_refuses_padded_path_workflow_names() {
                 "trigger": "cron",
                 "value": "0 * * * *",
                 "tool": "workflow",
-                "arguments": {"source": "name", "value": padded},
+                "arguments": {"name": padded},
             }),
         );
         assert!(is_error, "{padded:?} was accepted: {failure}");
@@ -9372,16 +9256,6 @@ fn tasks_default_rows_flag_trouble_and_full_adds_workflow_and_schedule_details()
     );
     assert_eq!(recovered_runs[1]["result"], json!("failed"));
     assert_eq!(recovered_runs[1]["detail"], json!("exit 2"));
-
-    // Filtering by `kind` skips non-matching rows before enrichment and returns only that kind.
-    let (only_agents, is_error) = server.answer(3, "tasks", json!({"kind": "agent", "full": true}));
-    assert!(!is_error, "{only_agents}");
-    let agent_rows = only_agents["tasks"].as_array().unwrap();
-    assert!(!agent_rows.is_empty(), "{only_agents}");
-    assert!(
-        agent_rows.iter().all(|row| row["kind"] == json!("agent")),
-        "{only_agents}"
-    );
 
     server.close();
     drop(children);

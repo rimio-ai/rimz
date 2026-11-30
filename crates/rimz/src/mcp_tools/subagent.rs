@@ -36,7 +36,6 @@ pub(super) fn launch(tools: &Tools, args: &SubagentArgs) -> Result<Answer, Failu
     request.description.clone_from(&args.description);
     request.model.clone_from(&args.model);
     request.effort.clone_from(&args.effort);
-    request.agent = crate::harness::plan::normalized_preset_value(args.agent.as_deref());
     request.timeout = args
         .timeout
         .as_deref()

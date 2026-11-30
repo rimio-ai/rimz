@@ -1,11 +1,7 @@
 //! `lsp`: the job of `rimz lsp <verb>`, answered with the text the command
 //! prints.
 
-use std::num::NonZeroUsize;
-use std::path::PathBuf;
-
 use super::Tools;
-use crate::lsp::check::Mode;
 use crate::lsp::invoke::{self, QueryContext};
 use crate::lsp::query::{ListOptions, Scope, Verb};
 use crate::mcp::catalog::{LspArgs, LspVerb};
@@ -14,10 +10,6 @@ use crate::mcp::{Answer, Failure};
 pub(super) fn run(tools: &Tools, args: &LspArgs) -> Result<Answer, Failure> {
     let dir = tools.dir(args.cwd.as_deref())?;
     let context = QueryContext::open(&dir, None, tools.pinned_room.clone())?;
-    let server = args.server();
-    context
-        .validate_server(server)
-        .map_err(|err| Failure::new(err.to_string()))?;
     let mut text = String::new();
     let emit = |chunk: &str| {
         text.push_str(chunk);
@@ -25,27 +17,18 @@ pub(super) fn run(tools: &Tools, args: &LspArgs) -> Result<Answer, Failure> {
     };
     let answered = match args.verb {
         LspVerb::Show => {
-            let shown = invoke::show(&context, &args.targets, args.full, server)
+            let shown = invoke::show(&context, &args.targets, args.full, None)
                 .map_err(|err| Failure::new(err.to_string()))?;
             return match shown.error {
                 Some(error) => Err(Failure::new(error)),
                 None => Ok(Answer::Text(shown.text)),
             };
         }
-        LspVerb::Check => {
-            let mode = match (args.fix, args.hints) {
-                (false, _) => Mode::Check,
-                (true, false) => Mode::Fix,
-                (true, true) => Mode::FixHints,
-            };
-            let files: Vec<PathBuf> = args.targets.iter().map(PathBuf::from).collect();
-            invoke::check(&context, &files, false, mode, emit)?
-        }
         verb => invoke::query(
             &context,
             query_verb(verb),
             &args.targets,
-            server,
+            None,
             false,
             options(args),
             emit,
@@ -66,7 +49,7 @@ fn query_verb(verb: LspVerb) -> Verb {
         LspVerb::Callees => Verb::Callees,
         LspVerb::Impl => Verb::Impl,
         LspVerb::Symbols => Verb::Symbols,
-        LspVerb::Find | LspVerb::Show | LspVerb::Check => Verb::Find,
+        LspVerb::Find | LspVerb::Show => Verb::Find,
     }
 }
 
@@ -86,13 +69,9 @@ fn options(args: &LspArgs) -> ListOptions {
         Scope::Checkout
     };
     let mut options = ListOptions::from(scope);
-    options.limit = if args.all {
-        None
-    } else {
-        args.limit
-            .and_then(|limit| NonZeroUsize::new(usize::try_from(limit).ok()?))
-            .or(options.limit)
-    };
+    if args.all {
+        options.limit = None;
+    }
     options.no_tests = matches!(args.verb, LspVerb::Refs | LspVerb::Callers) && args.no_tests;
     options
 }

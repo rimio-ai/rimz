@@ -1208,7 +1208,7 @@ fn resolve_reach_maps_tools_and_skills_to_short_form() {
             "mcp(schedule)",
             "mcp(message)",
             "mcp(ask)",
-            "mcp(self_stop), mcp(self_compact), mcp(self_tune), mcp(self_molt)",
+            "mcp(self_stop), mcp(self_compact), mcp(self_molt)",
             "mcp(notes)",
             "skill(rimz-lsp)",
             "skill(rimz-reflect)",

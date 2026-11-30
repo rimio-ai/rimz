@@ -64,7 +64,7 @@ fn every_mcp_tool_command_is_a_routine_command() {
         .flat_map(crate::mcp::catalog::Tool::commands)
         .collect();
     assert!(
-        commands.contains(&"rimz lsp check".to_owned()),
+        commands.contains(&"rimz lsp show".to_owned()),
         "{commands:?}"
     );
     for command in commands {

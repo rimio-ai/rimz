@@ -19,7 +19,7 @@ pub(super) fn add(tools: &Tools, args: NotesArgs) -> Result<Answer, Failure> {
         kind: args.kind,
         title: args.title,
         body,
-        fence: args.fence,
+        fence: false,
         meta: args
             .meta
             .into_iter()

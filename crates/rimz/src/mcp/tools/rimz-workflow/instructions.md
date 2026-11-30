@@ -1,1 +1,1 @@
-Use `workflow` to start a run of an installed workflow; steering one stays with the `rimz workflow` commands in the guide `rimz-workflow/steering`.
+Use `workflow` to start an installed workflow; steer runs with `guide` (`rimz-workflow/steering`).

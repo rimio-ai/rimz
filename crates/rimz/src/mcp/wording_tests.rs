@@ -115,8 +115,8 @@ fn the_instructions_name_only_the_served_groups_in_group_order() {
     assert_eq!(
         wording.instructions(&[Capability::Subagents]),
         format!(
-            "RimZ tools to delegate, track what you started, and load usage guides.\n{}\n\
-             {started}\n{guide}\n{shared}",
+            "RimZ tools to delegate and track what you started.\n{}\n\
+             {started}\n{shared}",
             sentence(Capability::Subagents)
         )
     );
@@ -374,9 +374,6 @@ fn a_guide_answers_for_a_served_group_and_lists_the_served_guides_otherwise() {
     assert!(conditions.contains("`pr.queue`"), "{conditions}");
     let served = vec![
         "conditions".to_owned(),
-        "rimz-subagents/delegating".to_owned(),
-        "rimz-agents/launching".to_owned(),
-        "rimz-teams/launching".to_owned(),
         "rimz-workflow/steering".to_owned(),
         "rimz-workflow/debugging".to_owned(),
         "rimz-loop/managing".to_owned(),
@@ -407,8 +404,10 @@ fn a_guide_answers_for_a_served_group_and_lists_the_served_guides_otherwise() {
     assert!(has_guides(Capability::Watch));
     assert!(!has_guides(Capability::Shell));
     assert!(has_guides(Capability::Loop));
-    assert!(has_guides(Capability::Subagents));
-    assert!(has_guides(Capability::Agents));
-    assert!(has_guides(Capability::Teams));
+    assert!(!has_guides(Capability::Subagents));
+    assert!(!has_guides(Capability::Agents));
+    assert!(!has_guides(Capability::Teams));
+    assert!(has_guides(Capability::Workflow));
+    assert!(has_guides(Capability::Control));
     assert!(!has_guides(Capability::Lsp));
 }

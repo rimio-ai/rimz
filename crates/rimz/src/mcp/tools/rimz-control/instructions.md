@@ -1,1 +1,1 @@
-Use `self_*` when the user asks you to stop, compact, tune, or molt yourself.
+Use `self_*` only when the user asks you to stop, compact, or molt yourself.

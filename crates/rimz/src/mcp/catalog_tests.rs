@@ -39,11 +39,8 @@ fn the_reference_table_lists_every_tool_under_its_capability() {
 #[test]
 fn a_workflow_calls_args_keep_a_null_apart_from_none() {
     for (arguments, expected) in [
-        (
-            json!({"source": "name", "value": "ship", "args": null}),
-            Some(Value::Null),
-        ),
-        (json!({"source": "name", "value": "ship"}), None),
+        (json!({"name": "ship", "args": null}), Some(Value::Null)),
+        (json!({"name": "ship"}), None),
     ] {
         let Call::Workflow(workflow) = call("workflow", arguments) else {
             panic!("a workflow call");
@@ -77,7 +74,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
 
     let agent_args = json!({"profile": "worker", "prompt": "go"});
     let team_args = json!({"team": "forge", "prompt": "go"});
-    let workflow_args = json!({"source": "name", "value": "held"});
+    let workflow_args = json!({"name": "held"});
 
     // Valid flat calls across triggers and all four targets.
     for valid in [
@@ -87,7 +84,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "value": "*/30 * * * *",
             "tool": "shell",
             "arguments": {"command": "cargo test 2>&1 | tail", "cwd": "sub", "timeout": "20m", "label": "run the tests"},
-            "on": "fail",
         }),
         json!({
             "name": "n",
@@ -110,19 +106,16 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "value": "fri 09:30",
             "tool": "agent",
             "arguments": agent_args,
-            "on": "success",
         }),
         json!({
             "name": "n",
             "trigger": "when",
             "value": "ci=passed",
-            "for": "5m",
             "repeat": true,
             "overlap": "replace",
             "worktree": "fix",
             "tool": "team",
             "arguments": team_args,
-            "on": "fail",
         }),
         json!({
             "name": "n",
@@ -153,15 +146,11 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "value": "0 9 * * mon",
             "tool": "workflow",
             "arguments": {
-                "source": "name",
-                "value": "held",
+                "name": "held",
                 "args": {"note": "--check"},
                 "timeout": "8h",
-                "give_up": "2h",
                 "max_launches": 4,
-                "skip_capacity": true,
             },
-            "on": "success",
         }),
     ] {
         assert!(schedule.call(valid.clone()).is_ok(), "{valid}");
@@ -201,19 +190,19 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "`value`: `0m` is neither a delay above zero",
         ),
         (
-            "for on at",
-            json!({"name": "n", "trigger": "at", "value": "09:00", "for": "1m", "tool": "agent", "arguments": agent_args}),
-            "`for` takes a `when` trigger",
+            "removed for field",
+            json!({"name": "n", "trigger": "when", "value": "ci=passed", "for": "1m", "tool": "agent", "arguments": agent_args}),
+            "unknown field `for`",
         ),
         (
-            "for on a delay",
-            json!({"name": "n", "trigger": "at", "value": "5m", "for": "1m", "tool": "agent", "arguments": agent_args}),
-            "`for` takes a `when` trigger",
+            "removed on field",
+            json!({"name": "n", "trigger": "cron", "value": "@daily", "on": "fail", "tool": "agent", "arguments": agent_args}),
+            "unknown field `on`",
         ),
         (
-            "for on cron",
-            json!({"name": "n", "trigger": "cron", "value": "@daily", "for": "1m", "tool": "agent", "arguments": agent_args}),
-            "`for` takes a `when` trigger",
+            "removed max_strikes field",
+            json!({"name": "n", "trigger": "cron", "value": "@daily", "max_strikes": 5, "tool": "agent", "arguments": agent_args}),
+            "unknown field `max_strikes`",
         ),
         (
             "repeat on at",
@@ -239,11 +228,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "overlap on a delay",
             json!({"name": "n", "trigger": "at", "value": "5m", "overlap": "skip", "tool": "agent", "arguments": agent_args}),
             "`overlap` takes a repeating trigger",
-        ),
-        (
-            "on any",
-            json!({"name": "n", "trigger": "cron", "value": "@daily", "on": "any", "tool": "agent", "arguments": agent_args}),
-            "unknown variant `any`",
         ),
         (
             "overlap on one-shot when",
@@ -272,17 +256,17 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         (
             "shell input",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "shell", "arguments": {"command": "make", "input": {"a": 1}}}),
-            "`arguments.input`: a fire runs its command with no input",
+            "`arguments`: unknown field `input`",
         ),
         (
             "shell check_in",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "shell", "arguments": {"command": "make", "check_in": "10m"}}),
-            "`arguments.check_in`: a fire's command sends no still-running notice; set `timeout` to bound it",
+            "`arguments`: unknown field `check_in`",
         ),
         (
             "shell on",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "shell", "arguments": {"command": "make", "on": "fail"}}),
-            "`arguments.on`: pass top-level `on`",
+            "`arguments.on`: a scheduled command always reports its outcome",
         ),
         (
             "shell zero timeout",
@@ -306,7 +290,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         ),
         (
             "arguments.worktree on workflow",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held", "worktree": "feat"}}),
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "worktree": "feat"}}),
             "arguments.worktree",
         ),
         (
@@ -330,14 +314,14 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "`arguments`: unknown field `goal`",
         ),
         (
-            "workflow missing required source",
+            "workflow missing required name",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {}}),
-            "`arguments`: missing field `source`",
+            "`arguments`: missing field `name`",
         ),
         (
             "workflow path name",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "a/b"}}),
-            "`arguments`: `value` is an installed workflow's name, not a path",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "a/b"}}),
+            "`arguments`: `name` is an installed workflow's name, not a path",
         ),
         (
             "agent blank profile",
@@ -370,13 +354,13 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "`arguments`: unknown field `model`",
         ),
         (
-            "workflow source not served",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "path", "value": "held"}}),
-            "unknown variant `path`",
+            "workflow removed source field",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held"}}),
+            "unknown field `source`",
         ),
         (
             "workflow detach",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held", "detach": true}}),
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "detach": true}}),
             "arguments.detach",
         ),
         (
@@ -426,8 +410,8 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         ),
         (
             "workflow flag name",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "-nightly"}}),
-            "arguments.value",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "-nightly"}}),
+            "arguments.name",
         ),
         (
             "top-level worktree flag",
@@ -445,9 +429,9 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "arguments.name",
         ),
         (
-            "NUL in agent override",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "agent": "a\0b"}}),
-            "arguments.agent",
+            "removed agent override",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "agent": "claude"}}),
+            "`arguments`: unknown field `agent`",
         ),
         (
             "NUL in agent cwd",
@@ -456,7 +440,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         ),
         (
             "NUL in workflow timeout",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held", "timeout": "8h\0"}}),
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "timeout": "8h\0"}}),
             "arguments.timeout",
         ),
         (
@@ -479,7 +463,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     for unknown in [
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "team", "arguments": {"team": "forge", "goal": "go"}}),
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "model": "opus"}}),
-        json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"source": "name", "value": "held", "once": true}}),
+        json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "once": true}}),
     ] {
         let err = schedule
             .call(unknown.clone())
@@ -554,7 +538,7 @@ fn capability_names_round_trip_and_become_only_arguments() {
     assert_eq!(Capability::from_name("rimz-wait"), None);
     assert_eq!(
         names(&[Capability::Subagents]),
-        ["subagent", "tasks", "join", "stop", "guide"]
+        ["subagent", "tasks", "join", "stop"]
     );
     assert!(Capability::Subagents.starts_things());
     assert_eq!(names(&[Capability::Message]), ["message"]);
@@ -567,21 +551,16 @@ fn capability_names_round_trip_and_become_only_arguments() {
             .iter()
             .any(|command| command == "rimz asks withdraw")
     );
-    let tasks_kinds =
-        &tool("tasks").listing(&Wording::built_in())["inputSchema"]["properties"]["kind"]["enum"];
-    assert_eq!(
-        tasks_kinds,
-        &json!([
-            "subagent", "agent", "team", "workflow", "schedule", "shell", "watch"
-        ])
-    );
+    let tasks_props = &tool("tasks").listing(&Wording::built_in())["inputSchema"]["properties"];
+    assert!(tasks_props.get("kind").is_none());
+    assert!(tasks_props.get("full").is_some());
     assert_eq!(
         names(&[Capability::Agents]),
-        ["agent", "tasks", "join", "stop", "guide"]
+        ["agent", "tasks", "join", "stop"]
     );
     assert_eq!(
         names(&[Capability::Teams]),
-        ["team", "tasks", "join", "stop", "guide"]
+        ["team", "tasks", "join", "stop"]
     );
     assert_eq!(
         names(&[Capability::Workflow]),
@@ -613,22 +592,21 @@ fn capability_names_round_trip_and_become_only_arguments() {
 fn calls_carry_their_arguments_as_data() {
     let Call::Lsp(lsp) = call(
         "lsp",
-        json!({"verb": "refs", "targets": ["--help", "Store"], "no_tests": true, "limit": 5}),
+        json!({"verb": "refs", "targets": ["--help", "Store"], "no_tests": true}),
     ) else {
         panic!("an lsp call");
     };
     assert_eq!(lsp.verb, LspVerb::Refs);
     assert_eq!(lsp.targets, ["--help", "Store"]);
     assert!(lsp.no_tests && !lsp.all);
-    assert_eq!(lsp.limit, Some(5));
     let Call::Shell(shell) = call(
         "shell",
-        json!({"command": "--version; echo $(id)", "on": "fail", "check_in": "5m"}),
+        json!({"command": "--version; echo $(id)", "on": "fail", "timeout": "2h"}),
     ) else {
         panic!("a shell call");
     };
     assert_eq!(shell.command, "--version; echo $(id)");
-    assert_eq!(shell.check_in.as_deref(), Some("5m"));
+    assert_eq!(shell.timeout.as_deref(), Some("2h"));
     let Call::Watch(watch) = call("watch", json!({"when": "pr=merged", "timeout": "90m"})) else {
         panic!("a watch call");
     };
@@ -636,44 +614,19 @@ fn calls_carry_their_arguments_as_data() {
         (watch.when.as_str(), watch.timeout.as_deref()),
         ("pr=merged", Some("90m"))
     );
-    let Call::Shell(shell) = call(
-        "shell",
-        json!({"command": "make", "input": {"brief": "--force"}, "timeout": "2h"}),
-    ) else {
-        panic!("a shell call with an input and a timeout");
-    };
-    assert_eq!(
-        (shell.input, shell.timeout.as_deref()),
-        (
-            Some(json!({"brief": "--force"}).as_object().unwrap().clone()),
-            Some("2h")
-        )
-    );
     let Call::Agent(agent) = call(
         "agent",
         json!({
             "profile": "judge",
             "prompt": "Review.",
             "stay": false,
-            "schema": {"type": "object", "required": ["verdict"]},
             "timeout": "30m",
         }),
     ) else {
-        panic!("an agent call with stay, schema, and timeout");
+        panic!("an agent call with stay and timeout");
     };
     assert_eq!(agent.stay, Stay::TurnEnd);
-    assert_eq!(
-        (agent.schema, agent.timeout.as_deref()),
-        (
-            Some(
-                json!({"type": "object", "required": ["verdict"]})
-                    .as_object()
-                    .unwrap()
-                    .clone()
-            ),
-            Some("30m")
-        )
-    );
+    assert_eq!(agent.timeout.as_deref(), Some("30m"));
     let Call::Agent(agent) = call("agent", json!({"profile": "coder", "prompt": "Go."})) else {
         panic!("an agent call");
     };
@@ -767,26 +720,22 @@ fn calls_carry_their_arguments_as_data() {
         (message.to.as_str(), message.text.as_str(), message.mode),
         ("@coder", "--steer $(id)", MessageMode::Park)
     );
-    assert!(!message.all && !message.reply_wanted);
+    assert!(!message.reply_wanted);
     let Call::Message(message) = call(
         "message",
-        json!({"to": "@coder", "text": "t", "mode": "interrupt", "all": true, "reply_wanted": true}),
+        json!({"to": "@coder", "text": "t", "mode": "interrupt", "reply_wanted": true}),
     ) else {
         panic!("a message call");
     };
     assert_eq!(message.mode, MessageMode::Interrupt);
-    assert!(message.all && message.reply_wanted);
-    let Call::Tasks(tasks) = call("tasks", json!({"kind": "schedule"})) else {
+    assert!(message.reply_wanted);
+    let Call::Tasks(tasks) = call("tasks", json!({"full": true})) else {
         panic!("a tasks call");
     };
-    assert_eq!(tasks.kind, Some(StartedKind::Schedule));
-    let Call::SelfCompact(compact) = call(
-        "self_compact",
-        json!({"instruction": "-keep the plan", "no_continue": true}),
-    ) else {
+    assert!(tasks.full);
+    let Call::SelfCompact(compact) = call("self_compact", json!({"no_continue": true})) else {
         panic!("a self_compact call");
     };
-    assert_eq!(compact.instruction.as_deref(), Some("-keep the plan"));
     assert!(compact.no_continue);
     let Call::Notes(note) = call(
         "notes",
@@ -875,7 +824,6 @@ fn the_blackboard_tools_list_their_approved_definitions() {
                 stage you own wakes nobody: carry on in this turn.",
             "inputSchema": {
                 "type": "object",
-                "additionalProperties": false,
                 "properties": {
                     "stage": {
                         "type": "string",
@@ -903,7 +851,6 @@ fn the_blackboard_tools_list_their_approved_definitions() {
                 stage file that holds the substance.",
             "inputSchema": {
                 "type": "object",
-                "additionalProperties": false,
                 "properties": {
                     "section": {"type": "string", "enum": ["goal", "decisions", "result"]},
                     "text": {"type": "string", "description": "The entry."},
@@ -965,13 +912,14 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ("watch", json!({"when": "pr=merged", "input": {}})),
         ("watch", json!({"when": "--help && $(id)"})),
         ("shell", json!({"command": "x", "input": ["a"]})),
-        ("tasks", json!({"kind": "native"})),
+        ("tasks", json!({"kind": "schedule"})),
         ("tasks", json!({"all": true})),
         ("join", json!({"timeout": "4m"})),
         ("stop", json!({"id": "shell:a", "all": true})),
-        ("self_tune", json!({"setting": "budget"})),
+        ("self_compact", json!({"instruction": "keep"})),
         ("self_molt", json!({"agent": "codex"})),
         ("notes", json!({"kind": "log", "title": 7})),
+        ("notes", json!({"kind": "log", "title": "t", "fence": true})),
         ("shell", json!({"command": "x", "on": "any"})),
         ("notes", json!({"kind": "k", "title": "t", "cwd": "/src"})),
         ("blackboard_flip", json!({"stage": "Review"})),
@@ -1029,27 +977,21 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ),
         ("team", json!({"team": "forge", "prompt": "p"})),
         ("workflow", json!({"value": "ship"})),
-        ("workflow", json!({"source": "name", "value": ""})),
-        ("workflow", json!({"source": "name", "value": "./ship"})),
-        ("workflow", json!({"source": "name", "value": "../ship"})),
-        ("workflow", json!({"source": "name", "value": "/srv/ship"})),
-        ("workflow", json!({"source": "name", "value": "a/b"})),
-        (
-            "workflow",
-            json!({"source": "name", "value": "ship", "worktree": " "}),
-        ),
-        (
-            "workflow",
-            json!({"source": "name", "value": "ship", "once": true}),
-        ),
-        ("workflow", json!({"source": "path", "value": "ship"})),
-        (
-            "workflow",
-            json!({"source": "name", "value": "ship", "max_launches": -1}),
-        ),
+        ("workflow", json!({"source": "name", "value": "ship"})),
+        ("workflow", json!({"name": ""})),
+        ("workflow", json!({"name": "./ship"})),
+        ("workflow", json!({"name": "../ship"})),
+        ("workflow", json!({"name": "/srv/ship"})),
+        ("workflow", json!({"name": "a/b"})),
+        ("workflow", json!({"name": "ship", "worktree": " "})),
+        ("workflow", json!({"name": "ship", "once": true})),
+        ("workflow", json!({"name": "ship", "give_up": "2h"})),
+        ("workflow", json!({"name": "ship", "skip_capacity": true})),
+        ("workflow", json!({"name": "ship", "max_launches": -1})),
         ("message", json!({"to": "@coder"})),
         ("message", json!({"to": " ", "text": "t"})),
         ("message", json!({"to": "@coder", "text": "\n"})),
+        ("message", json!({"to": "@coder", "text": "t", "all": true})),
         (
             "message",
             json!({"to": "@coder", "text": "t", "mode": "later"}),
@@ -1079,16 +1021,12 @@ fn arguments_outside_the_schema_shape_are_refused() {
             json!({"profile": "general", "prompt": "p", "yolo": true}),
         ),
         ("lsp", json!({"verb": "refs", "targets": []})),
+        ("lsp", json!({"verb": "check", "targets": ["a.md"]})),
+        ("lsp", json!({"verb": "refs", "targets": ["X"], "limit": 5})),
         (
             "lsp",
-            json!({"verb": "check", "targets": ["a.md"], "hints": true}),
+            json!({"verb": "refs", "targets": ["X"], "server": "ra"}),
         ),
-        (
-            "lsp",
-            json!({"verb": "refs", "targets": ["X"], "all": true, "limit": 1}),
-        ),
-        ("lsp", json!({"verb": "refs", "targets": ["X"], "limit": 0})),
-        ("lsp", json!({"verb": "def", "targets": ["X"], "limit": 5})),
         (
             "lsp",
             json!({"verb": "hover", "targets": ["X"], "all": true}),
@@ -1129,6 +1067,11 @@ fn schemas_are_inline_objects_without_null_types() {
             tool.name,
             schema.get("description")
         );
+        assert!(
+            schema.get("additionalProperties").is_none(),
+            "{}: root inputSchema carries additionalProperties",
+            tool.name
+        );
         let text = schema.to_string();
         for absent in ["null", "$ref", "$schema", "definitions", "anyOf", "oneOf"] {
             assert!(!text.contains(absent), "{}: {text}", tool.name);
@@ -1137,12 +1080,10 @@ fn schemas_are_inline_objects_without_null_types() {
     let lsp = tool("lsp").listing(&Wording::built_in());
     assert_eq!(lsp["inputSchema"]["required"], json!(["verb", "targets"]));
     assert_eq!(lsp["inputSchema"]["properties"]["targets"]["minItems"], 1);
-    assert_eq!(lsp["inputSchema"]["properties"]["limit"]["minimum"], 1);
     assert_eq!(
         lsp["inputSchema"]["properties"]["verb"]["enum"],
         json!([
-            "def", "hover", "refs", "callers", "callees", "impl", "symbols", "find", "show",
-            "check"
+            "def", "hover", "refs", "callers", "callees", "impl", "symbols", "find", "show"
         ])
     );
     let shell = tool("shell").listing(&Wording::built_in());
@@ -1151,10 +1092,6 @@ fn schemas_are_inline_objects_without_null_types() {
         json!(["fail", "success"])
     );
     assert_eq!(shell["inputSchema"]["required"], json!(["command"]));
-    assert_eq!(
-        shell["inputSchema"]["properties"]["input"]["type"],
-        "object"
-    );
     let watch = tool("watch").listing(&Wording::built_in());
     assert_eq!(watch["inputSchema"]["required"], json!(["when"]));
     let stay = &tool("agent").listing(&Wording::built_in())["inputSchema"]["properties"]["stay"];
@@ -1170,6 +1107,13 @@ fn schemas_are_inline_objects_without_null_types() {
                 .all(|form| text.contains(form))),
         "the description names every form: {stay}"
     );
+    let notes_meta =
+        &tool("notes").listing(&Wording::built_in())["inputSchema"]["properties"]["meta"];
+    assert_eq!(
+        notes_meta["additionalProperties"],
+        json!({"type": "string"})
+    );
+    assert!(notes_meta.get("default").is_none());
     let guide = tool("guide").listing(&Wording::built_in());
     assert_eq!(guide["inputSchema"]["required"], json!(["name"]));
 }
@@ -1277,27 +1221,8 @@ fn a_shell_needs_its_command_and_a_watch_its_expression() {
 }
 
 #[test]
-fn lsp_passes_a_server_except_to_check() {
-    let server = |verb: &str| match call(
-        "lsp",
-        json!({"verb": verb, "targets": ["Store"], "server": "ra"}),
-    ) {
-        Call::Lsp(lsp) => lsp.server().map(str::to_owned),
-        other => panic!("an lsp call: {other:?}"),
-    };
-    assert_eq!(server("refs").as_deref(), Some("ra"));
-    assert_eq!(server("check"), None);
-    let description = Wording::built_in()
-        .description(tool("lsp"))
-        .text()
-        .to_owned();
-    assert!(description.contains("`check` ignores"), "{description}");
-}
-
-#[test]
 fn ambiguous_or_empty_arguments_are_refused() {
     for (name, arguments) in [
-        ("self_tune", json!({"value": "budget"})),
         ("self_molt", json!({"prompt": ""})),
         ("self_molt", json!({"prompt": " \n"})),
         (
@@ -1317,13 +1242,6 @@ fn ambiguous_or_empty_arguments_are_refused() {
             "{name} took {arguments}"
         );
     }
-    let Call::SelfTune(tune) = call("self_tune", json!({"setting": "keep-warm"})) else {
-        panic!("a self_tune call");
-    };
-    assert_eq!(
-        (tune.setting, tune.value),
-        (Some(TuneSetting::KeepWarm), None)
-    );
     for arguments in [json!({}), json!({"id": "shell:w", "timeout": 5})] {
         assert!(tool("join").call(arguments.clone()).is_err(), "{arguments}");
     }

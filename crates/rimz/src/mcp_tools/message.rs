@@ -68,7 +68,7 @@ pub(super) fn send(tools: &Tools, args: &MessageArgs) -> Result<Answer, Failure>
         caller: caller.clone(),
         sender: sender.clone(),
         automated: false,
-        allow_fanout: args.all,
+        allow_fanout: false,
         mux: None,
         force: false,
         auto_compact: None,
@@ -360,7 +360,7 @@ fn dispatch_failure(room: &Room, lane: &Option<LaneSelector>, err: DispatchErr) 
                 .collect::<Vec<_>>()
                 .join(", ")
         ))
-        .with_hint("name one of them in `to`, or set `all` to send to each"),
+        .with_hint("name one of them in `to`"),
         DispatchErr::Recipient(err) => no_receiver(room, lane, &err),
         err => Failure::from(anyhow::Error::new(err)),
     }

@@ -101,7 +101,6 @@ struct Sources<'a> {
 }
 
 pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> {
-    let wanted = args.kind.map(TaskKind::from);
     let room = Room::open(&tools.start_dir)?;
     let snapshot = room
         .store
@@ -116,11 +115,10 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
         ("closes", &started.closing),
         ("outlives", &started.outliving),
     ];
-    let has_schedules = wanted.is_none_or(|kind| kind == TaskKind::Schedule)
-        && groups.iter().any(|(_, rows)| {
-            rows.iter()
-                .any(|row| matches!(row.key, Some(RowKey::Task(_))))
-        });
+    let has_schedules = groups.iter().any(|(_, rows)| {
+        rows.iter()
+            .any(|row| matches!(row.key, Some(RowKey::Task(_))))
+    });
     let catalog = TaskCatalog::load_room_lenient(&room.workspace.project_root, room.store.paths());
     let now = Timestamp::now();
     let (schedule_readings, task_records) = if has_schedules {
@@ -177,7 +175,7 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
     let mut tasks = Vec::new();
     for (on_your_stop, rows) in groups {
         for row in rows {
-            let Some(task) = sources.task(row, on_your_stop, wanted) else {
+            let Some(task) = sources.task(row, on_your_stop) else {
                 continue;
             };
             if !seen.insert(task.id.clone()) {
@@ -190,14 +188,8 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
 }
 
 impl Sources<'_> {
-    /// The row a list row names by its key when it matches `wanted`; none for a row a stop or
-    /// join does not take, or one excluded by `wanted` before any enrichment reads run.
-    fn task(
-        &self,
-        row: &StartedRow,
-        on_your_stop: &'static str,
-        wanted: Option<TaskKind>,
-    ) -> Option<Task> {
+    /// The row a list row names by its key; none for a row a stop or join does not take.
+    fn task(&self, row: &StartedRow, on_your_stop: &'static str) -> Option<Task> {
         let mut full = FullFields::default();
         let (kind, name, status, about, started, detail) = match row.key.as_ref()? {
             RowKey::Agent { kind, launch } => {
@@ -206,9 +198,6 @@ impl Sources<'_> {
                 } else {
                     TaskKind::Agent
                 };
-                if wanted.is_some_and(|wanted| wanted != task_kind) {
-                    return None;
-                }
                 let agent = crate::address::launch_row(self.agents.iter().copied(), kind, launch)?;
                 let terminal_child_run = task_kind == TaskKind::Subagent
                     && self
@@ -238,9 +227,6 @@ impl Sources<'_> {
                 )
             }
             RowKey::Team(instance) => {
-                if wanted.is_some_and(|wanted| wanted != TaskKind::Team) {
-                    return None;
-                }
                 let cohort = crate::address::team_cohorts(self.agents.iter().copied())
                     .into_iter()
                     .find(|cohort| &cohort.instance == instance);
@@ -265,9 +251,6 @@ impl Sources<'_> {
                 )
             }
             RowKey::Workflow(id) => {
-                if wanted.is_some_and(|wanted| wanted != TaskKind::Workflow) {
-                    return None;
-                }
                 let record = crate::ids::WorkflowRunId::parse(id).ok().and_then(|run| {
                     crate::store::workflow_run::load(&self.state.workflow_run(&run)).ok()?
                 });
@@ -311,9 +294,6 @@ impl Sources<'_> {
                 )
             }
             RowKey::Task(name) => {
-                if wanted.is_some_and(|wanted| wanted != TaskKind::Schedule) {
-                    return None;
-                }
                 let status = if row.status == "disabled" {
                     "disabled"
                 } else {
@@ -339,10 +319,6 @@ impl Sources<'_> {
                 )
             }
             RowKey::Wait(name) => {
-                if wanted.is_some_and(|wanted| !matches!(wanted, TaskKind::Shell | TaskKind::Watch))
-                {
-                    return None;
-                }
                 // The started list holds every wait that wakes the caller; a stop or join takes
                 // only one it armed, by the rule `owned::resolve` applies.
                 let entry = self.catalog.visible().get(name).map(|task| task.entry());
@@ -356,9 +332,6 @@ impl Sources<'_> {
                     Some(crate::harness::schedule::wait::WaitKind::Shell) => TaskKind::Shell,
                     _ => TaskKind::Watch,
                 };
-                if wanted.is_some_and(|wanted| wanted != kind) {
-                    return None;
-                }
                 (
                     kind,
                     name.clone(),

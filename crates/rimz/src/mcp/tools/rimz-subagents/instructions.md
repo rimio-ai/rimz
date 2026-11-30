@@ -1,1 +1,1 @@
-Use `subagent` where you would hand bounded work to your provider's own subagent or agent tool.
+Use `subagent` for bounded child tasks instead of your provider's own subagent tool.

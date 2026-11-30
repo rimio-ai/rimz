@@ -18,7 +18,10 @@ use crate::config::{CheckOn, LaunchKind, MachineConfig, OverlapPolicy, TaskEntry
 use crate::harness::ancestry::{
     LaunchAncestryError, booking_chain, resolve_calling_agent, resolve_launch_ancestry,
 };
-use crate::harness::block::{On, Schedule, ScheduleOverlap, ScheduleTrigger, Stay};
+use crate::harness::block::{
+    self, Booked, Caller, On, Schedule, ScheduleOverlap, ScheduleTool, ScheduleTrigger, Stay,
+    flag_refusal, nul_refusal,
+};
 use crate::harness::schedule::arm::task_label;
 use crate::harness::schedule::attention::when_scope;
 use crate::harness::schedule::catalog::TaskCatalog;
@@ -27,7 +30,7 @@ use crate::harness::schedule::{self, TaskShape, shell_task, timer_units};
 use crate::harness::spec::Cell;
 use crate::launcher::LaunchOverrides;
 use crate::launcher::workflow_start;
-use crate::mcp::catalog::{Booking, Call, ScheduleTarget, TOOLS, WorkflowArgs};
+use crate::mcp::catalog::{BookedWorkflow, Booking, ScheduleTarget};
 use crate::mcp::{Answer, Failure};
 use crate::store::workflow_run::Starter;
 
@@ -78,6 +81,85 @@ pub(super) fn book(tools: &Tools, booking: &Booking) -> Result<Answer, Failure> 
     Ok(Answer::data(&start))
 }
 
+/// A workflow booked from a workflow script's `schedule` block, which keeps the block's
+/// `(source: "name", value, give_up, skip_capacity)` shape.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptBookedWorkflow {
+    source: ScriptWorkflowSource,
+    value: String,
+    #[serde(default, deserialize_with = "present")]
+    args: Option<Value>,
+    worktree: Option<String>,
+    timeout: Option<String>,
+    max_launches: Option<u32>,
+    give_up: Option<String>,
+    #[serde(default)]
+    skip_capacity: bool,
+    #[serde(default)]
+    detach: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ScriptWorkflowSource {
+    Name,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    use serde::Deserialize;
+    Value::deserialize(deserializer).map(Some)
+}
+
+impl Booked for ScriptBookedWorkflow {
+    fn parse_call(object: Value) -> Result<Self, String> {
+        let parsed = serde_json::from_value::<Self>(object).map_err(|err| err.to_string())?;
+        let _ = parsed.source;
+        let mut components = Path::new(&parsed.value).components();
+        if !matches!(
+            (components.next(), components.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) {
+            return Err("`value` is an installed workflow's name, not a path".to_owned());
+        }
+        if parsed
+            .worktree
+            .as_deref()
+            .is_some_and(|worktree| worktree.trim().is_empty())
+        {
+            return Err("`worktree` is blank".to_owned());
+        }
+        Ok(parsed)
+    }
+
+    fn booking_refusal(&self) -> Option<String> {
+        if self.value.trim().is_empty() {
+            return Some("`arguments.value` is blank".to_owned());
+        }
+        nul_refusal("arguments.value", Some(&self.value))
+            .or_else(|| flag_refusal("arguments.value", &self.value))
+            .or_else(|| nul_refusal("arguments.timeout", self.timeout.as_deref()))
+            .or_else(|| nul_refusal("arguments.give_up", self.give_up.as_deref()))
+            .or_else(|| {
+                self.detach
+                    .then(|| "`arguments.detach`: a fire's run owes its task a report".to_owned())
+            })
+    }
+}
+
+impl From<ScriptBookedWorkflow> for BookedWorkflow {
+    fn from(wf: ScriptBookedWorkflow) -> Self {
+        Self {
+            name: wf.value,
+            args: wf.args,
+            timeout: wf.timeout,
+            max_launches: wf.max_launches,
+            give_up: wf.give_up,
+            skip_capacity: wf.skip_capacity,
+        }
+    }
+}
+
 /// Book the `schedule` call `object` of a workflow run working in `checkout` as this tool books
 /// it, for the run's `starter`: an agent as that agent's own call would, a loop fire with the
 /// booking chain the fire's launches carry, and a hand start with no booker, as `rimz loop add`
@@ -93,14 +175,17 @@ pub(crate) fn book_for_run(
             pinned_room: None,
             follower: None,
         };
-        let booking = match TOOLS.iter().find(|tool| tool.name == "schedule") {
-            Some(tool) => match tool.call(object) {
-                Ok(Call::Schedule(booking)) => booking,
-                Ok(_) => return Err(Failure::new("the `schedule` tool parsed another call")),
-                Err(error) => return Err(Failure::new(error.to_string())),
-            },
-            None => return Err(Failure::new("the tool catalog lists no `schedule` tool")),
-        };
+        let schedule = block::parse::<Schedule>(object, Caller::Tool).map_err(Failure::new)?;
+        let target = match schedule.tool {
+            ScheduleTool::Agent => schedule.booked().map(ScheduleTarget::Agent),
+            ScheduleTool::Team => schedule.booked().map(ScheduleTarget::Team),
+            ScheduleTool::Workflow => schedule
+                .booked::<ScriptBookedWorkflow>()
+                .map(|wf| ScheduleTarget::Workflow(wf.into())),
+            ScheduleTool::Shell => schedule.booked().map(ScheduleTarget::Shell),
+        }
+        .map_err(Failure::new)?;
+        let booking = Booking { schedule, target };
         let room = Room::open(&tools.dir(None)?)?;
         let machine = MachineConfig::load_lenient();
         let booked_by = match starter {
@@ -474,8 +559,8 @@ fn launch(
 fn host_dir(tools: &Tools, cwd: &Path) -> Result<PathBuf, Failure> {
     tools.dir(Some(cwd))
 }
-fn workflow_launch(worktree: Option<&str>, run: &WorkflowArgs) -> Result<Launch, Failure> {
-    let name = run.value.as_str();
+fn workflow_launch(worktree: Option<&str>, run: &BookedWorkflow) -> Result<Launch, Failure> {
+    let name = run.name.as_str();
     workflow_start::resolve_target(Path::new(name))?;
     if let Some(timeout) = &run.timeout {
         crate::harness::duration::duration(timeout)
