@@ -148,13 +148,14 @@ while IFS= read -r line; do :; done
         // The child shares the parent seat's unit.
         let tmp = &seat_unit(&store, "parent", deadline);
         let (child_run, launch_status) = loop {
-            let runs = rimz::harness::run::list(store.paths()).expect("child runs");
-            assert!(runs.len() <= 1, "unexpected child runs: {runs:?}");
-            let child_run = runs.into_iter().next();
             let launch_status = std::fs::read_to_string(tmp.join("child-launch-status"))
                 .ok()
                 .filter(|status| status.ends_with('\n'));
-            // A refused launch writes no run record, so its exit status alone ends the wait.
+            // Read after the status, the runs hold any record the launch wrote before it exited. A
+            // refused launch writes none, so its exit status alone ends the wait.
+            let runs = rimz::harness::run::list(store.paths()).expect("child runs");
+            assert!(runs.len() <= 1, "unexpected child runs: {runs:?}");
+            let child_run = runs.into_iter().next();
             if let Some(status) = launch_status
                 && (author_marked
                     || child_run
