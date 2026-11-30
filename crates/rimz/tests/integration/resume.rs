@@ -2937,6 +2937,804 @@ mod agent_ref {
         collect(&document, &mut requests);
         requests
     }
+
+    fn setup_claude_accounts(fixture: &Fixture) -> rimz::ids::LoginName {
+        let work_home = fixture.env.home_root.join("claude-work");
+        let apart_home = fixture.env.home_root.join("claude-apart");
+        for home in [&work_home, &apart_home] {
+            std::fs::create_dir_all(home).unwrap();
+            let out = fixture
+                .env
+                .rimz()
+                .args(["hooks", "install", "claude"])
+                .env("CLAUDE_CONFIG_DIR", home)
+                .bounded_output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let trust = serde_json::json!({
+                "projects": {
+                    fixture.cwd.to_str().unwrap(): { "hasTrustDialogAccepted": true },
+                    fixture.env.project_root.to_str().unwrap(): { "hasTrustDialogAccepted": true },
+                }
+            });
+            std::fs::write(
+                home.join(".claude.json"),
+                serde_json::to_vec(&trust).unwrap(),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            format!(
+                "[agents]\nisolation = 'host'\n\
+                 [accounts.claude.work]\nhome = '{}'\n\
+                 [accounts.claude.apart]\nhome = '{}'\nhistory = 'standalone'\n",
+                work_home.display(),
+                apart_home.display(),
+            ),
+        )
+        .unwrap();
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let room_broken: rimz::ids::LoginName = "room-broken".parse().unwrap();
+        fixture
+            .env
+            .store()
+            .switch_room_login(
+                &workspace,
+                &AgentKind::new_unchecked("claude"),
+                &room_broken,
+            )
+            .unwrap();
+        room_broken
+    }
+
+    #[test]
+    fn resume_ref_account_moves_within_pool_refuses_cross_pool_and_leaves_room_alone() {
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        let room_broken = setup_claude_accounts(&fixture);
+        let store = fixture.env.store();
+        let claude = AgentKind::new_unchecked("claude");
+
+        // Cross-pool standalone and undeclared accounts refuse before any placement or store write.
+        let events_before = store.read_events().unwrap().len();
+        for (account, expected) in [
+            ("apart", "keeps its history apart"),
+            ("ghost", "unknown claude account `ghost`"),
+        ] {
+            let output = fixture
+                .command_args(&["resume", "@bright-otter", "--account", account])
+                .bounded_output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{account}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(expected), "{account}: {stderr}");
+            fixture.assert_no_placement();
+            assert_eq!(store.read_events().unwrap().len(), events_before);
+        }
+
+        // Same-pool move succeeds on `work`, without reading or mutating the room pin,
+        // confirming the account on stdout across both NewTab and split-pane placements.
+        let ok = fixture
+            .command_args(&["resume", "@bright-otter", "--account", "work"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&ok.stderr);
+        assert!(ok.status.success(), "{stderr}");
+        assert!(!stderr.contains("room-broken"), "{stderr}");
+        let stdout = String::from_utf8_lossy(&ok.stdout);
+        assert_eq!(
+            stdout,
+            format!("resumed claude:{NAME} ({SESSION}); on account `work`\n"),
+            "{stdout}"
+        );
+        let req = fixture.request();
+        assert_eq!(
+            req.identity.params.login.as_ref().map(|l| l.as_str()),
+            Some("work")
+        );
+        assert!(matches!(
+            req.action,
+            ExecAction::Resume { ref session_id, .. } if session_id == SESSION
+        ));
+        let pins = rimz::workspace::record::read(&store.paths().workspace_record)
+            .unwrap()
+            .pins;
+        assert_eq!(pins.get(&claude), Some(&room_broken));
+
+        // Non-NewTab placement (`--bg` in the saved cwd splits a pane) confirms the same suffix.
+        std::fs::write(&fixture.trace, "").unwrap();
+        let split_ok = fixture
+            .command_args(&["resume", "@bright-otter", "--account", "work", "--bg"])
+            .current_dir(&fixture.cwd)
+            .env("ZELLIJ_PANE_ID", "2")
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&split_ok.stderr);
+        assert!(split_ok.status.success(), "{stderr}");
+        let trace = fixture.trace();
+        assert!(
+            !trace.contains("action\tnew-tab") && trace.contains("action\tnew-pane"),
+            "{trace}"
+        );
+        let stdout = String::from_utf8_lossy(&split_ok.stdout);
+        assert_eq!(
+            stdout,
+            format!("resumed claude:{NAME} ({SESSION}); on account `work`\n"),
+            "{stdout}"
+        );
+
+        // Explicit `--account default` also confirms the account; flagless resume prints no suffix.
+        std::fs::write(&fixture.trace, "").unwrap();
+        let explicit_default = fixture
+            .command_args(&["resume", "@bright-otter", "--account", "default"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            explicit_default.status.success(),
+            "{}",
+            String::from_utf8_lossy(&explicit_default.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&explicit_default.stdout),
+            format!("resumed claude:{NAME} ({SESSION}); on account `default`\n")
+        );
+
+        std::fs::write(&fixture.trace, "").unwrap();
+        let flagless = fixture
+            .command_args(&["resume", "@bright-otter"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            flagless.status.success(),
+            "{}",
+            String::from_utf8_lossy(&flagless.stderr)
+        );
+        let flagless_stdout = String::from_utf8_lossy(&flagless.stdout);
+        assert_eq!(
+            flagless_stdout,
+            format!("resumed claude:{NAME} ({SESSION})\n"),
+            "{flagless_stdout}"
+        );
+
+        // Lane scopes and bare UUIDs refuse --account with exit 2 pointing at the two forms.
+        std::fs::write(&fixture.trace, "").unwrap();
+        fixture.record_uuid();
+        for argv in [
+            vec!["resume", "--account", "work"],
+            vec!["resume", "#saved", "--account", "work"],
+            vec!["resume", "-w", "saved", "--account", "work"],
+            vec!["resume", UUID, "--account", "work"],
+        ] {
+            let output = fixture.command_args(&argv).bounded_output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{argv:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("rimz agents resume @<ref> --account <name>")
+                    && stderr.contains("rimz agents <spec> --continue --account <name>")
+                    && !stderr.contains("rimz teams resume"),
+                "{argv:?}: {stderr}"
+            );
+            fixture.assert_no_placement();
+        }
+        // Provider --resume (with or without an id) conflicts with --account in clap.
+        for argv in [
+            vec!["claude", "--resume=saved-session", "--account", "work"],
+            vec!["claude", "--resume", "--account", "work"],
+        ] {
+            let output = fixture.command_args(&argv).bounded_output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{argv:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("cannot be used with")
+                    && stderr.contains("--account")
+                    && stderr.contains("--resume"),
+                "{argv:?}: {stderr}"
+            );
+            fixture.assert_no_placement();
+        }
+
+        // Closed team member still refuses toward role --continue.
+        let team_fixture = Fixture::new(
+            LaunchParams {
+                team: Some("forge".into()),
+                role: Some("coder".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        setup_claude_accounts(&team_fixture);
+        let team_refusal = team_fixture
+            .command_args(&["resume", "@bright-otter", "--account", "work"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(team_refusal.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&team_refusal.stderr);
+        assert!(
+            stderr.contains("member of team `forge`")
+                && stderr.contains("rimz agents forge.coder --continue"),
+            "{stderr}"
+        );
+        team_fixture.assert_no_placement();
+    }
+
+    #[test]
+    fn continue_account_moves_resumed_seats_pins_refills_refuses_cross_pool_and_multi_provider() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let room_broken = setup_claude_accounts(&fixture);
+        let store = fixture.env.store();
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let claude = AgentKind::new_unchecked("claude");
+        write_definition(
+            &fixture.env,
+            "agents",
+            "codex-worker",
+            "description: Codex worker\nagent: codex\nmode: ask\ntools: []",
+            "Code.",
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: worker\n    owns: [Build]",
+            "Pair.",
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "forge",
+            "description: Multi-provider forge\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: codex-worker\n    owns: [Build]",
+            "Forge.",
+        );
+
+        // Cross-pool standalone target refuses before any placement or store event write.
+        let events_before = store.read_events().unwrap().len();
+        let cross_pool = fixture
+            .command_args(&["pair", "--continue", "--account", "apart"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(cross_pool.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&cross_pool.stderr);
+        assert!(stderr.contains("keeps its history apart"), "{stderr}");
+        fixture.assert_no_placement();
+        assert_eq!(store.read_events().unwrap().len(), events_before);
+
+        // Same-pool move reopens `planner` on `work` AND pins fresh refill `coder` on `work`,
+        // leaving the room pin untouched, and confirms the account on each seat's receipt line.
+        let ok = fixture
+            .command_args(&["pair", "--continue", "--account", "work"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&ok.stderr);
+        assert!(ok.status.success(), "{stderr}");
+        assert!(!stderr.contains("room-broken"), "{stderr}");
+        let stdout = String::from_utf8_lossy(&ok.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(
+            lines.first().copied(),
+            Some("resuming pair in #saved"),
+            "{stdout}"
+        );
+        assert_eq!(
+            lines.get(1).copied(),
+            Some("resumed claude:bright-otter (saved-session); on account `work`"),
+            "{stdout}"
+        );
+        assert!(
+            lines.get(2).is_some_and(|line| {
+                line.starts_with("started fresh ") && line.ends_with("; on account `work`")
+            }),
+            "{stdout}"
+        );
+        assert!(
+            lines[3..].iter().all(|line| !line.contains("on account")),
+            "{stdout}"
+        );
+        let requests = all_exec_requests(&fixture.trace());
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        let resumed = requests
+            .iter()
+            .find(|req| matches!(req.action, ExecAction::Resume { .. }))
+            .expect("resumed planner seat");
+        let fresh = requests
+            .iter()
+            .find(|req| matches!(req.action, ExecAction::Launch { .. }))
+            .expect("fresh refill coder seat");
+        assert_eq!(
+            resumed.identity.params.login.as_ref().map(|l| l.as_str()),
+            Some("work")
+        );
+        assert_eq!(
+            fresh.identity.params.login.as_ref().map(|l| l.as_str()),
+            Some("work")
+        );
+        let pins = rimz::workspace::record::read(&store.paths().workspace_record)
+            .unwrap()
+            .pins;
+        assert_eq!(pins.get(&claude), Some(&room_broken));
+
+        // Seed a closed `forge.planner` seat and verify multi-provider `forge --continue --account`
+        // refuses with the fresh-launch refusal while single-role `forge.planner --continue --account`
+        // succeeds.
+        std::fs::write(&fixture.trace, "").unwrap();
+        let mut forge_launch = store
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .find_map(|event| match event.kind() {
+                rimz::store::event::EventKind::AgentLaunch(payload)
+                    if payload.agent_id.as_str() == SESSION =>
+                {
+                    Some(payload)
+                }
+                _ => None,
+            })
+            .unwrap();
+        forge_launch.agent_id = "forge-planner".into();
+        forge_launch.launch_id = Some("forge-launch".into());
+        forge_launch.agent_name = "forge-lead".into();
+        forge_launch.launch.team = Some("forge".into());
+        forge_launch.launch.role = Some("planner".into());
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &claude,
+                forge_launch,
+            ))
+            .unwrap();
+        let mut forge_end =
+            AgentLifecycleObservation::new(Some("forge-planner".into()), LifecycleSignal::Ended);
+        forge_end.transcript_path = Some(fixture.transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &forge_end,
+            ))
+            .unwrap();
+
+        let multi = fixture
+            .command_args(&["forge", "--continue", "--account", "work"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(multi.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&multi.stderr);
+        assert!(
+            stderr.contains(concat!(
+                "--account names one provider's account, but this layout launches claude, codex; ",
+                "launch each provider's cells separately, or switch the room with `rimz accounts use`"
+            )),
+            "{stderr}"
+        );
+        fixture.assert_no_placement();
+
+        let single_role = fixture
+            .command_args(&["forge.planner", "--continue", "--account", "work"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&single_role.stderr);
+        assert!(single_role.status.success(), "{stderr}");
+        let single_stdout = String::from_utf8_lossy(&single_role.stdout);
+        assert!(
+            single_stdout
+                .lines()
+                .any(|line| line == "resumed claude:forge-lead (forge-planner); on account `work`"),
+            "{single_stdout}"
+        );
+        let req = fixture.request();
+        assert_eq!(
+            req.identity.params.login.as_ref().map(|l| l.as_str()),
+            Some("work")
+        );
+        let pins = rimz::workspace::record::read(&store.paths().workspace_record)
+            .unwrap()
+            .pins;
+        assert_eq!(pins.get(&claude), Some(&room_broken));
+
+        // Without `--account`, neither resumed seats nor fresh refills carry the account suffix.
+        std::fs::write(&fixture.trace, "").unwrap();
+        let flagless_role = fixture
+            .command_args(&["forge.planner", "--continue"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            flagless_role.status.success(),
+            "{}",
+            String::from_utf8_lossy(&flagless_role.stderr)
+        );
+        let flagless_role_stdout = String::from_utf8_lossy(&flagless_role.stdout);
+        assert!(
+            flagless_role_stdout
+                .lines()
+                .any(|line| line == "resumed claude:forge-lead (forge-planner)"),
+            "{flagless_role_stdout}"
+        );
+        assert!(
+            !flagless_role_stdout.contains("on account"),
+            "{flagless_role_stdout}"
+        );
+
+        let work_login: rimz::ids::LoginName = "work".parse().unwrap();
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        store
+            .switch_room_login(&workspace, &claude, &work_login)
+            .unwrap();
+        std::fs::write(&fixture.trace, "").unwrap();
+        let flagless_pair = fixture
+            .command_args(&["pair", "--continue"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            flagless_pair.status.success(),
+            "{}",
+            String::from_utf8_lossy(&flagless_pair.stderr)
+        );
+        let flagless_pair_stdout = String::from_utf8_lossy(&flagless_pair.stdout);
+        assert!(
+            flagless_pair_stdout
+                .lines()
+                .any(|line| line == "resumed claude:bright-otter (saved-session)"),
+            "{flagless_pair_stdout}"
+        );
+        assert!(
+            flagless_pair_stdout
+                .lines()
+                .any(|line| line.starts_with("started fresh ")),
+            "{flagless_pair_stdout}"
+        );
+        assert!(
+            !flagless_pair_stdout.contains("on account"),
+            "{flagless_pair_stdout}"
+        );
+    }
+
+    #[test]
+    fn resume_and_continue_health_refusals_offer_account_hint_only_when_movable() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                login: Some("work".parse().unwrap()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        // `work` (shared) and `apart` (standalone) exist with NO hooks installed so health fails.
+        let work_home = fixture.env.home_root.join("claude-work");
+        let apart_home = fixture.env.home_root.join("claude-apart");
+        std::fs::create_dir_all(&work_home).unwrap();
+        std::fs::create_dir_all(&apart_home).unwrap();
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            format!(
+                "[accounts.claude.work]\nhome = '{}'\n\
+                 [accounts.claude.apart]\nhome = '{}'\nhistory = 'standalone'\n",
+                work_home.display(),
+                apart_home.display(),
+            ),
+        )
+        .unwrap();
+
+        // 1. `rimz agents resume @bright-otter` on broken shared `work` offers `--account <other>`.
+        let shared_resume = fixture
+            .command_args(&["resume", "@bright-otter"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(shared_resume.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&shared_resume.stderr);
+        assert!(
+            stderr.contains("pass `--account <other>` to run it on another account"),
+            "shared resume health refusal must offer --account <other>: {stderr}"
+        );
+
+        // 2. `rimz agents claude --resume=<id>` does not accept `--account` and offers none.
+        let exact_resume = fixture
+            .command_args(&["claude", &format!("--resume={SESSION}")])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(exact_resume.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&exact_resume.stderr);
+        assert!(
+            !stderr.contains("--account"),
+            "--resume=<id> must not offer --account: {stderr}"
+        );
+
+        // 3. Standalone recorded session on `apart` cannot move and offers no `--account` hint.
+        let standalone_fixture = Fixture::new(
+            LaunchParams {
+                login: Some("apart".parse().unwrap()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let standalone_apart = standalone_fixture.env.home_root.join("claude-apart");
+        let standalone_work = standalone_fixture.env.home_root.join("claude-work");
+        std::fs::create_dir_all(&standalone_apart).unwrap();
+        std::fs::create_dir_all(&standalone_work).unwrap();
+        std::fs::write(
+            standalone_fixture.env.rimz_home().join("config.toml"),
+            format!(
+                "[accounts.claude.work]\nhome = '{}'\n\
+                 [accounts.claude.apart]\nhome = '{}'\nhistory = 'standalone'\n",
+                standalone_work.display(),
+                standalone_apart.display(),
+            ),
+        )
+        .unwrap();
+        let standalone_resume = standalone_fixture
+            .command_args(&["resume", "@bright-otter"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(standalone_resume.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&standalone_resume.stderr);
+        assert!(
+            !stderr.contains("--account"),
+            "standalone resume must not offer --account: {stderr}"
+        );
+
+        // 4. Cohort `--continue`: single-provider `pair --continue` offers `--account <other>`,
+        // while `teams resume pair` and multi-provider `forge --continue` offer none.
+        let team_fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                login: Some("work".parse().unwrap()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let team_work = team_fixture.env.home_root.join("claude-work");
+        std::fs::create_dir_all(&team_work).unwrap();
+        std::fs::write(
+            team_fixture.env.rimz_home().join("config.toml"),
+            format!("[accounts.claude.work]\nhome = '{}'\n", team_work.display()),
+        )
+        .unwrap();
+        write_definition(
+            &team_fixture.env,
+            "agents",
+            "codex-worker",
+            "description: Codex worker\nagent: codex\nmode: ask\ntools: []",
+            "Code.",
+        );
+        write_definition(
+            &team_fixture.env,
+            "teams",
+            "pair",
+            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: worker\n    owns: [Build]",
+            "Pair.",
+        );
+        write_definition(
+            &team_fixture.env,
+            "teams",
+            "forge",
+            "description: Multi-provider forge\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: codex-worker\n    owns: [Build]",
+            "Forge.",
+        );
+
+        let single_provider_continue = team_fixture
+            .command_args(&["pair", "--continue"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(single_provider_continue.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&single_provider_continue.stderr);
+        assert!(
+            stderr.contains("pass `--account <other>` to run it on another account"),
+            "single-provider --continue health refusal must offer --account <other>: {stderr}"
+        );
+
+        let teams_resume = team_fixture
+            .teams_args(&["resume", "pair"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(teams_resume.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&teams_resume.stderr);
+        assert!(
+            !stderr.contains("--account"),
+            "teams resume does not accept --account and must not offer it: {stderr}"
+        );
+
+        // Multi-provider `forge --continue` refuses on `work` without offering `--account`.
+        let store = team_fixture.env.store();
+        let workspace = team_fixture
+            .env
+            .resolve_workspace(&team_fixture.env.project_root);
+        let claude = AgentKind::new_unchecked("claude");
+        let mut forge_launch = store
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .find_map(|event| match event.kind() {
+                rimz::store::event::EventKind::AgentLaunch(payload)
+                    if payload.agent_id.as_str() == SESSION =>
+                {
+                    Some(payload)
+                }
+                _ => None,
+            })
+            .unwrap();
+        forge_launch.agent_id = "forge-planner".into();
+        forge_launch.launch_id = Some("forge-launch".into());
+        forge_launch.agent_name = "forge-lead".into();
+        forge_launch.launch.team = Some("forge".into());
+        forge_launch.launch.role = Some("planner".into());
+        forge_launch.launch.login = Some("work".parse().unwrap());
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &claude,
+                forge_launch,
+            ))
+            .unwrap();
+        let mut forge_end =
+            AgentLifecycleObservation::new(Some("forge-planner".into()), LifecycleSignal::Ended);
+        forge_end.transcript_path = Some(team_fixture.transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &forge_end,
+            ))
+            .unwrap();
+        let multi_provider_continue = team_fixture
+            .command_args(&["forge", "--continue"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(multi_provider_continue.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&multi_provider_continue.stderr);
+        assert!(
+            !stderr.contains("--account"),
+            "multi-provider --continue does not accept --account and must not offer it: {stderr}"
+        );
+    }
+
+    #[test]
+    fn launched_child_resume_account_refuses_live_child_posture_flags_and_cross_pool() {
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let dummy = ChildGuard(
+            Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn sleep"),
+        );
+        let dummy_pid = dummy.0.id();
+
+        // Live launched child refuses --account pointing at `rimz agents restart`, without focusing.
+        let live_fixture = Fixture::new(
+            LaunchParams {
+                launch_depth: Some(1),
+                ..Default::default()
+            },
+            false,
+            Some("parent-session"),
+        );
+        setup_claude_accounts(&live_fixture);
+        let workspace = live_fixture
+            .env
+            .resolve_workspace(&live_fixture.env.project_root);
+        let mut live_obs =
+            AgentLifecycleObservation::new(Some(SESSION.into()), LifecycleSignal::Registered);
+        live_obs.launch_id = Some("saved-launch".into());
+        live_obs.runtime_owner = Some(rimz::pane::RuntimeOwner::new(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            SESSION,
+            dummy_pid,
+            rimz::proc::process_start_token(dummy_pid),
+        ));
+        live_fixture
+            .env
+            .store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                &live_fixture.kind,
+                "rimz.agent-resumed",
+                &live_obs,
+            ))
+            .unwrap();
+        let live_refusal = live_fixture
+            .command_args(&["resume", "@bright-otter", "--account", "work"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(live_refusal.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&live_refusal.stderr);
+        assert!(
+            stderr.contains("still live")
+                && stderr.contains("rimz agents restart @bright-otter --account work"),
+            "{stderr}"
+        );
+        assert!(!live_fixture.trace().contains("focus-pane-id"));
+        live_fixture.assert_no_placement();
+
+        // Ended launched child with --account still refuses posture flags, and refuses cross-pool.
+        let ended_fixture = Fixture::new(
+            LaunchParams {
+                launch_depth: Some(1),
+                ..Default::default()
+            },
+            false,
+            Some("parent-session"),
+        );
+        setup_claude_accounts(&ended_fixture);
+        let ended_ws = ended_fixture
+            .env
+            .resolve_workspace(&ended_fixture.env.project_root);
+        let mut parent_obs = AgentLifecycleObservation::new(
+            Some("parent-session".into()),
+            LifecycleSignal::Registered,
+        );
+        parent_obs.agent_name = Some("parent-fox".into());
+        parent_obs.worktree_path = Some(ended_fixture.cwd.display().to_string());
+        parent_obs.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_2"));
+        parent_obs.runtime_owner = Some(rimz::pane::RuntimeOwner::new(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "parent-session",
+            dummy_pid,
+            rimz::proc::process_start_token(dummy_pid),
+        ));
+        ended_fixture
+            .env
+            .store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                ended_ws.workspace_id,
+                &ended_ws.session_name,
+                "claude",
+                "SessionStart",
+                &parent_obs,
+            ))
+            .unwrap();
+
+        let posture = ended_fixture
+            .command_args(&[
+                "resume",
+                "@bright-otter",
+                "--account",
+                "work",
+                "--model",
+                "opus",
+            ])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(posture.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&posture.stderr);
+        assert!(stderr.contains("posture"), "{stderr}");
+        ended_fixture.assert_no_placement();
+
+        let cross_pool = ended_fixture
+            .command_args(&["resume", "@bright-otter", "--account", "apart"])
+            .bounded_output()
+            .unwrap();
+        assert_eq!(cross_pool.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&cross_pool.stderr);
+        assert!(stderr.contains("keeps its history apart"), "{stderr}");
+        ended_fixture.assert_no_placement();
+    }
 }
 
 #[test]

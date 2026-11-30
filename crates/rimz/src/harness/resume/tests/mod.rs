@@ -510,6 +510,7 @@ fn cohort_with(
     plan_cohort_resume(
         agents,
         &NO_ACCOUNTS,
+        None,
         liveness,
         cells,
         team,

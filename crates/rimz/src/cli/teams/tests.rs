@@ -743,3 +743,20 @@ fn board_worktree_takes_the_nearest_team_link_below_the_git_root() {
         "a dangling link is no team board"
     );
 }
+
+#[test]
+fn teams_resume_and_restart_lack_account_flag() {
+    for argv in [
+        &["rimz", "resume", "forge", "--account", "work"][..],
+        &["rimz", "restart", "forge", "--account", "work"],
+        &["rimz", "forge", "--continue", "--account", "work"],
+    ] {
+        let error = TeamsHarness::try_parse_from(argv)
+            .expect_err("teams resume/restart must lack --account");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{argv:?}: {error}"
+        );
+    }
+}

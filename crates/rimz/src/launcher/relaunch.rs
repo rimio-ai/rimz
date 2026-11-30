@@ -25,6 +25,7 @@ impl FreshReason {
 
 pub fn relaunch_action(
     agent: &AgentState,
+    explicit: Option<&crate::ids::LoginName>,
     accounts: &crate::config::AccountsConfig,
     cwd: &Path,
 ) -> Result<(
@@ -34,7 +35,7 @@ pub fn relaunch_action(
 )> {
     let (action, fresh_reason) = relaunch_plan(agent, cwd)?;
     let login =
-        crate::harness::resume::relaunch_login(agent, None, fresh_reason.is_none(), accounts)?;
+        crate::harness::resume::relaunch_login(agent, explicit, fresh_reason.is_none(), accounts)?;
     Ok((action, login, fresh_reason))
 }
 

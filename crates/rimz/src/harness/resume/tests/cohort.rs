@@ -3632,6 +3632,7 @@ fn cohort_resume_keeps_a_members_recorded_account_and_refuses_an_undeclared_one(
         let plan = plan_cohort_resume(
             std::slice::from_ref(&planner),
             &claude_accounts(history),
+            None,
             dead,
             &[cohort_cell("claude", Some("planner"))],
             Some("forge"),
@@ -3657,6 +3658,7 @@ fn cohort_resume_keeps_a_members_recorded_account_and_refuses_an_undeclared_one(
     let err = plan_cohort_resume(
         std::slice::from_ref(&removed_planner),
         &claude_accounts("standalone"),
+        None,
         dead,
         &[cohort_cell("claude", Some("planner"))],
         Some("forge"),
@@ -3684,6 +3686,7 @@ fn cohort_resume_keeps_a_members_recorded_account_and_refuses_an_undeclared_one(
     let plan = plan_cohort_resume(
         &[planner, unresumable_coder],
         &claude_accounts("standalone"),
+        None,
         dead,
         &[
             cohort_cell("claude", Some("planner")),
@@ -4426,6 +4429,99 @@ fn a_relaunch_on_the_built_in_kind_base_keeps_the_prompt_rule_of_its_launch() {
     assert!(
         seat.starts_with("You are an agent working with the user"),
         "{seat}"
+    );
+}
+
+#[test]
+fn cohort_resume_with_explicit_account_moves_within_pool_and_refuses_cross_pool_or_multi_provider()
+{
+    let accounts: crate::config::AccountsConfig = toml::from_str(
+        "[claude.work]\nhome = \"/srv/claude-work\"\n\
+         [claude.solo]\nhome = \"/srv/claude-solo\"\nhistory = \"standalone\"\n\
+         [codex.work]\nhome = \"/srv/codex-work\"\n",
+    )
+    .expect("accounts toml");
+    let work: crate::ids::LoginName = "work".parse().unwrap();
+    let solo: crate::ids::LoginName = "solo".parse().unwrap();
+
+    // Resumed seat moves default -> shared `work`, while an unresumable seat stays `Fresh`.
+    let planner = team_agent("claude", "planner", "planner", "/code/forge", 1);
+    let cells = [
+        cohort_cell("claude", Some("planner")),
+        cohort_cell("claude", Some("coder")),
+    ];
+    let plan = plan_cohort_resume(
+        std::slice::from_ref(&planner),
+        &accounts,
+        Some(&work),
+        dead,
+        &cells,
+        Some("forge"),
+        |_| true,
+        |_| true,
+    )
+    .expect("same-pool cohort move must succeed");
+    assert_eq!(plan.seeds.len(), 2);
+    let CohortSeed::Resume(seed) = &plan.seeds[0] else {
+        panic!("expected resumed planner, got {:?}", plan.seeds);
+    };
+    assert_eq!(seed.login.as_ref(), Some(&work));
+    assert_eq!(plan.seeds[1], CohortSeed::Fresh);
+
+    // Cross-pool standalone target refuses with LoginMismatch.
+    let err = plan_cohort_resume(
+        std::slice::from_ref(&planner),
+        &accounts,
+        Some(&solo),
+        dead,
+        &cells,
+        Some("forge"),
+        |_| true,
+        |_| true,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CohortResumeErr::Login(RelaunchLoginErr::Mismatch(_))),
+        "expected pool mismatch refusal, got {err:?}"
+    );
+
+    // A tier-routed cohort that resolves to a single layout kind (`claude`) but matches a prior
+    // `codex` seat beside a fresh `claude` seat spans >1 provider and refuses with the fresh
+    // launch multi-provider error.
+    let mut routed_planner = team_agent("codex", "planner-codex", "planner", "/code/forge", 1);
+    routed_planner.profile = Some("planner".into());
+    routed_planner.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("gpt-6-sol".into()),
+        ..Default::default()
+    }));
+    let routed_cells = [
+        CohortCell {
+            kind: AgentKind::new_unchecked("claude"),
+            role: Some("planner".into()),
+            profile: Some("planner".into()),
+        },
+        cohort_cell("claude", Some("coder")),
+    ];
+    let err = plan_cohort_resume(
+        std::slice::from_ref(&routed_planner),
+        &accounts,
+        Some(&work),
+        dead,
+        &routed_cells,
+        Some("forge"),
+        |_| true,
+        |_| true,
+    )
+    .unwrap_err();
+    let CohortResumeErr::MultipleAccountKinds { kinds } = err else {
+        panic!("expected multi-provider account refusal, got {err:?}");
+    };
+    assert_eq!(
+        kinds,
+        vec![
+            AgentKind::new_unchecked("claude"),
+            AgentKind::new_unchecked("codex"),
+        ]
     );
 }
 

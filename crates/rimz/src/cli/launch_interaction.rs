@@ -52,6 +52,7 @@ impl Interaction for CliInteraction {
                 lane,
                 identities,
                 leader_index,
+                account,
             } => write_resume_receipt(
                 &mut render::out(),
                 plan,
@@ -59,6 +60,7 @@ impl Interaction for CliInteraction {
                 lane,
                 identities,
                 leader_index,
+                account,
             )?,
             line => {
                 if let Some(line) = line.line() {
@@ -473,8 +475,9 @@ fn write_resume_receipt(
     lane: &rimz::ids::Lane,
     fresh_identities: &[AgentLaunchIdentity],
     leader_index: Option<usize>,
+    account: Option<&rimz::ids::LoginName>,
 ) -> Result<()> {
-    report_cohort_resume(w, plan)?;
+    report_cohort_resume(w, plan, account)?;
     writeln!(w)?;
     let instance =
         team.and_then(|team| rimz::ids::TeamInstanceId::new(team, Some(lane.routing_name())).ok());
@@ -487,10 +490,18 @@ fn write_resume_receipt(
     )
 }
 
+/// Explicit-account suffix appended to restart and resume receipts when `--account` was
+/// passed, or empty when omitted.
+pub(super) fn account_receipt_suffix(account: Option<&rimz::ids::LoginName>) -> String {
+    account.map_or_else(String::new, |account| format!("; on account `{account}`"))
+}
+
 fn report_cohort_resume(
     w: &mut impl Write,
     plan: &rimz::harness::plan::CohortResumePlan,
+    account: Option<&rimz::ids::LoginName>,
 ) -> Result<()> {
+    let suffix = account_receipt_suffix(account);
     let mut fresh = plan.fresh.iter();
     for seed in &plan.seeds {
         match seed {
@@ -498,7 +509,7 @@ fn report_cohort_resume(
                 let name = agent.name.as_deref().unwrap_or("unnamed");
                 writeln!(
                     w,
-                    "resumed {}:{} ({})",
+                    "resumed {}:{} ({}){suffix}",
                     agent.kind.as_str(),
                     name,
                     agent.agent_id
@@ -506,7 +517,7 @@ fn report_cohort_resume(
             }
             rimz::harness::plan::CohortSeed::Fresh => {
                 let label = fresh.next().map_or("agent", String::as_str);
-                writeln!(w, "started fresh {label}")?;
+                writeln!(w, "started fresh {label}{suffix}")?;
             }
         }
     }

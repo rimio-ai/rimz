@@ -202,16 +202,36 @@ fn explicit_account_refuses_mixed_providers_but_stamps_one_provider() {
 }
 
 #[test]
-fn explicit_account_refuses_cohort_resume() {
+fn explicit_account_is_allowed_on_cohort_resume() {
     let overrides = LaunchOverrides {
         login: Some("rimio".parse().unwrap()),
         ..Default::default()
     };
-    let error = validate_resume_inputs(&overrides).expect_err("account override must refuse");
-    assert_eq!(
-        error.to_string(),
-        "resume reopens sessions on their own recorded account; rerun without --account"
-    );
+    validate_resume_inputs(&overrides)
+        .expect("explicit account must pass cohort resume validation");
+
+    for invalid in [
+        LaunchOverrides {
+            preset: crate::agents::LaunchPreset {
+                system_prompt_file: Some("/prompt".into()),
+                ..Default::default()
+            },
+            ..overrides.clone()
+        },
+        LaunchOverrides {
+            preset: crate::agents::LaunchPreset {
+                append_system_prompt_files: vec!["/prompt".into()],
+                ..Default::default()
+            },
+            ..overrides.clone()
+        },
+        LaunchOverrides {
+            passthrough: vec!["--extra".into()],
+            ..overrides
+        },
+    ] {
+        assert!(validate_resume_inputs(&invalid).is_err(), "{invalid:?}");
+    }
 }
 
 #[test]
@@ -841,6 +861,15 @@ fn agents_resume_refusal_wording_stays_in_the_agents_scene() {
             },
             "cannot continue `claude` in worktree `review`; @coder has no resumable session; use `rimz agents claude --resume` to choose a provider session, or `rimz agents claude` to launch fresh",
         ),
+        (
+            CohortResumeErr::MultipleAccountKinds {
+                kinds: vec![
+                    crate::ids::AgentKind::new_unchecked("claude"),
+                    crate::ids::AgentKind::new_unchecked("codex"),
+                ],
+            },
+            "--account names one provider's account, but this layout launches claude, codex; launch each provider's cells separately, or switch the room with `rimz accounts use`",
+        ),
     ] {
         assert_eq!(
             cohort_resume_error(err, "claude", Some("review"), &[], &Default::default())
@@ -1176,6 +1205,7 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         || "rimz hooks trust claude".to_owned(),
         None,
         None,
+        None,
         crate::harness::launch::PreflightCheckout::Cwd,
         &mut interaction,
     )
@@ -1194,6 +1224,7 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         &mut checked_folder_trust,
         &mut noticed_hook_trust,
         || "rimz hooks trust claude".to_owned(),
+        None,
         None,
         None,
         crate::harness::launch::PreflightCheckout::Cwd,
@@ -1227,6 +1258,7 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
             || "rimz hooks trust claude".to_owned(),
             None,
             None,
+            None,
             crate::harness::launch::PreflightCheckout::Cwd,
             &mut interaction,
         )
@@ -1243,6 +1275,7 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         &mut checked_folder_trust,
         &mut noticed_hook_trust,
         || "rimz hooks trust claude".to_owned(),
+        None,
         None,
         None,
         crate::harness::launch::PreflightCheckout::Cwd,
@@ -2795,6 +2828,7 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
             &mut HashSet::new(),
             &mut HashSet::new(),
             || "rimz hooks trust claude".to_owned(),
+            None,
             None,
             None,
             checkout,

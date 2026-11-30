@@ -685,6 +685,7 @@ rimz agents restart
 
 rimz agents resume
     <scope>  [action=set takes=1..=1]
+    --account <NAME>  [action=set takes=1..=1]
     --agent <PROFILE|KIND>  [action=set takes=1..=1]
     --ask  [action=set-true takes=0..=0]
     --bg  [action=set-true takes=0..=0]

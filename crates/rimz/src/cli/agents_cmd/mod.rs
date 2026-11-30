@@ -314,7 +314,7 @@ impl CohortLaunchArgs {
 
 #[derive(Clone, Debug, Default, PartialEq, Args)]
 pub(crate) struct LaunchOverrideArgs {
-    /// Use this provider's account for one fresh launch; reopens keep each session's own account.
+    /// Use this provider's account for this launch or single-provider --continue; the room's selection is unchanged.
     #[arg(long, value_name = "NAME")]
     pub(crate) account: Option<rimz::ids::LoginName>,
     /// Let the agent ask before tool use where supported.
@@ -1004,6 +1004,9 @@ enum AgentsSubcmd {
         /// Open without focusing the resumed tab.
         #[arg(long)]
         bg: bool,
+        /// Reopen one session on another account of its provider; the room's selection is unchanged (@handle only).
+        #[arg(long, value_name = "NAME")]
+        account: Option<rimz::ids::LoginName>,
         #[command(flatten)]
         overrides: SessionResumeOverrides,
     },
@@ -1327,6 +1330,7 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
             worktree,
             bg,
             fresh,
+            account,
             overrides,
         }) => {
             if let Some(reference) = scope.as_deref().filter(|scope| scope.starts_with('@')) {
@@ -1335,7 +1339,12 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
                         "--fresh takes a lane scope, not an agent reference; drop --fresh to resume this session".to_owned(),
                     ).into());
                 }
-                return resume::resume_agent(reference, bg, overrides, globals);
+                return resume::resume_agent(reference, bg, account, overrides, globals);
+            }
+            if account.is_some() {
+                return Err(UsageError::new(
+                    "--account applies to one closed session (`rimz agents resume @<ref> --account <name>`) or a single-provider cohort (`rimz agents <spec> --continue --account <name>`)".to_owned(),
+                ).into());
             }
             if overrides != SessionResumeOverrides::default() {
                 return Err(UsageError::new(

@@ -314,17 +314,23 @@ fn validate_resolved_launch_inputs(
             .agent_kinds()
             .collect::<std::collections::BTreeSet<_>>();
         if kinds.len() > 1 {
-            bail!(
-                concat!(
-                    "--account names one provider's account, but this layout launches {}; ",
-                    "launch each provider's cells separately, or switch the room with ",
-                    "`rimz accounts use`"
-                ),
-                kinds.into_iter().collect::<Vec<_>>().join(", ")
-            );
+            return Err(multi_provider_account_error(kinds));
         }
     }
     launch_override_preset(overrides)
+}
+
+pub(super) fn multi_provider_account_error<'a>(
+    kinds: impl IntoIterator<Item = &'a str>,
+) -> anyhow::Error {
+    anyhow::anyhow!(
+        concat!(
+            "--account names one provider's account, but this layout launches {}; ",
+            "launch each provider's cells separately, or switch the room with ",
+            "`rimz accounts use`"
+        ),
+        kinds.into_iter().collect::<Vec<_>>().join(", ")
+    )
 }
 
 use crate::harness::run::SupervisedRunRequest;

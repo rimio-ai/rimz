@@ -102,7 +102,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             .map(PathBuf::from)
             .unwrap_or_else(|| workspace.worktree_root.clone());
         let (action, provider_login, note) =
-            rimz::launcher::relaunch::relaunch_action(&agent, &machine.accounts, &cwd)?;
+            rimz::launcher::relaunch::relaunch_action(&agent, None, &machine.accounts, &cwd)?;
         let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
         (
             rimz::launcher::swap::relaunch_request(&agent, &posture, action, login, None),

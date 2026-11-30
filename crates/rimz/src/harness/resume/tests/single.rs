@@ -1388,3 +1388,77 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
         );
     }
 }
+
+#[test]
+fn single_resume_with_explicit_account_moves_within_pool_and_refuses_cross_pool() {
+    let accounts: crate::config::AccountsConfig = toml::from_str(
+        "[claude.work]\nhome = \"/srv/claude-work\"\n\
+         [claude.solo]\nhome = \"/srv/claude-solo\"\nhistory = \"standalone\"\n",
+    )
+    .expect("accounts toml");
+    let work: crate::ids::LoginName = "work".parse().unwrap();
+    let default_login = crate::ids::LoginName::default();
+    let solo: crate::ids::LoginName = "solo".parse().unwrap();
+    let profs = profiles("planner", profile("claude"));
+    let ctx_with_accounts = || ResumeContext {
+        accounts: &accounts,
+        ..ctx(1, None, &profs)
+    };
+
+    // Moving default -> shared `work` stamps `work` on the compiled ExecRequest.
+    let (plan, _) = plan_recorded_resume(
+        &saved(),
+        ctx_with_accounts(),
+        &SingleResumeOptions {
+            login: Some(&work),
+            ..Default::default()
+        },
+        |_| true,
+        |_| true,
+    );
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+    let req = decode_exec_request(&single_pane_argv(&plan));
+    assert_eq!(req.identity.params.login.as_ref(), Some(&work));
+
+    // Moving shared `work` -> `default` clears the explicit login stamp to default (`None`).
+    let mut from_work = saved();
+    from_work.login = Some(work.clone());
+    let (plan, _) = plan_recorded_resume(
+        &from_work,
+        ctx_with_accounts(),
+        &SingleResumeOptions {
+            login: Some(&default_login),
+            ..Default::default()
+        },
+        |_| true,
+        |_| true,
+    );
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+    let req = decode_exec_request(&single_pane_argv(&plan));
+    assert_eq!(req.identity.params.login, None);
+
+    // Moving default -> standalone `solo` refuses with a pool mismatch and opens no tab.
+    let (plan, facts) = plan_recorded_resume(
+        &saved(),
+        ctx_with_accounts(),
+        &SingleResumeOptions {
+            login: Some(&solo),
+            ..Default::default()
+        },
+        |_| true,
+        |_| true,
+    );
+    assert!(plan.tabs.is_empty(), "cross-pool move must open no tab");
+    assert!(facts.is_none());
+    assert_eq!(
+        plan.skipped.first().map(|skip| &skip.reason),
+        Some(&ResumeSkipReason::AccountUnavailable)
+    );
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("keeps its history apart") && w.contains("solo")),
+        "{:?}",
+        plan.warnings
+    );
+}
