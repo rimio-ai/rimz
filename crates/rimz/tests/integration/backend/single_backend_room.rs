@@ -1370,12 +1370,23 @@ fn pane_mux_probe(env: &Env, marker: &Path, doctor: &Path) -> String {
         .join(" ");
     let host_path = std::env::var("PATH").expect("test PATH");
     let path = shlex::try_quote(&host_path).expect("shell quote PATH");
-    format!(
-        "export PATH={path}; for key in TMUX TMUX_PANE ZELLIJ ZELLIJ_PANE_ID ZELLIJ_SESSION_NAME; do if value=$(printenv \"$key\"); then printf '%s=%s\\n' \"$key\" \"$value\"; fi; done > {marker}; env {pinned_env} {rimz} doctor --json --no-log-text > {doctor}; printf '|done' >> {marker}; sleep 60",
+    // Write the probe body to a script so a typed invocation stays far under
+    // the 4095-byte Linux canonical tty line limit regardless of host PATH or
+    // fixture env size.
+    let mut script = marker.as_os_str().to_os_string();
+    script.push(".probe.sh");
+    let script = PathBuf::from(script);
+    let body = format!(
+        "#!/bin/sh\nexport PATH={path}\nfor key in TMUX TMUX_PANE ZELLIJ ZELLIJ_PANE_ID ZELLIJ_SESSION_NAME; do\n  if value=$(printenv \"$key\"); then\n    printf '%s=%s\\n' \"$key\" \"$value\"\n  fi\ndone > {marker}\nenv {pinned_env} {rimz} doctor --json --no-log-text > {doctor}\nprintf '|done' >> {marker}\nsleep 60\n",
         marker = shlex::try_quote(&marker.to_string_lossy()).expect("shell quote marker"),
         doctor = shlex::try_quote(&doctor.to_string_lossy()).expect("shell quote doctor marker"),
         rimz =
             shlex::try_quote(&command.get_program().to_string_lossy()).expect("shell quote rimz"),
+    );
+    std::fs::write(&script, body).expect("write mux probe script");
+    format!(
+        "/bin/sh {}",
+        shlex::try_quote(&script.to_string_lossy()).expect("shell quote probe script")
     )
 }
 

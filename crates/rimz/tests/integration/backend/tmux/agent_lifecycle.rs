@@ -502,8 +502,13 @@ fn in_place_profile_launch_names_the_tab_instead_of_the_wrapper() {
                 },
             )
             .expect("pending status rename");
+        // Write the launch command to a script so the typed line stays short
+        // even on a host whose PATH + passwd shell would overflow a canonical
+        // tty line buffer.
+        let launch_script = env.home_root.join("launch.sh");
         let launch_path = format!("PATH={}", path_with_front(&agent_bin));
-        let launch = shlex::try_join([
+        let launch_body = shlex::try_join([
+            "exec",
             "/usr/bin/env",
             launch_path.as_str(),
             "SHELL=/definitely/not/a/shell",
@@ -516,6 +521,10 @@ fn in_place_profile_launch_names_the_tab_instead_of_the_wrapper() {
             "brave-fox",
         ])
         .expect("quoted launch");
+        std::fs::write(&launch_script, format!("#!/bin/sh\n{launch_body}\n"))
+            .expect("write launch script");
+        let launch = shlex::try_join(["/bin/sh", launch_script.to_str().expect("script path")])
+            .expect("quoted launch script");
         server
             .backend
             .send_keys(&anchor, ANY_SESSION, &launch)
