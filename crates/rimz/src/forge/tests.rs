@@ -1618,6 +1618,15 @@ fn github_null_rollup_falls_back_to_actions_check_suites_on_sha_and_ref() {
             None,
         ),
         (
+            "re-dispatch with no check runs yet hides the older failed run of its workflow",
+            Value::Null,
+            json!({"nodes": [
+                actions("W_ci", 4504, "COMPLETED", Some("FAILURE"), 12),
+                actions("W_ci", 4505, "QUEUED", None, 0)
+            ]}),
+            None,
+        ),
+        (
             "skipped-only commit reads no CI (f9d5f962f6 workflow_run shape)",
             Value::Null,
             json!({"nodes": [

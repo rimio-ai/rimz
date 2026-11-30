@@ -793,21 +793,15 @@ pub(crate) fn parse_github_bulk_response(
 
     /// The CI of a commit GitHub gives no rollup, from its Actions suites that ran anything.
     /// Only the newest run of each workflow counts: every dispatch adds a suite of its own, so
-    /// an older failed one would otherwise outlive the run that replaced it.
+    /// an older failed one would otherwise outlive the run that replaced it. A newest run with
+    /// no check runs counts for nothing and still hides the runs before it: it may be a
+    /// dispatch whose jobs have not started, whose older verdict no longer stands.
     fn ci_from_check_suites(connection: &CheckSuiteConnection) -> Option<WorktreeCi> {
         let mut latest: BTreeMap<Option<&str>, (Option<u64>, &CheckSuite)> = BTreeMap::new();
         for suite in connection.nodes.iter().flatten().flatten() {
             let Some(run) = suite.workflow_run.as_ref() else {
                 continue;
             };
-            let ran = suite
-                .check_runs
-                .as_ref()
-                .and_then(|runs| runs.total_count)
-                .is_some_and(|count| count > 0);
-            if !ran {
-                continue;
-            }
             let workflow = run
                 .workflow
                 .as_ref()
@@ -821,6 +815,14 @@ pub(crate) fn parse_github_bulk_response(
         let mut saw_passing = false;
         let mut saw_failing = false;
         for (_, suite) in latest.into_values() {
+            let ran = suite
+                .check_runs
+                .as_ref()
+                .and_then(|runs| runs.total_count)
+                .is_some_and(|count| count > 0);
+            if !ran {
+                continue;
+            }
             let finished = suite
                 .status
                 .as_deref()
