@@ -8080,6 +8080,10 @@ mcp_call "$RIMZ_TEST_MCP_REFUSAL" /dev/null \
         .env("RIMZ_TEST_MCP_ERR", &mcp_err)
         .env("RIMZ_TEST_MCP_REFUSAL", &mcp_refusal)
         .env(
+            "SHELL",
+            crate::common::write_fake_login_shell(&env, "scoped-schedule-sh", &[]),
+        )
+        .env(
             "PATH",
             format!(
                 "{}:{}",
