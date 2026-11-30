@@ -10,6 +10,9 @@
 //! closed pane, or every pane of the closed tab, from that listing.
 //! `$RIMZ_TEST_ZELLIJ_FAIL_CLOSE_TAB` makes `action close-tab` exit non-zero after logging it, and
 //! `$RIMZ_TEST_ZELLIJ_RUNS_AT_CLOSE_TAB`, a workspace id, logs each of its runs' status first.
+//! `$RIMZ_TEST_ZELLIJ_RUNS_AT_LIST_PANES`, `$RIMZ_TEST_ZELLIJ_LIST_PANES_FAIL_AFTER`, and
+//! `$RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT` log run statuses, fail after N reads, or swap the panes
+//! file at scripted `action list-panes` calls.
 //! `$RIMZ_TEST_ZELLIJ_VERSION` overrides the default 0.44.3 version.
 //! `$RIMZ_TEST_ZELLIJ_TRACE_CONTEXT` prefixes each trace with its pane context; `list-tabs` reflects recorded tab launches.
 
@@ -150,6 +153,10 @@ fn main() {
         std::fs::write(path, serde_json::to_vec(&panes).unwrap()).expect("close traced pane");
     }
     if has_pair(cli, "action", "close-tab") {
+        if env::var_os("RIMZ_TEST_ZELLIJ_TRACE_TIME").is_some() {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            append_entry(&mut file, &format!("tab-closed-at\t{}", now.as_nanos()));
+        }
         if let Ok(id) = env::var("RIMZ_TEST_ZELLIJ_RUNS_AT_CLOSE_TAB") {
             let paths = rimz::StatePaths::for_workspace(id.parse().unwrap()).unwrap();
             for run in rimz::harness::run::list(&paths).unwrap() {
@@ -199,7 +206,7 @@ fn main() {
         )),
         Invocation::ListSessions => handle_list_sessions(&log_path),
         Invocation::ActionQuery(query) => {
-            handle_action_query(query, &log_path, arg_after(cli, "--session"))
+            handle_action_query(query, &log_path, &mut file, arg_after(cli, "--session"))
         }
         Invocation::PresenceBoot {
             session,
@@ -306,13 +313,91 @@ fn handle_list_sessions(log_path: &Path) {
     std::process::exit(1);
 }
 
-fn handle_action_query(query: ActionQuery, log_path: &Path, session: Option<&str>) {
+fn handle_action_query(
+    query: ActionQuery,
+    log_path: &Path,
+    log_file: &mut std::fs::File,
+    session: Option<&str>,
+) {
     match query {
         ActionQuery::Clients => write_stdout_raw(
             &env::var("RIMZ_TEST_ZELLIJ_LIST_CLIENTS")
                 .unwrap_or_else(|_| "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n".to_owned()),
         ),
         ActionQuery::Panes => {
+            if env::var_os("RIMZ_TEST_ZELLIJ_TRACE_TIME").is_some() {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+                append_entry(log_file, &format!("panes-listed-at\t{}", now.as_nanos()));
+            }
+            let call_num = if env::var_os("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT").is_some()
+                || env::var_os("RIMZ_TEST_ZELLIJ_LIST_PANES_FAIL_AFTER").is_some()
+            {
+                let trace = std::fs::read_to_string(log_path).expect("read list-panes trace");
+                trace
+                    .lines()
+                    .filter(|line| {
+                        let args = line.split('\t').map(str::to_owned).collect::<Vec<_>>();
+                        has_pair(&args, "action", "list-panes")
+                    })
+                    .count()
+            } else {
+                0
+            };
+            if let Some(script_dir) = env::var_os("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT")
+                && let Some(panes_file) = env::var_os("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE")
+            {
+                let scripted = Path::new(&script_dir).join(format!("{call_num}.json"));
+                if scripted.exists() {
+                    std::fs::copy(&scripted, &panes_file).expect("apply scripted panes");
+                }
+            }
+            if let Ok(id) = env::var("RIMZ_TEST_ZELLIJ_RUNS_AT_LIST_PANES") {
+                let paths = rimz::StatePaths::for_workspace(id.parse().unwrap()).unwrap();
+                let mut runs = rimz::harness::run::list(&paths)
+                    .unwrap()
+                    .into_iter()
+                    .map(|run| {
+                        let label = run
+                            .agent_id
+                            .map(|agent| agent.as_str().to_owned())
+                            .or(run.agent_name)
+                            .unwrap_or_else(|| run.run_id.as_str().to_owned());
+                        (label, format!("{:?}", run.status))
+                    })
+                    .collect::<Vec<_>>();
+                runs.sort();
+                let runs = runs
+                    .into_iter()
+                    .map(|(label, status)| format!("{label}={status}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut pane_ids = env::var_os("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE")
+                    .and_then(|path| std::fs::read(path).ok())
+                    .and_then(|bytes| serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).ok())
+                    .map(|rows| {
+                        rows.into_iter()
+                            .filter_map(|row| row["id"].as_u64())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                pane_ids.sort();
+                let pane_ids = pane_ids
+                    .into_iter()
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                append_entry(
+                    log_file,
+                    &format!("runs-at-pane-list\t{runs}\tpanes={pane_ids}"),
+                );
+            }
+            if let Ok(limit) = env::var("RIMZ_TEST_ZELLIJ_LIST_PANES_FAIL_AFTER")
+                && let Ok(limit) = limit.parse::<usize>()
+                && call_num > limit
+            {
+                write_stderr("simulated zellij list-panes failure");
+                std::process::exit(1);
+            }
             if let Some(path) = env::var_os("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE") {
                 write_stdout_raw(&std::fs::read_to_string(path).expect("read panes"));
             } else if let Ok(panes) = env::var("RIMZ_TEST_ZELLIJ_LIST_PANES") {
