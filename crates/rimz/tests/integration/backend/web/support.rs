@@ -411,6 +411,7 @@ impl LiveWebFixture {
                 "#{pane_id}",
                 "-t",
                 &self.target_pane,
+                "sh",
             ],
         );
         *self.churn_pane.lock().expect("lock churn pane") = Some(pane);
