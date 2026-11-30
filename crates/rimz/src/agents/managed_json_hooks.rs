@@ -387,6 +387,13 @@ impl ManagedJsonHookSpec {
         {
             return false;
         }
+        let Some(handlers) = entry
+            .get(HOOKS_KEY)
+            .and_then(Value::as_array)
+            .filter(|handlers| !handlers.is_empty())
+        else {
+            return false;
+        };
         let sync_ok = match self.sync {
             SyncEncoding::EntryMarker if hook.synchronous => {
                 match entry.get(RIMZ_SYNC_KEY).and_then(Value::as_bool) {
@@ -394,28 +401,41 @@ impl ManagedJsonHookSpec {
                     None => !is_marked(entry),
                 }
             }
-            SyncEncoding::HandlerAsync if hook.synchronous => entry
-                .get(HOOKS_KEY)
-                .and_then(Value::as_array)
-                .is_some_and(|handlers| {
-                    handlers
-                        .iter()
-                        .all(|handler| handler.get("async").and_then(Value::as_bool) != Some(true))
-                }),
+            SyncEncoding::HandlerAsync if hook.synchronous => handlers
+                .iter()
+                .all(|handler| handler.get("async").and_then(Value::as_bool) != Some(true)),
             _ => true,
         };
-        sync_ok
-            && (!matches!(self.sync, SyncEncoding::None)
-                || self.entry_has_exact_handler(entry, hook))
+        if !sync_ok {
+            return false;
+        }
+        match self.sync {
+            SyncEncoding::None => self.entry_has_exact_handler(entry, hook, handlers),
+            SyncEncoding::EntryMarker | SyncEncoding::HandlerAsync => handlers
+                .iter()
+                .any(|handler| self.handler_is_compatible(handler)),
+        }
     }
 
-    fn entry_has_exact_handler(&self, entry: &Map<String, Value>, hook: &HookEventSpec) -> bool {
+    fn handler_is_compatible(&self, handler: &Value) -> bool {
+        handler.as_object().is_some_and(|handler| {
+            handler.get("type").and_then(Value::as_str) == Some("command")
+                && handler
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|command| command.contains(self.legacy_command_marker))
+        })
+    }
+
+    fn entry_has_exact_handler(
+        &self,
+        entry: &Map<String, Value>,
+        hook: &HookEventSpec,
+        handlers: &[Value],
+    ) -> bool {
         if hook.matcher.is_none() && entry.contains_key("matcher") {
             return false;
         }
-        let Some(handlers) = entry.get(HOOKS_KEY).and_then(Value::as_array) else {
-            return false;
-        };
         handlers.len() == 1
             && handlers[0].as_object().is_some_and(|handler| {
                 handler.get("type").and_then(Value::as_str) == Some("command")
@@ -507,4 +527,142 @@ fn is_marked(entry: &Map<String, Value>) -> bool {
         .get(RIMZ_MANAGED_KEY)
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::agents::AskKind;
+    use crate::agents::hook_types::HookEventSpec;
+
+    const TEST_HOOKS: &[HookEventSpec] = &[
+        HookEventSpec::lifecycle("Stop", "{}"),
+        HookEventSpec::blocking("PermissionRequest", "{}", AskKind::Permission).synchronous(),
+    ];
+
+    const ENCODINGS: [(&str, SyncEncoding); 3] = [
+        ("EntryMarker", SyncEncoding::EntryMarker),
+        ("HandlerAsync", SyncEncoding::HandlerAsync),
+        ("None", SyncEncoding::None),
+    ];
+
+    fn spec(sync: SyncEncoding) -> ManagedJsonHookSpec {
+        ManagedJsonHookSpec {
+            agent: "test",
+            catalog: TEST_HOOKS,
+            command: "RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source test",
+            legacy_command_marker: "rimz hooks feed --source test",
+            timeout: 2,
+            sync,
+            status_lines: &[],
+        }
+    }
+
+    fn marked_entry(
+        sync: SyncEncoding,
+        synchronous: bool,
+        hooks: Option<Value>,
+    ) -> Map<String, Value> {
+        let mut entry = Map::new();
+        entry.insert(RIMZ_MANAGED_KEY.to_owned(), Value::Bool(true));
+        if matches!(sync, SyncEncoding::EntryMarker) {
+            entry.insert(RIMZ_SYNC_KEY.to_owned(), Value::Bool(synchronous));
+        }
+        if let Some(hooks) = hooks {
+            entry.insert(HOOKS_KEY.to_owned(), hooks);
+        }
+        entry
+    }
+
+    #[test]
+    fn canonical_entry_rejects_missing_empty_and_unrunnable_handlers_for_every_encoding() {
+        let mut results = Vec::new();
+        for (encoding_name, encoding) in ENCODINGS {
+            let spec = spec(encoding);
+            for hook in TEST_HOOKS {
+                for (case, hooks) in [
+                    ("missing_hooks", None),
+                    ("empty_hooks", Some(json!([]))),
+                    ("non_array_hooks", Some(json!({}))),
+                    ("empty_handler_object", Some(json!([{}]))),
+                    (
+                        "wrong_handler_type",
+                        Some(json!([{ "type": "prompt", "command": spec.command }])),
+                    ),
+                    (
+                        "unrelated_command",
+                        Some(json!([{ "type": "command", "command": "echo other" }])),
+                    ),
+                ] {
+                    let entry = marked_entry(encoding, hook.synchronous, hooks);
+                    results.push((
+                        encoding_name,
+                        hook.synchronous,
+                        case,
+                        spec.canonical_entry_is_installed(&entry, hook),
+                    ));
+                }
+            }
+        }
+        let expected: Vec<_> = results
+            .iter()
+            .map(|(encoding, sync, case, _)| (*encoding, *sync, *case, false))
+            .collect();
+        assert_eq!(results, expected);
+    }
+
+    #[test]
+    fn canonical_and_legacy_entries_match_each_sync_encoding() {
+        for (encoding_name, encoding) in ENCODINGS {
+            let spec = spec(encoding);
+            let compatible = !matches!(encoding, SyncEncoding::None);
+            for hook in TEST_HOOKS {
+                let canonical = spec.build_entry(hook);
+                assert!(
+                    spec.canonical_entry_is_installed(canonical.as_object().unwrap(), hook),
+                    "{encoding_name} sync={} canonical",
+                    hook.synchronous
+                );
+                let legacy = json!({"hooks": [{"type": "command", "command": format!("RIMZ_AGENT_PID=$PPID exec {}", spec.legacy_command_marker)}]});
+                assert_eq!(
+                    spec.canonical_entry_is_installed(legacy.as_object().unwrap(), hook),
+                    compatible,
+                    "{encoding_name} sync={} legacy",
+                    hook.synchronous
+                );
+                // Marked entry carrying a user's handler alongside RimZ's own handler.
+                let mixed = marked_entry(
+                    encoding,
+                    hook.synchronous,
+                    Some(json!([
+                        {"type": "command", "command": "echo user"},
+                        {"type": "command", "command": spec.command},
+                    ])),
+                );
+                assert_eq!(
+                    spec.canonical_entry_is_installed(&mixed, hook),
+                    compatible,
+                    "{encoding_name} sync={} mixed",
+                    hook.synchronous
+                );
+                let mixed_async = marked_entry(
+                    encoding,
+                    hook.synchronous,
+                    Some(json!([
+                        {"type": "command", "command": "echo user", "async": true},
+                        {"type": "command", "command": spec.command},
+                    ])),
+                );
+                assert_eq!(
+                    spec.canonical_entry_is_installed(&mixed_async, hook),
+                    compatible
+                        && !(matches!(encoding, SyncEncoding::HandlerAsync) && hook.synchronous),
+                    "{encoding_name} sync={} mixed_async",
+                    hook.synchronous
+                );
+            }
+        }
+    }
 }
