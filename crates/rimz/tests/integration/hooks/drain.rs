@@ -3282,6 +3282,48 @@ fn antigravity_hook_reply_arrives_through_the_drainer() {
 }
 
 #[test]
+fn antigravity_alias_waits_for_drainer_receipt() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let _lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
+    let listener = UnixListener::bind(store.runtime_paths().hook_drainer_socket_path()).unwrap();
+    let receipt = json!({"decision": "drainer-receipt"});
+    let reply = receipt.clone();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        reader.read_line(&mut line).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        if request["reply_for"].is_string() {
+            let body = json!({"applied": request["through"], "epoch": null, "reply": reply});
+            writeln!(stream, "{body}").unwrap();
+        }
+        request
+    });
+
+    let mut command = env.hook_command("agy");
+    command.env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "5000");
+    let payload = r#"{"hook_event_name":"Stop","conversation_id":"alias-reply","invocationNum":0}"#;
+    let output = env
+        .spawn_payload(command, payload)
+        .wait_with_output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let request = server.join().unwrap();
+    assert!(
+        request["reply_for"].is_string(),
+        "agy alias must wait for a drainer receipt, not nudge: {request}"
+    );
+    let stdout: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout, receipt);
+}
+
+#[test]
 fn antigravity_pre_invocation_injects_a_claimed_warning_and_leaves_the_stop_to_the_host() {
     use rimz::store::run::{RunRecord, RunStatus};
     use std::time::Duration;

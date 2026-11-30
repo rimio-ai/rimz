@@ -1358,6 +1358,10 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         hook_ingress_decision(pid, remote_control::spawned_by_remote_control())
     }
 
+    fn waits_for_hook_reply(&self, event_name: &str) -> bool {
+        event_name == "UserPromptSubmit"
+    }
+
     fn attach_prompt_context(&self, decoded: &mut HookOutput, text: &str) -> bool {
         if decoded.event_name() != "UserPromptSubmit" {
             return false;

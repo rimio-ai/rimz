@@ -547,6 +547,10 @@ impl crate::agents::capabilities::CoreCapability for AntigravityAdapter {
 }
 
 impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
+    fn waits_for_hook_reply(&self, _event_name: &str) -> bool {
+        true
+    }
+
     fn payload_hook_reply(&self, event_name: &str, _payload: &Value) -> super::HookReply {
         match event_name {
             "Stop" => super::HookReply::Json(serde_json::json!({ "decision": "" })),
