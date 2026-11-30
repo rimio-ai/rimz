@@ -179,12 +179,12 @@ impl McpAnswerWire {
 pub enum RelayRefusal {
     #[error("{}; {}", predates_relay_fact(handle.as_deref()), restart_hint(handle.as_deref()))]
     MissingRelay { handle: Option<String> },
-    /// The host no longer serves this agent from the build it started on. The relay helper
-    /// answered with a hello this binary cannot read, of another version, or the host's own
-    /// `version_mismatch`; or it closed before any hello. The wrapper spawns each helper from the
-    /// path it started from, and when that is a staged build, `crate::reload` sweeps it once no
-    /// room references it: after the room moves to a new build every spawn fails and the
-    /// connection closes unread. A helper that crashed before its hello reads the same way.
+    /// The host cannot serve this agent's relay requests compatibly. The relay helper answered
+    /// with a hello this binary cannot read, of another version, or the host's own
+    /// `version_mismatch`; or it closed before any hello. A wrapper started from a staged build
+    /// spawns helpers from the room's stable `room_bin` link, so compatible reloads keep working
+    /// after the old staged build is swept, while an incompatible wire or context schema version
+    /// (or a helper that fails to spawn or crashes before its hello) surfaces this refusal.
     #[error("{}; {}", host_changed_fact(handle.as_deref()), restart_hint(handle.as_deref()))]
     VersionMismatch { handle: Option<String> },
     #[error("the agent that owned this pane has ended; run this command from a room terminal")]

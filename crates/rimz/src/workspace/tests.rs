@@ -404,6 +404,179 @@ fn recorded_room_bin_prefers_stable_then_recorded_then_current() {
 }
 
 #[test]
+fn staged_room_bin_matches_only_staged_executables_and_defers_state_lookup() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let real_home = dir.path().join("real-home");
+    let real_builds = crate::disk::paths::builds_dir_under(&real_home);
+    let staged_exe = real_builds.join("build-1").join("rimz");
+    std::fs::create_dir_all(staged_exe.parent().unwrap()).expect("create staged dir");
+    std::fs::write(&staged_exe, b"staged").expect("write staged exe");
+
+    let real_room_bin = real_home.join("ws").join("proj-1234").join("rimz");
+    std::fs::create_dir_all(real_room_bin.parent().unwrap()).expect("create room dir");
+    std::fs::write(&real_room_bin, b"room").expect("write room bin");
+
+    let missing_room_bin = real_home.join("ws").join("missing-1234").join("rimz");
+    let dir_room_bin = real_home.join("ws").join("dir-1234").join("rimz");
+    std::fs::create_dir_all(&dir_room_bin).expect("create non-file room_bin dir");
+
+    let outside_exe = dir.path().join("target").join("debug").join("rimz");
+    std::fs::create_dir_all(outside_exe.parent().unwrap()).expect("create outside dir");
+    std::fs::write(&outside_exe, b"branch").expect("write outside exe");
+
+    let sibling_builds_exe = real_home.join("builds-dev").join("build-1").join("rimz");
+    std::fs::create_dir_all(sibling_builds_exe.parent().unwrap()).expect("create sibling dir");
+    std::fs::write(&sibling_builds_exe, b"sibling").expect("write sibling exe");
+
+    let reinstalled_exe = dir.path().join("installed").join("rimz");
+    std::fs::create_dir_all(reinstalled_exe.parent().unwrap()).expect("create installed dir");
+    std::fs::write(&reinstalled_exe, b"installed").expect("write installed exe");
+    let reinstalled_deleted = dir.path().join("installed").join("rimz (deleted)");
+
+    let override_bin = dir.path().join("explicit-rimz");
+    let swept_deleted = real_builds.join("swept-build").join("rimz (deleted)");
+    let swept_plain = real_builds.join("swept-build").join("rimz");
+
+    let eval = |rimz_bin_env: Option<&Path>,
+                current_exe: Option<&Path>,
+                builds_dir: &Path,
+                room_bin: &Path| {
+        let mut derive_calls = 0u32;
+        let staged = staged_room_bin_with(rimz_bin_env, current_exe, builds_dir, || {
+            derive_calls += 1;
+            Some(room_bin.to_path_buf())
+        });
+        let stored_helper = staged
+            .clone()
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| {
+                rimz_bin_env
+                    .map(Path::to_path_buf)
+                    .or_else(|| current_exe.and_then(crate::proc::resolve_existing_or_replacement))
+                    .unwrap_or_else(|| PathBuf::from("rimz"))
+            });
+        (derive_calls, staged, stored_helper)
+    };
+
+    let mut cases = vec![
+        (
+            "staged_with_room_bin",
+            eval(None, Some(&staged_exe), &real_builds, &real_room_bin),
+            (1, Some(real_room_bin.clone()), real_room_bin.clone()),
+        ),
+        (
+            "staged_without_room_bin",
+            eval(None, Some(&staged_exe), &real_builds, &missing_room_bin),
+            (1, Some(missing_room_bin), staged_exe.clone()),
+        ),
+        (
+            "staged_with_non_file_room_bin",
+            eval(None, Some(&staged_exe), &real_builds, &dir_room_bin),
+            (1, Some(dir_room_bin), staged_exe.clone()),
+        ),
+        (
+            "outside_builds_with_room_bin",
+            eval(None, Some(&outside_exe), &real_builds, &real_room_bin),
+            (0, None, outside_exe),
+        ),
+        (
+            "sibling_builds_prefix_with_room_bin",
+            eval(
+                None,
+                Some(&sibling_builds_exe),
+                &real_builds,
+                &real_room_bin,
+            ),
+            (0, None, sibling_builds_exe),
+        ),
+        (
+            "rimz_bin_env_overrides_staged",
+            eval(
+                Some(&override_bin),
+                Some(&staged_exe),
+                &real_builds,
+                &real_room_bin,
+            ),
+            (0, None, override_bin),
+        ),
+        (
+            "swept_staged_with_deleted_suffix",
+            eval(None, Some(&swept_deleted), &real_builds, &real_room_bin),
+            (1, Some(real_room_bin.clone()), real_room_bin.clone()),
+        ),
+        (
+            "swept_staged_without_deleted_suffix",
+            eval(None, Some(&swept_plain), &real_builds, &real_room_bin),
+            (1, Some(real_room_bin.clone()), real_room_bin.clone()),
+        ),
+        (
+            "reinstalled_outside_builds_strips_deleted_suffix",
+            eval(
+                None,
+                Some(&reinstalled_deleted),
+                &real_builds,
+                &real_room_bin,
+            ),
+            (0, None, reinstalled_exe),
+        ),
+        (
+            "missing_current_exe_skips_state_lookup",
+            eval(None, None, &real_builds, &real_room_bin),
+            (0, None, PathBuf::from("rimz")),
+        ),
+    ];
+
+    #[cfg(unix)]
+    {
+        let link_home = dir.path().join("link-home");
+        std::os::unix::fs::symlink(&real_home, &link_home).expect("symlink home");
+        let link_builds = crate::disk::paths::builds_dir_under(&link_home);
+        let link_room_bin = link_home.join("ws").join("proj-1234").join("rimz");
+        let link_staged_exe = link_builds.join("build-1").join("rimz");
+
+        cases.push((
+            "symlinked_home_with_kernel_resolved_exe",
+            eval(None, Some(&staged_exe), &link_builds, &link_room_bin),
+            (1, Some(link_room_bin.clone()), link_room_bin.clone()),
+        ));
+        cases.push((
+            "real_home_with_symlinked_exe",
+            eval(None, Some(&link_staged_exe), &real_builds, &real_room_bin),
+            (1, Some(real_room_bin.clone()), real_room_bin),
+        ));
+        cases.push((
+            "symlinked_home_with_swept_deleted_exe",
+            eval(None, Some(&swept_deleted), &link_builds, &link_room_bin),
+            (1, Some(link_room_bin.clone()), link_room_bin),
+        ));
+    }
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(name, actual, _)| (*name, actual.clone()))
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(name, _, expected)| (*name, expected.clone()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn staged_room_bin_is_none_for_non_staged_process_when_room_bin_exists() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let workspace_id = WorkspaceId::from_project_root(dir.path());
+    let paths =
+        crate::disk::paths::StatePaths::for_workspace(workspace_id.clone()).expect("state paths");
+    std::fs::create_dir_all(&paths.root).expect("create workspace state");
+    std::fs::write(&paths.room_bin, b"stable").expect("write stable");
+
+    assert_eq!(staged_room_bin(&workspace_id), None);
+
+    std::fs::remove_dir_all(&paths.root).expect("clean workspace state");
+}
+
+#[test]
 fn resolve_marker_finds_cargo_toml_ancestor() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let resolved =

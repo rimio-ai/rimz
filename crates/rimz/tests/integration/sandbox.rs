@@ -7552,6 +7552,582 @@ printf '%s' "$?" > "$RIMZ_TEST_EXPLAIN_CODE"
     );
 }
 
+#[cfg(target_os = "linux")]
+fn stage_binary_under_home(env: &Env, source: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let build_id = rimz::build_id::of_file(source).unwrap();
+    let staged = env.rimz_home().join("builds").join(build_id).join("rimz");
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    if std::fs::hard_link(source, &staged).is_err() {
+        std::fs::copy(source, &staged).unwrap();
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    staged
+}
+
+#[cfg(target_os = "linux")]
+fn reload_room_with_build(env: &Env, binary: &Path) {
+    let workspace = env.resolve_workspace(&env.project_root);
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        Vec::new(),
+    );
+    for (path, mut heartbeat) in
+        rimz::wakeup::heartbeat::read_current_heartbeats(&env.runtime_paths().heartbeat_dir)
+            .unwrap()
+    {
+        heartbeat.build = Some(rimz::build_id::of_file(binary).unwrap());
+        rimz::disk::atomic::write_temp_then_rename_cache(&path, &heartbeat).unwrap();
+        crate::common::room::date_heartbeat_as_live(&path);
+    }
+    let output = env
+        .rimz_at(binary)
+        .arg("reload")
+        .env_remove("RIMZ_BIN")
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env(
+            "RIMZ_TEST_ZELLIJ_LOG",
+            env.project_root.join("reload.trace"),
+        )
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_PANES",
+            crate::common::room::MATERIALIZED_ROOM_PANES,
+        )
+        .env("RIMZ_TEST_SKIP_STATS_RELOAD", "1")
+        .bounded_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "rimz reload failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+struct ParkedStagedRelay {
+    wrapper: std::process::Child,
+    relay_path: PathBuf,
+    bind_guard_helper: Option<PathBuf>,
+    host_relay_helper: PathBuf,
+    duty_marker: PathBuf,
+    path_rimz_log: PathBuf,
+    go: PathBuf,
+    explain_done: PathBuf,
+    explain_code: PathBuf,
+    explain_out: PathBuf,
+    explain_err: PathBuf,
+    exit_flag: PathBuf,
+    waited: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl ParkedStagedRelay {
+    fn run_forwarded_explain(&mut self) -> (String, String, String) {
+        use std::time::{Duration, Instant};
+
+        std::fs::write(&self.go, "go").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.explain_done.exists() {
+            assert!(
+                self.wrapper.try_wait().unwrap().is_none(),
+                "wrapper exited before forwarded command finished"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "forwarded command never finished"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (
+            std::fs::read_to_string(&self.explain_code).unwrap(),
+            std::fs::read_to_string(&self.explain_out).unwrap(),
+            std::fs::read_to_string(&self.explain_err).unwrap(),
+        )
+    }
+
+    fn finish(mut self) {
+        std::fs::write(&self.exit_flag, "exit").unwrap();
+        let status = self.wrapper.wait().unwrap();
+        self.waited = true;
+        assert!(status.success());
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ParkedStagedRelay {
+    fn drop(&mut self) {
+        if !self.waited {
+            let _ = std::fs::write(&self.exit_flag, "exit");
+            let _ = self.wrapper.kill();
+            let _ = self.wrapper.wait();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_parked_staged_relay(
+    env: &Env,
+    staged_bin: &Path,
+    agent_name: &str,
+    run_id: Option<&rimz::RunId>,
+) -> ParkedStagedRelay {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    enable(env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(env, &env.project_root);
+
+    let shims = env.home_root.join(format!("{agent_name}-shims"));
+    let pins_file = env.project_root.join("pins.txt");
+    let ready = env.project_root.join("ready");
+    let go = env.project_root.join("go");
+    let explain_done = env.project_root.join("explain.done");
+    let exit_flag = env.project_root.join("exit");
+    let explain_code = env.project_root.join("explain.code");
+    let explain_out = env.project_root.join("explain.out");
+    let explain_err = env.project_root.join("explain.err");
+    let duty_marker = env.project_root.join("supervise-duty.log");
+    let path_rimz_log = env.project_root.join("path-rimz.log");
+    crate::common::write_path_shim(
+        &shims,
+        "rimz",
+        r#"
+printf 'PATH_RIMZ_FALLBACK %s\n' "$*" >> "$RIMZ_TEST_PATH_RIMZ_LOG"
+exit 97
+"#,
+    );
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+printf '%s\n%s\n' "${RIMZ_HOST_RELAY:-}" "${RIMZ_HOST_MNT_NS:-}" > "$RIMZ_TEST_PINS"
+printf ready > "$RIMZ_TEST_READY"
+while [ ! -f "$RIMZ_TEST_GO" ]; do /usr/bin/sleep 0.02; done
+"$RIMZ_TEST_BIN" agents explain codex --json > "$RIMZ_TEST_EXPLAIN_OUT" 2> "$RIMZ_TEST_EXPLAIN_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_EXPLAIN_CODE"
+printf done > "$RIMZ_TEST_EXPLAIN_DONE"
+while [ ! -f "$RIMZ_TEST_EXIT" ]; do /usr/bin/sleep 0.02; done
+"#,
+    );
+
+    let barrier = env
+        .runtime_paths()
+        .sock_dir
+        .join(format!("{agent_name}-park-handoff.sock"));
+    std::fs::create_dir_all(barrier.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&barrier).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.identity.name = Some(agent_name.to_owned());
+    if let Some(run_id) = run_id {
+        request.run_id = Some(run_id.clone());
+        request.exit_on_run_completion = true;
+    }
+    let mut wrapper = env
+        .rimz_at(staged_bin)
+        .args(exec_args(env, &request))
+        .env_remove("RIMZ_BIN")
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("RIMZ_TEST_PINS", &pins_file)
+        .env("RIMZ_TEST_READY", &ready)
+        .env("RIMZ_TEST_GO", &go)
+        .env("RIMZ_TEST_EXPLAIN_DONE", &explain_done)
+        .env("RIMZ_TEST_EXIT", &exit_flag)
+        .env("RIMZ_TEST_EXPLAIN_CODE", &explain_code)
+        .env("RIMZ_TEST_EXPLAIN_OUT", &explain_out)
+        .env("RIMZ_TEST_EXPLAIN_ERR", &explain_err)
+        .env("RIMZ_TEST_SUPERVISE_DUTY_MARKER", &duty_marker)
+        .env("RIMZ_TEST_PATH_RIMZ_LOG", &path_rimz_log)
+        .env("RIMZ_TEST_DRAINER_LEASE_HANDOVER", &barrier)
+        .env("PATH", path_with_front(&shims))
+        .env(
+            "SHELL",
+            write_fake_login_shell(env, &format!("{agent_name}-sh"), &[]),
+        )
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut release = loop {
+        if let Ok((stream, _)) = listener.accept() {
+            break stream;
+        }
+        assert!(
+            wrapper.try_wait().unwrap().is_none(),
+            "wrapper exited before park handoff"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "parked image never reached handover barrier"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // The parked image panics when no release arrives within 10 s of its connect, and the
+    // park state outlives the handover, so nothing runs between the accept and the release.
+    release.write_all(&[1]).unwrap();
+    drop(release);
+    drop(listener);
+    let _ = std::fs::remove_file(&barrier);
+    let argv = rimz::proc::argv(wrapper.id()).unwrap();
+    let state_index = argv.iter().position(|arg| arg == "--supervise").unwrap() + 1;
+    let park_state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&argv[state_index]).unwrap()).unwrap();
+    let bind_guard_helper = park_state["bind_guard"]["helper"]
+        .as_str()
+        .map(PathBuf::from);
+    let host_relay_helper = PathBuf::from(
+        park_state["host_relay"]["helper"]
+            .as_str()
+            .expect("park state must record host_relay.helper"),
+    );
+
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "provider never became ready");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pins = std::fs::read_to_string(&pins_file).unwrap();
+    let relay_path = PathBuf::from(pins.lines().next().unwrap_or_default());
+    assert!(
+        relay_path.exists(),
+        "RIMZ_HOST_RELAY must point to a live relay socket after park: {pins:?}"
+    );
+
+    ParkedStagedRelay {
+        wrapper,
+        relay_path,
+        bind_guard_helper,
+        host_relay_helper,
+        duty_marker,
+        path_rimz_log,
+        go,
+        explain_done,
+        explain_code,
+        explain_out,
+        explain_err,
+        exit_flag,
+        waited: false,
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn staged_wrapper_host_relay_survives_build_sweep_and_pins_bind_guard_to_room_bin() {
+    use std::collections::HashSet;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant, SystemTime};
+
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    let builds = crate::common::builds::RoomBuilds::new(&env);
+    let first_staged = stage_binary_under_home(&env, &builds.first);
+    let first_staged_dir = first_staged.parent().unwrap().to_path_buf();
+    let second_id = rimz::build_id::of_file(&builds.second).unwrap();
+    builds.record(&env, &first_staged);
+    let room_bin = env.store().paths().room_bin.clone();
+    assert!(
+        room_bin.is_file(),
+        "room_bin must exist before launching staged wrapper: {}",
+        room_bin.display()
+    );
+
+    let mut run = rimz::store::run::RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "sweep duty probe".into(),
+        env.project_root.clone(),
+    );
+    run.status = rimz::store::run::RunStatus::Running;
+    run.lifecycle = rimz::store::run::RunLifecycle::Session;
+    rimz::harness::run::create(env.store().paths(), &run).unwrap();
+
+    // A protected file causes BindGuard to arm and persist BindGuardHandoff in ParkState.
+    std::fs::write(env.home_root.join(".gitconfig"), "original\n").unwrap();
+    let mut parked =
+        spawn_parked_staged_relay(&env, &first_staged, "sweep-relay", Some(&run.run_id));
+
+    // Record the second compatible build via production `rimz reload`, backdate the first
+    // build directory past the sweep grace, and trigger the production sweep.
+    reload_room_with_build(&env, &builds.second);
+    assert_eq!(
+        rimz::build_id::of_file(&room_bin).unwrap(),
+        second_id,
+        "room_bin must now point at the second build"
+    );
+    std::fs::File::open(&first_staged_dir)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    reload_room_with_build(&env, &builds.second);
+    assert!(
+        !first_staged_dir.exists(),
+        "production sweep must remove the unreferenced first build directory: {}",
+        first_staged_dir.display()
+    );
+
+    // Forward a real host command from inside the agent's scoped view.
+    let (code, out, err) = parked.run_forwarded_explain();
+    assert_eq!(
+        code, "0",
+        "forwarded command through parked relay failed after staged-build sweep: {err}"
+    );
+    let report: serde_json::Value = serde_json::from_str(&out)
+        .unwrap_or_else(|e| panic!("expected JSON explain output ({e}): {out:?}"));
+    assert!(
+        report["argv"]
+            .as_array()
+            .is_some_and(|args| !args.is_empty()),
+        "explain report must include compiled argv: {report}"
+    );
+
+    // Hold a relay connection open before ClientHello so the serving `agents host-relay`
+    // helper stays live while we inspect its `/proc/<pid>/exe` and build id.
+    let prior_helpers: HashSet<u32> = rimz::proc::children(parked.wrapper.id())
+        .into_iter()
+        .filter(|&pid| {
+            rimz::proc::argv(pid)
+                .is_some_and(|args| args.windows(2).any(|pair| pair == ["agents", "host-relay"]))
+        })
+        .collect();
+    let probe = UnixStream::connect(&parked.relay_path).unwrap();
+    let probe_deadline = Instant::now() + Duration::from_secs(10);
+    let (helper_exe, helper_build) = loop {
+        if let Some(found) = rimz::proc::children(parked.wrapper.id())
+            .into_iter()
+            .filter(|pid| !prior_helpers.contains(pid))
+            .find_map(|pid| {
+                let args = rimz::proc::argv(pid)?;
+                if !args.windows(2).any(|pair| pair == ["agents", "host-relay"]) {
+                    return None;
+                }
+                let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+                let build = rimz::build_id::of_file(Path::new(&format!("/proc/{pid}/exe"))).ok()?;
+                Some((exe, build))
+            })
+        {
+            break found;
+        }
+        assert!(
+            Instant::now() < probe_deadline,
+            "parked wrapper never spawned a live agents host-relay helper"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    drop(probe);
+
+    // Trigger a post-sweep self-spawn of the park image that is not a stored helper
+    // (`agents supervise-duty` via `rimz_exe()`), proving it runs `room_bin`'s build
+    // rather than falling back to bare `rimz` on PATH.
+    assert!(
+        !parked.duty_marker.exists(),
+        "supervise-duty must not have run before parking the run"
+    );
+    let mut parked_run = rimz::harness::run::load(env.store().paths(), &run.run_id).unwrap();
+    parked_run.parked_at = Some(jiff::Timestamp::now());
+    rimz::harness::run::create(env.store().paths(), &parked_run).unwrap();
+    let duty_deadline = Instant::now() + Duration::from_secs(10);
+    let (duty_pid, duty_exe, duty_build) = loop {
+        let path_log = std::fs::read_to_string(&parked.path_rimz_log).unwrap_or_default();
+        assert!(
+            !path_log.contains("PATH_RIMZ_FALLBACK"),
+            "parked wrapper fell back to bare rimz on PATH after build sweep: {path_log:?}"
+        );
+        if let Some(found) = rimz::proc::children(parked.wrapper.id())
+            .into_iter()
+            .find_map(|pid| {
+                let args = rimz::proc::argv(pid)?;
+                if !args
+                    .windows(2)
+                    .any(|pair| pair == ["agents", "supervise-duty"])
+                {
+                    return None;
+                }
+                let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+                let build = rimz::build_id::of_file(Path::new(&format!("/proc/{pid}/exe"))).ok()?;
+                Some((pid, exe, build))
+            })
+        {
+            break found;
+        }
+        assert!(
+            Instant::now() < duty_deadline,
+            "parked wrapper never spawned a live agents supervise-duty child after sweep (marker={:?})",
+            std::fs::read_to_string(&parked.duty_marker).ok()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    parked_run.parked_at = None;
+    rimz::harness::run::create(env.store().paths(), &parked_run).unwrap();
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(duty_pid as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    );
+
+    let duty_marker = parked.duty_marker.clone();
+    let path_rimz_log = parked.path_rimz_log.clone();
+    let park_host_relay_helper = parked.host_relay_helper.clone();
+    let park_bind_guard_helper = parked
+        .bind_guard_helper
+        .clone()
+        .expect("park state must record bind_guard.helper");
+    parked.finish();
+
+    let canonical_room_bin = room_bin.canonicalize().unwrap();
+    assert_eq!(
+        helper_exe, canonical_room_bin,
+        "serving host-relay helper must execute from room_bin"
+    );
+    assert_eq!(
+        helper_build, second_id,
+        "serving host-relay helper must run the second build published at room_bin"
+    );
+    assert_eq!(
+        duty_exe, canonical_room_bin,
+        "post-sweep supervise-duty helper must execute from room_bin"
+    );
+    assert_eq!(
+        duty_build, second_id,
+        "post-sweep supervise-duty helper must run the second build published at room_bin"
+    );
+    let duty_marker_text = std::fs::read_to_string(&duty_marker).unwrap_or_default();
+    assert!(
+        duty_marker_text.contains("duty\n"),
+        "expected post-sweep supervise-duty marker, got {duty_marker_text:?}"
+    );
+    let path_rimz_text = std::fs::read_to_string(&path_rimz_log).unwrap_or_default();
+    assert!(
+        !path_rimz_text.contains("PATH_RIMZ_FALLBACK"),
+        "parked staged wrapper must never spawn bare rimz from PATH: {path_rimz_text:?}"
+    );
+    assert_eq!(
+        park_host_relay_helper, room_bin,
+        "parked staged wrapper must store room_bin as host_relay.helper"
+    );
+    assert_eq!(
+        park_bind_guard_helper, room_bin,
+        "parked staged wrapper must store room_bin as bind_guard.helper"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn staged_wrapper_host_relay_refuses_incompatible_room_bin_version() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    let first_staged = stage_binary_under_home(&env, &env.rimz_bin());
+    let first_id = rimz::build_id::of_file(&first_staged).unwrap();
+    env.store()
+        .record_room_bin(
+            &env.resolve_workspace(&env.project_root),
+            first_staged.clone(),
+            first_id,
+        )
+        .unwrap();
+    let room_bin = env.store().paths().room_bin.clone();
+
+    let mut parked = spawn_parked_staged_relay(&env, &first_staged, "mismatch-relay", None);
+
+    // Atomically replace `room_bin` (without mutating the hardlinked `first_staged` inode) with a
+    // shim that execs the real `rimz` binary carrying a foreign `--version`, so real
+    // `agents host-relay` answers `HelloStatus::VersionMismatch`.
+    let marker = env.project_root.join("shim-invoked.log");
+    let shim_tmp = room_bin.with_extension("mismatch-shim");
+    let foreign_version = rimz::sandbox::relay::WRAPPER_EDGE_VERSION + 1;
+    let shim_body = format!(
+        "#!/bin/sh\nprintf '%s %s %s %s\\n' \"$1\" \"$2\" \"$3\" \"$4\" >> '{}'\nexec '{}' agents host-relay --version {} \"$5\" \"$6\"\n",
+        marker.display(),
+        env.rimz_bin().display(),
+        foreign_version,
+    );
+    std::fs::write(&shim_tmp, shim_body).unwrap();
+    std::fs::set_permissions(&shim_tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&shim_tmp, &room_bin).unwrap();
+
+    // Speak the relay protocol directly to prove the real `agents host-relay` helper answers
+    // `HelloStatus::VersionMismatch` rather than dying before its hello.
+    let mut probe = UnixStream::connect(&parked.relay_path).unwrap();
+    probe
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let hello = rimz::sandbox::relay::ClientHello {
+        v: rimz::sandbox::relay::CLIENT_PROTOCOL_VERSION,
+        request: rimz::sandbox::relay::ClientRequest::Cli {
+            argv: vec!["agents".into(), "explain".into(), "codex".into()],
+            cwd: env.project_root.clone(),
+            env: Vec::new(),
+            ignore_hangup: false,
+        },
+    };
+    writeln!(probe, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+    probe.flush().unwrap();
+    let mut reply = String::new();
+    let bytes = BufReader::new(&probe)
+        .read_line(&mut reply)
+        .unwrap_or_else(|err| {
+            panic!("real agents host-relay must answer with a ServerHello rather than closing unread: {err}")
+        });
+    assert!(
+        bytes > 0,
+        "real agents host-relay must answer with a ServerHello rather than closing unread"
+    );
+    let server_hello: rimz::sandbox::relay::ServerHello = serde_json::from_str(reply.trim())
+        .unwrap_or_else(|e| panic!("expected ServerHello JSON ({e}): {reply:?}"));
+    assert_eq!(
+        server_hello.status,
+        rimz::sandbox::relay::HelloStatus::VersionMismatch {
+            handle: Some("mismatch-relay".to_owned()),
+        },
+        "expected HelloStatus::VersionMismatch from real agents host-relay, got {server_hello:?}"
+    );
+    drop(probe);
+
+    let (code, _, err) = parked.run_forwarded_explain();
+    parked.finish();
+
+    assert_ne!(
+        code, "0",
+        "incompatible room_bin relay version must refuse forwarded command: stderr={err:?}"
+    );
+    let marker_text = std::fs::read_to_string(&marker).unwrap_or_default();
+    let expected_marker = format!(
+        "agents host-relay --version {}",
+        rimz::sandbox::relay::WRAPPER_EDGE_VERSION
+    );
+    assert!(
+        marker_text.contains(&expected_marker),
+        "expected room_bin shim to run real host-relay helper ({expected_marker}), marker={marker_text:?}, stderr={err:?}"
+    );
+    let expected_refusal = "RimZ on the host changed since this agent (@mismatch-relay) started; run `rimz agents restart @mismatch-relay` from a room terminal, or run this command there";
+    assert!(
+        err.contains(expected_refusal),
+        "expected host_changed_fact and restart hint, got stderr={err:?}"
+    );
+    assert!(
+        !err.contains("invalid relay frame")
+            && !err.contains("has ended")
+            && !err.contains("was started before"),
+        "refusal carried wrong-cause wording: stderr={err:?}"
+    );
+}
+
 /// Rule 5 bullet 7: a process inside a view never starts the hook drainer.
 #[test]
 #[cfg(target_os = "linux")]

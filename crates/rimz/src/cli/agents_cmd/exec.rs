@@ -44,6 +44,12 @@ fn decode_exec_envelope(args: &ExecArgs) -> Result<rimz::harness::launch::ExecEn
         .context("decoding hidden agent exec request")
 }
 
+fn register_staged_exe_fallback(workspace_id: &rimz::ids::WorkspaceId) {
+    if let Some(room_bin) = rimz::workspace::staged_room_bin(workspace_id) {
+        rimz::proc::register_staged_exe_fallback(room_bin);
+    }
+}
+
 fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
     #[cfg(unix)]
     if let Some(path) = args.supervise.as_deref() {
@@ -65,6 +71,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
                     })?;
                 let workspace = WorkspaceResolver::resolve_participant(".", globals.root.clone())
                     .context("resolving the agent launch workspace")?;
+                register_staged_exe_fallback(&workspace.workspace_id);
                 let isolation = request
                     .isolation_default
                     .unwrap_or(crate::cli::machine_config().agents.isolation);
@@ -118,6 +125,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
         .unwrap_or_else(|| std::env::current_dir().context("reading the agent pane cwd"))?;
     let workspace = WorkspaceResolver::resolve_participant(".", globals.root.clone())
         .context("resolving the agent launch workspace")?;
+    register_staged_exe_fallback(&workspace.workspace_id);
     let mut invocation = ExecInvocationContext::new(&workspace, cwd);
     invocation.store()?;
     if envelope.request().identity.params.checkout.is_some() {

@@ -4132,7 +4132,13 @@ upward-dependencies = [
 # whole_ancestor_pids gives runtime owner records the whole-or-empty parent chain the pane binder compares (+1).
 # `kill_owned_group`, the group kill by process identity the table engine and a script run's
 # command host share (+1).
-surface-budget = 158
+# register_staged_exe_fallback lets staged exec wrappers register room_bin as rimz_exe's post-sweep fallback (+1).
+surface-budget = 159
+
+[[verdict]]
+kind = "item"
+key = "proc::register_staged_exe_fallback"
+reason = "Staged exec wrappers register the room's stable room_bin link once at entry so rimz_exe uses it once the staged build is swept instead of falling back to PATH."
 
 [[verdict]]
 kind = "item"
@@ -5454,12 +5460,18 @@ path = "crates/rimz/src/workspace.rs"
 # known_workspaces_read_only shares the census without repair writes or locks (+1).
 # known_workspaces_read_only_under keeps explicit-home inventories read-only (+1).
 # main_repo_root shares launch-directory trust resolution with added directories (+1).
-surface-budget = 31
+# staged_room_bin identifies a staged exec wrapper and derives the room's stable room_bin path (+1).
+surface-budget = 32
 
 [[verdict]]
 kind = "item"
 key = "workspace::main_repo_root"
 reason = "Added-directory preflights use the same Git main-repository root as explicit launch directories."
+
+[[verdict]]
+kind = "item"
+key = "workspace::staged_room_bin"
+reason = "The CLI exec wrapper uses one staged-build check to freeze room_bin for stored park helpers and register it as proc::rimz_exe's post-sweep fallback."
 
 [[module]]
 path = "crates/rimz/src/wakeup"

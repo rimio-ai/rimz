@@ -322,6 +322,142 @@ fn resolve_existing_or_replacement_returns_none_when_no_file_exists() {
 }
 
 #[test]
+fn rimz_exe_prefers_env_then_own_image_then_registered_fallback_then_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("own-rimz");
+    std::fs::write(&own, b"own").unwrap();
+    let own_deleted = PathBuf::from(format!("{} (deleted)", own.display()));
+
+    let gone = dir.path().join("builds").join("swept").join("rimz");
+    let gone_deleted = PathBuf::from(format!("{} (deleted)", gone.display()));
+
+    let room_bin = dir.path().join("ws").join("room").join("rimz");
+    std::fs::create_dir_all(room_bin.parent().unwrap()).unwrap();
+    std::fs::write(&room_bin, b"room").unwrap();
+
+    let missing_fallback = dir.path().join("ws").join("late").join("rimz");
+    let dir_fallback = dir.path().join("ws").join("dir").join("rimz");
+    std::fs::create_dir_all(&dir_fallback).unwrap();
+
+    let env_bin = dir.path().join("explicit-rimz");
+    let bare = PathBuf::from(bin_name("rimz"));
+
+    let mut cases = vec![
+        (
+            "own_image_present_beats_registered_file",
+            rimz_exe_with(None, Some(own.clone()), Some(&room_bin), Path::is_file),
+            own.clone(),
+        ),
+        (
+            "own_image_replacement_beats_registered_file",
+            rimz_exe_with(None, Some(own_deleted), Some(&room_bin), Path::is_file),
+            own.clone(),
+        ),
+        (
+            "gone_deleted_uses_registered_file",
+            rimz_exe_with(
+                None,
+                Some(gone_deleted.clone()),
+                Some(&room_bin),
+                Path::is_file,
+            ),
+            room_bin.clone(),
+        ),
+        (
+            "gone_plain_uses_registered_file",
+            rimz_exe_with(None, Some(gone), Some(&room_bin), Path::is_file),
+            room_bin.clone(),
+        ),
+        (
+            "no_current_exe_uses_registered_file",
+            rimz_exe_with(None, None, Some(&room_bin), Path::is_file),
+            room_bin.clone(),
+        ),
+        (
+            "gone_with_missing_registered_path_falls_back_to_path",
+            rimz_exe_with(
+                None,
+                Some(gone_deleted.clone()),
+                Some(&missing_fallback),
+                Path::is_file,
+            ),
+            bare.clone(),
+        ),
+        (
+            "gone_with_directory_registered_path_falls_back_to_path",
+            rimz_exe_with(
+                None,
+                Some(gone_deleted.clone()),
+                Some(&dir_fallback),
+                Path::is_file,
+            ),
+            bare.clone(),
+        ),
+        (
+            "gone_with_nothing_registered_falls_back_to_path",
+            rimz_exe_with(None, Some(gone_deleted.clone()), None, Path::is_file),
+            bare.clone(),
+        ),
+        (
+            "rimz_bin_env_beats_own_image_and_registered_file",
+            rimz_exe_with(
+                Some(env_bin.clone()),
+                Some(own),
+                Some(&room_bin),
+                Path::is_file,
+            ),
+            env_bin.clone(),
+        ),
+        (
+            "rimz_bin_env_beats_registered_file_when_own_gone",
+            rimz_exe_with(
+                Some(env_bin.clone()),
+                Some(gone_deleted.clone()),
+                Some(&room_bin),
+                Path::is_file,
+            ),
+            env_bin,
+        ),
+    ];
+
+    // Registered path is checked at each call: publishing later activates it,
+    // and removing it returns to the bare PATH fallback.
+    std::fs::create_dir_all(missing_fallback.parent().unwrap()).unwrap();
+    std::fs::write(&missing_fallback, b"late").unwrap();
+    cases.push((
+        "registered_file_published_after_start_is_used",
+        rimz_exe_with(
+            None,
+            Some(gone_deleted.clone()),
+            Some(&missing_fallback),
+            Path::is_file,
+        ),
+        missing_fallback.clone(),
+    ));
+    std::fs::remove_file(&missing_fallback).unwrap();
+    cases.push((
+        "registered_file_removed_later_falls_back_to_path",
+        rimz_exe_with(
+            None,
+            Some(gone_deleted),
+            Some(&missing_fallback),
+            Path::is_file,
+        ),
+        bare,
+    ));
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(name, actual, _)| (*name, actual.clone()))
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(name, _, expected)| (*name, expected.clone()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn launchable_shell_rejects_missing_and_disabled_shells() {
     assert!(!launchable_shell(Path::new("/definitely/not/a/shell")));
     assert!(!launchable_shell(Path::new("/usr/sbin/nologin")));

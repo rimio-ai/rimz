@@ -125,18 +125,56 @@ fn bin_name(stem: &str) -> String {
     format!("{stem}{}", std::env::consts::EXE_SUFFIX)
 }
 
+static STAGED_FALLBACK_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Register the room's stable `room_bin` path as a fallback for [`rimz_exe`]
+/// once a staged wrapper's own image has been swept.
+///
+/// Called once at entry by an `agents exec` wrapper (in both its launch and
+/// park images) when its own executable lies under `<rimz_home>/builds/` and
+/// `RIMZ_BIN` is unset. The path is checked as a file on every [`rimz_exe`]
+/// call, so a `room_bin` published later is used and one that vanishes falls
+/// through to bare `rimz`.
+pub fn register_staged_exe_fallback(path: PathBuf) {
+    let _ = STAGED_FALLBACK_BIN.set(path);
+}
+
 /// The `rimz` binary to execute for self-spawns.
 ///
-/// Linux reports `/proc/self/exe` with a trailing ` (deleted)` after an atomic
-/// reinstall replaces the running inode. Long-lived helpers must execute the
-/// replacement at the stripped path instead of failing until the process
-/// restarts.
+/// Resolution order:
+/// 1. `RIMZ_BIN`, when set and non-empty.
+/// 2. The current executable, or its replacement at the stripped path when
+///    Linux reports a trailing ` (deleted)` after an atomic reinstall.
+/// 3. The staged wrapper's registered `room_bin` fallback (installed via
+///    [`register_staged_exe_fallback`] by `agents exec` in both its launch and
+///    park images when running from `<rimz_home>/builds/`), when that path is
+///    a file at call time.
+/// 4. A bare `rimz` resolved through `PATH`.
 pub fn rimz_exe() -> PathBuf {
-    crate::disk::paths::env_path("RIMZ_BIN")
+    rimz_exe_with(
+        crate::disk::paths::env_path("RIMZ_BIN"),
+        std::env::current_exe().ok(),
+        STAGED_FALLBACK_BIN.get().map(PathBuf::as_path),
+        Path::is_file,
+    )
+}
+
+fn rimz_exe_with(
+    rimz_bin_env: Option<PathBuf>,
+    current_exe: Option<PathBuf>,
+    registered_fallback: Option<&Path>,
+    is_file: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    rimz_bin_env
         .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| resolve_existing_or_replacement(&exe))
+            current_exe
+                .as_deref()
+                .and_then(|exe| resolve_existing_or_replacement_with(exe, &is_file))
+        })
+        .or_else(|| {
+            registered_fallback
+                .filter(|path| is_file(path))
+                .map(Path::to_path_buf)
         })
         .unwrap_or_else(|| PathBuf::from(bin_name("rimz")))
 }

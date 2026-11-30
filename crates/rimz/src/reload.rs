@@ -50,7 +50,7 @@ use crate::workspace::{self, KnownWorkspace, record};
 mod report;
 pub use report::{MachineProblem, MachineReload, ReloadReport, RoomProblem, RoomReload, RoomState};
 
-/// Immutable executable generation shared by every long-lived process in a room.
+/// Immutable executable generation staged under `<rimz_home>/builds/` for a room.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StagedBuild {
     pub path: PathBuf,

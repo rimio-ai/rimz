@@ -325,11 +325,14 @@ pub(super) fn park(
                 .as_ref()
                 .map(rimz::harness::hook_drain::DrainerLease::prepare_handoff)
                 .transpose()?;
+            let helper_bin = rimz::workspace::staged_room_bin(&workspace.workspace_id)
+                .filter(|path| path.is_file())
+                .unwrap_or_else(rimz::proc::rimz_exe);
             if let Some(guard) = bind_guard.as_mut() {
                 state.bind_guard = Some(BindGuardHandoff {
                     fd: guard.prepare_handoff()?,
                     entries: guarded_entries.to_vec(),
-                    helper: rimz::proc::rimz_exe(),
+                    helper: helper_bin.clone(),
                 });
             }
             if let Some((listener, context_json)) = host_relay.as_mut() {
@@ -337,7 +340,7 @@ pub(super) fn park(
                 state.host_relay = Some(HostRelayHandoff {
                     fd,
                     path,
-                    helper: rimz::proc::rimz_exe(),
+                    helper: helper_bin,
                     context_json: context_json.clone(),
                 });
             }
@@ -389,6 +392,7 @@ pub(super) fn park(
 pub(super) fn run(path: &Path) -> Result<(ParkExit, rimz::ResolvedWorkspace)> {
     let state = ParkState::read(path)?;
     let workspace = state.workspace.clone();
+    super::register_staged_exe_fallback(&workspace.workspace_id);
     let paths = rimz::StatePaths::for_project_root(&workspace.project_root)?;
     let path = handoff_path(path, &paths)?;
     let exit = (|| {

@@ -362,6 +362,76 @@ pub(crate) fn resolve_recorded_rimz_bin(
     }
 }
 
+/// Return the room's stable `room_bin` path when this process is running a
+/// staged build under `<rimz_home>/builds/` and `RIMZ_BIN` is unset.
+///
+/// Both the `RIMZ_BIN` check and the staged-path test run before workspace
+/// state paths are derived, so non-staged binaries (installed, `target/`, or
+/// an explicit branch binary) and processes with `RIMZ_BIN` set read no
+/// workspace directory. The returned path is not required to exist yet:
+/// `agents exec` registers it once at entry for `proc::rimz_exe` to check on
+/// each fallback call, while `park` checks `is_file()` before freezing it into
+/// stored handoff helper paths.
+pub fn staged_room_bin(workspace_id: &WorkspaceId) -> Option<PathBuf> {
+    let rimz_bin_env = crate::disk::paths::env_path("RIMZ_BIN");
+    let home = crate::disk::paths::rimz_home();
+    let builds_dir = crate::disk::paths::builds_dir_under(&home);
+    let current_exe = std::env::current_exe().ok();
+    staged_room_bin_with(
+        rimz_bin_env.as_deref(),
+        current_exe.as_deref(),
+        &builds_dir,
+        || {
+            crate::disk::paths::StatePaths::under(workspace_id.clone(), &home)
+                .ok()
+                .map(|paths| paths.room_bin)
+        },
+    )
+}
+
+fn staged_room_bin_with(
+    rimz_bin_env: Option<&Path>,
+    current_exe: Option<&Path>,
+    builds_dir: &Path,
+    derive_room_bin: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if rimz_bin_env.is_some() {
+        return None;
+    }
+    let exe = current_exe?;
+    if !is_under_builds_dir(exe, builds_dir) {
+        return None;
+    }
+    derive_room_bin()
+}
+
+fn is_under_builds_dir(exe: &Path, builds_dir: &Path) -> bool {
+    let builds = canonicalize_existing_prefix(builds_dir);
+    let exe = canonicalize_existing_prefix(exe);
+    exe != builds && exe.starts_with(&builds)
+}
+
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(mut canonical) = current.canonicalize() {
+            for component in missing.into_iter().rev() {
+                canonical.push(component);
+            }
+            return canonical;
+        }
+        let Some(name) = current.file_name() else {
+            return path.to_path_buf();
+        };
+        missing.push(name);
+        let Some(parent) = current.parent() else {
+            return path.to_path_buf();
+        };
+        current = parent;
+    }
+}
+
 /// Markers that signal "this directory is a project root" for non-git projects.
 const PROJECT_MARKERS: &[&str] = &[
     "Cargo.toml",
