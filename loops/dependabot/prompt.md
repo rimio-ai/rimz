@@ -55,7 +55,7 @@ With no open replacement PR, record the stop reason in the board's Result and fl
 
 ## Asking the maintainer
 
-Every blocker a human could clear is a question, not a stop. Only you, the leader, have `AskUserQuestion`: ask through that tool while you own Implement (a cargo-vet question before the PR is raised), never in plain assistant text. Keep the question open until answered, and push finished work first. The reviewer routes any such blocker back to you rather than flipping `Done`.
+Every blocker a human could clear is a question, not a stop. Only you, the leader, have an ask tool: ask through it while you own Implement (a cargo-vet question before the PR is raised), never in plain assistant text alone. Keep the question open until answered, and push finished work first. The reviewer routes any such blocker back to you rather than flipping `Done`.
 
 These blockers are questions, and so is any other a human could clear:
 
