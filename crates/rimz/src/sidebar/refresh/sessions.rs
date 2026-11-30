@@ -1,7 +1,8 @@
 //! Producer-owned live-session context refresh.
 //!
-//! Heavy-lane refresh asks selected root sessions' adapters for stat-gated
-//! transcript-tail refreshes, deferring hibernated sessions between checks.
+//! Heavy-lane refresh asks the adapters of selected live sessions (top-level and
+//! launched, provider subagents excluded) for stat-gated transcript-tail
+//! refreshes, deferring hibernated sessions between checks.
 //! Rich-context helpers run only at hook boundaries or on explicit refresh.
 
 use std::collections::{HashMap, HashSet};
@@ -24,8 +25,9 @@ const CODEX_TURN_DEATH_RETRY_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 type SessionRefreshResult<T> = std::result::Result<T, crate::disk::atomic::AtomicErr>;
 
-/// Refresh each due root session's adapter-owned context sidecar using inline
-/// transcript reads with their adapter stat gate and the caller's hold clock.
+/// Refresh the adapter-owned context sidecar of each due session, top-level and
+/// launched alike (provider subagents excluded), using inline transcript reads
+/// with their adapter stat gate and the caller's hold clock.
 pub(super) fn refresh_live_sessions(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
