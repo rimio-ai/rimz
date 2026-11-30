@@ -17,6 +17,13 @@ declare const args: any;
 declare function file(path: string): string;
 
 /**
+ * Reads `path` from the workflow's directory as `file` does, and appends `data` as indented JSON
+ * (`file(path) + '\n\n' + JSON.stringify(data, null, 2)`), or returns `file(path)` alone when
+ * `data` is `undefined`. Throws when `data` is given and `JSON.stringify` yields no text.
+ */
+declare function brief(path: string, data?: unknown): string;
+
+/**
  * Runs every item through the stages in turn and gives one result per item, in the order of
  * the items. A stage is called with the result of the stage before it (the item itself, for the
  * first stage), the item, and its index. Waits for every lane to settle, then throws the first
@@ -56,6 +63,13 @@ declare function phase(title: string): void;
 
 /** Shows one narrator line among the run's calls. It makes no call and gives nothing back. */
 declare function log(message: string): void;
+
+/**
+ * Returns a plain object of `failure`'s own enumerable fields without `stdout` (`output` kept),
+ * filling `reason` from `message` when absent. Non-objects, `null` included, give
+ * `{ reason: String(failure) }`. It makes no call.
+ */
+declare function describe(failure: unknown): Record<string, unknown>;
 
 /**
  * Watches until a case of `list` wins, and gives its `outcome` with the readings of the look it
@@ -199,6 +213,15 @@ interface TeamResult {
 
 /** Runs one command; a nonzero exit fails the call with cause `exit`. */
 declare function shell(block: Shell): Promise<ShellResult>;
+declare namespace shell {
+  /**
+   * Runs the same `shell` call (same object, digest, and answer line) and parses the whole of
+   * the stdout the result carries as one JSON value. A command result keeps the last 64 KiB
+   * of stdout; stdout that is not one JSON value fails with a `shell` `Failure` of cause
+   * `invalid` carrying the parser message and log path.
+   */
+  function json(block: Shell): Promise<any>;
+}
 
 interface Shell {
   /**

@@ -1,11 +1,12 @@
 // Runs once in each fresh context, after the engine's globals and before any module loads. It
 // takes away what would let a replay take another path than the pass it replays (the clock, the
-// time zone, randomness, the weak collections), and adds `pipeline` and `parallel`. It gives the
-// engine the function that makes a call's failure the `Error` the script catches, the maker of a
-// body's own `cases` over its own `watch` and `now`, the runner of a module's default export, and
-// the link from a called body's promise to what settles its call. Everything it calls once the
-// script has run is taken here first, so a script that replaces `Reflect`, `Error`, `Object`,
-// `Promise`, a block, or a prototype's method changes nothing it does.
+// time zone, randomness, the weak collections), and adds `pipeline`, `parallel`, and `describe`.
+// It gives the engine the function that makes a call's failure the `Error` the script catches,
+// the makers of each body's `cases` and `brief`, the `shell.json` parser wrapper, the runner of
+// a module's default export, and the link from a called body's promise to what settles its call.
+// Everything it calls once the script has run is taken here first, so a script that replaces
+// `Reflect`, `Error`, `Object`, `Promise`, `JSON`, a block, or a prototype's method changes
+// nothing it does.
 (() => {
   const { apply, construct } = Reflect
   const NativeError = Error
@@ -322,10 +323,87 @@
       return apply(fn, undefined, [])
     }])
 
-  const { assign } = Object
+  const { assign, defineProperty, keys } = Object
+  const { hasOwnProperty } = Object.prototype
+  const NativeString = String
+  const NativeJson = JSON
+  const { parse: jsonParse, stringify: jsonStringify } = NativeJson
+  const makeFailure = fields => assign(new NativeError(fields.reason), fields)
+
+  globalThis.describe = value => {
+    if (typeof value !== 'object' || value === null) {
+      return { reason: NativeString(value) }
+    }
+    const out = {}
+    const names = keys(value)
+    for (let index = 0; index < names.length; index++) {
+      const key = names[index]
+      if (key !== 'stdout') {
+        defineProperty(out, key, {
+          value: value[key],
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      }
+    }
+    const hasReason = apply(hasOwnProperty, out, ['reason']) && out.reason != null
+    if (!hasReason && value.message !== undefined) {
+      out.reason = value.message
+    }
+    return out
+  }
+
+  const briefOf = read => (path, data) => {
+    const text = read(path)
+    if (data === undefined) return text
+    const formatted = apply(jsonStringify, NativeJson, [data, null, 2])
+    if (formatted === undefined) {
+      fail('`brief`: `data` did not serialize to JSON')
+    }
+    return text + '\n\n' + formatted
+  }
+
+  const shellJson = (promise, step) =>
+    apply(then, promise, [result => {
+      const output = result && typeof result.output === 'string' ? result.output : undefined
+      const code = result && typeof result.code === 'number' ? result.code : undefined
+      const suffix = output ? ` (output: ${output})` : ''
+      if (typeof result !== 'object' || result === null || typeof result.stdout !== 'string') {
+        const fields = {
+          block: 'shell',
+          cause: 'invalid',
+          reason: `shell stdout is not text${suffix}`,
+          step,
+        }
+        if (code !== undefined) fields.code = code
+        if (output !== undefined) fields.output = output
+        throw makeFailure(fields)
+      }
+      try {
+        return apply(jsonParse, NativeJson, [result.stdout])
+      } catch (error) {
+        const detail = error && typeof error.message === 'string'
+          ? error.message
+          : NativeString(error)
+        const fields = {
+          block: 'shell',
+          cause: 'invalid',
+          reason: `shell stdout is not JSON: ${detail}${suffix}`,
+          step,
+        }
+        if (code !== undefined) fields.code = code
+        fields.stdout = result.stdout
+        if (output !== undefined) fields.output = output
+        throw makeFailure(fields)
+      }
+    }])
+
   return {
-    fail: fields => assign(new NativeError(fields.reason), fields),
+    fail: makeFailure,
     casesOf,
+    briefOf,
+    shellJson,
     link,
     invoke,
     afterEval,

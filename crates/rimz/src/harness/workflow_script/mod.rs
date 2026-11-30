@@ -6,9 +6,10 @@
 //! script learns about the world comes from those answers, so a second replay of the same inputs
 //! makes the same calls with the same numbers: the context has no clock but the `now` block, no
 //! time zone, no randomness, no timers, no weak references, static relative imports confined to
-//! the workflow's directory, and no host access but the blocks, `file`, and `args`.
-//! Its `ms` and `reads` are pure, so they make no call, its `phase` and `log` only mark the pass
-//! for display, and its `cases` calls only `watch` and `now`. A `workflow` call runs the body of
+//! the workflow's directory, and no host access but the blocks, `file`, `brief`, and `args`.
+//! Its `ms`, `reads`, and `describe` are pure, so they make no call, `shell.json` parses a
+//! `shell` call's stdout as JSON, `phase` and `log` only mark the pass for display, and `cases`
+//! calls only `watch` and `now`. A `workflow` call runs the body of
 //! the script it names in the same context, at once, its calls numbered in the run beside the
 //! caller's and its return or throw settling the call.
 

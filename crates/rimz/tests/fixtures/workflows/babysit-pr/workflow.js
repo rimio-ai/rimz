@@ -8,10 +8,6 @@ export const meta = {
   description: 'Sweeps a pull request until it merges, then triages the notes the team left',
 }
 
-// A brief: a prompt file, and the values it needs as JSON under it.
-const brief = (path, data) =>
-  file(path + '.md') + '\n\n' + JSON.stringify(data, null, 2)
-
 // What keeps the pull request open, or its end. A pending CI waits.
 const PR = [
   { outcome: 'merged', when: 'pr=merged' },
@@ -29,7 +25,7 @@ async function merged() {
     if (pr.outcome === 'closed') throw new Error('the pull request was closed')
     if (sweep === 6) break
     await agent({ profile: 'sweeper', stay: false, timeout: '6h',
-                  prompt: brief('prompts/sweep', { watch: pr }) })
+                  prompt: brief('prompts/sweep.md', { watch: pr }) })
       .catch(failure => failure)
   }
   throw new Error('the pull request is still open after five sweeps')
@@ -49,13 +45,13 @@ export default async function () {
     if (round === 4) break
     if (open.outcome === 'unsure') {
       const ruling = await agent({
-        profile: 'haiku', stay: false, timeout: '3d', prompt: brief('checks/triage-judge', { open }),
+        profile: 'haiku', stay: false, timeout: '3d', prompt: brief('checks/triage-judge.md', { open }),
         schema: { type: 'object', required: ['outcome'],
                   properties: { outcome: { enum: ['skip', 'triage'] }, answer: { type: 'string' } } } })
       if (ruling.outcome === 'skip') return { pr: 'merged', notes: 'skipped' }
       open.answer = ruling.answer
     }
-    await agent({ profile: 'yagni', stay: false, timeout: '1d', prompt: brief('prompts/triage', { open }) })
+    await agent({ profile: 'yagni', stay: false, timeout: '1d', prompt: brief('prompts/triage.md', { open }) })
   }
   throw new Error('the notes are still open after three triage rounds')
 }

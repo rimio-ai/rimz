@@ -46,8 +46,7 @@ const steward = async (entry, input, timeout = '10m') => JSON.parse(
   (await shell({ command: 'uv run --script "$RIMZ_WORKFLOW_FILES"/checks/steward.py ' + entry, input, timeout })).stdout)
 
 // A brief: a prompt file, and as JSON under it the run's arguments and the values it needs.
-const brief = (path, data) =>
-  file(path + '.md') + '\n\n' + JSON.stringify({ args, ...data }, null, 2)
+const promptFor = (path, data) => brief(path + '.md', { args, ...data })
 // What an agent is told of a failure: a block's failure carries its own fields (a command's
 // log path stands for its output), and any other error its message.
 const told = failure => ({
@@ -55,7 +54,7 @@ const told = failure => ({
 
 // A judge: an agent that answers one of the words it is given. Its prompt sits under checks/.
 const judge = (name, words, data) => agent({
-  profile: 'judge', stay: false, timeout: '2h', prompt: brief('checks/' + name, data),
+  profile: 'judge', stay: false, timeout: '2h', prompt: promptFor('checks/' + name, data),
   schema: { type: 'object', required: ['outcome'], properties: { outcome: { enum: words } } } })
 
 // What a worker hands in: done, or blocked with its question.
@@ -70,9 +69,9 @@ const KINDS = ['solo', 'team']
 // timed-out attempt goes to the gate like any other: its failure is what the gate is told.
 const work = (job, unit, why) => (unit.kind === 'team'
   ? team({ team: unit.team, worktree: unit.worktree, timeout: job.teamTimeout,
-           prompt: brief('prompts/team', { unit, why }) })
+           prompt: promptFor('prompts/team', { unit, why }) })
   : agent({ profile: unit.worker, stay: false, timeout: job.unitTimeout, schema: CLAIM,
-            prompt: brief('prompts/work', { unit, why }) })
+            prompt: promptFor('prompts/work', { unit, why }) })
 ).catch(failure => failure)
 
 // Set when a judge halts the job. Every lane reads it before its next unit, so one halt stops
@@ -136,7 +135,7 @@ async function lane(job, l) {
     return { lane: l.id, units }
   } catch (failure) {
     await agent({ profile: 'steward',
-                  prompt: brief('prompts/break', { lane: l.id, units, failure: told(failure) }) })
+                  prompt: promptFor('prompts/break', { lane: l.id, units, failure: told(failure) }) })
       .catch(() => undefined)
     return { lane: l.id, units, broke: failure.reason ?? failure.message }
   }
@@ -158,6 +157,6 @@ export default async function () {
   // The report runs when the job finished and when a judge halted it. A report that fails ends
   // the run failed, and its starter is told.
   await agent({ profile: 'opus', stay: false, timeout: '2h',
-                prompt: brief('prompts/report', { lanes, halted }) })
+                prompt: promptFor('prompts/report', { lanes, halted }) })
   return { lanes, halted }
 }

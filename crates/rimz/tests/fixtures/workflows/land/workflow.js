@@ -28,9 +28,6 @@ const check = async (script, timeout, input) => JSON.parse(
 // The same, where the run goes on however the script ended.
 const attempt = (script, timeout, input) => check(script, timeout, input).catch(failure => failure)
 
-// A brief: a prompt file, and the values it needs as JSON under it.
-const brief = (path, data) =>
-  file(path + '.md') + (data ? '\n\n' + JSON.stringify(data, null, 2) : '')
 // What an agent is told of a failure: a block's failure carries its own fields (a command's
 // log path stands for its output), and any other error its message.
 const told = failure => ({
@@ -39,7 +36,7 @@ const told = failure => ({
 // One turn of an agent in the checkout. Dead or timed out, the run goes on: the resend after
 // it sends whatever the agent pushed. A question stays open in the pane for the user.
 const turn = (profile, name, timeout, data) =>
-  agent({ profile, stay: false, timeout, prompt: brief('prompts/' + name, data) })
+  agent({ profile, stay: false, timeout, prompt: brief('prompts/' + name + '.md', data) })
     .catch(failure => failure)
 
 // What keeps the PR out, or its end, in the order the forge decides it: merged or closed, or,
@@ -91,7 +88,7 @@ async function land() {
   let notes = await check('notes.py sift', '5m')
   if (notes.outcome === 'unsure') {
     notes = await agent({
-      profile: 'haiku', stay: false, timeout: '10m', prompt: brief('checks/notes-read'),
+      profile: 'haiku', stay: false, timeout: '10m', prompt: brief('checks/notes-read.md'),
       schema: { type: 'object', required: ['outcome'],
                 properties: { outcome: { enum: ['none', 'rule'] } } },
     }).catch(() => ({ outcome: 'rule' }))
@@ -101,7 +98,7 @@ async function land() {
   // Stays open beside the team notes while something waits on the user, and ends its own
   // session when nothing does. A week closes it. However it closed, one more look records
   // what was settled and what was left in the triage report.
-  await agent({ profile: 'triager', timeout: '7d', prompt: brief('prompts/triage') })
+  await agent({ profile: 'triager', timeout: '7d', prompt: brief('prompts/triage.md') })
     .catch(failure => failure)
   await check('notes.py after', '10m')
   return { pr: 'merged' }
@@ -120,7 +117,7 @@ export default async function () {
       // An agent that stays open beside the user and waits for them. It answers again once the
       // cause is fixed. A stop, or a pane closed with no answer, ends the run failed.
       const ruling = await agent({ profile: 'opus', schema: RULING,
-                                   prompt: brief('prompts/debug', { failure: told(failure) }) })
+                                   prompt: brief('prompts/debug.md', { failure: told(failure) }) })
         .catch(() => undefined)
       if (ruling?.outcome !== 'again') throw failure
     }

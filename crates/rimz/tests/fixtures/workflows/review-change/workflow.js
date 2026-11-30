@@ -10,7 +10,7 @@
 // file.
 //
 // Every call here is a tool the starting agent already holds, with the same fields: agent and
-// shell. Around them are pipeline, file, and args.
+// shell. Around them are pipeline, brief, and args.
 export const meta = {
   name: 'review-change',
   description: 'Three reviews of a finished change, merged, then fixed until the gate passes',
@@ -19,14 +19,10 @@ export const meta = {
 // One reviewer per lens.
 const LENSES = ['correctness', 'tests', 'docs']
 
-// A brief: a prompt file, and the values it needs as JSON under it.
-const brief = (name, data) =>
-  file('prompts/' + name + '.md') + '\n\n' + JSON.stringify(data, null, 2)
-
 // A judge: an agent that answers one of the words it is given, with a list when it has one.
 // Each takes its prompt file's name as its handle.
 const judge = (name, words, data) => agent({
-  profile: 'judge', name, stay: false, timeout: '30m', prompt: brief(name, data),
+  profile: 'judge', name, stay: false, timeout: '30m', prompt: brief('prompts/' + name + '.md', data),
   schema: { type: 'object', required: ['outcome'],
             properties: { outcome: { enum: words }, list: { type: 'array' } } } })
 
@@ -54,7 +50,7 @@ export default async function () {
   let red
   for (let n = 1; n <= 3; n++) {
     await agent({ profile: 'opus', stay: false, timeout: '1h',
-                  prompt: brief('fix', { blocking: result.blocking, red }) })
+                  prompt: brief('prompts/fix.md', { blocking: result.blocking, red }) })
     try {
       await shell({ command: 'cargo xtask check', timeout: '30m' })
       return result

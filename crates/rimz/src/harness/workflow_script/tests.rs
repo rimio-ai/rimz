@@ -2768,6 +2768,7 @@ fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
             "line 3:",
         ),
         ("import * as team from './other.js'", "team", "line 3:"),
+        ("const brief = 1", "brief", "line 3:"),
     ] {
         let text = format!("{META}\n{decl}\nexport default async function () {{}}\n");
         let err = replay(&Pass {
@@ -2803,15 +2804,346 @@ fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
 
     // None of the per-body names are reachable on globalThis, while true globals stay there.
     let probe = ran("return {\n\
-           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'cases', 'file', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
-           globals: ['pipeline', 'parallel', 'ms', 'reads', 'log'].map(k => typeof globalThis[k]),\n\
+           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'cases', 'file', 'brief', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
+           globals: ['pipeline', 'parallel', 'ms', 'reads', 'log', 'describe'].map(k => typeof globalThis[k]),\n\
          }");
     assert_eq!(
         probe,
         returned(json!({
-            "perBody": vec!["undefined"; 11],
-            "globals": vec!["function"; 5],
+            "perBody": vec!["undefined"; 12],
+            "globals": vec!["function"; 6],
         }))
+    );
+}
+
+#[test]
+fn brief_formats_a_bodys_file_with_optional_json_data() {
+    let root_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root_dir.path().join("prompts")).unwrap();
+    fs::write(root_dir.path().join("prompts/fix.md"), "Fix it.").unwrap();
+    fs::write(
+        root_dir.path().join("helper.js"),
+        "export const fromHelper = data => brief('prompts/fix.md', data)\n",
+    )
+    .unwrap();
+
+    let child_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(child_dir.path().join("prompts")).unwrap();
+    fs::write(child_dir.path().join("prompts/fix.md"), "Child fix.").unwrap();
+    let child_text = format!(
+        "{META}export default async function () {{ return brief('prompts/fix.md', {{ from: 'child' }}) }}\n"
+    );
+    let child_path = child_dir.path().to_path_buf();
+    let reader: Rc<Reader> = Rc::new(move |_: &Calling<'_>| {
+        Ok(Called {
+            name: "child.js".to_owned(),
+            text: child_text.clone(),
+            dir: Some(child_path.clone()),
+        })
+    });
+
+    let root_text = format!(
+        "{META}\
+         import {{ fromHelper }} from './helper.js'\n\
+         export default async function () {{\n\
+           const withData = brief('prompts/fix.md', {{ a: 1, b: [2] }})\n\
+           const omitted = brief('prompts/fix.md')\n\
+           const explicitUndef = brief('prompts/fix.md', undefined)\n\
+           const withNull = brief('prompts/fix.md', null)\n\
+           const viaHelper = fromHelper({{ ok: true }})\n\
+           const fromChild = await workflow({{ source: 'name', value: 'child' }})\n\
+           let fnErr\n\
+           try {{ brief('prompts/fix.md', () => {{}}) }} catch (e) {{ fnErr = e.message }}\n\
+           return {{ withData, omitted, explicitUndef, withNull, viaHelper, fromChild, fnErr }}\n\
+         }}\n"
+    );
+    let empty = Log::Answers(Vec::new());
+    let replayed = replay(&Pass {
+        dir: Some(root_dir.path()),
+        reader: Some(reader),
+        ..pass(&root_text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    let single_file =
+        ran("try { brief('prompts/fix.md', { a: 1 }) } catch (e) { return e.message }");
+
+    let End::Returned(Value::Object(got)) = &replayed.end else {
+        panic!("expected returned object, got {:?}", replayed.end);
+    };
+    let fn_err = got
+        .get("fnErr")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(
+        (
+            got.get("withData"),
+            got.get("omitted"),
+            got.get("explicitUndef"),
+            got.get("withNull"),
+            got.get("viaHelper"),
+            got.get("fromChild"),
+            fn_err.contains("brief"),
+            single_file,
+        ),
+        (
+            Some(&json!(
+                "Fix it.\n\n{\n  \"a\": 1,\n  \"b\": [\n    2\n  ]\n}"
+            )),
+            Some(&json!("Fix it.")),
+            Some(&json!("Fix it.")),
+            Some(&json!("Fix it.\n\nnull")),
+            Some(&json!("Fix it.\n\n{\n  \"ok\": true\n}")),
+            Some(&json!("Child fix.\n\n{\n  \"from\": \"child\"\n}")),
+            true,
+            returned(json!(
+                "a workflow that is one file has no directory for `file` to read"
+            )),
+        ),
+        "fn_err={fn_err:?}"
+    );
+}
+
+#[test]
+fn shell_json_replays_shell_logs_parses_stdout_and_fails_invalid_on_bad_json() {
+    let ok_json = result(json!({
+        "code": 0,
+        "stdout": "  {\"ok\":true,\"n\":3}\n",
+        "output": "/tmp/ok.log",
+    }));
+    let bad_json = result(json!({
+        "code": 0,
+        "stdout": "{truncated",
+        "output": "/tmp/bad.log",
+    }));
+    let two_values = result(json!({
+        "code": 0,
+        "stdout": "{\"a\":1}{\"b\":2}",
+        "output": "/tmp/two.log",
+    }));
+
+    // A log recorded by `shell(o)` replays under `shell.json(o)` with no `replay` halt.
+    let plain_body = "return await shell({ command: 'echo ok' })";
+    let json_body = "return await shell.json({ command: 'echo ok' })";
+    let log_from_shell = recorded(plain_body, vec![ok_json.clone()]);
+    let replayed_under_json = replay(&pass(&script(json_body), &Log::Recorded(log_from_shell)))
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    // Non-JSON stdout caught inside the script has exactly Failure's fields and no extras.
+    let caught_bad = answered(
+        "try { await shell.json({ command: 'echo bad' }) }\n\
+         catch (e) {\n\
+           return {\n\
+             isError: e instanceof Error,\n\
+             keys: Object.keys(e).sort(),\n\
+             block: e.block,\n\
+             cause: e.cause,\n\
+             step: e.step,\n\
+             code: e.code,\n\
+             stdout: e.stdout,\n\
+             output: e.output,\n\
+             reason: e.reason,\n\
+           }\n\
+         }",
+        vec![bad_json.clone()],
+    );
+
+    // Uncaught non-JSON stdout ends End::Failed at that step, so `first_to_run` names it.
+    let uncaught_body =
+        "await shell({ command: 'first' })\nreturn await shell.json({ command: 'second' })";
+    let uncaught_log = recorded(uncaught_body, vec![ok_json.clone(), bad_json]);
+    let uncaught = replay(&pass(
+        &script(uncaught_body),
+        &Log::Recorded(uncaught_log.clone()),
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let resume_step = first(uncaught_body, uncaught_log, &[]);
+
+    // Two JSON values in stdout fail invalid (the whole stdout must be one JSON value).
+    let trailing = answered(
+        "return await shell.json({ command: 'echo two' })",
+        vec![two_values],
+    );
+
+    // Nonzero exit fails `exit` just like `shell`.
+    let nonzero = answered(
+        "return await shell.json({ command: 'false' })",
+        vec![exit(7)],
+    );
+
+    // In a called body, `shell.json` carries that body's parent.
+    let child_text = format!(
+        "{META}export default async function () {{ return await shell.json({{ command: 'in-child' }}) }}\n"
+    );
+    let reader: Rc<Reader> = Rc::new(move |_: &Calling<'_>| {
+        Ok(Called {
+            name: "child.js".to_owned(),
+            text: child_text.clone(),
+            dir: None,
+        })
+    });
+    let nested_log = Log::Recorded(vec![line(2, "in-child", ok_json)]);
+    let nested_text = script("return await workflow({ source: 'name', value: 'child' })");
+    let nested = replay(&Pass {
+        reader: Some(reader),
+        ..pass(&nested_text, &nested_log)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    let bad_summary = match &caught_bad.end {
+        End::Returned(Value::Object(fields)) => {
+            let reason = fields
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            Ok((
+                fields.get("isError").cloned(),
+                fields.get("keys").cloned(),
+                fields.get("block").cloned(),
+                fields.get("cause").cloned(),
+                fields.get("step").cloned(),
+                fields.get("code").cloned(),
+                fields.get("stdout").cloned(),
+                fields.get("output").cloned(),
+                reason.contains("/tmp/bad.log") && reason.contains("Expected property name"),
+            ))
+        }
+        other => Err(format!("{other:?}")),
+    };
+    let uncaught_check = match &uncaught.end {
+        End::Failed(failure) => Ok((
+            failure.block,
+            failure.cause,
+            failure.step,
+            failure.code,
+            failure.stdout.as_deref(),
+            failure.output.as_deref(),
+            failure.handle.as_deref(),
+            failure.reason.contains("/tmp/bad.log"),
+        )),
+        other => Err(format!("{other:?}")),
+    };
+    let trailing_is_invalid = matches!(
+        &trailing.end,
+        End::Failed(failure)
+            if failure.block == Some(BlockName::Shell)
+                && failure.cause == Cause::Invalid
+                && failure.step == Some(1)
+                && failure.output.as_deref() == Some("/tmp/two.log")
+    );
+    let nonzero_is_exit = matches!(
+        &nonzero.end,
+        End::Failed(failure)
+            if failure.block == Some(BlockName::Shell)
+                && failure.cause == Cause::Exit
+                && failure.code == Some(7)
+                && failure.step == Some(1)
+    );
+
+    assert_eq!(
+        (
+            replayed_under_json.end,
+            bad_summary,
+            uncaught_check,
+            resume_step,
+            trailing_is_invalid,
+            nonzero_is_exit,
+            made(&nested),
+            nested.end,
+        ),
+        (
+            returned(json!({ "ok": true, "n": 3 })),
+            Ok((
+                Some(json!(true)),
+                Some(json!([
+                    "block", "cause", "code", "output", "reason", "stdout", "step"
+                ])),
+                Some(json!("shell")),
+                Some(json!("invalid")),
+                Some(json!(1)),
+                Some(json!(0)),
+                Some(json!("{truncated")),
+                Some(json!("/tmp/bad.log")),
+                true,
+            )),
+            Ok((
+                Some(BlockName::Shell),
+                Cause::Invalid,
+                Some(2),
+                Some(0),
+                Some("{truncated"),
+                Some("/tmp/bad.log"),
+                None,
+                true,
+            )),
+            Some(2),
+            true,
+            true,
+            vec![
+                (1, BlockName::Workflow, None),
+                (2, BlockName::Shell, Some(1)),
+            ],
+            returned(json!({ "ok": true, "n": 3 })),
+        ),
+        "caught_bad={:?}, trailing={:?}, nonzero={:?}",
+        caught_bad.end,
+        trailing.end,
+        nonzero.end,
+    );
+}
+
+#[test]
+fn describe_formats_failures_errors_and_primitives_without_making_a_call() {
+    let shell_failure = answered(
+        "try { await shell({ command: 'false' }) }\n\
+         catch (failure) {\n\
+           const d = describe(failure)\n\
+           return { described: d, hasStdout: Object.prototype.hasOwnProperty.call(d, 'stdout') }\n\
+         }",
+        vec![exit(2)],
+    );
+    let pure = answered(
+        "const err = new Error('boom')\n\
+         err.stdout = 'huge'\n\
+         err.output = '/tmp/err.log'\n\
+         return {\n\
+           plainError: describe(new Error('plain')),\n\
+           errorWithFields: describe(err),\n\
+           keepsReason: describe({ reason: 'kept', message: 'ignored', stdout: 'drop', output: '/log' }),\n\
+           text: describe('went wrong'),\n\
+           nil: describe(null),\n\
+           undef: describe(undefined),\n\
+           num: describe(42),\n\
+         }",
+        Vec::new(),
+    );
+    assert_eq!(
+        (shell_failure.end, pure.calls.len(), pure.end),
+        (
+            returned(json!({
+                "described": {
+                    "block": "shell",
+                    "cause": "exit",
+                    "reason": "the command exited 2",
+                    "step": 1,
+                    "code": 2,
+                    "output": "/tmp/gate.log",
+                },
+                "hasStdout": false,
+            })),
+            0,
+            returned(json!({
+                "plainError": { "reason": "plain" },
+                "errorWithFields": { "output": "/tmp/err.log", "reason": "boom" },
+                "keepsReason": { "reason": "kept", "message": "ignored", "output": "/log" },
+                "text": { "reason": "went wrong" },
+                "nil": { "reason": "null" },
+                "undef": { "reason": "undefined" },
+                "num": { "reason": "42" },
+            })),
+        )
     );
 }
 
