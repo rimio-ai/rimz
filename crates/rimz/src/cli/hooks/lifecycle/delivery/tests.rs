@@ -151,6 +151,7 @@ fn idle_stop_turn(
         with_frame_env(&frame, attempt, || {
             super::super::handle_lifecycle_frame(
                 &workspace,
+                &frame.cwd,
                 &store,
                 agent,
                 &mut decoded,
@@ -292,6 +293,7 @@ fn failed_idle_stop_withdrawal_keeps_the_rest_of_the_frame() {
     let handled = with_frame_env(&frame, FrameAttempt::First, || {
         super::super::handle_lifecycle_frame(
             &workspace,
+            &frame.cwd,
             &store,
             agent,
             &mut decoded,
@@ -1029,6 +1031,7 @@ fn in_turn_compaction_close_with_prompt_delivers_tail_acknowledges_command_and_w
         with_frame_env(&frame, FrameAttempt::First, || {
             super::super::handle_lifecycle_frame(
                 &workspace,
+                &frame.cwd,
                 &store,
                 agent,
                 &mut decoded,
@@ -1137,6 +1140,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
         with_frame_env(&frame, FrameAttempt::First, || {
             super::super::handle_lifecycle_frame(
                 &workspace,
+                &frame.cwd,
                 store,
                 agent,
                 &mut decoded,
@@ -1908,6 +1912,7 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
         with_frame_env(&frame, FrameAttempt::First, || {
             super::super::handle_lifecycle_frame(
                 &workspace,
+                &frame.cwd,
                 &store,
                 agent,
                 &mut decoded,

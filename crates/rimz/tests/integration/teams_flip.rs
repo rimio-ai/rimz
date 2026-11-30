@@ -1833,8 +1833,8 @@ impl Fixture {
     }
 
     /// One hook's stdout; `runtime_env` feeds it as a launch stamped with the runtime switch
-    /// does, from the provider's current directory, and waits for the drainer's reply, so load
-    /// cannot turn the reply neutral.
+    /// does, from the provider's current directory, with a long reply wait so load cannot turn
+    /// a drainer stage-notice reply neutral.
     fn feed(
         &self,
         role: &str,
@@ -1846,7 +1846,7 @@ impl Fixture {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn feed_from(
+    fn feed_with_seat(
         &self,
         source: &str,
         name: &str,
@@ -1854,6 +1854,8 @@ impl Fixture {
         event: &str,
         pane: Option<&str>,
         runtime_env: Option<&Path>,
+        seat: Option<(&str, &str)>,
+        payload_cwd: Option<&Path>,
         prompt: &str,
     ) -> String {
         let mut command = self.command();
@@ -1862,6 +1864,11 @@ impl Fixture {
                 .env(rimz::harness::launch::ENV_RUNTIME_ENV, "1")
                 .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "30000")
                 .current_dir(cwd);
+        }
+        if let Some((team, role)) = seat {
+            command
+                .env(rimz::harness::launch::ENV_TEAM, team)
+                .env(rimz::harness::launch::ENV_AGENT_ROLE, role);
         }
         command
             .args(["hooks", "feed", "--source", source])
@@ -1880,7 +1887,7 @@ impl Fixture {
                 &json!({
                     "hook_event_name": event,
                     "session_id": session,
-                    "cwd": runtime_env.unwrap_or(&self.env.project_root),
+                    "cwd": payload_cwd.or(runtime_env).unwrap_or(&self.env.project_root),
                     "worktree_branch": "feature-team",
                     "prompt": prompt
                 })
@@ -1890,6 +1897,30 @@ impl Fixture {
             .unwrap();
         self.env.drain_hooks();
         success(output)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn feed_from(
+        &self,
+        source: &str,
+        name: &str,
+        session: &str,
+        event: &str,
+        pane: Option<&str>,
+        runtime_env: Option<&Path>,
+        prompt: &str,
+    ) -> String {
+        self.feed_with_seat(
+            source,
+            name,
+            session,
+            event,
+            pane,
+            runtime_env,
+            None,
+            None,
+            prompt,
+        )
     }
 
     /// Seed a `kind` member of `role` whose session `sess-<role>` registered and then ended,
@@ -2587,18 +2618,31 @@ fn prompt_submit_lists_a_memory_file_written_after_launch_once() {
     let fixture = Fixture::new();
     fixture.seed("coder", None);
     fixture.hook("coder", "SessionStart", None);
+    fixture.seed("reviewer", None);
+    fixture.hook("reviewer", "SessionStart", None);
     std::fs::write(
         fixture.env.project_root.join(".rimz/team/plan-notes.md"),
         "plan\n",
     )
     .unwrap();
     assert_eq!(
-        fixture.feed("coder", "UserPromptSubmit", None, None),
+        fixture.feed_with_seat(
+            "claude",
+            "coder",
+            "coder",
+            "UserPromptSubmit",
+            None,
+            None,
+            Some(("forge", "coder")),
+            None,
+            "work",
+        ),
         "",
         "a launch without the switch"
     );
     let below = fixture.env.project_root.join("crates");
     std::fs::create_dir(&below).unwrap();
+    let foreign_cwd = tempfile::tempdir().unwrap();
     for args in [
         &["init", "-q", "-b", "main"][..],
         &["commit", "-q", "--allow-empty", "-m", "initial"],
@@ -2612,27 +2656,411 @@ fn prompt_submit_lists_a_memory_file_written_after_launch_once() {
             .unwrap();
         assert!(status.success());
     }
-    let reply: serde_json::Value =
-        serde_json::from_str(&fixture.feed("coder", "UserPromptSubmit", None, Some(&below)))
-            .unwrap();
+    // Leader (`coder`) sampled from a subdirectory with the team link at the worktree root
+    // and an unrelated payload cwd: git and the team-link walk ignore payload cwd.
+    let reply: serde_json::Value = serde_json::from_str(&fixture.feed_with_seat(
+        "claude",
+        "coder",
+        "coder",
+        "UserPromptSubmit",
+        None,
+        Some(&below),
+        Some(("forge", "coder")),
+        Some(foreign_cwd.path()),
+        "work",
+    ))
+    .unwrap();
     let reply = &reply["hookSpecificOutput"];
     assert_eq!(reply["hookEventName"], "UserPromptSubmit");
     let context = reply["additionalContext"].as_str().unwrap();
     assert!(
         context.starts_with(
-            "<system_reminder>\n### Environment\n\nSampled as this prompt was submitted.\n\n```\n$ ls .rimz/team/*.md\nplan-notes.md\n```"
+            "<system_reminder>\n### Environment\n\nSampled as this prompt was submitted.\n\n```\n$ ls .rimz/team/*.md\nplan-notes.md\n```\n\nThere is no board yet: `.rimz/team/blackboard.md` does not exist. As leader, you open it on this turn by recording the Goal and then flipping to the first stage.\n\n```\n$ git status --short --branch\n## "
         ),
-        "{context}"
-    );
-    assert!(
-        context.contains("$ git status --short --branch\n## "),
         "{context}"
     );
     assert!(context.ends_with("</system_reminder>"), "{context}");
     assert_eq!(
-        fixture.feed("coder", "UserPromptSubmit", None, Some(&below)),
+        fixture.feed_with_seat(
+            "claude",
+            "coder",
+            "coder",
+            "UserPromptSubmit",
+            None,
+            Some(&below),
+            Some(("forge", "coder")),
+            Some(foreign_cwd.path()),
+            "work",
+        ),
         "",
         "the second prompt of the same conversation"
+    );
+
+    // Non-leader seat (`reviewer`) gets the member wording when no board exists.
+    let member_reply: serde_json::Value = serde_json::from_str(&fixture.feed_with_seat(
+        "claude",
+        "reviewer",
+        "reviewer",
+        "UserPromptSubmit",
+        None,
+        Some(&below),
+        Some(("forge", "reviewer")),
+        Some(foreign_cwd.path()),
+        "work",
+    ))
+    .unwrap();
+    let member_context = member_reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        member_context.contains(
+            "```\n$ ls .rimz/team/*.md\nplan-notes.md\n```\n\nThere is no board yet; the leader has not opened it.\n\n```\n$ git status --short --branch\n"
+        ),
+        "{member_context}"
+    );
+
+    // A non-team launch (such as a `rimz subagents` child, whose launch clears RIMZ_TEAM)
+    // gets the git fence and no team listing or board-missing paragraph.
+    let solo_reply: serde_json::Value = serde_json::from_str(&fixture.feed_with_seat(
+        "claude",
+        "helper",
+        "helper-sess",
+        "UserPromptSubmit",
+        None,
+        Some(&below),
+        None,
+        Some(foreign_cwd.path()),
+        "work",
+    ))
+    .unwrap();
+    let solo_context = solo_reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        !solo_context.contains("$ ls .rimz/team/*.md"),
+        "{solo_context}"
+    );
+    assert!(
+        !solo_context.contains("There is no board yet"),
+        "{solo_context}"
+    );
+    assert!(
+        solo_context.contains("$ git status --short --branch\n## "),
+        "{solo_context}"
+    );
+
+    // A later stage notice for the leader arrives through the drainer with the same
+    // listing and leader board-missing paragraph from the shared renderer.
+    let seat = rimz::testkit::agent_state("claude", "coder", jiff::Timestamp::now());
+    let notice = rimz::store::message::MessageRecord::new(
+        fixture.env.workspace_id.clone(),
+        &seat,
+        "Build is yours.".into(),
+        DeliveryGate::Done,
+    )
+    .with_sender(MessageSender::Harness {
+        notice: HarnessNotice::Stage,
+    });
+    fixture
+        .env
+        .store()
+        .queue_message(&notice, "teams-flip-test")
+        .unwrap();
+    fixture
+        .env
+        .store()
+        .record_sent_batch(std::slice::from_ref(&notice), "teams-flip-test")
+        .unwrap();
+    let stage_reply: serde_json::Value = serde_json::from_str(&fixture.feed_with_seat(
+        "claude",
+        "coder",
+        "coder",
+        "UserPromptSubmit",
+        None,
+        Some(&below),
+        Some(("forge", "coder")),
+        Some(foreign_cwd.path()),
+        "Type: STAGE\nFrom: @rimz\nContent:\nBuild is yours.",
+    ))
+    .unwrap();
+    let stage_context = stage_reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        stage_context.contains(
+            "```\n$ ls .rimz/team/*.md\nplan-notes.md\n```\n\nThere is no board yet: `.rimz/team/blackboard.md` does not exist. As leader, you open it on this turn by recording the Goal and then flipping to the first stage.\n\n```\n$ git status --short --branch\n"
+        ),
+        "{stage_context}"
+    );
+}
+
+#[test]
+fn subdirectory_team_link_drives_prompt_env_listing_and_board_note() {
+    let fixture = Fixture::new();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "initial"],
+    ] {
+        let status = Command::new("git")
+            .current_dir(&fixture.env.project_root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    fixture.seed("coder", None);
+    fixture.hook("coder", "SessionStart", None);
+    // Drop the root team link after `seed` (which re-registers project_root) so only the
+    // subdirectory link will exist.
+    std::fs::remove_file(fixture.env.project_root.join(".rimz/team")).unwrap();
+    assert!(!fixture.env.project_root.join(".rimz/team").exists());
+    let sub = fixture.env.project_root.join("crates/worker");
+    let deep = sub.join("src");
+    std::fs::create_dir_all(&deep).unwrap();
+    let foreign_cwd = tempfile::tempdir().unwrap();
+
+    let extract = |raw: &str| {
+        let reply: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["hookEventName"],
+            "UserPromptSubmit"
+        );
+        reply["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // Absent `.rimz/team`: listing shows `(no such files)` with no board-missing paragraph.
+    let no_link = extract(&fixture.feed_with_seat(
+        "claude",
+        "coder",
+        "sess-no-link",
+        "UserPromptSubmit",
+        None,
+        Some(&deep),
+        Some(("forge", "coder")),
+        Some(foreign_cwd.path()),
+        "work",
+    ));
+    assert!(
+        no_link.contains("```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\n```\n$ git status --short --branch\n"),
+        "{no_link}"
+    );
+    assert!(!no_link.contains("There is no board yet"), "{no_link}");
+
+    // Register the team's archive link in the subdirectory, with no board yet.
+    fixture.register(&sub);
+    let sub_empty_leader = extract(&fixture.feed_with_seat(
+        "claude",
+        "coder",
+        "sess-sub-empty-leader",
+        "UserPromptSubmit",
+        None,
+        Some(&deep),
+        Some(("forge", "coder")),
+        Some(foreign_cwd.path()),
+        "work",
+    ));
+    assert!(
+        sub_empty_leader.contains(
+            "```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\nThere is no board yet: `.rimz/team/blackboard.md` does not exist. As leader, you open it on this turn by recording the Goal and then flipping to the first stage.\n\n```\n$ git status --short --branch\n"
+        ),
+        "{sub_empty_leader}"
+    );
+
+    // With a board in the subdirectory link, the frontend lists it and omits the paragraph.
+    std::fs::write(sub.join(".rimz/team/blackboard.md"), BOARD).unwrap();
+    let sub_board_leader = extract(&fixture.feed_with_seat(
+        "claude",
+        "coder",
+        "coder",
+        "UserPromptSubmit",
+        None,
+        Some(&deep),
+        Some(("forge", "coder")),
+        Some(foreign_cwd.path()),
+        "work",
+    ));
+    assert!(
+        sub_board_leader.contains(
+            "```\n$ ls .rimz/team/*.md\nblackboard.md\n```\n\n```\n$ git status --short --branch\n"
+        ),
+        "{sub_board_leader}"
+    );
+    assert!(
+        !sub_board_leader.contains("There is no board yet"),
+        "{sub_board_leader}"
+    );
+
+    // A later stage notice for the same conversation arrives through the drainer and scans the
+    // same subdirectory link.
+    let queue_stage = |body: &str| {
+        let seat = rimz::testkit::agent_state("claude", "coder", jiff::Timestamp::now());
+        let notice = rimz::store::message::MessageRecord::new(
+            fixture.env.workspace_id.clone(),
+            &seat,
+            body.into(),
+            DeliveryGate::Done,
+        )
+        .with_sender(MessageSender::Harness {
+            notice: HarnessNotice::Stage,
+        });
+        fixture
+            .env
+            .store()
+            .queue_message(&notice, "teams-flip-test")
+            .unwrap();
+        fixture
+            .env
+            .store()
+            .record_sent_batch(std::slice::from_ref(&notice), "teams-flip-test")
+            .unwrap();
+    };
+    queue_stage("Build is yours.");
+    let stage_with_board = extract(&fixture.feed_with_seat(
+        "claude",
+        "coder",
+        "coder",
+        "UserPromptSubmit",
+        None,
+        Some(&deep),
+        Some(("forge", "coder")),
+        Some(foreign_cwd.path()),
+        "Type: STAGE\nFrom: @rimz\nContent:\nBuild is yours.",
+    ));
+    assert!(
+        stage_with_board.contains(
+            "```\n$ ls .rimz/team/*.md\nblackboard.md\n```\n\n```\n$ git status --short --branch\n"
+        ),
+        "{stage_with_board}"
+    );
+    assert!(
+        !stage_with_board.contains("There is no board yet"),
+        "{stage_with_board}"
+    );
+
+    // Removing the board while keeping the subdirectory link restores the leader paragraph on
+    // a stage notice too.
+    std::fs::remove_file(sub.join(".rimz/team/blackboard.md")).unwrap();
+    queue_stage("Re-open the board.");
+    let stage_without_board = extract(&fixture.feed_with_seat(
+        "claude",
+        "coder",
+        "coder",
+        "UserPromptSubmit",
+        None,
+        Some(&deep),
+        Some(("forge", "coder")),
+        Some(foreign_cwd.path()),
+        "Type: STAGE\nFrom: @rimz\nContent:\nRe-open the board.",
+    ));
+    assert!(
+        stage_without_board.contains(
+            "```\n$ ls .rimz/team/*.md\n(no such files)\n```\n\nThere is no board yet: `.rimz/team/blackboard.md` does not exist. As leader, you open it on this turn by recording the Goal and then flipping to the first stage.\n\n```\n$ git status --short --branch\n"
+        ),
+        "{stage_without_board}"
+    );
+}
+
+#[test]
+fn slow_git_drops_git_fence_and_keeps_team_listing_and_board_paragraph() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.env.project_root.join(".rimz/team/plan-notes.md"),
+        "plan\n",
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "initial"],
+    ] {
+        let status = Command::new("git")
+            .current_dir(&fixture.env.project_root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let real_git = Command::new("which")
+        .arg("git")
+        .output()
+        .expect("locate real git");
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout).unwrap();
+    let real_git = real_git.trim();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let fake_git = bin_dir.path().join("git");
+    std::fs::write(
+        &fake_git,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"status\" ]; then\n    sleep 30\n    exit 0\n  fi\ndone\nexec '{real_git}' \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Unanswered drainer socket ensures the frontend produces the reply itself.
+    let store = fixture.env.store();
+    let _lifetime =
+        rimz::disk::lock::WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock())
+            .unwrap();
+    let _socket =
+        std::os::unix::net::UnixListener::bind(store.runtime_paths().hook_drainer_socket_path())
+            .unwrap();
+
+    let mut command = fixture.command();
+    command
+        .args(["hooks", "feed", "--source", "claude"])
+        .env("PATH", crate::common::path_with_front(bin_dir.path()))
+        .env(rimz::harness::launch::ENV_RUNTIME_ENV, "1")
+        .env(rimz::harness::launch::ENV_TEAM, "forge")
+        .env(rimz::harness::launch::ENV_AGENT_ROLE, "coder")
+        .env(rimz::harness::launch::ENV_AGENT_NAME, "coder")
+        .env("RIMZ_AGENT_PID", fixture.env.agent_owner_pid().to_string())
+        .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "30000")
+        .current_dir(&fixture.env.project_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let started = Instant::now();
+    let output = fixture
+        .env
+        .spawn_payload(
+            command,
+            &json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "slow-git-leader",
+                "prompt": "open the board"
+            })
+            .to_string(),
+        )
+        .wait_with_output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "slow git must time out at GIT_DEADLINE (1 s), took {elapsed:?}"
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "slow git must keep listing and board-missing paragraph: {err}; stdout={:?}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    });
+    let context = reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        context,
+        "<system_reminder>\n### Environment\n\nSampled as this prompt was submitted.\n\n```\n$ ls .rimz/team/*.md\nplan-notes.md\n```\n\nThere is no board yet: `.rimz/team/blackboard.md` does not exist. As leader, you open it on this turn by recording the Goal and then flipping to the first stage.\n</system_reminder>"
     );
 }
 

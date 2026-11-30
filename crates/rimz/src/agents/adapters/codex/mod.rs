@@ -916,6 +916,11 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
         )
     }
 
+    fn may_start_side_conversation(&self, event_name: &str, payload: &Value) -> bool {
+        event_name == "SessionStart"
+            && CodexHook::parse(event_name, payload).is_side_conversation_start()
+    }
+
     fn decode_hook(
         &self,
         event_name: &str,
@@ -1019,15 +1024,12 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
                 // Only an ephemeral fork starts with a null payload path; a
                 // persistent fork's path may still be flushing, so it also
                 // needs the payload null before it is quarantined for good.
-                observation.origin = if observation.transcript_path.is_none()
-                    && matches!(&hook, CodexHook::SessionStart(start)
-                        if start.source == SessionSource::Fork
-                            && start.common.transcript_path.as_deref().is_none_or(str::is_empty))
-                {
-                    Some(SessionOrigin::SideConversation)
-                } else {
-                    session_origin(agent_id.as_str(), login_env)
-                };
+                observation.origin =
+                    if observation.transcript_path.is_none() && hook.is_side_conversation_start() {
+                        Some(SessionOrigin::SideConversation)
+                    } else {
+                        session_origin(agent_id.as_str(), login_env)
+                    };
                 if compact_continuation {
                     observation.compacted_from = session_forked_from(agent_id.as_str(), login_env);
                 }
@@ -2273,6 +2275,15 @@ impl CodexHook {
             "Interrupt" => Self::Interrupt,
             _ => Self::Other,
         }
+    }
+
+    fn is_side_conversation_start(&self) -> bool {
+        matches!(
+            self,
+            Self::SessionStart(start)
+                if start.source == SessionSource::Fork
+                    && start.common.transcript_path.as_deref().is_none_or(str::is_empty)
+        )
     }
 
     fn child(&self) -> Option<CodexChild<'_>> {

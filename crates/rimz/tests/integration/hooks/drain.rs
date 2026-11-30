@@ -995,9 +995,27 @@ fn prompt_receipt_does_not_wait_for_a_later_frame() {
     let later_socket = store.runtime_paths().sock_dir.join("later-apply.sock");
     let first_barrier = UnixListener::bind(&first_socket).unwrap();
     let _later_barrier = UnixListener::bind(&later_socket).unwrap();
+    let seat = rimz::testkit::agent_state("claude", "drain-session", Timestamp::now());
+    let notice = rimz::store::message::MessageRecord::new(
+        env.workspace_id.clone(),
+        &seat,
+        "Review is yours.".into(),
+        rimz::store::message::DeliveryGate::Done,
+    )
+    .with_sender(rimz::store::message::MessageSender::Harness {
+        notice: rimz::store::message::HarnessNotice::Stage,
+    });
+    store.queue_message(&notice, "drain-test").unwrap();
+    store
+        .record_sent_batch(std::slice::from_ref(&notice), "drain-test")
+        .unwrap();
     let mut prompt = stop_frame(&env);
     prompt.event = Some("UserPromptSubmit".into());
-    prompt.payload = json!({"session_id": "drain-session", "prompt": "work on this"}).to_string();
+    prompt.payload = json!({
+        "session_id": "drain-session",
+        "prompt": "Type: STAGE\nFrom: @rimz\nContent:\nReview is yours."
+    })
+    .to_string();
     prompt.env.insert("RIMZ_RUNTIME_ENV".into(), "1".into());
     prompt.env.insert(
         "RIMZ_TEST_HOOK_APPLY".into(),
@@ -1019,7 +1037,7 @@ fn prompt_receipt_does_not_wait_for_a_later_frame() {
     );
     let mut request =
         UnixStream::connect(store.runtime_paths().hook_drainer_socket_path()).unwrap();
-    // The apply includes the git enrichment, budgeted 2 s; stay below the
+    // The apply includes the git enrichment, budgeted 1 s; stay below the
     // later barrier's 10 s release timeout so that frame is blocked throughout.
     request
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -3032,6 +3050,8 @@ fn stop_appends_one_frame_and_the_drainer_derives_the_lifecycle_event() {
 
 #[test]
 fn user_prompt_submit_reply_arrives_through_the_drainer() {
+    use rimz::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
+
     for source in ["claude", "codex"] {
         let env = Env::new();
         crate::common::git::init_repo(&env.project_root);
@@ -3045,27 +3065,67 @@ fn user_prompt_submit_reply_arrives_through_the_drainer() {
             .spawn()
             .unwrap();
         let _lease = drainer_connection(&store, Some(&mut drainer));
-        let mut command = env.hook_command(source);
-        command
-            .env("RIMZ_RUNTIME_ENV", "1")
-            .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "30000");
-        let output = env.spawn_payload(command, &json!({
-            "hook_event_name": "UserPromptSubmit", "session_id": "reply-root", "prompt": "question"
-        }).to_string()).wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let feed = |prompt: &str| {
+            let mut command = env.hook_command(source);
+            command
+                .env("RIMZ_RUNTIME_ENV", "1")
+                .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "30000");
+            let output = env
+                .spawn_payload(
+                    command,
+                    &json!({
+                        "hook_event_name": "UserPromptSubmit",
+                        "session_id": "reply-root",
+                        "prompt": prompt
+                    })
+                    .to_string(),
+                )
+                .wait_with_output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+
+        let first: Value = serde_json::from_str(&feed("question")).unwrap();
         assert!(
-            reply["hookSpecificOutput"]["additionalContext"]
+            first["hookSpecificOutput"]["additionalContext"]
                 .as_str()
                 .unwrap()
                 .contains("$ git status --short --branch")
+        );
+        assert_eq!(feed("follow up"), "", "second plain prompt gets no block");
+
+        let seat = rimz::testkit::agent_state(source, "reply-root", Timestamp::now());
+        let notice = MessageRecord::new(
+            env.workspace_id.clone(),
+            &seat,
+            "Review is yours.".into(),
+            DeliveryGate::Done,
+        )
+        .with_sender(MessageSender::Harness {
+            notice: HarnessNotice::Stage,
+        });
+        store.queue_message(&notice, "drain-test").unwrap();
+        store
+            .record_sent_batch(std::slice::from_ref(&notice), "drain-test")
+            .unwrap();
+        let staged: Value = serde_json::from_str(&feed(
+            "Type: STAGE\nFrom: @rimz\nContent:\nReview is yours.",
+        ))
+        .unwrap();
+        assert!(
+            staged["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .contains("$ git status --short --branch"),
+            "later stage notice arrives through the drainer: {staged}"
         );
         assert!(
             env.store()
                 .runtime_paths()
                 .hook_drainer_socket_path()
                 .exists(),
-            "the reply must come from the elected drainer"
+            "the stage-notice reply must come from the elected drainer"
         );
         assert!(
             env.read_events()
@@ -3094,29 +3154,299 @@ fn user_prompt_submit_reply_arrives_through_the_drainer() {
 }
 
 #[test]
-fn user_prompt_submit_reply_is_neutral_when_the_drainer_is_late() {
+fn first_user_prompt_submit_replies_from_frontend_when_the_drainer_is_late() {
+    for source in ["claude", "codex"] {
+        let env = Env::new();
+        crate::common::git::init_repo(&env.project_root);
+        env.record(&env.project_root);
+        let store = env.store();
+        let _lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(
+            store.runtime_paths().hook_drainer_socket_path(),
+        )
+        .unwrap();
+
+        // First prompt replies from the hook frontend without waiting on the unanswered drainer,
+        // even with the reply wait overridden long.
+        let mut first = env.hook_command(source);
+        first
+            .env("RIMZ_RUNTIME_ENV", "1")
+            .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "30000");
+        let started = Instant::now();
+        let output = env
+            .spawn_payload(
+                first,
+                &json!({
+                    "hook_event_name": "UserPromptSubmit",
+                    "session_id": "late-root",
+                    "prompt": "question"
+                })
+                .to_string(),
+            )
+            .wait_with_output()
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(output.status.success(), "{source}: {output:?}");
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "{source}: first prompt must not spend the 30 s reply wait ({elapsed:?})"
+        );
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+            panic!(
+                "{source}: first prompt must carry Environment block even when drainer is late: {err}; stdout={:?}",
+                String::from_utf8_lossy(&output.stdout)
+            )
+        });
+        assert!(
+            reply["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .is_some_and(|context| context.contains("$ git status --short --branch")),
+            "{source}: {reply}"
+        );
+        assert!(env.read_events().is_empty());
+
+        // Second prompt of the same conversation waits on the drainer and stays neutral on miss.
+        let mut second = env.hook_command(source);
+        second
+            .env("RIMZ_RUNTIME_ENV", "1")
+            .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "100");
+        let second_out = env
+            .spawn_payload(
+                second,
+                &json!({
+                    "hook_event_name": "UserPromptSubmit",
+                    "session_id": "late-root",
+                    "prompt": "follow up"
+                })
+                .to_string(),
+            )
+            .wait_with_output()
+            .unwrap();
+        assert!(second_out.status.success(), "{source}: {second_out:?}");
+        assert!(
+            second_out.stdout.is_empty(),
+            "{source}: second prompt with late drainer stays neutral: {second_out:?}"
+        );
+        assert_eq!(
+            ingress::read_from_offset(store.paths(), 0).unwrap().0.len(),
+            2
+        );
+    }
+}
+
+#[test]
+fn first_prompt_with_stage_notice_replies_with_one_block() {
+    use rimz::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
+
     let env = Env::new();
     crate::common::git::init_repo(&env.project_root);
     env.record(&env.project_root);
     let store = env.store();
+    let mut drainer = drain_command(&env).spawn().unwrap();
+    let _lease = drainer_connection(&store, Some(&mut drainer));
+
+    let seat = rimz::testkit::agent_state("claude", "first-stage", Timestamp::now());
+    let notice = MessageRecord::new(
+        env.workspace_id.clone(),
+        &seat,
+        "Explore is yours.".into(),
+        DeliveryGate::Done,
+    )
+    .with_sender(MessageSender::Harness {
+        notice: HarnessNotice::Stage,
+    });
+    store.queue_message(&notice, "drain-test").unwrap();
+    store
+        .record_sent_batch(std::slice::from_ref(&notice), "drain-test")
+        .unwrap();
+
+    let mut command = env.hook_command("claude");
+    command
+        .env("RIMZ_RUNTIME_ENV", "1")
+        .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "30000");
+    let output = env
+        .spawn_payload(
+            command,
+            &json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "first-stage",
+                "prompt": "Type: STAGE\nFrom: @rimz\nContent:\nExplore is yours."
+            })
+            .to_string(),
+        )
+        .wait_with_output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let context = reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert_eq!(context.matches("<system_reminder>").count(), 1, "{context}");
+    assert_eq!(context.matches("### Environment").count(), 1, "{context}");
+
+    // Follow-up plain prompt gets no block because the first prompt spent the claim.
+    let mut second = env.hook_command("claude");
+    second
+        .env("RIMZ_RUNTIME_ENV", "1")
+        .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", "30000");
+    let second_out = env
+        .spawn_payload(
+            second,
+            &json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "first-stage",
+                "prompt": "plain follow-up"
+            })
+            .to_string(),
+        )
+        .wait_with_output()
+        .unwrap();
+    assert!(second_out.status.success(), "{second_out:?}");
+    assert!(second_out.stdout.is_empty(), "{second_out:?}");
+
+    let mut stop = drainer_connection(&store, Some(&mut drainer));
+    writeln!(stop, "{}", json!({"through": 0, "stop": true})).unwrap();
+    assert!(drainer.wait().unwrap().success());
+}
+
+#[test]
+fn frontend_runtime_env_respects_process_session_and_exclusions() {
+    let env = Env::new();
+    crate::common::git::init_repo(&env.project_root);
+    env.record(&env.project_root);
+    let store = env.store();
+    // Unanswered drainer socket guarantees every non-empty reply came from the frontend.
     let _lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
     let _socket =
         std::os::unix::net::UnixListener::bind(store.runtime_paths().hook_drainer_socket_path())
             .unwrap();
-    let mut command = env.hook_command("claude");
-    command.env("RIMZ_RUNTIME_ENV", "1");
-    let output = env.spawn_payload(command, &json!({
-        "hook_event_name": "UserPromptSubmit", "session_id": "late-root", "prompt": "question"
-    }).to_string()).wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        output.stdout.is_empty(),
-        "a late enrichment reply is neutral: {output:?}"
-    );
-    assert!(env.read_events().is_empty());
+
+    let feed = |source: &str, pid: u32, switch: bool, wait_ms: &str, payload: Value| {
+        let mut command = env.hook_command(source);
+        command
+            .env("RIMZ_AGENT_PID", pid.to_string())
+            .env("RIMZ_TEST_HOOK_REPLY_WAIT_MS", wait_ms);
+        if switch {
+            command.env("RIMZ_RUNTIME_ENV", "1");
+        }
+        let output = env
+            .spawn_payload(command, &payload.to_string())
+            .wait_with_output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let pid_a = env.agent_owner_pid();
+    // Unstamped launch gets no block.
     assert_eq!(
-        ingress::read_from_offset(store.paths(), 0).unwrap().0.len(),
-        1
+        feed(
+            "claude",
+            pid_a,
+            false,
+            "100",
+            json!({"hook_event_name": "UserPromptSubmit", "session_id": "sess-1", "prompt": "hi"})
+        ),
+        ""
+    );
+    // Native child gets no block and does not spend the root session's marker.
+    assert_eq!(
+        feed(
+            "claude",
+            pid_a,
+            true,
+            "100",
+            json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "sess-1",
+                "agent_id": "native-child",
+                "prompt": "hi"
+            })
+        ),
+        ""
+    );
+    // Root first prompt succeeds without waiting.
+    let first: Value = serde_json::from_str(&feed(
+        "claude",
+        pid_a,
+        true,
+        "30000",
+        json!({"hook_event_name": "UserPromptSubmit", "session_id": "sess-1", "prompt": "hi"}),
+    ))
+    .unwrap();
+    assert!(
+        first["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("$ git status --short --branch")
+    );
+    // New session id in the same process fires again.
+    let new_session: Value = serde_json::from_str(&feed(
+        "claude",
+        pid_a,
+        true,
+        "30000",
+        json!({"hook_event_name": "UserPromptSubmit", "session_id": "sess-2", "prompt": "hi"}),
+    ))
+    .unwrap();
+    assert!(
+        new_session["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("$ git status --short --branch")
+    );
+    // Same session id in a new provider process fires again.
+    let mut second_owner = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let new_process: Value = serde_json::from_str(&feed(
+        "claude",
+        second_owner.id(),
+        true,
+        "30000",
+        json!({"hook_event_name": "UserPromptSubmit", "session_id": "sess-1", "prompt": "hi"}),
+    ))
+    .unwrap();
+    let _ = second_owner.kill();
+    let _ = second_owner.wait();
+    assert!(
+        new_process["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("$ git status --short --branch")
+    );
+    // Codex side conversation spends its marker at fork SessionStart even with no drainer.
+    assert_eq!(
+        feed(
+            "codex",
+            pid_a,
+            true,
+            "100",
+            json!({
+                "hook_event_name": "SessionStart",
+                "session_id": "codex-side",
+                "source": "fork",
+                "transcript_path": null
+            })
+        ),
+        ""
+    );
+    assert_eq!(
+        feed(
+            "codex",
+            pid_a,
+            true,
+            "100",
+            json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "codex-side",
+                "transcript_path": null,
+                "prompt": "side question"
+            })
+        ),
+        "",
+        "codex side conversation must get no frontend block"
     );
 }
 

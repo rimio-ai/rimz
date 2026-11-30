@@ -1,12 +1,22 @@
-//! Prompt-submit Environment context for a launch stamped with the runtime switch.
+//! Stage-notice Environment context attached in the hook drainer for a launch stamped with the
+//! runtime switch.
+//!
+//! First-prompt Environment context is built directly by the hook frontend (`cli/hooks.rs`) so it
+//! never races the drainer's reply wait. The drainer attaches here only when a prompt carries a
+//! delivered stage notice, without touching the first-prompt claim marker. Both paths sample git
+//! state at the resolved worktree root and the team memory listing at
+//! `scratch::nearest_team_checkout` from the hook frame's working directory.
 
 use super::*;
-use rimz::harness::runtime_env::{PromptSubmit, sample};
+use rimz::harness::runtime_env::sample;
 use rimz::store::message::{HarnessNotice, MessageSender, PromptSection};
 
-/// Attach the sampled Environment block to a root agent's prompt-submit reply. Enrichment: every miss leaves the reply as it was.
+/// Attach the sampled Environment block to a root agent's stage-notice prompt-submit reply.
+/// Enrichment: every miss leaves the reply as it was.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn attach_runtime_env(
     workspace: &ResolvedWorkspace,
+    hook_cwd: &Path,
     store: &Store,
     agent: &AgentDefinition,
     decoded: &mut HookOutput,
@@ -15,7 +25,8 @@ pub(super) fn attach_runtime_env(
     ingress_owner: rimz::agents::HookIngressOwner,
 ) {
     let observation = &recorded.observation;
-    if !matches!(observation.signal, LifecycleSignal::TurnStarted { .. })
+    if !carries_stage_notice(sections)
+        || !matches!(observation.signal, LifecycleSignal::TurnStarted { .. })
         || observation.parent_agent_id.is_some()
         || ingress_owner.kind == rimz::pane::RuntimeOwnerKind::Daemon
     {
@@ -32,19 +43,10 @@ pub(super) fn attach_runtime_env(
     if switch.as_deref() != Some("1") {
         return;
     }
-    let team = agent_state(store, agent, session)
-        .filter(rimz::agents::AgentState::is_team_seat)
-        .and_then(|state| state.team);
-    let block = sample(&PromptSubmit {
-        workspace,
-        runtime: store.runtime_paths(),
-        kind: agent.spec().kind,
-        session: session.as_str(),
-        owner: observation.runtime_owner.as_ref(),
-        team: team.as_deref(),
-        stage_notice: carries_stage_notice(sections),
-    });
-    if let Some(block) = block {
+    let seat = agent_state(store, agent, session).filter(rimz::agents::AgentState::is_team_seat);
+    let team = seat.as_ref().and_then(|state| state.team.as_deref());
+    let role = seat.as_ref().and_then(|state| state.role.as_deref());
+    if let Some(block) = sample(workspace, hook_cwd, team, role) {
         agent.attach_prompt_context(decoded, &block);
     }
 }

@@ -172,6 +172,7 @@ fn apply_raised_frame(
         || {
             super::lifecycle::handle_lifecycle_frame(
                 &workspace,
+                &frame.cwd,
                 &scoped,
                 agent,
                 &mut decoded,
@@ -365,6 +366,7 @@ fn opencode_snapshot_frames_leave_edge_consumers_untouched_on_apply_and_replay()
                     || {
                         super::lifecycle::handle_lifecycle_frame(
                             &workspace,
+                            &frame.cwd,
                             &scoped,
                             agent,
                             &mut decoded,
@@ -1314,7 +1316,7 @@ fn sandbox_path_mapping_preserves_rebound_roots_and_maps_native_path_lists() {
 }
 
 #[test]
-fn runtime_env_context_reaches_the_first_root_prompt_of_each_session() {
+fn drainer_attaches_runtime_env_context_only_to_a_delivered_stage_notice() {
     use rimz::agents::HookReply;
     use rimz::harness::launch::ENV_RUNTIME_ENV;
 
@@ -1324,7 +1326,7 @@ fn runtime_env_context_reaches_the_first_root_prompt_of_each_session() {
                 "--exact",
                 concat!(
                     module_path!(),
-                    "::runtime_env_context_reaches_the_first_root_prompt_of_each_session"
+                    "::drainer_attaches_runtime_env_context_only_to_a_delivered_stage_notice"
                 )
                 .split_once("::")
                 .unwrap()
@@ -1402,18 +1404,29 @@ fn runtime_env_context_reaches_the_first_root_prompt_of_each_session() {
             }
         };
     use rimz::pane::RuntimeOwnerKind::{Agent, Daemon};
+    assert!(
+        super::check_first_prompt_claim(
+            &store,
+            adapter,
+            rimz::agents::HookIngressOwner {
+                pid: Some(std::process::id()),
+                kind: Daemon,
+            },
+            "UserPromptSubmit",
+            &serde_json::json!({"session_id": "daemon-owned", "prompt": "work"}),
+        )
+        .is_none(),
+        "a daemon-owned hook never claims a frontend Environment block"
+    );
     let feed = |session, native_child, owner| submit(session, "work", native_child, owner);
     assert_eq!(feed("daemon-owned", false, Daemon), None);
     assert_eq!(feed("root", true, Agent), None, "a native child's prompt");
-    let first = feed("root", false, Agent).expect("the first root prompt");
-    assert!(
-        first.starts_with(
-            "<system_reminder>\n### Environment\n\nSampled as this prompt was submitted.\n\n```\n$ git status --short --branch\n## main\n$ git log -5 --oneline\n"
-        ),
-        "{first}"
+    assert_eq!(
+        feed("root", false, Agent),
+        None,
+        "a plain first prompt is built in the hook frontend, never the drainer"
     );
-    assert_eq!(feed("root", false, Agent), None, "the same session again");
-    assert!(feed("resumed", false, Agent).is_some(), "a new session id");
+    assert_eq!(feed("resumed", false, Agent), None, "another plain prompt");
 
     use rimz::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
     let root = rimz::testkit::agent_state("claude", "root", jiff::Timestamp::now());
@@ -1435,15 +1448,26 @@ fn runtime_env_context_reaches_the_first_root_prompt_of_each_session() {
         "Type: STAGE\nFrom: @rimz\nContent:\nImplement is yours.",
         false,
         Agent,
-    );
+    )
+    .expect("a delivered stage notice");
     assert!(
         store.list_messages().unwrap().is_empty(),
         "the prompt confirmed the stage notice as delivered"
     );
-    assert_eq!(
-        staged.as_deref(),
-        Some(first.as_str()),
-        "a delivered stage notice"
+    assert!(
+        staged.starts_with(
+            "<system_reminder>\n### Environment\n\nSampled as this prompt was submitted.\n\n```\n$ git status --short --branch\n## main\n$ git log -5 --oneline\n"
+        ),
+        "{staged}"
+    );
+    assert!(
+        !store
+            .runtime_paths()
+            .root
+            .join("live")
+            .join("runtime-env")
+            .exists(),
+        "the drainer never creates or touches the first-prompt claim marker"
     );
     assert_eq!(feed("root", false, Agent), None, "the next plain prompt");
 }
@@ -7031,6 +7055,7 @@ fn an_antigravity_quota_stop_holds_a_detached_run_and_a_403_fails_it_on_apply_an
         with_frame_env(&frame, attempt, || {
             super::lifecycle::handle_lifecycle_frame(
                 &workspace,
+                &frame.cwd,
                 &scoped,
                 adapter,
                 &mut decoded,

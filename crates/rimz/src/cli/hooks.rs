@@ -49,8 +49,9 @@ use owner::{attach_agent_owner, attach_agent_pane, hook_agent_pid};
 use proctree::sibling_agent_pins;
 pub(super) const FOCUSED_PANE_BIND_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(1_000);
-/// How long Antigravity and prompt-context replies wait for the drainer before they return
-/// neutral on a miss. Cursor replies stay payload-only, here in the frontend.
+/// How long Antigravity and later prompt-context replies (for delivered stage notices)
+/// wait for the drainer before they return neutral on a miss. Cursor replies stay
+/// payload-only, and a first prompt's Environment block is built here in the frontend.
 const REPLY_WAIT: std::time::Duration = std::time::Duration::from_millis(1_200);
 const APPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Frames one stream apply child applies before it is closed: it bounds how long a child keeps
@@ -913,6 +914,7 @@ fn process_frame(
     };
     lifecycle::handle_lifecycle_frame(
         &workspace,
+        &frame.cwd,
         store,
         agent,
         &mut decoded,
@@ -1117,6 +1119,8 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         hook_pid: std::process::id(),
         env,
     };
+    let first_prompt =
+        check_first_prompt_claim(&store, agent, ingress_owner, &event_name, &payload);
     let unpinned_scoped = frame
         .env
         .get(rimz::config::Isolation::ENV)
@@ -1141,6 +1145,24 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
                 if inline != rimz::agents::HookReply::Silent {
                     reply = inline;
                 }
+                spend_side_conversation_claim(
+                    &store,
+                    agent,
+                    ingress_owner,
+                    &event_name,
+                    &payload,
+                    &frame.env,
+                );
+                if let Some(claim) = first_prompt {
+                    let block = (reply == rimz::agents::HookReply::Silent)
+                        .then(|| sample_frontend_runtime_env(&frame, &source))
+                        .flatten();
+                    if claim.spend()
+                        && let Some(block) = block
+                    {
+                        reply = attach_prompt_context_reply(agent, &event_name, &block);
+                    }
+                }
                 let context = attach_context(
                     &store,
                     agent,
@@ -1162,6 +1184,24 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         let lock = SharedAppendLock::acquire(&store.paths().hook_ingress_lock)?;
         ingress::append(store.paths(), &frame, &lock)?
     };
+    spend_side_conversation_claim(
+        &store,
+        agent,
+        ingress_owner,
+        &event_name,
+        &payload,
+        &frame.env,
+    );
+    if let Some(claim) = first_prompt {
+        nudge_or_drain(&store, sandbox_connection, through);
+        let block = sample_frontend_runtime_env(&frame, &source);
+        if claim.spend()
+            && let Some(block) = block
+        {
+            reply = attach_prompt_context_reply(agent, &event_name, &block);
+        }
+        return emit_reply(&reply);
+    }
     if agent.waits_for_hook_reply(&event_name) {
         let receipt = match sandbox_connection {
             Some(connection) => connection.reply(through, frame.event_id, reply_wait()),
@@ -1199,33 +1239,136 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
     if context != rimz::agents::HookReply::Silent {
         reply = context;
     }
+    nudge_or_drain(&store, sandbox_connection, through);
+    emit_reply(&reply)
+}
+
+fn nudge_or_drain(store: &Store, sandbox_connection: Option<hook_drain::Connection>, through: u64) {
     if let Some(connection) = sandbox_connection {
         if let Err(error) = connection.nudge(through) {
             debug!(%error, "hooks feed: host drainer nudge failed");
         }
-        return emit_reply(&reply);
+        return;
     }
-    if let Err(error) = hook_drain::nudge(&store, through) {
+    if let Err(error) = hook_drain::nudge(store, through) {
         warn!(%error, "hooks feed: drainer unavailable; draining inline");
-        if let Err(error) = hook_drain::drain_through(&store, through, None, reply_wait()) {
+        if let Err(error) = hook_drain::drain_through(store, through, None, reply_wait()) {
             warn!(%error, "hooks feed: inline drain failed");
         }
     }
-    emit_reply(&reply)
 }
 
-/// Whether `event` is the adapter's hook-context reply event fired for the root agent: a native
-/// subagent's payload carries a non-empty `agent_id`.
+/// Whether this hook's launch gets the prompt-time Environment block from the frontend. A
+/// daemon-owned hook's environment belongs to the daemon, so it says nothing of the launch.
+fn runtime_env_launch(agent: &AgentDefinition, owner: rimz::agents::HookIngressOwner) -> bool {
+    agent.spec().capabilities.prompt_context
+        && owner.kind != rimz::RuntimeOwnerKind::Daemon
+        && hook_drain::env_value(rimz::harness::launch::ENV_RUNTIME_ENV).as_deref() == Some("1")
+}
+
+/// Spends a side conversation's first-prompt claim after its `SessionStart` frame is durable, so
+/// the side session's first prompt gets no Environment block. Pre-filters with the adapter's pure
+/// predicate so other `SessionStart` events run no adapter decode or provider I/O.
+fn spend_side_conversation_claim(
+    store: &Store,
+    agent: &AgentDefinition,
+    owner: rimz::agents::HookIngressOwner,
+    event: &str,
+    payload: &Value,
+    env: &std::collections::BTreeMap<String, String>,
+) {
+    if event != "SessionStart"
+        || !runtime_env_launch(agent, owner)
+        || !agent.may_start_side_conversation(event, payload)
+    {
+        return;
+    }
+    let Ok(decoded) = agent.decode_hook(event, payload, env) else {
+        return;
+    };
+    let Some(session) = decoded
+        .lifecycle()
+        .filter(|observation| {
+            observation.origin == Some(rimz::agents::SessionOrigin::SideConversation)
+        })
+        .and_then(|observation| observation.agent_id.as_deref())
+    else {
+        return;
+    };
+    if let Some(claim) = rimz::harness::runtime_env::Claim::check(
+        store.runtime_paths(),
+        agent.spec().kind,
+        session,
+        owner.pid,
+    ) {
+        let _ = claim.spend();
+    }
+}
+
+/// The unspent first-prompt claim of a root agent's prompt, on a launch that gets the block.
+fn check_first_prompt_claim(
+    store: &Store,
+    agent: &AgentDefinition,
+    owner: rimz::agents::HookIngressOwner,
+    event: &str,
+    payload: &Value,
+) -> Option<rimz::harness::runtime_env::Claim> {
+    if event != "UserPromptSubmit" || !runtime_env_launch(agent, owner) || native_child(payload) {
+        return None;
+    }
+    let session = payload_session(payload).filter(|session| !session.is_empty())?;
+    rimz::harness::runtime_env::Claim::check(
+        store.runtime_paths(),
+        agent.spec().kind,
+        session,
+        owner.pid,
+    )
+}
+
+/// The Environment block for the seat the launch environment names, sampling git at the hook's
+/// worktree root and the team listing at `scratch::nearest_team_checkout` from the frame's cwd.
+fn sample_frontend_runtime_env(frame: &HookIngress, source: &str) -> Option<String> {
+    let workspace = WorkspaceResolver::resolve_hook(&frame.cwd, false, &frame.env, &|cwd| {
+        sibling_agent_pins(source, cwd)
+    })
+    .inspect_err(|error| warn!(%error, "hooks feed: no worktree root for the runtime environment"))
+    .ok()?;
+    let seat = |name| hook_drain::env_value(name).filter(|value| !value.is_empty());
+    let team = seat(rimz::harness::launch::ENV_TEAM);
+    let role = seat(rimz::harness::launch::ENV_AGENT_ROLE);
+    rimz::harness::runtime_env::sample(&workspace, &frame.cwd, team.as_deref(), role.as_deref())
+}
+
+fn attach_prompt_context_reply(
+    agent: &AgentDefinition,
+    event: &str,
+    block: &str,
+) -> rimz::agents::HookReply {
+    let mut decoded = HookOutput::new(rimz::agents::ClassifiedHook {
+        class: AgentHookClass::Unknown,
+        ask_kind: None,
+        event_name: event.to_owned(),
+    });
+    agent.attach_prompt_context(&mut decoded, block);
+    decoded.reply().clone()
+}
+
+/// Whether `event` is the adapter's hook-context reply event fired for the root agent.
 fn root_context_event(agent: &AgentDefinition, event: &str, payload: &Value) -> bool {
     agent
         .spec()
         .capabilities
         .hook_context
         .is_some_and(|reply| reply.event() == event)
-        && !payload
-            .get("agent_id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| !id.is_empty())
+        && !native_child(payload)
+}
+
+/// A native subagent's payload carries a non-empty `agent_id`.
+fn native_child(payload: &Value) -> bool {
+    payload
+        .get("agent_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty())
 }
 
 fn payload_session(payload: &Value) -> Option<&str> {

@@ -563,7 +563,8 @@ upward-dependencies = [
 # drops RenderToolRules.
 # AgentState::apply_activity, AccountsCache::in_use, and AgentAccount::sign_in share the per-row
 # heartbeat fold and room-account sign-in rule between the sidebar fold and message delivery (+3).
-surface-budget = 1433
+# HookCapability::may_start_side_conversation lets the hook frontend pre-filter SessionStart without I/O (+1).
+surface-budget = 1434
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2815,7 +2816,9 @@ path = "crates/rimz/src/harness"
 # plan::LaunchAvailability::{read_for, unavailable_for} and resume::{cohort_seat_login, account_move_hint, with_account_move_hint} share per-login availability routing and the `--account <other>` move-hint predicate (+3 net).
 # `workflow_run::{StepFacts, can_resume}` carry off-lock step facts across the `Room` seam and expose resume's read-only liveness gate (+2).
 # budget::project_park projects one receiver row's budget park for delivery's head and write checks (+1).
-surface-budget = 1439
+# `runtime_env::Claim`, `Claim::check`, and `Claim::spend` replace `PromptSubmit` so the hook frontend checks the once-marker before sampling and spends it before replying (+2).
+# `scratch::nearest_team_checkout` moves from the board CLI so `runtime_env` and board commands share one team-link walk (+1).
+surface-budget = 1442
 
 [[verdict]]
 kind = "item"
