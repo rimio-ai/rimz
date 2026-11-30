@@ -363,8 +363,17 @@ fn reopened_child_whose_turn_had_started_is_not_reported_silent() {
     assert_eq!(never_started.turn_started_at, Some(at(11)));
     assert_eq!(never_started.last_prompt_at, None);
     assert_eq!(
-        never_started.silent_child_for(at(3_611), 1_800),
-        Some((3_600, crate::agents::state::ChildStall::NeverStarted)),
+        never_started.silent_child_for(
+            &[],
+            &crate::agents::ParkDemotion::default(),
+            at(3_611),
+            1_800,
+            60,
+        ),
+        Some(crate::agents::state::ChildSilence::Stalled(
+            3_600,
+            crate::agents::state::ChildStall::NeverStarted
+        )),
         "a prompted child resting before its first turn must report never-started silent"
     );
     assert!(never_started_entry.stalled);
@@ -449,7 +458,13 @@ fn reopened_child_whose_turn_had_started_is_not_reported_silent() {
         assert_eq!(child.status, AgentStatus::Idle, "{child_id}");
         assert_eq!(child.last_prompt_at, Some(at(12)), "{child_id}");
         assert_eq!(
-            child.silent_child_for(at(5_050), 1_800),
+            child.silent_child_for(
+                &[],
+                &crate::agents::ParkDemotion::default(),
+                at(5_050),
+                1_800,
+                60,
+            ),
             None,
             "{child_id}: reopened child whose turn had started must not report silent"
         );
@@ -819,5 +834,262 @@ fn waiting_on_children_keeps_the_parent_cache_clock_on_its_own_session() {
         rollup_agent(&snapshot, "sess-root").last_activity,
         ago(720),
         "the fold is still display-only"
+    );
+}
+
+#[test]
+fn delegating_launched_child_is_not_stalled_and_keeps_parent_running() {
+    let stale = default_stall_secs() + 120;
+    let cases = [
+        (
+            "working native grandchild",
+            false,
+            15,
+            None,
+            AgentStatus::Running,
+            false,
+            AgentStatus::Running,
+            false,
+        ),
+        (
+            "working launched grandchild",
+            true,
+            15,
+            None,
+            AgentStatus::Running,
+            false,
+            AgentStatus::Running,
+            false,
+        ),
+        (
+            "silent native grandchild",
+            false,
+            stale,
+            None,
+            AgentStatus::Failed,
+            true,
+            AgentStatus::Failed,
+            true,
+        ),
+        (
+            "silent launched grandchild",
+            true,
+            stale,
+            None,
+            AgentStatus::Failed,
+            true,
+            AgentStatus::Failed,
+            true,
+        ),
+        (
+            "ended launched grandchild",
+            true,
+            15,
+            Some(ago(15)),
+            AgentStatus::Failed,
+            true,
+            AgentStatus::Failed,
+            true,
+        ),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(name, launched, gc_age, gc_ended, ..)| {
+            let parent = agent("claude", "root", AgentStatus::Running, 0)
+                .worktree("/repo/main")
+                .in_pane("%1")
+                .active_ago(stale);
+            let mut child = child_state("root", "child", AgentStatus::Running, stale);
+            child.launch_depth = Some(1);
+            child = child.in_pane("%2");
+            let mut grandchild = child_state("child", "grandchild", AgentStatus::Running, gc_age);
+            grandchild.launch_depth = launched.then_some(2);
+            grandchild.ended_at = gc_ended;
+            if launched && gc_ended.is_none() {
+                grandchild = grandchild.in_pane("%3");
+            }
+            let mut panes = vec![
+                pane("%1", "claude", "/repo/main"),
+                pane("%2", "claude", "/repo/main"),
+            ];
+            if launched && gc_ended.is_none() {
+                panes.push(pane("%3", "claude", "/repo/main"));
+            }
+            let snapshot = room(vec![parent, child, grandchild]).with_live_panes(panes, None);
+            let parent_row = row(&snapshot, "root");
+            let nested = parent_row
+                .sub_agents()
+                .iter()
+                .find(|entry| entry.id == "child")
+                .expect("nested launched child");
+            (
+                name,
+                nested.status,
+                nested.stalled,
+                parent_row.status().unwrap(),
+                parent_row.as_agent().unwrap().stalled,
+            )
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(
+            |&(name, _, _, _, child_status, child_stalled, parent_status, parent_stalled)| {
+                (
+                    name,
+                    child_status,
+                    child_stalled,
+                    parent_status,
+                    parent_stalled,
+                )
+            },
+        )
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn no_request_grandchild_keeps_delegating_child_and_parent_running() {
+    let stale = default_stall_secs() + 120;
+    let parent = agent("claude", "root", AgentStatus::Running, 0)
+        .worktree("/repo/main")
+        .in_pane("%1")
+        .active_ago(stale);
+    let mut child = child_state("root", "child", AgentStatus::Running, stale);
+    child.launch_depth = Some(1);
+    child = child.in_pane("%2");
+    let mut grandchild =
+        child_state("child", "grandchild", AgentStatus::Running, stale).turn_started_ago(stale);
+    grandchild
+        .context
+        .get_or_insert_with(bare_context)
+        .agent_version = Some("2.1.300".to_owned());
+    grandchild.launch_depth = Some(2);
+    grandchild = grandchild.in_pane("%3");
+
+    let agents = vec![parent, child, grandchild];
+    let snapshot = room(agents.clone()).with_live_panes(
+        vec![
+            pane("%1", "claude", "/repo/main"),
+            pane("%2", "claude", "/repo/main"),
+            pane("%3", "claude", "/repo/main"),
+        ],
+        None,
+    );
+    let parent_row = row(&snapshot, "root");
+    let nested = parent_row
+        .sub_agents()
+        .iter()
+        .find(|entry| entry.id == "child")
+        .expect("nested launched child");
+    let grandchild_row = row(&snapshot, "grandchild");
+
+    assert_eq!(
+        (
+            grandchild_row.status().unwrap(),
+            grandchild_row.as_agent().unwrap().stalled
+        ),
+        (AgentStatus::Waiting, false),
+        "grandchild with no model request reads Waiting, not stalled"
+    );
+    assert_eq!(
+        (nested.status, nested.stalled),
+        (AgentStatus::Running, false),
+        "delegating middle child waits on its no-request grandchild and is not stalled"
+    );
+    assert_eq!(
+        (
+            parent_row.status().unwrap(),
+            parent_row.as_agent().unwrap().stalled
+        ),
+        (AgentStatus::Running, false),
+        "parent row stays Running behind the delegating child"
+    );
+
+    let mut run = crate::store::run::RunRecord::new(
+        snapshot.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
+        "delegate".into(),
+        "/repo/main".into(),
+    );
+    run.subagent = true;
+    run.report_to = crate::store::run::ReportTo::Launcher;
+    run.status = crate::store::run::RunStatus::Running;
+    run.agent_id = Some(crate::ids::AgentSessionId::from("child"));
+    assert!(
+        crate::harness::stall_notice::unnoticed_stall(
+            &run,
+            &agents,
+            &crate::agents::ParkDemotion::default(),
+            epoch(),
+            default_stall_secs() as u32,
+            60,
+            |_| crate::harness::park_notice::Continuation::Off,
+        )
+        .is_none(),
+        "parent stall notice must not fire while middle child delegates to a no-request grandchild"
+    );
+}
+
+#[test]
+fn nested_child_on_spent_login_window_paints_paused_not_stalled() {
+    let stale = default_stall_secs() + 120;
+    let mut parent = agent("claude", "root", AgentStatus::Idle, 0)
+        .worktree("/repo/main")
+        .in_pane("%1")
+        .active_ago(stale);
+    parent.login = Some("work".parse().unwrap());
+    let mut spent_launched = child_state("root", "spent-launched", AgentStatus::Running, stale);
+    spent_launched.launch_depth = Some(1);
+    spent_launched = spent_launched.in_pane("%2");
+    let spent_native = child_state("root", "spent-native", AgentStatus::Running, stale);
+    let mut unspent_launched = child_state("root", "unspent-launched", AgentStatus::Running, stale);
+    unspent_launched.launch_depth = Some(1);
+    unspent_launched.login = Some("work".parse().unwrap());
+    unspent_launched = unspent_launched.in_pane("%3");
+
+    let snapshot = room(vec![parent, spent_launched, spent_native, unspent_launched])
+        .with_live_panes_and_provider_capacities(
+            vec![
+                pane("%1", "claude", "/repo/main"),
+                pane("%2", "claude", "/repo/main"),
+                pane("%3", "claude", "/repo/main"),
+            ],
+            None,
+            &provider_capacity(
+                "claude",
+                vec![RateLimitWindow {
+                    used_percentage: Some(100),
+                    duration_mins: Some(300),
+                    resets_at: Some(epoch() + jiff::SignedDuration::from_secs(3_600)),
+                    ..Default::default()
+                }],
+            ),
+        );
+    let parent_row = row(&snapshot, "root");
+    let reading = |id: &str| {
+        let entry = parent_row
+            .sub_agents()
+            .iter()
+            .find(|entry| entry.id == id)
+            .expect(id);
+        (
+            entry.status,
+            entry.stalled,
+            entry.turn_error_label.is_some(),
+        )
+    };
+    assert_eq!(
+        [
+            reading("spent-launched"),
+            reading("spent-native"),
+            reading("unspent-launched"),
+        ],
+        [
+            (AgentStatus::Paused, false, false),
+            (AgentStatus::Paused, false, false),
+            (AgentStatus::Failed, true, true),
+        ]
     );
 }

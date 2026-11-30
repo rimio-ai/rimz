@@ -559,7 +559,9 @@ upward-dependencies = [
 # rest instant with launched peers (+2).
 # ReportTo (re-exported from agents::observation) shares the durable peer/run report policy across
 # LaunchParams, AgentState, store::run, launch, and delivery (+1).
-surface-budget = 1438
+# NestedChildVerdict, ChildSilence, and AgentState::nested_child_verdict share nested-child status
+# and spent-login silence across subagent projection, parent notices, and wait classification (+3).
+surface-budget = 1441
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2812,7 +2814,8 @@ path = "crates/rimz/src/harness"
 # names across launch doorways, explain, and molt (+2).
 # `launch::exec_identity_env` is the one RIMZ_* identity env that `compose_agent_env` and the `rimz agents exec` wrapper share (+1).
 # `ancestry::workflow_run_env` shares the step-command standing check across launcher context, layout lane, and `rimz workflow run` (+1).
-surface-budget = 1428
+# RoomCapacities::park_demotion shares the pass's capacity readings with parent stall-notice evaluation (+1).
+surface-budget = 1429
 
 [[verdict]]
 kind = "item"

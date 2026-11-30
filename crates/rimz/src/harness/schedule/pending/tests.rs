@@ -220,6 +220,60 @@ fn child_wait_follows_live_turn_but_not_silent_turn() {
 }
 
 #[test]
+fn delegating_child_wait_stays_working_until_its_own_child_stalls_or_ends() {
+    let cases = [
+        ("native working", false, 30, None, PendingWaitClass::Working),
+        (
+            "launched working",
+            true,
+            30,
+            None,
+            PendingWaitClass::Working,
+        ),
+        ("native silent", false, 3_600, None, PendingWaitClass::Inert),
+        (
+            "launched silent",
+            true,
+            3_600,
+            None,
+            PendingWaitClass::Inert,
+        ),
+        (
+            "ended grandchild",
+            true,
+            30,
+            Some(jiff::Timestamp::from_second(3_970).unwrap()),
+            PendingWaitClass::Inert,
+        ),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(name, launched, gc_age, gc_ended, _)| {
+            let snapshot = projected_child_chain_with(
+                AgentStatus::Running,
+                None,
+                false,
+                false,
+                false,
+                3_600,
+                |agents| {
+                    let now = jiff::Timestamp::from_second(4_000).unwrap();
+                    agents[2].launch_depth = launched.then_some(2);
+                    agents[2].last_activity = now - jiff::SignedDuration::from_secs(gc_age);
+                    agents[2].ended_at = gc_ended;
+                },
+            );
+            (name, snapshot.agents[0].pending_waits[0].class)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|&(name, _, _, _, expect)| (name, expect))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn runs_are_read_only_when_an_agent_launched_children_or_a_team() {
     use crate::agents::{AgentState, AgentStatus, LaunchedBy};
     let parent = AgentState::stub("claude", "parent", AgentStatus::Idle);

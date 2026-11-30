@@ -931,8 +931,10 @@ fn delayed_progress_hook_preserves_credit_limit_park_instead_of_stall() {
         rimz::harness::stall_notice::unnoticed_stall(
             &run,
             &snapshot.agents,
+            &rimz::agents::ParkDemotion::default(),
             now + Duration::from_secs(1_800),
             1_800,
+            60,
             |_| rimz::harness::park_notice::Continuation::Off,
         )
         .is_none(),

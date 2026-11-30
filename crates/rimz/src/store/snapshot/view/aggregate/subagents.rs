@@ -3,14 +3,12 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use tracing::debug;
 
-use crate::agents::lifecycle::TurnPhase;
 use crate::agents::{
     AgentSessionUsage, AgentState, AgentStatus, DelegatedWait, DelegatedWaitStart, ParkDemotion,
     TurnSettleOutcome,
 };
 use crate::ids::{Lane, PaneId};
 use crate::store::snapshot::row::{SidebarRow, SidebarSubAgent, SubAgentTokens};
-use crate::utils::time::format_duration_coarse;
 
 use super::super::layout::cmp_start_asc;
 use crate::store::session_death::GHOST_SESSION_TTL_SECS;
@@ -95,6 +93,7 @@ pub(super) fn attach_sub_agents_indexed(
             }
             let Some(entry) = project_sub_agent_for_parent(
                 child,
+                index.agents(),
                 live_pane(child),
                 parent_user_turn_started_at,
                 now,
@@ -337,8 +336,13 @@ pub(super) fn fold_child_activity_onto_parents(rows: &mut [SidebarRow]) {
 /// Project a child under its parent, applying the launched-child round rule
 /// or the provider-native retention rule, and returning `None` when a
 /// provider-native prior child is dropped.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "projection inputs stay explicit rather than adding a one-shot parameter struct"
+)]
 fn project_sub_agent_for_parent(
     child: &AgentState,
+    agents: &[AgentState],
     pane: Option<PaneId>,
     parent_user_turn_started_at: Option<Timestamp>,
     now: Timestamp,
@@ -358,6 +362,7 @@ fn project_sub_agent_for_parent(
         }
         return Some(project_sub_agent(
             child,
+            agents,
             pane,
             now,
             prior_turn,
@@ -368,6 +373,7 @@ fn project_sub_agent_for_parent(
     }
     let mut entry = project_sub_agent(
         child,
+        agents,
         pane,
         now,
         false,
@@ -391,8 +397,13 @@ fn project_sub_agent_for_parent(
 /// A child `AgentState` projected to the compact summary the parent's expanded
 /// card paints. A live launched child takes the row's no-request alert ahead of its silence check, as the
 /// alert outranks the stall on a row.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "projection inputs stay explicit rather than adding a one-shot parameter struct"
+)]
 fn project_sub_agent(
     child: &AgentState,
+    agents: &[AgentState],
     pane: Option<PaneId>,
     now: Timestamp,
     prior_turn: bool,
@@ -422,17 +433,13 @@ fn project_sub_agent(
                 degraded_subagent_label(&child.agent_id)
             })
     };
-    let live_card = (child.is_launched_child() && child.ended_at.is_none())
-        .then(|| child.rowless_card(demotion, now));
-    let no_request = live_card.as_ref().and_then(|(status, ..)| {
-        child
-            .no_request_alert(*status, now, no_request_after_secs)
-            .map(|(_, label)| label)
-    });
-    let silent_secs = child
-        .silent_child_for(now, stalled_after_secs)
-        .filter(|_| no_request.is_none())
-        .map(|(secs, _)| secs);
+    let verdict = child.nested_child_verdict(
+        agents,
+        demotion,
+        now,
+        stalled_after_secs,
+        no_request_after_secs,
+    );
     let started_at = child.subagent_started_at.or(child.registered_at);
     let tokens = child_tokens(child);
     let context_window = if matches!(tokens, Some(SubAgentTokens::Window(_))) {
@@ -445,45 +452,11 @@ fn project_sub_agent(
     } else {
         None
     };
-    let (status, phase, turn_error_label) = if let Some(label) = no_request {
-        (AgentStatus::Waiting, TurnPhase::Idle, Some(label))
-    } else if let Some(secs) = silent_secs {
-        (
-            AgentStatus::Failed,
-            TurnPhase::Idle,
-            Some(format!("silent {}", format_duration_coarse(secs as i64))),
-        )
-    } else if let Some((status, phase, label)) = live_card {
-        // An open raised ask waits on the user as the child's own card shows it.
-        if matches!(status, AgentStatus::Idle | AgentStatus::Success)
-            && phase != TurnPhase::Parked
-            && child.raised_ask.is_some()
-        {
-            (AgentStatus::Waiting, TurnPhase::Idle, label)
-        } else {
-            (status, phase, label)
-        }
-    } else if child.is_launched_child() {
-        // Ended launched children keep their recorded rest status and are never
-        // lifted to Running or Sleeping by an attached wait.
-        (child.status, child.phase, None)
-    } else {
-        (child.display_rest_status(child.status), child.phase, None)
-    };
-    let kept = child.kept_verdict.filter(|_| {
-        child.is_launched_child()
-            && child.status == AgentStatus::Idle
-            && status == AgentStatus::Idle
-    });
-    let (status, finished_at) = kept.map_or((status, child.finished_at), |kept| {
-        (kept.status, kept.finished_at)
-    });
-    let rested_at = if child.is_launched_child() {
-        kept.and_then(|kept| kept.finished_at)
-            .or_else(|| child.rest_instant())
-    } else {
-        child.rest_instant().or(Some(child.last_activity))
-    };
+    let status = verdict.status;
+    let phase = verdict.phase;
+    let turn_error_label = verdict.turn_error_label;
+    let finished_at = verdict.finished_at;
+    let rested_at = verdict.rested_at;
     let elapsed_secs = started_at.map(|started| {
         let until = if child.status == AgentStatus::Running
             && !matches!(status, AgentStatus::Success | AgentStatus::Failed)
@@ -510,8 +483,8 @@ fn project_sub_agent(
             .filter(|name| !name.is_empty()),
         provider_native: child.is_provider_subagent(),
         status,
-        stalled: silent_secs.is_some(),
-        compacting: child.is_compacting(now) || child.soft_compact_in_flight(),
+        stalled: verdict.stalled,
+        compacting: verdict.compacting,
         phase,
         turn_error_label,
         task: child.task.clone(),
@@ -555,6 +528,7 @@ pub(in crate::store::snapshot) fn sub_agent_from_state(
 ) -> SidebarSubAgent {
     project_sub_agent(
         child,
+        &[],
         None,
         now,
         prior_turn,

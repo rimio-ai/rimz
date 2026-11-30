@@ -470,14 +470,21 @@ impl<'a> RoomCapacities<'a> {
         })
     }
 
-    fn reading(&self, agent: &AgentState) -> Option<&ProviderCapacity> {
-        self.readings
-            .get_or_init(|| {
-                self.source.map_or_else(BTreeMap::new, |(runtime, logins)| {
-                    ProviderCapacity::read_all(runtime, logins)
-                })
+    /// [`ParkDemotion`] over this pass's capacity readings (no exhausted-resume overrides).
+    pub(crate) fn park_demotion(&self, now: Timestamp) -> crate::agents::ParkDemotion {
+        crate::agents::ParkDemotion::new(self.readings(), std::collections::BTreeSet::new(), now)
+    }
+
+    fn readings(&self) -> &BTreeMap<LoginKey, ProviderCapacity> {
+        self.readings.get_or_init(|| {
+            self.source.map_or_else(BTreeMap::new, |(runtime, logins)| {
+                ProviderCapacity::read_all(runtime, logins)
             })
-            .get(&agent.login_key())
+        })
+    }
+
+    fn reading(&self, agent: &AgentState) -> Option<&ProviderCapacity> {
+        self.readings().get(&agent.login_key())
     }
 }
 

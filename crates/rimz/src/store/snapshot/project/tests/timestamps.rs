@@ -858,8 +858,17 @@ fn registered_prompted_child_is_silent_even_after_registration_clears_its_task()
         );
         assert_eq!(child.turn_ended_at, None);
         assert_eq!(
-            child.silent_child_for(epoch() + std::time::Duration::from_secs(3_601), 1_800),
-            prompted.then_some((3_600, crate::agents::state::ChildStall::NeverStarted))
+            child.silent_child_for(
+                &states,
+                &crate::agents::ParkDemotion::default(),
+                epoch() + std::time::Duration::from_secs(3_601),
+                1_800,
+                60,
+            ),
+            prompted.then_some(crate::agents::state::ChildSilence::Stalled(
+                3_600,
+                crate::agents::state::ChildStall::NeverStarted
+            ))
         );
     }
 }
@@ -890,7 +899,13 @@ fn a_launched_child_that_completes_its_first_turn_is_not_silent() {
     assert_eq!(child.status, AgentStatus::Success);
     assert_eq!(child.turn_ended_at, Some(events[3].timestamp));
     assert_eq!(
-        child.silent_child_for(epoch() + std::time::Duration::from_secs(3_603), 1_800),
+        child.silent_child_for(
+            &states,
+            &crate::agents::ParkDemotion::default(),
+            epoch() + std::time::Duration::from_secs(3_603),
+            1_800,
+            60,
+        ),
         None
     );
 }

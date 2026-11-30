@@ -233,6 +233,8 @@ fn parked_agent_settles_immediately_and_keeps_phase() {
 // the settle rungs.
 #[test]
 fn displayed_status_precedence_ladder_holds() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
     for rung in displayed_status_rungs() {
         let mut agents = vec![rung.agent.in_pane("%1")];
         if rung.with_waiting_child {
@@ -247,25 +249,22 @@ fn displayed_status_precedence_ladder_holds() {
             &provider_capacity("claude", rung.budget_windows),
         );
         let row = row(&snapshot, "root");
-        assert_eq!(
+        actual.push((
+            rung.name,
             row.status(),
-            Some(rung.expect),
-            "precedence rung: {}",
-            rung.name
-        );
-        assert_eq!(
             row.turn_error_label().is_some(),
-            rung.expect_error_label,
-            "error-label rung: {}",
-            rung.name
-        );
-        assert_eq!(
             row.delegated_wait().is_some(),
+            row.as_agent().unwrap().stalled,
+        ));
+        expected.push((
+            rung.name,
+            Some(rung.expect),
+            rung.expect_error_label,
             rung.expect_delegated_wait,
-            "delegated-wait rung: {}",
-            rung.name
-        );
+            rung.expect_stalled,
+        ));
     }
+    assert_eq!(actual, expected);
 }
 
 struct StatusRung {
@@ -277,6 +276,7 @@ struct StatusRung {
     expect: AgentStatus,
     expect_error_label: bool,
     expect_delegated_wait: bool,
+    expect_stalled: bool,
 }
 
 fn displayed_status_rungs() -> Vec<StatusRung> {
@@ -295,6 +295,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Waiting,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "own failed marker outranks waiting child + child exemption + stall",
@@ -308,6 +309,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Failed,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "waiting child beats own paused marker + child exemption + stall",
@@ -322,6 +324,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Waiting,
             expect_error_label: false,
             expect_delegated_wait: true,
+            expect_stalled: false,
         },
         StatusRung {
             name: "paused marker beats child exemption + stall",
@@ -336,6 +339,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Paused,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "overloaded marker parks without budget data",
@@ -349,6 +353,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Paused,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "rate-limit marker fails after reset",
@@ -363,6 +368,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Failed,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "failed marker beats child exemption + stall",
@@ -376,6 +382,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Failed,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "failed marker beats stall",
@@ -389,6 +396,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Failed,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "failed marker beats parked settle",
@@ -403,6 +411,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Failed,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "live child beats parked settle",
@@ -416,6 +425,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Running,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "parked settle beats stalled spent fallback",
@@ -430,6 +440,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Success,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "stalled spent fallback pauses",
@@ -443,6 +454,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Paused,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "promoted child's stalled spent fallback pauses",
@@ -462,6 +474,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Paused,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "failed marker beats no-request alert",
@@ -478,6 +491,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Failed,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "paused marker beats no-request alert",
@@ -495,6 +509,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Paused,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "waiting child beats no-request alert",
@@ -510,6 +525,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Waiting,
             expect_error_label: false,
             expect_delegated_wait: true,
+            expect_stalled: false,
         },
         StatusRung {
             name: "live child beats no-request alert",
@@ -525,6 +541,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Running,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "settled completion beats no-request alert",
@@ -541,6 +558,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Success,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "parked settle beats no-request alert",
@@ -557,6 +575,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Success,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "no-request alert beats stall",
@@ -572,6 +591,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Waiting,
             expect_error_label: true,
             expect_delegated_wait: false,
+            expect_stalled: false,
         },
         StatusRung {
             name: "stall is the backstop",
@@ -584,6 +604,7 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect: AgentStatus::Failed,
             expect_error_label: false,
             expect_delegated_wait: false,
+            expect_stalled: true,
         },
     ]
 }
@@ -624,4 +645,126 @@ fn model_sub_caps_cannot_park_stalled_sibling_models() {
             "parent used {parent_used}"
         );
     }
+}
+
+#[test]
+fn card_stalled_is_true_only_when_the_stall_rung_decides_failed() {
+    use crate::agents::{BudgetPark, BudgetScope, BudgetWindow};
+    use crate::store::snapshot::SidebarPipeline;
+
+    let stale = default_stall_secs() + 60;
+    let project_single = |session: AgentState| {
+        let snapshot = room(vec![session.in_pane("%1")])
+            .with_live_panes(vec![pane("%1", "claude", "/repo/main")], None);
+        let card = row(&snapshot, "root").as_agent().unwrap();
+        (card.status, card.stalled)
+    };
+
+    let native_wait = project_single(
+        agent("claude", "root", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .active_ago(stale)
+            .settle(10, TurnSettleOutcome::NativeWait),
+    );
+    let budget_park = {
+        let mut session = agent("claude", "root", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .active_ago(stale);
+        session.budget_park = Some(BudgetPark {
+            cap_usd: 1.0,
+            spend_usd: 1.0,
+            window: BudgetWindow::Day,
+            at: ago(10),
+            scope: BudgetScope::Agent,
+            account_kind: None,
+            resets_at: None,
+            reset_window: None,
+        });
+        project_single(session)
+    };
+    let delegated_park = {
+        let parent = agent("claude", "root", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .in_pane("%1")
+            .active_ago(stale);
+        let mut child = child_state("root", "child", AgentStatus::Running, stale)
+            .paused_turn_error(10, "You've hit your usage limit");
+        child.launch_depth = Some(1);
+        child = child.in_pane("%2");
+        let snapshot = room(vec![parent, child]).with_live_panes(
+            vec![
+                pane("%1", "claude", "/repo/main"),
+                pane("%2", "claude", "/repo/main"),
+            ],
+            None,
+        );
+        let card = row(&snapshot, "root").as_agent().unwrap();
+        (card.status, card.stalled)
+    };
+    let settled_interrupted = project_single(
+        agent("claude", "root", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .active_ago(stale)
+            .settle(10, TurnSettleOutcome::Interrupted),
+    );
+    let tool_loop = {
+        let mut session = agent("claude", "root", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .active_ago(stale);
+        session.tool_repeat = Some(crate::agent_activity::ToolRepeat {
+            digest: "digest".to_owned(),
+            tool: "Bash".to_owned(),
+            count: 20,
+            since: ago(stale),
+        });
+        project_single(session)
+    };
+    let stuck_stage = {
+        let mut owner = agent("claude", "coder", AgentStatus::Success, 0)
+            .worktree("/repo/main")
+            .active_ago(stale + 600);
+        owner.team = Some("crew".into());
+        owner.role = Some("coder".into());
+        let mut snapshot = room_with_agent_panes(vec![owner]);
+        let group = &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0];
+        group.pipeline = Some(SidebarPipeline {
+            stages: vec!["Build".into()],
+            stage: "Build".into(),
+            owner: Some("coder".into()),
+            started_at: Some(ago(stale + 600)),
+            stage_started_at: Some(ago(stale + 600)),
+            stage_prior_secs: 0,
+            visited: Default::default(),
+            done_at: None,
+        });
+        snapshot.project_stuck_stages();
+        let card = row(&snapshot, "coder").as_agent().unwrap();
+        (card.status, card.stalled)
+    };
+    let stalled = project_single(
+        agent("claude", "root", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .active_ago(stale),
+    );
+
+    assert_eq!(
+        [
+            ("native wait", native_wait),
+            ("budget park", budget_park),
+            ("delegated park", delegated_park),
+            ("settled interrupted", settled_interrupted),
+            ("tool loop", tool_loop),
+            ("stuck stage", stuck_stage),
+            ("stall rung", stalled),
+        ],
+        [
+            ("native wait", (AgentStatus::Waiting, false)),
+            ("budget park", (AgentStatus::Paused, false)),
+            ("delegated park", (AgentStatus::Paused, false)),
+            ("settled interrupted", (AgentStatus::Idle, false)),
+            ("tool loop", (AgentStatus::Failed, false)),
+            ("stuck stage", (AgentStatus::Failed, false)),
+            ("stall rung", (AgentStatus::Failed, true)),
+        ]
+    );
 }

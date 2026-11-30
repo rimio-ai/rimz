@@ -25,9 +25,28 @@ pub(super) fn run(request: StallNoticeRequest) -> Result<()> {
     let paths = ctx.store.paths();
     let run =
         rimz::harness::run::load(paths, &request.run_id).context("loading silent child run")?;
-    let Some(stall) = unnoticed_stall(&run, &agents, now, request.stalled_after_secs, |_| {
-        request.continuation
-    }) else {
+    let capacities: std::collections::BTreeMap<_, _> = agents
+        .iter()
+        .filter(|agent| agent.ended_at.is_none())
+        .map(rimz::agents::AgentState::login_key)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|key| {
+            rimz::agents::ProviderCapacity::read(ctx.runtime(), &key)
+                .map(|capacity| (key, capacity))
+        })
+        .collect();
+    let demotion =
+        rimz::agents::ParkDemotion::new(&capacities, std::collections::BTreeSet::new(), now);
+    let Some(stall) = unnoticed_stall(
+        &run,
+        &agents,
+        &demotion,
+        now,
+        request.stalled_after_secs,
+        request.no_request_after_secs,
+        |_| request.continuation,
+    ) else {
         return Ok(());
     };
     if !rimz::harness::run::claim_stall_notice(paths, &run.run_id, now)? {

@@ -24,6 +24,7 @@ pub(in crate::store::snapshot) use subagents::{attach_sub_agents, sub_agent_from
 type AgentKey = (AgentKind, AgentSessionId);
 
 struct AgentProjectionIndex<'a> {
+    agents: &'a [AgentState],
     roots: BTreeMap<AgentKey, &'a AgentState>,
     launched: BTreeMap<AgentKey, &'a AgentState>,
     children: BTreeMap<AgentKey, Vec<&'a AgentState>>,
@@ -81,10 +82,15 @@ impl<'a> AgentProjectionIndex<'a> {
             }
         }
         Self {
+            agents,
             roots,
             launched,
             children,
         }
+    }
+
+    fn agents(&self) -> &'a [AgentState] {
+        self.agents
     }
 
     fn root(&self, key: &AgentKey) -> Option<&'a AgentState> {
