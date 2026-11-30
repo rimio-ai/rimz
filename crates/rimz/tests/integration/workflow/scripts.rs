@@ -728,3 +728,83 @@ fn try_suggests_and_accepts_null_for_a_sleep_call() {
         "{done_out}"
     );
 }
+
+#[test]
+fn try_refuses_path_workflow_call_with_embedded_trees_and_allows_name_call() {
+    let env = Env::new();
+    let workflows = env.rimz_home().join("workflows");
+    let child_named = workflows.join("child-embedded");
+    fs::create_dir_all(child_named.join("agents")).unwrap();
+    fs::write(
+        child_named.join("workflow.js"),
+        "export const meta = { name: 'child-embedded', description: 'Named child' }\n\
+         export default async function () { return 'named-ok' }\n",
+    )
+    .unwrap();
+    let unsafe_named = workflows.join("pr.bad");
+    fs::create_dir_all(unsafe_named.join("agents")).unwrap();
+    fs::write(
+        unsafe_named.join("workflow.js"),
+        "export const meta = { name: 'pr.bad', description: 'Unsafe named child' }\n\
+         export default async function () { return 'nope' }\n",
+    )
+    .unwrap();
+
+    let caller = env.project_root.join("caller");
+    let child_rel = caller.join("child-rel");
+    fs::create_dir_all(child_rel.join("subagents")).unwrap();
+    fs::write(
+        child_rel.join("workflow.js"),
+        "export const meta = { name: 'child-rel', description: 'Relative path child' }\n\
+         export default async function () { return 'rel-ok' }\n",
+    )
+    .unwrap();
+    fs::write(
+        caller.join("workflow.js"),
+        "export const meta = { name: 'caller', description: 'Calls nested workflows' }\n\
+         export default async function () {\n\
+           const named = await workflow({ source: 'name', value: 'child-embedded' })\n\
+           let path_err = null\n\
+           try { await workflow({ source: 'path', value: 'child-rel' }) } catch (e) { path_err = [e.cause, e.reason] }\n\
+           let unsafe_err = null\n\
+           try { await workflow({ source: 'name', value: 'pr.bad' }) } catch (e) { unsafe_err = [e.cause, e.reason] }\n\
+           return { named, path_err, unsafe_err }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = env
+        .rimz()
+        .args(["workflow", "try"])
+        .arg(&caller)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    let returns = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("returns "))
+        .unwrap_or_else(|| panic!("expected returns line:\n{stdout}"));
+    let parsed: serde_json::Value = serde_json::from_str(returns).unwrap();
+    assert_eq!(parsed["named"], "named-ok", "{parsed:#}");
+    assert_eq!(parsed["path_err"][0], "invalid", "{parsed:#}");
+    let path_reason = parsed["path_err"][1].as_str().unwrap_or("");
+    assert!(
+        path_reason.contains(&child_rel.display().to_string())
+            && path_reason.contains("subagents/")
+            && path_reason.contains("workflows")
+            && path_reason.contains("by name")
+            && !path_reason.contains("started directly"),
+        "unexpected try path refusal: {path_reason}"
+    );
+    assert_eq!(parsed["unsafe_err"][0], "invalid", "{parsed:#}");
+    let unsafe_reason = parsed["unsafe_err"][1].as_str().unwrap_or("");
+    assert!(
+        unsafe_reason.contains(&unsafe_named.display().to_string())
+            && unsafe_reason.contains("agents/")
+            && unsafe_reason.contains("pr.bad")
+            && unsafe_reason.contains("rename"),
+        "unexpected try unsafe-name refusal: {unsafe_reason}"
+    );
+}

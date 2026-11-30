@@ -45,15 +45,13 @@ pub(super) fn seal_root(
             let found = room
                 .installed(name)
                 .ok_or_else(|| anyhow!("no installed workflow is named `{name}`"))?;
-            crate::packs::refuse_embedded_trees(&found, Some(name), false)
-                .map_err(anyhow::Error::msg)?;
+            crate::packs::refuse_embedded_trees(&found, Some(name)).map_err(anyhow::Error::msg)?;
             (Some(Source::Dir(found.clone())), Some(found), true)
         }
         Origin::Path(path) => {
             let path = checkout.join(path);
             if path.is_dir() {
-                crate::packs::refuse_embedded_trees(&path, None, false)
-                    .map_err(anyhow::Error::msg)?;
+                crate::packs::refuse_embedded_trees(&path, None).map_err(anyhow::Error::msg)?;
                 (Some(Source::Dir(path.clone())), Some(path), true)
             } else if path.is_file() {
                 let parent = path.parent().map(Path::to_path_buf);
@@ -220,6 +218,7 @@ pub(crate) fn read_called(
     calling_dir: Option<&Path>,
     installed: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Result<(Called, Option<PathBuf>), String> {
+    let installed_name = (calling.source == WorkflowSource::Name).then_some(calling.value);
     let (script, dir, origin) = match callee(calling, calling_dir, installed)? {
         Source::Text(text) => {
             let called = Called {
@@ -229,7 +228,10 @@ pub(crate) fn read_called(
             };
             return Ok((called, None));
         }
-        Source::Dir(dir) => (dir.join("workflow.js"), Some(dir.clone()), Some(dir)),
+        Source::Dir(dir) => {
+            crate::packs::refuse_embedded_trees(&dir, installed_name)?;
+            (dir.join("workflow.js"), Some(dir.clone()), Some(dir))
+        }
         Source::File(path) => {
             let origin = path.parent().map(Path::to_path_buf);
             (path, None, origin)
@@ -270,18 +272,21 @@ fn seal_call(at: &Path, dir: &Path, room: &dyn Room, calling: &Calling<'_>) -> R
             },
             Some(Source::Text(text)),
         ),
-        Ok(Source::Dir(path)) => match crate::packs::refuse_embedded_trees(&path, None, true) {
-            Ok(()) => (
-                Sealed {
-                    name: "workflow.js".to_owned(),
-                    origin_dir: Some(path.clone()),
-                    directory: true,
-                    refusal: None,
-                },
-                Some(Source::Dir(path)),
-            ),
-            Err(refusal) => (refused(refusal), None),
-        },
+        Ok(Source::Dir(path)) => {
+            let installed_name = (calling.source == WorkflowSource::Name).then_some(calling.value);
+            match crate::packs::refuse_embedded_trees(&path, installed_name) {
+                Ok(()) => (
+                    Sealed {
+                        name: "workflow.js".to_owned(),
+                        origin_dir: Some(path.clone()),
+                        directory: true,
+                        refusal: None,
+                    },
+                    Some(Source::Dir(path)),
+                ),
+                Err(refusal) => (refused(refusal), None),
+            }
+        }
         Ok(Source::File(path)) => (
             Sealed {
                 name: "workflow.js".to_owned(),

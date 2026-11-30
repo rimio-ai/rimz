@@ -189,12 +189,11 @@ pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
     Err(format!("{}: no {SCRIPT} here", dir.display()))
 }
 
-/// Refuse a workflow folder that holds `agents/` or `subagents/` when it is not the root of a
-/// run started by a safe installed name.
+/// Refuse a workflow folder that holds `agents/` or `subagents/` when it is not addressed by a
+/// safe installed name.
 pub(crate) fn refuse_embedded_trees(
     dir: &Path,
     installed_name: Option<&str>,
-    nested: bool,
 ) -> Result<(), String> {
     if installed_name.is_some_and(super::safe_name) {
         return Ok(());
@@ -219,11 +218,6 @@ pub(crate) fn refuse_embedded_trees(
             "{} holds {trees}, and workflow folder name {name:?} cannot hold embedded \
              definitions; rename the workflow directory to use only ASCII letters, digits, `_`, \
              and `-`",
-            dir.display()
-        ))
-    } else if nested {
-        Err(format!(
-            "{} holds {trees}; embedded definitions work only when the workflow is started directly",
             dir.display()
         ))
     } else {

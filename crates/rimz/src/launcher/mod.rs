@@ -65,8 +65,8 @@ pub struct LayoutRequest {
     pub starter: Starter,
     pub automation: Option<crate::agents::Automation>,
     pub leader_run: Option<LeaderRun>,
-    /// The installed workflow whose embedded definitions this launch may resolve, set only for a
-    /// root-body `agent` step of a name-origin workflow run.
+    /// The installed workflow whose embedded definitions this launch may resolve, set for an
+    /// `agent` step owned by an installed workflow.
     pub(crate) embedded_workflow: Option<String>,
 }
 

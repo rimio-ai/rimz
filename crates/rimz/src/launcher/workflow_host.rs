@@ -224,21 +224,6 @@ impl WorkflowRoom {
             .collect())
     }
 
-    /// The installed workflow name when `root` is true (root script body) and this run started by
-    /// installed name.
-    fn embedded_workflow(&self, root: bool) -> Result<Option<String>> {
-        if !root {
-            return Ok(None);
-        }
-        let record = crate::store::workflow_run::load(&self.state.workflow_run(&self.run))?
-            .ok_or_else(|| anyhow::anyhow!("workflow run {} has no record", self.run))?;
-        Ok(match record.origin {
-            crate::store::workflow_run::Origin::Name(name) => Some(name),
-            crate::store::workflow_run::Origin::Path(_)
-            | crate::store::workflow_run::Origin::Script(_) => None,
-        })
-    }
-
     /// A launch of an agent or team call as the script passed it: `Err` before anything opened.
     fn open(
         &self,
@@ -246,18 +231,12 @@ impl WorkflowRoom {
         object: &Value,
         checkout: &Path,
         pin: &Pin,
-        root: bool,
+        owner: Option<&str>,
     ) -> std::result::Result<Launched, String> {
-        let workflow = if block == BlockName::Agent {
-            self.embedded_workflow(root)
-                .map_err(|error| format!("{error:#}"))?
-        } else {
-            None
-        };
+        let workflow = (block == BlockName::Agent).then_some(owner).flatten();
         let machine = crate::config::MachineConfig::load_lenient();
         let ctx = self.ctx().map_err(|error| format!("{error:#}"))?;
         let effective = workflow
-            .as_deref()
             .map(|_| {
                 crate::config::effective::load(&machine, &ctx.workspace.project_root)
                     .map_err(|error| format!("{error:#}"))
@@ -268,7 +247,6 @@ impl WorkflowRoom {
             object,
             checkout,
             workflow
-                .as_deref()
                 .zip(effective.as_ref())
                 .map(|(workflow, effective)| (workflow, effective, &machine.agents.commands)),
         )?;
@@ -339,7 +317,7 @@ impl WorkflowRoom {
                 launched_at: None,
                 completion: super::RunCompletion::Detached,
             }),
-            embedded_workflow: workflow,
+            embedded_workflow: workflow.map(str::to_owned),
         };
         let mut interaction = Unattended;
         let prepared =
@@ -393,16 +371,12 @@ impl WorkflowRoom {
     }
 
     /// The seats an agent or team call opens, each on the account it runs under.
-    fn demand(&self, block: BlockName, object: &Value, root: bool) -> Result<Vec<Seat>> {
+    fn demand(&self, block: BlockName, object: &Value, owner: Option<&str>) -> Result<Vec<Seat>> {
         let machine = crate::config::MachineConfig::load_lenient();
         let effective = crate::config::effective::load(&machine, &self.project_root()?)?;
-        let workflow = if block == BlockName::Agent {
-            self.embedded_workflow(root)?
-        } else {
-            None
-        };
+        let workflow = (block == BlockName::Agent).then_some(owner).flatten();
         let runtime = RuntimePaths::for_state(&self.state)?;
-        seats(&effective, &machine, block, object, workflow.as_deref())?
+        seats(&effective, &machine, block, object, workflow)?
             .into_iter()
             .map(|mut seat| {
                 let requested = seat.account.take().map_or(
@@ -588,9 +562,9 @@ impl Room for WorkflowRoom {
         object: &Value,
         checkout: &Path,
         skip: bool,
-        root: bool,
+        owner: Option<&str>,
     ) -> Admit {
-        let seats = match self.demand(block, object, root) {
+        let seats = match self.demand(block, object, owner) {
             Ok(seats) => seats,
             Err(error) => return Admit::Refuse(format!("{error:#}")),
         };
@@ -634,9 +608,9 @@ impl Room for WorkflowRoom {
         object: &Value,
         checkout: &Path,
         pin: &Pin,
-        root: bool,
+        owner: Option<&str>,
     ) -> Launched {
-        self.open(block, object, checkout, pin, root)
+        self.open(block, object, checkout, pin, owner)
             .unwrap_or_else(Launched::Refused)
     }
 
@@ -781,12 +755,12 @@ impl Room for WorkflowRoom {
         &self,
         run: &WorkflowRunId,
         object: &Value,
-        root: bool,
+        owner: Option<&str>,
     ) -> std::result::Result<String, String> {
         let record = crate::store::workflow_run::load(&self.state.workflow_run(run))
             .map_err(|error| format!("{error:#}"))?
             .ok_or_else(|| format!("no record of run {run}"))?;
-        if root && let crate::store::workflow_run::Origin::Name(workflow) = &record.origin {
+        if let Some(workflow) = owner {
             refuse_embedded_schedule(workflow, object, || {
                 let machine = crate::config::MachineConfig::load_lenient();
                 let project_root = self.project_root().map_err(|error| format!("{error:#}"))?;
@@ -956,9 +930,10 @@ fn assists(
     assists
 }
 
-/// Refuses a root-body script `schedule` call whose target profile or `--agent` would qualify into
-/// `workflow`: a scheduled launch fires outside the run and takes shared profiles. Non-`agent`
-/// schedules return before `load` runs so a broken project agent config never blocks them.
+/// Refuses a script `schedule` call whose target profile or `--agent` would qualify into its
+/// owning `workflow`: a scheduled launch fires outside the run and takes shared profiles.
+/// Non-`agent` schedules return before `load` runs so a broken project agent config never blocks
+/// them.
 fn refuse_embedded_schedule(
     workflow: &str,
     object: &Value,

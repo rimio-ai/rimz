@@ -87,8 +87,7 @@ pub fn require_script(dir: &Path) -> Result<PathBuf> {
 /// start (`installed_name` is `None`) or an unsafe installed name (`Some(name)`), with the
 /// sentence a start meets.
 pub fn refuse_embedded_trees(dir: &Path, installed_name: Option<&str>) -> Result<()> {
-    crate::packs::refuse_embedded_trees(dir, installed_name, false)
-        .map_err(|refusal| anyhow!("{refusal}"))
+    crate::packs::refuse_embedded_trees(dir, installed_name).map_err(|refusal| anyhow!("{refusal}"))
 }
 
 /// Where a start's target leads: a target of one bare path component is an installed name,

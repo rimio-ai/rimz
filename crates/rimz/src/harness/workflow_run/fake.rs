@@ -26,7 +26,7 @@ pub(super) struct Launch {
     pub handle: Option<String>,
     pub alive: bool,
     pub ending: Option<Ending>,
-    pub root: bool,
+    pub owner: Option<String>,
 }
 
 /// Where the fake crashes: the `nth` call of `call`, or of any call, before or after its effect.
@@ -55,12 +55,12 @@ struct Inner {
     boards: BTreeMap<(u64, u32), String>,
     admit: Admit,
     admits: BTreeMap<String, Admit>,
-    admit_roots: Vec<(String, bool)>,
+    admit_owners: Vec<(String, Option<String>)>,
     launch_answer: Option<Launched>,
     hosts: Vec<(Pin, Process)>,
     looks: BTreeMap<String, Look>,
     bookings: Vec<Value>,
-    booking_roots: Vec<(String, bool)>,
+    booking_owners: Vec<(String, Option<String>)>,
     booking_refusal: Option<String>,
     installed: BTreeMap<String, PathBuf>,
     crash: Option<Crash>,
@@ -89,12 +89,12 @@ impl Fake {
                 boards: BTreeMap::new(),
                 admit: Admit::Go,
                 admits: BTreeMap::new(),
-                admit_roots: Vec::new(),
+                admit_owners: Vec::new(),
                 launch_answer: None,
                 hosts: Vec::new(),
                 looks: BTreeMap::new(),
                 bookings: Vec::new(),
-                booking_roots: Vec::new(),
+                booking_owners: Vec::new(),
                 booking_refusal: None,
                 installed: BTreeMap::new(),
                 crash: None,
@@ -286,7 +286,7 @@ impl Fake {
             handle: Some(format!("restored-{id}")),
             alive: true,
             ending: None,
-            root: true,
+            owner: None,
         });
     }
 
@@ -309,11 +309,11 @@ impl Fake {
         self.inner.borrow().bookings.clone()
     }
 
-    pub fn admit_roots(&self) -> Vec<(String, bool)> {
-        self.inner.borrow().admit_roots.clone()
+    pub fn admit_owners(&self) -> Vec<(String, Option<String>)> {
+        self.inner.borrow().admit_owners.clone()
     }
 
-    pub fn launch_roots(&self) -> Vec<(String, bool)> {
+    pub fn launch_owners(&self) -> Vec<(String, Option<String>)> {
         self.inner
             .borrow()
             .launches
@@ -326,13 +326,13 @@ impl Fake {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                (target, launch.root)
+                (target, launch.owner.clone())
             })
             .collect()
     }
 
-    pub fn booking_roots(&self) -> Vec<(String, bool)> {
-        self.inner.borrow().booking_roots.clone()
+    pub fn booking_owners(&self) -> Vec<(String, Option<String>)> {
+        self.inner.borrow().booking_owners.clone()
     }
 
     pub fn refuse_bookings(&self, reason: &str) {
@@ -401,7 +401,7 @@ impl Room for Fake {
         object: &Value,
         _checkout: &Path,
         skip: bool,
-        root: bool,
+        owner: Option<&str>,
     ) -> Admit {
         self.at("admit", false);
         let profile = object
@@ -410,8 +410,8 @@ impl Room for Fake {
             .and_then(Value::as_str);
         self.inner
             .borrow_mut()
-            .admit_roots
-            .push((profile.unwrap_or("").to_owned(), root));
+            .admit_owners
+            .push((profile.unwrap_or("").to_owned(), owner.map(str::to_owned)));
         if skip {
             return Admit::Go;
         }
@@ -428,7 +428,7 @@ impl Room for Fake {
         object: &Value,
         _checkout: &Path,
         pin: &Pin,
-        root: bool,
+        owner: Option<&str>,
     ) -> Launched {
         self.at("launch", false);
         let answer = {
@@ -455,7 +455,7 @@ impl Room for Fake {
                             handle,
                             alive: true,
                             ending: None,
-                            root,
+                            owner: owner.map(str::to_owned),
                         });
                         ids.push(id);
                     }
@@ -567,12 +567,19 @@ impl Room for Fake {
             })
     }
 
-    fn book(&self, _run: &WorkflowRunId, object: &Value, root: bool) -> Result<String, String> {
+    fn book(
+        &self,
+        _run: &WorkflowRunId,
+        object: &Value,
+        owner: Option<&str>,
+    ) -> Result<String, String> {
         self.at("book", false);
         let answer = {
             let mut inner = self.inner.borrow_mut();
             let name = object.get("name").and_then(Value::as_str).unwrap_or("?");
-            inner.booking_roots.push((name.to_owned(), root));
+            inner
+                .booking_owners
+                .push((name.to_owned(), owner.map(str::to_owned)));
             match inner.booking_refusal.clone() {
                 Some(reason) => Err(reason),
                 None => {

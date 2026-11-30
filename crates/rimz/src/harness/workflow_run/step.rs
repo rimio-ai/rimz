@@ -16,7 +16,7 @@ use crate::harness::block::{
     AgentResult, BlockName, Cause, ScheduleResult, TeamResult, WatchResult,
 };
 use crate::store::workflow_run::{
-    Ending, Entry, Event, Hold, OpenStep, Process, Record, Settled, Stop, Work,
+    Ending, Entry, Event, Hold, OpenStep, Origin, Process, Record, Settled, Stop, Work,
 };
 
 pub(super) fn advance(run: &Run<'_>) -> Result<Status> {
@@ -491,7 +491,7 @@ fn begin(run: &Run<'_>) -> Result<bool> {
         }
         moved |= match block_of(step) {
             Some(BlockName::Now) => now(run, step)?,
-            Some(BlockName::Schedule) => schedule(run, step)?,
+            Some(BlockName::Schedule) => schedule(run, &record, step)?,
             Some(BlockName::Shell) => start_command(run, &record, step)?,
             Some(BlockName::Agent | BlockName::Team) => start_launch(run, &record, step)?,
             Some(BlockName::Watch | BlockName::Workflow | BlockName::Sleep) | None => false,
@@ -520,9 +520,26 @@ fn now(run: &Run<'_>, step: &OpenStep) -> Result<bool> {
     settle_unchanged(run, step, Settled::Result(json!(now.as_millisecond())), now)
 }
 
+/// The installed workflow that owns `step`: the nearest enclosing `name` call, inheriting across
+/// `script` calls, `None` under a `path` call, and the run's `Origin::Name` at the root.
+fn owner<'a>(record: &'a Record, step: &OpenStep) -> Option<&'a str> {
+    for number in ancestors(record, step.number) {
+        let call = record.open.get(&number)?;
+        match call.object.get("source").and_then(Value::as_str) {
+            Some("name") => return call.object.get("value").and_then(Value::as_str),
+            Some("script") => continue,
+            _ => return None,
+        }
+    }
+    match &record.origin {
+        Origin::Name(name) => Some(name.as_str()),
+        Origin::Path(_) | Origin::Script(_) => None,
+    }
+}
+
 /// R2: a booking, under the call's name, so a booking again replaces it.
-fn schedule(run: &Run<'_>, step: &OpenStep) -> Result<bool> {
-    let settled = match run.room.book(run.id, &step.object, step.parent.is_none()) {
+fn schedule(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool> {
+    let settled = match run.room.book(run.id, &step.object, owner(record, step)) {
         Ok(id) => Settled::Result(to_value(&ScheduleResult { id })),
         Err(reason) => failed(&failure(step, Cause::Invalid, reason)),
     };
@@ -561,10 +578,10 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     let (give_up, skip) = enclosing(record, step);
     // Some: this is a launch step (`begin` matched its block).
     let block = block_of(step).expect("a launch step names its block");
-    let root = step.parent.is_none();
+    let owner = owner(record, step);
     match run
         .room
-        .admit(block, &step.object, &record.checkout, skip, root)
+        .admit(block, &step.object, &record.checkout, skip, owner)
     {
         Admit::Go => {}
         Admit::Hold(reason, _) if give_up.is_some_and(|at| at <= now) => {
@@ -616,7 +633,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     };
     match run
         .room
-        .launch(block, &step.object, &record.checkout, &pin, root)
+        .launch(block, &step.object, &record.checkout, &pin, owner)
     {
         Launched::Started { launches, handle } => {
             let kept = run.publish(|on_disk, change| {

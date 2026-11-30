@@ -350,8 +350,24 @@ fn load_embedded_workflow_fixture(
         "---\ndescription: Embedded triager\nagent: codex\nheadroom: 5h.left>=40\n---\nEmbedded triager.\n",
     );
     write(
+        "workflows/land/agents/land_only.md",
+        "---\ndescription: Land only\nagent: codex\n---\nLand only.\n",
+    );
+    write(
         "workflows/land/agents/broken.md",
         "---\ndescription: Broken embedded\nagent: nonexistent_parent\n---\nBroken embedded.\n",
+    );
+    write(
+        "workflows/child/workflow.js",
+        "export const meta = { name: 'child' }\nexport default async function () {}\n",
+    );
+    write(
+        "workflows/child/agents/triager.md",
+        "---\ndescription: Child triager\nagent: pi\nheadroom: 5h.left>=20\n---\nChild triager.\n",
+    );
+    write(
+        "workflows/child/agents/child_only.md",
+        "---\ndescription: Child only\nagent: codex\n---\nChild only.\n",
     );
     let mut machine = crate::config::MachineConfig::default();
     let loaded = crate::config::definitions::load(
@@ -373,13 +389,12 @@ fn load_embedded_workflow_fixture(
 }
 
 #[test]
-fn embedded_workflow_seats_and_layout_launch_qualify_root_agent_only_and_surface_broken_definition()
-{
+fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolate_workflows() {
     let dir = tempfile::tempdir().unwrap();
     let (machine, effective) = load_embedded_workflow_fixture(dir.path());
 
     let triager = serde_json::json!({ "profile": "triager", "prompt": "p" });
-    let root_seats = seats(
+    let land_seats = seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -387,11 +402,26 @@ fn embedded_workflow_seats_and_layout_launch_qualify_root_agent_only_and_surface
         Some("land"),
     )
     .unwrap();
-    assert_eq!(root_seats.len(), 1);
-    assert_eq!(root_seats[0].kind.as_str(), "codex");
+    assert_eq!(land_seats.len(), 1);
+    assert_eq!(land_seats[0].kind.as_str(), "codex");
     assert_eq!(
-        root_seats[0].headroom,
+        land_seats[0].headroom,
         Some(("land~triager".to_owned(), "5h.left>=40".to_owned()))
+    );
+
+    let child_seats = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &triager,
+        Some("child"),
+    )
+    .unwrap();
+    assert_eq!(child_seats.len(), 1);
+    assert_eq!(child_seats[0].kind.as_str(), "pi");
+    assert_eq!(
+        child_seats[0].headroom,
+        Some(("child~triager".to_owned(), "5h.left>=20".to_owned()))
     );
 
     let with_override = serde_json::json!({
@@ -399,44 +429,77 @@ fn embedded_workflow_seats_and_layout_launch_qualify_root_agent_only_and_surface
         "agent": "triager",
         "prompt": "p",
     });
-    let root_launch = layout_launch(
+    let land_launch = layout_launch(
         BlockName::Agent,
         &with_override,
         dir.path(),
         Some(("land", &effective, &machine.agents.commands)),
     )
     .unwrap();
-    assert_eq!(root_launch.spec.as_deref(), Some("land~triager"));
-    assert_eq!(root_launch.overrides.agent.as_deref(), Some("land~triager"));
+    assert_eq!(land_launch.spec.as_deref(), Some("land~triager"));
+    assert_eq!(land_launch.overrides.agent.as_deref(), Some("land~triager"));
 
-    let nested_seats = seats(&effective, &machine, BlockName::Agent, &triager, None).unwrap();
-    assert_eq!(nested_seats.len(), 1);
-    assert_eq!(nested_seats[0].kind.as_str(), "claude");
-    assert_eq!(nested_seats[0].headroom, None);
+    let child_launch = layout_launch(
+        BlockName::Agent,
+        &with_override,
+        dir.path(),
+        Some(("child", &effective, &machine.agents.commands)),
+    )
+    .unwrap();
+    assert_eq!(child_launch.spec.as_deref(), Some("child~triager"));
+    assert_eq!(
+        child_launch.overrides.agent.as_deref(),
+        Some("child~triager")
+    );
 
-    let nested_launch = layout_launch(BlockName::Agent, &triager, dir.path(), None).unwrap();
-    assert_eq!(nested_launch.spec.as_deref(), Some("triager"));
+    // A workflow cannot resolve another workflow's embedded profile, bare or qualified.
+    for (owner, profile) in [
+        (Some("land"), "child_only"),
+        (Some("land"), "child~child_only"),
+        (Some("land"), "child~triager"),
+        (Some("child"), "land_only"),
+        (Some("child"), "land~land_only"),
+        (Some("child"), "land~triager"),
+        (None, "land~triager"),
+        (None, "child~triager"),
+    ] {
+        let call = serde_json::json!({ "profile": profile, "prompt": "p" });
+        assert!(
+            seats(&effective, &machine, BlockName::Agent, &call, owner).is_err(),
+            "owner {owner:?} must not resolve {profile}"
+        );
+    }
+
+    let unowned_seats = seats(&effective, &machine, BlockName::Agent, &triager, None).unwrap();
+    assert_eq!(unowned_seats.len(), 1);
+    assert_eq!(unowned_seats[0].kind.as_str(), "claude");
+    assert_eq!(unowned_seats[0].headroom, None);
+
+    let unowned_launch = layout_launch(BlockName::Agent, &triager, dir.path(), None).unwrap();
+    assert_eq!(unowned_launch.spec.as_deref(), Some("triager"));
 
     let team_call = serde_json::json!({ "team": "forge", "prompt": "p", "worktree": "w" });
-    let team_seats = seats(
-        &effective,
-        &machine,
-        BlockName::Team,
-        &team_call,
-        Some("land"),
-    )
-    .unwrap();
-    assert_eq!(team_seats.len(), 1);
-    assert_eq!(team_seats[0].kind.as_str(), "claude");
-    assert_eq!(team_seats[0].headroom, None);
-    let team_launch = layout_launch(
-        BlockName::Team,
-        &team_call,
-        dir.path(),
-        Some(("land", &effective, &machine.agents.commands)),
-    )
-    .unwrap();
-    assert_eq!(team_launch.spec.as_deref(), Some("forge"));
+    for owner in ["land", "child"] {
+        let team_seats = seats(
+            &effective,
+            &machine,
+            BlockName::Team,
+            &team_call,
+            Some(owner),
+        )
+        .unwrap();
+        assert_eq!(team_seats.len(), 1, "{owner}");
+        assert_eq!(team_seats[0].kind.as_str(), "claude", "{owner}");
+        assert_eq!(team_seats[0].headroom, None, "{owner}");
+        let team_launch = layout_launch(
+            BlockName::Team,
+            &team_call,
+            dir.path(),
+            Some((owner, &effective, &machine.agents.commands)),
+        )
+        .unwrap();
+        assert_eq!(team_launch.spec.as_deref(), Some("forge"), "{owner}");
+    }
 
     let broken = serde_json::json!({ "profile": "broken", "prompt": "p" });
     let err = seats(
@@ -564,6 +627,33 @@ fn embedded_workflow_schedule_refuses_embedded_profile_and_agent_override() {
             &booking(
                 "agent",
                 serde_json::json!({ "profile": "shared_only", "prompt": "p" }),
+            ),
+            load,
+        )
+        .is_ok()
+    );
+    let child_err = refuse_embedded_schedule(
+        "child",
+        &booking(
+            "agent",
+            serde_json::json!({ "profile": "child_only", "prompt": "p" }),
+        ),
+        load,
+    )
+    .unwrap_err();
+    assert!(
+        child_err.contains("child_only")
+            && child_err.contains("child")
+            && child_err.contains("outside the run")
+            && child_err.contains("shared"),
+        "unexpected child schedule refusal: {child_err}"
+    );
+    assert!(
+        refuse_embedded_schedule(
+            "child",
+            &booking(
+                "agent",
+                serde_json::json!({ "profile": "land_only", "prompt": "p" }),
             ),
             load,
         )
