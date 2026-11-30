@@ -64,7 +64,7 @@ rimz-watch       watch                ~313
 rimz-subagents   subagent             ~443
 rimz-agents      agent                ~616
 rimz-teams       team                 ~458
-rimz-workflow    workflow             ~441
+rimz-workflow    workflow             ~453
 rimz-loop        schedule             ~677
 rimz-message     message              ~411
 rimz-ask         ask                  ~228
@@ -79,7 +79,7 @@ rimz-blackboard  blackboard_flip      ~145
 rimz-blackboard  blackboard_record     ~77
 rimz-submit      submit               ~149
 -                guide                 ~70
-total: ~6802 tokens in 21 tools
+total: ~6814 tokens in 21 tools
 ```
 
 Every command a tool stands for is on the [routine list](../agent-support.md) an installed agent runs without asking, so a tool does nothing such an agent may not do unasked, with two exceptions, which run unasked all the same: a `stop` of a schedule removes its booking, and `schedule` makes one, in the caller's room, for an agent, team, workflow, or shell command, which `rimz loop add` does only with a permission prompt. The commands themselves are documented on their own pages: [Language servers](./lsp.md), [Shell](./shell.md), [Watch](./watch.md), [Subagents](./subagents.md), [Workflow](./workflow.md), [Message](./message.md), [Asks](./asks.md), [Agents](./agents.md), [Teams](./teams.md), and [Notes](./notes.md).
@@ -131,7 +131,7 @@ A `stay: false` agent whose turn ends with no answer handed in stays open, owing
 
 ## Timeouts
 
-An `agent` or `team` call's `timeout` counts from its launch. At the deadline RimZ stops the launch, once: for an agent, its open turn (or, at rest, a turn recorded for the stop) settles timed out, the agent closes, and a reporting launch sends its launcher one `AGENT_REPORT` that names the timeout; for a team, every live seat that launch opened stops, and a reporting launch sends its launcher one `TEAM_REPORT` that names the timeout. A later launch onto the same cohort is not stopped. A launch that ended before its deadline sends nothing. `join` on a timed-out agent or team answers `done` with a `detail` that says it timed out.
+An MCP `agent` or `team` tool call's `timeout` counts from its launch and does not pause while an agent waits on the user (unlike a workflow script's `agent`, `team`, `workflow`, or run timeout, which pauses during user waits). At the deadline RimZ stops the launch, once: for an agent, its open turn (or, at rest, a turn recorded for the stop) settles timed out, the agent closes, and a reporting launch sends its launcher one `AGENT_REPORT` that names the timeout; for a team, every live seat that launch opened stops, and a reporting launch sends its launcher one `TEAM_REPORT` that names the timeout. A later launch onto the same cohort is not stopped. A launch that ended before its deadline sends nothing. `join` on a timed-out agent or team answers `done` with a `detail` that says it timed out.
 
 ## Protocol
 

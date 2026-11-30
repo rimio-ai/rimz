@@ -5008,7 +5008,8 @@ path = "crates/rimz/src/store"
 # `ConfirmedBatch` and `store::message::classify_submitted_prompt_with_pool` share single-commit multi-batch prompt confirmation and shared-pool origin classification with lifecycle hooks (+2).
 # `workflow_run::Record::base` computes a step body's working directory across enclosing `workflow({ cwd })` calls for the engine, room host, and worktree protections (+1).
 # `workflow_run::Record::open_bases` gives the directories a run's open steps hold, one rule for the two worktree protections and the forced removal's cancel (+1).
-surface-budget = 662
+# `workflow_run::Paused` records when a paused step or run timer stopped counting and which waiting step holds it (+1).
+surface-budget = 663
 
 [[verdict]]
 kind = "item"

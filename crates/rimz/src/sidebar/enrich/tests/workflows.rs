@@ -119,6 +119,105 @@ fn seeds_name_the_asking_step_else_the_oldest_and_skip_ended_and_task_command_ru
 }
 
 #[test]
+fn a_waiting_team_step_routes_to_its_asking_seat_not_the_leader() {
+    let mut leader = root_agent("claude", "leader", None);
+    leader.launch_id = Some("launch-leader".to_owned().into());
+    leader.status = AgentStatus::Running;
+    let mut follower = root_agent("codex", "helper", None);
+    follower.launch_id = Some("helper".to_owned().into());
+    follower.status = AgentStatus::Waiting;
+    let leader_run = supervised(&leader, Path::new("/repo"));
+    let runs = [leader_run.clone()];
+    let agents_list = [leader.clone(), follower.clone()];
+    let agents = StepAgents::new(&runs, &agents_list);
+
+    let team_work = Work::Launch {
+        launches: vec![
+            leader_run.run_id.as_str().to_owned(),
+            crate::store::workflow_run::seat_launch(&follower),
+        ],
+        handle: None,
+    };
+    let record = Record::sample(crate::ids::WorkflowRunId::new(), Path::new("/repo"))
+        .with_step(1, "crew", team_work);
+
+    // `seeds` routes to the asking follower seat rather than the running leader.
+    let seeds = super::super::workflows::seeds(std::slice::from_ref(&record), &agents);
+    assert_eq!(seeds.len(), 1);
+    assert_eq!(
+        seeds[0]
+            .agent
+            .as_ref()
+            .map(|(k, id)| (k.as_str(), id.as_str())),
+        Some(("codex", "helper"))
+    );
+
+    // `bind_agents` does the same when updating a snapshot's workflow strips.
+    let mut snapshot = SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/repo")),
+        agents_list.to_vec(),
+        Timestamp::UNIX_EPOCH,
+    );
+    let mut strip = seeds[0].clone();
+    strip.agent = None;
+    let group = crate::store::snapshot::SidebarWorktreeGroup {
+        key: "/repo".to_owned(),
+        label: "repo".to_owned(),
+        label_qualifier: None,
+        branch: None,
+        kind: crate::store::snapshot::SidebarWorktreeKind::Root,
+        place: None,
+        team: None,
+        cohort_effort: None,
+        pipeline: None,
+        workflows: vec![strip],
+        stalled_since: None,
+        status_counts: Vec::new(),
+        rows: Vec::new().into(),
+        diff_added: None,
+        diff_removed: None,
+        commits_ahead: None,
+        commits_behind: None,
+        trunk: None,
+        root_lane: false,
+        inactive: None,
+        clean: None,
+        landed: None,
+        trunk_sync: None,
+        pr_state: None,
+        pr_queue: None,
+        pr_conflicting: false,
+        ci: None,
+        pr_number: None,
+        pr_url: None,
+        pr_stack: Default::default(),
+    };
+    snapshot.worktree_groups = vec![group].into();
+    super::super::workflows::bind_agents(&mut snapshot, std::slice::from_ref(&record), &runs);
+    assert_eq!(
+        snapshot.worktree_groups[0].workflows[0]
+            .agent
+            .as_ref()
+            .map(|(k, id)| (k.as_str(), id.as_str())),
+        Some(("codex", "helper"))
+    );
+
+    // When neither seat asks, routing falls back to the first launch (the leader).
+    let mut calm_follower = follower;
+    calm_follower.status = AgentStatus::Running;
+    let calm_agents_list = [leader, calm_follower];
+    let calm_agents = StepAgents::new(&runs, &calm_agents_list);
+    let calm_seeds = super::super::workflows::seeds(std::slice::from_ref(&record), &calm_agents);
+    assert_eq!(
+        calm_seeds[0]
+            .agent
+            .as_ref()
+            .map(|(k, id)| (k.as_str(), id.as_str())),
+        Some(("claude", "leader"))
+    );
+}
+
+#[test]
 fn every_frame_fold_seeds_a_live_run_and_clears_an_ended_one() {
     let (dir, runtime, snapshot) = runtime();
     let state = StatePaths::under(runtime.workspace_id.clone(), &runtime.root).unwrap();

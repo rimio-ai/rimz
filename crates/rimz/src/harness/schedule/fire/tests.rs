@@ -74,6 +74,80 @@ fn workflow_ticks_pace_rechecked_work_wake_on_passed_instants_and_retire_ended_r
     }
     assert_eq!(actual, expected_stamps);
 }
+
+#[test]
+fn workflow_ticks_skip_paused_instants_and_wake_when_a_moved_instant_passes() {
+    let root = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let cache = runtime.lane_path("workflow-tick.json");
+    let id: crate::ids::WorkflowRunId = "wf_0190b8172c0070008000000000000002".parse().unwrap();
+    let paths = state.workflow_run(&id);
+    std::fs::create_dir_all(&paths.home).unwrap();
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let mut actual = Vec::new();
+    let mut expected_stamps = Vec::new();
+    for (now, step_expires, step_paused, run_expires, run_paused, expected) in [
+        // Seed initial tick stamp at 1000.
+        (1000, Some(1020), Some(1005), Some(1025), Some(1005), 1000),
+        // Between 60s ticks, a marked step expiry (1020) and run expiry (1025) do not wake.
+        (1030, Some(1020), Some(1005), Some(1025), Some(1005), 1000),
+        // After unpause, instants moved to 1045 / 1050: still quiet at 1040.
+        (1040, Some(1045), None, Some(1050), None, 1000),
+        // Wakes once the moved step instant (1045) passes.
+        (1045, Some(1045), None, Some(1050), None, 1045),
+        // Wakes again once the moved run instant (1050) passes.
+        (1050, None, None, Some(1050), None, 1050),
+    ] {
+        let mark =
+            |since: Option<i64>| since.map(|s| serde_json::json!({"since": at(s), "step": 1}));
+        let mut bounds = serde_json::json!({
+            "launches": 50,
+            "steps": 10000,
+            "parallel": 8,
+            "expires": run_expires.map(at),
+        });
+        if let Some(paused) = mark(run_paused) {
+            bounds["paused"] = paused;
+        }
+        let mut step = serde_json::json!({
+            "number": 1,
+            "block": "agent",
+            "object": {},
+            "digest": "d",
+            "summary": "review",
+            "opened": at(0),
+            "attempt": 1,
+            "expires": step_expires.map(at),
+            "work": {"kind": "launch", "launches": ["l1"]},
+        });
+        if let Some(paused) = mark(step_paused) {
+            step["paused"] = paused;
+        }
+        let record = serde_json::json!({
+            "version": crate::store::workflow_run::VERSION,
+            "id": id,
+            "origin": {"name": "review"},
+            "checkout": root.path(),
+            "engine": 1,
+            "bounds": bounds,
+            "launches": 0,
+            "files": 1,
+            "log": {"generation": 1, "length": 0, "lines": 0},
+            "journal": 0,
+            "open": {"1": step},
+            "created_at": at(0),
+            "report": false,
+        });
+        std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
+        tick_workflows(&runtime, root.path(), at(now), LoopRunHost::Detached);
+        let stamps: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
+            crate::disk::atomic::read_json_cache(&cache);
+        actual.push((now, stamps.get(&id).copied()));
+        expected_stamps.push((now, Some(at(expected))));
+    }
+    assert_eq!(actual, expected_stamps);
+}
 fn worktree_tasks(
     hold: Option<&str>,
 ) -> (

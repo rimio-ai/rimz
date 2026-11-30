@@ -84,8 +84,8 @@ declare function describe(failure: unknown): Record<string, unknown>;
  * while it reads true, no case after it wins. A case with `for` wins once that long passes
  * without it reading false or a case before it reading true, so an unread stretch counts, and a
  * look after the hold still has it win. `label` and `cwd` go to each watch; `timeout` is one
- * deadline for the whole call, read with a `now` call before each watch. A list it cannot decide
- * throws before any call.
+ * deadline for the whole call, read with a `now` call before each watch, and does not pause for
+ * a user wait. A list it cannot decide throws before any call.
  */
 declare function cases(
   list: Case[],

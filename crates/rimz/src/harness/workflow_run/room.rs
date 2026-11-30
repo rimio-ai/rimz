@@ -58,6 +58,9 @@ pub(crate) struct Seen {
     pub handle: Option<String>,
     pub alive: bool,
     pub ending: Option<Ending>,
+    /// When the launch's agent began waiting on the user (or the pass's `now` when the row carries
+    /// no stamp); `None` when not waiting.
+    pub asking: Option<Timestamp>,
 }
 
 /// One look at a condition: its truth, none when a key it needs is unread, and the reading of

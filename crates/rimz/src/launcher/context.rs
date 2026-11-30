@@ -464,6 +464,7 @@ mod tests {
                     steps: 100,
                     parallel: 4,
                     expires: None,
+                    paused: None,
                 },
                 give_up: None,
                 skip_capacity: false,

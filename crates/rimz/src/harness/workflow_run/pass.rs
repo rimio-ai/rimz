@@ -237,8 +237,8 @@ fn still_open(replay: &Replay, lines: &[AnswerLine]) -> BTreeSet<u64> {
         .collect()
 }
 
-/// A step for `call`, opened now: its expiry fixed from its `timeout`, and a `workflow`
-/// call's `give_up` resolved once.
+/// A step for `call`, opened now: its expiry set from its `timeout` (moved later if paused for a
+/// user wait), and a `workflow` call's `give_up` resolved once.
 fn opened(call: &Call, files: u32, now: Timestamp, zone: &jiff::tz::TimeZone) -> OpenStep {
     let field = |key: &str| call.object.get(key).and_then(Value::as_str);
     let expires = field("timeout")
@@ -274,6 +274,7 @@ fn opened(call: &Call, files: u32, now: Timestamp, zone: &jiff::tz::TimeZone) ->
         opened: now,
         attempt: super::first_attempt(files),
         expires,
+        paused: None,
         work,
     }
 }

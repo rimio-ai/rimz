@@ -45,15 +45,22 @@ fn named_step(record: &Record, agents: &StepAgents<'_>) -> Option<(u64, bool)> {
     Some((oldest.number, false))
 }
 
-/// The agent of the named step's first launch.
+/// The agent of the named step: the asking launch when the step waits on the user, else the
+/// first launch with an agent row.
 fn step_agent(record: &Record, agents: &StepAgents<'_>) -> Option<(AgentKind, AgentSessionId)> {
-    let (number, _) = named_step(record, agents)?;
+    let (number, asking) = named_step(record, agents)?;
     let Work::Launch { launches, .. } = &record.open.get(&number)?.work else {
         return None;
     };
-    launches
-        .iter()
-        .find_map(|launch| agents.agent(launch))
+    let asking_agent = asking.then(|| {
+        launches
+            .iter()
+            .filter(|launch| agents.asking(launch))
+            .find_map(|launch| agents.agent(launch))
+    });
+    asking_agent
+        .flatten()
+        .or_else(|| launches.iter().find_map(|launch| agents.agent(launch)))
         .map(|agent| (agent.kind.clone(), agent.agent_id.clone()))
 }
 
