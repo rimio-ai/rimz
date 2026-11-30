@@ -22,7 +22,9 @@ A window term fires at the window's reset when it is spent, and at once when eno
     {"when": "pr.review=approved,changes_requested", "label": "merge or answer the review"}
     {"when": "window.5h.left>=60", "label": "start the storage refactor"}
 
-On Gitea, `pr.queue` always reads `none`, and `pr.review` and `pr.mergeable` stay unknown while the PR is open, so a watch that needs one of them never fires before the PR closes.
+On GitHub, `ci` reads the PR's check rollup when the branch has an open or merged PR, and otherwise the commit's check rollup, falling back to the commit's newest non-empty GitHub Actions check suite per workflow only when that rollup is null. A manually dispatched run on a commit that already has a rollup is not counted (a failed dispatch beside a passing PR run reads `passed`), so wait on it with `gh run watch <id> --exit-status` in `shell`.
+
+On Gitea, `pr.queue` always reads `none`, and `pr.review` and `pr.mergeable` stay unknown while the PR is open, so a watch that needs one of them never fires before the PR closes. A manually dispatched Gitea Actions run can also read `none` on servers that post no commit status for `workflow_dispatch`.
 
 For a state no term reads, poll the forge's own CLI in a loop inside `shell`.
 

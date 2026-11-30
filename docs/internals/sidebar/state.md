@@ -515,6 +515,8 @@ The CI verdict comes from the most specific commit:
 
 `ci_sha` is absent when the verdict or its commit is unknown. Older cache files without it still load with an unknown CI commit.
 
+GitHub leaves `workflow_dispatch` suites out of `statusCheckRollup`, so a PR-less commit whose only CI is a dispatched run returns a null rollup. `crates/rimz/src/forge.rs::github_bulk_query` asks for `checkSuites(last: 20)` (`status`, `conclusion`, `checkRuns { totalCount }`, `workflowRun { runNumber workflow { id } }`) on `sha` and `ref` commit aliases only, leaving `pr` aliases and their merge commits on `statusCheckRollup` alone. When a `sha` or `ref` commit has a null `statusCheckRollup`, `crates/rimz/src/forge.rs::parse_github_bulk_response` folds its suites once: it keeps Actions runs (`workflowRun` present) with at least one check run, keeps the newest run per workflow by `runNumber` rather than connection order, drops `SKIPPED` and `NEUTRAL` conclusions, reads `pending` while any remaining suite is not `COMPLETED` or lacks a conclusion, else `failing` when any concluded other than `SUCCESS`, else `passing` (or no CI when none remain). A commit with a non-null rollup uses that rollup alone.
+
 Gitea answers a commit that no check reported on with `state: "pending"`, `total_count: 0`, and `statuses` null or empty. `forge::parse_tea_combined_status` reads that response as no verdict and no commit, so a PR without CI draws no CI marker and never joins the pending hot tier. A response that reports any status, by count or by record, keeps its aggregate `state`, and so does one without a `total_count`.
 
 #### When a repository is probed
