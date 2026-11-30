@@ -3289,12 +3289,13 @@ fn supported_virtual_agent_args(kind: &str, mode: PermissionMode) -> Option<Vec<
     }
 }
 
-/// Refuses a profile name that is empty, holds whitespace or layout punctuation, or clashes with
-/// the address grammar. Punctuation already means something in a profile name: `/`, `,`, and
-/// `+` split a layout; `:` is the pack-qualified key (`<pack>:<name>`), the inline role
-/// (`<profile>:<role>`), and the pane address; `#` the channel; `.` the team role
-/// (`<team>.<role>`); `@` the address sigil and the account grammar (`<kind>@<name>`); `~`
-/// joins a workflow and its embedded definition's name (`<workflow>~<name>`).
+/// Refuses a profile whose name is empty, holds whitespace or layout punctuation, is a reserved
+/// agent word or a header pseudo-handle, or clashes with the address grammar, and a profile whose
+/// keep-warm policy has a `while` clause. Punctuation already means something in a profile name:
+/// `/`, `,`, and `+` split a layout; `:` is the pack-qualified key (`<pack>:<name>`), the inline
+/// role (`<profile>:<role>`), and the pane address; `#` the channel; `.` the team role
+/// (`<team>.<role>`); `@` the address sigil and the account grammar (`<kind>@<name>`); `~` joins
+/// a workflow and its embedded definition's name (`<workflow>~<name>`).
 fn validate_profile_names(profiles: &ProfilesConfig) -> Result<()> {
     for (name, profile) in &profiles.0 {
         if let Some(crate::config::KeepWarmPolicy::Block(fields)) = &profile.keep_warm
