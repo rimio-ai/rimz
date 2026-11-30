@@ -22,7 +22,7 @@ const BASELINE_OFFSET_PX: u32 = 25;
 const UNDERLINE_OFFSET_PX: u32 = 27;
 const UNDERLINE_HEIGHT_PX: u32 = 2;
 
-const FONT_FAMILY: &str = "'Cascadia Code NF', 'JetBrainsMono Nerd Font Mono', 'Noto Sans Symbols 2', 'Noto Sans Math', 'DejaVu Sans Mono', monospace";
+pub(super) const FONT_FAMILY: &str = "'Cascadia Code NF', 'JetBrainsMono Nerd Font Mono', 'Noto Sans Symbols 2', 'Noto Sans Math', 'DejaVu Sans Mono', monospace";
 
 /// A standalone SVG document and its pixel dimensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,7 +243,7 @@ fn is_xml_1_0_char(ch: char) -> bool {
     )
 }
 
-fn push_xml_escaped(out: &mut String, text: &str) {
+pub(super) fn push_xml_escaped(out: &mut String, text: &str) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),

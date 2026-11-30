@@ -1,12 +1,12 @@
 # Sidebar screenshots
 
-`cargo xtask screenshot` renders sidebar ANSI into a PNG so visual review can happen from the same captured frame.
+`cargo xtask screenshot` renders sidebar ANSI into PNGs, contact sheets, and MP4 clips so visual review can happen from the same captured frames.
 
 For clock, stage-flip, click-routing, and kitty-graphics capture and Ghostty replay checks in a disposable room, use the [sidebar live check](./sidebar-live-check.md).
 
 Scenario playback forces pixel mode off, so these PNGs draw the text bars: a change to a pixel-strip colour or shape is checked with the recorded capture in [Capture kitty graphics](./sidebar-live-check.md#pixel-graphics), not here.
 
-`xtask` parses ANSI captures directly into an SVG using RimZ's vendored TokyoNight Night palette (`crates/rimz/themes/alacritty/TokyoNight Night.toml`) and rasterizes the SVG with `rsvg-convert`. The command writes PNGs under `target/screenshots/` by default and prints the path when the image lands.
+`xtask` parses ANSI captures directly into an SVG using RimZ's vendored TokyoNight Night palette (`crates/rimz/themes/alacritty/TokyoNight Night.toml`) and rasterizes the SVG with `rsvg-convert` (and encodes MP4 clips through `ffmpeg`). The command writes outputs under `target/screenshots/` by default and prints each path as it lands.
 
 ## Bootstrap
 
@@ -24,9 +24,11 @@ rsvg-convert --version
 fc-match "Cascadia Code NF"
 fc-list ':charset=2442' family
 fc-list ':charset=29c9' family
+# Optional, for `cargo xtask screenshot clip` (MP4 export):
+sudo apt-get install -y ffmpeg
 ```
 
-The task fails at entry when `rsvg-convert`, Cascadia Code NF, or font coverage for the sidebar symbol glyphs `⑂` (`U+2442`) and `⧉` (`U+29C9`) is missing and prints these commands. JetBrainsMono is the icon fallback, and `fonts-noto-core` provides Noto Sans Symbols 2 and Noto Sans Math for those symbols.
+The task fails at entry when `rsvg-convert`, Cascadia Code NF, or font coverage for the sidebar symbol glyphs `⑂` (`U+2442`) and `⧉` (`U+29C9`) is missing and prints these commands. `ffmpeg` is optional and probed only by `clip`, which fails with the `ffmpeg` install line when it is absent. JetBrainsMono is the icon fallback, and `fonts-noto-core` provides Noto Sans Symbols 2 and Noto Sans Math for those symbols.
 
 ## Commands
 
@@ -44,6 +46,10 @@ Live sidebar state can also be captured as line-oriented terminal output without
 
 `cargo xtask screenshot frames <dir>` writes a PNG beside every `.ansi` in a `sidebar play --frames` export, including motion frames and nested scenario directories.
 
+`cargo xtask screenshot sheet <dir> [--window A..B] [--every N] [--columns N] [--output PATH]` reads each `index.jsonl` at or under `<dir>`, selects index rows with an `.ansi` file (optionally bounded to `A <= t_ms <= B` by `--window` in `sidebar play --motion` duration grammar and stepped by `--every N`, keeping the first), and rasterizes one half-scale contact-sheet PNG per scenario (default 6 columns, each tile headed by its frame number, timestamp, beat label, and a `KEY` mark on key frames). Sheets default to `target/screenshots/` so `sidebar play --frames` cleanup leaves them untouched. A sheet whose pixel size would exceed `rsvg-convert`'s 32767px side limit fails before rasterizing with the frame count and narrowing flags, and `--output` with more than one scenario is refused.
+
+`cargo xtask screenshot clip <dir> [--window A..B] [--output PATH]` rasterizes each selected `.ansi` frame at full size and encodes one H.264 `yuv420p` MP4 per scenario through `ffmpeg` (probed by `clip` alone), showing each frame from its `t_ms` to the next frame's timestamp and holding the last frame for one second (odd dimensions are padded to even with `#1a1b26`). Clips default to `target/screenshots/`, refuse frames of unequal size within one scenario, and refuse `--output` with more than one scenario.
+
 Set `RIMZ_BIN=/path/to/rimz` to capture with a specific binary. Without it, `xtask` runs the current checkout through `cargo run --quiet -p rimz --bin rimz --features testkit -- ...`.
 
 ## Scripted playback
@@ -54,8 +60,10 @@ A measured Codex preset card with a `272k` usable window and no RimZ launch coun
 
 ```sh
 cargo run --quiet -p rimz --bin rimz --features testkit -- sidebar play crates/rimz/scenarios/pilot.scn --check
-cargo run --quiet -p rimz --bin rimz --features testkit -- sidebar play crates/rimz/scenarios/pilot.scn --frames "$TMPDIR/sidebar-frames"
+cargo run --quiet -p rimz --bin rimz --features testkit -- sidebar play crates/rimz/scenarios/pilot.scn --frames "$TMPDIR/sidebar-frames" --motion 6s..9s
 cargo xtask screenshot frames "$TMPDIR/sidebar-frames"
+cargo xtask screenshot sheet "$TMPDIR/sidebar-frames" --window 6s..9s
+cargo xtask screenshot clip "$TMPDIR/sidebar-frames" --window 6s..9s
 cargo xtask screenshot scenario crates/rimz/scenarios/pilot.scn --at 17s -o "$TMPDIR/sidebar-ask.png"
 ```
 
