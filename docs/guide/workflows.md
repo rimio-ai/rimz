@@ -65,12 +65,13 @@ Three bounds keep a run from running away. `--timeout` fails the run after that 
 ```sh
 rimz workflow list
 rimz workflow show wf_0190b8172c0070008000000000000009
+rimz workflow show wf_0190b8172c0070008000000000000009 3
 rimz workflow wait wf_0190b8172c0070008000000000000009 --timeout 30m
 ```
 
-`list` shows the runs still going in every room (`--all` adds the ones that ended). `show` prints a run's calls in order with what each answered or how it failed, then each open step and what it waits on: its agent's handle, its command, its watch, its sleep wake time, or the hold that keeps it from launching. `wait` blocks until the runs end, and returns early with exit 3 when an agent of a run waits on you, so a script of yours can hand you the pane. Every command after `run` takes the run id, from any directory.
+`list` shows the runs still going in every room (`--all` adds the ones that ended). `show <run>` groups the run's steps under its phase titles with readable values, failed-step counts, full failure reasons, agent timeout states, paused timeout notices while a step waits on you, live room states and sleep wake clocks for open steps, and the next command to run. Pass a step number (`rimz workflow show <run> <step>`, with `--full` to unfold long inputs and older conversation entries) to inspect one step's output, recent conversation, input, files, and session commands (`rimz transcript`, `rimz agents history`, or `rimz agents focus`). `wait` blocks until the runs end, naming the failed step when a run fails at one, and returns early with exit 3 when an agent of a run waits on you, so a script of yours can hand you the pane. Every command after `run` takes the run id, from any directory.
 
-When an agent starts a run, the run tells it how the run ended: one `WORKFLOW_REPORT` message at its next turn boundary, with the run's result or its failure and the command to read its history. `--detach` drops that report; the agent joins the run with `rimz workflow wait` instead.
+When an agent starts a run, the run tells it how the run ended: one `WORKFLOW_REPORT` message at its next turn boundary, with the run's result or its failure and the `rimz workflow show` command (naming the failed step when the failure carries one). `--detach` drops that report; the agent joins the run with `rimz workflow wait` instead.
 
 ## Wait on the outside world
 

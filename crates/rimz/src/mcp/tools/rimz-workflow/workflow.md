@@ -2,4 +2,4 @@ Start an installed workflow by `name` and go on at once (`rimz workflow validate
 
 The user owns unattended spend and bounds: the start, checkout/`worktree`, `timeout`, `max_launches`, and later resumes or cancels. A request naming a workflow approves starting it with omitted arguments at defaults; for any other open choice (including a dedicated `worktree` when no checkout is named), propose a value and ask once before calling.
 
-Tell the user the returned run id, that `rimz workflow show <run>` shows progress, and that agent questions wait in their pane. Unless `detach`, `WORKFLOW_REPORT` arrives at your next turn boundary and holds you open until then. Call `guide` with `rimz-workflow/steering` to steer a run or `rimz-workflow/debugging` for stuck or failed runs.
+Tell the user the returned run id, that `rimz workflow show <run>` shows progress and `rimz workflow show <run> <step>` inspects one step, and that agent questions wait in their pane. Unless `detach`, `WORKFLOW_REPORT` arrives at your next turn boundary and holds you open until then. Call `guide` with `rimz-workflow/steering` to steer a run or `rimz-workflow/debugging` for stuck or failed runs.
