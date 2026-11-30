@@ -127,10 +127,13 @@ fn bin_name(stem: &str) -> String {
 
 /// The `rimz` binary to execute for self-spawns.
 ///
-/// Linux reports `/proc/self/exe` with a trailing ` (deleted)` after an atomic
-/// reinstall replaces the running inode. Long-lived helpers must execute the
-/// replacement at the stripped path instead of failing until the process
-/// restarts.
+/// Returns `RIMZ_BIN` when set (without checking that the path exists, via
+/// `crate::disk::paths::env_path`), else the current executable (or the
+/// replacement at its path on Linux with any trailing ` (deleted)` suffix
+/// stripped after an atomic reinstall), else a bare `rimz` on `PATH`. Staged
+/// builds stay on disk while any live process runs from them (`crate::reload`),
+/// so processes started from a staged build resolve to that build rather than
+/// falling back to `PATH`.
 pub fn rimz_exe() -> PathBuf {
     crate::disk::paths::env_path("RIMZ_BIN")
         .or_else(|| {
@@ -956,6 +959,42 @@ pub fn cwd(_pid: u32) -> Option<std::path::PathBuf> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn exe_path(_pid: u32) -> Option<(std::path::PathBuf, bool)> {
     None
+}
+
+/// Executable paths of live processes visible to this user, or `None` when
+/// the process table cannot be read (including on unsupported platforms).
+///
+/// Linux strips any trailing ` (deleted)` suffix so callers see the path the
+/// process was started from; macOS resolves each path with
+/// `std::fs::canonicalize`, falling back to the raw path when resolution
+/// fails. Individual processes whose executable cannot be read (another
+/// user's, kernel threads, non-dumpable processes, or processes that exit
+/// mid-scan) are skipped rather than failing the scan.
+pub(crate) fn running_exe_paths() -> Option<Vec<PathBuf>> {
+    #[cfg(target_os = "linux")]
+    {
+        let entries = std::fs::read_dir("/proc").ok()?;
+        Some(
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|name| name.parse::<u32>().ok())
+                })
+                .filter_map(|pid| exe_path(pid).map(|(path, _)| path))
+                .collect(),
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::running_exe_paths()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
 }
 
 /// Always-on observability seam for subprocesses on hot paths. The counter is

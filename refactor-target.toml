@@ -4132,7 +4132,13 @@ upward-dependencies = [
 # whole_ancestor_pids gives runtime owner records the whole-or-empty parent chain the pane binder compares (+1).
 # `kill_owned_group`, the group kill by process identity the table engine and a script run's
 # command host share (+1).
-surface-budget = 158
+# `running_exe_paths` lets staged-build sweeps spare builds running processes use (+1).
+surface-budget = 159
+
+[[verdict]]
+kind = "item"
+key = "proc::running_exe_paths"
+reason = "Staged-build sweeps read live executable paths through proc so reload keeps builds in use without owning platform process reads."
 
 [[verdict]]
 kind = "item"

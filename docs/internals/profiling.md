@@ -162,7 +162,7 @@ Check these signals in order. The earlier ones find more for less effort.
 
 ### Symbols from a replaced binary
 
-A process whose binary file was removed keeps running from the deleted inode. `/proc/<pid>/exe` then reads `<path> (deleted)`, and `perf report` resolves no RimZ symbols because no file exists at the recorded path. Two paths reach this state: an atomic reinstall replaces `~/.cargo/bin/rimz` under a process that runs it, and `crates/rimz/src/reload.rs::sweep_unreferenced_builds` removes a staged build under `~/.rimz/builds/` once no workspace record names it. Recover the symbols from the inode, with `pid` set to the process you profiled:
+A process whose binary file was removed keeps running from the deleted inode. `/proc/<pid>/exe` then reads `<path> (deleted)`, and `perf report` resolves no RimZ symbols because no file exists at the recorded path. Two paths reach this state: an atomic reinstall replaces `~/.cargo/bin/rimz` under a process that runs it, or a room upgrade replaces `ws/<room>/rimz` (`crates/rimz/src/disk/atomic.rs::link_executable_atomically`) under a process started through that link; `crates/rimz/src/reload.rs::sweep_unreferenced_builds` spares staged builds under `~/.rimz/builds/` while any live process runs from them. Recover the symbols from the inode, with `pid` set to the process you profiled:
 
 ```sh
 exe=$(readlink "/proc/$pid/exe")
