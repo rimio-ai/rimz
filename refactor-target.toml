@@ -2806,7 +2806,7 @@ path = "crates/rimz/src/harness"
 # `fleet::run_reports_to_caller` answers whether an agent or team run reports back to its caller on every outcome for the MCP `join` deadline hint (+1).
 # `plan::EmbeddedAdmission` and `EmbeddedAdmission::check_word` gate workflow-embedded profile
 # names across launch doorways, explain, and molt (+2).
-# `launch::exec_identity_env` and `launch_plan::prepare_exec_with_relay` share wrapper identity and host-relay wiring (+1 net).
+# `launch::exec_identity_env` is the one RIMZ_* identity env that `compose_agent_env` and the `rimz agents exec` wrapper share (+1).
 surface-budget = 1427
 
 [[verdict]]
