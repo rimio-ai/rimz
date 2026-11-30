@@ -250,7 +250,7 @@ live/ceiling-compact/<digest>.json            ceiling-compaction fire records
 live/cache-keepalive/<digest>{,.forced}.json, live/cache-keepalive.lock prompt-cache ping records (polite and forced claims)
 live/stall-nudge/<digest>.json                stuck-team nudge records
 live/stall-interrupt/<digest>.json            stalled-agent interrupt pacing records
-live/runtime-env/                             prompt-submit environment sample claims
+live/runtime-env/                             frontend first-prompt environment claim markers
 live/hibernate/                               hibernation admission, wake pacing, and per-agent wake marks
 live/presence.stamp                           mux/presence liveness hint
 lanes/{snapshot,agent-projection}.json        projections
