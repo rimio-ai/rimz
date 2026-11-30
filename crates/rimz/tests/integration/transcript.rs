@@ -2260,6 +2260,202 @@ fn transcript_and_logs_show_one_agent_harness_conversation_and_follow() {
 }
 
 #[test]
+fn follow_keeps_resolved_agent_when_closed_agent_resumes_and_ignores_namesake() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    for command in [
+        &["transcript", "@coder"][..],
+        &["agents", "logs", "@coder"][..],
+    ] {
+        let env = Env::new();
+        env.record(&env.project_root);
+
+        let seed_session = |session_id: &str,
+                            launch_id: Option<&str>,
+                            channel: &str,
+                            pane: u32,
+                            signal: rimz::agents::LifecycleSignal| {
+            let mut observation =
+                rimz::agents::AgentLifecycleObservation::new(Some(session_id.into()), signal);
+            observation.launch.role = Some("coder".to_owned());
+            observation.launch.lane = Some(stamped_lane(&env, &env.project_root, channel));
+            observation.agent_pid = Some(env.agent_owner_pid());
+            observation.pane_id = Some(rimz::ids::PaneId::from_parts(
+                rimz::ids::MuxName::Zellij,
+                format!("terminal_{pane}"),
+            ));
+            let hook = match observation.signal {
+                rimz::agents::LifecycleSignal::Ended => "SessionEnd",
+                _ => "SessionStart",
+            };
+            if let Some(launch_id) = launch_id {
+                let payload = rimz::store::event::AgentLaunchPayload {
+                    agent_id: session_id.into(),
+                    launch_id: Some(launch_id.into()),
+                    system_prompt_digest: None,
+                    agent_name: format!("coder-{session_id}"),
+                    agent_name_explicit: false,
+                    launch: observation.launch.clone(),
+                    state: rimz::store::event::AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: observation.pane_id.clone(),
+                    runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+                        rimz::pane::RuntimeOwnerKind::Agent,
+                        session_id,
+                        env.agent_owner_pid(),
+                        None,
+                    )),
+                    worktree_path: None,
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                };
+                env.store()
+                    .append_event(&rimz::EventEnvelope::agent_launched(
+                        env.workspace_id.clone(),
+                        "session",
+                        &AgentKind::new_unchecked("claude"),
+                        payload,
+                    ))
+                    .unwrap();
+            }
+            env.store()
+                .append_event(&rimz::EventEnvelope::agent_lifecycle(
+                    env.workspace_id.clone(),
+                    "session",
+                    "claude",
+                    hook,
+                    &observation,
+                ))
+                .unwrap();
+        };
+
+        let now = jiff::Timestamp::now();
+        let append_coder_line = |session_id: &str, channel: &str, text: &str, offset_secs: i64| {
+            let mut line = entry(
+                session_id,
+                channel,
+                TranscriptKind::Prompt,
+                text,
+                &(now + jiff::SignedDuration::from_secs(offset_secs)).to_string(),
+            );
+            line.role = Some("coder".to_owned());
+            append_transcript(&env, line);
+        };
+
+        seed_session(
+            "coder-probe-sess",
+            Some("launch-coder-probe"),
+            "probe",
+            1,
+            rimz::agents::LifecycleSignal::Registered,
+        );
+        seed_session(
+            "coder-probe-sess",
+            None,
+            "probe",
+            1,
+            rimz::agents::LifecycleSignal::Ended,
+        );
+        assert!(env.store().snapshot_cached().unwrap().agents.is_empty());
+        append_coder_line("coder-probe-sess", "probe", "before resume", -60);
+
+        let mut child = env
+            .rimz()
+            .args(command)
+            .args(["-f", "--json"])
+            .env("RIMZ_CHANNEL", "main")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn follow");
+        let stdout = child.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if send.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let first = receive.recv_timeout(Duration::from_secs(10));
+        let mut received = Vec::new();
+        if let Ok(line) = &first {
+            received.push(line.clone());
+            // Case 1: the closed @coder#probe resumes live in #probe while the
+            // caller's channel is #main.
+            seed_session(
+                "coder-probe-sess",
+                Some("launch-coder-probe"),
+                "probe",
+                1,
+                rimz::agents::LifecycleSignal::Registered,
+            );
+            assert_eq!(env.store().snapshot_cached().unwrap().agents.len(), 1);
+            append_coder_line("coder-probe-sess", "probe", "after resume", 60);
+
+            // Case 2: a namesake @coder starts under a different launch id.
+            seed_session(
+                "rival-coder-sess",
+                Some("launch-rival-coder"),
+                "probe",
+                2,
+                rimz::agents::LifecycleSignal::Registered,
+            );
+            let snapshot = env.store().snapshot_cached().unwrap();
+            assert!(
+                rimz::address::addressable_agents(&snapshot)
+                    .iter()
+                    .any(|agent| agent.agent_id.as_str() == "rival-coder-sess"),
+                "rival must be addressable beside the resumed agent: {:?}",
+                snapshot.agents
+            );
+            append_coder_line("rival-coder-sess", "probe", "skip-rival-turn", 90);
+            append_coder_line("coder-probe-sess", "probe", "still pinned", 120);
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !received.iter().any(|line| line.contains("still pinned"))
+                && Instant::now() < deadline
+            {
+                match receive.recv_timeout(Duration::from_millis(200)) {
+                    Ok(line) => received.push(line),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        }
+
+        let _ = child.kill();
+        let output = child.wait_with_output().unwrap();
+        reader.join().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let texts: Vec<String> = received
+            .iter()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .unwrap_or_else(|err| panic!("invalid json line {line:?}: {err}"))["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert!(
+            first.is_ok(),
+            "command={command:?}: follow never printed initial line; stderr={stderr}"
+        );
+        assert_eq!(
+            texts,
+            vec!["before resume", "after resume", "still pinned"],
+            "command={command:?}: unexpected follow stream; stderr={stderr}"
+        );
+        assert!(stderr.is_empty(), "command={command:?}: stderr={stderr}");
+    }
+}
+
+#[test]
 fn transcript_and_logs_cross_channel_closed_lookup_and_guards() {
     let env = Env::new();
     env.record(&env.project_root);

@@ -1,5 +1,10 @@
 //! The conversation follow driver shared by `rimz transcript -f` and `rimz agents logs -f`.
 //!
+//! A one-agent follow resolves its target once on the first read and pins that agent's focused
+//! session and kind-scoped launch key for the rest of the run, widening its focus through
+//! `launch_members` queried with the pinned launch keys alone; place follows (`#channel`, `@all`,
+//! no target) resolve on every poll.
+//!
 //! The polled view is recomputed from recent buckets on every poll, so it is not append-only:
 //! an archive split shrinks it, a later entry can hide an earlier turn, and an arrival can sort
 //! before the tail. Progress is therefore the set of printed entry identities, not a count.
@@ -25,8 +30,9 @@ pub(crate) fn follow(
 ) -> Result<()> {
     let paths = rimz::StatePaths::for_project_root(&workspace.project_root)
         .context("preparing state paths")?;
-    let read = || {
-        chat_view_with_mode(
+    let mut pinned = None;
+    let mut read = || {
+        chat_view_for_scope(
             workspace,
             &paths,
             target,
@@ -38,6 +44,7 @@ pub(crate) fn follow(
                 flat,
                 since: rimz::transcript::recent_floor(),
             },
+            Some(&mut pinned),
         )
     };
     let mut initial = read()?;

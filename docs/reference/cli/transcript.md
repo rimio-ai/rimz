@@ -44,13 +44,15 @@ A channel view merges the transcript of every root agent in the channel into one
 
 An agent view shows that agent's whole conversation, including RimZ deliveries, the output of turns RimZ opened, and the messages the agent sent as recorded in its peers' logs. Messages between agents in other channels are outside the view.
 
-The target resolves to exactly one agent session, in this order:
+A one-shot read resolves the target to one agent session, in this order:
 
 1. A `run_<id>` resolves to the run's bound session.
 2. The live agent resolver runs, just as for `pane` and `agents show`. An exact session id wins across channels; other selectors use the [current channel](agents.md#addressing-agents). Several live matches refuse with addresses to retype. A resolved live agent owns the view even when it has no transcript lines. `@me` never falls through to step 3: from outside an agent pane, or for an ended or still-starting caller, it fails.
 3. Only a live miss searches historical transcript identities. An exact session id wins across channels. Otherwise handle, provider kind, name, profile, role, or session-id prefix matches within the channel. When no running agent matched in any channel (an agent that has ended counts as not running, such as a closed subagent whose parent still runs), no explicit `#channel` or `-w` was passed, and the current channel holds no historical match, the search retries across every channel. Matches sharing one handle and channel select the latest transcript activity; distinct handles or channels refuse. Historical suggestions use `@handle#channel`, or the full session id when a roster entry shadows that address, so retyping selects the historical session.
 
 No match fails with the live resolver's error, naming `rimz agents list` or the channel where the agent runs. This also applies when the log is empty. When the live miss found no agent of that name in any channel and the name is a configured launch profile, command, or team, the error says so: ``` `coder` is a launch profile, not a running agent; run `rimz agents list` to see live agents ```.
+
+With `--follow`, that resolution runs once, on the first read, and the follow stays on the agent it found for the whole run, under the first read's channel and handle. It keeps that agent when it resumes in another channel, restarts fresh, or molts, and it never switches to a later agent that takes the same handle. The agent is identified by its launch id. An agent with none (a provider CLI started by hand in a room pane, or a record older than launch ids) is followed across a restart or molt that RimZ performs, and not across `/clear` or another session change the store does not link to it. When the followed agent's store rows or transcript entries are pruned, the follow keeps waiting until it is interrupted. A poll that fails to read the transcript log or the store's agent rows exits `1`.
 
 Targeting a launched child shows the child's own conversation, with its launch brief attributed to the parent as `@parent → @child`. The parent's view leaves its children's conversations out.
 
@@ -71,7 +73,7 @@ A channel named explicitly (`'#<channel>'`, `@<handle>#<channel>`, `@all#<channe
 | `[TARGET]` | What to read; see [Choose what to read](#choose-what-to-read). |
 | `-w, --worktree <channel>` | Channel used to resolve the target. |
 | `-n, --last <N>` (alias `--tail`) | Keep the last `N` entries; `0` reads all entries. The human view defaults to `20`; JSON has no default bound. See [Tail with `--last`](#tail-with---last). |
-| `-f, --follow` | Print the first view, then new entries in view order, including across an agent restart, checking once a second. An answer reprints its ask card. Conflicts with `--all`. |
+| `-f, --follow` | Print the first view, then new entries in view order, checking once a second. A one-agent target resolves once and stays with that agent across resume, restart, and molt ([one-agent follow](#one-agent)); a channel or `@all` target resolves on every poll. An answer reprints its ask card. Conflicts with `--all`. |
 | `--all` | Read all retained history, including prior sessions; see [Prior sessions](#prior-sessions). |
 | `--flat` | Print entries in arrival order instead of grouping replies into threads. |
 | `--json` | Emit JSON; see [JSON output](#json-output). |
