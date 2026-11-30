@@ -22,8 +22,8 @@ user-login = "fitzgen"
 user-name = "Nick Fitzgerald"
 
 [[publisher.crc32fast]]
-version = "1.5.5"
-when = "2026-11-10"
+version = "1.5.6"
+when = "2026-11-24"
 trusted-publisher = "github:srijs/rust-crc32fast"
 
 [[publisher.displaydoc]]
