@@ -41,6 +41,7 @@ pub(super) fn prepare_run_layout(
     supervised.throttle_turn.clone_from(&leader.throttle_turn);
     supervised.subagent = leader.subagent;
     supervised.force_new_tab = true;
+    supervised.report = request.launch.report;
     supervised.report_to = leader.report_to;
     supervised.call.clone_from(&request.launch.call);
     let context = SupervisedContext {
@@ -69,6 +70,7 @@ pub struct BackgroundLaunch {
     pub name: String,
     pub run_id: crate::ids::RunId,
     pub response_path: Option<PathBuf>,
+    pub report_without_recipient: bool,
 }
 
 #[derive(Debug)]
@@ -105,6 +107,7 @@ pub fn launch_background(
             return Ok(BackgroundLaunchOutcome::Aborted);
         }
     };
+    let report_without_recipient = opened.report_without_recipient;
     let run = opened
         .run
         .context("supervised launch returned no leader run")?;
@@ -116,6 +119,7 @@ pub fn launch_background(
             .context("run has no agent name")?,
         run_id: run.record.run_id,
         response_path: run.response_path,
+        report_without_recipient,
     }))
 }
 
@@ -567,6 +571,7 @@ fn prepare(
             request.existing,
             context.worktree_existing_command.as_deref(),
             request.subagent_profile,
+            request.report,
             interaction,
         )?;
     }
@@ -867,6 +872,7 @@ fn prepare(
             pick_session: false,
             reminder_section: request.reminder_section.clone(),
             description: request.description.clone(),
+            report: request.report,
             report_to: request.report_to,
             managed_launches,
             loop_task: None,

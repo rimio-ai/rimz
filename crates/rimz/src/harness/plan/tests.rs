@@ -5536,6 +5536,184 @@ fn resume_command_can_return_to_the_existing_shell() {
 }
 
 #[test]
+fn resume_command_preserves_agent_report_to() {
+    use crate::agents::{LaunchedBy, ReportTo};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new("/code/project");
+    let runtime =
+        RuntimePaths::under(crate::WorkspaceId::from_project_root(root), dir.path()).unwrap();
+    let mut agent = crate::testkit::agent_state("codex", "saved", Timestamp::UNIX_EPOCH);
+    agent.launched_by = Some(LaunchedBy {
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        agent_id: "boss".into(),
+    });
+    agent.report_to = ReportTo::Nobody;
+    let identity = ResumeLaunchIdentity::from(&agent);
+    assert_eq!(identity.report_to, ReportTo::Nobody);
+    let argv = resume_command(
+        Path::new("/bin/rimz"),
+        &runtime,
+        &identity,
+        &ResumeLaunchPosture::default(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        exec_request(&argv).identity.params.report_to,
+        ReportTo::Nobody
+    );
+}
+
+#[test]
+fn launch_identity_requests_resume_fresh_cell_report_to() {
+    use crate::agents::{LaunchedBy, ReportTo};
+    use crate::harness::ancestry::LaunchAncestry;
+
+    let caller = LaunchedBy {
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        agent_id: "caller-b".into(),
+    };
+    let other = LaunchedBy {
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        agent_id: "caller-a".into(),
+    };
+    let seed = |id: &str, launched_by: Option<LaunchedBy>, report_to: ReportTo| {
+        let mut agent = crate::testkit::agent_state("claude", id, Timestamp::UNIX_EPOCH);
+        agent.launched_by = launched_by;
+        agent.report_to = report_to;
+        CohortSeed::Resume(Box::new(agent))
+    };
+    let layout = LayoutSpec {
+        columns: vec![
+            Column {
+                stacked: false,
+                rows: vec![Cell::agent(AgentKind::new_unchecked("claude"))],
+            },
+            Column {
+                stacked: false,
+                rows: vec![Cell::agent(AgentKind::new_unchecked("claude"))],
+            },
+            Column {
+                stacked: false,
+                rows: vec![Cell::agent(AgentKind::new_unchecked("codex"))],
+            },
+        ],
+    };
+    let ancestry = LaunchAncestry::Peer {
+        launch_generation: 1,
+        launched_by: Some(caller.clone()),
+    };
+
+    let cases: [(&str, Vec<CohortSeed>, Option<&LaunchAncestry>, ReportTo); 7] = [
+        (
+            "no resumed seeds",
+            vec![CohortSeed::Fresh, CohortSeed::Fresh, CohortSeed::Fresh],
+            Some(&ancestry),
+            ReportTo::Nobody,
+        ),
+        (
+            "same-launcher seeds disagree",
+            vec![
+                seed("s1", Some(caller.clone()), ReportTo::Launcher),
+                seed("s2", Some(caller.clone()), ReportTo::Nobody),
+                CohortSeed::Fresh,
+            ],
+            Some(&ancestry),
+            ReportTo::Nobody,
+        ),
+        (
+            "human-launched resumed seed",
+            vec![
+                seed("s1", None, ReportTo::Launcher),
+                seed("s2", None, ReportTo::Launcher),
+                CohortSeed::Fresh,
+            ],
+            Some(&ancestry),
+            ReportTo::Nobody,
+        ),
+        (
+            "other-agent-launched resumed seed",
+            vec![
+                seed("s1", Some(other.clone()), ReportTo::Launcher),
+                seed("s2", Some(other.clone()), ReportTo::Launcher),
+                CohortSeed::Fresh,
+            ],
+            Some(&ancestry),
+            ReportTo::Nobody,
+        ),
+        (
+            "same-launcher seeds all carry Launcher",
+            vec![
+                seed("s1", Some(caller.clone()), ReportTo::Launcher),
+                seed("s2", Some(caller.clone()), ReportTo::Launcher),
+                CohortSeed::Fresh,
+            ],
+            Some(&ancestry),
+            ReportTo::Launcher,
+        ),
+        (
+            "same-launcher seed carries Launcher beside unrelated seed",
+            vec![
+                seed("s1", Some(caller.clone()), ReportTo::Launcher),
+                seed("s2", Some(other), ReportTo::Nobody),
+                CohortSeed::Fresh,
+            ],
+            Some(&ancestry),
+            ReportTo::Launcher,
+        ),
+        (
+            "no caller (human or fire) keeps default",
+            vec![
+                seed("s1", Some(caller), ReportTo::Nobody),
+                CohortSeed::Fresh,
+                CohortSeed::Fresh,
+            ],
+            None,
+            ReportTo::Launcher,
+        ),
+    ];
+
+    let observed: Vec<(&str, ReportTo)> = cases
+        .iter()
+        .map(|(label, seeds, caller_ancestry, _)| {
+            let plan = CohortResumePlan {
+                spec: "claude,claude,codex".to_owned(),
+                lane_label: "#main".to_owned(),
+                cwd: Some(PathBuf::from("/code/project")),
+                channel: None,
+                launch_group: Some("grp".to_owned()),
+                matching_lanes: 1,
+                seeds: seeds.clone(),
+                fresh: vec!["codex".to_owned()],
+                refilled: BTreeSet::new(),
+            };
+            let requests = launch_identity_requests(
+                &layout,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&plan),
+                *caller_ancestry,
+            )
+            .unwrap();
+            (
+                *label,
+                requests.last().expect("fresh cell").launch.report_to,
+            )
+        })
+        .collect();
+    let expected: Vec<(&str, ReportTo)> = cases
+        .iter()
+        .map(|(label, _, _, expected)| (*label, *expected))
+        .collect();
+    assert_eq!(observed, expected);
+}
+
+#[test]
 fn in_place_resume_layout_returns_to_the_existing_shell() {
     let dir = tempfile::tempdir().unwrap();
     let root = Path::new("/code/project");

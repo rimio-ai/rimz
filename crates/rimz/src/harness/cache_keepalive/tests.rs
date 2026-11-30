@@ -2158,3 +2158,79 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_under_recorded_
     ];
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn no_report_peer_launch_draws_no_sleep_wait_or_keepalive_ping() {
+    use crate::agents::{LaunchedBy, PermissionMode, ReportTo};
+    use crate::ids::{AgentKind, AgentSessionId, WorkspaceId};
+    use crate::store::run::{self, PeerRun, RunRecord};
+    use crate::store::snapshot::SidebarSnapshot;
+
+    let config = HarnessConfig::default();
+    let project_with = |explicit: Option<bool>| {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = WorkspaceId::from_project_root(dir.path());
+        let paths = crate::StatePaths::under(workspace.clone(), dir.path()).unwrap();
+
+        let mut launcher = AgentState::stub("claude", "boss", AgentStatus::Idle);
+        launcher.launch_id = Some(AgentSessionId::from("boss-launch"));
+        launcher.turn_started_at = Some(ts(0));
+        launcher.turn_ended_at = Some(ts(10));
+
+        let mut peer = AgentState::stub("claude", "peer", AgentStatus::Running);
+        peer.launch_id = Some(AgentSessionId::from("peer-launch"));
+        peer.launched_by = Some(LaunchedBy {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: AgentSessionId::from("boss-launch"),
+        });
+
+        let mut record = RunRecord::new(
+            workspace.clone(),
+            AgentKind::new_unchecked("claude"),
+            PermissionMode::Auto,
+            "task".to_owned(),
+            dir.path().to_path_buf(),
+        );
+        record.agent_name = Some("peer".to_owned());
+        record.agent_id = Some(AgentSessionId::from("peer"));
+        record.peer = Some(PeerRun {
+            launch_id: AgentSessionId::from("peer-launch"),
+            opened_by: Vec::new(),
+        });
+        record.report_to = ReportTo::resolve(explicit, false, false);
+        run::write(&paths.runs_dir, &record).unwrap();
+
+        let mut snapshot =
+            SidebarSnapshot::build_with_agents(workspace, vec![launcher, peer], ts(3540));
+        crate::harness::schedule::pending::project_pending_waits(&mut snapshot, &paths, None);
+        snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == "boss")
+            .cloned()
+            .expect("launcher row")
+    };
+
+    // Default persistent launch: no wait, not Sleeping, no keepalive ping.
+    let default_launcher = project_with(None);
+    assert!(default_launcher.pending_waits.is_empty());
+    assert_ne!(
+        default_launcher.effective_status(ts(3540)),
+        AgentStatus::Sleeping
+    );
+    assert!(!should_keepalive(
+        &default_launcher,
+        &config,
+        None,
+        ts(3540)
+    ));
+
+    // Opted-in persistent launch: pending wait, Sleeping, keepalive ping due.
+    let opted_launcher = project_with(Some(true));
+    assert_eq!(opted_launcher.pending_waits.len(), 1);
+    assert_eq!(
+        opted_launcher.effective_status(ts(3540)),
+        AgentStatus::Sleeping
+    );
+    assert!(should_keepalive(&opted_launcher, &config, None, ts(3540)));
+}

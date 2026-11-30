@@ -127,7 +127,8 @@ pub(super) fn launch_layout(
         overrides,
         max_turns: launch.max_turns,
         teams_scene: launch.teams_scene,
-        report_to: report_to(launch.cohort.detach),
+        report: launch.cohort.report,
+        report_to: rimz::agents::ReportTo::resolve(launch.cohort.report, fire.is_some(), false),
         loop_task: fire
             .as_ref()
             .map(|fire| fire.task.clone())
@@ -148,6 +149,13 @@ pub(super) fn launch_layout(
         rimz::launcher::launch_layout(&room, layout, allow_in_place, &mut CliInteraction)?;
     if let rimz::launcher::LaunchOutcome::Opened(launched) = outcome {
         launched.write_receipt(&mut render::out(), &room.store)?;
+        if launched.report_without_recipient {
+            writeln!(
+                render::err(),
+                "{}",
+                crate::cli::launch_interaction::REPORT_WITHOUT_RECIPIENT
+            )?;
+        }
     }
     Ok(())
 }

@@ -98,6 +98,7 @@ pub(super) struct FreshLaunch {
     /// The loop fire a room launch was made under, stamped on every cell.
     pub(super) loop_fire: Option<crate::ids::FireId>,
     pub(super) description: Option<String>,
+    pub(super) report: Option<bool>,
     pub(super) report_to: ReportTo,
     pub(super) cleanup_worktree: bool,
     pub(super) force_new_tab: bool,
@@ -376,6 +377,11 @@ fn open_fresh(
                 .as_ref()
                 .map_or(&fresh.loop_fire, |leader| &leader.loop_fire),
         );
+        if super::has_report_recipient(&request.launch) {
+            request.launch.report_to = leader
+                .as_ref()
+                .map_or(fresh.report_to, |leader| leader.report_to);
+        }
         if leader.is_some() {
             if fresh.soft_name
                 && let AgentLaunchName::Explicit(name) = &request.name
@@ -398,6 +404,10 @@ fn open_fresh(
             requests[index].launch.loop_task = task;
         }
     }
+    let report_without_recipient = fresh.report == Some(true)
+        && !requests
+            .iter()
+            .any(|request| super::has_report_recipient(&request.launch));
     let title_parents = if matches!(
         fresh.ancestry.as_ref(),
         Some(LaunchAncestry::Subagent { .. })
@@ -654,6 +664,7 @@ fn open_fresh(
         pick_session: fresh.pick_session,
         peer: peer.map(|(_, run)| run),
         run,
+        report_without_recipient,
     })))
 }
 

@@ -4733,7 +4733,7 @@ fn detached_team_follows_its_board_and_reports_to_nobody() {
             })
             .collect::<Vec<_>>()
     };
-    let detached = "report   none: the team was launched detached; rimz teams wait forge#feature-team blocks on Done";
+    let detached = "report   none: the team was launched without --report; rimz teams wait forge#feature-team blocks on Done";
     let done = success(fixture.flip("Done", None, Some("Finished.")));
     assert!(done.contains(detached), "{done}");
     assert!(!done.contains("TEAM_REPORT"), "{done}");

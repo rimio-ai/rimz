@@ -222,6 +222,9 @@ pub struct SupervisedRunRequest {
     pub warn: Option<Vec<std::time::Duration>>,
     pub grace: Option<std::time::Duration>,
     pub keep: bool,
+    /// Explicit `--report` / `report` flag from the caller, kept separate from resolved
+    /// `report_to` for relaunch suggestions and shell-launch notes.
+    pub report: Option<bool>,
     pub report_to: ReportTo,
     pub retries: u32,
     pub verify: Option<String>,
@@ -298,6 +301,7 @@ impl SupervisedRunRequest {
             warn: None,
             grace: None,
             keep: false,
+            report: None,
             report_to: ReportTo::Launcher,
             retries: 0,
             verify: None,
@@ -349,6 +353,9 @@ pub enum SupervisedRunOutcome {
         /// final response, as a host path. `None` when no agent
         /// launched the run, so nothing reports back.
         response_path: Option<std::path::PathBuf>,
+        /// True when the caller explicitly requested `--report` (`true`) with no agent or booked
+        /// fire to receive a report.
+        report_without_recipient: bool,
     },
     BudgetExceeded {
         reason: String,

@@ -28,6 +28,7 @@ pub(super) fn reconcile_cohort_launch(
     focus: LaunchFocus,
     task_step: bool,
     subagent_profile: bool,
+    report: Option<bool>,
     call_asks: bool,
     interaction: &mut dyn Interaction,
 ) -> Result<Reconciled> {
@@ -167,6 +168,7 @@ pub(super) fn reconcile_cohort_launch(
                 prompt,
                 existing,
                 subagent_profile,
+                report,
                 RefusalCommands::Cohort {
                     channel: channel.as_ref().map(crate::ids::LaneName::as_str),
                 },

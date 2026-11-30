@@ -82,6 +82,9 @@ pub struct LayoutLaunch {
     pub overrides: LaunchOverrides,
     pub max_turns: Option<u32>,
     pub teams_scene: bool,
+    /// Explicit `--report` / `report` flag from the caller, kept separate from resolved
+    /// `report_to` for relaunch suggestions and shell-launch notes.
+    pub report: Option<bool>,
     pub report_to: ReportTo,
     /// The loop task whose fire made this launch, by its name at the fire: its prompt leader
     /// carries it for display, and every cell carries the fire's booking chain and fire id.
@@ -188,6 +191,9 @@ pub struct OpenedLayout {
     pub pick_session: bool,
     pub peer: Option<crate::store::run::RunRecord>,
     pub run: Option<OpenedRun>,
+    /// True when the caller explicitly requested `--report` (`true`) but no agent or booked fire
+    /// exists to receive a report.
+    pub report_without_recipient: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1067,6 +1073,7 @@ fn settle_layout(
             focus,
             loop_task.is_some(),
             args.launch.subagent_profile,
+            args.launch.report,
             args.launch.call.as_ref().is_some_and(CallSpec::asks),
             interaction,
         )? {
@@ -1102,6 +1109,7 @@ fn settle_layout(
             args.launch.cohort.existing,
             None,
             args.launch.subagent_profile,
+            args.launch.report,
             interaction,
         )?;
     }
@@ -1163,6 +1171,7 @@ fn settle_layout(
             .as_ref()
             .and_then(|leader| leader.reminder_section.clone()),
         description: args.launch.cohort.description.clone(),
+        report: args.launch.report,
         report_to: args.launch.report_to,
         managed_launches: Vec::new(),
         loop_task: loop_task.clone().or_else(|| args.launch.loop_task.clone()),
@@ -1233,6 +1242,14 @@ fn team_hold_guidance(hold: &crate::harness::resume::TeamHold) -> (String, Strin
     (reason, release, resume)
 }
 
+/// Whether a launch stamped with `launch` has someone its settled work can report to: the agent
+/// that launched it, or the booker of the fire it runs under. The row-side rule, once the
+/// launch has a row, is [`crate::harness::fleet::report_recipient`].
+fn has_report_recipient(launch: &crate::agents::LaunchParams) -> bool {
+    launch.launched_by.is_some()
+        || (launch.loop_fire.is_some() && !launch.loop_booked_by.is_empty())
+}
+
 fn prepare_peer_prompt(
     store: &crate::Store,
     identities: &[AgentLaunchIdentity],
@@ -1240,8 +1257,7 @@ fn prepare_peer_prompt(
     report_to: crate::store::run::ReportTo,
 ) -> Result<Option<(AgentState, crate::store::run::RunRecord)>> {
     let Some(identity) = identities.iter().find(|identity| {
-        (identity.launch.launched_by.is_some()
-            || (identity.launch.loop_fire.is_some() && !identity.launch.loop_booked_by.is_empty()))
+        has_report_recipient(&identity.launch)
             && identity
                 .prompt
                 .as_deref()
@@ -1868,6 +1884,7 @@ fn launch_resume_layout(
                 .loop_booked_by
                 .clone_from(&args.launch.loop_booked_by);
             request.launch.loop_on = args.launch.loop_on;
+            request.launch.report_to = crate::agents::ReportTo::resolve(None, true, false);
         }
     }
     let launch_batch = store.begin_agent_launch_batch(

@@ -464,13 +464,13 @@ fn the_tool_refusals_hold_for_both_callers() {
             BlockName::Agent,
             with(agent.clone(), "fresh", json!(true)),
             "unknown field `fresh`, expected one of `profile`, `prompt`, `description`, `name`, \
-             `agent`, `worktree`, `existing`, `cwd`, `stay`, `schema`, `timeout`",
+             `agent`, `worktree`, `existing`, `cwd`, `stay`, `schema`, `timeout`, `report`",
         ),
         (
             BlockName::Agent,
             with(agent, "from_pr", json!("1")),
             "unknown field `from_pr`, expected one of `profile`, `prompt`, `description`, `name`, \
-             `agent`, `worktree`, `existing`, `cwd`, `stay`, `schema`, `timeout`",
+             `agent`, `worktree`, `existing`, `cwd`, `stay`, `schema`, `timeout`, `report`",
         ),
         (
             BlockName::Team,
@@ -481,7 +481,7 @@ fn the_tool_refusals_hold_for_both_callers() {
             BlockName::Team,
             json!({ "team": "t", "prompt": "x", "worktree": "w", "fresh": true }),
             "unknown field `fresh`, expected one of `team`, `prompt`, `worktree`, `existing`, \
-             `description`, `timeout`",
+             `description`, `timeout`, `report`",
         ),
         (
             BlockName::Shell,
@@ -745,6 +745,39 @@ fn the_types_hide_the_fields_a_script_may_not_pass() {
         (false, false, true),
         "{shell}"
     );
+    for (block, object) in [
+        (
+            "Agent",
+            json!({"profile": "worker", "prompt": "go", "report": true}),
+        ),
+        (
+            "Team",
+            json!({"team": "forge", "prompt": "go", "worktree": "w", "report": true}),
+        ),
+    ] {
+        let iface = text
+            .split(&format!("interface {block} "))
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .unwrap_or_default();
+        assert!(
+            !iface.contains("  report?:") && !iface.contains("  report:"),
+            "{block} types leaked report:\n{iface}"
+        );
+        match block {
+            "Agent" => {
+                assert!(parse::<Agent>(object.clone(), Caller::Tool).is_ok());
+                let err = parse::<Agent>(object, Caller::Script).unwrap_err();
+                assert!(err.contains("`report`"), "{err}");
+            }
+            "Team" => {
+                assert!(parse::<Team>(object.clone(), Caller::Tool).is_ok());
+                let err = parse::<Team>(object, Caller::Script).unwrap_err();
+                assert!(err.contains("`report`"), "{err}");
+            }
+            _ => unreachable!(),
+        }
+    }
 }
 
 #[test]

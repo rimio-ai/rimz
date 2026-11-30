@@ -636,8 +636,10 @@ pub(super) fn check_loop_launch(
     let Some(TeamsSubcmd::Launch(launch)) = &args.command else {
         bail!("the tail does not parse as a `rimz teams launch`");
     };
-    if launch.launch.detach {
-        bail!("--detach drops the report a launch owes; remove it from the tail");
+    if launch.launch.report.is_some() {
+        bail!(
+            "--report is not used in a loop task: a fire's launch always reports to its booker; remove it from the tail"
+        );
     }
     let lane = launch.name.contains('#');
     let (team, worktree) = launch_place(launch.name.clone(), &launch.launch)?;

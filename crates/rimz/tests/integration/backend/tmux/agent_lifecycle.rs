@@ -706,7 +706,7 @@ impl TabNamingRoom {
         if let Some(target) = target {
             command
                 .env("TMUX_PANE", target.raw())
-                .args(["--bg", "--detach", "check tab naming"]);
+                .args(["--bg", "check tab naming"]);
         } else {
             command.arg("--new-tab");
         }

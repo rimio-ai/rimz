@@ -117,7 +117,7 @@ fn peer_receipt_names_the_host_out_path_under_its_reader() {
     assert_eq!(
         receipt(&run, Some("auth")),
         format!(
-            "Running in its own pane. Keep working or end your turn: one AGENT_REPORT reaches you once every agent you launched has settled, and another after each turn a message of yours opens.\nIts response lands at {} when this turn settles. To check on it: rimz agents wait @peer#auth\nIt stays open after this turn. To follow up: rimz message @peer#auth '<text>'\n",
+            "Running in its own pane. Keep working or end your turn: one AGENT_REPORT reaches you once every reporting agent you launched has settled, and another after each turn a message of yours opens.\nIts response lands at {} when this turn settles. To check on it: rimz agents wait @peer#auth\nIt stays open after this turn. To follow up: rimz message @peer#auth '<text>'\n",
             expected.display()
         )
     );
@@ -169,7 +169,7 @@ fn peer_receipt_names_the_host_out_path_under_its_reader() {
     assert_eq!(
         receipt(&run, Some("feat-x")),
         format!(
-            "@peer leads forge#feat-x, detached: no TEAM_REPORT will reach you.\nThe leader's final response lands at {}. To block until Done: rimz teams wait forge#feat-x\n",
+            "@peer leads forge#feat-x: no TEAM_REPORT will reach you (launch with --report to receive one at Done).\nThe leader's final response lands at {}. To block until Done: rimz teams wait forge#feat-x\n",
             expected.display()
         )
     );
@@ -213,6 +213,7 @@ fn launch_receipt_carries_either_the_hints_or_the_peer_lines() {
             pick_session: false,
             peer,
             run: None,
+            report_without_recipient: false,
         };
         let mut output = anstream::StripStream::new(Vec::new());
         layout.write_receipt(&mut output, &store).unwrap();
@@ -804,7 +805,7 @@ fn prompted_peer_receipt_uses_its_fallback_reader_and_detach_policy() {
     assert_eq!(
         String::from_utf8(receipt).unwrap(),
         format!(
-            "Running detached in its own pane: no AGENT_REPORT will reach you for this launch turn.\nIts response lands at {} when this turn settles. To read it: rimz agents wait @leader#auth\nIt stays open after this turn. A message of yours reports as usual only if it lands after this turn settles. To follow up: rimz message @leader#auth '<text>'\n",
+            "Running in its own pane: no AGENT_REPORT will reach you (launch with --report to receive one).\nIts response lands at {} when this turn settles. To read it: rimz agents wait @leader#auth\nIt stays open after this turn. To follow up: rimz message @leader#auth '<text>'\n",
             store
                 .paths()
                 .out_reader_dir(Some("leader"))

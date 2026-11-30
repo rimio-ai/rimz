@@ -167,7 +167,7 @@ impl TabNamingRoom {
                     "ZELLIJ_PANE_ID",
                     target.raw().strip_prefix("terminal_").unwrap(),
                 )
-                .args(["--bg", "--detach", "check tab naming"]);
+                .args(["--bg", "check tab naming"]);
         } else {
             command.arg("--new-tab");
         }

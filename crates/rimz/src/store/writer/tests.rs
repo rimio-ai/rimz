@@ -129,6 +129,7 @@ fn launch_event_builder_preserves_serialized_state_shapes() {
             parent_agent_kind: Some(AgentKind::new_unchecked("claude")),
             launch_depth: Some(2),
             launched_by: None,
+            report_to: crate::agents::ReportTo::Launcher,
             profile: Some("codex-coder".to_owned()),
             profile_scope: None,
             login: None,

@@ -1031,7 +1031,7 @@ fn a_fire_mark_names_its_run_and_its_booker() {
         (
             "booked",
             TaskEntry {
-                args: launch(&["rimz", "agents", "coder", "--detach"]),
+                args: launch(&["rimz", "agents", "coder", "go"]),
                 booked_by: vec![booker.clone()],
                 ..TaskEntry::default()
             },
@@ -1049,7 +1049,7 @@ fn a_fire_mark_names_its_run_and_its_booker() {
         (
             "unbooked",
             TaskEntry {
-                args: launch(&["rimz", "agents", "coder", "--detach"]),
+                args: launch(&["rimz", "agents", "coder", "go"]),
                 ..TaskEntry::default()
             },
             false,

@@ -93,6 +93,7 @@ impl Fixture {
                 loop_booked_by: Vec::new(),
                 loop_on: None,
                 description: None,
+                report: None,
                 report_to: ReportTo::Launcher,
                 cleanup_worktree: false,
                 force_new_tab: true,

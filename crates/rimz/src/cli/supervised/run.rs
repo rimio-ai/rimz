@@ -28,6 +28,7 @@ pub(in crate::cli) fn run_print(
         SupervisedRunOutcome::Background {
             agent_name,
             response_path,
+            report_without_recipient,
             ..
         } => {
             writeln!(render::out(), "{agent_name}")?;
@@ -38,6 +39,13 @@ pub(in crate::cli) fn run_print(
                 false,
                 report_to,
             )?;
+            if report_without_recipient {
+                writeln!(
+                    render::err(),
+                    "{}",
+                    crate::cli::launch_interaction::REPORT_WITHOUT_RECIPIENT
+                )?;
+            }
             return Ok(None);
         }
         SupervisedRunOutcome::BudgetExceeded { reason } => {
@@ -391,6 +399,7 @@ pub(in crate::cli) fn run_supervised(
                         agent_name: launch.name,
                         run_id: launch.run_id,
                         response_path: launch.response_path,
+                        report_without_recipient: launch.report_without_recipient,
                     })
                 }
                 BackgroundLaunchOutcome::BudgetExceeded { reason } => {

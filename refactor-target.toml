@@ -557,7 +557,9 @@ upward-dependencies = [
 # AgentContext::resting_marker shares producer-recorded open local-session waits (`wait_observed_at`) across projection and harness readers (+1).
 # AgentState::rest_instant and AgentState::is_at_rest share the launched-child rest test and
 # rest instant with launched peers (+2).
-surface-budget = 1437
+# ReportTo (re-exported from agents::observation) shares the durable peer/run report policy across
+# LaunchParams, AgentState, store::run, launch, and delivery (+1).
+surface-budget = 1438
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -4793,7 +4795,7 @@ path = "crates/rimz/src/store"
 # The pending-recovery record parks lost agents for the rebirth boundary and settlement (+5).
 # The idle-stop request record: its codec module, entry, error, read, arm and withdraw (+6).
 # The snapshot carries an open PR's merge-queue state to the header marker as `WorktreePrQueue` (+1).
-# `ReportTo` is the run's durable report policy for `--detach` (+1).
+# `ReportTo` (re-exported from `agents`) is the run's durable report policy (+1).
 # `Store::is_pending_recovery` lets an exiting exec wrapper see its agent parked by a rebirth (+1).
 # `RunRecord::answer_started_at` is the one current-answer start the list, the report row, and the reopen fold read (+1).
 # CacheClock carries the card's provider cache window and keep-warm hold from enrichment to the renderer (+1).
