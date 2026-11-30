@@ -177,9 +177,15 @@ impl McpAnswerWire {
 /// Contract 8 refusals when a process in a mount view cannot reach a compatible host relay.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RelayRefusal {
-    #[error("{}; {}", restart_fact(handle.as_deref()), restart_hint(handle.as_deref()))]
+    #[error("{}; {}", predates_relay_fact(handle.as_deref()), restart_hint(handle.as_deref()))]
     MissingRelay { handle: Option<String> },
-    #[error("{}; {}", restart_fact(handle.as_deref()), restart_hint(handle.as_deref()))]
+    /// The host no longer serves this agent from the build it started on. The relay helper
+    /// answered with a hello this binary cannot read, of another version, or the host's own
+    /// `version_mismatch`; or it closed before any hello. The wrapper spawns each helper from the
+    /// path it started from, and when that is a staged build, `crate::reload` sweeps it once no
+    /// room references it: after the room moves to a new build every spawn fails and the
+    /// connection closes unread. A helper that crashed before its hello reads the same way.
+    #[error("{}; {}", host_changed_fact(handle.as_deref()), restart_hint(handle.as_deref()))]
     VersionMismatch { handle: Option<String> },
     #[error("the agent that owned this pane has ended; run this command from a room terminal")]
     DeadRelay,
@@ -192,9 +198,8 @@ pub enum RelayRefusal {
 impl RelayRefusal {
     fn fact(&self) -> String {
         match self {
-            Self::MissingRelay { handle } | Self::VersionMismatch { handle } => {
-                restart_fact(handle.as_deref())
-            }
+            Self::MissingRelay { handle } => predates_relay_fact(handle.as_deref()),
+            Self::VersionMismatch { handle } => host_changed_fact(handle.as_deref()),
             Self::DeadRelay => "the agent that owned this pane has ended".to_owned(),
             Self::Io(detail) => {
                 format!("communicating with the host launch relay failed: {detail}")
@@ -217,12 +222,19 @@ impl RelayRefusal {
     }
 }
 
-fn restart_fact(handle: Option<&str>) -> String {
+fn predates_relay_fact(handle: Option<&str>) -> String {
     match handle {
         Some(handle) => {
             format!("this agent (@{handle}) was started before RimZ ran pane launches on the host")
         }
         None => "this agent was started before RimZ ran pane launches on the host".to_owned(),
+    }
+}
+
+fn host_changed_fact(handle: Option<&str>) -> String {
+    match handle {
+        Some(handle) => format!("RimZ on the host changed since this agent (@{handle}) started"),
+        None => "RimZ on the host changed since this agent started".to_owned(),
     }
 }
 
@@ -643,8 +655,7 @@ pub fn forward_mcp(
                 ignore_hangup,
             },
         };
-        write_json_line(&mut stream, &hello)
-            .map_err(|err| RelayRefusal::Io(err.to_string()).into_failure())?;
+        write_client_hello(&mut stream, &hello).map_err(RelayRefusal::into_failure)?;
 
         let mut reader = BufReader::new(
             stream
@@ -680,6 +691,23 @@ pub fn forward_mcp(
             }
         }
     }
+}
+
+/// A relay that closed before reading the hello is a helper that failed to start, the same event
+/// as an EOF before the server hello when the client's write wins the race.
+#[cfg(unix)]
+fn write_client_hello(
+    stream: &mut std::os::unix::net::UnixStream,
+    hello: &ClientHello,
+) -> Result<(), RelayRefusal> {
+    write_json_line(stream, hello).map_err(|err| match err.kind() {
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset => {
+            RelayRefusal::VersionMismatch {
+                handle: ambient_agent_handle(),
+            }
+        }
+        _ => RelayRefusal::Io(err.to_string()),
+    })
 }
 
 #[cfg(unix)]
@@ -834,7 +862,7 @@ pub fn forward_cli(
                 ignore_hangup,
             },
         };
-        write_json_line(&mut stream, &hello).map_err(|err| RelayRefusal::Io(err.to_string()))?;
+        write_client_hello(&mut stream, &hello)?;
 
         let read_stream = stream
             .try_clone()
@@ -1289,6 +1317,28 @@ mod tests {
         assert_eq!(result, Err(RelayRefusal::DeadRelay));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn client_hello_to_a_relay_that_closed_unread_is_a_version_mismatch() {
+        let (mut client_end, server_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(server_end);
+        let hello = ClientHello {
+            v: CLIENT_PROTOCOL_VERSION,
+            request: ClientRequest::Cli {
+                argv: vec!["rimz".into()],
+                cwd: PathBuf::from("/"),
+                env: Vec::new(),
+                ignore_hangup: false,
+            },
+        };
+
+        let result = write_client_hello(&mut client_end, &hello);
+        assert!(
+            matches!(result, Err(RelayRefusal::VersionMismatch { .. })),
+            "{result:?}"
+        );
+    }
+
     #[test]
     fn relay_refusals_carry_contract_8_facts() {
         let missing = RelayRefusal::MissingRelay {
@@ -1313,6 +1363,35 @@ mod tests {
         let hint = failure.hint.as_deref().unwrap_or_default();
         assert!(hint.contains("rimz agents restart @scout"));
         assert!(hint.contains("room terminal"));
+
+        let mismatch = RelayRefusal::VersionMismatch {
+            handle: Some("scout".to_owned()),
+        };
+        let mismatch_rendered = mismatch.to_string();
+        assert!(
+            mismatch_rendered
+                .contains("RimZ on the host changed since this agent (@scout) started"),
+            "{mismatch_rendered:?}"
+        );
+        assert!(!mismatch_rendered.contains("started before RimZ ran pane launches"));
+        assert!(mismatch_rendered.contains("rimz agents restart @scout"));
+        let mismatch_failure = mismatch.into_failure();
+        assert_eq!(
+            mismatch_failure.error,
+            "RimZ on the host changed since this agent (@scout) started"
+        );
+        assert!(
+            mismatch_failure
+                .hint
+                .as_deref()
+                .unwrap_or_default()
+                .contains("rimz agents restart @scout")
+        );
+        assert!(
+            RelayRefusal::VersionMismatch { handle: None }
+                .to_string()
+                .starts_with("RimZ on the host changed since this agent started; ")
+        );
 
         let dead = RelayRefusal::DeadRelay;
         let dead_rendered = dead.to_string();
