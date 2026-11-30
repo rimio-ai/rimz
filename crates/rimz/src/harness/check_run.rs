@@ -528,6 +528,8 @@ pub(crate) fn run_command(
             break (status, false);
         }
         if kill_at.is_some_and(|at| Instant::now() >= at) {
+            #[cfg(feature = "testkit")]
+            crate::testkit::rendezvous("RIMZ_TEST_CHECK_BEFORE_TIMEOUT_KILL");
             let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
             let _ = child.kill();
             let status = child
