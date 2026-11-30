@@ -180,7 +180,18 @@ fn write_peer_receipt(
         );
         if let Some(team) = run.team.as_ref() {
             let instance = &team.instance;
-            if no_report {
+            // A seat launched while its cohort's run is open joins that run, which keeps the
+            // launcher and report policy of the launch that opened it.
+            let joined = !identities
+                .iter()
+                .any(|identity| identity.launch_id() == &team.launch_id);
+            if joined {
+                writeln!(
+                    w,
+                    "This launch joined {instance}'s open run, and a seat does not report on its own: no TEAM_REPORT will reach you from this launch."
+                )?;
+                writeln!(w, "To block until Done: rimz teams wait {instance}")?;
+            } else if no_report {
                 writeln!(
                     w,
                     "@{name} leads {instance}: no TEAM_REPORT will reach you (launch with --report to receive one at Done)."

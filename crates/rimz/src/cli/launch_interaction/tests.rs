@@ -109,9 +109,10 @@ fn peer_receipt_names_the_host_out_path_under_its_reader() {
     run.reader = Some("launcher".into());
     run.turn = Some(1);
     let expected = paths.out_reader_dir(Some("launcher")).join("peer.output");
+    let seat = [launch_identity("claude", "peer")];
     let receipt = |run: &RunRecord, channel| {
         let mut receipt = Vec::new();
-        write_peer_receipt(&mut receipt, &[], Some(run), channel, &paths).unwrap();
+        write_peer_receipt(&mut receipt, &seat, Some(run), channel, &paths).unwrap();
         String::from_utf8(receipt).unwrap()
     };
     assert_eq!(
@@ -154,7 +155,7 @@ fn peer_receipt_names_the_host_out_path_under_its_reader() {
     assert!(empty.is_empty());
 
     run.team = Some(rimz::store::run::TeamRun {
-        launch_id: "leader-launch".into(),
+        launch_id: seat[0].agent_id.clone(),
         instance: "forge#feat-x".parse().unwrap(),
     });
     assert_eq!(
@@ -173,6 +174,16 @@ fn peer_receipt_names_the_host_out_path_under_its_reader() {
             expected.display()
         )
     );
+
+    // A seat launched into the cohort's open run joins a run another launch opened, whatever
+    // that run's report policy.
+    run.team.as_mut().unwrap().launch_id = "launch-lead".into();
+    let joined = [ReportTo::Launcher, ReportTo::Nobody].map(|report_to| {
+        run.report_to = report_to;
+        receipt(&run, Some("feat-x"))
+    });
+    let joined_receipt = "This launch joined forge#feat-x's open run, and a seat does not report on its own: no TEAM_REPORT will reach you from this launch.\nTo block until Done: rimz teams wait forge#feat-x\n";
+    assert_eq!(joined, [joined_receipt; 2]);
 }
 
 #[test]
