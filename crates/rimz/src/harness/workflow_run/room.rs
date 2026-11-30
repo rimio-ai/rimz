@@ -121,10 +121,7 @@ pub(crate) trait Room {
     fn board(&self, pin: &Pin) -> Option<String>;
     /// Durable facts for an `agent` or `team` step under `pin`, read off the workspace lock before
     /// any owed stop runs. When `timeout` is true, also captures the timeout snapshot.
-    fn step_facts(&self, block: BlockName, pin: &Pin, timeout: bool) -> StepFacts {
-        let _ = (block, pin, timeout);
-        StepFacts::default()
-    }
+    fn step_facts(&self, block: BlockName, pin: &Pin, timeout: bool) -> StepFacts;
     fn stop_launches(&self, launches: &[String]) -> anyhow::Result<()>;
     /// Stop `process`, or the group it leads, only while its identity still matches.
     fn kill(&self, process: &Process, group: bool) -> anyhow::Result<()>;

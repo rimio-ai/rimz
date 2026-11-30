@@ -13,10 +13,15 @@ use super::stop::{self, StopRoom};
 use super::{LaunchOutcome, Preparation, Unattended};
 use crate::harness::block::{self, BlockName, Caller};
 use crate::harness::throttle::{StepGate, Turn};
-use crate::harness::workflow_run::{Admit, LaunchEnding, Launched, Look, Pin, Room, Seen};
+use crate::harness::workflow_run::{
+    Admit, LaunchEnding, Launched, Look, Pin, Room, Seen, StepFacts,
+};
 use crate::ids::{RunId, WorkflowRunId};
 use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
-use crate::store::workflow_run::{Ending, Process, Record, Starter, StepAgents, seat_launch};
+use crate::store::workflow_run::{
+    Ending, Process, Record, Starter, StepAgent, StepAgents, StepSeat, TimeoutAgent, TimeoutChild,
+    TimeoutChildKind, TimeoutChildStop, TimeoutSnapshot, is_seat_launch, seat_launch,
+};
 use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
 
 /// One admission group: the provider kind, the account, and how many agents a call starts on it.
@@ -640,6 +645,115 @@ impl Room for WorkflowRoom {
         (stage.name == crate::config::DONE_STAGE).then(|| leader.last_message.unwrap_or_default())
     }
 
+    fn step_facts(&self, block: BlockName, pin: &Pin, timeout: bool) -> StepFacts {
+        let all_runs = match crate::harness::run::list(&self.state) {
+            Ok(runs) => runs,
+            Err(error) => {
+                tracing::warn!(
+                    run = %self.run,
+                    step = pin.step,
+                    %error,
+                    "could not list supervised runs for workflow step facts"
+                );
+                return StepFacts::default();
+            }
+        };
+        let Some(leader_run) = all_runs
+            .iter()
+            .find(|run| run.workflow_step.as_ref() == Some(pin))
+        else {
+            return StepFacts {
+                at_timeout: timeout.then(TimeoutSnapshot::not_registered),
+                ..StepFacts::default()
+            };
+        };
+        let runtime = RuntimePaths::for_state(&self.state).ok();
+        let mut agents = self
+            .ctx()
+            .ok()
+            .and_then(|ctx| {
+                ctx.store
+                    .runtime_projection(crate::RuntimeScope::Audit)
+                    .ok()
+            })
+            .map(|projection| projection.agents)
+            .unwrap_or_default();
+        if let Some(runtime) = &runtime {
+            crate::store::agent_context::attach_rest_certificates(runtime, &mut agents);
+            if timeout {
+                merge_activity_touches(runtime, &mut agents);
+            }
+        }
+        let holder = find_holder(&agents, leader_run);
+        let agent = Some(step_agent(leader_run, holder));
+        let (cohort, seats, board) = if block == BlockName::Team {
+            let cohort = team_step_seats(&agents, leader_run, holder);
+            let seats = cohort
+                .iter()
+                .map(|row| {
+                    let is_leader = leader_run.matches_agent(row);
+                    StepSeat {
+                        handle: agent_handle(row.name.as_deref()),
+                        name: row.name.clone(),
+                        role: row.role.clone(),
+                        leader: is_leader,
+                        provider: row.kind.to_string(),
+                        session: real_session(&row.agent_id),
+                        run: is_leader.then(|| leader_run.run_id.to_string()),
+                    }
+                })
+                .collect();
+            let board = crate::harness::scratch::board_stage(&leader_run.worktree_path)
+                .map(|stage| stage.name);
+            (cohort, seats, board)
+        } else {
+            (Vec::new(), Vec::new(), None)
+        };
+        let at_timeout = timeout.then(|| {
+            let subject = if cohort.is_empty() {
+                holder
+            } else {
+                let live_cohort: Vec<crate::agents::AgentState> = cohort
+                    .iter()
+                    .filter(|row| row.ended_at.is_none())
+                    .copied()
+                    .cloned()
+                    .collect();
+                let step_agents = StepAgents::new(&all_runs, &live_cohort);
+                cohort
+                    .iter()
+                    .copied()
+                    .find(|row| {
+                        let launch = if leader_run.matches_agent(row) {
+                            leader_run.run_id.to_string()
+                        } else {
+                            seat_launch(row)
+                        };
+                        step_agents.asking(&launch)
+                    })
+                    .or(holder)
+            };
+            let mut roots = cohort;
+            if let Some(holder) = holder
+                && !roots
+                    .iter()
+                    .any(|row| row.kind == holder.kind && row.agent_id == holder.agent_id)
+            {
+                roots.push(holder);
+            }
+            TimeoutSnapshot {
+                agent: TimeoutAgent::from_agent(&self.state, subject),
+                children: timeout_children(&self.state, &agents, &all_runs, &roots),
+            }
+        });
+        StepFacts {
+            agent,
+            seats,
+            board,
+            at_timeout,
+        }
+    }
+
     fn stop_launches(&self, launches: &[String]) -> Result<()> {
         let ctx = self.ctx()?;
         let room = StopRoom {
@@ -649,9 +763,8 @@ impl Room for WorkflowRoom {
         };
         let mut notices = Vec::new();
         let mut failures = Vec::new();
-        let (seats, runs): (Vec<&String>, Vec<&String>) = launches
-            .iter()
-            .partition(|launch| launch.starts_with("seat:"));
+        let (seats, runs): (Vec<&String>, Vec<&String>) =
+            launches.iter().partition(|launch| is_seat_launch(launch));
         if !seats.is_empty() {
             let snapshot = ctx.store.snapshot_cached()?;
             let agents: Vec<&crate::agents::AgentState> = snapshot
@@ -1122,6 +1235,244 @@ fn team_seats(pinned: &[(Pin, RunRecord)], rows: &[crate::agents::AgentState]) -
         );
     }
     seats
+}
+
+/// Overlay fresher runtime activity heartbeats onto live non-provisional rows before reading
+/// `last_activity` for a timeout snapshot.
+fn merge_activity_touches(runtime: &RuntimePaths, agents: &mut [crate::agents::AgentState]) {
+    let touches = {
+        let keys = agents
+            .iter()
+            .filter(|agent| agent.ended_at.is_none() && !agent.agent_id.is_provisional())
+            .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str()));
+        crate::agent_activity::read_for_keys(runtime, keys)
+    };
+    for touch in touches {
+        for agent in agents.iter_mut() {
+            if agent.kind == touch.kind
+                && agent.agent_id == touch.agent_id
+                && touch.at > agent.last_activity
+            {
+                agent.last_activity = touch.at;
+            }
+        }
+    }
+}
+
+fn real_session(id: &crate::ids::AgentSessionId) -> Option<String> {
+    (!id.is_provisional()).then(|| id.as_str().to_owned())
+}
+
+fn agent_handle(name: Option<&str>) -> Option<String> {
+    name.filter(|name| !name.is_empty())
+        .map(|name| format!("@{name}"))
+}
+
+fn find_holder<'a>(
+    agents: &'a [crate::agents::AgentState],
+    run: &RunRecord,
+) -> Option<&'a crate::agents::AgentState> {
+    let by_launch = run
+        .launch_id
+        .as_ref()
+        .and_then(|launch| crate::address::launch_row(agents, &run.kind, launch))
+        .filter(|row| run.matches_agent(row));
+    by_launch.or_else(|| {
+        agents
+            .iter()
+            .filter(|row| run.matches_agent(row))
+            .max_by_key(|row| {
+                (
+                    row.ended_at.is_none(),
+                    !row.agent_id.is_provisional(),
+                    row.last_activity,
+                )
+            })
+    })
+}
+
+fn step_agent(run: &RunRecord, holder: Option<&crate::agents::AgentState>) -> StepAgent {
+    let handle = agent_handle(
+        holder
+            .and_then(|row| row.name.as_deref())
+            .or(run.agent_name.as_deref()),
+    );
+    let provider = holder
+        .map(|row| row.kind.to_string())
+        .unwrap_or_else(|| run.kind.to_string());
+    let (session, transcript) = match holder {
+        Some(row) if !row.agent_id.is_provisional() => (
+            Some(row.agent_id.as_str().to_owned()),
+            row.transcript_path.clone().or_else(|| {
+                (run.kind == row.kind && run.agent_id.as_ref() == Some(&row.agent_id))
+                    .then(|| run.transcript_path.clone())
+                    .flatten()
+            }),
+        ),
+        Some(_) => (None, None),
+        None => match run.agent_id.as_ref().and_then(real_session) {
+            Some(session) => (Some(session), run.transcript_path.clone()),
+            None => (None, None),
+        },
+    };
+    StepAgent {
+        handle,
+        provider,
+        session,
+        run: Some(run.run_id.to_string()),
+        transcript,
+    }
+}
+
+fn seat_started_at(row: &crate::agents::AgentState) -> Timestamp {
+    row.registered_at
+        .or(row.turn_started_at)
+        .or(row.ended_at)
+        .unwrap_or(row.last_activity)
+}
+
+/// Standing seat rows of the leader's cohort, ended seats included, bounded to seats that started
+/// at or after this attempt's launch (`leader_run.started_at`) so an earlier attempt or earlier
+/// sequential cohort in the same lane is excluded.
+fn team_step_seats<'a>(
+    agents: &'a [crate::agents::AgentState],
+    leader_run: &RunRecord,
+    leader_holder: Option<&'a crate::agents::AgentState>,
+) -> Vec<&'a crate::agents::AgentState> {
+    let Some(instance) = leader_holder
+        .filter(|row| row.is_team_seat())
+        .and_then(crate::agents::AgentState::team_instance)
+    else {
+        return Vec::new();
+    };
+    let mut cohort: Vec<&crate::agents::AgentState> = crate::address::launch_occupants(agents)
+        .into_iter()
+        .filter(|row| row.is_team_seat() && row.team_instance().as_ref() == Some(&instance))
+        .filter(|row| {
+            leader_run.matches_agent(row) || seat_started_at(row) >= leader_run.started_at
+        })
+        .collect();
+    cohort.sort_by(|a, b| {
+        let a_leader = leader_run.matches_agent(a);
+        let b_leader = leader_run.matches_agent(b);
+        b_leader
+            .cmp(&a_leader)
+            .then_with(|| {
+                a.launch_ordinal
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.launch_ordinal.unwrap_or(u32::MAX))
+            })
+            .then_with(|| a.registered_at.cmp(&b.registered_at))
+            .then_with(|| a.name.as_deref().cmp(&b.name.as_deref()))
+    });
+    cohort
+}
+
+/// Live launched descendants under `roots` (the exact filter `Stopper::end_tree` stops),
+/// deduped across shared parents and joined to their non-peer supervised runs.
+fn timeout_children(
+    state: &StatePaths,
+    agents: &[crate::agents::AgentState],
+    all_runs: &[RunRecord],
+    roots: &[&crate::agents::AgentState],
+) -> Vec<TimeoutChild> {
+    let mut visited: std::collections::HashSet<(
+        crate::ids::AgentKind,
+        crate::ids::AgentSessionId,
+    )> = roots
+        .iter()
+        .map(|root| (root.kind.clone(), root.agent_id.clone()))
+        .collect();
+    let mut queue: std::collections::VecDeque<&crate::agents::AgentState> =
+        roots.iter().copied().collect();
+    let mut live_children: Vec<&crate::agents::AgentState> = Vec::new();
+    while let Some(parent) = queue.pop_front() {
+        for child in crate::address::launched_children(agents, parent)
+            .into_iter()
+            .filter(|child| child.ended_at.is_none())
+        {
+            let key = (child.kind.clone(), child.agent_id.clone());
+            if visited.insert(key) {
+                live_children.push(child);
+                queue.push_back(child);
+            }
+        }
+    }
+    live_children
+        .into_iter()
+        .map(|child| {
+            let child_run = all_runs
+                .iter()
+                .filter(|run| run.peer.is_none() && run.matches_agent(child))
+                .max_by_key(|run| run.started_at);
+            let kind = if child_run.is_some_and(|run| run.subagent)
+                || child.profile_scope == Some(crate::config::effective::ProfileScope::Subagents)
+            {
+                TimeoutChildKind::Subagent
+            } else {
+                TimeoutChildKind::Agent
+            };
+            let profile = child
+                .profile
+                .as_deref()
+                .map(crate::config::display_profile_name)
+                .map(str::to_owned);
+            let snapshot = TimeoutAgent::from_agent(state, Some(child));
+            let session = real_session(&child.agent_id);
+            let transcript = if !child.agent_id.is_provisional() {
+                child.transcript_path.clone().or_else(|| {
+                    child_run
+                        .filter(|run| {
+                            run.kind == child.kind && run.agent_id.as_ref() == Some(&child.agent_id)
+                        })
+                        .and_then(|run| run.transcript_path.clone())
+                })
+            } else {
+                None
+            };
+            let started = child_run
+                .map(|run| run.started_at)
+                .or(child.registered_at)
+                .or(child.turn_started_at);
+            TimeoutChild {
+                handle: snapshot.handle.or_else(|| {
+                    agent_handle(
+                        child
+                            .name
+                            .as_deref()
+                            .or_else(|| child_run.and_then(|run| run.agent_name.as_deref())),
+                    )
+                }),
+                kind,
+                profile,
+                provider: snapshot.provider.unwrap_or_else(|| child.kind.to_string()),
+                session,
+                run: child_run.map(|run| run.run_id.to_string()),
+                transcript,
+                started,
+                state: snapshot.state,
+                last_activity: snapshot.last_activity,
+                task: child_task(child, child_run),
+                stop: TimeoutChildStop::WithParent,
+            }
+        })
+        .collect()
+}
+
+fn child_task(child: &crate::agents::AgentState, child_run: Option<&RunRecord>) -> Option<String> {
+    let first_line = |text: &str| {
+        text.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+    };
+    child
+        .description
+        .as_deref()
+        .and_then(first_line)
+        .or_else(|| child.task.as_deref().and_then(first_line))
+        .or_else(|| child.first_prompt.as_deref().and_then(first_line))
+        .or_else(|| child_run.and_then(|run| first_line(&run.prompt)))
 }
 
 #[cfg(test)]
