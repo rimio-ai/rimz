@@ -42,7 +42,7 @@ A clock repeats with `--cron`, a five-field cron expression (`*/15 * * * *` is e
 
 ## Start an agent from a task
 
-`--agent <profile>`, `--team <team>` and `--workflow <name>` make the task a launch. The words after `--` are what you would type after `rimz agents claude`, `rimz teams launch recon` or `rimz workflow run fix-tests`, and each fire runs exactly that launch as its own process in the task's checkout, with no stdin and its output in a log file. The [`rimz agents`](./fleet.md) flags work as usual, among them `--effort`, a [permission mode](./fleet.md#set-a-permission-mode), `-w` and `--bg`. `loop add` checks the launch before it stores the task: an unknown profile, team or workflow, arguments the launch would refuse, or a flag a scheduled launch cannot carry (`--detach`, `--stdin`) is refused with the fix, so a typo fails now rather than at 2 a.m.
+`--agent <profile>`, `--team <team>` and `--workflow <name>` make the task a launch. The words after `--` are what you would type after `rimz agents claude`, `rimz teams launch recon` or `rimz workflow run fix-tests`, and each fire runs exactly that launch as its own process in the task's checkout, with no stdin and its output in a log file. The [`rimz agents`](./fleet.md) flags work as usual, among them `--effort`, a [permission mode](./fleet.md#set-a-permission-mode), `-w` and `--bg`. `loop add` checks the launch before it stores the task: an unknown profile, team or workflow, arguments the launch would refuse, or a flag a scheduled launch cannot carry (`--report` on an agent or team launch, `--detach` on a workflow launch, `--stdin`) is refused with the fix, so a typo fails now rather than at 2 a.m.
 
 What you choose is how the fire ends:
 
