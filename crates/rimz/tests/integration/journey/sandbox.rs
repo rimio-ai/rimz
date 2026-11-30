@@ -147,13 +147,21 @@ while IFS= read -r line; do :; done
         let deadline = Instant::now() + Duration::from_secs(90);
         // The child shares the parent seat's unit.
         let tmp = &seat_unit(&store, "parent", deadline);
-        let terminal = loop {
+        let (child_run, launch_status) = loop {
             let runs = rimz::harness::run::list(store.paths()).expect("child runs");
             assert!(runs.len() <= 1, "unexpected child runs: {runs:?}");
-            if let Some(run) = runs.into_iter().find(|run| run.status.is_terminal())
-                && tmp.join("child-launch-status").exists()
+            let child_run = runs.into_iter().next();
+            let launch_status = std::fs::read_to_string(tmp.join("child-launch-status"))
+                .ok()
+                .filter(|status| status.ends_with('\n'));
+            // A refused launch writes no run record, so its exit status alone ends the wait.
+            if let Some(status) = launch_status
+                && (author_marked
+                    || child_run
+                        .as_ref()
+                        .is_some_and(|run| run.status.is_terminal()))
             {
-                break run;
+                break (child_run, status);
             }
             assert!(
                 Instant::now() < deadline,
@@ -169,8 +177,12 @@ while IFS= read -r line; do :; done
                 .contains("disable-model-invocation: true")
         );
         if author_marked {
-            assert_eq!(terminal.status, RunStatus::Failed);
-            let detail = terminal.failure_tail.expect("exec refusal detail");
+            assert!(
+                child_run.is_none(),
+                "refused launch wrote a run: {child_run:?}"
+            );
+            assert_eq!(launch_status, "1\n");
+            let detail = std::fs::read_to_string(tmp.join("child-launch")).expect("launch refusal");
             assert!(
                 detail.contains(&format!(
                     "{}: lists skill 'librarian'",
@@ -182,11 +194,9 @@ while IFS= read -r line; do :; done
             assert!(detail.contains(&skill.display().to_string()), "{detail}");
             assert!(!tmp.join("child-skill").exists(), "provider must not start");
         } else {
+            let terminal = child_run.expect("terminal child run");
             assert_eq!(terminal.status, RunStatus::Completed, "{terminal:?}");
-            assert_eq!(
-                std::fs::read_to_string(tmp.join("child-launch-status")).expect("launch status"),
-                "0\n"
-            );
+            assert_eq!(launch_status, "0\n");
             let child_skill = std::fs::read_to_string(tmp.join("child-skill"))
                 .expect("child consumed its skill view");
             assert!(!child_skill.contains("disable-model-invocation"));
