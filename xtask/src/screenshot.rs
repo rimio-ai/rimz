@@ -1,33 +1,26 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
-use unicode_width::UnicodeWidthStr;
 
 use crate::files::remove_stale_file;
 use crate::is_help_flag;
 use crate::runner::ensure_success;
 
-const SCREENSHOT_CONFIG: &str = "xtask/assets/ghostty-tokyonight.json";
+mod ansi;
+mod glyphs;
+mod palette;
+mod svg;
+
 const SCREENSHOT_DIR: &str = "target/screenshots";
-const FREEZE_VERSION: &str = "0.2.2";
 const CASCADIA_CODE_VERSION: &str = "2407.24";
 const NERD_FONTS_VERSION: &str = "3.4.0";
-// Ghostty on macOS: 13pt × content scale 2 × 72/72 = 26 device pixels.
-const FONT_PX: f64 = 26.0;
-// Cascadia typo metrics: round(26 × (1900 + 480)/2048) + 2 device px adjustment.
-const CELL_HEIGHT_PX: f64 = 32.0;
-// freeze's line height is a multiple of the font size; this makes the row pitch 32px.
-const LINE_HEIGHT: f64 = CELL_HEIGHT_PX / FONT_PX;
-// Cascadia's exact advance; Ghostty rounds this to 15 device pixels.
-const CELL_WIDTH_PX: f64 = FONT_PX * 1200.0 / 2048.0;
-// Ghostty's default 2pt window padding: floor(2 × 144/72) = 4 device pixels.
-const PADDING_PX: f64 = 4.0;
+// Sidebar branch (`⑂`) and subagents (`⧉`) icons absent from Cascadia Code NF.
+const REQUIRED_SYMBOL_GLYPHS: [char; 2] = ['\u{2442}', '\u{29c9}'];
 
 #[derive(Debug, Default)]
 struct CaptureScreenshotOptions {
@@ -122,7 +115,7 @@ pub(crate) fn screenshot(root: &Path, args: &[String]) -> Result<()> {
 fn print_screenshot_help() {
     println!("cargo xtask screenshot");
     println!();
-    println!("Render sidebar ANSI captures to PNG with freeze.");
+    println!("Render sidebar ANSI captures to PNG.");
     println!();
     println!("Usage:");
     println!("  cargo xtask screenshot list");
@@ -195,7 +188,7 @@ fn print_screenshot_scenario_help() {
 fn print_screenshot_frames_help() {
     println!("cargo xtask screenshot frames <dir>");
     println!();
-    println!("Write a PNG beside every key-frame ANSI in a sidebar play --frames export.");
+    println!("Write a PNG beside every .ansi frame in a sidebar play --frames export.");
 }
 
 fn parse_capture_screenshot_options(args: &[String]) -> Result<CaptureScreenshotOptions> {
@@ -343,39 +336,66 @@ fn render_frames(root: &Path, directory: &Path) -> Result<()> {
 }
 
 fn ensure_screenshot_prerequisites() -> Result<()> {
-    let freeze_status = Command::new("freeze")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match freeze_status {
-        Ok(status) if status.success() => {}
-        _ => bail!(
-            "{}",
-            screenshot_bootstrap_message("freeze is not installed")
-        ),
-    }
+    check_prerequisites_with(
+        tool_available,
+        cascadia_font_available,
+        glyph_font_available,
+    )
+}
 
-    let rsvg_status = Command::new("rsvg-convert")
-        .arg("--version")
+fn tool_available(name: &str, version_flag: &str) -> Result<bool> {
+    let status = Command::new(name)
+        .arg(version_flag)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    match rsvg_status {
-        Ok(status) if status.success() => {}
-        _ => bail!(
+    Ok(matches!(status, Ok(status) if status.success()))
+}
+
+fn check_prerequisites_with(
+    mut has_tool: impl FnMut(&str, &str) -> Result<bool>,
+    mut has_font: impl FnMut() -> Result<bool>,
+    mut has_glyph_font: impl FnMut(char) -> Result<bool>,
+) -> Result<()> {
+    if !has_tool("rsvg-convert", "--version")? {
+        bail!(
             "{}",
             screenshot_bootstrap_message("rsvg-convert is not installed")
-        ),
+        );
     }
-
-    if !cascadia_font_available()? {
+    if !has_font()? {
         bail!(
             "{}",
             screenshot_bootstrap_message("Cascadia Code NF is not installed")
         );
     }
+    for glyph in REQUIRED_SYMBOL_GLYPHS {
+        if !has_glyph_font(glyph)? {
+            bail!(
+                "{}",
+                screenshot_bootstrap_message(
+                    "the sidebar symbol glyphs \u{2442} (U+2442) and \u{29c9} (U+29C9) are not both covered by installed fonts"
+                )
+            );
+        }
+    }
     Ok(())
+}
+
+fn glyph_font_available(glyph: char) -> Result<bool> {
+    let pattern = format!(":charset={:x}", u32::from(glyph));
+    let output = match Command::new("fc-list")
+        .args([pattern.as_str(), "family"])
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err).context("running fc-list"),
+    };
+    if !output.status.success() {
+        return Ok(false);
+    }
+    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
 
 fn cascadia_font_available() -> Result<bool> {
@@ -396,7 +416,7 @@ fn cascadia_font_available() -> Result<bool> {
 
 fn screenshot_bootstrap_message(reason: &str) -> String {
     format!(
-        "{reason}\n\nInstall screenshot prerequisites:\n  mkdir -p ~/.local/bin ~/.local/share/fonts\n  sudo apt-get install -y librsvg2-bin unzip\n  tmp=\"$(mktemp -d)\"\n  curl -fsSL https://github.com/charmbracelet/freeze/releases/download/v{FREEZE_VERSION}/freeze_{FREEZE_VERSION}_Linux_x86_64.tar.gz | tar -xz -C \"$tmp\"\n  install -m 0755 \"$tmp/freeze_{FREEZE_VERSION}_Linux_x86_64/freeze\" ~/.local/bin/freeze\n  curl -fsSL -o \"$tmp/cascadia.zip\" https://github.com/microsoft/cascadia-code/releases/download/v{CASCADIA_CODE_VERSION}/CascadiaCode-{CASCADIA_CODE_VERSION}.zip\n  unzip -j -o \"$tmp/cascadia.zip\" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts\n  curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v{NERD_FONTS_VERSION}/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts\n  fc-cache -f\n  freeze --version\n  rsvg-convert --version\n  fc-match \"Cascadia Code NF\""
+        "{reason}\n\nInstall screenshot prerequisites:\n  mkdir -p ~/.local/share/fonts\n  sudo apt-get install -y librsvg2-bin unzip fonts-noto-core\n  tmp=\"$(mktemp -d)\"\n  curl -fsSL -o \"$tmp/cascadia.zip\" https://github.com/microsoft/cascadia-code/releases/download/v{CASCADIA_CODE_VERSION}/CascadiaCode-{CASCADIA_CODE_VERSION}.zip\n  unzip -j -o \"$tmp/cascadia.zip\" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts\n  curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v{NERD_FONTS_VERSION}/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts\n  fc-cache -f\n  rsvg-convert --version\n  fc-match \"Cascadia Code NF\"\n  fc-list ':charset=2442' family\n  fc-list ':charset=29c9' family"
     )
 }
 
@@ -425,83 +445,19 @@ fn screenshot_output_path(root: &Path, output: Option<PathBuf>, label: &str) -> 
     Ok(path)
 }
 
-fn frame_grid(ansi: &[u8]) -> (usize, usize) {
-    if ansi.is_empty() {
-        return (0, 0);
-    }
-    let mut cols = 0;
-    let mut rows = 0;
-    for line in ansi
-        .strip_suffix(b"\n")
-        .unwrap_or(ansi)
-        .split(|&b| b == b'\n')
-    {
-        let mut plain = Vec::with_capacity(line.len());
-        let mut index = 0;
-        while index < line.len() {
-            if line[index] == 0x1b {
-                index += escape_sequence_len(&line[index..]);
-                continue;
-            }
-            plain.push(line[index]);
-            index += 1;
-        }
-        let width = std::str::from_utf8(&plain)
-            .map(UnicodeWidthStr::width)
-            .unwrap_or(plain.len());
-        cols = cols.max(width);
-        rows += 1;
-    }
-    (cols, rows)
-}
-
-/// Byte length of the escape sequence `rest` starts with (`rest[0]` is ESC), so no
-/// escape byte counts as a column: CSI up to its final byte; OSC, DCS, SOS, PM, and
-/// APC strings (an OSC 8 hyperlink among them) up to BEL or ST; any other escape up to
-/// its final byte. An unterminated sequence runs to the end of the line.
-fn escape_sequence_len(rest: &[u8]) -> usize {
-    match rest.get(1) {
-        None => 1,
-        Some(b'[') => rest[2..]
-            .iter()
-            .position(|b| (0x40..=0x7e).contains(b))
-            .map_or(rest.len(), |end| end + 3),
-        Some(b']' | b'P' | b'X' | b'^' | b'_') => (2..rest.len())
-            .find_map(|i| match (rest[i], rest.get(i + 1)) {
-                (0x07, _) => Some(i + 1),
-                (0x1b, Some(b'\\')) => Some(i + 2),
-                _ => None,
-            })
-            .unwrap_or(rest.len()),
-        Some(_) => rest[1..]
-            .iter()
-            .position(|b| !(0x20..=0x2f).contains(b))
-            .map_or(rest.len(), |end| end + 2),
-    }
-}
-
-fn freeze_frame_size(cols: usize, rows: usize) -> (u32, u32) {
-    let width = cols as f64 * CELL_WIDTH_PX + 2.0 * PADDING_PX;
-    // freeze v0.2.2 ansi.go::beginBackground: top offset (font size + line height)/5
-    // and a 1px rectangle overshoot, so the final highlight retains bottom padding.
-    let height = PADDING_PX
-        + (FONT_PX + LINE_HEIGHT) / 5.0
-        + rows as f64 * CELL_HEIGHT_PX
-        + 1.0
-        + PADDING_PX;
-    (width.ceil() as u32, height.ceil() as u32)
-}
-
 fn is_cascadia_font_family(family: &str) -> bool {
     family.to_lowercase().contains("cascadia code nf")
 }
 
-fn write_screenshot_png(root: &Path, ansi: &[u8], output: &Path) -> Result<()> {
-    let (cols, rows) = frame_grid(ansi);
-    if cols == 0 || rows == 0 {
-        bail!("screenshot capture is empty: {}", output.display());
-    }
-    let (width, height) = freeze_frame_size(cols, rows);
+/// Run `tool` writing to a staged file beside `output`, verify the file exists, and
+/// rename it into place; remove the staged file on any error.
+fn run_tool_to_staged_output(
+    root: &Path,
+    tool: &str,
+    output: &Path,
+    ext: &str,
+    build_args: impl FnOnce(&Path) -> Vec<OsString>,
+) -> Result<()> {
     let parent = output
         .parent()
         .with_context(|| format!("{} has no parent directory", output.display()))?;
@@ -510,64 +466,50 @@ fn write_screenshot_png(root: &Path, ansi: &[u8], output: &Path) -> Result<()> {
         .file_name()
         .with_context(|| format!("{} has no file name", output.display()))?
         .to_string_lossy();
-    let staged_png = parent.join(format!(".{file_name}.tmp.{}.png", process::id()));
-    let staged_svg = parent.join(format!(".{file_name}.tmp.{}.svg", process::id()));
-    remove_stale_file(&staged_png)?;
-    remove_stale_file(&staged_svg)?;
+    let staged = parent.join(format!(".{file_name}.tmp.{}.{ext}", process::id()));
+    remove_stale_file(&staged)?;
 
-    let config = root.join(SCREENSHOT_CONFIG);
-    let args = vec![
-        OsString::from("--config"),
-        config.as_os_str().to_owned(),
-        OsString::from("--font.size"),
-        OsString::from(FONT_PX.to_string()),
-        OsString::from("--line-height"),
-        OsString::from(LINE_HEIGHT.to_string()),
-        OsString::from("--padding"),
-        OsString::from(PADDING_PX.to_string()),
-        OsString::from("-W"),
-        OsString::from(width.to_string()),
-        OsString::from("-H"),
-        OsString::from(height.to_string()),
-        OsString::from("--output"),
-        staged_svg.as_os_str().to_owned(),
-    ];
-    let mut child = Command::new("freeze")
-        .args(&args)
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .context("running `freeze`")?;
-    {
-        let stdin = child.stdin.as_mut().context("freeze stdin was not piped")?;
-        stdin
-            .write_all(ansi)
-            .context("writing ANSI frame to freeze")?;
+    let args = build_args(&staged);
+    let run_result = (|| -> Result<()> {
+        let status = Command::new(tool)
+            .args(&args)
+            .current_dir(root)
+            .status()
+            .with_context(|| format!("running `{tool}`"))?;
+        ensure_success(tool, &args, status)?;
+        if !staged.is_file() {
+            bail!("{tool} did not write {}", staged.display());
+        }
+        fs::rename(&staged, output).with_context(|| format!("installing {}", output.display()))?;
+        Ok(())
+    })();
+    if run_result.is_err() {
+        let _ = remove_stale_file(&staged);
     }
-    drop(child.stdin.take());
-    let status = child.wait().context("waiting for freeze")?;
-    ensure_success("freeze", &args, status)?;
-    if !staged_svg.is_file() {
-        bail!("freeze did not write {}", staged_svg.display());
-    }
+    run_result
+}
 
-    let rsvg_args = vec![
-        OsString::from("-o"),
-        staged_png.as_os_str().to_owned(),
-        staged_svg.as_os_str().to_owned(),
-    ];
-    let status = Command::new("rsvg-convert")
-        .args(&rsvg_args)
-        .current_dir(root)
-        .status()
-        .context("running `rsvg-convert`")?;
-    ensure_success("rsvg-convert", &rsvg_args, status)?;
-    if !staged_png.is_file() {
-        bail!("rsvg-convert did not write {}", staged_png.display());
-    }
-    fs::rename(&staged_png, output).with_context(|| format!("installing {}", output.display()))?;
-    remove_stale_file(&staged_svg)
+/// Rasterize an SVG document to a PNG through `rsvg-convert`, writing the
+/// intermediate SVG in a temporary directory and staging the PNG beside `output`
+/// before renaming it into place.
+fn rasterize_svg_to_png(root: &Path, svg: &str, output: &Path) -> Result<()> {
+    let temp_dir = tempfile::tempdir().context("creating temporary SVG directory")?;
+    let temp_svg = temp_dir.path().join("frame.svg");
+    fs::write(&temp_svg, svg.as_bytes())
+        .with_context(|| format!("writing {}", temp_svg.display()))?;
+    run_tool_to_staged_output(root, "rsvg-convert", output, "png", |staged| {
+        vec![
+            OsString::from("-o"),
+            staged.as_os_str().to_owned(),
+            temp_svg.as_os_str().to_owned(),
+        ]
+    })
+}
+
+fn write_screenshot_png(root: &Path, ansi: &[u8], output: &Path) -> Result<()> {
+    let rendered = svg::render_ansi_to_svg(ansi)
+        .with_context(|| format!("screenshot capture failed for {}", output.display()))?;
+    rasterize_svg_to_png(root, &rendered.svg, output)
 }
 
 fn rimz_status(root: &Path, args: &[OsString]) -> Result<()> {

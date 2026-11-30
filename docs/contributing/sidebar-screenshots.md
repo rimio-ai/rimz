@@ -6,28 +6,27 @@ For clock, stage-flip, click-routing, and kitty-graphics capture and Ghostty rep
 
 Scenario playback forces pixel mode off, so these PNGs draw the text bars: a change to a pixel-strip colour or shape is checked with the recorded capture in [Capture kitty graphics](./sidebar-live-check.md#pixel-graphics), not here.
 
-The renderer uses `freeze` with the checked-in Ghostty TokyoNight config at [ghostty-tokyonight.json](../../xtask/assets/ghostty-tokyonight.json). The command writes PNGs under `target/screenshots/` by default and prints the path when the image lands.
+`xtask` parses ANSI captures directly into an SVG using RimZ's vendored TokyoNight Night palette (`crates/rimz/themes/alacritty/TokyoNight Night.toml`) and rasterizes the SVG with `rsvg-convert`. The command writes PNGs under `target/screenshots/` by default and prints the path when the image lands.
 
 ## Bootstrap
 
-Install the local renderer, rasterizer, and font once on the machine that runs the capture:
+Install the rasterizer and fonts once on the machine that runs the capture:
 
 ```sh
-mkdir -p ~/.local/bin ~/.local/share/fonts
-sudo apt-get install -y librsvg2-bin unzip
+mkdir -p ~/.local/share/fonts
+sudo apt-get install -y librsvg2-bin unzip fonts-noto-core
 tmp="$(mktemp -d)"
-curl -fsSL https://github.com/charmbracelet/freeze/releases/download/v0.2.2/freeze_0.2.2_Linux_x86_64.tar.gz | tar -xz -C "$tmp"
-install -m 0755 "$tmp/freeze_0.2.2_Linux_x86_64/freeze" ~/.local/bin/freeze
 curl -fsSL -o "$tmp/cascadia.zip" https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip
 unzip -j -o "$tmp/cascadia.zip" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts
 curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v3.4.0/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts
 fc-cache -f
-freeze --version
 rsvg-convert --version
 fc-match "Cascadia Code NF"
+fc-list ':charset=2442' family
+fc-list ':charset=29c9' family
 ```
 
-The task fails at entry when `freeze`, `rsvg-convert`, or the required Cascadia Code NF font is missing and prints these commands. JetBrainsMono is the icon fallback.
+The task fails at entry when `rsvg-convert`, Cascadia Code NF, or font coverage for the sidebar symbol glyphs `⑂` (`U+2442`) and `⧉` (`U+29C9`) is missing and prints these commands. JetBrainsMono is the icon fallback, and `fonts-noto-core` provides Noto Sans Symbols 2 and Noto Sans Math for those symbols.
 
 ## Commands
 
@@ -43,7 +42,7 @@ For either capture command, `--lines N` renders the last `N` lines, reaching int
 
 Live sidebar state can also be captured as line-oriented terminal output without the mux through `rimz sidebar frame`.
 
-`cargo xtask screenshot frames <dir>` writes a PNG beside each key-frame `.ansi` in a `sidebar play --frames` export, including nested scenario directories.
+`cargo xtask screenshot frames <dir>` writes a PNG beside every `.ansi` in a `sidebar play --frames` export, including motion frames and nested scenario directories.
 
 Set `RIMZ_BIN=/path/to/rimz` to capture with a specific binary. Without it, `xtask` runs the current checkout through `cargo run --quiet -p rimz --bin rimz --features testkit -- ...`.
 
@@ -62,7 +61,7 @@ cargo xtask screenshot scenario crates/rimz/scenarios/pilot.scn --at 17s -o "$TM
 
 On a terminal, `sidebar play <file.scn>...` plays inline with one fixed-width column per file. Columns must fit at launch; later resizes clip them. Space pauses, left/right seeks to a beat, `r` restarts, `h` hides the reserved status row, and `q`, Escape or Ctrl-C quits. Other input follows the pointer to the column's native input path. A saved file reloads at its current time; a bad save keeps the last good story playing and shows its parse error, even when the status row is hidden.
 
-For agent review, `--at 17s` prints labelled physical rows, `--at 17s --ansi` emits raw ANSI for one file, and `--at 17s --section @coder#main` selects one card. `#main` selects a group and all its cards; other section names are `cockpit`, `providers`, and `chrome`. Process rows use `<process name>#<group label>`; padding has an empty label. Section filtering happens after full-frame layout. With `--at` or `--frames`, `--height N`, `--width N`, `--theme-mode auto|truecolor|256`, and `--theme-scheme NAME` override rendering without editing the story. `--frames` writes labelled text and `index.jsonl` with timestamps, beat labels, changed sections and key-frame filenames; key frames retain ANSI for colour review. Unchanged beat/deadline key frames remain in the index. Ordinary frames freeze cosmetic animation; `--motion 6s..9s` exports every paint in that window with animation enabled. A pipe without `--at`, `--frames`, or `--check` refuses before terminal output.
+For agent review, `--at 17s` prints labelled physical rows, `--at 17s --ansi` emits raw ANSI for one file, and `--at 17s --section @coder#main` selects one card. `#main` selects a group and all its cards; other section names are `cockpit`, `providers`, and `chrome`. Process rows use `<process name>#<group label>`; padding has an empty label. Section filtering happens after full-frame layout. With `--at` or `--frames`, `--height N`, `--width N`, `--theme-mode auto|truecolor|256`, and `--theme-scheme NAME` override rendering without editing the story. `--frames` writes labelled text and `index.jsonl` with timestamps, beat labels, changed sections, and filenames; key frames and paints inside a `--motion` window retain `.ansi` files for colour review. Unchanged beat/deadline key frames remain in the index. Ordinary frames freeze cosmetic animation; `--motion 6s..9s` exports every paint in that window with animation enabled and its `.ansi` frame. A pipe without `--at`, `--frames`, or `--check` refuses before terminal output.
 
 ### Scenario format
 
@@ -84,8 +83,10 @@ Presets are `empty`, `fleet`, `provider`, `cockpit`, `focus`, `economy`, `reach`
 
 ## Fidelity
 
-Live capture reads the multiplexer grid and re-renders it through `freeze`; content, layout, ANSI colors, and glyphs are the review target. The frame targets Ghostty's 2× Retina geometry with Cascadia Code NF at 13pt and `adjust-cell-height = 2`: 26px glyphs, 32px rows, and 4px padding. A 54×34 frame is 831×1103px, and `rsvg-convert` rasterizes the SVG 1:1 without resizing.
+Live capture reads the multiplexer grid and renders it directly from ANSI into SVG; content, layout, ANSI colours, and glyphs are the review target. The frame matches Ghostty's 2× Retina geometry with Cascadia Code NF at 13pt and `adjust-cell-height = 2`: 26px glyphs, integer 15×32px cells, and 4px padding. A 54×34 frame is 818×1096px (`cols * 15 + 8` by `rows * 32 + 8`), and `rsvg-convert` rasterizes the SVG 1:1 without resizing.
 
-On macOS, 13pt × 2 gives 26 device pixels; Cascadia's typo metrics give round(26 × (1900 + 480)/2048) + 2 = 32px rows, since `adjust-cell-height = 2` adds two device pixels, not four. Default 2pt window padding becomes 4px, while the font's exact advance, 26 × 1200/2048 = 15.234375px, stays fractional here; Ghostty rounds it to 15px, making its frame about 1.6% narrower.
+On macOS, 13pt × 2 gives 26 device pixels; Ghostty rounds Cascadia's advance (`26 × 1200 / 2048 = 15.234375px`) to 15px, and Cascadia's typo metrics give `round(26 × (1900 + 480) / 2048) + 2 = 32px` rows, since `adjust-cell-height = 2` adds two device pixels split evenly above and below the glyph. Default 2pt window padding becomes 4px.
 
-Ghostty draws box-drawing, block, braille, and Legacy Computing glyphs from its sprite renderer to fill the cell, while the font's outlines leave gaps in `│` rules and bar meters. `freeze` places background highlights on its own 1/1.68-em column grid, so a highlight drifts right by up to about 0.8 cell at the right edge of a 54-column frame. `freeze` drops bold and dim styling. CoreText renders heavier than FreeType/librsvg and blends in Display P3. Kitty-graphics pets never appear in these captures. Cascadia 2407.24 lacks six of the sidebar's Nerd Font icons and a few arrows, which fall back to JetBrainsMono NFM (or DejaVu Sans Mono), as Ghostty also falls back. `--theme-mode 256` colors go through freeze's xterm palette, not Ghostty's.
+The SVG renderer draws every code point of Box Drawing (`U+2500..=U+257F`), Block Elements (`U+2580..=U+259F`), Braille (`U+2800..=U+28FF`), and Legacy Computing eighth blocks (`U+1FB70..=U+1FB8B`) as cell-aligned geometric primitives so rules, corners, spines, and block meters join without seams. Background runs sit on integer cell boundaries. Bold uses the bold font weight without brightening ANSI 0 to 7, dim applies 0.5 foreground opacity after reverse video without touching the background, italic uses the italic face, and SGR 16-colour and 256-colour codes resolve through RimZ's vendored TokyoNight Night palette (0 to 15) plus the xterm 6×6×6 cube and grey ramp (16 to 255). Each non-geometric text cell is placed in its own positioned element so columns stay aligned and Cascadia programming ligatures do not form across cells.
+
+Differences from Ghostty on macOS: FreeType/librsvg hints and anti-aliases differently from CoreText and blends in sRGB rather than Display P3; Kitty-graphics pets and pixel bars do not render in these captures (scenario playback disables pixel mode, and a live capture passes Kitty placeholder code points through the font); Zellij live captures drop zero-width marks such as variation selectors before the renderer sees them; and glyphs absent from Cascadia Code NF 2407.24 fall back through Pango/fontconfig to JetBrainsMono Nerd Font Mono, Noto Sans Symbols 2, Noto Sans Math, or DejaVu Sans Mono (entry checks verify coverage for `⑂` and `⧉`, while JetBrainsMono and CJK fonts such as `fonts-noto-cjk` are not probed).

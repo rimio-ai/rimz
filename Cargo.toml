@@ -154,6 +154,10 @@ anstyle = "1"
 anstream = "1"
 colorchoice = "1"
 unicode-width = "0.2"
+# `unicode-segmentation` splits text into the extended grapheme clusters ratatui
+# lays out as cells, so xtask's screenshot parser gives an emoji sequence the
+# columns the sidebar gave it.
+unicode-segmentation = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 
 # Hook consent diffs — `similar` gives a minimal line-level unified diff for
