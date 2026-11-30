@@ -246,18 +246,18 @@ pub struct Agent {
     /// Existing directory to work in.
     pub cwd: Option<PathBuf>,
     /// `true` or `"true"` (the default): the agent stays in the room after its first turn until
-    /// it is closed. `false` or `"false"`: one task, and it closes once its turn ends and its
-    /// report is out. A duration (`"10m"`, at most `365d`): it stays, and once its first turn
+    /// it is closed. `false` or `"false"`: one task, and it closes once its turn ends (after any
+    /// report goes out). A duration (`"10m"`, at most `365d`): it stays, and once its first turn
     /// has ended it closes after resting that long, unless a prompt the user types withdraws the
     /// close.
     #[serde(default)]
     pub stay: Stay,
     /// JSON Schema the agent's answer must fit, over `type`, `required`, `properties`,
     /// `enum`, and `items` only. The agent is told how to hand the answer in, and the
-    /// answer stands in for its last message as its report and the call's result.
+    /// answer stands in for its last message in `join`, any report, and the call's result.
     pub schema: Option<Map<String, Value>>,
-    /// Stop the agent this long after its launch (`90m`, `2h`, `3d`), staying or not: its
-    /// report, and a script's call, read timed out. None by default.
+    /// Stop the agent this long after its launch (`90m`, `2h`, `3d`), staying or not: `join`,
+    /// any report, and a script's call read timed out. None by default.
     pub timeout: Option<String>,
     /// Ask for an `AGENT_REPORT` when the agent settles (`true`), or suppress a `stay: false`
     /// run's report (`false`). Absent follows `stay`: staying agents send no report, while
@@ -396,8 +396,8 @@ pub struct Team {
     pub existing: bool,
     /// Label each seat carries in the sidebar, a few words; `tasks` shows the team's goal.
     pub description: Option<String>,
-    /// Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): its
-    /// report, and a script's call, read timed out. None by default.
+    /// Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): `join`, any
+    /// report, and a script's call read timed out. None by default.
     pub timeout: Option<String>,
     /// Ask for a `TEAM_REPORT` each time the team's board reaches `Done` (`true`). Absent or
     /// `false`: no report is sent; read the result with `join`.

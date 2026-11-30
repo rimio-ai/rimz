@@ -119,20 +119,20 @@ interface Agent {
   /**
    * JSON Schema the agent's answer must fit, over `type`, `required`, `properties`,
    * `enum`, and `items` only. The agent is told how to hand the answer in, and the
-   * answer stands in for its last message as its report and the call's result.
+   * answer stands in for its last message in `join`, any report, and the call's result.
    */
   schema?: Record<string, unknown>;
   /**
    * `true` or `"true"` (the default): the agent stays in the room after its first turn until
-   * it is closed. `false` or `"false"`: one task, and it closes once its turn ends and its
-   * report is out. A duration (`"10m"`, at most `365d`): it stays, and once its first turn
+   * it is closed. `false` or `"false"`: one task, and it closes once its turn ends (after any
+   * report goes out). A duration (`"10m"`, at most `365d`): it stays, and once its first turn
    * has ended it closes after resting that long, unless a prompt the user types withdraws the
    * close.
    */
   stay?: boolean | string;
   /**
-   * Stop the agent this long after its launch (`90m`, `2h`, `3d`), staying or not: its
-   * report, and a script's call, read timed out. None by default.
+   * Stop the agent this long after its launch (`90m`, `2h`, `3d`), staying or not: `join`,
+   * any report, and a script's call read timed out. None by default.
    */
   timeout?: string;
   /**
@@ -179,8 +179,8 @@ interface Team {
    */
   existing?: boolean;
   /**
-   * Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): its
-   * report, and a script's call, read timed out. None by default.
+   * Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): `join`, any
+   * report, and a script's call read timed out. None by default.
    */
   timeout?: string;
 }

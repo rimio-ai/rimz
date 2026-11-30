@@ -14,6 +14,6 @@ The leader holds intent and asks the user about any choice the brief leaves open
 
 ## After the launch
 
-Tell the user the team, the worktree, and what it was briefed to do. `TEAM_REPORT` lands as a new prompt naming the file with the leader's final message and the board that holds the reasoning. `rimz teams show <team>#<worktree>` shows the stage and each seat's status, and the leader routes follow-up messages to other seats.
+Tell the user the team, the worktree, and what it was briefed to do. By default no `TEAM_REPORT` is sent: read the result with `join` on the id once Done. When launched with `report: true`, `TEAM_REPORT` lands as a new prompt each time the board reaches Done, naming the file with the leader's final message and the board that holds the reasoning. `rimz teams show <team>#<worktree>` shows the stage and each seat's status, and the leader routes follow-up messages to other seats.
 
 The team keeps its panes after Done. Once its answer is all the user asked for, `stop` closes every seat and leaves the checkout held, and `rimz teams resume <team>#<worktree>` brings it back. If the user will keep working with the team, leave it running.
