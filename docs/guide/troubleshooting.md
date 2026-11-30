@@ -388,7 +388,7 @@ Staircased lines, or Enter and Ctrl-C echoing as `^M` and `^C`, mean a dead SSH 
 
 ### A window ignores every key and click while its output keeps moving
 
-A tmux menu is open on that window, and tmux 3.8 can keep one open without drawing it. tmux opens menus from its own default bindings: a right-click on the status bar or on a pane whose program leaves the mouse to tmux, or the prefix key followed by `<` or `>`. From tmux 3.8 a menu belongs to the window, so it takes every key and click from each client viewing that window, across detach and reattach. Press `q`, `Ctrl+c`, or `Ctrl+g` to close it.
+A tmux menu is open on that window, and tmux 3.8 can keep one open without drawing it. tmux opens menus from its own default bindings: a right-click on the status bar or on a pane whose program leaves the mouse to tmux, an Alt+right-click on any pane, a right-click on empty space in the window (tmux 3.8), or the prefix key followed by `<` or `>`. From tmux 3.8 a menu belongs to the window, so it takes every key and click from each client viewing that window, across detach and reattach. Press `q`, `Ctrl+c`, or `Ctrl+g` to close it.
 
 Escape closes a menu only when tmux reads the key as Escape. Some terminals, Ghostty among them, can send Escape as the modifier-less `ESC[27u`, which tmux does not read as Escape; the room's `User240` binding turns it back into Escape in panes and copy mode ([what the room changes](./multiplexer.md#what-the-room-changes-and-what-stays-yours)), but a menu reads keys before any binding sees them. A tmux command prompt does the same, so leave one with `Ctrl+c` or `Ctrl+g`.
 
