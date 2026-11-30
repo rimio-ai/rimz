@@ -4,7 +4,8 @@ These are `rimz workflow` commands; the `workflow` tool only starts a run. To wa
 
 ```sh
 rimz workflow list                      # unfinished runs in every room; --all adds the finished ones
-rimz workflow show <run>                # each answered step, the open steps and what each waits on, launches against the cap, the timeout
+rimz workflow show <run>                # steps by phase, readable values, failed count, open live state, next command
+rimz workflow show <run> <step>         # one step's output, recent conversation, input, files, and session commands (--full unfolds)
 rimz workflow wait <run>                # block until it ends; exits 3 at once when a step waits on the user
 rimz workflow cancel <run>              # end it and stop its commands and agents
 rimz workflow resume <run>              # run an ended run again from the first call that must run
