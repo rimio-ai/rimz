@@ -853,6 +853,13 @@ fn data_tools_list_an_object_output_schema() {
         subagent["inputSchema"]["required"],
         json!(["profile", "prompt"])
     );
+    let agent = tool("agent").listing(&Wording::built_in());
+    let agent_desc = agent["description"].as_str().unwrap();
+    assert!(
+        agent_desc.contains("every reporting agent")
+            && !agent_desc.contains("none of your agents is mid-turn"),
+        "{agent_desc}"
+    );
 }
 
 /// The blackboard tools list the approved definitions as written.
