@@ -66,10 +66,15 @@ pub fn call_timeout(request: CallTimeoutRequest, globals: &super::GlobalFlags) -
             let reader = rimz::harness::fleet::report_recipient(leader)
                 .and_then(|(kind, id)| rimz::address::launch_row(audit.agents.iter(), kind, id))
                 .and_then(|launcher| launcher.name.as_deref());
-            let report_to = newest
-                .as_ref()
-                .map_or(rimz::store::run::ReportTo::Launcher, |run| run.report_to);
-            rimz::harness::run::time_out_idle_peer(paths, leader, reader, report_to, &failure)?;
+            rimz::harness::run::time_out_idle_peer(
+                paths,
+                leader,
+                reader,
+                newest
+                    .as_ref()
+                    .map_or(leader.report_to, |run| run.report_to),
+                &failure,
+            )?;
         }
         // A one-task run that ended before the deadline has reported its own end, and a pane
         // `--keep` holds open past that end stays open.

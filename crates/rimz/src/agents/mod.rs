@@ -140,9 +140,9 @@ pub use login::{
 pub use managed_source::{ManagedIntegration, ShippedMcpServer, ShippedMcpState};
 pub use observation::{
     AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion, AskQueueEdit, Automation,
-    LaunchParams, LaunchRecord, LaunchedBy, QueuedQuestion, SessionOrigin, SpawnedSubagent,
-    SubagentCorrelation, SubagentCorrelationInput, SubagentSpawnInput, TierPass, TierSkip,
-    TierSkipReason, TierStamp, TierUnbuildable,
+    LaunchParams, LaunchRecord, LaunchedBy, QueuedQuestion, ReportTo, SessionOrigin,
+    SpawnedSubagent, SubagentCorrelation, SubagentCorrelationInput, SubagentSpawnInput, TierPass,
+    TierSkip, TierSkipReason, TierStamp, TierUnbuildable,
 };
 pub use open_ask::{AskRoute, OpenAskDetail, OpenAskReadErr, read_open_ask};
 pub use park::{ModelHold, ParkDemotion};

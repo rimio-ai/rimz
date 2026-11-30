@@ -249,7 +249,7 @@ fn loop_add_resolves_a_bare_role_in_its_team_lane() {
 fn loop_add_refuses_what_a_launch_task_cannot_carry() {
     let env = live_room();
     kinds_fixture(&env);
-    let cases: [(&[&str], &str); 28] = [
+    let cases: [(&[&str], &str); 33] = [
         (
             &["--workflow", "smoke", "--each-worktree", "--", "-w", "x"],
             "loop task `t`: --workflow `smoke`: -w in the tail places the run, and --each-worktree places each fire",
@@ -289,8 +289,20 @@ fn loop_add_refuses_what_a_launch_task_cannot_carry() {
             "loop task `t`: --workflow `..`: `..` is a path; --workflow takes an installed workflow's name",
         ),
         (
+            &["--agent", "worker", "--", "--report", "go"],
+            "loop task `t`: --agent `worker`: --report is not used in a loop task: a fire's launch always reports to its booker; remove it from the tail",
+        ),
+        (
+            &["--agent", "worker", "--", "--report=true", "go"],
+            "loop task `t`: --agent `worker`: --report is not used in a loop task: a fire's launch always reports to its booker; remove it from the tail",
+        ),
+        (
+            &["--agent", "worker", "--", "--report=false", "go"],
+            "loop task `t`: --agent `worker`: --report is not used in a loop task: a fire's launch always reports to its booker; remove it from the tail",
+        ),
+        (
             &["--agent", "worker", "--", "--detach", "go"],
-            "loop task `t`: --agent `worker`: --detach drops the report a launch owes; remove it from the tail",
+            "launches send no report by default: drop --detach, or pass `--report=false` on `--stay false`",
         ),
         (
             &["--agent", "worker", "--", "-p", "--stdin"],
@@ -301,8 +313,16 @@ fn loop_add_refuses_what_a_launch_task_cannot_carry() {
             "loop task `t`: --agent `worker`: a bare --resume opens a picker no fire can answer; give the session id; remove it from the tail",
         ),
         (
+            &["--team", "forge", "--", "--report", "go"],
+            "loop task `t`: --team `forge`: --report is not used in a loop task: a fire's launch always reports to its booker; remove it from the tail",
+        ),
+        (
+            &["--team", "forge", "--", "--report=false", "go"],
+            "loop task `t`: --team `forge`: --report is not used in a loop task: a fire's launch always reports to its booker; remove it from the tail",
+        ),
+        (
             &["--team", "forge", "--", "--detach", "go"],
-            "loop task `t`: --team `forge`: --detach drops the report a launch owes; remove it from the tail",
+            "launches send no report by default: drop --detach, or pass `--report=false` on `--stay false`",
         ),
         (
             &["--workflow", "smoke", "--", "--detach"],

@@ -48,6 +48,7 @@ pub(super) fn enter_marked(
     prompt: Option<&str>,
     existing: bool,
     subagent_profile: bool,
+    report: Option<bool>,
     refusal: RefusalCommands<'_>,
     interaction: &mut dyn Interaction,
 ) -> Result<()> {
@@ -65,11 +66,28 @@ pub(super) fn enter_marked(
         } => (None, command.to_owned()),
         RefusalCommands::ExistingOnly { command: None } => (
             None,
-            relaunch_commands(name, spec, team, None, prompt, None, subagent_profile).1,
+            relaunch_commands(
+                name,
+                spec,
+                team,
+                None,
+                prompt,
+                None,
+                subagent_profile,
+                report,
+            )
+            .1,
         ),
-        RefusalCommands::Cohort { channel } => {
-            relaunch_commands(name, spec, team, channel, prompt, None, subagent_profile)
-        }
+        RefusalCommands::Cohort { channel } => relaunch_commands(
+            name,
+            spec,
+            team,
+            channel,
+            prompt,
+            None,
+            subagent_profile,
+            report,
+        ),
     };
     refuse(name, &facts, resume.as_deref(), &command)
 }
@@ -86,6 +104,7 @@ pub(super) fn check(
     existing: bool,
     existing_command: Option<&str>,
     subagent_profile: bool,
+    report: Option<bool>,
     interaction: &mut dyn Interaction,
 ) -> Result<()> {
     let path = crate::worktree::worktree_path(
@@ -111,6 +130,7 @@ pub(super) fn check(
         prompt,
         existing,
         subagent_profile,
+        report,
         RefusalCommands::ExistingOnly {
             command: existing_command,
         },
@@ -167,6 +187,7 @@ fn launch_fresh(name: &str, subject: &str, interaction: &mut dyn Interaction) ->
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn relaunch_commands(
     name: &str,
     spec_display: &str,
@@ -175,22 +196,32 @@ pub fn relaunch_commands(
     prompt: Option<&str>,
     print_input: Option<PrintInput>,
     subagent_profile: bool,
+    report: Option<bool>,
 ) -> (Option<String>, String) {
     let whole_team = team.filter(|team| crate::harness::plan::names_team(spec_display, Some(team)));
     let target = whole_team.map(|team| format!("{team}#{name}"));
     let resume_target = whole_team
         .zip(channel)
         .map(|(team, channel)| format!("{team}#{channel}"));
+    // Placed before `--existing` so a positional prompt can never be parsed as `--report`'s value.
+    let report_flag = report.map(|report| if report { "--report" } else { "--report=false" });
     let (mut resume, mut existing) = match target.as_deref() {
-        Some(target) => (
-            vec![
-                "rimz",
-                "teams",
-                "resume",
-                resume_target.as_deref().unwrap_or(target),
-            ],
-            vec!["rimz", "teams", target, "--existing"],
-        ),
+        Some(target) => {
+            let mut existing = vec!["rimz", "teams", target];
+            if let Some(flag) = report_flag {
+                existing.push(flag);
+            }
+            existing.push("--existing");
+            (
+                vec![
+                    "rimz",
+                    "teams",
+                    "resume",
+                    resume_target.as_deref().unwrap_or(target),
+                ],
+                existing,
+            )
+        }
         None => {
             let mut existing = vec!["rimz", "agents", spec_display];
             if subagent_profile {
@@ -199,7 +230,11 @@ pub fn relaunch_commands(
             if print_input.is_some() {
                 existing.push("-p");
             }
-            existing.extend(["-w", name, "--existing"]);
+            existing.extend(["-w", name]);
+            if let Some(flag) = report_flag {
+                existing.push(flag);
+            }
+            existing.push("--existing");
             match print_input {
                 Some(PrintInput::Stdin) => existing.push("--stdin"),
                 Some(PrintInput::StreamJson) => existing.extend(["--input-format", "stream-json"]),
@@ -421,7 +456,8 @@ mod tests {
                 Some("topic"),
                 None,
                 None,
-                false
+                false,
+                None,
             ),
             (
                 Some("rimz teams resume 'forge#topic'".to_owned()),
@@ -429,7 +465,7 @@ mod tests {
             )
         );
         assert_eq!(
-            relaunch_commands("topic", "claude,codex", None, None, None, None, false),
+            relaunch_commands("topic", "claude,codex", None, None, None, None, false, None,),
             (
                 Some("rimz agents 'claude,codex' -w topic --continue".to_owned()),
                 "rimz agents 'claude,codex' -w topic --existing".to_owned(),
@@ -447,6 +483,7 @@ mod tests {
             Some("go"),
             Some(PrintInput::Text),
             true,
+            None,
         );
         assert_eq!(
             print,
@@ -455,7 +492,8 @@ mod tests {
                 "rimz agents scout --subagent-profile -p -w topic --existing go".to_owned(),
             )
         );
-        let (resume, existing) = relaunch_commands("topic", "scout", None, None, None, None, true);
+        let (resume, existing) =
+            relaunch_commands("topic", "scout", None, None, None, None, true, None);
         assert_eq!(resume, None);
         assert_eq!(
             existing,
@@ -473,7 +511,8 @@ mod tests {
                 Some("triage"),
                 None,
                 None,
-                false
+                false,
+                None,
             ),
             (
                 Some("rimz teams resume 'forge#triage'".to_owned()),
@@ -516,6 +555,7 @@ mod tests {
                 Some(prompt),
                 None,
                 false,
+                None,
             );
             for command in [resume.expect("an unflagged launch has a resume"), existing] {
                 let words = shlex::split(&command).unwrap();
@@ -537,7 +577,17 @@ mod tests {
         ]
         .map(|(input, prompt)| {
             shlex::split(
-                &relaunch_commands("demo", "claude", None, None, prompt, Some(input), false).1,
+                &relaunch_commands(
+                    "demo",
+                    "claude",
+                    None,
+                    None,
+                    prompt,
+                    Some(input),
+                    false,
+                    None,
+                )
+                .1,
             )
             .unwrap()
         });
@@ -566,7 +616,8 @@ mod tests {
                 Some("demo"),
                 None,
                 None,
-                false
+                false,
+                None,
             ),
             (
                 Some("rimz agents forge.reviewer -w demo --continue".to_owned()),
@@ -581,7 +632,8 @@ mod tests {
                 Some("triage"),
                 Some("check diff"),
                 None,
-                false
+                false,
+                None,
             ),
             (
                 Some("rimz agents forge.reviewer -w demo --continue 'check diff'".to_owned()),
@@ -596,7 +648,8 @@ mod tests {
                 None,
                 Some("ship"),
                 Some(PrintInput::Text),
-                false
+                false,
+                None,
             ),
             (
                 Some("rimz agents forge.reviewer -w demo --continue ship".to_owned()),
@@ -611,7 +664,8 @@ mod tests {
                 Some("triage"),
                 None,
                 None,
-                false
+                false,
+                None,
             ),
             (
                 Some("rimz teams resume 'forge#triage'".to_owned()),
@@ -624,5 +678,122 @@ mod tests {
         );
         assert_eq!(cohort_subject("forge", Some("forge")), "team `forge`");
         assert_eq!(cohort_subject("forge#demo", Some("forge")), "team `forge`");
+    }
+
+    #[test]
+    fn relaunch_commands_keep_explicit_report_choice_on_existing_only() {
+        let cases = [
+            (
+                "agent --report",
+                relaunch_commands(
+                    "demo",
+                    "worker",
+                    None,
+                    None,
+                    Some("ship"),
+                    None,
+                    false,
+                    Some(true),
+                ),
+                (
+                    Some("rimz agents worker -w demo --continue ship".to_owned()),
+                    "rimz agents worker -w demo --report --existing ship".to_owned(),
+                ),
+            ),
+            (
+                "agent --report with prompt 'false'",
+                relaunch_commands(
+                    "demo",
+                    "worker",
+                    None,
+                    None,
+                    Some("false"),
+                    None,
+                    false,
+                    Some(true),
+                ),
+                (
+                    Some("rimz agents worker -w demo --continue false".to_owned()),
+                    "rimz agents worker -w demo --report --existing false".to_owned(),
+                ),
+            ),
+            (
+                "agent --report=false",
+                relaunch_commands(
+                    "demo",
+                    "worker",
+                    None,
+                    None,
+                    Some("ship"),
+                    None,
+                    false,
+                    Some(false),
+                ),
+                (
+                    Some("rimz agents worker -w demo --continue ship".to_owned()),
+                    "rimz agents worker -w demo '--report=false' --existing ship".to_owned(),
+                ),
+            ),
+            (
+                "team --report",
+                relaunch_commands(
+                    "demo",
+                    "forge",
+                    Some("forge"),
+                    Some("triage"),
+                    Some("ship"),
+                    None,
+                    false,
+                    Some(true),
+                ),
+                (
+                    Some("rimz teams resume 'forge#triage' ship".to_owned()),
+                    "rimz teams 'forge#demo' --report --existing ship".to_owned(),
+                ),
+            ),
+            (
+                "team --report=false",
+                relaunch_commands(
+                    "demo",
+                    "forge",
+                    Some("forge"),
+                    Some("triage"),
+                    Some("ship"),
+                    None,
+                    false,
+                    Some(false),
+                ),
+                (
+                    Some("rimz teams resume 'forge#triage' ship".to_owned()),
+                    "rimz teams 'forge#demo' '--report=false' --existing ship".to_owned(),
+                ),
+            ),
+            (
+                "unflagged carries no report flag",
+                relaunch_commands(
+                    "demo",
+                    "worker",
+                    None,
+                    None,
+                    Some("ship"),
+                    None,
+                    false,
+                    None,
+                ),
+                (
+                    Some("rimz agents worker -w demo --continue ship".to_owned()),
+                    "rimz agents worker -w demo --existing ship".to_owned(),
+                ),
+            ),
+        ];
+        let observed: Vec<_> = cases
+            .iter()
+            .map(|(label, actual, _)| (*label, actual))
+            .collect();
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(label, _, expected)| (*label, expected))
+            .collect();
+        assert_eq!(observed, expected);
     }
 }

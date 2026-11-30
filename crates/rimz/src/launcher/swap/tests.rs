@@ -1148,3 +1148,29 @@ fn an_in_place_relaunch_carries_the_rows_epoch() {
     agent.epoch = 2;
     assert_eq!(epoch(&agent), Some(2));
 }
+
+#[test]
+fn relaunch_and_fresh_launch_preserve_agent_report_to() {
+    use crate::agents::{LaunchedBy, ReportTo};
+
+    let mut agent = crate::testkit::agent_state("claude", "a1", jiff::Timestamp::UNIX_EPOCH);
+    agent.launched_by = Some(LaunchedBy {
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        agent_id: "boss".into(),
+    });
+    agent.report_to = ReportTo::Nobody;
+    let posture = ResumePosture::default();
+    let fresh = fresh_launch_request(&agent, restart_cell(&agent, &posture), None).unwrap();
+    let relaunch = relaunch_request(
+        &agent,
+        &posture,
+        ExecAction::Resume {
+            session_id: "a1".into(),
+            extra_args: Vec::new(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(fresh.launch.report_to, ReportTo::Nobody);
+    assert_eq!(relaunch.identity.params.report_to, ReportTo::Nobody);
+}

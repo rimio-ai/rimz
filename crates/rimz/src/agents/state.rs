@@ -1719,6 +1719,9 @@ pub struct AgentState {
     /// `parent_agent_id` instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_by: Option<crate::agents::LaunchedBy>,
+    /// Durable reporting choice stamped on a peer launch; absent means the launcher.
+    #[serde(default, skip_serializing_if = "crate::agents::ReportTo::is_launcher")]
+    pub report_to: crate::agents::ReportTo,
     pub worktree_path: Option<String>,
     /// Original checkout for an empty-dir agent, independent of its process cwd.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2455,6 +2458,7 @@ impl AgentState {
             parent_agent_kind: None,
             launch_depth: None,
             launched_by: None,
+            report_to: crate::agents::ReportTo::Launcher,
             profile_scope: None,
             worktree_path: None,
             checkout: None,

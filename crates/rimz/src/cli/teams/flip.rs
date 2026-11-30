@@ -154,7 +154,7 @@ pub(super) fn run(args: FlipArgs, globals: &GlobalFlags) -> Result<()> {
         Ok(TeamReportOutcome::Detached) => {
             writeln!(
                 out,
-                "  report   none: the team was launched detached; rimz teams wait {instance} blocks on Done"
+                "  report   none: the team was launched without --report; rimz teams wait {instance} blocks on Done"
             )?;
         }
         Ok(TeamReportOutcome::NotOwed) => {}

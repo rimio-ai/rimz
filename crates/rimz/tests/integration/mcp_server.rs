@@ -1063,10 +1063,25 @@ fn an_agent_call_opens_a_peer_of_the_caller_from_outside_the_room() {
     let id = format!("agent:{name}");
     assert_eq!(answer["id"], json!(id), "{answer}");
     assert_eq!(answer["status"], json!("running"), "{answer}");
-    assert!(
-        answer["report"].as_str().unwrap().contains("AGENT_REPORT"),
+    assert_eq!(
+        answer["report"],
+        json!(
+            "no report comes; `join` on the id is the way to its answers (pass `report: true` \
+             for an AGENT_REPORT)"
+        ),
         "{answer}"
     );
+    assert_eq!(peer.report_to, rimz::agents::ReportTo::Nobody);
+    let peer_runs = rimz::harness::run::list(room.store.paths()).unwrap();
+    let launch_run = peer_runs
+        .iter()
+        .find(|run| {
+            run.peer
+                .as_ref()
+                .is_some_and(|p| Some(&p.launch_id) == peer.launch_id.as_ref())
+        })
+        .expect("default agent launch run");
+    assert_eq!(launch_run.report_to, rimz::store::run::ReportTo::Nobody);
     assert_eq!(
         peer.launcher().map(|(_, id)| id.to_string()),
         Some("parent-launch".to_owned()),
@@ -1081,12 +1096,46 @@ fn an_agent_call_opens_a_peer_of_the_caller_from_outside_the_room() {
     let (listed, is_error) = server.answer(5, "tasks", json!({"kind": "agent"}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id.as_str()], "{listed}");
+    assert_eq!(
+        listed["tasks"][0]["on_your_stop"],
+        json!("outlives"),
+        "{listed}"
+    );
     let (joined, is_error) = server.answer(6, "join", json!({"id": id, "timeout": "1s"}));
     assert!(!is_error, "{joined}");
     assert_eq!(joined["status"], json!("running"), "{joined}");
     let (stopped, is_error) = server.answer(7, "stop", json!({"id": id}));
     assert!(!is_error, "{stopped}");
     assert_eq!(stopped["id"], json!(id), "{stopped}");
+
+    // Opting in with `report: true` asks for an AGENT_REPORT and stamps `ReportTo::Launcher`.
+    let (opted, is_error) = server.answer(
+        8,
+        "agent",
+        json!({"profile": "worker", "prompt": "audit again", "name": "reporter", "report": true}),
+    );
+    assert!(!is_error, "{opted}");
+    assert!(
+        opted["report"].as_str().unwrap().contains("AGENT_REPORT")
+            && !opted["report"].as_str().unwrap().contains("no report"),
+        "{opted}"
+    );
+    let opted_peer = room
+        .agents()
+        .into_iter()
+        .find(|agent| agent.name.as_deref() == Some("reporter"))
+        .expect("reporter launch row");
+    assert_eq!(opted_peer.report_to, rimz::agents::ReportTo::Launcher);
+    let opted_run = rimz::harness::run::list(room.store.paths())
+        .unwrap()
+        .into_iter()
+        .find(|run| {
+            run.peer
+                .as_ref()
+                .is_some_and(|p| Some(&p.launch_id) == opted_peer.launch_id.as_ref())
+        })
+        .expect("opted-in launch run");
+    assert_eq!(opted_run.report_to, rimz::store::run::ReportTo::Launcher);
 }
 
 /// An `agent` call with `stay: false`, a `schema`, and a `timeout` opens one task that closes
@@ -1164,6 +1213,34 @@ fn an_agent_call_for_one_task_records_its_schema_and_deadline() {
         Some(jiff::SignedDuration::from_mins(30)),
     );
     assert!(record.owes_answer());
+
+    // `stay: false` with `report: false` suppresses the report while keeping the one-task run.
+    let (silent, is_error) = server.answer(
+        3,
+        "agent",
+        json!({
+            "profile": "worker",
+            "prompt": "quick check",
+            "name": "silent-tasker",
+            "stay": false,
+            "report": false,
+        }),
+    );
+    assert!(!is_error, "{silent}");
+    assert_eq!(
+        silent["report"],
+        json!(
+            "no report comes (`report: false`); `join` on the id is the way to its answer, and \
+             it closes once its turn ends"
+        ),
+        "{silent}"
+    );
+    let silent_run = rimz::harness::run::list(room.store.paths())
+        .unwrap()
+        .into_iter()
+        .find(|run| run.agent_name.as_deref() == Some("silent-tasker"))
+        .expect("silent one-task run");
+    assert_eq!(silent_run.report_to, rimz::store::run::ReportTo::Nobody);
 }
 
 /// An `agent` call with a rest stays: it opens a staying peer and records the rest on its call,
@@ -1247,10 +1324,20 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
     let id = format!("team:{}", seat.team_instance().expect("a team instance"));
     assert_eq!(id, "team:solo#demo");
     assert_eq!(answer["id"], json!(id), "{answer}");
-    assert!(
-        answer["report"].as_str().unwrap().contains("TEAM_REPORT"),
+    assert_eq!(
+        answer["report"],
+        json!(
+            "no report comes; `join` on the id is the way to the answer (pass `report: true` \
+             for a TEAM_REPORT at Done)"
+        ),
         "{answer}"
     );
+    assert_eq!(seat.report_to, rimz::agents::ReportTo::Nobody);
+    let team_run =
+        rimz::harness::run::open_team_run_for(room.store.paths(), &"solo#demo".parse().unwrap())
+            .unwrap()
+            .expect("default team run");
+    assert_eq!(team_run.report_to, rimz::store::run::ReportTo::Nobody);
     assert!(room.env.home_root.join("project-worktrees/demo").exists());
 
     let (listed, is_error) = server.answer(4, "tasks", json!({"kind": "team"}));
@@ -1285,6 +1372,250 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
     let (stopped, is_error) = server.answer(7, "stop", json!({"id": id}));
     assert!(!is_error, "{stopped}");
     assert_eq!(stopped["id"], json!(id), "{stopped}");
+
+    // Opting in with `report: true` opens a reporting team run and says TEAM_REPORT comes.
+    let (opted, is_error) = server.answer(
+        8,
+        "team",
+        json!({"team": "solo", "prompt": "build it", "worktree": "demo-report", "report": true}),
+    );
+    assert!(!is_error, "{opted}");
+    assert_eq!(
+        opted["report"],
+        json!("a TEAM_REPORT message to you each time the team's board reaches Done"),
+        "{opted}"
+    );
+    let opted_run = rimz::harness::run::open_team_run_for(
+        room.store.paths(),
+        &"solo#demo-report".parse().unwrap(),
+    )
+    .unwrap()
+    .expect("opted-in team run");
+    assert_eq!(opted_run.report_to, rimz::store::run::ReportTo::Launcher);
+}
+
+/// Edge cases on `report` for MCP `agent`:
+/// 1. `report: true` on a provider that cannot report preserves the "cannot report" wording.
+/// 2. `report: true` on a `team.role` seat says no `AGENT_REPORT` comes (opening the team's run
+///    names `TEAM_REPORT` at Done; seating into an already-open team says a seat does not report
+///    on its own).
+/// 3. `schema` and `timeout` on a no-report launch promise no report, keep `ReportTo::Nobody`,
+///    and leave the handed-in answer readable via `join`.
+#[cfg(unix)]
+#[test]
+fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_timeout() {
+    let room = LayoutRoom::new();
+    let reg = room
+        .env
+        .rimz()
+        .args(["agents", "register", "testbot"])
+        .output()
+        .unwrap();
+    assert!(
+        reg.status.success(),
+        "register testbot failed: {}",
+        String::from_utf8_lossy(&reg.stderr)
+    );
+    let bot_bin = crate::common::write_failing_agent_shim(&room.env, "testbot", 0);
+    std::fs::copy(bot_bin.join("testbot"), room.agent_bin.join("testbot")).unwrap();
+    crate::common::write_definition(
+        &room.env,
+        "teams",
+        "duo",
+        "layout: lead,helper\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: \
+         worker, owns: [Build]}\n  - {role: helper, agent: worker}",
+        "Complete the work.",
+    );
+
+    let mut server = room.serve("parent-launch");
+
+    // 1. Unreportable provider with `report: true` keeps the "cannot report" wording.
+    let (unreportable, is_error) = server.answer(
+        1,
+        "agent",
+        json!({"profile": "testbot", "prompt": "go", "report": true}),
+    );
+    assert!(!is_error, "{unreportable}");
+    assert_eq!(
+        unreportable["report"],
+        json!(
+            "no report comes, since this agent's provider cannot report; `join` on the id is the \
+             way to its answers"
+        ),
+        "{unreportable}"
+    );
+
+    // 2. `report: true` on a `team.role` seat: lead opens a reporting team run, helper does not.
+    let (lead_ans, is_error) = server.answer(
+        2,
+        "agent",
+        json!({
+            "profile": "duo.lead",
+            "prompt": "lead it",
+            "worktree": "duo-optin",
+            "report": true,
+        }),
+    );
+    assert!(!is_error, "{lead_ans}");
+    assert_eq!(
+        lead_ans["report"],
+        json!(
+            "no AGENT_REPORT comes, since this agent is a seat of team `duo`: a TEAM_REPORT \
+             message reaches you each time `team:duo#duo-optin`'s board reaches Done; `join` on \
+             the id is the way to this seat's answer, and `tasks` lists it under \
+             `team:duo#duo-optin`"
+        ),
+        "{lead_ans}"
+    );
+    let team_run = rimz::harness::run::open_team_run_for(
+        room.store.paths(),
+        &"duo#duo-optin".parse().unwrap(),
+    )
+    .unwrap()
+    .expect("lead opened team run");
+    assert_eq!(team_run.report_to, rimz::store::run::ReportTo::Launcher);
+
+    let lead = room
+        .agents()
+        .into_iter()
+        .find(|agent| agent.team.as_deref() == Some("duo") && agent.role.as_deref() == Some("lead"))
+        .expect("lead row");
+    let mut live_lead = room.register(&lead, "terminal_4");
+    let mut seat_server = room.serve(lead.agent_id.as_str());
+    let (helper_ans, is_error) = seat_server.answer(
+        1,
+        "agent",
+        json!({"profile": "helper", "prompt": "help", "report": true}),
+    );
+    assert!(!is_error, "{helper_ans}");
+    assert_eq!(
+        helper_ans["report"],
+        json!(
+            "no AGENT_REPORT comes, since this agent is a seat of team `duo`: a seat does not \
+             report on its own; `join` on the id is the way to its answer, and `tasks` lists it \
+             under `team:duo#duo-optin`"
+        ),
+        "{helper_ans}"
+    );
+    live_lead.kill().unwrap();
+    live_lead.wait().unwrap();
+
+    // 3. `schema` + `timeout` on a no-report staying launch promises no report (not even on
+    // timeout), records `Nobody`, and lets `join` read the handed-in answer.
+    let (timed_schema, is_error) = server.answer(
+        3,
+        "agent",
+        json!({
+            "profile": "worker",
+            "prompt": "verdict?",
+            "name": "judger",
+            "schema": {"type": "object", "required": ["ok"]},
+            "timeout": "1h",
+        }),
+    );
+    assert!(!is_error, "{timed_schema}");
+    assert_eq!(
+        timed_schema["report"],
+        json!(
+            "no report comes; `join` on the id is the way to its answers (pass `report: true` \
+             for an AGENT_REPORT)"
+        ),
+        "{timed_schema}"
+    );
+    let judger = room
+        .agents()
+        .into_iter()
+        .find(|agent| agent.name.as_deref() == Some("judger"))
+        .expect("judger launch row");
+    assert_eq!(judger.report_to, rimz::agents::ReportTo::Nobody);
+    let judger_run = rimz::harness::run::list(room.store.paths())
+        .unwrap()
+        .into_iter()
+        .find(|run| {
+            run.peer
+                .as_ref()
+                .is_some_and(|p| Some(&p.launch_id) == judger.launch_id.as_ref())
+        })
+        .expect("judger launch run");
+    assert_eq!(judger_run.report_to, rimz::store::run::ReportTo::Nobody);
+    // `owed_wake` checks `OwedWake::Subagents` before `OwedWake::Team`: returning `Some(Team)`
+    // (from case 2's `report: true` team) proves `judger` (with `schema` + `timeout` and no
+    // `report`) holds no agent wait on its launcher.
+    let snapshot = room.store.snapshot().unwrap();
+    let parent = snapshot
+        .agents
+        .iter()
+        .find(|a| a.launch_id.as_deref() == Some("parent-launch"))
+        .expect("parent");
+    assert!(
+        !parent.pending_waits.iter().any(|wait| matches!(
+            wait.trigger,
+            rimz::agents::PendingWaitTrigger::Subagent { .. }
+        )),
+        "no-report schema+timeout launch holds no agent wait on the launcher: {:?}",
+        parent.pending_waits
+    );
+    assert_eq!(
+        rimz::harness::owed::owed_wake(&room.store, &parent.kind, &parent.agent_id).unwrap(),
+        Some(rimz::harness::owed::OwedWake::Team),
+        "only case 2's reporting team owes a wake; judger owes none"
+    );
+
+    let mut live_judger = room.register(&judger, "terminal_5");
+    let judger_hook = |event: &str, prompt: &str, answer: &str| {
+        let mut command = room.env.hook_command("claude");
+        command
+            .env("RIMZ_BIN", room.env.rimz_bin())
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("ZELLIJ_PANE_ID", "5")
+            .env("RIMZ_AGENT_ID", judger.agent_id.as_str());
+        let out = room
+            .env
+            .spawn_payload(
+                command,
+                &json!({
+                    "hook_event_name": event,
+                    "session_id": "judger-session",
+                    "cwd": room.env.project_root,
+                    "prompt": prompt,
+                    "last_assistant_message": answer,
+                })
+                .to_string(),
+            )
+            .wait_with_output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "judger hook {event} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        room.env.drain_hooks();
+    };
+    judger_hook("UserPromptSubmit", "verdict?", "");
+    let submitted = room
+        .env
+        .rimz()
+        .args(["submit", r#"{"ok": true}"#])
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", judger.agent_id.as_str())
+        .output()
+        .unwrap();
+    assert!(
+        submitted.status.success(),
+        "judger submit failed: {}",
+        String::from_utf8_lossy(&submitted.stderr)
+    );
+    judger_hook("Stop", "", "ignored prose");
+    let (joined, is_error) =
+        server.answer(4, "join", json!({"id": "agent:judger", "timeout": "1s"}));
+    assert!(!is_error, "{joined}");
+    assert_eq!(joined["status"], json!("done"), "{joined}");
+    let parsed_result: Value =
+        serde_json::from_str(joined["result"].as_str().expect("result string"))
+            .expect("schema JSON result");
+    assert_eq!(parsed_result, json!({"ok": true}), "{joined}");
+    live_judger.kill().unwrap();
+    live_judger.wait().unwrap();
 }
 
 /// A worktree whose cohort has closed is entered again while it holds no work. Once it holds an

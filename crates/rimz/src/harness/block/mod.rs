@@ -259,6 +259,10 @@ pub struct Agent {
     /// Stop the agent this long after its launch (`90m`, `2h`, `3d`), staying or not: its
     /// report, and a script's call, read timed out. None by default.
     pub timeout: Option<String>,
+    /// Ask for an `AGENT_REPORT` when the agent settles (`true`), or suppress a `stay: false`
+    /// run's report (`false`). Absent follows `stay`: staying agents send no report, while
+    /// `stay: false` reports by default.
+    pub report: Option<bool>,
 }
 
 /// How long a launched agent stays: until it is closed, until its turn ends, or until it has
@@ -395,6 +399,9 @@ pub struct Team {
     /// Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): its
     /// report, and a script's call, read timed out. None by default.
     pub timeout: Option<String>,
+    /// Ask for a `TEAM_REPORT` each time the team's board reaches `Done` (`true`). Absent or
+    /// `false`: no report is sent; read the result with `join`.
+    pub report: Option<bool>,
 }
 
 /// What a team's call gives.
@@ -679,6 +686,7 @@ impl Cause {
 
 impl Block for Agent {
     const NAME: BlockName = BlockName::Agent;
+    const SCRIPT_REFUSED: &'static [&'static str] = &["report"];
     type Result = AgentResult;
 
     fn refusal(&self, _caller: Caller) -> Option<String> {
@@ -703,6 +711,7 @@ impl Block for Agent {
 
 impl Block for Team {
     const NAME: BlockName = BlockName::Team;
+    const SCRIPT_REFUSED: &'static [&'static str] = &["report"];
     type Result = TeamResult;
 
     fn refusal(&self, _caller: Caller) -> Option<String> {
@@ -919,6 +928,11 @@ impl Booked for Agent {
     }
 
     fn booking_refusal(&self) -> Option<String> {
+        if self.report.is_some() {
+            return Some(
+                "`arguments.report`: a fire's launch always reports to its booker".to_owned(),
+            );
+        }
         let profile = self.profile.trim();
         nul_refusal("arguments.profile", Some(&self.profile))
             .or_else(|| flag_refusal("arguments.profile", profile))
@@ -957,6 +971,11 @@ impl Booked for Team {
     }
 
     fn booking_refusal(&self) -> Option<String> {
+        if self.report.is_some() {
+            return Some(
+                "`arguments.report`: a fire's launch always reports to its booker".to_owned(),
+            );
+        }
         let team = self.team.trim();
         nul_refusal("arguments.team", Some(&self.team))
             .or_else(|| flag_refusal("arguments.team", team))

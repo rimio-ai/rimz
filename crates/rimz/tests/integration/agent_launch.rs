@@ -1666,42 +1666,49 @@ fn unsupported_plugin_peer_launch_explains_that_no_report_will_come() {
         .success();
     let shim = write_env_dump_shim(&env, "testbot");
     let session_name = env.resolve_workspace(&env.project_root).session_name;
-    let out = env
-        .rimz()
-        .args([
-            "--mux",
-            "zellij",
-            "agents",
-            "testbot",
-            "--bg",
-            "--new-pane",
-            "task",
-        ])
-        .env("ZELLIJ_PANE_ID", "1")
-        .env(
-            "ZELLIJ_SESSION_NAME",
-            env.resolve_workspace(&env.project_root).session_name,
-        )
-        .env("RIMZ_AGENT_KIND", "claude")
-        .env("RIMZ_AGENT_ID", "launch-session")
-        .env("PATH", path_with_front(&shim))
-        .env(
-            "RIMZ_ZELLIJ_BIN",
-            crate::common::cargo_bin("zellij-trace", env!("CARGO_BIN_EXE_zellij-trace")),
-        )
-        .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"))
-        .env(
-            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
-            format!("{session_name} [Created 1s ago]\n"),
-        )
-        .bounded_output()
-        .unwrap();
+    let launch_testbot = |extra: &[&str]| {
+        env.rimz()
+            .args(["--mux", "zellij", "agents", "testbot", "--bg", "--new-pane"])
+            .args(extra)
+            .arg("task")
+            .env("ZELLIJ_PANE_ID", "1")
+            .env(
+                "ZELLIJ_SESSION_NAME",
+                env.resolve_workspace(&env.project_root).session_name,
+            )
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "launch-session")
+            .env("PATH", path_with_front(&shim))
+            .env(
+                "RIMZ_ZELLIJ_BIN",
+                crate::common::cargo_bin("zellij-trace", env!("CARGO_BIN_EXE_zellij-trace")),
+            )
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"))
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{session_name} [Created 1s ago]\n"),
+            )
+            .bounded_output()
+            .unwrap()
+    };
+    let default_out = launch_testbot(&[]);
     assert!(
-        out.status.success(),
+        default_out.status.success(),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&default_out.stderr)
     );
-    let receipt = String::from_utf8_lossy(&out.stdout);
+    let default_receipt = String::from_utf8_lossy(&default_out.stdout);
+    assert!(
+        !default_receipt.contains("will not report back"),
+        "without --report, an unreportable provider should not warn: {default_receipt}"
+    );
+    let opted_in = launch_testbot(&["--report"]);
+    assert!(
+        opted_in.status.success(),
+        "{}",
+        String::from_utf8_lossy(&opted_in.stderr)
+    );
+    let receipt = String::from_utf8_lossy(&opted_in.stdout);
     assert!(receipt.contains("will not report back"), "{receipt}");
     assert!(
         rimz::harness::run::list(env.store().paths())
@@ -1785,7 +1792,7 @@ fn receipt_wait_target_finds_the_pending_run(env: &Env, out: &std::process::Outp
 fn peer_launch_receipt_waits_on_the_laned_handle_before_registration() {
     let env = Env::new();
     env.record(&env.project_root);
-    let out = launch_prompted_peer(&env, &["--channel", "lane"]);
+    let out = launch_prompted_peer(&env, &["--channel", "lane", "--report"]);
     assert_eq!(
         receipt_wait_target_finds_the_pending_run(&env, &out),
         "@peer#lane"
@@ -1803,7 +1810,7 @@ fn peer_launch_reports_only_launcher_opened_turns() {
     env.record(&env.project_root);
     let store = env.store();
     let session_name = env.resolve_workspace(&env.project_root).session_name;
-    let out = launch_prompted_peer(&env, &[]);
+    let out = launch_prompted_peer(&env, &["--report"]);
     let runs = run::list(store.paths()).unwrap();
     assert_eq!(
         runs.len(),
@@ -2005,6 +2012,713 @@ fn peer_launch_reports_only_launcher_opened_turns() {
             .iter()
             .any(|agent| agent.agent_id.as_str() == "peer-session" && agent.ended_at.is_none()),
         "peer remains open after reporting"
+    );
+}
+
+/// An unflagged persistent peer launch defaults to `ReportTo::Nobody`: no `AGENT_REPORT` comes
+/// for the launch turn or for a launcher's follow-up message even after the launch's run record
+/// has been garbage-collected, while the follow-up still opens a `Nobody` run readable with
+/// `wait`. A peer row without `report_to` (older build) still opens a reporting follow-up turn.
+#[cfg(unix)]
+#[test]
+fn default_persistent_peer_launch_sends_no_report_on_launch_or_follow_up_after_gc() {
+    use rimz::harness::run;
+    use rimz::store::run::{ReportTo, RunStatus};
+    use serde_json::json;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let session_name = env.resolve_workspace(&env.project_root).session_name;
+    let out = launch_prompted_peer(&env, &[]);
+    let receipt = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        receipt.contains("no AGENT_REPORT will reach you (launch with --report to receive one)"),
+        "{receipt}"
+    );
+    assert!(
+        !receipt.contains("detached") && !receipt.contains("reports as usual"),
+        "{receipt}"
+    );
+    let runs = run::list(store.paths()).unwrap();
+    assert_eq!(runs.len(), 1);
+    let first = &runs[0];
+    assert_eq!(first.status, RunStatus::Pending);
+    assert_eq!(first.report_to, ReportTo::Nobody);
+    let launch_id = &first.peer.as_ref().unwrap().launch_id;
+
+    // Bind the pane as `exec` does (with no explicit report_to override on the bind, relying on
+    // the provisional launch row's durable `report_to`).
+    let provisional = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|agent| agent.launch_id.as_ref() == Some(launch_id))
+        .expect("provisional peer row");
+    assert_eq!(provisional.report_to, ReportTo::Nobody);
+    store
+        .bind_agent_launch(
+            &rimz::store::writer::AgentLaunchIdentity {
+                launch_id: None,
+                kind: first.kind.clone(),
+                agent_id: launch_id.clone(),
+                name: "peer".into(),
+                name_explicit: true,
+                launch: LaunchParams {
+                    launched_by: Some(Box::new(rimz::agents::LaunchedBy {
+                        kind: AgentKind::new_unchecked("claude"),
+                        agent_id: "launch-session".into(),
+                    })),
+                    ..Default::default()
+                },
+                run_id: None,
+                prompt: Some("first task".into()),
+            },
+            &session_name,
+            &env.project_root,
+            &rimz::PaneId::from_parts(rimz::MuxName::Zellij, "terminal_2"),
+            None,
+        )
+        .unwrap();
+    let hook = |event: &str, prompt: &str, answer: &str| {
+        let mut command = env.hook_command("claude");
+        command
+            .env("RIMZ_BIN", env.rimz_bin())
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("ZELLIJ_PANE_ID", "2")
+            .env("RIMZ_AGENT_ID", launch_id.as_str());
+        let out = env
+            .spawn_payload(
+                command,
+                &json!({
+                    "hook_event_name": event,
+                    "session_id": "peer-session",
+                    "cwd": env.project_root,
+                    "prompt": prompt,
+                    "last_assistant_message": answer,
+                })
+                .to_string(),
+            )
+            .wait_with_output()
+            .unwrap();
+        env.drain_hooks();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    hook("SessionStart", "", "");
+    hook("UserPromptSubmit", "first task", "");
+    hook("Stop", "", "first answer");
+
+    let agent_reports = || {
+        store
+            .list_messages()
+            .unwrap()
+            .into_iter()
+            .filter(|message| {
+                matches!(
+                    message.sender,
+                    rimz::store::message::MessageSender::Harness {
+                        notice: rimz::store::message::HarnessNotice::AgentReport
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(agent_reports().is_empty(), "no report for default launch");
+    let first_wait = env
+        .rimz()
+        .args(["agents", "wait", "@peer", "--timeout", "5s"])
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", "launch-session")
+        .bounded_output()
+        .unwrap();
+    assert!(first_wait.status.success(), "{first_wait:?}");
+    assert!(
+        String::from_utf8_lossy(&first_wait.stdout).contains("first answer"),
+        "wait reads the no-report peer's answer: {}",
+        String::from_utf8_lossy(&first_wait.stdout)
+    );
+
+    // Simulate run-record GC removing the launch's run before a follow-up message lands.
+    std::fs::remove_file(
+        store
+            .paths()
+            .runs_dir
+            .join(format!("{}.json", first.run_id)),
+    )
+    .unwrap();
+    assert!(run::list(store.paths()).unwrap().is_empty());
+
+    let peer = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|agent| agent.agent_id.as_str() == "peer-session")
+        .unwrap();
+    assert_eq!(peer.report_to, ReportTo::Nobody);
+
+    let mut message = rimz::store::message::MessageRecord::new(
+        env.workspace_id.clone(),
+        &peer,
+        "second task".into(),
+        rimz::store::message::DeliveryGate::Any,
+    );
+    message.sender = rimz::store::message::MessageSender::Agent {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: Some("launch-session".into()),
+        name: Some("planner".into()),
+        profile: None,
+        role: None,
+        channel: None,
+    };
+    store
+        .queue_message(&message, "test fake provider delivery")
+        .unwrap();
+    store
+        .record_sent_batch(&[message], "test fake provider delivery")
+        .unwrap();
+    hook(
+        "UserPromptSubmit",
+        "Type: AGENT_MESSAGE\nFrom: @planner\nContent:\nsecond task",
+        "",
+    );
+    hook("Stop", "", "second answer");
+
+    let after = run::list(store.paths()).unwrap();
+    assert_eq!(
+        after.len(),
+        1,
+        "follow-up opens a run even after GC: {after:?}"
+    );
+    assert_eq!(after[0].report_to, ReportTo::Nobody, "{:?}", after[0]);
+    let second_path = run::response_path(store.paths(), &after[0]).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(second_path).unwrap().trim(),
+        "second answer"
+    );
+    assert!(
+        agent_reports().is_empty(),
+        "no AGENT_REPORT on follow-up to no-report peer"
+    );
+
+    // An older-build peer row (carrying no `report_to`, decoded as `Launcher`) keeps reporting
+    // follow-up turns.
+    let mut legacy_peer = peer;
+    legacy_peer.agent_id = AgentSessionId::from("legacy-session");
+    legacy_peer.launch_id = Some(AgentSessionId::from("legacy-launch"));
+    legacy_peer.name = Some("legacy".into());
+    legacy_peer.report_to = ReportTo::Launcher;
+    let adapter = rimz::agents::registry::definition_by_kind("claude").unwrap();
+    let mut legacy_msg = rimz::store::message::MessageRecord::new(
+        env.workspace_id.clone(),
+        &legacy_peer,
+        "legacy follow-up".into(),
+        rimz::store::message::DeliveryGate::Any,
+    );
+    legacy_msg.sender = rimz::store::message::MessageSender::Agent {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: Some("launch-session".into()),
+        name: Some("planner".into()),
+        profile: None,
+        role: None,
+        channel: None,
+    };
+    let opened = rimz::harness::run::record_run_delivery(
+        store.paths(),
+        &legacy_peer,
+        adapter,
+        &[legacy_msg],
+        rimz::store::writer::DeliveryAckMatch::PromptCorrelated,
+        &env.project_root,
+        None,
+    )
+    .unwrap()
+    .expect("legacy peer opens a run");
+    assert_eq!(opened.report_to, ReportTo::Launcher);
+}
+
+/// `rimz message --create` from an agent launches a persistent peer with `ReportTo::Nobody`.
+#[cfg(unix)]
+#[test]
+fn message_create_from_an_agent_opens_a_no_report_launch_run() {
+    use rimz::harness::run;
+    use rimz::store::run::ReportTo;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Test worker\nagent: claude\ncapabilities: [read]",
+        "Work the task.",
+    );
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    let shim = write_env_dump_shim(&env, "claude");
+    let workspace = env.resolve_workspace(&env.project_root);
+    let session_name = workspace.session_name;
+    let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &session_name,
+        serde_json::from_str(panes).unwrap(),
+    );
+    let out = env
+        .rimz()
+        .args([
+            "--mux",
+            "zellij",
+            "message",
+            "--create",
+            "@worker",
+            "first task",
+        ])
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &session_name)
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", "launch-session")
+        .env("PATH", path_with_front(&shim))
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"))
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+        .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{session_name} [Created 1s ago]\n"),
+        )
+        .bounded_output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let runs = run::list(env.store().paths()).unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].report_to, ReportTo::Nobody, "{:?}", runs[0]);
+}
+
+/// An agent's `--continue` that refills a missing cell leaves the fresh row `ReportTo::Nobody`
+/// when no seed resumes, when resumed seeds disagree, or when the resumed seed was launched by a
+/// human or another agent; it keeps `ReportTo::Launcher` only when its own resumed seeds agree.
+#[cfg(unix)]
+#[test]
+fn agent_continue_refilled_cell_defaults_to_nobody_unless_own_seeds_agree_on_launcher() {
+    use rimz::agents::{LaunchedBy, ReportTo};
+
+    let caller = LaunchedBy {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "launch-session".into(),
+    };
+    let other = LaunchedBy {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "other-launcher".into(),
+    };
+    let seed_closed = |env: &Env,
+                       kind: &str,
+                       session_id: &str,
+                       name: &str,
+                       launched_by: Option<LaunchedBy>,
+                       report_to: ReportTo,
+                       team: Option<(&str, &str)>,
+                       group_ordinal: Option<u32>| {
+        let workspace = env.resolve_workspace(&env.project_root);
+        let store = env.store();
+        let kind = AgentKind::new_unchecked(kind);
+        let mut launch = LaunchParams {
+            launched_by: launched_by.map(Box::new),
+            report_to,
+            ..LaunchParams::default()
+        };
+        if let Some((team_name, role_name)) = team {
+            launch.team = Some(team_name.to_owned());
+            launch.role = Some(role_name.to_owned());
+        }
+        if let Some(ordinal) = group_ordinal {
+            launch.launch_group = Some("cohort-1".to_owned());
+            launch.launch_ordinal = Some(ordinal);
+        }
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &kind,
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: session_id.into(),
+                    launch_id: Some(session_id.into()),
+                    agent_name: name.to_owned(),
+                    agent_name_explicit: true,
+                    launch,
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+                        rimz::pane::RuntimeOwnerKind::Agent,
+                        session_id,
+                        u32::MAX,
+                        None,
+                    )),
+                    worktree_path: Some(workspace.worktree_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .expect("seed closed session");
+        let transcript = env.home_root.join(format!("{session_id}.jsonl"));
+        std::fs::write(&transcript, "{}\n").expect("write conversation");
+        let mut observation =
+            AgentLifecycleObservation::new(Some(session_id.into()), LifecycleSignal::Ended);
+        observation.transcript_path = Some(transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                kind.as_str(),
+                "SessionEnd",
+                &observation,
+            ))
+            .expect("close session");
+    };
+
+    let run_case = |label: &str,
+                    spec: &str,
+                    fresh_kind: &str,
+                    setup: &dyn Fn(&Env)|
+     -> (&'static str, ReportTo) {
+        let _ = label;
+        let env = Env::new();
+        env.record(&env.project_root);
+        for kind in ["claude", "codex"] {
+            env.install_agent_hooks(kind);
+        }
+        crate::common::trust_claude_project(&env, &env.project_root);
+        crate::common::trust_codex_preflight_hooks(&env);
+        crate::common::trust_codex_project(&env, &env.project_root);
+        std::fs::write(
+            env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n",
+        )
+        .unwrap();
+        crate::common::wait::register_calling_agent(&env);
+        let claude_shim = write_env_dump_shim(&env, "claude");
+        let codex_shim = write_env_dump_shim(&env, "codex");
+        let _ = std::fs::copy(codex_shim.join("codex"), claude_shim.join("codex"));
+        setup(&env);
+
+        let workspace = env.resolve_workspace(&env.project_root);
+        let session_name = workspace.session_name;
+        let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+        crate::common::room::seed_live_zellij_room(
+            &env.runtime_paths(),
+            &session_name,
+            serde_json::from_str(panes).unwrap(),
+        );
+        let out = env
+            .rimz()
+            .args(["--mux", "zellij", "agents", spec, "--continue"])
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("ZELLIJ_SESSION_NAME", &session_name)
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "launch-session")
+            .env("PATH", path_with_front(&claude_shim))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"))
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{session_name} [Created 1s ago]\n"),
+            )
+            .bounded_output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "continue failed ({label}): stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let agents = env
+            .store()
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .unwrap()
+            .agents;
+        let fresh = agents
+            .iter()
+            .find(|agent| {
+                agent.kind.as_str() == fresh_kind
+                    && agent.launched_by.as_ref() == Some(&caller)
+                    && agent.ended_at.is_none()
+            })
+            .unwrap_or_else(|| panic!("{label}: fresh refilled row missing: {agents:?}"));
+        ("", fresh.report_to)
+    };
+
+    let cases: Vec<(&str, ReportTo, ReportTo)> = vec![
+        (
+            "no resumed seed (team held by pending board)",
+            run_case("no-seed", "solo", "codex", &|env| {
+                crate::common::write_definition(
+                    env,
+                    "agents",
+                    "worker",
+                    "description: Worker\nagent: codex\ncapabilities: [read]",
+                    "Work.",
+                );
+                crate::common::write_definition(
+                    env,
+                    "teams",
+                    "solo",
+                    "description: Solo\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+                    "Work.",
+                );
+                // Seed a closed team member whose conversation file is absent while the board
+                // stays open, so `plan_cohort_resume` opens the seat fresh with zero resumed seeds.
+                seed_closed(
+                    env,
+                    "codex",
+                    "gone-lead",
+                    "lead",
+                    Some(caller.clone()),
+                    ReportTo::Launcher,
+                    Some(("solo", "lead")),
+                    None,
+                );
+                std::fs::remove_file(env.home_root.join("gone-lead.jsonl")).unwrap();
+                let solo: rimz::config::Team = toml::from_str(concat!(
+                    "stages = ['Build']\nleader = 'lead'\n",
+                    "[[roles]]\nrole = 'lead'\nprofile = 'worker'\nowns = ['Build']",
+                ))
+                .unwrap();
+                rimz::harness::team_notes::register(
+                    &env.store(),
+                    &env.project_root,
+                    "solo",
+                    &solo,
+                    rimz::harness::team_notes::Launch::Fresh,
+                )
+                .unwrap();
+                let board_path = rimz::harness::scratch::durable_board_path(&env.project_root);
+                std::fs::write(
+                    &board_path,
+                    "---\nteam: solo\nstage: Build\n---\n\n## Goal\nShip it.\n",
+                )
+                .unwrap();
+            })
+            .1,
+            ReportTo::Nobody,
+        ),
+        (
+            "resumed seeds disagree",
+            run_case("disagree", "claude,claude,codex", "codex", &|env| {
+                seed_closed(
+                    env,
+                    "claude",
+                    "seed-a",
+                    "peer-a",
+                    Some(caller.clone()),
+                    ReportTo::Launcher,
+                    None,
+                    Some(0),
+                );
+                seed_closed(
+                    env,
+                    "claude",
+                    "seed-b",
+                    "peer-b",
+                    Some(caller.clone()),
+                    ReportTo::Nobody,
+                    None,
+                    Some(1),
+                );
+            })
+            .1,
+            ReportTo::Nobody,
+        ),
+        (
+            "resumed seed launched by human",
+            run_case("human-seed", "claude,codex", "codex", &|env| {
+                seed_closed(
+                    env,
+                    "claude",
+                    "human-seed",
+                    "human-peer",
+                    None,
+                    ReportTo::Launcher,
+                    None,
+                    Some(0),
+                );
+            })
+            .1,
+            ReportTo::Nobody,
+        ),
+        (
+            "resumed seed launched by other agent",
+            run_case("other-seed", "claude,codex", "codex", &|env| {
+                seed_closed(
+                    env,
+                    "claude",
+                    "other-seed",
+                    "other-peer",
+                    Some(other.clone()),
+                    ReportTo::Launcher,
+                    None,
+                    Some(0),
+                );
+            })
+            .1,
+            ReportTo::Nobody,
+        ),
+        (
+            "same launcher resumed seeds all carry Launcher",
+            run_case("same-launcher", "claude,codex", "codex", &|env| {
+                seed_closed(
+                    env,
+                    "claude",
+                    "own-seed",
+                    "own-peer",
+                    Some(caller.clone()),
+                    ReportTo::Launcher,
+                    None,
+                    Some(0),
+                );
+            })
+            .1,
+            ReportTo::Launcher,
+        ),
+    ];
+    let observed: Vec<(&str, ReportTo)> = cases.iter().map(|(l, got, _)| (*l, *got)).collect();
+    let expected: Vec<(&str, ReportTo)> = cases.iter().map(|(l, _, want)| (*l, *want)).collect();
+    assert_eq!(observed, expected);
+}
+
+/// Passing `--report` from a plain shell (no agent launcher, no loop fire) launches and prints a
+/// stderr note saying no report is sent, for an agent, a one-task run, and a team. `--report=false`
+/// and agent-made launches print no note.
+#[cfg(unix)]
+#[test]
+fn shell_launch_with_report_notes_no_recipient_for_agent_and_team_only() {
+    let env = Env::new();
+    crate::common::git::init_repo(&env.project_root);
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::trust_claude_project(&env, &env.home_root.join("project-worktrees/team-note"));
+    crate::common::wait::register_calling_agent(&env);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Test worker\nagent: claude\ncapabilities: [read]",
+        "Work the task.",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "solo",
+        "description: Solo team\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+        "Complete the work.",
+    );
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    let shim = write_env_dump_shim(&env, "claude");
+    let workspace = env.resolve_workspace(&env.project_root);
+    let session_name = workspace.session_name;
+    let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &session_name,
+        serde_json::from_str(panes).unwrap(),
+    );
+
+    let run = |args: &[&str], as_agent: bool| {
+        let mut cmd = env.rimz();
+        cmd.args(["--mux", "zellij"])
+            .args(args)
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("ZELLIJ_SESSION_NAME", &session_name)
+            .env("PATH", path_with_front(&shim))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"))
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{session_name} [Created 1s ago]\n"),
+            );
+        if as_agent {
+            cmd.env("RIMZ_AGENT_KIND", "claude")
+                .env("RIMZ_AGENT_ID", "launch-session");
+        }
+        let out = cmd.bounded_output().unwrap();
+        assert!(
+            out.status.success(),
+            "args={args:?} as_agent={as_agent}: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    let shell_agent = run(
+        &["agents", "worker", "--bg", "--new-tab", "--report", "do x"],
+        false,
+    );
+    let shell_agent_false = run(
+        &[
+            "agents",
+            "worker",
+            "--bg",
+            "--new-tab",
+            "--report=false",
+            "do y",
+        ],
+        false,
+    );
+    let shell_one_task = run(
+        &["agents", "worker", "--stay", "false", "--report", "do one"],
+        false,
+    );
+    let shell_team = run(
+        &["teams", "solo", "-w", "team-note", "--report", "ship"],
+        false,
+    );
+    let agent_launch = run(
+        &["agents", "worker", "--bg", "--new-tab", "--report", "do z"],
+        true,
+    );
+
+    assert!(
+        shell_agent.contains("no agent launched this, so `--report` sends no report"),
+        "shell agent --report stderr: {shell_agent}"
+    );
+    assert!(
+        !shell_agent_false.contains("no agent launched this"),
+        "shell agent --report=false must print no note: {shell_agent_false}"
+    );
+    assert!(
+        shell_one_task.contains("no agent launched this, so `--report` sends no report"),
+        "shell --stay false --report stderr: {shell_one_task}"
+    );
+    assert!(
+        shell_team.contains("no agent launched this, so `--report` sends no report"),
+        "shell team --report stderr: {shell_team}"
+    );
+    assert!(
+        !agent_launch.contains("no agent launched this"),
+        "agent-launched --report must print no note: {agent_launch}"
     );
 }
 
@@ -10313,7 +11027,7 @@ fn team_worktree_launch_doorways_cut_from_the_remote_tip() {
             "complete the work",
             "--stay",
             "false",
-            "--detach",
+            "--report=false",
             "-w",
             "demo",
         ],
@@ -10377,7 +11091,7 @@ fn solo_worktree_launch_cuts_from_the_remote_tip_only_with_from_trunk() {
                 "complete the work",
                 "--stay",
                 "false",
-                "--detach",
+                "--report=false",
                 "-w",
                 "demo",
                 "--from-trunk",

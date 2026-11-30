@@ -137,22 +137,7 @@ impl RunStatus {
     }
 }
 
-/// Who is told when a launched run settles. `Nobody` comes from `rimz agents --bg --detach`,
-/// teams, or a legacy subagent record: its answer is never owed, so no digest lists it and no
-/// launcher waits on it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReportTo {
-    #[default]
-    Launcher,
-    Nobody,
-}
-
-impl ReportTo {
-    fn is_launcher(&self) -> bool {
-        *self == Self::Launcher
-    }
-}
+pub use crate::agents::ReportTo;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunVerify {

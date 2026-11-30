@@ -31,10 +31,10 @@ pub(crate) fn print_run_output(
 }
 
 /// Tell the launcher of background runs what happens next, one line per
-/// step: an agent learns that one fleet report will reach it (or, detached,
-/// that none will), then where each response lands and the wait command, which
-/// checks on a reporting run and collects a detached one; a shell learns how
-/// to print the answers. Every target is a bare name.
+/// step: an agent learns that one fleet report will reach it (or, with
+/// `--report=false`, that none will), then where each response lands and the
+/// wait command, which checks on a reporting run and collects a no-report one;
+/// a shell learns how to print the answers. Every target is a bare name.
 /// `response_path` is the first name's path as the launching agent sees it,
 /// `None` for a shell launch.
 pub(crate) fn write_background_receipt(
@@ -56,10 +56,20 @@ pub(crate) fn write_background_receipt(
         )?;
         return Ok(());
     };
-    let (noun, report, wait) = if subagent {
-        ("subagent", "SUBAGENT_REPORT", "rimz subagents wait")
+    let (noun, report_noun, report, wait) = if subagent {
+        (
+            "subagent",
+            "subagent",
+            "SUBAGENT_REPORT",
+            "rimz subagents wait",
+        )
     } else {
-        ("agent", "AGENT_REPORT", "rimz agents wait")
+        (
+            "agent",
+            "reporting agent",
+            "AGENT_REPORT",
+            "rimz agents wait",
+        )
     };
     let (lands, collect, check) = match names {
         [_] => (
@@ -80,13 +90,16 @@ pub(crate) fn write_background_receipt(
         ),
     };
     if report_to == ReportTo::Nobody {
-        writeln!(err, "Running detached: no {report} will reach you.")?;
+        writeln!(
+            err,
+            "Running in the background: no {report} will reach you."
+        )?;
         writeln!(err, "{lands} {collect}: {wait} {names_list}")?;
         return Ok(());
     }
     writeln!(
         err,
-        "Running in the background. Keep working or end your turn: one {report} reaches you once every {noun} you launched has settled."
+        "Running in the background. Keep working or end your turn: one {report} reaches you once every {report_noun} you launched has settled."
     )?;
     writeln!(err, "{lands} {check}: {wait} {names_list}")?;
     Ok(())

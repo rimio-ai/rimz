@@ -227,6 +227,36 @@ impl Automation {
     }
 }
 
+/// Who is told when a launched run settles, and the durable reporting choice of a peer launch.
+/// `Launcher` is the serde default so stored rows and runs without `report_to` keep reporting.
+/// `Nobody` is the default for persistent agent and team launches, and comes from `--report=false`
+/// / `report: false` on a one-task run, workflow steps, or legacy subagent records: its answer is
+/// never owed, so no digest lists it and no launcher waits on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportTo {
+    #[default]
+    Launcher,
+    Nobody,
+}
+
+impl ReportTo {
+    pub(crate) const fn is_launcher(&self) -> bool {
+        matches!(self, Self::Launcher)
+    }
+
+    /// Decide who a launch reports to: an explicit choice wins; else a launch under a loop fire
+    /// reports; else a one-task run reports; else nobody.
+    pub const fn resolve(explicit: Option<bool>, under_fire: bool, one_task: bool) -> Self {
+        match explicit {
+            Some(true) => Self::Launcher,
+            Some(false) => Self::Nobody,
+            None if under_fire || one_task => Self::Launcher,
+            None => Self::Nobody,
+        }
+    }
+}
+
 /// Launcher-selected parameters shared by launch and lifecycle event payloads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchParams {
@@ -276,6 +306,9 @@ pub struct LaunchParams {
     /// the launcher's fleet report. Boxed to keep launch events compact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_by: Option<Box<LaunchedBy>>,
+    /// Durable reporting choice stamped on a peer launch; absent means the launcher.
+    #[serde(default, skip_serializing_if = "ReportTo::is_launcher")]
+    pub report_to: ReportTo,
     /// The selected profile or fileless runtime variant, passed through
     /// `RIMZ_AGENT_PROFILE` and retained for posture replay. Used as the card
     /// handle when no role is present.
@@ -1003,5 +1036,92 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(published.merge(Some(&prior), None), published);
+    }
+
+    #[test]
+    fn report_to_resolve_follows_explicit_then_fire_then_one_task_then_nobody() {
+        use super::ReportTo;
+        for (explicit, under_fire, one_task, expected) in [
+            (Some(true), false, false, ReportTo::Launcher),
+            (Some(true), false, true, ReportTo::Launcher),
+            (Some(true), true, false, ReportTo::Launcher),
+            (Some(true), true, true, ReportTo::Launcher),
+            (Some(false), false, false, ReportTo::Nobody),
+            (Some(false), false, true, ReportTo::Nobody),
+            (Some(false), true, false, ReportTo::Nobody),
+            (Some(false), true, true, ReportTo::Nobody),
+            (None, true, false, ReportTo::Launcher),
+            (None, true, true, ReportTo::Launcher),
+            (None, false, true, ReportTo::Launcher),
+            (None, false, false, ReportTo::Nobody),
+        ] {
+            assert_eq!(
+                ReportTo::resolve(explicit, under_fire, one_task),
+                expected,
+                "explicit={explicit:?} under_fire={under_fire} one_task={one_task}"
+            );
+        }
+    }
+
+    #[test]
+    fn launch_params_and_agent_state_report_to_serde_is_forward_and_backward_compatible() {
+        use super::{LaunchParams, ReportTo};
+        use crate::agents::AgentState;
+        use jiff::Timestamp;
+
+        // Absent `report_to` decodes as `Launcher` (older build -> new build).
+        let old_params: LaunchParams = serde_json::from_str("{}").unwrap();
+        assert_eq!(old_params.report_to, ReportTo::Launcher);
+        let default_json = serde_json::to_value(&old_params).unwrap();
+        assert!(default_json.get("report_to").is_none(), "{default_json}");
+
+        // `Nobody` serializes as `"nobody"` and round-trips.
+        let nobody_params = LaunchParams {
+            report_to: ReportTo::Nobody,
+            ..LaunchParams::default()
+        };
+        let nobody_json = serde_json::to_value(&nobody_params).unwrap();
+        assert_eq!(nobody_json["report_to"], serde_json::json!("nobody"));
+        assert_eq!(
+            serde_json::from_value::<LaunchParams>(nobody_json.clone()).unwrap(),
+            nobody_params
+        );
+
+        // Simulated older binary structs without `report_to` ignore the new optional field.
+        #[derive(serde::Deserialize)]
+        struct OldLaunchParams {
+            #[serde(default)]
+            profile: Option<String>,
+        }
+        let decoded_old: OldLaunchParams = serde_json::from_value(nobody_json).unwrap();
+        assert_eq!(decoded_old.profile, None);
+
+        // Same contract on `AgentState` (stored in `EventCarryover` and snapshots).
+        let mut state = crate::testkit::agent_state("claude", "peer-1", Timestamp::UNIX_EPOCH);
+        assert_eq!(state.report_to, ReportTo::Launcher);
+        let state_default = serde_json::to_value(&state).unwrap();
+        assert!(state_default.get("report_to").is_none(), "{state_default}");
+        assert_eq!(
+            serde_json::from_value::<AgentState>(state_default)
+                .unwrap()
+                .report_to,
+            ReportTo::Launcher
+        );
+
+        state.report_to = ReportTo::Nobody;
+        let state_nobody = serde_json::to_value(&state).unwrap();
+        assert_eq!(state_nobody["report_to"], serde_json::json!("nobody"));
+        assert_eq!(
+            serde_json::from_value::<AgentState>(state_nobody.clone())
+                .unwrap()
+                .report_to,
+            ReportTo::Nobody
+        );
+        #[derive(serde::Deserialize)]
+        struct OldAgentState {
+            agent_id: String,
+        }
+        let old_row: OldAgentState = serde_json::from_value(state_nobody).unwrap();
+        assert_eq!(old_row.agent_id, "peer-1");
     }
 }

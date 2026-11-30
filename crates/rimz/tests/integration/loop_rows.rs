@@ -723,11 +723,11 @@ fn a_fired_launch_carries_the_booking_chain(flags: &[&str]) -> rimz::harness::la
 }
 
 /// A script's room launch under a fire launches and returns, as from a shell, stamped with the
-/// fire: a plain, a detached and a `--bg` launch alike, none a supervised run.
+/// fire: plain, `--report=false`, and `--bg` launches alike, none a supervised run.
 #[cfg(unix)]
 #[test]
 fn a_script_launch_under_a_fire_launches_and_returns_stamped_without_a_run() {
-    for flags in [&[][..], &["--detach"], &["--bg"]] {
+    for flags in [&[][..], &["--report=false"], &["--bg"]] {
         let request = a_fired_launch_carries_the_booking_chain(flags);
         let params = &request.identity.params;
         assert_eq!(params.loop_task.as_deref(), Some("rimzd"), "{flags:?}");
@@ -736,6 +736,237 @@ fn a_script_launch_under_a_fire_launches_and_returns_stamped_without_a_run() {
             "{flags:?}: the launch carries its fire"
         );
         assert!(request.run_id.is_none(), "{flags:?}: no supervised run");
+    }
+}
+
+/// A booked `--agent` or `--team` launch whose stored tail carries no `--report` flag resolves
+/// under its fire to `ReportTo::Launcher`, so its fire still reports to its booker.
+#[cfg(unix)]
+#[test]
+fn a_booked_agent_and_team_launch_with_no_report_flag_reports_to_its_booker() {
+    use crate::common::CommandTimeoutExt;
+
+    for is_team in [false, true] {
+        let env = live_room();
+        assert!(init_git_repo(&env.project_root));
+        env.install_agent_hooks("codex");
+        trust_codex_preflight_hooks(&env);
+        trust_codex_project(&env, &env.project_root);
+        let agent_bin = crate::common::write_failing_agent_shim(&env, "codex", 1);
+        let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+        if is_team {
+            crate::common::write_definition(
+                &env,
+                "agents",
+                "worker",
+                "description: Test worker\nagent: codex\ncapabilities: [read]",
+                "Complete the work.",
+            );
+            crate::common::write_definition(
+                &env,
+                "teams",
+                "solo",
+                "description: Solo team\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+                "Complete the work.",
+            );
+            crate::common::trust_codex_project(
+                &env,
+                &env.home_root.join("project-worktrees/fire-lane"),
+            );
+        }
+        let workspace = env.resolve_workspace(&env.project_root);
+        seed_agent_launch(&env, &env.project_root, "a", Default::default(), None);
+        let root = env.project_root.to_str().unwrap();
+        let mut book = vec![
+            "--root",
+            root,
+            "loop",
+            "add",
+            "booked",
+            "--cron",
+            "0 * * * *",
+        ];
+        if is_team {
+            book.extend(["--team", "solo", "--", "-w", "fire-lane", "ship it"]);
+        } else {
+            book.extend(["--agent", "codex", "--", "ship it"]);
+        }
+        let booked = calling_loop(&env, "launch_a").args(&book).output().unwrap();
+        assert!(
+            booked.status.success(),
+            "is_team={is_team}: {}",
+            String::from_utf8_lossy(&booked.stderr)
+        );
+        let trace = env.home_root.join("fire-launch.log");
+        let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+        crate::common::room::seed_live_zellij_room(
+            &env.runtime_paths(),
+            &workspace.session_name,
+            serde_json::from_str(panes).unwrap(),
+        );
+        let fired = calling_loop(&env, "launch_a")
+            .args(["--mux", "zellij", "loop", "run", "booked"])
+            .env("SHELL", shell)
+            .env("PATH", path_with_front(&agent_bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env("RIMZ_TEST_ZELLIJ_LOG_LAYOUTS", "1")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("ZELLIJ", "0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        assert!(
+            fired.status.success(),
+            "is_team={is_team}: {}",
+            String::from_utf8_lossy(&fired.stderr)
+        );
+        let row = read_loop_run_records(&env)
+            .last()
+            .cloned()
+            .expect("fire row");
+        assert_eq!(
+            row.result,
+            LoopRunResult::Launched,
+            "is_team={is_team}: {row:?}"
+        );
+        let runs = rimz::harness::run::list(env.store().paths()).unwrap();
+        assert_eq!(
+            runs.len(),
+            1,
+            "is_team={is_team}: expected one run: {runs:?}"
+        );
+        assert_eq!(
+            runs[0].report_to,
+            rimz::store::run::ReportTo::Launcher,
+            "is_team={is_team}: booked launch under fire must report to its booker: {:?}",
+            runs[0]
+        );
+        let booker_kind = AgentKind::new_unchecked("claude");
+        let booker_id = AgentSessionId::from("launch_a");
+        // A booked fire stamps `loop_booked_by` rather than `launched_by`, so it reports to its
+        // booker without holding the booker's turn (`owed_wake` stays `None`).
+        assert_eq!(
+            rimz::harness::owed::owed_wake(&env.store(), &booker_kind, &booker_id).unwrap(),
+            None,
+            "is_team={is_team}: booked fire reports without holding the booker"
+        );
+        if is_team {
+            assert!(runs[0].team.is_some(), "{:?}", runs[0]);
+            let flipped = env
+                .rimz()
+                .args([
+                    "--root",
+                    root,
+                    "teams",
+                    "flip",
+                    "solo#fire-lane",
+                    "Done",
+                    "shipped team",
+                ])
+                .bounded_output()
+                .unwrap();
+            assert!(
+                flipped.status.success(),
+                "flip team failed: {}",
+                String::from_utf8_lossy(&flipped.stderr)
+            );
+            let reports: Vec<_> = env
+                .store()
+                .list_messages()
+                .unwrap()
+                .into_iter()
+                .filter(|message| {
+                    message.sender
+                        == rimz::store::message::MessageSender::Harness {
+                            notice: rimz::store::message::HarnessNotice::TeamReport,
+                        }
+                })
+                .collect();
+            assert_eq!(reports.len(), 1, "expected one TEAM_REPORT: {reports:#?}");
+            assert_eq!(
+                reports[0].agent_id.as_str(),
+                "launch_a",
+                "TEAM_REPORT must target booker: {:?}",
+                reports[0]
+            );
+        } else {
+            let peer = runs[0].peer.as_ref().expect("peer run");
+            let hook = |event: &str, prompt: &str, answer: &str| {
+                let mut command = env.hook_command("codex");
+                command
+                    .env("RIMZ_BIN", env.rimz_bin())
+                    .env("RIMZ_AGENT_KIND", "codex")
+                    .env("ZELLIJ_PANE_ID", "3")
+                    .env("RIMZ_AGENT_ID", peer.launch_id.as_str());
+                let out = env
+                    .spawn_payload(
+                        command,
+                        &serde_json::json!({
+                            "hook_event_name": event,
+                            "session_id": "fired-peer",
+                            "cwd": env.project_root,
+                            "prompt": prompt,
+                            "last_assistant_message": answer,
+                        })
+                        .to_string(),
+                    )
+                    .wait_with_output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "codex hook {event} failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                env.drain_hooks();
+            };
+            hook("SessionStart", "", "");
+            hook("UserPromptSubmit", "ship it", "");
+            hook("Stop", "", "shipped agent");
+            let digest = serde_json::json!({
+                "workspace_id": workspace.workspace_id,
+                "parent_agent_id": "launch_a",
+            });
+            let digested = env
+                .rimz()
+                .args([
+                    "agents",
+                    "subagent-digest",
+                    "--request",
+                    &digest.to_string(),
+                ])
+                .bounded_output()
+                .unwrap();
+            assert!(
+                digested.status.success(),
+                "subagent-digest failed: {}",
+                String::from_utf8_lossy(&digested.stderr)
+            );
+            let reports: Vec<_> = env
+                .store()
+                .list_messages()
+                .unwrap()
+                .into_iter()
+                .filter(|message| {
+                    message.sender
+                        == rimz::store::message::MessageSender::Harness {
+                            notice: rimz::store::message::HarnessNotice::AgentReport,
+                        }
+                })
+                .collect();
+            assert_eq!(reports.len(), 1, "expected one AGENT_REPORT: {reports:#?}");
+            assert_eq!(
+                reports[0].agent_id.as_str(),
+                "launch_a",
+                "AGENT_REPORT must target booker: {:?}",
+                reports[0]
+            );
+        }
     }
 }
 

@@ -783,6 +783,9 @@ impl ReducerState {
             existing.effective_isolation = provisional
                 .effective_isolation
                 .or(existing.effective_isolation);
+            if !provisional.report_to.is_launcher() {
+                existing.report_to = provisional.report_to;
+            }
             self.launch_identity.replace(key, existing);
         }
     }
@@ -1097,6 +1100,9 @@ fn fold_launch_params(state: &mut AgentState, launch: &LaunchParams, registratio
     if let Some(launched_by) = &launch.launched_by {
         state.launched_by = Some(launched_by.as_ref().clone());
     }
+    if !launch.report_to.is_launcher() {
+        state.report_to = launch.report_to;
+    }
     if let Some(profile) = &launch.profile {
         state.profile = Some(profile.clone());
     }
@@ -1246,6 +1252,7 @@ fn strip_root_launch_identity(state: &mut AgentState) {
     state.root_lane = false;
     state.launch_depth = None;
     state.launched_by = None;
+    state.report_to = crate::agents::ReportTo::Launcher;
     state.task = None;
 }
 
@@ -1550,6 +1557,7 @@ fn inherit_launch_identity(
     successor.project_lane();
     successor.launch_depth = predecessor.launch_depth;
     successor.launched_by.clone_from(&predecessor.launched_by);
+    successor.report_to = predecessor.report_to;
     successor
         .parent_agent_id
         .clone_from(&predecessor.parent_agent_id);

@@ -101,7 +101,6 @@ fn an_added_row_stores_the_trigger_command_timeout_and_root_only() {
         "forge",
         "-w",
         "y",
-        "--detach",
         "p",
     ];
     let entry = build_task_entry(&args(&argv), "loop-test", &workspace).unwrap();

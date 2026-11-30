@@ -640,7 +640,7 @@ fn background_receipt_names_the_report_or_the_wait_command() {
         (
             false,
             "AGENT_REPORT",
-            "every agent you launched",
+            "every reporting agent you launched",
             "agent",
             "rimz agents wait",
         ),
@@ -660,13 +660,13 @@ fn background_receipt_names_the_report_or_the_wait_command() {
         assert_eq!(
             receipt_for(one, path, subagent, ReportTo::Nobody),
             format!(
-                "Running detached: no {report} will reach you.\nIts response lands at /state/out/planner/calm-fox.output when it settles. To collect it: {wait} calm-fox\n"
+                "Running in the background: no {report} will reach you.\nIts response lands at /state/out/planner/calm-fox.output when it settles. To collect it: {wait} calm-fox\n"
             )
         );
         assert_eq!(
             receipt_for(several, path, subagent, ReportTo::Nobody),
             format!(
-                "Running detached: no {report} will reach you.\nEach response lands at /state/out/planner/<name>.output when its {noun} settles. To collect them: {wait} calm-fox bold-owl shy-elk\n"
+                "Running in the background: no {report} will reach you.\nEach response lands at /state/out/planner/<name>.output when its {noun} settles. To collect them: {wait} calm-fox bold-owl shy-elk\n"
             )
         );
     }

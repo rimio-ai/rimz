@@ -116,6 +116,7 @@ pub fn record_run_delivery(
                 _ => None,
             });
             let mut record = new_peer_record(paths, peer, reader, launch_id, prompt, cwd)?;
+            record.report_to = peer.report_to;
             record.agent_id = Some(peer.agent_id.clone());
             record.status = RunStatus::Running;
             record

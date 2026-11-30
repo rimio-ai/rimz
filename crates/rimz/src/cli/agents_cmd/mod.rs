@@ -283,9 +283,26 @@ pub(crate) struct CohortLaunchArgs {
     /// Open the launch in a new tab/window instead of the current view.
     #[arg(long)]
     pub(crate) new_tab: bool,
-    /// Launch without a report and without holding the launching agent; the result stays readable with `wait`.
-    #[arg(long)]
-    pub(crate) detach: bool,
+    /// Ask for a report when the launch settles (`--report` / `--report=true`), or drop a one-task run's report (`--report=false`).
+    #[arg(
+        long,
+        value_name = "true|false",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        require_equals = true
+    )]
+    pub(crate) report: Option<bool>,
+    /// Retired; launches send no report by default (pass `--report=false` on `--stay false`).
+    #[arg(
+        long = "detach",
+        hide = true,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_parser = clap::builder::UnknownArgumentValueParser::suggest(
+            "launches send no report by default: drop --detach, or pass `--report=false` on `--stay false`",
+        )
+    )]
+    pub(crate) detach: Option<String>,
 }
 
 impl CohortLaunchArgs {
@@ -460,7 +477,7 @@ pub(crate) struct AgentLaunchArgs {
         value_parser = clap::builder::NonEmptyStringValueParser::new(),
         conflicts_with_all = [
             "continue_cohort", "prompt", "prompt_flag", "channel", "description", "budget",
-            "worktree", "existing", "detach", "cwd", "name", "print", "account",
+            "worktree", "existing", "report", "cwd", "name", "print", "account",
             "system_prompt_file", "append_system_prompt_files", "passthrough"
         ]
     )]
@@ -582,6 +599,14 @@ pub(super) enum InputFormat {
 impl AgentLaunchArgs {
     pub(crate) fn prompt(&self) -> Option<&str> {
         self.prompt_arg.as_deref()
+    }
+
+    /// Whether the launch has a prompt: one typed, or one a one-task run reads from stdin.
+    fn prompted(&self) -> bool {
+        self.prompt()
+            .is_some_and(|prompt| !prompt.trim().is_empty())
+            || self.stdin
+            || self.input_format == Some(InputFormat::StreamJson)
     }
 
     pub(crate) fn prompt_mut(&mut self) -> Option<&mut String> {
@@ -1345,7 +1370,7 @@ fn dispatch_launch(
     };
     let fire = rimz::harness::loop_task::read_fire_env();
     append_fire_trigger(&mut args.launch, fire.as_ref());
-    validate_detach(&args.launch)?;
+    validate_report(&args.launch)?;
     if args.launch.print || args.launch.stay == Some(rimz::harness::block::Stay::TurnEnd) {
         let one_task_flag = if args.launch.print {
             "`--schema`"
@@ -1433,28 +1458,26 @@ fn stamp_fire(
     request.loop_on = fire.on;
 }
 
-/// `--detach` drops the report a launch task owes; refuse it where no such report exists. Only
-/// a written `-p` makes a print run: a launch under a loop fire is the launch it types.
-fn validate_detach(launch: &AgentLaunchArgs) -> Result<()> {
-    if !launch.cohort.detach {
+/// `--report` asks for or drops the report a launch task produces; refuse it where no such task
+/// exists. Only a written `-p` makes a print run: a launch under a loop fire is the launch it
+/// types.
+fn validate_report(launch: &AgentLaunchArgs) -> Result<()> {
+    if launch.cohort.report.is_none() {
         return Ok(());
     }
     if launch.cohort.continue_cohort {
         bail!(
-            "--detach cannot be combined with --continue: a resumed cohort has no launch task to detach; drop --detach"
+            "--report cannot be combined with --continue: a resumed cohort has no launch task to report on; drop --report"
         );
     }
     if launch.print {
         bail!(
-            "--detach on `-p` drops the answer a foreground run prints inline; start the run with `--stay false` in place of `-p`, or drop --detach"
+            "--report cannot be combined with `-p`: a foreground print run prints its answer inline; use `--stay false` instead of `-p`, or drop --report"
         );
     }
-    if launch
-        .prompt()
-        .is_none_or(|prompt| prompt.trim().is_empty())
-    {
+    if !launch.prompted() {
         bail!(
-            "--detach requires a prompt: without a launch task no report is owed; add a prompt, or drop --detach"
+            "--report requires a prompt: without a launch task there is nothing to report on; add a prompt, or drop --report"
         );
     }
     Ok(())
@@ -1492,11 +1515,7 @@ fn call_options(launch: &AgentLaunchArgs) -> Result<Option<rimz::harness::call::
             "{flag} a run that closes at its turn end; add `-p` or `--stay false`"
         )));
     }
-    let prompted = launch
-        .prompt()
-        .is_some_and(|prompt| !prompt.trim().is_empty())
-        || launch.stdin
-        || launch.input_format == Some(InputFormat::StreamJson);
+    let prompted = launch.prompted();
     if stay == Stay::TurnEnd && !prompted {
         return Err(usage(
             "--stay false needs a prompt: the run it starts closes at the end of the turn the \
@@ -1540,8 +1559,8 @@ pub(super) fn check_loop_launch(
     let launch = &args.launch;
     let refusals = [
         (
-            launch.cohort.detach,
-            "--detach drops the report a launch owes",
+            launch.cohort.report.is_some(),
+            "--report is not used in a loop task: a fire's launch always reports to its booker",
         ),
         (launch.stdin, "--stdin reads a fire's stdin, which is empty"),
         (
@@ -1659,10 +1678,12 @@ pub(in crate::cli) fn launch_supervised_background(
             agent_name,
             run_id,
             response_path,
+            report_without_recipient,
         } => Ok(BackgroundLaunchOutcome::Launched(BackgroundLaunch {
             name: agent_name,
             run_id,
             response_path,
+            report_without_recipient,
         })),
         SupervisedRunOutcome::BudgetExceeded { reason } => {
             Ok(BackgroundLaunchOutcome::BudgetExceeded { reason })
@@ -1718,6 +1739,7 @@ fn into_supervised_request(
                 args.launch.prompt(),
                 Some(input),
                 args.launch.subagent_profile,
+                None,
             )
             .1
         });
@@ -1749,7 +1771,8 @@ fn into_supervised_request(
         request.background = args.launch.cohort.bg || !args.launch.print;
         request.self_cleanup_on_completion =
             request.background || args.launch.self_cleanup_on_completion;
-        request.report_to = report_to(args.launch.cohort.detach);
+        request.report = args.launch.cohort.report;
+        request.report_to = rimz::agents::ReportTo::resolve(args.launch.cohort.report, false, true);
         request.team_seat_alone = true;
         request.call = call.map(|call| rimz::harness::call::CallSpec {
             stay: rimz::harness::block::Stay::TurnEnd,
@@ -1800,14 +1823,6 @@ fn into_supervised_request(
             worktree_existing_command,
         },
     ))
-}
-
-fn report_to(detach: bool) -> rimz::store::run::ReportTo {
-    if detach {
-        rimz::store::run::ReportTo::Nobody
-    } else {
-        rimz::store::run::ReportTo::Launcher
-    }
 }
 
 fn validate_supervised_output(args: &AgentsArgs, output_format: OutputFormat) -> Result<()> {

@@ -1045,6 +1045,7 @@ fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
         warn: None,
         grace: None,
         keep: false,
+        report: None,
         report_to: ReportTo::Launcher,
         retries: 0,
         verify: None,

@@ -6770,7 +6770,7 @@ fn scenes_without_a_verb_or_launch_target_refuse_with_their_list_command() {
         assert_eq!(
             stderr.lines().next(),
             Some(
-                "error: --detach was removed from `rimz subagents`: a subagent ends with its parent. For a run that outlives you, launch a peer: `rimz agents <spec> \"<prompt>\" --stay false --detach`"
+                "error: --detach was removed from `rimz subagents`: a subagent ends with its parent. For a run that outlives you, launch a peer: `rimz agents <spec> \"<prompt>\" --stay false --report=false`"
             ),
             "{argv:?}: {stderr}"
         );

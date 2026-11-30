@@ -339,6 +339,7 @@ pub(super) struct ResumeLaunchIdentity {
     pub lane: Option<crate::ids::Lane>,
     pub launch_depth: Option<u8>,
     pub launched_by: Option<crate::agents::LaunchedBy>,
+    pub report_to: crate::agents::ReportTo,
     pub isolation: Option<crate::config::Isolation>,
     pub tier: Option<Box<crate::agents::TierStamp>>,
     /// The loop fire the resumed launch is, with its booking chain: the row's own, or a new
@@ -389,6 +390,7 @@ impl From<&crate::agents::AgentState> for ResumeLaunchIdentity {
             lane: agent.lane.clone(),
             launch_depth: agent.launch_depth,
             launched_by: agent.launched_by.clone(),
+            report_to: agent.report_to,
             isolation: agent.isolation,
             tier: agent.tier.clone(),
             loop_fire: agent.loop_fire.clone(),
@@ -2438,6 +2440,9 @@ pub fn launch_identity_requests(
                 } => {
                     launch.launch_depth = Some(*launch_generation);
                     launch.launched_by = launched_by.clone().map(Box::new);
+                    if let (Some(resume), Some(launcher)) = (resume, launched_by.as_ref()) {
+                        launch.report_to = resumed_fresh_report_to(&resume.seeds, launcher);
+                    }
                 }
                 LaunchAncestry::Subagent {
                     parent_agent_id,
@@ -2463,6 +2468,25 @@ pub fn launch_identity_requests(
         });
     }
     Ok(requests)
+}
+
+/// Report policy for a fresh cell refilled into a resumed cohort: start from the launch default
+/// with no explicit flag (nobody, outside a fire) and carry a resumed seed's policy only when the
+/// same launcher launched at least one resumed seed and every such seed agrees.
+fn resumed_fresh_report_to(
+    seeds: &[CohortSeed],
+    launcher: &crate::agents::LaunchedBy,
+) -> crate::agents::ReportTo {
+    let mut same_launcher = seeds.iter().filter_map(|seed| {
+        let CohortSeed::Resume(agent) = seed else {
+            return None;
+        };
+        (agent.launched_by.as_ref() == Some(launcher)).then_some(agent.report_to)
+    });
+    match same_launcher.next() {
+        Some(first) if same_launcher.all(|other| other == first) => first,
+        _ => crate::agents::ReportTo::resolve(None, false, false),
+    }
 }
 
 pub fn mint_launch_id() -> AgentSessionId {
@@ -2495,6 +2519,7 @@ pub(super) fn resume_command(
         login: identity.login.clone(),
         launch_depth: identity.launch_depth,
         launched_by: identity.launched_by.clone().map(Box::new),
+        report_to: identity.report_to,
         profile: identity.profile.clone(),
         profile_scope: identity.profile_scope,
         role: identity.role.clone(),

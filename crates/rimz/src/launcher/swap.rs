@@ -627,6 +627,7 @@ pub fn relaunch_request(
         parent_agent_kind: agent.parent_agent_kind.clone(),
         launch_depth: agent.launch_depth,
         launched_by: agent.launched_by.clone().map(Box::new),
+        report_to: agent.report_to,
         profile: agent.profile.clone(),
         profile_scope: agent.profile_scope,
         login: fresh_identity.map_or(login, |identity| identity.launch.login.clone()),
@@ -815,6 +816,7 @@ pub fn fresh_launch_request(
     request.launch.parent_agent_kind = agent.parent_agent_kind.clone();
     request.launch.launch_depth = agent.launch_depth;
     request.launch.launched_by = agent.launched_by.clone().map(Box::new);
+    request.launch.report_to = agent.report_to;
     request.launch.mode = mode;
     request.launch.isolation = agent.isolation;
     request.launch.role = agent.role.clone();

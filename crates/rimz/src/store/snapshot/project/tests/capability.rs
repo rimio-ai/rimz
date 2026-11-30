@@ -495,3 +495,98 @@ fn session_less_lifecycle_events_are_quarantined_not_merged() {
         "a session-less event produces no rollup entry"
     );
 }
+
+#[test]
+fn report_to_survives_lifecycle_events_and_compaction_successor() {
+    use crate::agents::{LaunchedBy, ReportTo};
+    use crate::ids::MuxName;
+    use crate::pane::RuntimeOwnerKind;
+
+    let pane = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+    let owner = crate::store::runtime::process_owner(RuntimeOwnerKind::Agent, "sess-1", 4242);
+    let mut launch = EventEnvelope::agent_launched(
+        workspace(),
+        "session",
+        &AgentKind::new_unchecked("claude"),
+        AgentLaunchPayload {
+            system_prompt_digest: None,
+            agent_id: "launch_1".into(),
+            launch_id: Some("launch_1".into()),
+            agent_name: "peer".to_owned(),
+            agent_name_explicit: true,
+            launch: LaunchParams {
+                launched_by: Some(Box::new(LaunchedBy {
+                    kind: AgentKind::new_unchecked("claude"),
+                    agent_id: "boss".into(),
+                })),
+                report_to: ReportTo::Nobody,
+                ..LaunchParams::default()
+            },
+            state: AgentLaunchState::Bound,
+            run_id: None,
+            pane_id: Some(pane.clone()),
+            runtime_owner: Some(owner.clone()),
+            worktree_path: Some("/repo".to_owned()),
+            worktree_branch: None,
+            prompt: Some("go".to_owned()),
+            description: None,
+        },
+    );
+    launch.timestamp = Timestamp::from_second(100).unwrap();
+
+    let mut reg = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-1")),
+        LifecycleSignal::Registered,
+    );
+    reg.launch_id = Some(AgentSessionId::from("launch_1"));
+    reg.pane_id = Some(pane.clone());
+    reg.runtime_owner = Some(owner.clone());
+    let mut reg_ev =
+        EventEnvelope::agent_lifecycle(workspace(), "session", "claude", "SessionStart", &reg);
+    reg_ev.timestamp = Timestamp::from_second(101).unwrap();
+
+    // Hot lifecycle turn event strips lifetime fields (including `report_to`) and must keep `Nobody`.
+    let mut turn = reg.clone();
+    turn.signal = LifecycleSignal::TurnStarted { turn_id: None };
+    turn.launch.report_to = ReportTo::Nobody;
+    let projected = crate::store::event::observation_for_event(&turn);
+    assert_eq!(projected.launch.report_to, ReportTo::Launcher);
+    let mut turn_ev = EventEnvelope::agent_lifecycle(
+        workspace(),
+        "session",
+        "claude",
+        "UserPromptSubmit",
+        &projected,
+    );
+    turn_ev.timestamp = Timestamp::from_second(102).unwrap();
+
+    // Compaction successor in the same pane under the same runtime owner inherits `report_to`.
+    let mut successor = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-2")),
+        LifecycleSignal::Registered,
+    );
+    successor.pane_id = Some(pane);
+    successor.runtime_owner = Some(owner);
+    let mut succ_ev = EventEnvelope::agent_lifecycle(
+        workspace(),
+        "session",
+        "claude",
+        "SessionStart",
+        &successor,
+    );
+    succ_ev.timestamp = Timestamp::from_second(103).unwrap();
+
+    let agents = reduce_agent_states(&[launch, reg_ev, turn_ev, succ_ev]);
+    let s1 = agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "sess-1")
+        .expect("initial session");
+    let s2 = agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "sess-2")
+        .expect("compaction successor");
+    assert_eq!(s1.launch_id.as_deref(), Some("launch_1"));
+    assert_eq!(s2.launch_id.as_deref(), Some("launch_1"));
+    assert_eq!(s1.report_to, ReportTo::Nobody);
+    assert_eq!(s2.report_to, ReportTo::Nobody);
+}

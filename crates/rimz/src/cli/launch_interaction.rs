@@ -73,6 +73,11 @@ impl Interaction for CliInteraction {
 pub(super) fn admit_lsp(checkout: &Path, machine: &rimz::config::MachineConfig) -> Result<()> {
     launcher::lsp_admission::admit(checkout, machine, &mut CliInteraction)
 }
+/// What a launch prints on stderr when its caller passed `--report` and nobody can receive one:
+/// no agent launched it and no fire booked it.
+pub(super) const REPORT_WITHOUT_RECIPIENT: &str =
+    "note: no agent launched this, so `--report` sends no report";
+
 pub(super) trait LayoutReceipt {
     fn write_receipt(&self, w: &mut impl Write, store: &rimz::Store) -> Result<()>;
 }
@@ -155,17 +160,17 @@ fn write_peer_receipt(
 ) -> Result<()> {
     if let Some((run, name, response)) = reported_peer(run, paths) {
         let response = response.display();
-        let detached = run.report_to == rimz::store::run::ReportTo::Nobody;
+        let no_report = run.report_to == rimz::store::run::ReportTo::Nobody;
         let handle = channel.map_or_else(
             || format!("@{name}"),
             |channel| format!("@{name}#{channel}"),
         );
         if let Some(team) = run.team.as_ref() {
             let instance = &team.instance;
-            if detached {
+            if no_report {
                 writeln!(
                     w,
-                    "@{name} leads {instance}, detached: no TEAM_REPORT will reach you."
+                    "@{name} leads {instance}: no TEAM_REPORT will reach you (launch with --report to receive one at Done)."
                 )?;
                 writeln!(
                     w,
@@ -181,10 +186,10 @@ fn write_peer_receipt(
                     "The leader's final response lands at {response}. To block instead: rimz teams wait {instance}"
                 )?;
             }
-        } else if detached {
+        } else if no_report {
             writeln!(
                 w,
-                "Running detached in its own pane: no AGENT_REPORT will reach you for this launch turn."
+                "Running in its own pane: no AGENT_REPORT will reach you (launch with --report to receive one)."
             )?;
             writeln!(
                 w,
@@ -192,12 +197,12 @@ fn write_peer_receipt(
             )?;
             writeln!(
                 w,
-                "It stays open after this turn. A message of yours reports as usual only if it lands after this turn settles. To follow up: rimz message {handle} '<text>'"
+                "It stays open after this turn. To follow up: rimz message {handle} '<text>'"
             )?;
         } else {
             writeln!(
                 w,
-                "Running in its own pane. Keep working or end your turn: one AGENT_REPORT reaches you once every agent you launched has settled, and another after each turn a message of yours opens."
+                "Running in its own pane. Keep working or end your turn: one AGENT_REPORT reaches you once every reporting agent you launched has settled, and another after each turn a message of yours opens."
             )?;
             writeln!(
                 w,
@@ -213,6 +218,7 @@ fn write_peer_receipt(
     // missing hooks cost the launcher its report.
     for identity in identities.iter().filter(|identity| {
         identity.launch.launched_by.is_some()
+            && identity.launch.report_to == rimz::agents::ReportTo::Launcher
             && (identity.launch.team.is_none() || identity.prompt.is_some())
     }) {
         if let Some(adapter) = rimz::agents::find_definition(identity.kind.as_str())

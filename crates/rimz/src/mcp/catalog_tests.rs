@@ -380,6 +380,26 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "arguments.detach",
         ),
         (
+            "agent report true",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "report": true}}),
+            "`arguments.report`: a fire's launch always reports to its booker",
+        ),
+        (
+            "agent report false",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "report": false}}),
+            "`arguments.report`: a fire's launch always reports to its booker",
+        ),
+        (
+            "team report true",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "team", "arguments": {"team": "forge", "prompt": "go", "report": true}}),
+            "`arguments.report`: a fire's launch always reports to its booker",
+        ),
+        (
+            "team report false",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "team", "arguments": {"team": "forge", "prompt": "go", "report": false}}),
+            "`arguments.report`: a fire's launch always reports to its booker",
+        ),
+        (
             "agent verb profile trimmed",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": " logs ", "prompt": "go"}}),
             "arguments.profile",

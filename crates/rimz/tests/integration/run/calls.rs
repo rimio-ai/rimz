@@ -684,38 +684,62 @@ fn a_team_seat_run_alone_times_out_as_a_solo_run_does() {
     let _ = process.wait();
 }
 
-/// A staying peer launched with `--detach` that rests at its deadline gets its timed-out record,
-/// which reports to no one, as its launch asked.
+/// A staying no-report peer that rests at its deadline gets its timed-out record reporting to
+/// nobody, both when a pre-upgrade launch has its `Nobody` run on disk with no `report_to` on the
+/// agent row and once the launch's own run record has been garbage-collected.
 #[test]
 fn a_detached_peers_timeout_at_rest_reports_to_no_one() {
-    let env = room();
-    let mut process = provider();
-    let created = Timestamp::now() - Duration::from_secs(31 * 60);
-    let mut staying = call(None, Some((created, Duration::from_secs(30 * 60))));
-    staying.stay = true;
-    let first = seed_run(&env, Some(staying), Some((7, process.id())), |record, _| {
-        record.peer = Some(rimz::store::run::PeerRun {
-            launch_id: AgentSessionId::from(TASK_LAUNCH),
-            opened_by: Vec::new(),
-        });
-        record.report_to = rimz::store::run::ReportTo::Nobody;
-    });
-    turn(&env, &first, "the first turn's answer");
-    let output = call_timeout(&env, TASK_LAUNCH, &[(7, "codex")]);
-    assert!(output.status.success(), "{output:?}");
-    let runs = rimz::harness::run::list(env.store().paths()).unwrap();
-    let timed_out = runs
-        .iter()
-        .find(|run| run.status == RunStatus::TimedOut)
-        .unwrap_or_else(|| panic!("a timed-out record: {runs:?}"));
-    assert_eq!(
-        timed_out.report_to,
-        rimz::store::run::ReportTo::Nobody,
-        "{timed_out:?}"
-    );
-    assert!(digest(&env).is_empty(), "no report");
-    let _ = process.kill();
-    let _ = process.wait();
+    for (label, row_report_to, remove_run) in [
+        ("gc-removed-run", rimz::agents::ReportTo::Nobody, true),
+        (
+            "pre-upgrade-detached-run",
+            rimz::agents::ReportTo::Launcher,
+            false,
+        ),
+    ] {
+        let env = room();
+        let mut process = provider();
+        let created = Timestamp::now() - Duration::from_secs(31 * 60);
+        let mut staying = call(None, Some((created, Duration::from_secs(30 * 60))));
+        staying.stay = true;
+        let first = seed_run(
+            &env,
+            Some(staying),
+            Some((7, process.id())),
+            |record, launch| {
+                record.peer = Some(rimz::store::run::PeerRun {
+                    launch_id: AgentSessionId::from(TASK_LAUNCH),
+                    opened_by: Vec::new(),
+                });
+                record.report_to = rimz::store::run::ReportTo::Nobody;
+                launch.report_to = row_report_to;
+            },
+        );
+        turn(&env, &first, "the first turn's answer");
+        if remove_run {
+            let run_file = env
+                .store()
+                .paths()
+                .runs_dir
+                .join(format!("{}.json", first.run_id));
+            std::fs::remove_file(&run_file).expect("remove first run record");
+        }
+        let output = call_timeout(&env, TASK_LAUNCH, &[(7, "codex")]);
+        assert!(output.status.success(), "{label}: {output:?}");
+        let runs = rimz::harness::run::list(env.store().paths()).unwrap();
+        let timed_out = runs
+            .iter()
+            .find(|run| run.status == RunStatus::TimedOut)
+            .unwrap_or_else(|| panic!("{label}: a timed-out record: {runs:?}"));
+        assert_eq!(
+            timed_out.report_to,
+            rimz::store::run::ReportTo::Nobody,
+            "{label}: {timed_out:?}"
+        );
+        assert!(digest(&env).is_empty(), "{label}: no report");
+        let _ = process.kill();
+        let _ = process.wait();
+    }
 }
 
 /// A launch with no live seat left at its deadline is owed nothing: its open run stays as it
@@ -1132,4 +1156,43 @@ fn a_failed_call_timeout_stop_writes_stderr_and_exits_one() {
     assert_eq!(settled.status, RunStatus::TimedOut, "{settled:?}");
     let _ = process.kill();
     let _ = process.wait();
+}
+
+/// A no-report team's call timeout stops its seats, settles the team run timed out so `join`
+/// reads the timeout, and sends no `TEAM_REPORT`.
+#[test]
+fn a_no_report_teams_timeout_stops_seats_without_a_team_report() {
+    let env = room();
+    let (mut processes, mut record) = team_call(&env, &[("lead", 4), ("coder", 5)]);
+    record.report_to = rimz::store::run::ReportTo::resolve(None, false, false);
+    rimz::harness::run::create(env.store().paths(), &record).unwrap();
+
+    let output = call_timeout(&env, "lead-launch", &[(4, "claude"), (5, "claude")]);
+    assert!(output.status.success(), "{output:?}");
+
+    let store = env.store();
+    let settled = rimz::harness::run::load(store.paths(), &record.run_id).unwrap();
+    assert_eq!(settled.status, RunStatus::TimedOut, "{settled:?}");
+    assert_eq!(settled.report_to, rimz::store::run::ReportTo::Nobody);
+    assert_eq!(settled.report_message_id, None);
+    let reports: Vec<_> = store
+        .list_messages()
+        .unwrap()
+        .into_iter()
+        .filter(|message| matches!(message.sender, MessageSender::Harness { .. }))
+        .collect();
+    assert!(reports.is_empty(), "no TEAM_REPORT on timeout: {reports:?}");
+    assert!(!live(&env, "lead") && !live(&env, "coder"));
+
+    let joined = join(&env, "team:forge#x");
+    assert_eq!(joined["status"], json!("done"), "{joined}");
+    assert_eq!(
+        joined["detail"],
+        json!("timed_out: its timeout stopped the team before its board reached Done"),
+        "{joined}"
+    );
+    for process in &mut processes {
+        let _ = process.kill();
+        let _ = process.wait();
+    }
 }

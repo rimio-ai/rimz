@@ -36,6 +36,8 @@ struct Launch {
     cwd: Option<PathBuf>,
     existing: bool,
     teams_scene: bool,
+    report: Option<bool>,
+    report_to: ReportTo,
     call: CallSpec,
 }
 
@@ -64,6 +66,7 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         timeout: timeout(args.timeout.as_deref())?,
     };
     let timed = call.timeout.is_some();
+    let report_to = ReportTo::resolve(args.report, false, args.stay == Stay::TurnEnd);
     if args.stay == Stay::TurnEnd {
         let mut request = SupervisedRunRequest::new(
             spec.to_owned(),
@@ -74,7 +77,8 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         request.background = true;
         request.self_cleanup_on_completion = true;
         request.force_new_tab = true;
-        request.report_to = ReportTo::Launcher;
+        request.report = args.report;
+        request.report_to = report_to;
         request.cwd = cwd;
         request.worktree.clone_from(&args.worktree);
         request.existing = args.existing;
@@ -97,6 +101,8 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
             cwd,
             existing: args.existing,
             teams_scene: false,
+            report: args.report,
+            report_to,
             call,
         },
     )?;
@@ -105,8 +111,13 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         .get(opened.leader_index.unwrap_or(0))
         .ok_or_else(|| Failure::new("the launch opened no agent"))?;
     let report = match &opened.team {
-        Some((team, _)) => seat_report(&team_id(team, &opened)?),
-        None => report(TaskKind::Agent, opened.peer.is_some(), timed).to_owned(),
+        Some((team, _)) => seat_report(
+            &team_id(team, &opened)?,
+            report_to,
+            opened.peer.as_ref(),
+            seat.launch_id(),
+        ),
+        None => report(TaskKind::Agent, report_to, opened.peer.is_some(), timed).to_owned(),
     };
     Ok(Answer::data(&Start {
         warnings,
@@ -119,6 +130,7 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
     let (room, machine, effective) = caller_room(tools, "a team")?;
     let team = args.team.trim();
     require_team(&effective, team)?;
+    let report_to = ReportTo::resolve(args.report, false, false);
     let (opened, warnings) = open(
         &room,
         machine,
@@ -132,6 +144,8 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
             cwd: None,
             existing: args.existing,
             teams_scene: true,
+            report: args.report,
+            report_to,
             call: CallSpec {
                 stay: Stay::UntilStopped,
                 schema: None,
@@ -144,13 +158,13 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
         ..Start::running(
             TaskKind::Team,
             &team_id(team, &opened)?,
-            report(TaskKind::Team, opened.peer.is_some(), false),
+            report(TaskKind::Team, report_to, opened.peer.is_some(), false),
         )
     }))
 }
 
 /// A `stay: false` agent: the background run `rimz agents <profile> --stay false` starts, which
-/// reports to the caller and closes once its turn ends.
+/// reports to the caller by default and closes once its turn ends.
 fn launch_worker(
     room: &Room,
     machine: Arc<MachineConfig>,
@@ -169,9 +183,14 @@ fn launch_worker(
     let warnings = notices.into_lines();
     let failure = match outcome {
         Ok(BackgroundLaunchOutcome::Launched(child)) => {
+            let report = if request.report_to == ReportTo::Nobody {
+                WORKER_NO_REPORT
+            } else {
+                WORKER_REPORT
+            };
             return Ok(Answer::data(&Start {
                 warnings,
-                ..Start::running(TaskKind::Agent, &child.name, WORKER_REPORT)
+                ..Start::running(TaskKind::Agent, &child.name, report)
             }));
         }
         Ok(BackgroundLaunchOutcome::BudgetExceeded { reason }) => Failure::new(reason),
@@ -187,6 +206,8 @@ fn launch_worker(
 
 /// How a `stay: false` agent's result reaches the caller.
 const WORKER_REPORT: &str = "an AGENT_REPORT message to you once its turn ends, then it closes";
+const WORKER_NO_REPORT: &str = "no report comes (`report: false`); `join` on the id is the way to its \
+                                answer, and it closes once its turn ends";
 
 fn timeout(raw: Option<&str>) -> Result<Option<std::time::Duration>, Failure> {
     raw.map(|raw| {
@@ -422,42 +443,86 @@ fn enter_and_launch(
         },
         teams_scene: launch.teams_scene,
         one_seat: !launch.teams_scene,
-        report_to: ReportTo::Launcher,
+        report: launch.report,
+        report_to: launch.report_to,
         call: Some(launch.call),
         ..LayoutLaunch::default()
     };
     crate::launcher::launch_layout(&entered, layout, false, notices)
 }
 
-/// How a seat of `team`, launched through `agent`, answers: its team reports, not the seat.
-fn seat_report(team: &str) -> String {
-    format!(
-        "no AGENT_REPORT comes, since this agent is a seat of team `{}`: `join` on the id \
-         is the way to its answer, and `tasks` lists it under `team:{team}`",
-        team.split_once('#').map_or(team, |(name, _)| name)
-    )
+/// How a seat of `team`, launched through `agent`, answers: a seat never sends `AGENT_REPORT`,
+/// though launching the team's first prompted seat with `report: true` opens a reporting team run.
+fn seat_report(
+    team: &str,
+    report_to: ReportTo,
+    peer: Option<&crate::store::run::RunRecord>,
+    seat_launch_id: &crate::ids::AgentSessionId,
+) -> String {
+    let name = team.split_once('#').map_or(team, |(name, _)| name);
+    if report_to == ReportTo::Nobody {
+        return format!(
+            "no AGENT_REPORT comes, since this agent is a seat of team `{name}`: `join` on the id is \
+             the way to its answer, and `tasks` lists it under `team:{team}`"
+        );
+    }
+    match peer {
+        Some(run)
+            if run
+                .team
+                .as_ref()
+                .is_some_and(|team| team.launch_id == *seat_launch_id) =>
+        {
+            format!(
+                "no AGENT_REPORT comes, since this agent is a seat of team `{name}`: a TEAM_REPORT \
+                 message reaches you each time `team:{team}`'s board reaches Done; `join` on the \
+                 id is the way to this seat's answer, and `tasks` lists it under `team:{team}`"
+            )
+        }
+        Some(_) => format!(
+            "no AGENT_REPORT comes, since this agent is a seat of team `{name}`: a seat does not \
+             report on its own; `join` on the id is the way to its answer, and `tasks` lists it \
+             under `team:{team}`"
+        ),
+        None => format!(
+            "no report comes, since this agent's provider cannot report; this agent is a seat of team \
+             `{name}`, `join` on the id is the way to its answer, and `tasks` lists it under \
+             `team:{team}`"
+        ),
+    }
 }
 
 /// How the launch's result reaches the caller; a launch that opened no reporting run says so.
-/// `timed`: the call has a `timeout`, whose stop of an agent reports once whatever its provider.
-fn report(kind: TaskKind, reports: bool, timed: bool) -> &'static str {
-    match (kind, reports) {
-        (TaskKind::Team, true) => {
-            "a TEAM_REPORT message to you each time the team's board reaches Done"
-        }
-        (TaskKind::Team, false) => {
+/// `timed`: the call has a `timeout`, whose stop of a reporting agent reports once whatever its
+/// provider.
+fn report(kind: TaskKind, report_to: ReportTo, opened_peer: bool, timed: bool) -> &'static str {
+    match (kind, report_to, opened_peer) {
+        (TaskKind::Team, _, false) => {
             "no report comes, since the leader's provider cannot report; `join` on the id is the \
              way to the answer"
         }
-        (_, true) => "an AGENT_REPORT message to you once none of your agents is mid-turn",
-        (_, false) if timed => {
+        (TaskKind::Team, ReportTo::Launcher, true) => {
+            "a TEAM_REPORT message to you each time the team's board reaches Done"
+        }
+        (TaskKind::Team, ReportTo::Nobody, true) => {
+            "no report comes; `join` on the id is the way to the answer (pass `report: true` for \
+             a TEAM_REPORT at Done)"
+        }
+        (_, ReportTo::Launcher, false) if timed => {
             "no report comes for its turns, since this agent's provider cannot report; `join` on \
              the id is the way to its answers, and its `timeout` sends one AGENT_REPORT when it \
              stops the agent"
         }
-        (_, false) => {
+        (_, _, false) => {
             "no report comes, since this agent's provider cannot report; `join` on the id is \
              the way to its answers"
+        }
+        (_, ReportTo::Launcher, true) => {
+            "an AGENT_REPORT message to you once every reporting agent you launched has settled"
+        }
+        (_, ReportTo::Nobody, true) => {
+            "no report comes; `join` on the id is the way to its answers (pass `report: true` \
+             for an AGENT_REPORT)"
         }
     }
 }
@@ -492,17 +557,37 @@ mod tests {
 
     #[test]
     fn the_report_sentence_says_whether_a_report_comes() {
-        assert!(report(TaskKind::Agent, true, false).contains("AGENT_REPORT"));
-        assert!(report(TaskKind::Team, true, false).contains("TEAM_REPORT"));
+        let reporting_agent = report(TaskKind::Agent, ReportTo::Launcher, true, false);
+        assert!(
+            reporting_agent.contains("AGENT_REPORT")
+                && reporting_agent.contains("every reporting agent"),
+            "{reporting_agent}"
+        );
+        assert!(report(TaskKind::Team, ReportTo::Launcher, true, false).contains("TEAM_REPORT"));
         for kind in [TaskKind::Agent, TaskKind::Team] {
-            let none = report(kind, false, false);
+            let unreportable = report(kind, ReportTo::Launcher, false, false);
             assert!(
-                none.contains("no report") && none.contains("`join`"),
-                "{none}"
+                unreportable.contains("cannot report") && unreportable.contains("`join`"),
+                "{unreportable}"
+            );
+            let default_off = report(kind, ReportTo::Nobody, true, true);
+            assert!(
+                default_off.contains("no report comes")
+                    && default_off.contains("`join`")
+                    && default_off.contains("`report: true`")
+                    && !default_off.contains("sends one AGENT_REPORT"),
+                "{default_off}"
+            );
+            let unreportable_off = report(kind, ReportTo::Nobody, false, true);
+            assert!(
+                unreportable_off.contains("cannot report")
+                    && !unreportable_off.contains("`report: true`")
+                    && !unreportable_off.contains("sends one AGENT_REPORT"),
+                "{unreportable_off}"
             );
         }
-        // The timeout's stop of an agent whose provider cannot report still reports once.
-        let timed = report(TaskKind::Agent, false, true);
+        // The timeout's stop of a reporting agent whose provider cannot report still reports once.
+        let timed = report(TaskKind::Agent, ReportTo::Launcher, false, true);
         assert!(
             timed.contains("`join`") && timed.contains("its `timeout` sends one AGENT_REPORT"),
             "{timed}"

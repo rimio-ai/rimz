@@ -155,7 +155,7 @@ fn provider_resume_rejects_launch_inputs() {
         vec!["-w", "topic"],
         vec!["--continue"],
         vec!["--existing"],
-        vec!["--detach"],
+        vec!["--report"],
         vec!["--cwd", "/repo"],
         vec!["-n", "coder"],
         vec!["-p"],
@@ -629,17 +629,17 @@ fn prompt_flag_carries_hyphen_text_and_respects_conflicts() {
         }
         Err(err) => failures.push(format!("--stay false --prompt '   ' failed parse: {err}")),
     }
-    let parsed_detach_ok =
-        AgentsHarness::try_parse_from(["rimz", "claude", "--detach", "--prompt", "go"]);
-    match parsed_detach_ok {
+    let parsed_report_ok =
+        AgentsHarness::try_parse_from(["rimz", "claude", "--report", "--prompt", "go"]);
+    match parsed_report_ok {
         Ok(h) => {
-            if let Err(err) = validate_detach(&h.args.launch) {
+            if let Err(err) = validate_report(&h.args.launch) {
                 failures.push(format!(
-                    "--detach --prompt go failed validate_detach: {err}"
+                    "--report --prompt go failed validate_report: {err}"
                 ));
             }
         }
-        Err(err) => failures.push(format!("--detach --prompt go failed parse: {err}")),
+        Err(err) => failures.push(format!("--report --prompt go failed parse: {err}")),
     }
     let parsed_stream_json = AgentsHarness::try_parse_from([
         "rimz",
@@ -1631,41 +1631,104 @@ mod parse {
     }
 
     #[test]
-    fn detach_is_refused_where_no_launch_report_exists_to_drop() {
+    fn report_flag_parses_three_states_without_eating_prompt_and_retires_detach() {
+        let bare = parse_agents(&["rimz", "claude", "--report", "fix the bug"]);
+        assert_eq!(bare.launch.cohort.report, Some(true));
+        assert_eq!(bare.launch.prompt(), Some("fix the bug"));
+
+        let trailing = parse_agents(&["rimz", "claude", "fix the bug", "--report"]);
+        assert_eq!(trailing.launch.cohort.report, Some(true));
+        assert_eq!(trailing.launch.prompt(), Some("fix the bug"));
+
+        let eq_true = parse_agents(&["rimz", "claude", "--report=true", "fix the bug"]);
+        assert_eq!(eq_true.launch.cohort.report, Some(true));
+        assert_eq!(eq_true.launch.prompt(), Some("fix the bug"));
+
+        let eq_false = parse_agents(&["rimz", "claude", "--report=false", "fix the bug"]);
+        assert_eq!(eq_false.launch.cohort.report, Some(false));
+        assert_eq!(eq_false.launch.prompt(), Some("fix the bug"));
+
+        let absent = parse_agents(&["rimz", "claude", "fix the bug"]);
+        assert_eq!(absent.launch.cohort.report, None);
+
+        for argv in [
+            &["rimz", "claude", "--detach", "fix"][..],
+            &["rimz", "claude", "fix", "--detach"],
+            &["rimz", "claude", "fix", "--stay", "false", "--detach"],
+            &["rimz", "launch", "claude", "fix", "--detach"],
+        ] {
+            let err = AgentsHarness::try_parse_from(argv)
+                .expect_err("retired --detach must fail with UnknownArgument");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}: {err}"
+            );
+            let rendered = err.to_string();
+            assert!(
+                rendered.contains("no report by default") && rendered.contains("--report=false"),
+                "{argv:?}: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn report_is_refused_where_no_launch_task_exists_to_report_on() {
         for (argv, error) in [
             (
-                &["rimz", "claude", "hi", "-p", "--detach"][..],
-                "--detach on `-p` drops the answer a foreground run prints inline; start the run with `--stay false` in place of `-p`, or drop --detach",
+                &["rimz", "claude", "hi", "-p", "--report"][..],
+                "--report cannot be combined with `-p`: a foreground print run prints its answer inline; use `--stay false` instead of `-p`, or drop --report",
             ),
             (
-                &["rimz", "claude", "hi", "-p", "--bg", "--detach"],
-                "--detach on `-p` drops the answer a foreground run prints inline; start the run with `--stay false` in place of `-p`, or drop --detach",
+                &["rimz", "claude", "hi", "-p", "--report=false"],
+                "--report cannot be combined with `-p`: a foreground print run prints its answer inline; use `--stay false` instead of `-p`, or drop --report",
             ),
             (
-                &["rimz", "claude", "--continue", "--detach"],
-                "--detach cannot be combined with --continue: a resumed cohort has no launch task to detach; drop --detach",
+                &["rimz", "claude", "hi", "-p", "--bg", "--report=false"],
+                "--report cannot be combined with `-p`: a foreground print run prints its answer inline; use `--stay false` instead of `-p`, or drop --report",
             ),
             (
-                &["rimz", "claude", "--detach"],
-                "--detach requires a prompt: without a launch task no report is owed; add a prompt, or drop --detach",
+                &["rimz", "claude", "--continue", "--report"],
+                "--report cannot be combined with --continue: a resumed cohort has no launch task to report on; drop --report",
             ),
             (
-                &["rimz", "claude", " \t", "--detach"],
-                "--detach requires a prompt: without a launch task no report is owed; add a prompt, or drop --detach",
+                &["rimz", "claude", "--continue", "--report=false"],
+                "--report cannot be combined with --continue: a resumed cohort has no launch task to report on; drop --report",
+            ),
+            (
+                &["rimz", "claude", "--report"],
+                "--report requires a prompt: without a launch task there is nothing to report on; add a prompt, or drop --report",
+            ),
+            (
+                &["rimz", "claude", "--report=false"],
+                "--report requires a prompt: without a launch task there is nothing to report on; add a prompt, or drop --report",
+            ),
+            (
+                &["rimz", "claude", " \t", "--report"],
+                "--report requires a prompt: without a launch task there is nothing to report on; add a prompt, or drop --report",
             ),
         ] {
             let args = parse_agents(argv);
-            let err = validate_detach(&args.launch).expect_err("refuse detach");
+            let err = validate_report(&args.launch).expect_err("refuse report");
             assert_eq!(err.to_string(), error, "{argv:?}");
         }
         for argv in [
-            &["rimz", "claude", "hi", "--detach"][..],
-            &["rimz", "claude", "hi", "--stay", "false", "--detach"],
+            &["rimz", "claude", "hi", "--report"][..],
+            &["rimz", "claude", "hi", "--report=false"],
+            &["rimz", "claude", "hi", "--stay", "false", "--report=false"],
+            &[
+                "rimz",
+                "claude",
+                "--stay",
+                "false",
+                "--stdin",
+                "--report=false",
+            ],
             &["rimz", "claude", "--continue"],
             &["rimz", "claude", "-p"],
         ] {
             let args = parse_agents(argv);
-            validate_detach(&args.launch).unwrap_or_else(|err| panic!("{argv:?}: {err:#}"));
+            validate_report(&args.launch).unwrap_or_else(|err| panic!("{argv:?}: {err:#}"));
         }
     }
 
@@ -1786,10 +1849,11 @@ mod parse {
             r#"{"type": "object"}"#,
             "--timeout",
             "1h",
-            "--detach",
+            "--report=false",
             "--keep",
         ]);
-        validate_detach(&args.launch).expect("a background run reports, so it can detach");
+        validate_report(&args.launch)
+            .expect("a background run reports, so it can suppress its report");
         let (request, _) = into_supervised_request(args).expect("build the run");
         assert!(request.background && request.self_cleanup_on_completion && request.keep);
         assert_eq!(request.report_to, rimz::store::run::ReportTo::Nobody);
@@ -1934,13 +1998,13 @@ mod parse {
         let launch = |argv: &[&str], fire: Option<&rimz::harness::loop_task::FireEnv>| {
             let mut args = parse_agents(argv);
             append_fire_trigger(&mut args.launch, fire);
-            validate_detach(&args.launch).unwrap();
+            validate_report(&args.launch).unwrap();
             (args.launch.take_prompt(), args.launch.print)
         };
         let evidence = Some("fix\n\nRule `ship` fired here. pr.state: merged".to_owned());
         for argv in [
             &["rimz", "claude", "fix"][..],
-            &["rimz", "claude", "fix", "--detach"],
+            &["rimz", "claude", "fix", "--report=false"],
             &["rimz", "claude", "fix", "--bg"],
         ] {
             assert_eq!(
@@ -1981,7 +2045,7 @@ mod parse {
             (&["rimz", "--existing"], "rimz agents list"),
             (&["rimz", "--isolation", "scoped"], "rimz agents list"),
             (&["rimz", "-p", "--max-turns", "3"], "rimz agents list"),
-            (&["rimz", "--detach"], "rimz agents list"),
+            (&["rimz", "--report"], "rimz agents list"),
         ] {
             let args = parse_agents(argv);
             let refusal = launch_refusal(&args.launch, args.all, args.json)

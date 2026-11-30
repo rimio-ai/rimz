@@ -1237,6 +1237,7 @@ impl ResumeCandidate {
                 lane,
                 launch_depth: None,
                 launched_by: None,
+                report_to: crate::agents::ReportTo::Launcher,
                 isolation: None,
                 checkout: None,
                 add_dirs: Vec::new(),

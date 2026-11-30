@@ -171,9 +171,9 @@ fn only_agent_booked_one_off_launch_commands_are_bookings() {
             }),
         ),
         (
-            "detached",
+            "one-task",
             config(launching(
-                &["rimz", "agents", "coder", "--detach", "go"],
+                &["rimz", "agents", "coder", "--stay", "false", "go"],
                 &root,
             )),
         ),
@@ -305,9 +305,9 @@ fn only_agent_booked_one_off_launch_commands_are_bookings() {
         named,
         [
             ("booked", None, false),
-            ("detached", None, false),
             ("invalid-action", Some("invalid: invalid-action"), false),
             ("invalid-trigger", Some("invalid: invalid-trigger"), false),
+            ("one-task", None, false),
             ("room-condition", None, false),
             ("room-timed", None, true),
             ("timed", None, true),
@@ -1183,7 +1183,7 @@ fn a_fire_ends_with_the_rows_carrying_its_id() {
     let ended = |fire: &FireMark, rows: &[AgentState]| {
         let (tasks, readings) = fired(
             "lang",
-            launching(&["rimz", "agents", "coder", "--detach", "go"], &root),
+            launching(&["rimz", "agents", "coder", "go"], &root),
             fire,
         );
         let records = RoomRecords {
