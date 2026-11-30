@@ -141,21 +141,39 @@ fn a_resume_past_a_caught_failure_hands_the_saved_failure_back() {
 }
 
 #[test]
-fn a_resume_past_a_null_in_a_pipeline_keeps_the_null() {
+fn a_resume_past_a_caught_failure_in_a_pipeline_replays_the_same_calls() {
     let h = Harness::new();
     h.start(script(
-        "const lanes = await pipeline(['x', 'y'], lane => agent({ profile: lane, prompt: lane }))\n\
+        "let first\n\
+         try { await pipeline(['x', 'y'], lane => agent({ profile: lane, prompt: lane })) }\n\
+         catch (e) { first = [e.step, e.cause] }\n\
          const last = await agent({ profile: 'z', prompt: 'z' })\n\
-         return [lanes.map(lane => lane && lane.report), last.report]",
+         return [first, last.report]",
     ));
     die(&h, "L1");
+    assert!(
+        h.fake.live().iter().any(|launch| launch.id == "L2"),
+        "lane y finishes before pipeline throws"
+    );
+    assert_eq!(
+        h.record().open.keys().copied().collect::<Vec<_>>(),
+        [2],
+        "call 3 does not start while lane y is still open"
+    );
     h.fake.end("L2", completed("y done"));
     h.advance();
     die(&h, "L3");
     assert_eq!(h.failed().1, Some(3));
     resumed(&h);
+    let live: Vec<String> = h
+        .fake
+        .live()
+        .into_iter()
+        .map(|launch| launch.object["profile"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(live, ["z"], "replayed pipeline calls keep their answers");
     drive(&h, world);
-    assert_eq!(h.done(), json!([[null, "y done"], "L4 done"]));
+    assert_eq!(h.done(), json!([[1, "died"], "L4 done"]));
 }
 
 #[test]

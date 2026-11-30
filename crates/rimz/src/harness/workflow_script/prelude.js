@@ -151,26 +151,46 @@
   delete globalThis.WeakMap
   delete globalThis.WeakSet
 
+  const NativePromise = Promise
+  const nativeResolve = NativePromise.resolve
+  const nativeReject = NativePromise.reject
+  const nativeAll = NativePromise.all
+  const { then } = NativePromise.prototype
+  const NativeArray = Array
+  const { from: arrayFrom, isArray } = NativeArray
+
   const settle = async task => {
     try {
-      return await task()
-    } catch {
-      return null
+      return { ok: true, value: await task() }
+    } catch (error) {
+      return { ok: false, error }
     }
   }
-  globalThis.pipeline = (items, ...stages) => Promise.all(Array.from(items, (item, index) =>
-    settle(async () => {
+  const runAll = async promises => {
+    const settled = await apply(nativeAll, NativePromise, [promises])
+    const values = []
+    for (let index = 0; index < settled.length; index++) {
+      if (!settled[index].ok) throw settled[index].error
+      values[index] = settled[index].value
+    }
+    return values
+  }
+  globalThis.pipeline = (items, ...stages) => runAll(apply(arrayFrom, NativeArray, [
+    items,
+    (item, index) => settle(async () => {
       let value = item
-      for (const stage of stages) value = await stage(value, item, index)
+      for (let stage = 0; stage < stages.length; stage++) {
+        value = await stages[stage](value, item, index)
+      }
       return value
-    })))
-  globalThis.parallel = tasks => Promise.all(Array.from(tasks, settle))
+    }),
+  ]))
+  globalThis.parallel = tasks => runAll(apply(arrayFrom, NativeArray, [tasks, settle]))
 
   // `cases` decides on `watch` and `reads` alone, so a case reads true just when a watch would
   // fire on it. Its own checks throw before any call, worded as `ms` and `reads` word theirs.
   // Each body has its own, over the `watch` and `now` its calls are made through.
   const { ms, reads } = globalThis
-  const { isArray } = Array
   const { slice } = String.prototype
   const { ceil } = Math
   const failCases = sentence => fail('`cases`: ' + sentence)
@@ -287,10 +307,6 @@
       if (kept && winner(read.readings) === index) return { outcome, readings: read.readings }
     }
   }
-  const NativePromise = Promise
-  const nativeResolve = NativePromise.resolve
-  const nativeReject = NativePromise.reject
-  const { then } = NativePromise.prototype
   const link = (promise, settled, failed) => { apply(then, promise, [settled, failed]) }
   const invoke = fn => {
     try {

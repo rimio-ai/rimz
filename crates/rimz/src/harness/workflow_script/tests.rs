@@ -937,39 +937,197 @@ fn a_second_replay_makes_the_same_calls_with_the_same_numbers() {
 }
 
 #[test]
-fn pipeline_leaves_null_for_a_failed_lane_and_the_others_go_on() {
-    let replay = answered(
+fn pipeline_waits_for_every_lane_to_settle_then_throws_the_first_failure_in_item_order() {
+    let ok_a = result(json!({"code": 0, "stdout": "a ok", "output": "/tmp/a"}));
+    let ok_b = result(json!({"code": 0, "stdout": "b ok", "output": "/tmp/b"}));
+    let ok_c = result(json!({"code": 0, "stdout": "c ok", "output": "/tmp/c"}));
+    let agent_a = result(json!({"report": "a", "handle": "opus"}));
+    let agent_b = result(json!({"report": "b", "handle": "opus-2"}));
+    let agent_c = result(json!({"report": "c", "handle": "opus-3"}));
+
+    let clean = answered(
         LANES,
         vec![
-            result(json!({"report": "a", "handle": "opus"})),
-            Outcome::Failure(pass_failure(Cause::Died, "gone".to_owned(), None)),
-            result(json!({"report": "c", "handle": "opus-3"})),
-            result(json!({"code": 0, "stdout": "a ok", "output": "/tmp/a"})),
-            result(json!({"code": 0, "stdout": "c ok", "output": "/tmp/c"})),
+            agent_a.clone(),
+            agent_b,
+            agent_c.clone(),
+            ok_a.clone(),
+            ok_b,
+            ok_c.clone(),
         ],
     );
+    let died = pass_failure(Cause::Died, "gone".to_owned(), None);
+    let pending = answered(
+        LANES,
+        vec![
+            agent_a.clone(),
+            Outcome::Failure(died.clone()),
+            agent_c.clone(),
+            ok_a.clone(),
+        ],
+    );
+    let failed = answered(
+        LANES,
+        vec![agent_a, Outcome::Failure(died.clone()), agent_c, ok_a, ok_c],
+    );
+
+    let three = "return await pipeline(['a', 'b', 'c'], lane => shell({ command: lane }))";
+    let calls = answered(three, Vec::new()).calls;
+    let line = |index: usize, outcome: Outcome| Line {
+        number: calls[index].number,
+        block: calls[index].block,
+        digest: calls[index].digest.clone(),
+        outcome,
+    };
+    let text = script(three);
+    let out_of_order_pending_log = Log::Recorded(vec![
+        line(2, exit(3)),
+        line(0, result(json!({"code": 0, "stdout": "a", "output": "/a"}))),
+    ]);
+    let out_of_order_pending =
+        replay(&pass(&text, &out_of_order_pending_log)).expect("script loads");
+    let out_of_order_done_log = Log::Recorded(vec![
+        line(2, exit(3)),
+        line(0, result(json!({"code": 0, "stdout": "a", "output": "/a"}))),
+        line(1, exit(2)),
+    ]);
+    let out_of_order_done = replay(&pass(&text, &out_of_order_done_log)).expect("script loads");
+
+    let script_throw = "return await pipeline(['a', 'b'], lane => { if (lane === 'a') throw new Error('bad lane'); return shell({ command: lane }) })";
+    let throw_pending = answered(script_throw, Vec::new());
+    let throw_done = answered(
+        script_throw,
+        vec![result(json!({"code": 0, "stdout": "b", "output": "/b"}))],
+    );
+
+    let undef_caught = ran(
+        "try { await pipeline(['a', 'b'], lane => { if (lane === 'b') throw undefined; return lane }) } catch (e) { return ['caught', e === undefined] }",
+    );
+    let undef_uncaught = ran(
+        "return await pipeline(['a', 'b'], lane => { if (lane === 'b') throw undefined; return lane })",
+    );
+
+    let Outcome::Failure(exit_two) = exit(2) else {
+        unreachable!("exit builds a failure");
+    };
     assert_eq!(
-        replay.end,
-        returned(json!([
-            {"code": 0, "stdout": "a ok", "output": "/tmp/a"},
-            null,
-            {"code": 0, "stdout": "c ok", "output": "/tmp/c"},
-        ]))
+        (
+            clean.end,
+            (pending.end, pending.open),
+            (failed.calls.len(), failed.end),
+            (out_of_order_pending.end, out_of_order_pending.open),
+            (out_of_order_done.calls.len(), out_of_order_done.end),
+            (throw_pending.end, throw_pending.open),
+            throw_done.end,
+            undef_caught,
+            undef_uncaught,
+        ),
+        (
+            returned(json!([
+                {"code": 0, "stdout": "a ok", "output": "/tmp/a"},
+                {"code": 0, "stdout": "b ok", "output": "/tmp/b"},
+                {"code": 0, "stdout": "c ok", "output": "/tmp/c"},
+            ])),
+            (End::Pending, vec![5]),
+            (
+                5,
+                End::Failed(Failure {
+                    block: Some(BlockName::Agent),
+                    step: Some(2),
+                    ..died
+                }),
+            ),
+            (End::Pending, vec![2]),
+            (
+                3,
+                End::Failed(Failure {
+                    block: Some(BlockName::Shell),
+                    step: Some(2),
+                    ..exit_two
+                }),
+            ),
+            (End::Pending, vec![1]),
+            End::Threw("bad lane (workflow.js:2)".to_owned()),
+            returned(json!(["caught", true])),
+            End::Threw("undefined".to_owned()),
+        )
     );
 }
 
 #[test]
-fn parallel_leaves_null_for_a_failed_task_and_the_others_go_on() {
-    let replay = answered(
-        "return parallel([() => shell({ command: 'a' }), () => shell({ command: 'b' }), () => { throw new Error('no') }])",
-        vec![
-            exit(1),
-            result(json!({"code": 0, "stdout": "b", "output": "/tmp/b"})),
-        ],
+fn parallel_waits_for_every_task_to_settle_then_throws_the_first_failure_in_list_order() {
+    let ok =
+        |name: &str| result(json!({"code": 0, "stdout": name, "output": format!("/tmp/{name}")}));
+    let clean = answered(
+        "return parallel([() => shell({ command: 'a' }), () => shell({ command: 'b' })])",
+        vec![ok("a"), ok("b")],
     );
+
+    let three = "return parallel([() => shell({ command: 'a' }), () => shell({ command: 'b' }), () => shell({ command: 'c' })])";
+    let calls = answered(three, Vec::new()).calls;
+    let line = |index: usize, outcome: Outcome| Line {
+        number: calls[index].number,
+        block: calls[index].block,
+        digest: calls[index].digest.clone(),
+        outcome,
+    };
+    let text = script(three);
+    let pending_log = Log::Recorded(vec![line(2, exit(3)), line(0, ok("a"))]);
+    let pending = replay(&pass(&text, &pending_log)).expect("script loads");
+    let both_failed_log = Log::Recorded(vec![line(2, exit(3)), line(0, ok("a")), line(1, exit(2))]);
+    let both_failed = replay(&pass(&text, &both_failed_log)).expect("script loads");
+
+    let mixed = "return parallel([() => shell({ command: 'a' }), () => { throw new Error('no') }, () => shell({ command: 'c' })])";
+    let mixed_pending = answered(mixed, Vec::new());
+    let mixed_script_throw = answered(mixed, vec![ok("a"), ok("c")]);
+    let mixed_first_wins = answered(mixed, vec![exit(1), ok("c")]);
+
+    let undef_caught = ran(
+        "try { await parallel([() => 'ok', () => { throw undefined }]) } catch (e) { return ['caught', e === undefined] }",
+    );
+    let undef_uncaught = ran("return await parallel([() => 'ok', () => { throw undefined }])");
+
+    let Outcome::Failure(exit_one) = exit(1) else {
+        unreachable!("exit builds a failure");
+    };
+    let Outcome::Failure(exit_two) = exit(2) else {
+        unreachable!("exit builds a failure");
+    };
     assert_eq!(
-        replay.end,
-        returned(json!([null, {"code": 0, "stdout": "b", "output": "/tmp/b"}, null]))
+        (
+            clean.end,
+            (pending.end, pending.open),
+            (both_failed.calls.len(), both_failed.end),
+            (mixed_pending.end, mixed_pending.open),
+            mixed_script_throw.end,
+            mixed_first_wins.end,
+            undef_caught,
+            undef_uncaught,
+        ),
+        (
+            returned(json!([
+                {"code": 0, "stdout": "a", "output": "/tmp/a"},
+                {"code": 0, "stdout": "b", "output": "/tmp/b"},
+            ])),
+            (End::Pending, vec![2]),
+            (
+                3,
+                End::Failed(Failure {
+                    block: Some(BlockName::Shell),
+                    step: Some(2),
+                    ..exit_two
+                }),
+            ),
+            (End::Pending, vec![1, 2]),
+            End::Threw("no (workflow.js:2)".to_owned()),
+            End::Failed(Failure {
+                block: Some(BlockName::Shell),
+                step: Some(1),
+                ..exit_one
+            }),
+            returned(json!(["caught", true])),
+            End::Threw("undefined".to_owned()),
+        )
     );
 }
 
@@ -1186,10 +1344,18 @@ fn a_caught_failure_keeps_its_answer_on_a_resume() {
 }
 
 #[test]
-fn a_null_keeps_its_place_on_a_resume() {
-    let body = "await pipeline(['a'], lane => shell({ command: lane }))\nawait shell({ command: 'b' })\nawait shell({ command: 'c' })";
-    let log = recorded(body, vec![exit(1), result(json!(2))]);
-    assert_eq!(first(body, log, &[3]), Some(3));
+fn a_caught_failure_in_a_pipeline_keeps_its_answer_on_a_resume() {
+    let caught = "try { await pipeline(['a'], lane => shell({ command: lane })) } catch {}\nawait shell({ command: 'b' })\nawait shell({ command: 'c' })";
+    let caught_log = recorded(caught, vec![exit(1), result(json!(2))]);
+    let uncaught = "await pipeline(['a', 'b'], lane => shell({ command: lane }))";
+    let uncaught_log = recorded(uncaught, vec![exit(1), result(json!(2))]);
+    assert_eq!(
+        (
+            first(caught, caught_log, &[3]),
+            first(uncaught, uncaught_log, &[])
+        ),
+        (Some(3), Some(1))
+    );
 }
 
 /// A replay of `body` under small caps: a 300 ms pass and a 16 MiB heap.

@@ -32,10 +32,15 @@ const judge = (name, words, data) => agent({
 
 export default async function () {
   // Each reviewer answers clean, or findings with its list. The three run side by side, and
-  // their answers come back in the order of the lenses. A reviewer that failed leaves a null:
-  // the merge reads the ones that answered, and is told how many were asked.
-  const reviews = await pipeline(LENSES, lens =>
-    judge(lens, ['clean', 'findings'], { base: args.base }))
+  // their answers come back in the order of the lenses. A reviewer that fails is caught so the
+  // merge still reads the ones that answered, and is told how many were asked.
+  const reviews = await pipeline(LENSES, async lens => {
+    try {
+      return await judge(lens, ['clean', 'findings'], { base: args.base })
+    } catch {
+      return null
+    }
+  })
   const read = reviews.filter(Boolean)
   if (read.length === 0) throw new Error('no reviewer answered')
 

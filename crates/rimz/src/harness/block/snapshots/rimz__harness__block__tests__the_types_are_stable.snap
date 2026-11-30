@@ -19,7 +19,8 @@ declare function file(path: string): string;
 /**
  * Runs every item through the stages in turn and gives one result per item, in the order of
  * the items. A stage is called with the result of the stage before it (the item itself, for the
- * first stage), the item, and its index. A stage that throws leaves `null` in its item's place.
+ * first stage), the item, and its index. Waits for every lane to settle, then throws the first
+ * failure in item order.
  */
 declare function pipeline<T>(
   items: T[],
@@ -28,8 +29,8 @@ declare function pipeline<T>(
 ): Promise<any[]>;
 
 /**
- * Calls every task and gives their results in the order of the list. A task that throws leaves
- * `null` in its place.
+ * Calls every task and gives their results in the order of the list. Waits for every task to
+ * settle, then throws the first failure in list order.
  */
 declare function parallel(tasks: (() => unknown)[]): Promise<any[]>;
 
