@@ -8071,6 +8071,10 @@ mcp_call "$RIMZ_TEST_MCP_REFUSAL" /dev/null \
     let mut command = env.rimz();
     command
         .args(crate::common::exec_args(&env, &request))
+        .env(
+            "SHELL",
+            crate::common::write_fake_login_shell(&env, "scoped-schedule-shell", &[]),
+        )
         .env("RIMZ_TEST_BIN", env.rimz_bin())
         .env("RIMZ_TEST_MCP_OUT", &mcp_out)
         .env("RIMZ_TEST_MCP_ERR", &mcp_err)
