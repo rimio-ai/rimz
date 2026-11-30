@@ -32,8 +32,18 @@ pub(super) fn settings_path() -> Result<PathBuf> {
     )
 }
 
-pub(super) fn session_transcript_path(session_id: &str) -> Option<PathBuf> {
-    session_transcript_path_from(copilot_home().as_deref(), session_id)
+pub(super) fn session_transcript_path(
+    session_id: &str,
+    login_env: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    session_transcript_path_from(
+        copilot_home_from(
+            login_env.get("COPILOT_HOME").map(OsStr::new),
+            login_env.get("HOME").map(OsStr::new),
+        )
+        .as_deref(),
+        session_id,
+    )
 }
 
 pub(super) fn validated_transcript_path(path: &Path, session_id: &str) -> Option<PathBuf> {

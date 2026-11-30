@@ -360,7 +360,7 @@ impl crate::agents::capabilities::HookCapability for KiroAdapter {
         &self,
         event_name: &str,
         payload: &Value,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let mut decoded = decode_catalog_hook(KIRO_HOOKS, event_name, None);
         let agent_id = optional_payload_string(payload, &["session_id"]).map(AgentSessionId::from);
@@ -395,7 +395,7 @@ impl crate::agents::capabilities::HookCapability for KiroAdapter {
             decoded.set_final_message(
                 agent_id
                     .as_ref()
-                    .and_then(|id| session::last_reply(id.as_str(), &super::ambient_env())),
+                    .and_then(|id| session::last_reply(id.as_str(), login_env)),
             );
         }
         decoded.attach_lifecycle(observation);

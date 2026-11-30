@@ -320,8 +320,14 @@ pub(super) fn kimi_home_from(
         .or_else(|| home.map(|home| PathBuf::from(home).join(".kimi-code")))
 }
 
-pub(super) fn session_dir(session_id: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-    session_dir_under(&kimi_home(), session_id, cwd)
+pub(super) fn session_dir(
+    session_id: &str,
+    cwd: Option<&Path>,
+    login_env: &std::collections::BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    let home =
+        crate::agents::capabilities::LaunchCapability::config_home(&super::KimiAdapter, login_env)?;
+    session_dir_under(&home, session_id, cwd)
 }
 
 fn session_dir_under(root: &Path, session_id: &str, cwd: Option<&Path>) -> Option<PathBuf> {
@@ -404,8 +410,12 @@ fn session_modified(path: &Path) -> Option<std::time::SystemTime> {
     .max()
 }
 
-pub(super) fn wire_path(session_id: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-    Some(session_dir(session_id, cwd)?.join("agents/main/wire.jsonl"))
+pub(super) fn wire_path(
+    session_id: &str,
+    cwd: Option<&Path>,
+    login_env: &std::collections::BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    Some(session_dir(session_id, cwd, login_env)?.join("agents/main/wire.jsonl"))
 }
 
 pub(super) fn session_wires(main: &Path) -> Vec<PathBuf> {

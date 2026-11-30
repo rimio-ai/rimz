@@ -1377,7 +1377,7 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         &self,
         event_name: &str,
         payload: &Value,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let hook = ClaudeHook::parse(event_name, payload);
         let terminal_tail = matches!(hook, ClaudeHook::Stop(_))
@@ -1460,7 +1460,7 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             let mut observation =
                 build_claude_observation(payload, &hook, signal, agent_id, parent_agent_id);
             enrich_root_registration(&mut observation, &hook, || {
-                oauth_usage::load_account_key(&crate::agents::ambient_env()).ok()
+                oauth_usage::load_account_key(login_env).ok()
             });
             decoded.attach_lifecycle(observation);
         }

@@ -939,7 +939,7 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
         &self,
         event_name: &str,
         payload: &Value,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let parsed: payloads::OpencodeHookPayload = decode_or_default(payload);
         let state_snapshot = matches!(event_name, "client_idle" | "client_running");
@@ -1092,7 +1092,9 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
         observation.on_screen = (parsed.on_screen == Some(true)).then_some(true);
         observation.state_snapshot = state_snapshot.then_some(true);
         observation.transcript_path = optional_payload_string(payload, &["transcript_path"])
-            .or_else(|| database::newest_file().map(|path| path.to_string_lossy().into_owned()));
+            .or_else(|| {
+                database::newest_file(login_env).map(|path| path.to_string_lossy().into_owned())
+            });
         observation.parent_agent_id = parent_agent_id;
         if !state_snapshot {
             observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
@@ -1120,7 +1122,7 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                     .map(Path::new)
                     .filter(|path| path.is_file())
                     .map(Path::to_path_buf)
-                    .or_else(|| database::files().into_iter().next())?;
+                    .or_else(|| database::files(login_env).into_iter().next())?;
                 transcript::last_assistant_message(&path, session_id)
             })
         } else {
@@ -1560,9 +1562,9 @@ impl crate::agents::capabilities::SpendingCapability for OpencodeAdapter {
 
     fn spending_sources(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Vec<crate::agents::spending::SpendingSource> {
-        database::files()
+        database::files(login_env)
             .into_iter()
             .map(crate::agents::spending::SpendingSource::exact)
             .collect()

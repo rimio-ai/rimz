@@ -1401,3 +1401,71 @@ fn awaiting_input_channels_stay_event_specific() {
         ]
     );
 }
+
+#[test]
+fn decode_hook_reads_session_transcript_from_passed_login_env() {
+    let homes = crate::agents::testkit::AccountHomes::new("COPILOT_HOME");
+    let event = |reply| {
+        format!(
+            "{{\"type\":\"assistant.message\",\"timestamp\":\"2026-07-13T15:13:23.939Z\",\"data\":{{\"content\":\"{reply}\"}}}}\n"
+        )
+    };
+    let subagents = include_str!("tests/fixtures/subagents.jsonl");
+    let expected = homes.write_pair(
+        "session-state/sess-1/events.jsonl",
+        &format!(
+            "{}{}",
+            event("ambient reply"),
+            subagents.replace("researcher", "ambient")
+        ),
+        &format!("{}{subagents}", event("named reply")),
+    );
+
+    let decoded = CopilotAdapter
+        .decode_hook(
+            "agentStop",
+            &json!({ "sessionId": "sess-1" }),
+            &homes.named_env,
+        )
+        .unwrap();
+    assert_eq!(
+        decoded
+            .lifecycle()
+            .and_then(|obs| obs.transcript_path.as_deref()),
+        Some(expected.to_string_lossy().as_ref())
+    );
+    assert_eq!(decoded.final_message(), Some("named reply"));
+
+    let parent_id = AgentSessionId::from("sess-1");
+    let child_id = AgentSessionId::from("toolu_alpha");
+    let check = |login_env| {
+        let correlated = CopilotAdapter
+            .correlate_subagent(SubagentCorrelationInput {
+                child_agent_id: &child_id,
+                child_workspace: None,
+                parent_agent_id: &parent_id,
+                parent_workspace: None,
+                parent_transcript_path: None,
+                login_env,
+            })
+            .and_then(|found| found.agent_name);
+        let spawned = CopilotAdapter
+            .spawned_subagents(SubagentSpawnInput {
+                parent_agent_id: &parent_id,
+                parent_transcript_path: None,
+                parent_workspace: None,
+                login_env,
+            })
+            .into_iter()
+            .find(|child| child.child_agent_id == child_id)
+            .and_then(|child| child.agent_name);
+        (correlated, spawned)
+    };
+    assert_eq!(
+        (check(&homes.named_env), check(&BTreeMap::new())),
+        (
+            (Some("researcher".to_owned()), Some("researcher".to_owned())),
+            (None, None),
+        )
+    );
+}

@@ -916,7 +916,7 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
         &self,
         event_name: &str,
         payload: &Value,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let hook = CodexHook::parse(event_name, payload);
         let ask_kind = match &hook {
@@ -957,6 +957,7 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
             payload,
             child_id,
             matches!(hook, CodexHook::Stop(_) | CodexHook::SubagentStop(_)),
+            login_env,
         );
         let questions = match &hook {
             CodexHook::PreToolUse(parsed) => parsed
@@ -1006,6 +1007,7 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
                 agent_id,
                 parent_agent_id,
                 transcript,
+                login_env,
             );
             if (root_identity_event || compact_continuation)
                 && let Some(agent_id) = observation.agent_id.as_ref()
@@ -1020,10 +1022,10 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
                 {
                     Some(SessionOrigin::SideConversation)
                 } else {
-                    session_origin(agent_id.as_str())
+                    session_origin(agent_id.as_str(), login_env)
                 };
                 if compact_continuation {
-                    observation.compacted_from = session_forked_from(agent_id.as_str());
+                    observation.compacted_from = session_forked_from(agent_id.as_str(), login_env);
                 }
             }
             decoded.attach_lifecycle(observation);
@@ -1348,18 +1350,17 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
         process::is_interactive_process(command)
     }
 
-    fn default_launch_model(&self, _login_env: &BTreeMap<String, String>) -> Option<String> {
-        configured_model(&crate::agents::ambient_env())
+    fn default_launch_model(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
+        configured_model(login_env)
     }
 
     fn configured_identity(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> (Option<String>, Option<String>) {
-        let login_env = crate::agents::ambient_env();
         (
-            configured_model(&login_env),
-            configured_reasoning_effort(&login_env),
+            configured_model(login_env),
+            configured_reasoning_effort(login_env),
         )
     }
 
@@ -2350,13 +2351,13 @@ fn map_codex_lifecycle_signal(
     })
 }
 
-fn codex_transcript_path(payload: &Value) -> Option<PathBuf> {
+fn codex_transcript_path(payload: &Value, login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     optional_payload_string(payload, &["transcript_path"])
         .map(PathBuf::from)
         .filter(|path| path.is_file())
         .or_else(|| {
             optional_payload_string(payload, &["session_id"])
-                .and_then(|id| find_session_transcript(&id, &crate::agents::ambient_env()))
+                .and_then(|id| find_session_transcript(&id, login_env))
         })
 }
 
@@ -2365,7 +2366,11 @@ struct CodexChildTranscript {
     validated_header: Option<CodexRolloutHeader>,
 }
 
-fn codex_child_transcript_path(payload: &Value, child_id: &str) -> Option<CodexChildTranscript> {
+fn codex_child_transcript_path(
+    payload: &Value,
+    child_id: &str,
+    login_env: &BTreeMap<String, String>,
+) -> Option<CodexChildTranscript> {
     optional_payload_string(payload, &["agent_transcript_path"])
         .map(PathBuf::from)
         .filter(|path| path.is_file())
@@ -2384,11 +2389,9 @@ fn codex_child_transcript_path(payload: &Value, child_id: &str) -> Option<CodexC
             })
         })
         .or_else(|| {
-            find_session_transcript(child_id, &crate::agents::ambient_env()).map(|path| {
-                CodexChildTranscript {
-                    path,
-                    validated_header: None,
-                }
+            find_session_transcript(child_id, login_env).map(|path| CodexChildTranscript {
+                path,
+                validated_header: None,
             })
         })
 }
@@ -2405,12 +2408,13 @@ fn codex_transcript_observation(
     payload: &Value,
     child_id: Option<&str>,
     detect_turn_death: bool,
+    login_env: &BTreeMap<String, String>,
 ) -> CodexTranscriptObservation {
     let (path, validated_header) = match child_id {
-        Some(child_id) => codex_child_transcript_path(payload, child_id)
+        Some(child_id) => codex_child_transcript_path(payload, child_id, login_env)
             .map(|transcript| (Some(transcript.path), transcript.validated_header))
             .unwrap_or_default(),
-        None => (codex_transcript_path(payload), None),
+        None => (codex_transcript_path(payload, login_env), None),
     };
     let header = child_id.and_then(|child_id| {
         let header = validated_header.or_else(|| path.as_deref().and_then(read_rollout_header))?;
@@ -2502,6 +2506,7 @@ fn build_codex_observation(
     agent_id: Option<crate::ids::AgentSessionId>,
     parent_agent_id: Option<crate::ids::AgentSessionId>,
     transcript: CodexTranscriptObservation,
+    login_env: &BTreeMap<String, String>,
 ) -> AgentLifecycleObservation {
     let header = transcript
         .header
@@ -2560,17 +2565,16 @@ fn build_codex_observation(
     observation.transcript_path = transcript
         .path
         .map(|path| path.to_string_lossy().into_owned());
-    let login_env = crate::agents::ambient_env();
     observation.launch.model = hook
         .hook_model()
         .or_else(|| optional_payload_string(payload, &["model"]))
         .or(usage.model)
-        .or_else(|| is_subagent.then(|| configured_model(&login_env)).flatten());
+        .or_else(|| is_subagent.then(|| configured_model(login_env)).flatten());
     observation.launch.effort = payload_reasoning_effort(payload)
         .or(usage_effort)
         .or_else(|| {
             is_subagent
-                .then(|| configured_reasoning_effort(&login_env))
+                .then(|| configured_reasoning_effort(login_env))
                 .flatten()
         });
     observation.usage.context_window = usage.context_window;

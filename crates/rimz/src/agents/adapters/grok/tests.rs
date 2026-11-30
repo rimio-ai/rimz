@@ -831,3 +831,25 @@ fn tool_failures_do_not_contribute_turn_errors() {
         .is_none()
     );
 }
+
+#[test]
+fn decode_hook_reads_transcript_paths_from_passed_login_env() {
+    let homes = crate::agents::testkit::AccountHomes::new("GROK_HOME");
+    let named_file = homes.write_pair("sessions/project/sess-1/updates.jsonl", "", "");
+    let expected = named_file.canonicalize().unwrap();
+
+    for payload in [
+        json!({ "sessionId": "sess-1", "source": "new", "transcriptPath": named_file }),
+        json!({ "sessionId": "sess-1", "source": "new" }),
+    ] {
+        let decoded = GrokAdapter
+            .decode_hook("SessionStart", &payload, &homes.named_env)
+            .unwrap();
+        assert_eq!(
+            decoded
+                .lifecycle()
+                .and_then(|obs| obs.transcript_path.as_deref()),
+            Some(expected.to_string_lossy().as_ref())
+        );
+    }
+}

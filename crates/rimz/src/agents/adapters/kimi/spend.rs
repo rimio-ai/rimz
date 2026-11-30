@@ -150,8 +150,8 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-pub(super) fn configured_model() -> Option<String> {
-    let path = super::install::config_path().ok()?;
+pub(super) fn configured_model(login_env: &BTreeMap<String, String>) -> Option<String> {
+    let path = super::install::config_path_in(login_env)?;
     configured_model_at(&path)
 }
 

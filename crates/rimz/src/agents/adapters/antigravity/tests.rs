@@ -9616,3 +9616,43 @@ fn configure_sandbox_settings_adds_git_common_dir_read_rule_at_every_isolation()
         .collect();
     assert_eq!(actual_by_isolation, expected_by_isolation);
 }
+
+#[test]
+fn decode_hook_reads_antigravity_home_from_passed_login_env() {
+    let homes = crate::agents::testkit::AccountHomes::new("RIMZ_ANTIGRAVITY_HOME");
+    let id = "11111111-1111-4111-8111-111111111111";
+    let step = |prompt| {
+        format!(
+            "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"2026-11-24T15:45:46Z\",\"content\":\"<USER_REQUEST>\\n{prompt}\\n</USER_REQUEST>\"}}\n"
+        )
+    };
+    write_transcript_named(
+        &homes.ambient,
+        id,
+        "transcript_full.jsonl",
+        &step("ambient prompt"),
+    );
+    let named_path = write_transcript_named(
+        &homes.named,
+        id,
+        "transcript_full.jsonl",
+        &step("named prompt"),
+    );
+
+    let decoded = AntigravityAdapter
+        .decode_hook(
+            "PreInvocation",
+            &json!({
+                "conversationId": id,
+                "workspacePaths": ["/workspace/project"],
+                "invocationNum": 0,
+                "transcriptPath": named_path,
+            }),
+            &homes.named_env,
+        )
+        .unwrap();
+    assert_eq!(
+        decoded.lifecycle().and_then(|obs| obs.prompt.as_deref()),
+        Some("named prompt")
+    );
+}

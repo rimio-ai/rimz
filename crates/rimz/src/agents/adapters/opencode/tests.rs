@@ -1887,3 +1887,37 @@ fn plugin_source_pins_rimz_wire_contract() {
         );
     }
 }
+
+#[test]
+fn decode_hook_reads_database_from_passed_login_env() {
+    let homes = crate::agents::testkit::AccountHomes::new("RIMZ_OPENCODE_DATA_DIR");
+    for (home, reply) in [
+        (&homes.ambient, "ambient reply"),
+        (&homes.named, "named reply"),
+    ] {
+        crate::testkit::opencode::OpenCodeDb::new(&home.join("opencode.db"), false, false).message(
+            "msg-1",
+            "ses_1",
+            "assistant",
+            1_780_590_150_000,
+            &format!(
+                r#"{{"time":{{"created":1780590150000,"completed":1780590151000}},"finish":"stop","content":[{{"type":"text","text":"{reply}"}}]}}"#
+            ),
+        );
+    }
+
+    let decoded = OpencodeAdapter
+        .decode_hook(
+            "session_idle",
+            &json!({ "session_id": "ses_1" }),
+            &homes.named_env,
+        )
+        .unwrap();
+    assert_eq!(
+        decoded
+            .lifecycle()
+            .and_then(|obs| obs.transcript_path.as_deref()),
+        Some(homes.named.join("opencode.db").to_string_lossy().as_ref())
+    );
+    assert_eq!(decoded.final_message(), Some("named reply"));
+}

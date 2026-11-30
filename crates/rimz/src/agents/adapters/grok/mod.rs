@@ -407,7 +407,7 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
         &self,
         event_name: &str,
         payload: &Value,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let canonical = canonical_event_name(event_name);
         let parsed: payloads::HookPayload = decode_or_default(payload);
@@ -486,13 +486,12 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             })
             .flatten();
         observation.transcript_path = root_id.as_deref().and_then(|session_id| {
-            let ambient = crate::agents::ambient_env();
             parsed
                 .transcript_path
                 .as_deref()
-                .and_then(|path| paths::validate_transcript(Path::new(path), session_id, &ambient))
+                .and_then(|path| paths::validate_transcript(Path::new(path), session_id, login_env))
                 .or_else(|| {
-                    paths::transcript_for_session(session_id, self.transcript_files(&ambient))
+                    paths::transcript_for_session(session_id, self.transcript_files(login_env))
                 })
                 .map(|path| path.to_string_lossy().into_owned())
         });
