@@ -786,12 +786,12 @@ fn terminal_turn_error(
 /// How a turn came to rest when the lifecycle state machine never saw its end,
 /// or `None` when no marker applies. Reads `AgentContext::resting_marker`
 /// (`NativeWait` at `wait_observed_at` when `settle` is absent or earlier than
-/// it, otherwise the stored `settle`): the marker must
-/// postdate the agent's `last_activity`, and the row's status must admit the
-/// outcome: only a `running` row can complete, propose a plan, or open a
-/// native wait, while an interruption also settles a `waiting` row whose
-/// native ask Esc cancelled. A turn-ending error releases waiting asks
-/// separately through [`AgentTurnError::ended_turn`], not a settle outcome.
+/// it, otherwise the stored `settle`): the marker must postdate the agent's
+/// `last_activity`, and the row's status must admit the outcome: only a
+/// `running` row can complete, propose a plan, or open a native wait, while an
+/// interruption also settles a `waiting` row whose native ask Esc cancelled. A
+/// turn-ending error releases waiting asks separately through
+/// [`AgentTurnError::ended_turn`], not a settle outcome.
 ///
 /// Self-clearing: any newer hook event advances `last_activity` past the marker
 /// and drops the row back to its lifecycle status. A RimZ-derived projection
