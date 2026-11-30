@@ -710,7 +710,7 @@ impl SidebarSnapshot {
                 .chain(pipeline.stage_started_at)
                 .fold(owner.last_activity, std::cmp::max);
             let age = self.now.duration_since(latest).as_secs();
-            if age < i64::from(windows.stalled_after_secs) {
+            if age < i64::from(windows.stage_stalled_after_secs) {
                 continue;
             }
             let owner_id = owner.id.clone();

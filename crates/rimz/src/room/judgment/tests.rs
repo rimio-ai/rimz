@@ -81,11 +81,11 @@ fn judgment_retains_each_ignored_key_binding() {
 }
 
 #[test]
-fn judgment_warns_only_when_stall_nudge_is_shadowed() {
+fn judgment_never_warns_about_stall_nudge_shadowing() {
     let root = tempfile::tempdir().unwrap();
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let warnings =
-        [(false, 3_300), (true, 3_299), (true, 3_300), (true, 3_301)].map(|(enabled, window)| {
+        [(false, 3_300), (true, 3_299), (true, 3_300), (true, 7_200)].map(|(enabled, window)| {
             let mut machine = MachineConfig::default();
             machine.harness.stall_nudge = enabled;
             machine.agents.attention =
@@ -99,13 +99,7 @@ fn judgment_warns_only_when_stall_nudge_is_shadowed() {
                 .map(|entry| entry.message)
                 .collect::<Vec<_>>()
         });
-    assert_eq!(warnings.each_ref().map(Vec::len), [0, 0, 1, 1]);
-    for (message, value) in warnings[2..].iter().zip(["3300", "3301"]) {
-        let message = &message[0];
-        for text in [value, "55m", "below 3300", "off"] {
-            assert!(message.contains(text), "{message}");
-        }
-    }
+    assert_eq!(warnings.each_ref().map(Vec::len), [0, 0, 0, 0]);
 }
 
 #[test]

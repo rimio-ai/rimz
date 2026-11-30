@@ -133,6 +133,8 @@ fn row_entry(row: &SidebarRow) -> GroupEntry<'_> {
 pub(super) struct AttentionWindows {
     /// Silent-`running` → actionable `!` projection window (`stalled_after_secs`).
     pub stalled_after_secs: u32,
+    /// Unfinished resting team stage → actionable `!` projection window (`stage_stalled_after_secs`).
+    pub stage_stalled_after_secs: u32,
     /// Running turn with no model request → actionable `?` window (`no_request_after_secs`).
     pub no_request_after_secs: u32,
     /// Identical-tool run length that projects a running row to `!`.
@@ -155,6 +157,7 @@ impl AttentionWindows {
             .max(inactive_after_secs.saturating_add(1));
         Self {
             stalled_after_secs: config.stalled_after_secs.get(),
+            stage_stalled_after_secs: config.stage_stalled_after_secs.get(),
             no_request_after_secs: config.no_request_after_secs.get(),
             tool_repeat_attention_after: config.tool_repeat_attention_after.get(),
             inactive_after_secs,
@@ -394,6 +397,7 @@ mod tests {
             now(),
             AttentionWindows {
                 stalled_after_secs: 1,
+                stage_stalled_after_secs: 1,
                 no_request_after_secs: 60,
                 tool_repeat_attention_after: 20,
                 inactive_after_secs: 3_600,
@@ -409,6 +413,7 @@ mod tests {
             now(),
             AttentionWindows {
                 stalled_after_secs: 1,
+                stage_stalled_after_secs: 1,
                 no_request_after_secs: 60,
                 tool_repeat_attention_after: 20,
                 inactive_after_secs: 1_200,
@@ -427,6 +432,7 @@ mod tests {
             now(),
             AttentionWindows {
                 stalled_after_secs: 1,
+                stage_stalled_after_secs: 1,
                 no_request_after_secs: 60,
                 tool_repeat_attention_after: 20,
                 inactive_after_secs: 3_600,
@@ -440,6 +446,7 @@ mod tests {
             now(),
             AttentionWindows {
                 stalled_after_secs: 1,
+                stage_stalled_after_secs: 1,
                 no_request_after_secs: 60,
                 tool_repeat_attention_after: 20,
                 inactive_after_secs: 3_600,
@@ -453,6 +460,7 @@ mod tests {
     fn process_rows_cool_and_archive_at_strict_window_boundaries() {
         let windows = AttentionWindows {
             stalled_after_secs: 1,
+            stage_stalled_after_secs: 1,
             no_request_after_secs: 60,
             tool_repeat_attention_after: 20,
             inactive_after_secs: 3_600,
@@ -479,6 +487,7 @@ mod tests {
     fn archive_window_is_threshold_driven_and_strict() {
         let windows = AttentionWindows {
             stalled_after_secs: 1,
+            stage_stalled_after_secs: 1,
             no_request_after_secs: 60,
             tool_repeat_attention_after: 20,
             inactive_after_secs: 3_600,
@@ -502,6 +511,7 @@ mod tests {
     fn stamp_attention_records_score() {
         let windows = AttentionWindows {
             stalled_after_secs: 1,
+            stage_stalled_after_secs: 1,
             no_request_after_secs: 60,
             tool_repeat_attention_after: 20,
             inactive_after_secs: 3_600,

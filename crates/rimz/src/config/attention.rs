@@ -16,6 +16,11 @@ const DEFAULT_ARCHIVE_AFTER_SECS: u32 = 24 * 60 * 60;
 /// overrides this for the live sidebar projection.
 const DEFAULT_STALL_AFTER_SECS: u32 = 15 * 60;
 
+/// Default window before an unfinished resting team stage with no member
+/// activity or stage flip is marked stalled and nudged. The per-machine
+/// `[agents.attention] stage_stalled_after_secs` setting overrides this.
+const DEFAULT_STAGE_STALL_AFTER_SECS: u32 = 20 * 60;
+
 /// Default window before a `running` agent whose turn has sent no model request is
 /// treated as held in its pane. The per-machine `[agents.attention] no_request_after_secs`
 /// setting overrides this for the live sidebar projection.
@@ -42,8 +47,10 @@ pub struct AttentionConfig {
     pub active_grace_secs: NonZeroU32,
     /// Seconds a `running` agent may record no completed tool or turn activity
     /// before the sidebar projects it to the actionable `!` attention bucket.
-    /// Also bounds an unfinished resting stage since its latest member activity or stage start.
     pub stalled_after_secs: NonZeroU32,
+    /// Seconds an unfinished resting team stage may go without member activity or a stage flip
+    /// before the sidebar marks its owner stalled.
+    pub stage_stalled_after_secs: NonZeroU32,
     /// Seconds a `running` agent's turn may go without a model request, on a provider that
     /// records request starts, before the sidebar projects it to the actionable `?` bucket.
     pub no_request_after_secs: NonZeroU32,
@@ -82,6 +89,8 @@ impl Default for AttentionConfig {
                 .expect("non-zero default active-time grace"),
             stalled_after_secs: NonZeroU32::new(DEFAULT_STALL_AFTER_SECS)
                 .expect("non-zero default stall window"),
+            stage_stalled_after_secs: NonZeroU32::new(DEFAULT_STAGE_STALL_AFTER_SECS)
+                .expect("non-zero default stage stall window"),
             no_request_after_secs: NonZeroU32::new(DEFAULT_NO_REQUEST_AFTER_SECS)
                 .expect("non-zero default no-request window"),
             tool_repeat_warn_after: NonZeroU32::new(DEFAULT_TOOL_REPEAT_WARN_AFTER)

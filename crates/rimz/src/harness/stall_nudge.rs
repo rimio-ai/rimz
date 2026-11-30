@@ -32,25 +32,6 @@ struct FireRecord {
     fired_for: Timestamp,
 }
 
-const NUDGE_AFTER_SECS: i64 = 55 * 60;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Decision {
-    Off,
-    On,
-    Shadowed,
-}
-
-pub(crate) fn decision(config: &MachineConfig) -> Decision {
-    if !config.harness.stall_nudge {
-        return Decision::Off;
-    }
-    if i64::from(config.agents.attention.stalled_after_secs.get()) >= NUDGE_AFTER_SECS {
-        return Decision::Shadowed;
-    }
-    Decision::On
-}
-
 pub(crate) fn nudge_stalled_teams(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
@@ -76,16 +57,13 @@ fn nudge_stalled_teams_with(
     teams: &TeamsConfig,
     mut spawn: impl FnMut(&StallNudgeRequest) -> bool,
 ) {
-    if decision(config) != Decision::On {
+    if !config.harness.stall_nudge {
         return;
     }
     for group in snapshot.worktree_groups.iter() {
         let Some(stalled_since) = group.stalled_since else {
             continue;
         };
-        if snapshot.now.duration_since(stalled_since).as_secs() < NUDGE_AFTER_SECS {
-            continue;
-        }
         let Some(pipeline) = group.pipeline.as_ref() else {
             continue;
         };
