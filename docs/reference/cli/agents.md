@@ -847,7 +847,7 @@ error: 3 agents selected; stop acts on more than one only with --all:
 
 `refresh` never asks: a selection refreshes every agent in it, and `refresh --all --filter QUERY` reads the query over the whole room instead of the current lane.
 
-Each command reads every selected agent again just before it acts on it. An address that now names another agent than the one selected, or an agent that has ended, prints `error <address>: <reason>` and is skipped; the rest still run. The command prints one receipt line per agent and exits `1` when any failed. A `restart` receipt starts with the selected address, since a fresh restart names its new handle alone: `@seat-parent: restarted fresh as @quick-river — no recorded conversation`. `wait` waits on the selected addresses as on references typed in that order.
+Each command reads every selected agent again just before it acts on it. An address that now names another agent than the one selected, or an agent that has ended, prints `error <address>: <reason>` and is skipped; the rest still run. The command prints one receipt line per agent and exits `1` when any failed. A `restart` receipt starts with the selected address: `@seat-parent: restarted @seat-parent fresh — no recorded conversation`. `wait` waits on the selected addresses as on references typed in that order.
 
 #### `show` / `inspect`
 
