@@ -164,3 +164,34 @@ fn parse_capability(name: &str) -> std::result::Result<Capability, String> {
         format!("expected one of {}", names.join(", "))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_console_block_matches_rimz_mcp_tools_output() {
+        let doc = include_str!("../../../../docs/reference/cli/mcp.md");
+        let marker = "```console\n$ rimz mcp tools\n";
+        let start = doc
+            .find(marker)
+            .expect("docs/reference/cli/mcp.md carries a `$ rimz mcp tools` console block")
+            + marker.len();
+        let end = doc[start..]
+            .find("\n```")
+            .expect("`$ rimz mcp tools` console block closes with a fence");
+        let published = &doc[start..start + end];
+
+        let tools: Vec<&Tool> = tools_for(&[]).collect();
+        let mut out = anstream::StripStream::new(Vec::new());
+        render_tools(&tools, &Wording::built_in(), &mut out).expect("render tools");
+        let rendered = String::from_utf8(out.into_inner()).expect("utf-8 output");
+        let rendered = rendered.trim_end_matches('\n');
+
+        assert_eq!(
+            published, rendered,
+            "the `$ rimz mcp tools` console block in docs/reference/cli/mcp.md drifted; \
+             recapture it with `RIMZ_HOME=$(mktemp -d) cargo run -p rimz --bin rimz -- mcp tools`"
+        );
+    }
+}
