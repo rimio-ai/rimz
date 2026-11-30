@@ -54,6 +54,7 @@ pub(super) fn project_display_status(
             source_agent,
             source_agent.or_else(|| index.launched(&key)),
             &mut agent.status,
+            &mut agent.stalled,
             &mut agent.phase,
             &mut agent.turn_error_label,
             &mut agent.overlay_raised_at,

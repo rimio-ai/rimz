@@ -513,6 +513,10 @@ pub struct CardScript {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentCard {
     pub status: AgentStatus,
+    /// Projected `Failed` by the stall rung of `walk_rungs`; false for spent login (`Paused`),
+    /// the stuck-stage overlay, and every earlier rung.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stalled: bool,
     /// The visible native or raised ask's summary; native asks omit it during automatic review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_detail: Option<String>,
@@ -728,6 +732,7 @@ impl Default for AgentCard {
     fn default() -> Self {
         Self {
             status: AgentStatus::Idle,
+            stalled: false,
             ask_detail: None,
             extra_questions: 0,
             queued_asks: Vec::new(),
@@ -1108,6 +1113,7 @@ impl AgentCard {
                 .is_some_and(|used| used > 0);
         Self {
             status,
+            stalled: false,
             ask_detail,
             extra_questions,
             queued_asks: agent.queued_asks.clone(),

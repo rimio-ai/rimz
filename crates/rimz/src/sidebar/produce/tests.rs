@@ -771,15 +771,27 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
         .iter()
         .find(|entry| entry.id == "cursor-child")
         .expect("launched child nested under parent");
-    let spawner_stall = unnoticed_stall(&run, &during_wait.agents, at_wait, stall_u32, |_| {
-        Continuation::Off
-    })
+    let spawner_stall = unnoticed_stall(
+        &run,
+        &during_wait.agents,
+        &crate::agents::ParkDemotion::default(),
+        at_wait,
+        stall_u32,
+        60,
+        |_| Continuation::Off,
+    )
     .is_some();
     let mut helper_before = vec![parent.clone(), child.clone()];
     crate::store::agent_context::attach_rest_certificates(&rig.runtime, helper_before.iter_mut());
-    let helper_stall = unnoticed_stall(&run, &helper_before, at_wait, stall_u32, |_| {
-        Continuation::Off
-    })
+    let helper_stall = unnoticed_stall(
+        &run,
+        &helper_before,
+        &crate::agents::ParkDemotion::default(),
+        at_wait,
+        stall_u32,
+        60,
+        |_| Continuation::Off,
+    )
     .is_some();
     assert_eq!(
         (
@@ -822,14 +834,26 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
     crate::store::agent_context::attach_rest_certificates(&rig.runtime, helper_after.iter_mut());
     assert!(
         helper_after[1]
-            .silent_child_for(at_answer, stall_u32)
+            .silent_child_for(
+                &helper_after,
+                &crate::agents::ParkDemotion::default(),
+                at_answer,
+                stall_u32,
+                60,
+            )
             .is_none(),
         "child is no longer silent right after its watched wait ended"
     );
     assert!(
-        unnoticed_stall(&run, &helper_after, at_answer, stall_u32, |_| {
-            Continuation::Off
-        })
+        unnoticed_stall(
+            &run,
+            &helper_after,
+            &crate::agents::ParkDemotion::default(),
+            at_answer,
+            stall_u32,
+            60,
+            |_| Continuation::Off,
+        )
         .is_none(),
         "detached stall-notice helper queues no SubagentStalled after the release"
     );
@@ -852,8 +876,10 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
         unnoticed_stall(
             &run,
             &helper_after,
+            &crate::agents::ParkDemotion::default(),
             at_answer + Duration::from_secs(stall),
             stall_u32,
+            60,
             |_| Continuation::Off,
         )
         .is_some(),
@@ -921,9 +947,15 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
         (AgentStatus::Running, false)
     );
     assert!(
-        unnoticed_stall(&run, &during_miss.agents, t2, stall_u32, |_| {
-            Continuation::Off
-        })
+        unnoticed_stall(
+            &run,
+            &during_miss.agents,
+            &crate::agents::ParkDemotion::default(),
+            t2,
+            stall_u32,
+            60,
+            |_| Continuation::Off,
+        )
         .is_none(),
         "false release restarts the silence clock on the missed pass"
     );
@@ -943,8 +975,10 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
     let spawner_stall = unnoticed_stall(
         &run,
         &rediscovered.agents,
+        &crate::agents::ParkDemotion::default(),
         after_false_release_window,
         stall_u32,
+        60,
         |_| Continuation::Off,
     )
     .is_some();
@@ -953,8 +987,10 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
     let helper_stall = unnoticed_stall(
         &run,
         &helper_agents,
+        &crate::agents::ParkDemotion::default(),
         after_false_release_window,
         stall_u32,
+        60,
         |_| Continuation::Off,
     )
     .is_some();

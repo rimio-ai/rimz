@@ -473,6 +473,7 @@ pub(super) fn refresh_heavy_lanes(
                 runs,
                 &base.agents,
                 runtime,
+                &capacities,
                 base.now,
                 config,
                 store.as_ref(),

@@ -66,10 +66,11 @@ fn silent_child_includes_a_prompted_launch_that_never_started() {
     child.prompt = Some("gate the release".to_owned());
     child.turn_started_at = Some(child.last_activity);
     let now = Timestamp::from_second(2_800).unwrap();
-    assert_eq!(child.silent_child_for(now, 1_801), None);
+    let demotion = ParkDemotion::default();
+    assert_eq!(child.silent_child_for(&[], &demotion, now, 1_801, 60), None);
     assert_eq!(
-        child.silent_child_for(now, 1_800),
-        Some((1_800, ChildStall::NeverStarted))
+        child.silent_child_for(&[], &demotion, now, 1_800, 60),
+        Some(ChildSilence::Stalled(1_800, ChildStall::NeverStarted))
     );
 }
 
@@ -80,6 +81,7 @@ fn silent_child_excludes_rested_unprompted_and_nonworking_children() {
     child.launch_depth = Some(1);
     child.prompt = Some("gate the release".to_owned());
     let now = Timestamp::from_second(2_800).unwrap();
+    let demotion = ParkDemotion::default();
     for change in 0..10 {
         let mut child = child.clone();
         match change {
@@ -118,18 +120,18 @@ fn silent_child_excludes_rested_unprompted_and_nonworking_children() {
             }
         }
         assert_eq!(
-            child.silent_child_for(now, 1_800),
+            child.silent_child_for(&[], &demotion, now, 1_800, 60),
             None,
             "condition {change}"
         );
     }
     child.status = AgentStatus::Running;
     assert_eq!(
-        child.silent_child_for(now, 1_800),
-        Some((1_800, ChildStall::MidTurn))
+        child.silent_child_for(&[], &demotion, now, 1_800, 60),
+        Some(ChildSilence::Stalled(1_800, ChildStall::MidTurn))
     );
     child.context = Some(context_error(TurnErrorClass::Failed, 1_010));
-    assert_eq!(child.silent_child_for(now, 1_800), None);
+    assert_eq!(child.silent_child_for(&[], &demotion, now, 1_800, 60), None);
 }
 
 #[test]
@@ -1713,10 +1715,12 @@ fn parked_launched_child_with_listed_shell_projects_running_parked_while_operati
     let mut ask_detail = None;
     let mut extra_questions = 0;
     let mut delegated_wait = None;
+    let mut stalled = false;
     project_display(
         Some(&child),
         Some(&child),
         &mut status,
+        &mut stalled,
         &mut phase,
         &mut label,
         &mut overlay_raised_at,
@@ -1735,10 +1739,16 @@ fn parked_launched_child_with_listed_shell_projects_running_parked_while_operati
         60,
         5,
     );
-    assert_eq!((status, phase), (AgentStatus::Running, TurnPhase::Parked));
+    assert_eq!(
+        (status, phase, stalled),
+        (AgentStatus::Running, TurnPhase::Parked, false)
+    );
 
     assert_eq!(child.effective_status(now), AgentStatus::Success);
-    assert_eq!(child.silent_child_for(now, 1_800), None);
+    assert_eq!(
+        child.silent_child_for(&[], &ParkDemotion::default(), now, 1_800, 60),
+        None
+    );
     assert_eq!(
         crate::agents::lifecycle::LifecycleSignal::TurnEnded {
             errored: false,
@@ -2643,8 +2653,14 @@ fn answered_waiting_child_stalls_mid_turn() {
     agent.parent_agent_id = Some("parent".into());
     agent.launch_depth = Some(1);
     assert_eq!(
-        agent.silent_child_for(Timestamp::from_second(2_810).unwrap(), 1_800),
-        Some((1_800, ChildStall::MidTurn))
+        agent.silent_child_for(
+            &[],
+            &ParkDemotion::default(),
+            Timestamp::from_second(2_810).unwrap(),
+            1_800,
+            60,
+        ),
+        Some(ChildSilence::Stalled(1_800, ChildStall::MidTurn))
     );
 }
 
@@ -3278,9 +3294,10 @@ fn permission_proof_restarts_the_child_stall_clock() {
     child.launch_depth = Some(1);
     let ask_at = child.last_activity;
     let window = 1_800;
+    let demotion = ParkDemotion::default();
 
     assert_eq!(
-        child.silent_child_for(ts(2_900), window),
+        child.silent_child_for(&[], &demotion, ts(2_900), window, 60),
         None,
         "held permission wait draws no stall"
     );
@@ -3291,11 +3308,17 @@ fn permission_proof_restarts_the_child_stall_clock() {
         }),
         ..AgentContext::new("codex", ts(2_900))
     });
-    assert_eq!(child.silent_child_for(ts(2_900), window), None);
-    assert_eq!(child.silent_child_for(ts(4_699), window), None);
     assert_eq!(
-        child.silent_child_for(ts(4_700), window),
-        Some((1_800, ChildStall::MidTurn))
+        child.silent_child_for(&[], &demotion, ts(2_900), window, 60),
+        None
+    );
+    assert_eq!(
+        child.silent_child_for(&[], &demotion, ts(4_699), window, 60),
+        None
+    );
+    assert_eq!(
+        child.silent_child_for(&[], &demotion, ts(4_700), window, 60),
+        Some(ChildSilence::Stalled(1_800, ChildStall::MidTurn))
     );
 }
 
@@ -3306,6 +3329,7 @@ fn wait_released_at_restarts_the_child_stall_clock() {
     child.parent_agent_id = Some("parent".into());
     child.launch_depth = Some(1);
     let window = 1_800;
+    let demotion = ParkDemotion::default();
 
     for outcome in [
         TurnSettleOutcome::NativeWait,
@@ -3313,7 +3337,7 @@ fn wait_released_at_restarts_the_child_stall_clock() {
     ] {
         child.context = Some(context_settle(Some(1_010), outcome));
         assert_eq!(
-            child.silent_child_for(ts(2_900), window),
+            child.silent_child_for(&[], &demotion, ts(2_900), window, 60),
             None,
             "standing {outcome:?} wait draws no stall"
         );
@@ -3327,11 +3351,17 @@ fn wait_released_at_restarts_the_child_stall_clock() {
         wait_released_at: Some(ts(2_900)),
         ..AgentContext::new("droid", ts(2_900))
     });
-    assert_eq!(child.silent_child_for(ts(2_900), window), None);
-    assert_eq!(child.silent_child_for(ts(4_699), window), None);
     assert_eq!(
-        child.silent_child_for(ts(4_700), window),
-        Some((1_800, ChildStall::MidTurn))
+        child.silent_child_for(&[], &demotion, ts(2_900), window, 60),
+        None
+    );
+    assert_eq!(
+        child.silent_child_for(&[], &demotion, ts(4_699), window, 60),
+        None
+    );
+    assert_eq!(
+        child.silent_child_for(&[], &demotion, ts(4_700), window, 60),
+        Some(ChildSilence::Stalled(1_800, ChildStall::MidTurn))
     );
 }
 
@@ -3339,6 +3369,7 @@ fn wait_released_at_restarts_the_child_stall_clock() {
 fn newer_activity_or_open_turn_request_outranks_wait_release_clock() {
     let ts = |s| Timestamp::from_second(s).unwrap();
     let window = 1_800;
+    let demotion = ParkDemotion::default();
 
     // `wait_released_at` shape produced by
     // `waiting_settle_release_stamps_observation_time_across_write_shapes`
@@ -3352,18 +3383,24 @@ fn newer_activity_or_open_turn_request_outranks_wait_release_clock() {
         wait_released_at: Some(ts(2_900)),
         ..AgentContext::new("claude", ts(2_900))
     });
-    assert_eq!(child.silent_child_for(ts(4_799), window), None);
     assert_eq!(
-        child.silent_child_for(ts(4_800), window),
-        Some((1_800, ChildStall::MidTurn))
+        child.silent_child_for(&[], &demotion, ts(4_799), window, 60),
+        None
+    );
+    assert_eq!(
+        child.silent_child_for(&[], &demotion, ts(4_800), window, 60),
+        Some(ChildSilence::Stalled(1_800, ChildStall::MidTurn))
     );
 
     child.last_activity = ts(1_000);
     child.context.as_mut().unwrap().recorded_request_at = Some(ts(3_200));
-    assert_eq!(child.silent_child_for(ts(4_999), window), None);
     assert_eq!(
-        child.silent_child_for(ts(5_000), window),
-        Some((1_800, ChildStall::MidTurn))
+        child.silent_child_for(&[], &demotion, ts(4_999), window, 60),
+        None
+    );
+    assert_eq!(
+        child.silent_child_for(&[], &demotion, ts(5_000), window, 60),
+        Some(ChildSilence::Stalled(1_800, ChildStall::MidTurn))
     );
 
     let mut perm_child = auto_review_permission();
@@ -3378,10 +3415,13 @@ fn newer_activity_or_open_turn_request_outranks_wait_release_clock() {
         }),
         ..AgentContext::new("codex", ts(2_900))
     });
-    assert_eq!(perm_child.silent_child_for(ts(4_799), window), None);
     assert_eq!(
-        perm_child.silent_child_for(ts(4_800), window),
-        Some((1_800, ChildStall::MidTurn))
+        perm_child.silent_child_for(&[], &demotion, ts(4_799), window, 60),
+        None
+    );
+    assert_eq!(
+        perm_child.silent_child_for(&[], &demotion, ts(4_800), window, 60),
+        Some(ChildSilence::Stalled(1_800, ChildStall::MidTurn))
     );
 }
 
@@ -3393,8 +3433,8 @@ fn permission_in_review_leaves_the_stall_clock_at_the_ask() {
     child.launch_depth = Some(1);
 
     assert_eq!(
-        child.silent_child_for(ts(1_030), 20),
-        Some((30, ChildStall::MidTurn)),
+        child.silent_child_for(&[], &ParkDemotion::default(), ts(1_030), 20, 60),
+        Some(ChildSilence::Stalled(30, ChildStall::MidTurn)),
         "InReview does not move the silence clock off the ask timestamp"
     );
 }
@@ -3425,12 +3465,14 @@ fn project_display_stall_rung_takes_the_wait_release_clock() {
 
     let project_at = |source: Option<&AgentState>, agent: &AgentState, now: Timestamp| {
         let mut status = agent.status;
+        let mut stalled = false;
         let mut phase = agent.phase;
         let (mut label, mut overlay, mut detail, mut extra, mut wait) = (None, None, None, 0, None);
         project_display(
             source,
             Some(agent),
             &mut status,
+            &mut stalled,
             &mut phase,
             &mut label,
             &mut overlay,

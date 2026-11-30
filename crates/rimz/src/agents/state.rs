@@ -985,6 +985,7 @@ enum Rung<'a> {
 /// writes no label, allocates nothing.
 enum RungLabel<'a> {
     Keep,
+    Stalled,
     Budget(&'a BudgetPark),
     TurnError(&'a AgentTurnError),
     Delegated(&'a str),
@@ -1129,7 +1130,11 @@ fn walk_rungs<'a>(
         let spent = row
             .card_agent
             .is_some_and(|agent| row.demotion.window_spent(&agent.login_key()));
-        return keep(if spent { Paused } else { Failed });
+        return if spent {
+            keep(Paused)
+        } else {
+            Rung::Decided(Failed, RungLabel::Stalled)
+        };
     }
     Rung::Open
 }
@@ -1180,6 +1185,7 @@ pub(crate) fn project_display(
     source: Option<&AgentState>,
     card_agent: Option<&AgentState>,
     status: &mut AgentStatus,
+    stalled: &mut bool,
     phase: &mut TurnPhase,
     turn_error_label: &mut Option<String>,
     overlay_raised_at: &mut Option<Timestamp>,
@@ -1199,6 +1205,7 @@ pub(crate) fn project_display(
     tool_repeat_attention_after: u32,
 ) {
     use AgentStatus::{Failed, Idle, Running, Sleeping, Success, Waiting};
+    *stalled = false;
     let row = Some(&RowEvidence {
         tool_repeat,
         has_live_child,
@@ -1233,6 +1240,7 @@ pub(crate) fn project_display(
     }
     match label {
         RungLabel::Keep => {}
+        RungLabel::Stalled => *stalled = true,
         RungLabel::Budget(park) => *turn_error_label = Some(park.label()),
         RungLabel::TurnError(error) => turn_error_label.clone_from(&error.label),
         RungLabel::Delegated(label) => *turn_error_label = Some(label.to_owned()),
@@ -3446,18 +3454,256 @@ impl AgentState {
         quiet_since(self, self.last_activity)
     }
 
-    /// Silence seconds and cause at the stall window for an open child: silent mid-turn, or a
-    /// prompted launched child resting before its first turn. Raw `Idle`, no `last_prompt_at`,
-    /// and no end clock distinguish the latter from a settled interrupt, a finished request, or a
-    /// reopened child that a prompt had reached; the carried prompt excludes promptless launches.
-    /// Effective status and displayed errors exclude sleep, pause, and errors. Silence runs from
-    /// [`Self::quiet_since`], so an open-turn request record or a hookless wait release restarts
-    /// the silence window.
-    pub(crate) fn silent_child_for(
+    /// Displayed status, phase, label, silence verdict, and rest stamps of a child
+    /// nested under a parent card. Both `store::snapshot::view`'s `project_sub_agent`
+    /// and [`Self::child_activity_lift`] call this single rule so the nested line and
+    /// a delegating parent's silence lift never drift.
+    pub(crate) fn nested_child_verdict(
         &self,
+        agents: &[AgentState],
+        demotion: &super::ParkDemotion,
         now: Timestamp,
         stalled_after_secs: u32,
-    ) -> Option<(u64, ChildStall)> {
+        no_request_after_secs: u32,
+    ) -> NestedChildVerdict {
+        let mut visiting = vec![(&self.kind, &self.agent_id)];
+        self.nested_child_verdict_inner(
+            agents,
+            demotion,
+            now,
+            stalled_after_secs,
+            no_request_after_secs,
+            &mut visiting,
+        )
+    }
+
+    fn nested_child_verdict_inner<'a>(
+        &'a self,
+        agents: &'a [AgentState],
+        demotion: &super::ParkDemotion,
+        now: Timestamp,
+        stalled_after_secs: u32,
+        no_request_after_secs: u32,
+        visiting: &mut Vec<(&'a AgentKind, &'a AgentSessionId)>,
+    ) -> NestedChildVerdict {
+        let live_card = (self.is_launched_child() && self.ended_at.is_none())
+            .then(|| self.rowless_card(demotion, now));
+        let no_request = live_card.as_ref().and_then(|(status, ..)| {
+            self.no_request_alert(*status, now, no_request_after_secs)
+                .map(|(_, label)| label)
+        });
+        let silence = no_request
+            .is_none()
+            .then(|| {
+                self.silent_child_inner(
+                    agents,
+                    demotion,
+                    now,
+                    stalled_after_secs,
+                    no_request_after_secs,
+                    visiting,
+                )
+            })
+            .flatten();
+        let (status, phase, turn_error_label) = if let Some(label) = no_request {
+            (AgentStatus::Waiting, TurnPhase::Idle, Some(label))
+        } else if let Some(silence) = silence {
+            match silence {
+                ChildSilence::Stalled(secs, _) => (
+                    AgentStatus::Failed,
+                    TurnPhase::Idle,
+                    Some(format!(
+                        "silent {}",
+                        crate::utils::time::format_duration_coarse(secs as i64)
+                    )),
+                ),
+                ChildSilence::Paused => match demotion.refused(self, AgentStatus::Paused, now) {
+                    Some(refusal) => (
+                        AgentStatus::Failed,
+                        TurnPhase::Idle,
+                        refusal.map(str::to_owned),
+                    ),
+                    None => (AgentStatus::Paused, TurnPhase::Idle, None),
+                },
+            }
+        } else if let Some((status, phase, label)) = live_card {
+            // An open raised ask waits on the user as the child's own card shows it.
+            if matches!(status, AgentStatus::Idle | AgentStatus::Success)
+                && phase != TurnPhase::Parked
+                && self.raised_ask.is_some()
+            {
+                (AgentStatus::Waiting, TurnPhase::Idle, label)
+            } else {
+                (status, phase, label)
+            }
+        } else if self.is_launched_child() {
+            // Ended launched children keep their recorded rest status and are never
+            // lifted to Running or Sleeping by an attached wait.
+            (self.status, self.phase, None)
+        } else {
+            (self.display_rest_status(self.status), self.phase, None)
+        };
+        let kept = self.kept_verdict.filter(|_| {
+            self.is_launched_child()
+                && self.status == AgentStatus::Idle
+                && status == AgentStatus::Idle
+        });
+        let (status, finished_at) = kept.map_or((status, self.finished_at), |kept| {
+            (kept.status, kept.finished_at)
+        });
+        let rested_at = if self.is_launched_child() {
+            kept.and_then(|kept| kept.finished_at)
+                .or_else(|| self.rest_instant())
+        } else {
+            self.rest_instant().or(Some(self.last_activity))
+        };
+        NestedChildVerdict {
+            status,
+            phase,
+            turn_error_label,
+            stalled: matches!(silence, Some(ChildSilence::Stalled(..))),
+            compacting: self.is_compacting(now) || self.soft_compact_in_flight(),
+            finished_at,
+            rested_at,
+        }
+    }
+
+    /// Direct-child activity lift over the rollup, mirroring the sidebar row's
+    /// live-child and child-activity folds for a launched agent that may have no
+    /// row of its own.
+    fn child_activity_lift(
+        &self,
+        agents: &[AgentState],
+        demotion: &super::ParkDemotion,
+        now: Timestamp,
+        stalled_after_secs: u32,
+        no_request_after_secs: u32,
+    ) -> ChildActivityLift {
+        let mut visiting = vec![(&self.kind, &self.agent_id)];
+        self.child_activity_lift_inner(
+            agents,
+            demotion,
+            now,
+            stalled_after_secs,
+            no_request_after_secs,
+            &mut visiting,
+        )
+    }
+
+    fn child_activity_lift_inner<'a>(
+        &'a self,
+        agents: &'a [AgentState],
+        demotion: &super::ParkDemotion,
+        now: Timestamp,
+        stalled_after_secs: u32,
+        no_request_after_secs: u32,
+        visiting: &mut Vec<(&'a AgentKind, &'a AgentSessionId)>,
+    ) -> ChildActivityLift {
+        let mut lift = ChildActivityLift::default();
+        for child in agents {
+            if child.ended_at.is_some() || !child.parent_is(self) {
+                continue;
+            }
+            let key = (&child.kind, &child.agent_id);
+            if visiting.contains(&key) {
+                continue;
+            }
+            visiting.push(key);
+            let (current, effective_status) = if child.is_launched_child() {
+                let verdict = child.nested_child_verdict_inner(
+                    agents,
+                    demotion,
+                    now,
+                    stalled_after_secs,
+                    no_request_after_secs,
+                    visiting,
+                );
+                let at_rest = child.is_at_rest(
+                    verdict.status,
+                    verdict.phase,
+                    verdict.compacting,
+                    verdict.stalled,
+                    verdict.finished_at,
+                );
+                let prior_turn = at_rest
+                    && self.user_turn_started_at.is_some_and(|started| {
+                        verdict.rested_at.is_some_and(|rest| started > rest)
+                    });
+                (!prior_turn, verdict.status)
+            } else {
+                let silence = child.silent_child_inner(
+                    agents,
+                    demotion,
+                    now,
+                    stalled_after_secs,
+                    no_request_after_secs,
+                    visiting,
+                );
+                let prior_turn = self
+                    .user_turn_started_at
+                    .is_some_and(|started| started > child.last_activity);
+                let effective_status = match silence {
+                    Some(ChildSilence::Stalled(..)) => AgentStatus::Failed,
+                    Some(ChildSilence::Paused) => AgentStatus::Paused,
+                    None => child.display_rest_status(child.effective_status(now)),
+                };
+                (!prior_turn, effective_status)
+            };
+            visiting.pop();
+
+            if !current {
+                continue;
+            }
+            if effective_status == AgentStatus::Running {
+                lift.has_live_child = true;
+            } else if effective_status == AgentStatus::Waiting {
+                lift.has_waiting_child = true;
+            }
+            lift.freshest_activity = Some(
+                lift.freshest_activity
+                    .map_or(child.last_activity, |prev| prev.max(child.last_activity)),
+            );
+        }
+        lift
+    }
+
+    /// Silence verdict at the stall window for an open child: silent mid-turn, or a prompted
+    /// launched child resting before its first turn. Raw `Idle`, no `last_prompt_at`, and no end
+    /// clock distinguish the latter from a settled interrupt, a finished request, or a reopened
+    /// child that a prompt had reached; the carried prompt excludes promptless launches. Effective
+    /// status and displayed errors exclude sleep, pause, and errors. Silence runs from
+    /// [`Self::quiet_since`], so an open-turn request record or a hookless wait release restarts
+    /// the silence window. A mid-turn launched child also lifts activity from its own unended
+    /// children ([`Self::child_activity_lift`]), and a mid-turn child whose login window is spent
+    /// reads [`ChildSilence::Paused`] rather than stalled.
+    pub(crate) fn silent_child_for(
+        &self,
+        agents: &[AgentState],
+        demotion: &super::ParkDemotion,
+        now: Timestamp,
+        stalled_after_secs: u32,
+        no_request_after_secs: u32,
+    ) -> Option<ChildSilence> {
+        let mut visiting = Vec::new();
+        self.silent_child_inner(
+            agents,
+            demotion,
+            now,
+            stalled_after_secs,
+            no_request_after_secs,
+            &mut visiting,
+        )
+    }
+
+    fn silent_child_inner<'a>(
+        &'a self,
+        agents: &'a [AgentState],
+        demotion: &super::ParkDemotion,
+        now: Timestamp,
+        stalled_after_secs: u32,
+        no_request_after_secs: u32,
+        visiting: &mut Vec<(&'a AgentKind, &'a AgentSessionId)>,
+    ) -> Option<ChildSilence> {
         if self.parent_agent_id.is_none()
             || self.ended_at.is_some()
             || self.displayed_turn_error(now).is_some()
@@ -3478,8 +3724,57 @@ impl AgentState {
             }
             _ => return None,
         };
-        let silent_secs = now.duration_since(self.quiet_since()).as_secs();
-        (silent_secs >= i64::from(stalled_after_secs)).then_some((silent_secs as u64, cause))
+        let own_quiet = self.quiet_since();
+        let mut silent_secs = now.duration_since(own_quiet).as_secs();
+        if silent_secs < i64::from(stalled_after_secs) {
+            return None;
+        }
+        if cause == ChildStall::MidTurn && self.is_launched_child() {
+            let lift = if visiting.is_empty() {
+                self.child_activity_lift(
+                    agents,
+                    demotion,
+                    now,
+                    stalled_after_secs,
+                    no_request_after_secs,
+                )
+            } else {
+                let key = (&self.kind, &self.agent_id);
+                let pushed = if visiting.contains(&key) {
+                    false
+                } else {
+                    visiting.push(key);
+                    true
+                };
+                let lift = self.child_activity_lift_inner(
+                    agents,
+                    demotion,
+                    now,
+                    stalled_after_secs,
+                    no_request_after_secs,
+                    visiting,
+                );
+                if pushed {
+                    visiting.pop();
+                }
+                lift
+            };
+            if lift.has_live_child || lift.has_waiting_child {
+                return None;
+            }
+            if let Some(freshest) = lift.freshest_activity
+                && freshest > own_quiet
+            {
+                silent_secs = now.duration_since(freshest).as_secs();
+                if silent_secs < i64::from(stalled_after_secs) {
+                    return None;
+                }
+            }
+        }
+        if cause == ChildStall::MidTurn && demotion.window_spent(&self.login_key()) {
+            return Some(ChildSilence::Paused);
+        }
+        Some(ChildSilence::Stalled(silent_secs as u64, cause))
     }
 
     /// Displayed provider error label, falling back to the effective class words.
@@ -3711,6 +4006,41 @@ pub(crate) fn select_activity_description<'a>(
         .or_else(|| task.filter(|value| usable_description(value)))
         .or_else(|| first_prompt.filter(|value| usable_description(value)))
         .or_else(|| prompt.filter(|value| usable_description(value)))
+}
+
+/// Displayed verdict of a child nested under a parent card, shared between
+/// subagent projection (`project_sub_agent`) and direct-child activity lift
+/// (`AgentState::child_activity_lift`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NestedChildVerdict {
+    pub(crate) status: AgentStatus,
+    pub(crate) phase: TurnPhase,
+    pub(crate) turn_error_label: Option<String>,
+    pub(crate) stalled: bool,
+    pub(crate) compacting: bool,
+    pub(crate) finished_at: Option<Timestamp>,
+    pub(crate) rested_at: Option<Timestamp>,
+}
+
+/// Direct-child activity folded over the rollup for one launched agent, matching
+/// the sidebar row's live-child and child-activity folds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ChildActivityLift {
+    /// A current, unended child is working (running and not silent).
+    has_live_child: bool,
+    /// A current, unended child is waiting on input.
+    has_waiting_child: bool,
+    /// Freshest `last_activity` across current, unended children.
+    freshest_activity: Option<Timestamp>,
+}
+
+/// How an open child has gone silent past `stalled_after_secs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChildSilence {
+    /// Silent past the stall window with no spent login window explaining it.
+    Stalled(u64, ChildStall),
+    /// Silent mid-turn on a login whose usage window is spent.
+    Paused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

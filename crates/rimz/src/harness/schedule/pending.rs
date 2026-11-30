@@ -392,6 +392,7 @@ fn project_run_waits(snapshot: &mut SidebarSnapshot, paths: &crate::StatePaths) 
                             &mut BTreeSet::from([index]),
                             snapshot.now,
                             snapshot.attention.stalled_after_secs.get(),
+                            snapshot.attention.no_request_after_secs.get(),
                         );
                     }
                     wait
@@ -415,13 +416,24 @@ fn target_work_class(
     visiting: &mut BTreeSet<usize>,
     now: jiff::Timestamp,
     stalled_after_secs: u32,
+    no_request_after_secs: u32,
 ) -> PendingWaitClass {
     if !visiting.insert(index) {
         return PendingWaitClass::Inert;
     }
     let agent = &agents[index];
-    let status = agent.rowless_status(&Default::default(), now).0;
-    let class = if agent.silent_child_for(now, stalled_after_secs).is_some() {
+    let demotion = crate::agents::ParkDemotion::default();
+    let status = agent.rowless_status(&demotion, now).0;
+    let class = if agent
+        .silent_child_for(
+            agents,
+            &demotion,
+            now,
+            stalled_after_secs,
+            no_request_after_secs,
+        )
+        .is_some()
+    {
         PendingWaitClass::Inert
     } else if status == AgentStatus::Running {
         PendingWaitClass::Working
@@ -436,7 +448,15 @@ fn target_work_class(
         };
         for (wait, target) in &projected[index] {
             let next = target.map_or(wait.class, |target| {
-                target_work_class(target, agents, projected, visiting, now, stalled_after_secs)
+                target_work_class(
+                    target,
+                    agents,
+                    projected,
+                    visiting,
+                    now,
+                    stalled_after_secs,
+                    no_request_after_secs,
+                )
             });
             if next == PendingWaitClass::Working {
                 class = next;

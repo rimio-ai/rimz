@@ -6183,6 +6183,7 @@ impl SilentChildFixture {
                     workspace_id: self.workspace.workspace_id.clone(),
                     run_id: self.run.run_id.clone(),
                     stalled_after_secs: window,
+                    no_request_after_secs: 60,
                     continuation: rimz::harness::park_notice::Continuation::Off,
                 },
             ))
@@ -6756,6 +6757,7 @@ fn overload_held_child_on_a_failed_row_tells_its_parent_it_stopped() {
                 workspace_id: workspace.workspace_id.clone(),
                 run_id: run.run_id.clone(),
                 stalled_after_secs: 1_800,
+                no_request_after_secs: 60,
                 continuation: rimz::harness::park_notice::Continuation::Off,
             },
         ))
@@ -6887,6 +6889,7 @@ fn never_started_child_notice(registered: bool) {
                     workspace_id: workspace.workspace_id.clone(),
                     run_id: run.run_id.clone(),
                     stalled_after_secs: window,
+                    no_request_after_secs: 60,
                     continuation: rimz::harness::park_notice::Continuation::Off,
                 },
             ))
