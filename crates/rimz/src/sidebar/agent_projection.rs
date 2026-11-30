@@ -245,7 +245,7 @@ fn probe_adapters() -> WiredAgentProjection {
             continue;
         }
         projection.kinds.push(definition.kind.to_owned());
-        if let Some(model) = agent.default_launch_model() {
+        if let Some(model) = agent.default_launch_model(&login_env) {
             projection
                 .default_models
                 .insert(definition.kind.to_owned(), model);

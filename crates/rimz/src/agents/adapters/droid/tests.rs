@@ -282,6 +282,7 @@ fn final_answer_and_identity_are_version_gated_and_bounded() {
                 "session_id": "sess-1",
                 "transcript_path": path,
             }),
+            &BTreeMap::new(),
         )
         .unwrap();
     let observation = decoded.lifecycle().cloned().unwrap();
@@ -302,7 +303,7 @@ fn final_answer_and_identity_are_version_gated_and_bounded() {
     );
     assert_eq!(
         DroidAdapter
-            .decode_hook("SessionEnd", &Value::Null)
+            .decode_hook("SessionEnd", &Value::Null, &BTreeMap::new())
             .unwrap()
             .final_message()
             .map(str::to_owned),

@@ -403,7 +403,12 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
         payload.get("hookEventName").is_some() && payload.get("workspaceRoot").is_some()
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let canonical = canonical_event_name(event_name);
         let parsed: payloads::HookPayload = decode_or_default(payload);
         let ask_kind = (canonical == "Notification")

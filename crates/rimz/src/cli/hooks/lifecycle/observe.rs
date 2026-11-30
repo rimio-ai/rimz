@@ -293,7 +293,7 @@ fn record_mapped_lifecycle_observation(
         let (seed, model) = root_identity_rollup(store, agent.spec().kind, &observation);
         rollup_model = model;
         let configured_identity = if seed.0 || seed.1 {
-            agent.configured_identity()
+            agent.configured_identity(&rimz::agents::ambient_env())
         } else {
             (None, None)
         };

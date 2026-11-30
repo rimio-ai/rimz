@@ -158,6 +158,7 @@ fn amp_focus_lifecycle(workspace_id: &WorkspaceId, agent_id: &str, pane_id: &str
         .decode_hook(
             "session_start",
             &json!({ "session_id": agent_id, "cwd": "/repo" }),
+            &std::collections::BTreeMap::new(),
         )
         .expect("Amp session start decodes")
         .lifecycle()

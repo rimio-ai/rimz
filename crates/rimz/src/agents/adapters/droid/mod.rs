@@ -14,6 +14,7 @@ mod transcript;
 
 use crate::agents::capabilities::*;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -379,7 +380,12 @@ impl crate::agents::capabilities::HookCapability for DroidAdapter {
         }
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let notification = (event_name == "Notification").then(|| parse_notification(payload));
         let mut decoded = decode_catalog_hook(
             DROID_HOOKS,

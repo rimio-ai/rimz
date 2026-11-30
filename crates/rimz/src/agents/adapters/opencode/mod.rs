@@ -935,7 +935,12 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
         decode_or_default::<payloads::OpencodeHookPayload>(payload).reads_reply == Some(true)
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let parsed: payloads::OpencodeHookPayload = decode_or_default(payload);
         let state_snapshot = matches!(event_name, "client_idle" | "client_running");
         let ask_kind = match event_name {

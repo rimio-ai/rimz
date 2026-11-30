@@ -8,9 +8,14 @@ fn muse() -> &'static AgentDefinition {
     definition.unwrap()
 }
 
+fn decode(event: &str, payload: &Value) -> crate::agents::HookOutput {
+    muse()
+        .decode_hook(event, payload, &BTreeMap::new())
+        .unwrap()
+}
+
 #[test]
 fn native_events_keep_turn_identity_and_map_without_tool_fallbacks() {
-    let adapter = muse();
     for (event, expected) in [
         ("SessionStart", LifecycleSignal::Registered),
         (
@@ -53,25 +58,29 @@ fn native_events_keep_turn_identity_and_map_without_tool_fallbacks() {
         ),
         ("SessionEnd", LifecycleSignal::Ended),
     ] {
-        let decoded = adapter.decode_hook(event, &json!({"session_id": "root", "turn_id": "turn", "source": "startup", "cwd": "/project", "tool_name": "ask_user", "prompt": "hello"})).unwrap();
+        let decoded = decode(
+            event,
+            &json!({"session_id": "root", "turn_id": "turn", "source": "startup", "cwd": "/project", "tool_name": "ask_user", "prompt": "hello"}),
+        );
         let observation = decoded.lifecycle().expect("native lifecycle observation");
         assert_eq!(observation.signal, expected, "{event}");
         assert_eq!(observation.agent_id.as_ref().unwrap().as_str(), "root");
         assert_eq!(observation.worktree_path.as_deref(), Some("/project"));
     }
     for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
-        let decoded = adapter.decode_hook(event, &json!({"session_id": "root", "turn_id": "turn", "tool_name": "shell", "tool_use_id": "tool"})).unwrap();
+        let decoded = decode(
+            event,
+            &json!({"session_id": "root", "turn_id": "turn", "tool_name": "shell", "tool_use_id": "tool"}),
+        );
         assert!(
             matches!(decoded.lifecycle().unwrap().signal, LifecycleSignal::ToolUsed { ref name, ref native_key, ref turn_id, .. } if name.as_deref() == Some("shell") && native_key.as_deref() == Some("tool") && turn_id.as_deref() == Some("turn")),
             "{event}"
         );
     }
-    let compact = adapter
-        .decode_hook(
-            "SessionStart",
-            &json!({"session_id": "root", "source": "compact"}),
-        )
-        .unwrap();
+    let compact = decode(
+        "SessionStart",
+        &json!({"session_id": "root", "source": "compact"}),
+    );
     assert_eq!(
         compact.lifecycle().expect("compact start").signal,
         LifecycleSignal::CompactionEnded {
@@ -80,9 +89,7 @@ fn native_events_keep_turn_identity_and_map_without_tool_fallbacks() {
             echo: false,
         }
     );
-    let unknown = adapter
-        .decode_hook("Notification", &json!({"session_id": "root"}))
-        .unwrap();
+    let unknown = decode("Notification", &json!({"session_id": "root"}));
     assert_eq!(unknown.class(), AgentHookClass::Unknown);
     assert!(unknown.lifecycle().is_none());
 }
@@ -96,7 +103,7 @@ fn captured_user_shell_hooks_do_not_change_lifecycle() {
     ] {
         let payload: Value = serde_json::from_str(sample).unwrap();
         let event = payload["hook_event_name"].as_str().unwrap();
-        let decoded = muse().decode_hook(event, &payload).unwrap();
+        let decoded = decode(event, &payload);
         assert!(
             decoded.lifecycle().is_none(),
             "{event}: explicit user shell input is not a model turn"
@@ -111,15 +118,10 @@ fn captured_user_shell_hooks_do_not_change_lifecycle() {
 
 #[test]
 fn permission_and_malformed_payloads_have_silent_stdout() {
-    let adapter = muse();
-    let permission = adapter
-        .decode_hook("PermissionRequest", &json!({"session_id": "root"}))
-        .unwrap();
+    let permission = decode("PermissionRequest", &json!({"session_id": "root"}));
     assert_eq!(permission.reply(), &HookReply::Silent);
     insta::assert_debug_snapshot!(permission.reply(), @"Silent");
-    let malformed = adapter
-        .decode_hook("Stop", &json!({"session_id": [], "turn_id": 42}))
-        .unwrap();
+    let malformed = decode("Stop", &json!({"session_id": [], "turn_id": 42}));
     assert_eq!(malformed.reply(), &HookReply::Silent);
     assert!(malformed.event_agent_id().is_none());
     insta::assert_debug_snapshot!(malformed.reply(), @"Silent");

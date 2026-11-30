@@ -347,7 +347,12 @@ impl LaunchCapability for QoderAdapter {
 }
 
 impl HookCapability for QoderAdapter {
-    fn decode_hook(&self, event: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let hook: QoderHook = decode_or_default(payload);
         let ask = (event == "PermissionRequest").then(|| {
             self.spec()

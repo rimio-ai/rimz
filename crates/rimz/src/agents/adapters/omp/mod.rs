@@ -63,7 +63,12 @@ impl CoreCapability for OmpAdapter {
 }
 
 impl HookCapability for OmpAdapter {
-    fn decode_hook(&self, event: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let parsed = payloads::parse(payload);
         let has_ui = payload.get("has_ui").and_then(Value::as_bool) == Some(true);
         let tool_name = payload.get("tool_name").and_then(Value::as_str);

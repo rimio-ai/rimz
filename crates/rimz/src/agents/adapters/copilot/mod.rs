@@ -406,7 +406,12 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
         &["COPILOT_OTEL_FILE_EXPORTER_PATH"]
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let parsed: payloads::CopilotHookPayload = decode_or_default(payload);
         let tools = parsed.normalized_tool_calls();
         let tool = tools.selected();

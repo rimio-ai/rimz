@@ -192,7 +192,7 @@ fn antigravity_shell_hooks_fold_across_parked_stop_kill_finish_and_idle_repair()
     )]);
     let decode_event = |secs: i64, event: &str, payload: serde_json::Value| {
         let obs = adapter
-            .decode_hook_in(event, &payload, &login_env)
+            .decode_hook(event, &payload, &login_env)
             .expect("decode hook")
             .lifecycle()
             .cloned()

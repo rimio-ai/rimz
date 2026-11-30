@@ -123,7 +123,7 @@ fn assert_closed_codex_turn_takeover(compacting: bool) {
     let append = |index, event, payload| {
         let decoded = crate::agents::definition_by_kind("codex")
             .unwrap()
-            .decode_hook(event, &payload)
+            .decode_hook(event, &payload, &std::collections::BTreeMap::new())
             .unwrap();
         store
             .for_hook_ingress(EventId::new(), at + jiff::SignedDuration::from_secs(index))

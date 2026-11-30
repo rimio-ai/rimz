@@ -127,7 +127,9 @@ fn idle_stop_turn(
             rimz::ids::RunId::new().to_string(),
         );
     }
-    let mut decoded = agent.decode_hook("UserPromptSubmit", &payload).unwrap();
+    let mut decoded = agent
+        .decode_hook("UserPromptSubmit", &payload, &frame.env)
+        .unwrap();
     if replay {
         store
             .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
@@ -165,7 +167,9 @@ fn idle_stop_turn(
             )
         })
         .unwrap();
-        decoded = agent.decode_hook("UserPromptSubmit", &payload).unwrap();
+        decoded = agent
+            .decode_hook("UserPromptSubmit", &payload, &frame.env)
+            .unwrap();
     }
     assert_eq!(
         idle_stop::read(store.paths()).is_empty(),
@@ -281,7 +285,9 @@ fn failed_idle_stop_withdrawal_keeps_the_rest_of_the_frame() {
         hook_pid: std::process::id(),
         env: Default::default(),
     };
-    let mut decoded = agent.decode_hook("UserPromptSubmit", &payload).unwrap();
+    let mut decoded = agent
+        .decode_hook("UserPromptSubmit", &payload, &frame.env)
+        .unwrap();
     let recovered = store.read_events().unwrap();
     let handled = with_frame_env(&frame, FrameAttempt::First, || {
         super::super::handle_lifecycle_frame(
@@ -524,7 +530,9 @@ fn claude_wrapped_harness_delivery_does_not_record_user_input() {
         "session_id": "sess-1",
         "prompt": format!("<pasted_content id=\"e676\">\nType: STAGE\nFrom: @rimz\nContent:\n{}\n</pasted_content id=\"e676\">", message.text),
     });
-    let decoded = agent.decode_hook("UserPromptSubmit", &payload).unwrap();
+    let decoded = agent
+        .decode_hook("UserPromptSubmit", &payload, &Default::default())
+        .unwrap();
     let mut started = turn_started();
     started.observation.prompt = decoded.lifecycle().unwrap().prompt.clone();
 
@@ -1001,7 +1009,7 @@ fn in_turn_compaction_close_with_prompt_delivers_tail_acknowledges_command_and_w
             agy_home.to_string_lossy().into_owned(),
         )]);
         let mut decoded = agent
-            .decode_hook_in("PostInvocation", &payload, &login_env)
+            .decode_hook("PostInvocation", &payload, &login_env)
             .unwrap();
 
         let frame = rimz::store::ingress::HookIngress {
@@ -1208,7 +1216,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
                 "lastUserInput": opener_text
             });
             let pre_decoded = agent
-                .decode_hook_in("PreInvocation", &pre_payload, &login_env)
+                .decode_hook("PreInvocation", &pre_payload, &login_env)
                 .unwrap();
             apply(&store, "PreInvocation", &pre_payload, pre_decoded);
 
@@ -1292,7 +1300,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
                         "lastUserInput": "/compact continue"
                     });
                     let post_decoded = agent
-                        .decode_hook_in("PostInvocation", &post_payload, &login_env)
+                        .decode_hook("PostInvocation", &post_payload, &login_env)
                         .unwrap();
                     apply(&store, "PostInvocation", &post_payload, post_decoded);
                     ("continue", tail.message_id)
@@ -1342,7 +1350,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
                         "lastUserInput": reminder_text
                     });
                     let post_decoded = agent
-                        .decode_hook_in("PostInvocation", &post_payload, &login_env)
+                        .decode_hook("PostInvocation", &post_payload, &login_env)
                         .unwrap();
                     apply(&store, "PostInvocation", &post_payload, post_decoded);
                     (reminder_text, reminder.message_id)
@@ -1371,7 +1379,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
                 "terminationReason": "NO_TOOL_CALL"
             });
             let stop_decoded = agent
-                .decode_hook_in("Stop", &stop_payload, &login_env)
+                .decode_hook("Stop", &stop_payload, &login_env)
                 .unwrap();
             apply(&store, "Stop", &stop_payload, stop_decoded);
 
@@ -1474,7 +1482,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
             "lastUserInput": "initial task"
         });
         let pre_decoded = agent
-            .decode_hook_in("PreInvocation", &pre_payload, &login_env)
+            .decode_hook("PreInvocation", &pre_payload, &login_env)
             .unwrap();
         apply(&store, "PreInvocation", &pre_payload, pre_decoded);
 
@@ -1544,7 +1552,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
             "lastUserInput": "also check tests"
         });
         let mixed_decoded = agent
-            .decode_hook_in("PostInvocation", &mixed_payload, &login_env)
+            .decode_hook("PostInvocation", &mixed_payload, &login_env)
             .unwrap();
         apply(&store, "PostInvocation", &mixed_payload, mixed_decoded);
 
@@ -1598,7 +1606,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
             "lastUserInput": "focus on unit tests"
         });
         let solo_decoded = agent
-            .decode_hook_in("PostInvocation", &solo_payload, &login_env)
+            .decode_hook("PostInvocation", &solo_payload, &login_env)
             .unwrap();
         apply(&store, "PostInvocation", &solo_payload, solo_decoded);
         assert_eq!(
@@ -1656,7 +1664,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
             "lastUserInput": "/compact continue"
         });
         let continue_decoded = agent
-            .decode_hook_in("PreInvocation", &continue_pre, &login_env)
+            .decode_hook("PreInvocation", &continue_pre, &login_env)
             .unwrap();
         apply(&store, "PreInvocation", &continue_pre, continue_decoded);
         assert_eq!(
@@ -1674,7 +1682,7 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
             "terminationReason": "NO_TOOL_CALL"
         });
         let continue_stop_decoded = agent
-            .decode_hook_in("Stop", &continue_stop, &login_env)
+            .decode_hook("Stop", &continue_stop, &login_env)
             .unwrap();
         apply(&store, "Stop", &continue_stop, continue_stop_decoded);
         let rendered = crate::cli::transcript::render_text_view_in_paths(
@@ -1893,7 +1901,9 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
             hook_pid: std::process::id(),
             env: Default::default(),
         };
-        let mut decoded = agent.decode_hook("UserPromptSubmit", &payload).unwrap();
+        let mut decoded = agent
+            .decode_hook("UserPromptSubmit", &payload, &frame.env)
+            .unwrap();
         let recovered = store.read_events().unwrap();
         with_frame_env(&frame, FrameAttempt::First, || {
             super::super::handle_lifecycle_frame(

@@ -294,7 +294,7 @@ fn replay(adapter: &PluginAdapter, path: &Path) -> Result<ReplayCheckReport, Str
         let warning = (!adapter.emits(event_name))
             .then(|| format!("event `{event_name}` is absent from manifest emits"));
         let decoded = adapter
-            .decode_hook(event_name, &payload)
+            .decode_hook(event_name, &payload, &BTreeMap::new())
             .map_err(|error| error.to_string())?;
 
         if matches!(envelope.event, CanonicalEvent::Context) {

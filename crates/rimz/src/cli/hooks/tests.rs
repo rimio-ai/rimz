@@ -47,6 +47,16 @@ fn root_observation() -> AgentLifecycleObservation {
     )
 }
 
+fn decode_hook(
+    agent: &rimz::agents::AgentDefinition,
+    event: &str,
+    payload: &serde_json::Value,
+) -> rimz::agents::HookOutput {
+    agent
+        .decode_hook(event, payload, &Default::default())
+        .unwrap()
+}
+
 fn hooks_test_store() -> (tempfile::TempDir, rimz::Store) {
     let dir = tempfile::TempDir::new().unwrap();
     let workspace_id =
@@ -125,7 +135,7 @@ fn apply_raised_frame(
     if event == "StopFailure" {
         payload["error"] = serde_json::json!("failed");
     }
-    let mut decoded = agent.decode_hook(event, &payload).unwrap();
+    let mut decoded = decode_hook(agent, event, &payload);
     let frame = rimz::store::ingress::HookIngress {
         soft_compact_claim: None,
         boot_id: None,
@@ -295,7 +305,7 @@ fn opencode_snapshot_frames_leave_edge_consumers_untouched_on_apply_and_replay()
                 let subscriptions_before = std::fs::read(&subscriptions).unwrap();
                 let payload = serde_json::json!({"session_id": "session", "on_screen": true,
                     "session_name": "screen title", "model": "gpt-5.5"});
-                let mut decoded = agent.decode_hook(event, &payload).unwrap();
+                let mut decoded = decode_hook(agent, event, &payload);
                 let Some(observation) = decoded.lifecycle() else {
                     actual.push((event, repeated, replay, None));
                     continue;
@@ -710,7 +720,7 @@ fn cold_team_tool_frames_read_a_constant_number_of_sidecars() {
                 };
                 let before = rimz::testkit::sidecar_read_counts();
                 with_frame_env(&frame, FrameAttempt::First, || {
-                    let mut decoded = adapter.decode_hook(event, &payload).unwrap();
+                    let mut decoded = adapter.decode_hook(event, &payload, &frame.env).unwrap();
                     handle_lifecycle_hook(
                         &hooks_test_workspace(Some("main")),
                         &store,
@@ -805,7 +815,7 @@ fn cold_team_frames_read_a_constant_number_of_run_records() {
                 };
                 let before = rimz::testkit::run_record_reads();
                 with_frame_env(&frame, FrameAttempt::First, || {
-                    let mut decoded = adapter.decode_hook(event, &payload).unwrap();
+                    let mut decoded = adapter.decode_hook(event, &payload, &frame.env).unwrap();
                     handle_lifecycle_hook(
                         &hooks_test_workspace(Some("main")),
                         &store,
@@ -901,7 +911,9 @@ fn delayed_progress_hook_preserves_credit_limit_park_instead_of_stall() {
     };
     let adapter = rimz::agents::definition_by_kind("codex").unwrap();
     with_frame_env(&frame, FrameAttempt::First, || {
-        let mut decoded = adapter.decode_hook("PostToolUse", &payload).unwrap();
+        let mut decoded = adapter
+            .decode_hook("PostToolUse", &payload, &frame.env)
+            .unwrap();
         handle_lifecycle_hook(
             &hooks_test_workspace(None),
             &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
@@ -1029,8 +1041,9 @@ fn lifecycle_records_pane_roles_for_roots_and_native_children() {
             };
         let frame = frame_for(event, &payload);
         let feed_event = |event: &str, payload: &serde_json::Value| {
-            with_frame_env(&frame_for(event, payload), FrameAttempt::First, || {
-                let mut decoded = adapter.decode_hook(event, payload).unwrap();
+            let frame = frame_for(event, payload);
+            with_frame_env(&frame, FrameAttempt::First, || {
+                let mut decoded = adapter.decode_hook(event, payload, &frame.env).unwrap();
                 handle_lifecycle_hook(
                     &hooks_test_workspace(Some("main")),
                     &store,
@@ -1188,7 +1201,7 @@ fn lifecycle_records_subagent_owners_for_the_pane_and_native_children() {
                 ]),
             };
             with_frame_env(&frame, FrameAttempt::First, || {
-                let mut decoded = adapter.decode_hook(event, &payload).unwrap();
+                let mut decoded = adapter.decode_hook(event, &payload, &frame.env).unwrap();
                 handle_lifecycle_hook(
                     &hooks_test_workspace(Some("main")),
                     &store,
@@ -1358,7 +1371,7 @@ fn runtime_env_context_reaches_the_first_root_prompt_of_each_session() {
             if native_child {
                 payload["agent_id"] = serde_json::json!("native-child");
             }
-            let mut decoded = adapter.decode_hook("UserPromptSubmit", &payload).unwrap();
+            let mut decoded = decode_hook(adapter, "UserPromptSubmit", &payload);
             handle_lifecycle_hook(
                 &rimz::ResolvedWorkspace {
                     worktree_root: repo.path().into(),
@@ -1495,7 +1508,7 @@ fn deadline_context_reaches_only_the_root_post_tool_consumer_once() {
         if native_child {
             payload["agent_id"] = serde_json::json!("native-child");
         }
-        let mut decoded = adapter.decode_hook(event, &payload).unwrap();
+        let mut decoded = decode_hook(adapter, event, &payload);
         assert_eq!(
             decoded.lifecycle().unwrap().parent_agent_id.is_some(),
             native_child
@@ -1658,10 +1671,11 @@ impl rimz::agents::capabilities::HookCapability for CorrelationTestAdapter {
         &self,
         event_name: &str,
         payload: &serde_json::Value,
+        login_env: &std::collections::BTreeMap<String, String>,
     ) -> rimz::agents::Result<rimz::agents::HookOutput> {
         let mut decoded = rimz::agents::definition_by_kind("antigravity")
             .unwrap()
-            .decode_hook(event_name, payload)?;
+            .decode_hook(event_name, payload, login_env)?;
         decoded.update_lifecycle(|observation| {
             observation.pane_id = Some(id("terminal_77"));
         });
@@ -1749,7 +1763,7 @@ fn feed_antigravity(
     event_name: &str,
     payload: serde_json::Value,
 ) {
-    let mut decoded = adapter.decode_hook(event_name, &payload).unwrap();
+    let mut decoded = decode_hook(adapter, event_name, &payload);
     handle_lifecycle_hook(
         &hooks_test_workspace(Some("main")),
         store,
@@ -1842,7 +1856,7 @@ fn apply_antigravity_frames_from(
         let payload: serde_json::Value = serde_json::from_str(&frame.payload).unwrap();
         let event = frame.event.as_deref().unwrap();
         with_frame_env(frame, FrameAttempt::First, || {
-            let mut decoded = adapter.decode_hook_in(event, &payload, &frame.env).unwrap();
+            let mut decoded = adapter.decode_hook(event, &payload, &frame.env).unwrap();
             handle_lifecycle_hook(
                 &hooks_test_workspace(Some("main")),
                 &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
@@ -2027,10 +2041,11 @@ impl rimz::agents::capabilities::HookCapability for CopilotCorrelationAdapter {
         &self,
         event_name: &str,
         payload: &serde_json::Value,
+        login_env: &std::collections::BTreeMap<String, String>,
     ) -> rimz::agents::Result<rimz::agents::HookOutput> {
         let mut decoded = rimz::agents::definition_by_kind("copilot")
             .unwrap()
-            .decode_hook(event_name, payload)?;
+            .decode_hook(event_name, payload, login_env)?;
         decoded.update_lifecycle(|observation| {
             observation.pane_id = Some(id("terminal_88"));
         });
@@ -2058,7 +2073,7 @@ impl rimz::agents::capabilities::HookCapability for CopilotCorrelationAdapter {
 
 fn feed_copilot(store: &rimz::Store, event_name: &str, payload: serde_json::Value) {
     let adapter = hook_definition(Box::leak(Box::new(CopilotCorrelationAdapter)));
-    let mut decoded = adapter.decode_hook(event_name, &payload).unwrap();
+    let mut decoded = decode_hook(&adapter, event_name, &payload);
     handle_lifecycle_hook(
         &hooks_test_workspace(Some("main")),
         store,
@@ -2086,10 +2101,11 @@ impl rimz::agents::capabilities::HookCapability for PiAdoptionTestAdapter {
         &self,
         event_name: &str,
         payload: &serde_json::Value,
+        login_env: &std::collections::BTreeMap<String, String>,
     ) -> rimz::agents::Result<rimz::agents::HookOutput> {
         let mut decoded = rimz::agents::definition_by_kind("pi")
             .unwrap()
-            .decode_hook(event_name, payload)?;
+            .decode_hook(event_name, payload, login_env)?;
         decoded.update_lifecycle(|observation| {
             observation.pane_id = Some(self.pane_id.clone());
         });
@@ -2103,7 +2119,7 @@ fn feed_pi(
     event_name: &str,
     payload: serde_json::Value,
 ) {
-    let mut decoded = adapter.decode_hook(event_name, &payload).unwrap();
+    let mut decoded = decode_hook(adapter, event_name, &payload);
     handle_lifecycle_hook(
         &hooks_test_workspace(Some("main")),
         store,
@@ -2224,10 +2240,11 @@ fn stop_failure_records_turn_error_transcript_entry() {
         "error": "overloaded",
         "last_assistant_message": "API Error: Response stalled mid-stream. The response above may be incomplete."
     });
-    let mut decoded = rimz::agents::definition_by_kind("claude")
-        .unwrap()
-        .decode_hook("StopFailure", &payload)
-        .unwrap();
+    let mut decoded = decode_hook(
+        rimz::agents::definition_by_kind("claude").unwrap(),
+        "StopFailure",
+        &payload,
+    );
     handle_lifecycle_hook(
         &workspace,
         &store,
@@ -2279,10 +2296,11 @@ fn canonical_droid_prompt_and_worker_stop_record_one_conversation() {
         "transcript_path": path,
         "prompt": "ping"
     });
-    let mut prompt_decoded = rimz::agents::definition_by_kind("droid")
-        .unwrap()
-        .decode_hook("UserPromptSubmit", &prompt_payload)
-        .unwrap();
+    let mut prompt_decoded = decode_hook(
+        rimz::agents::definition_by_kind("droid").unwrap(),
+        "UserPromptSubmit",
+        &prompt_payload,
+    );
     handle_lifecycle_hook(
         &workspace,
         &store,
@@ -2297,10 +2315,11 @@ fn canonical_droid_prompt_and_worker_stop_record_one_conversation() {
         "session_id": "droid-session",
         "transcript_path": path
     });
-    let mut stop_decoded = rimz::agents::definition_by_kind("droid")
-        .unwrap()
-        .decode_hook("Stop", &stop_payload)
-        .unwrap();
+    let mut stop_decoded = decode_hook(
+        rimz::agents::definition_by_kind("droid").unwrap(),
+        "Stop",
+        &stop_payload,
+    );
     handle_lifecycle_hook(
         &workspace,
         &store,
@@ -2335,7 +2354,7 @@ fn non_pricing_context_merge_does_not_load_a_price_book() {
     let (_dir, store) = hooks_test_store();
     let agent = rimz::agents::definition_by_kind("claude").unwrap();
     let payload = serde_json::json!({"session_id": "no-pricing", "cwd": "/tmp/hooks-test"});
-    let mut decoded = agent.decode_hook("SessionStart", &payload).unwrap();
+    let mut decoded = decode_hook(agent, "SessionStart", &payload);
     decoded.take_lifecycle();
     assert!(decoded.context_agent_id().is_some());
     let before = rimz::agents::pricing::testkit::book_loads();
@@ -2357,7 +2376,7 @@ fn context_only_session_end_cleans_up_sidecar() {
     let (_dir, store) = hooks_test_store();
     let agent = rimz::agents::definition_by_kind("claude").unwrap();
     let payload = serde_json::json!({"session_id": "context-only", "cwd": "/tmp/hooks-test"});
-    let mut decoded = agent.decode_hook("SessionEnd", &payload).unwrap();
+    let mut decoded = decode_hook(agent, "SessionEnd", &payload);
     decoded.take_lifecycle();
     assert!(decoded.lifecycle().is_none());
     assert_eq!(decoded.context_agent_id().unwrap().as_str(), "context-only");
@@ -2510,7 +2529,7 @@ fn root_identity_rollup_seeds_until_observed_and_hints_the_shown_model() {
         "source": "startup",
         "model": "claude-fable-5-1",
     });
-    let mut decoded = claude.decode_hook("SessionStart", &payload).unwrap();
+    let mut decoded = decode_hook(claude, "SessionStart", &payload);
     handle_lifecycle_hook(
         &hooks_test_workspace(Some("main")),
         &store,
@@ -3197,9 +3216,7 @@ fn qwen_rate_limit_stop_failure_keeps_admitted_subagent_run_open() {
         env: env.clone(),
     };
     with_frame_env(&frame, FrameAttempt::First, || {
-        let mut decoded = adapter
-            .decode_hook_in("StopFailure", &payload, &env)
-            .unwrap();
+        let mut decoded = adapter.decode_hook("StopFailure", &payload, &env).unwrap();
         handle_lifecycle_hook(
             &workspace,
             &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
@@ -4255,7 +4272,7 @@ fn a_prompt_taken_in_mid_turn_confirms_its_steer_without_opening_a_turn() {
         .unwrap();
 
     // What the adapter reports from the PostInvocation of the invocation that took it in.
-    let mut decoded = adapter.decode_hook("PreInvocation", &opener).unwrap();
+    let mut decoded = decode_hook(adapter, "PreInvocation", &opener);
     decoded.update_lifecycle(|observation| {
         observation.state_snapshot = Some(true);
         observation.prompt = rimz::agents::SanitizedPrompt::new(Some("Also include STEERAPPLE."));
@@ -4327,7 +4344,7 @@ fn prompts_taken_in_by_one_invocation_each_confirm_their_steer() {
             .unwrap();
         steer
     });
-    let mut decoded = adapter.decode_hook("PreInvocation", &opener).unwrap();
+    let mut decoded = decode_hook(adapter, "PreInvocation", &opener);
     decoded.update_lifecycle(|observation| {
         observation.state_snapshot = Some(true);
         observation.prompt = rimz::agents::SanitizedPrompt::new(Some(
@@ -4393,7 +4410,7 @@ fn feed_antigravity_in(
         env: env.clone(),
     };
     with_frame_env(&frame, FrameAttempt::First, || {
-        let mut decoded = adapter.decode_hook_in(event_name, &payload, env).unwrap();
+        let mut decoded = adapter.decode_hook(event_name, &payload, env).unwrap();
         handle_lifecycle_hook(
             &workspace,
             &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
@@ -5639,7 +5656,7 @@ fn antigravity_1_5_parked_parent_adopts_running_child_and_stays_live_through_res
             env: env.clone(),
         };
         with_frame_env(&frame, FrameAttempt::First, || {
-            let mut decoded = adapter.decode_hook_in(event_name, &payload, env).unwrap();
+            let mut decoded = adapter.decode_hook(event_name, &payload, env).unwrap();
             decoded.update_lifecycle(|obs| {
                 obs.pane_id = Some(pane.clone());
             });
@@ -5909,7 +5926,7 @@ fn antigravity_1_5_unparked_parent_tool_use_adopts_running_child() {
             env: env.clone(),
         };
         with_frame_env(&frame, FrameAttempt::First, || {
-            let mut decoded = adapter.decode_hook_in(event_name, &payload, &env).unwrap();
+            let mut decoded = adapter.decode_hook(event_name, &payload, &env).unwrap();
             decoded.update_lifecycle(|obs| {
                 obs.pane_id = Some(pane.clone());
             });
@@ -6048,7 +6065,7 @@ fn antigravity_1_5_retry_after_failed_invoke_subagent_adopts_child_and_keeps_par
             env: env.clone(),
         };
         with_frame_env(&frame, FrameAttempt::First, || {
-            let mut decoded = adapter.decode_hook_in(event_name, &payload, &env).unwrap();
+            let mut decoded = adapter.decode_hook(event_name, &payload, &env).unwrap();
             decoded.update_lifecycle(|obs| {
                 obs.pane_id = Some(pane.clone());
             });
@@ -6229,7 +6246,7 @@ fn antigravity_1_5_native_child_joins_its_pane_parent_at_its_first_hook() {
             env: env.clone(),
         };
         with_frame_env(&frame, FrameAttempt::First, || {
-            let mut decoded = adapter.decode_hook_in(event_name, &payload, &env).unwrap();
+            let mut decoded = adapter.decode_hook(event_name, &payload, &env).unwrap();
             decoded.update_lifecycle(|obs| {
                 obs.pane_id = Some(pane.clone());
                 recast(obs);
@@ -6528,7 +6545,7 @@ fn antigravity_native_child_opener_joins_its_pane_root_past_the_transcript_candi
     payload["invocationNum"] = serde_json::json!(0);
     payload["initialNumSteps"] = serde_json::json!(0);
     payload["lastUserInput"] = serde_json::json!("");
-    let mut decoded = adapter.decode_hook("PreInvocation", &payload).unwrap();
+    let mut decoded = decode_hook(adapter, "PreInvocation", &payload);
     decoded.update_lifecycle(|observation| observation.pane_id = Some(pane.clone()));
     handle_lifecycle_hook(
         &hooks_test_workspace(Some("main")),
@@ -6657,7 +6674,7 @@ fn antigravity_1_5_killed_parked_child_rests_with_no_shells_after_parent_rest_re
             env: env.clone(),
         };
         with_frame_env(&frame, FrameAttempt::First, || {
-            let mut decoded = adapter.decode_hook_in(event_name, &payload, &env).unwrap();
+            let mut decoded = adapter.decode_hook(event_name, &payload, &env).unwrap();
             decoded.update_lifecycle(|obs| {
                 obs.pane_id = Some(pane.clone());
             });
@@ -6868,17 +6885,19 @@ fn ingress_accepts_camelcase_field_and_dispatches_the_canonical_event() {
         "hookEventName": "session_start",
         "sessionId": "session-1"
     });
-    let classified = rimz::agents::definition_by_kind("grok")
-        .unwrap()
-        .decode_hook("session_start", &payload)
-        .unwrap();
+    let classified = decode_hook(
+        rimz::agents::definition_by_kind("grok").unwrap(),
+        "session_start",
+        &payload,
+    );
     assert_eq!(classified.event_name(), "SessionStart");
     assert_eq!(classified.class(), rimz::agents::AgentHookClass::Lifecycle);
 
-    let explicit = rimz::agents::definition_by_kind("grok")
-        .unwrap()
-        .decode_hook("post_tool_use", &payload)
-        .unwrap();
+    let explicit = decode_hook(
+        rimz::agents::definition_by_kind("grok").unwrap(),
+        "post_tool_use",
+        &payload,
+    );
     assert_eq!(explicit.event_name(), "PostToolUse");
 }
 
@@ -6990,7 +7009,7 @@ fn an_antigravity_quota_stop_holds_a_detached_run_and_a_403_fails_it_on_apply_an
             )]),
         };
         let scoped = store.for_hook_ingress(frame.event_id.clone(), frame.ts);
-        let mut decoded = adapter.decode_hook_in("Stop", payload, &frame.env).unwrap();
+        let mut decoded = adapter.decode_hook("Stop", payload, &frame.env).unwrap();
         if replay {
             // The first attempt appended the lifecycle and died before the run fold.
             scoped
@@ -7137,7 +7156,7 @@ fn a_result_file_turn_end_with_no_result_parks_and_queues_one_reminder_until_a_t
                 env: env.clone(),
             };
             with_frame_env(&frame, FrameAttempt::First, || {
-                let mut decoded = adapter.decode_hook_in(event, &payload, &env).unwrap();
+                let mut decoded = adapter.decode_hook(event, &payload, &env).unwrap();
                 handle_lifecycle_hook(
                     &workspace,
                     &store.for_hook_ingress(frame.event_id.clone(), frame.ts),

@@ -14,7 +14,7 @@ mod lifecycle;
 
 fn decode(event: &str, payload: &Value) -> HookOutput {
     PiAdapter
-        .decode_hook(event, payload)
+        .decode_hook(event, payload, &BTreeMap::new())
         .expect("pi hook decodes")
 }
 

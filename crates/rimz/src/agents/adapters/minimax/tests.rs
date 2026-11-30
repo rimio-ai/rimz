@@ -13,7 +13,9 @@ fn adapter() -> &'static AgentDefinition {
 }
 
 fn decode(event: &str, payload: Value) -> HookOutput {
-    adapter().decode_hook(event, &payload).unwrap()
+    adapter()
+        .decode_hook(event, &payload, &BTreeMap::new())
+        .unwrap()
 }
 
 fn signal(event: &str, payload: Value) -> LifecycleSignal {

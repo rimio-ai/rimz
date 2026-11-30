@@ -477,8 +477,8 @@ upward-dependencies = [
 # Background scripts, their report, and the shown threshold are folded by store and drawn by the renderer (+3).
 # applied_tools gives explain the tools a kind's argv applies; launch_callable is the one
 # grant-aware skill rule both skill enforcers apply (+2).
-# A provider with no home override runs a named account in a mount: mounted_home_target,
-# account_history_shareable, foreign_login, and decode_hook_in for the frame's login (+4).
+# A provider with no home override runs a named account in a mount: mounted_home_target and
+# foreign_login (decode_hook takes login_env directly).
 # MessageKeys and agents::message_keys give delivery and the budget park each agent's declared
 # key sequences, read by kind (+4).
 # bridge_saved_settings_args carries into the launch's one settings document what the login's

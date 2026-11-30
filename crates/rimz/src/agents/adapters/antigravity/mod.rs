@@ -557,13 +557,7 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
         }
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
-        let home = std::env::var("HOME").ok();
-        let login_env = home.into_iter().map(|home| ("HOME".to_owned(), home));
-        self.decode_hook_in(event_name, payload, &login_env.collect())
-    }
-
-    fn decode_hook_in(
+    fn decode_hook(
         &self,
         event_name: &str,
         payload: &Value,

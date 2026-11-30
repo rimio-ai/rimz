@@ -415,7 +415,12 @@ impl crate::agents::capabilities::HookCapability for CursorAdapter {
             .map_or(super::HookReply::Silent, super::HookReply::Json)
     }
 
-    fn decode_hook(&self, event_name: &str, payload: &Value) -> Result<HookOutput> {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        _login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
         let mut decoded = decode_catalog_hook(CURSOR_HOOKS, event_name, None);
         decoded.set_reply(self.payload_hook_reply(event_name, payload));
         let parsed: payloads::CursorHookPayload = decode_or_default(payload);

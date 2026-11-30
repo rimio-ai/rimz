@@ -2,6 +2,8 @@
 //! enumeration the totality tests sweep, and the hook-decode accessors every
 //! adapter suite drives its native payloads through.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::agents::capabilities::HookCapability;
@@ -119,7 +121,10 @@ pub(crate) fn deadline_context_replies(
         .iter()
         .find(|sample| sample.event_name == post_event)
         .unwrap();
-    let mut decoded = adapter.decode_hook(post.event_name, &post.payload).unwrap();
+    let empty = BTreeMap::new();
+    let mut decoded = adapter
+        .decode_hook(post.event_name, &post.payload, &empty)
+        .unwrap();
     assert!(adapter.attach_hook_context(&mut decoded, "deadline context"));
     let post_reply = decoded.json_reply().cloned();
     let other = samples
@@ -127,7 +132,7 @@ pub(crate) fn deadline_context_replies(
         .find(|sample| sample.event_name != post_event)
         .unwrap();
     let mut decoded = adapter
-        .decode_hook(other.event_name, &other.payload)
+        .decode_hook(other.event_name, &other.payload, &empty)
         .unwrap();
     let before = decoded.reply().clone();
     assert!(!adapter.attach_hook_context(&mut decoded, "deadline context"));
@@ -145,7 +150,7 @@ pub(crate) fn prompt_context_stdout(kind: &str, prompt_event: &str) -> String {
         .find(|sample| sample.event_name == prompt_event)
         .unwrap();
     let mut decoded = adapter
-        .decode_hook(prompt.event_name, &prompt.payload)
+        .decode_hook(prompt.event_name, &prompt.payload, &BTreeMap::new())
         .unwrap();
     assert!(adapter.attach_prompt_context(&mut decoded, "prompt context"));
     decoded.json_reply().unwrap().to_string()
@@ -159,7 +164,7 @@ pub(crate) fn hook_output(
 ) -> HookOutput {
     let kind = adapter.spec().kind;
     adapter
-        .decode_hook(event, payload)
+        .decode_hook(event, payload, &BTreeMap::new())
         .unwrap_or_else(|err| panic!("{kind} decodes {event}: {err}"))
 }
 

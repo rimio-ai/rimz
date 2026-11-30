@@ -13,7 +13,9 @@ fn lifecycle_keeps_prior_tokens_when_transcript_tail_outruns_usage() {
     let adapter = crate::agents::definition_by_kind("claude").unwrap();
     let payload = json!({ "session_id": "sess-1", "transcript_path": path });
     std::fs::write(&path, format!("{usage}\n")).unwrap();
-    let first = adapter.decode_hook("Stop", &payload).unwrap();
+    let first = adapter
+        .decode_hook("Stop", &payload, &std::collections::BTreeMap::new())
+        .unwrap();
     let first = EventEnvelope::agent_lifecycle(
         workspace(),
         "session",
@@ -31,7 +33,9 @@ fn lifecycle_keeps_prior_tokens_when_transcript_tail_outruns_usage() {
         format!("{usage}\n{}", format!("{tool}\n").repeat(70)),
     )
     .unwrap();
-    let next = adapter.decode_hook("Stop", &payload).unwrap();
+    let next = adapter
+        .decode_hook("Stop", &payload, &std::collections::BTreeMap::new())
+        .unwrap();
     let next = EventEnvelope::agent_lifecycle(
         workspace(),
         "session",
