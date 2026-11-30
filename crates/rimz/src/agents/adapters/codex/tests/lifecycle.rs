@@ -1197,3 +1197,65 @@ fn launch_identity_and_decode_hook_read_passed_login_env() {
     assert_eq!(child_obs.launch.model.as_deref(), Some("gpt-named"));
     assert_eq!(child_obs.launch.effort.as_deref(), Some("xhigh"));
 }
+
+#[test]
+fn side_conversation_start_predicate_filters_fork_payloads_without_io() {
+    let claude = crate::agents::registry::definition_by_kind("claude").unwrap();
+    for (event, payload, expected) in [
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "fork", "transcript_path": null}),
+            true,
+        ),
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "fork", "transcript_path": ""}),
+            true,
+        ),
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "fork"}),
+            true,
+        ),
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "fork", "transcript_path": "/tmp/rollout.jsonl"}),
+            false,
+        ),
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "startup", "transcript_path": null}),
+            false,
+        ),
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "resume", "transcript_path": null}),
+            false,
+        ),
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "clear", "transcript_path": null}),
+            false,
+        ),
+        (
+            "SessionStart",
+            json!({"session_id": "s", "source": "compact", "transcript_path": null}),
+            false,
+        ),
+        (
+            "UserPromptSubmit",
+            json!({"session_id": "s", "source": "fork", "transcript_path": null}),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            CodexAdapter.may_start_side_conversation(event, &payload),
+            expected,
+            "codex {event} {payload}"
+        );
+        assert!(
+            !claude.may_start_side_conversation(event, &payload),
+            "claude must always return false for {event} {payload}"
+        );
+    }
+}

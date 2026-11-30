@@ -24,6 +24,17 @@ pub fn board_path(checkout: &Path) -> PathBuf {
     checkout.join(board_relative_path())
 }
 
+/// The nearest directory from `cwd` up to `root` whose team link resolves,
+/// so a `--cwd` team's subdirectory reaches that team's board and memory
+/// files; `root` when none does.
+pub fn nearest_team_checkout(cwd: &Path, root: &Path) -> PathBuf {
+    cwd.ancestors()
+        .take_while(|dir| dir.starts_with(root))
+        .find(|dir| board_path(dir).parent().is_some_and(Path::is_dir))
+        .unwrap_or(root)
+        .to_path_buf()
+}
+
 /// Resolve the archive directory even without a board, retaining an unresolved link path.
 pub fn durable_board_path(checkout: &Path) -> PathBuf {
     checkout
@@ -815,6 +826,32 @@ mod tests {
         assert_eq!(
             board_section(worktree.path(), "Tail").as_deref(),
             Some("last")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nearest_team_checkout_takes_the_nearest_link_below_the_root() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("checkout");
+        let sub = root.join("app");
+        let deep = sub.join("src");
+        let run = temp.path().join("run");
+        std::fs::create_dir_all(&deep).expect("create checkout dirs");
+        std::fs::create_dir_all(&run).expect("create run dir");
+        std::fs::create_dir_all(sub.join(".rimz")).expect("create link parent");
+
+        assert_eq!(nearest_team_checkout(&deep, &root), root);
+
+        std::os::unix::fs::symlink(&run, sub.join(".rimz/team")).expect("link run");
+        assert_eq!(nearest_team_checkout(&deep, &root), sub);
+        assert_eq!(nearest_team_checkout(&root, &root), root);
+
+        std::fs::remove_dir(&run).expect("drop run dir");
+        assert_eq!(
+            nearest_team_checkout(&deep, &root),
+            root,
+            "a dangling link is no team board"
         );
     }
 }

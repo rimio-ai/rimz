@@ -50,6 +50,7 @@ pub(super) fn handle_lifecycle_hook(
 ) -> Result<rimz::agents::HookReply> {
     handle_lifecycle_frame(
         workspace,
+        &workspace.worktree_root,
         store,
         agent,
         decoded,
@@ -63,6 +64,7 @@ pub(super) fn handle_lifecycle_hook(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_lifecycle_frame(
     workspace: &ResolvedWorkspace,
+    hook_cwd: &Path,
     store: &Store,
     agent: &AgentDefinition,
     decoded: &mut HookOutput,
@@ -505,6 +507,7 @@ pub(super) fn handle_lifecycle_frame(
         );
         runtime_env::attach_runtime_env(
             workspace,
+            hook_cwd,
             store,
             agent,
             decoded,

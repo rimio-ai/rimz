@@ -416,6 +416,13 @@ pub trait HookCapability: CoreCapability {
         false
     }
 
+    /// Whether this hook payload alone can start a side conversation, without
+    /// provider I/O. The frontend pre-filters `SessionStart` with this before
+    /// decoding a candidate start.
+    fn may_start_side_conversation(&self, _event_name: &str, _payload: &Value) -> bool {
+        false
+    }
+
     /// Normalize hook-emitter process ownership before workspace or store I/O.
     fn hook_ingress(&self, pid: Option<u32>) -> HookIngressDecision {
         HookIngressDecision::Accept(HookIngressAcceptance::agent(pid))
