@@ -243,8 +243,9 @@ mod thread;
 use chat::{format_marker_when, render_entry_for_flip, render_entry_for_log_entry};
 pub(crate) use follow::{finish_render, follow};
 use scope::{
-    build_identities, channel_matches, compare_optional_timestamps, dedup_asks, entry_in_scope,
-    entry_matches_focus, live_agents, live_boundary, resolve_scope, sender_matches_focus,
+    PinnedAgent, build_identities, channel_matches, compare_optional_timestamps, dedup_asks,
+    entry_in_scope, entry_matches_focus, live_agents, live_agents_in, live_boundary, resolve_scope,
+    sender_matches_focus,
 };
 use thread::entries_for_view;
 #[cfg(test)]
@@ -534,9 +535,24 @@ fn chat_view_with_mode(
     all: bool,
     mode: ViewMode,
 ) -> Result<RenderedChat> {
-    let store = crate::cli::open_existing_store(workspace).ok().flatten();
-    let current = current_channel(workspace, store.as_ref());
-    let target = resolve_run_target(paths, target)?;
+    chat_view_for_scope(workspace, paths, target, worktree, last, all, mode, None)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The follow state rides alongside the existing chat-view parameters"
+)]
+fn chat_view_for_scope(
+    workspace: &rimz::ResolvedWorkspace,
+    paths: &rimz::StatePaths,
+    target: Option<&str>,
+    worktree: Option<&str>,
+    last: Option<usize>,
+    all: bool,
+    mode: ViewMode,
+    pinned: Option<&mut Option<PinnedAgent>>,
+) -> Result<RenderedChat> {
+    let store = crate::cli::open_existing_store_at(paths.clone())?;
     let (log, older_omitted) = if all {
         (rimz::transcript::read_all(paths)?, false)
     } else {
@@ -562,14 +578,36 @@ fn chat_view_with_mode(
             )
         })
         .with_project_root(Some(workspace.project_root.clone()));
-    let scope = resolve_scope(
-        target.as_deref(),
-        worktree,
-        &current.address_context(),
-        &identities,
-        store.as_ref(),
-        &snapshot,
-    )?;
+    let (scope, target) = match pinned {
+        Some(Some(pin)) => {
+            pin.expand(&snapshot);
+            (pin.scope(), None)
+        }
+        pinned => {
+            let current = current_channel(workspace, store.as_ref());
+            let target = resolve_run_target(paths, target)?;
+            let mut resolved = resolve_scope(
+                target.as_deref(),
+                worktree,
+                &current.address_context(),
+                &identities,
+                store.as_ref(),
+                &snapshot,
+            )?;
+            let scope = if let Some(slot) = pinned
+                && let Some(focus_keys) = resolved.focus_keys.take()
+            {
+                let pin =
+                    PinnedAgent::from_resolved(resolved, focus_keys, store.as_ref(), &snapshot)?;
+                let scope = pin.scope();
+                *slot = Some(pin);
+                scope
+            } else {
+                resolved
+            };
+            (scope, target)
+        }
+    };
     if entries.is_empty() && scope.focus_keys.is_none() {
         return Ok(RenderedChat {
             lane_label: None,
@@ -585,7 +623,7 @@ fn chat_view_with_mode(
             older_omitted,
         });
     }
-    let live_agents = live_agents(store.as_ref());
+    let live_agents = live_agents_in(&snapshot);
     let mut entries: Vec<_> = entries
         .iter()
         .filter(|entry| entry_in_scope(entry, &scope, &identities))

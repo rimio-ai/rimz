@@ -13,23 +13,26 @@ pub(super) struct LiveAgent {
 pub(super) fn live_agents(store: Option<&rimz::Store>) -> Vec<LiveAgent> {
     store
         .and_then(|store| store.snapshot_cached().ok())
-        .map(|snapshot| {
-            std::sync::Arc::unwrap_or_clone(snapshot.agents)
-                .into_iter()
-                .filter(|agent| !agent.is_provider_subagent())
-                .map(|agent| {
-                    let channel = agent.lane_name();
-                    let root = agent.parent_agent_id.is_none();
-                    LiveAgent {
-                        key: (agent.kind, agent.agent_id),
-                        channel,
-                        registered_at: agent.registered_at,
-                        root,
-                    }
-                })
-                .collect()
-        })
+        .map(|snapshot| live_agents_in(&snapshot))
         .unwrap_or_default()
+}
+
+pub(super) fn live_agents_in(snapshot: &rimz::store::snapshot::SidebarSnapshot) -> Vec<LiveAgent> {
+    snapshot
+        .agents
+        .iter()
+        .filter(|agent| !agent.is_provider_subagent())
+        .map(|agent| {
+            let channel = agent.lane_name();
+            let root = agent.parent_agent_id.is_none();
+            LiveAgent {
+                key: (agent.kind.clone(), agent.agent_id.clone()),
+                channel,
+                registered_at: agent.registered_at,
+                root,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn live_boundary(scope: &Scope, live: &[LiveAgent]) -> Option<jiff::Timestamp> {
@@ -92,7 +95,7 @@ pub(super) fn sender_matches_focus(
     channel_filter: Option<&str>,
 ) -> bool {
     let matches = matching_handle_keys(sender, channel_filter, identities);
-    matches.len() == 1 && focus.contains(matches[0])
+    !matches.is_empty() && matches.iter().all(|key| focus.contains(key))
 }
 
 pub(super) fn matching_handle_keys<'a>(
@@ -193,6 +196,90 @@ pub(super) fn build_identities(entries: &[TranscriptEntry]) -> HashMap<AgentKey,
             .or_insert(candidate);
     }
     identities
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PinnedAgent {
+    channel: Option<String>,
+    focus: Option<String>,
+    include_channel: bool,
+    live_focus: Option<FocusTiming>,
+    // Bounded to the sessions this one followed launch visits over the follow's life.
+    focus_keys: BTreeSet<AgentKey>,
+    // Bounded to the (kind, launch key) pairs (and picker-revive rebinds) of this one followed
+    // agent; a session with no store row at first read seeds its own session id as its launch
+    // key. `expand` queries `launch_members` with this set alone so another kind's `launch_id`
+    // colliding with a known-launch session id never joins.
+    launches: BTreeSet<(AgentKind, AgentSessionId)>,
+}
+
+impl PinnedAgent {
+    pub(super) fn from_resolved(
+        scope: Scope,
+        focus_keys: BTreeSet<AgentKey>,
+        store: Option<&rimz::Store>,
+        snapshot: &rimz::store::snapshot::SidebarSnapshot,
+    ) -> Result<Self> {
+        let mut launches = BTreeSet::new();
+        for key in &focus_keys {
+            let launch = if let Some(row) = snapshot
+                .agents
+                .iter()
+                .find(|agent| agent.kind == key.0 && agent.agent_id == key.1)
+            {
+                row.launch_key().clone()
+            } else if let Some(store) = store
+                && let Some(row) = store.audit_rows()?.find(key.0.as_str(), &key.1)
+            {
+                row.launch_key().clone()
+            } else {
+                key.1.clone()
+            };
+            launches.insert((key.0.clone(), launch));
+        }
+        let mut pin = Self {
+            channel: scope.channel,
+            focus: scope.focus,
+            include_channel: scope.include_channel,
+            live_focus: scope.live_focus,
+            focus_keys,
+            launches,
+        };
+        pin.expand(snapshot);
+        Ok(pin)
+    }
+
+    /// Widen `focus_keys` and `launches` from the runtime snapshot by querying
+    /// `launch_members` with the pinned kind-scoped launch keys alone.
+    pub(super) fn expand(&mut self, snapshot: &rimz::store::snapshot::SidebarSnapshot) {
+        loop {
+            let mut changed = false;
+            let queries = self.launches.clone();
+            for (kind, id) in &queries {
+                for agent in rimz::agents::state::launch_members(snapshot.agents.iter(), kind, id) {
+                    changed |= self
+                        .focus_keys
+                        .insert((agent.kind.clone(), agent.agent_id.clone()));
+                    changed |= self
+                        .launches
+                        .insert((agent.kind.clone(), agent.launch_key().clone()));
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn scope(&self) -> Scope {
+        Scope {
+            channel: self.channel.clone(),
+            focus: self.focus.clone(),
+            focus_keys: Some(self.focus_keys.clone()),
+            live_focus: self.live_focus.clone(),
+            include_channel: self.include_channel,
+        }
+    }
 }
 
 pub(super) fn resolve_scope(

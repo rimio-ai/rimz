@@ -2095,6 +2095,14 @@ fn root_sender_keeps_its_cross_lane_suffix_in_a_scoped_transcript() {
 #[test]
 fn focus_keeps_messages_sent_by_the_focal_agent() {
     let focal = log_entry("claude", "sender", TranscriptKind::Prompt, None, "start");
+    let swapped = log_entry(
+        "claude",
+        "sender-2",
+        TranscriptKind::Prompt,
+        None,
+        "after swap",
+    );
+    let namesake = log_entry("claude", "rival", TranscriptKind::Prompt, None, "rival");
     let sent = log_entry(
         "codex",
         "receiver",
@@ -2122,6 +2130,31 @@ fn focus_keeps_messages_sent_by_the_focal_agent() {
         &scope,
         &identities
     ));
+
+    // After a swap/molt adds a second session of the same followed agent to focus,
+    // its messages to peers keep matching; a namesake outside focus blocks the match.
+    let swapped_identities = build_identities(&[focal.clone(), swapped.clone(), sent.clone()]);
+    let swapped_scope = Scope {
+        focus_keys: Some(BTreeSet::from([entry_key(&focal), entry_key(&swapped)])),
+        ..scope.clone()
+    };
+    let swapped_sent_chat = chat_entry_for_log_entry(&sent, &swapped_identities, false);
+    assert!(
+        entry_matches_focus(
+            &sent,
+            &swapped_sent_chat,
+            &swapped_scope,
+            &swapped_identities
+        ),
+        "messages sent by a swapped focused agent must still match focus"
+    );
+
+    let rival_identities = build_identities(&[focal.clone(), swapped, namesake, sent.clone()]);
+    let rival_sent_chat = chat_entry_for_log_entry(&sent, &rival_identities, false);
+    assert!(
+        !entry_matches_focus(&sent, &rival_sent_chat, &swapped_scope, &rival_identities),
+        "a namesake outside focus must not match by handle"
+    );
 }
 
 #[test]
@@ -3568,3 +3601,5 @@ fn rimz_chip_renders_every_harness_origin_and_keeps_grouping_distinct() {
         " rimz  → @claude  00:00\nsystem prompt\nwait notice\nlegacy report\n\n@child → @claude  00:03\nagent message\n"
     );
 }
+
+mod follow;
