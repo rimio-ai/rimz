@@ -317,7 +317,7 @@ Switching tabs with the multiplexer's own keys moves the highlight without scrol
 
 Seven `[agents.attention]` knobs move the boundaries: `stalled_after_secs` (a silent agent, native and launched children included, escalates to `!`, 15 minutes), `stage_stalled_after_secs` (an unfinished stage with nothing running raises `!` on its owner and triggers the team nudge, 20 minutes), `no_request_after_secs` (a turn that sent no request to the model asks with `?`, one minute), `tool_repeat_warn_after` (an identical-tool run gains `⟲`, 3 calls), `tool_repeat_attention_after` (that run escalates to `!`, 20 calls), `inactive_after_secs` (calm and parked cards and process rows cool, one hour), and `archive_after_secs` (those rows archive, 24 hours). Details in [configuration](./configuration.md#sidebar-rendering).
 
-With [`harness.stall_nudge`](./configuration.md#stalled-team-nudge) on (the default), raising that stuck-stage `!` also sends the last-active teammate one notice per unfinished stage visit, with no pending wait or real message. Keep-warm pings and reading the card move neither stall mark.
+With [`harness.stall_nudge`](./configuration.md#stalled-team-nudge) on (the default), raising a stall `!` also drives the stall nudge suite: one automated `STALL_INTERRUPT` per stalled turn at `stalled_after_secs`, one `SUBAGENT_STALLED` parent notice (60 seconds past `stalled_after_secs` for a mid-turn silent child, or at `stalled_after_secs` for a never-started or stopped-on-error child), and one `TEAM_STALLED` notice to the last-active teammate per unfinished stage visit at `stage_stalled_after_secs` with no pending wait or real message. Keep-warm pings and reading the card move neither stall mark.
 
 ## See also
 
