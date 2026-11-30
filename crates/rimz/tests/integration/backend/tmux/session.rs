@@ -261,6 +261,23 @@ fn ensure_session_applies_room_contract() {
             .any(|line| line.contains("User240") && line.contains("send-keys Escape")),
         "User240 must normalize modifier-less CSI-u to Escape: {root_keys}",
     );
+    // Copy mode leaves User240 unbound, so tmux falls back to the root binding,
+    // whose `send-keys Escape` runs copy mode's own Escape binding.
+    server.tmux(&["set-option", "-gw", "mode-keys", "emacs"]);
+    let mut client = AttachedTmuxClient::attach(&server.socket, "rimz-options", 80, 24);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.client_widths("rimz-options").is_empty() {
+        assert!(Instant::now() < deadline, "client never attached");
+        thread::sleep(Duration::from_millis(25));
+    }
+    server.tmux(&["copy-mode", "-t", "rimz-options"]);
+    assert_eq!(server.display("rimz-options", "#{pane_in_mode}"), "1");
+    client.send(b"\x1b[27u");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.display("rimz-options", "#{pane_in_mode}") != "0" {
+        assert!(Instant::now() < deadline, "ESC[27u must leave copy mode");
+        thread::sleep(Duration::from_millis(25));
+    }
     assert_eq!(server.show_option(&["-t", "rimz-options"], "mouse"), "on");
     assert_eq!(
         server.show_option(&["-w", "-t", "rimz-options"], "allow-passthrough"),
