@@ -173,7 +173,9 @@ fn launched_entries_list_between_waits_and_booked_and_page_when_finished() {
     let team = format!("team forge#lane-readers · {current} Build");
     let mut from = 0;
     for needle in [
-        "▶ launched (3)",
+        "▶ 4 · ⧖ 1 · ▷ 1",
+        "once at 2026-11-27 03:00",
+        "✓ done (2)",
         "cargo test",
         "coder#feat-x · store refactor",
         &team,
@@ -260,13 +262,13 @@ fn launched_entries_list_between_waits_and_booked_and_page_when_finished() {
     );
 }
 
-/// The `▶` header wears the section headers' tone. The half counts every current-round entry
-/// (live or finished) and reads the same unselected, selected, held, under `expanded` density,
-/// and pinned open or closed, with no subagents half for a card whose children are all from
-/// earlier rounds. With an empty current round the line drops it, and an opened card titles the
-/// pile instead.
+/// The `▶` header wears the section headers' tone. The title counts every entry on the card
+/// of any turn (including prior-turn children) with `✓ done (N)` pinned right, and reads the
+/// same unselected, selected, held, under `expanded` density, and pinned open or closed. With
+/// an empty current round an unselected card drops the title, and an opened card keeps it with
+/// the same totals.
 #[test]
-fn the_launched_half_counts_current_round_entries_alike_in_every_open_state() {
+fn the_launched_half_counts_total_entries_alike_in_every_open_state() {
     let theme = Theme::fixed(false);
     let rolls = CostRolls::default();
     let mut running = lead_snapshot(vec![launches().remove(0), launches().remove(2)]);
@@ -281,7 +283,7 @@ fn the_launched_half_counts_current_round_entries_alike_in_every_open_state() {
         std::collections::BTreeMap::from([(row.clone(), DelegationPin { open, turn: None })])
     };
     let (pinned_open, pinned_closed) = (pins(true), pins(false));
-    let ctx = |selected: usize| test_row_ctx(&running, &theme, 46, selected, 0, &rolls);
+    let ctx = |selected: usize| test_row_ctx(&running, &theme, 52, selected, 0, &rolls);
     let section = |ctx: &RowCtx<'_>| {
         let block = worktree_group_block(ctx, &running.worktree_groups[0], false, None);
         let line = line_texts(&block.lines)
@@ -293,7 +295,8 @@ fn the_launched_half_counts_current_round_entries_alike_in_every_open_state() {
     };
     let unselected = section(&ctx(usize::MAX));
     assert!(
-        unselected.starts_with("  ▶ launched (2) ") && !unselected.contains('⧉'),
+        unselected.starts_with("  ⧉ subagents (1) · ▶ launched (2) ")
+            && unselected.ends_with("✓ done (2)"),
         "{unselected:?}"
     );
     let mut held_ctx = ctx(usize::MAX);
@@ -322,10 +325,11 @@ fn the_launched_half_counts_current_round_entries_alike_in_every_open_state() {
     assert_eq!(half(&finished, usize::MAX), None);
     let open = half(&finished, 0).expect("the open section's title");
     assert!(
-        open.contains("  ▶ launched ") && open.trim_end_matches(['▐', ' ']).ends_with("✓ done (2)"),
+        open.contains("  ▶ launched (2) ")
+            && open.trim_end_matches(['▐', ' ']).ends_with("✓ done (2)"),
         "{open}"
     );
-    let lines = group_lines_at_width(&running, &theme, usize::MAX, 46);
+    let lines = group_lines_at_width(&running, &theme, usize::MAX, 52);
     let header = lines
         .iter()
         .flat_map(|line| line.spans.iter())
@@ -341,8 +345,8 @@ fn the_launched_half_counts_current_round_entries_alike_in_every_open_state() {
     );
 }
 
-/// A pin closing a selected card's section keeps its done title and the toggle that reopens
-/// it, with no entry under it, while the card holds only earlier-round launched entries or only
+/// A pin closing a selected card's section keeps its title and the toggle that reopens it,
+/// with no entry under it, while the card holds only earlier-round launched entries or only
 /// finished bookings.
 #[test]
 fn a_pin_closed_selected_section_keeps_its_line_over_finished_entries() {
@@ -361,8 +365,8 @@ fn a_pin_closed_selected_section_keeps_its_line_over_finished_entries() {
         .filter(|booking| booking.task == "landed")
         .collect();
     for (snapshot, kind, needle) in [
-        (&launched, "  ▶ launched ", "✓ done (2)"),
-        (&booked, "  ▷ booked ", "✓ done (1)"),
+        (&launched, "  ▶ launched (2) ", "✓ done (2)"),
+        (&booked, "  ▷ booked (1) ", "✓ done (1)"),
     ] {
         let open = line_texts(&group_lines_at_width(snapshot, &theme, 0, 46));
         let row = snapshot.worktree_groups[0].rows[0].id.clone();
@@ -392,12 +396,11 @@ fn a_pin_closed_selected_section_keeps_its_line_over_finished_entries() {
     }
 }
 
-/// With an empty current round the done title names the pile's kinds, `⧉ · ▶ · ▷`, long where
-/// the long tier fits the whole title and as glyphs one column narrower; the kinds drop
-/// one column past their own fit, then the subagents' cost, and only then does `✓ done (N)`
-/// lose a cell.
+/// The unified title's halves stay through every degrade step: long labels shorten to glyph
+/// and count first, then the subagents' cost drops, then `✓ done (N)` drops, and only then
+/// do the halves trim at the pane edge.
 #[test]
-fn the_done_title_shortens_then_drops_its_kinds_before_the_done_count_clips() {
+fn the_title_shortens_then_drops_cost_and_done_before_halves_trim() {
     let theme = Theme::fixed(false);
     let mut snapshot = lead_snapshot(prior_launches());
     let mut prior = super::super::budget::sub_agent("lead", 0);
@@ -409,148 +412,230 @@ fn the_done_title_shortens_then_drops_its_kinds_before_the_done_count_clips() {
         .into_iter()
         .filter(|booking| booking.task == "landed")
         .collect();
-    let title = |width: usize| {
-        let line = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
+    let title_line = |snapshot: &SidebarSnapshot, width: usize| {
+        let lines = group_lines_at_width(snapshot, &theme, 0, width);
+        let line = lines
             .into_iter()
-            .find(|line| line.contains("✓") || line.contains("done ("))
+            .find(|line| line.to_string().contains('⧉'))
             .unwrap_or_else(|| panic!("the title at {width}"));
-        let cells: Vec<char> = line.chars().collect();
-        cells[1..cells.len() - 1].iter().collect::<String>()
+        let text = line.to_string();
+        let cells: Vec<char> = text.chars().collect();
+        (line, cells[1..cells.len() - 1].iter().collect::<String>())
     };
     let done = "✓ done (4)";
-    let long = "  ⧉ subagents · ▶ launched · ▷ booked";
+    let long = "  ⧉ subagents (1) · ▶ launched (2) · ▷ booked (1)";
+    let short = "  ⧉ 1 · ▶ 2 · ▷ 1";
+
+    // Unpriced: long -> short -> drop done -> trim halves.
     let long_drop = text_width(long) + 1 + text_width(done) + 2;
-    assert_eq!(long_drop, 50, "{long}");
+    assert_eq!(long_drop, 62, "{long}");
     for width in [long_drop, long_drop + 1] {
-        let line = title(width);
+        let (raw, line) = title_line(&snapshot, width);
         assert!(
             line.starts_with(long) && line.ends_with(done),
             "{width}: {line:?}"
         );
+        let done_span = raw
+            .spans
+            .iter()
+            .find(|span| span.content == done)
+            .expect("done mark span");
+        assert_eq!(
+            done_span.style.fg,
+            Some(theme.component(Component::DelegationDone))
+        );
     }
-    let short = "  ⧉ ▶ ▷";
-    let narrower = title(long_drop - 1);
+    let narrower = title_line(&snapshot, long_drop - 1).1;
     assert!(
         narrower.starts_with(&format!("{short} ")) && narrower.ends_with(done),
-        "glyphs one column narrower: {narrower:?}"
+        "short halves one column narrower: {narrower:?}"
     );
-    let short_drop = text_width(short) + 1 + text_width(done) + 2;
-    for width in [short_drop, short_drop + 1] {
-        let line = title(width);
+    let done_drop = text_width(short) + 1 + text_width(done) + 2;
+    for width in [done_drop, done_drop + 1] {
+        let line = title_line(&snapshot, width).1;
         assert!(
             line.starts_with(short) && line.ends_with(done),
             "{width}: {line:?}"
         );
     }
-    let bare = title(short_drop - 1);
-    assert!(
-        !bare.contains('⧉') && bare.trim_start() == done,
-        "the kinds drop whole before the count clips: {bare:?}"
+    let no_done = title_line(&snapshot, done_drop - 1).1;
+    assert_eq!(
+        no_done.trim_end(),
+        short,
+        "done drops before halves trim: {no_done:?}"
     );
-    let full = text_width(done) + 2;
-    assert_eq!(title(full).trim_start(), done);
-    assert_ne!(title(full - 1).trim_start(), done, "the count clips last");
+    let halves_full = text_width(short) + 2;
+    assert_eq!(title_line(&snapshot, halves_full).1, short);
+    assert_eq!(
+        title_line(&snapshot, halves_full - 1).1,
+        &short[..short.len() - 1],
+        "halves trim last at the pane edge"
+    );
 
-    // With a known cost the title pins it after the count: the kinds shorten and drop
-    // first, then the cost, and the count clips last.
+    // Priced: long -> short -> drop cost -> drop done -> trim halves.
     let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
     card.sub_agents[0].cost_usd = Some(1.2);
-    let title = |width: usize| {
-        let line = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
-            .into_iter()
-            .find(|line| line.contains("done ("))
-            .unwrap_or_else(|| panic!("the priced title at {width}"));
-        let cells: Vec<char> = line.chars().collect();
-        cells[1..cells.len() - 1].iter().collect::<String>()
-    };
     let priced = format!("{done}  $1.20");
-    let long_drop = text_width(long) + 1 + text_width(&priced) + 2;
-    for width in [long_drop, long_drop + 1] {
-        let line = title(width);
+    let priced_long_drop = text_width(long) + 1 + text_width(&priced) + 2;
+    for width in [priced_long_drop, priced_long_drop + 1] {
+        let line = title_line(&snapshot, width).1;
         assert!(
             line.starts_with(long) && line.ends_with(&priced),
             "{width}: {line:?}"
         );
     }
-    let narrower = title(long_drop - 1);
+    let priced_narrower = title_line(&snapshot, priced_long_drop - 1).1;
     assert!(
-        narrower.starts_with(&format!("{short} ")) && narrower.ends_with(&priced),
-        "glyphs one column narrower: {narrower:?}"
+        priced_narrower.starts_with(&format!("{short} ")) && priced_narrower.ends_with(&priced),
+        "short halves one column narrower: {priced_narrower:?}"
     );
-    let short_drop = text_width(short) + 1 + text_width(&priced) + 2;
-    for width in [short_drop, short_drop + 1] {
-        let line = title(width);
+    let cost_drop = text_width(short) + 1 + text_width(&priced) + 2;
+    for width in [cost_drop, cost_drop + 1] {
+        let line = title_line(&snapshot, width).1;
         assert!(
             line.starts_with(short) && line.ends_with(&priced),
             "{width}: {line:?}"
         );
     }
-    let cost_drop = text_width(&priced) + 2;
-    for width in [cost_drop, cost_drop + 1, short_drop - 1] {
-        let line = title(width);
-        assert_eq!(
-            line.trim_start(),
-            priced,
-            "the kinds drop before the cost: {width}"
-        );
-    }
+    let no_cost = title_line(&snapshot, cost_drop - 1).1;
+    assert!(
+        no_cost.starts_with(short) && no_cost.ends_with(done) && !no_cost.contains("$1.20"),
+        "cost drops before done: {no_cost:?}"
+    );
+    assert!(
+        title_line(&snapshot, done_drop).1.ends_with(done),
+        "done stays down to its own drop width"
+    );
     assert_eq!(
-        title(cost_drop - 1).trim_start(),
-        done,
-        "the cost drops before the count"
+        title_line(&snapshot, done_drop - 1).1.trim_end(),
+        short,
+        "done drops before halves trim"
     );
     let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
     card.sub_agents[0].cost_usd = None;
-    let line = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 60))
-        .into_iter()
-        .find(|line| line.contains("done ("))
-        .expect("the unpriced title")
-        .trim_end_matches(['▐', '🮇', ' '])
-        .to_owned();
+    let unpriced = title_line(&snapshot, 70).1;
     assert!(
-        line.trim_end().ends_with(done),
-        "with no known cost the title ends at its count: {line:?}"
+        unpriced.ends_with(done),
+        "with no known cost the title ends at its done count: {unpriced:?}"
     );
 }
 
-/// A one-kind done title fits below the long tier, so its label follows the tier the
-/// content width reads: the long kind from the tier's first column, the glyph below it.
+/// A one-kind title fits below the long tier, so each of the four single-kind cards takes its
+/// long label from the long tier's first column and its short form one column narrower.
 #[test]
-fn a_one_kind_done_title_takes_its_long_label_exactly_from_the_long_tier() {
+fn a_one_kind_title_takes_its_long_label_exactly_from_the_long_tier() {
     use crate::sidebar_pane::render::sections::Tier;
     let theme = Theme::fixed(false);
-    let mut snapshot = lead_snapshot(Vec::new());
-    let mut prior = super::super::budget::sub_agent("lead", 0);
-    prior.prior_turn = true;
-    prior.status = AgentStatus::Success;
-    let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
-    card.sub_agents = vec![prior];
     let edge = (1..200)
         .find(|&width| Tier::for_width(super::super::content_width(width)) == Tier::L2)
         .unwrap();
-    let title = |width: usize| {
-        line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
-            .into_iter()
-            .find(|line| line.contains("done (1)"))
-            .unwrap_or_else(|| panic!("the title at {width}"))
-    };
-    let long = "  ⧉ subagents ";
-    assert!(
-        text_width(long) + text_width("✓ done (1)") + 2 < edge - 1,
-        "the long title fits below the edge, so only the tier picks the form"
-    );
-    for width in [edge, edge + 1] {
-        let line = title(width);
+
+    // 1. Subagents only (prior-turn finished -> done (1)).
+    let mut sub_snap = lead_snapshot(Vec::new());
+    let mut prior = super::super::budget::sub_agent("lead", 0);
+    prior.prior_turn = true;
+    prior.status = AgentStatus::Success;
+    sub_snap
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .sub_agents = vec![prior];
+
+    // 2. Launched only (running -> no done mark).
+    let launched_snap = lead_snapshot(vec![launches().remove(0)]);
+
+    // 3. Waits only (background shell -> no done mark).
+    let mut wait_snap = lead_snapshot(Vec::new());
+    wait_snap
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .background_shells
+        .push(BackgroundShell {
+            id: "shell".into(),
+            command: Some("cargo test".into()),
+            description: None,
+            started_at: fixed_now(),
+        });
+
+    // 4. Booked only (finished -> done (1)).
+    let mut booked_snap = lead_snapshot(Vec::new());
+    booked_snap
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .bookings = crate::sidebar::test_support::bookings_in_each_state(fixed_now())
+        .into_iter()
+        .filter(|booking| booking.task == "landed")
+        .collect();
+
+    for (label, snapshot, glyph, long, short, done) in [
+        (
+            "subagents",
+            sub_snap,
+            '⧉',
+            "  ⧉ subagents (1)",
+            "  ⧉ 1",
+            Some("✓ done (1)"),
+        ),
+        (
+            "launched",
+            launched_snap,
+            '▶',
+            "  ▶ launched (1)",
+            "  ▶ 1",
+            None,
+        ),
+        ("waits", wait_snap, '⧖', "  ⧖ waits (1)", "  ⧖ 1", None),
+        (
+            "booked",
+            booked_snap,
+            '▷',
+            "  ▷ booked (1)",
+            "  ▷ 1",
+            Some("✓ done (1)"),
+        ),
+    ] {
+        let title = |width: usize| {
+            let line = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
+                .into_iter()
+                .find(|line| line.contains(glyph))
+                .unwrap_or_else(|| panic!("{label}: title at {width}"));
+            let cells: Vec<char> = line.chars().collect();
+            cells[1..cells.len() - 1].iter().collect::<String>()
+        };
         assert!(
-            line[line.char_indices().nth(1).unwrap().0..].starts_with(long),
-            "{width}: {line:?}"
+            text_width(long) + done.map_or(0, |d| 1 + text_width(d)) + 2 < edge - 1,
+            "{label}: long title fits below the tier edge, so only the tier picks the form"
         );
+        for width in [edge, edge + 1] {
+            let line = title(width);
+            assert!(line.starts_with(long), "{label} {width}: {line:?}");
+            match done {
+                Some(done) => assert!(line.ends_with(done), "{label} {width}: {line:?}"),
+                None => assert!(!line.contains("done ("), "{label} {width}: {line:?}"),
+            }
+        }
+        let below = title(edge - 1);
+        assert!(
+            below.starts_with(short)
+                && !below.contains("subagents")
+                && !below.contains("launched")
+                && !below.contains("waits")
+                && !below.contains("booked"),
+            "{label}: short form below tier edge: {below:?}"
+        );
+        match done {
+            Some(done) => assert!(below.ends_with(done), "{label}: {below:?}"),
+            None => assert!(!below.contains("done ("), "{label}: {below:?}"),
+        }
     }
-    let below = title(edge - 1);
-    assert!(
-        !below.contains("subagents") && below.contains("⧉ ") && below.contains("✓ done (1)"),
-        "glyph form below the edge: {below:?}"
-    );
 }
 
 /// A current-round team the card launched and waits on lists once, under launched, and its
@@ -582,26 +667,26 @@ fn a_team_the_card_launched_and_waits_on_lists_once_under_launched() {
     card.pending_waits.push(team_wait("forge#other"));
     let other = text(&snapshot);
     assert!(
-        other.contains("⧖ waits (1)") && other.contains("forge#other"),
+        other.contains("▶ launched (4) · ⧖ waits (1)") && other.contains("forge#other"),
         "{other}"
     );
     // Once the launched team moves to an earlier round, a remaining wait on it draws under
-    // waits and counts.
+    // waits and counts while the team stays counted in launched.
     let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
     card.launched[1].prior_turn = true;
     let prior = text(&snapshot);
     assert!(
-        prior.contains("⧖ waits (2)")
+        prior.contains("▶ launched (4) · ⧖ waits (2)")
             && prior.contains("team forge#lane-readers")
             && prior.contains("forge#other"),
         "wait on earlier-round launched team must draw under waits and count:\n{prior}"
     );
 }
 
-/// The section line's halves in order, `⧉ · ⧖ · ▶ · ▷`, take their long labels exactly
-/// where the whole line fits and their short forms one column narrower.
+/// The section title's halves read in order `⧉ · ▶ · ⧖ · ▷`, taking their long labels exactly
+/// where the long halves and done mark fit and their short forms one column narrower.
 #[test]
-fn the_launched_half_sits_between_waits_and_booked_and_shortens_at_its_drop_width() {
+fn the_title_halves_read_subagents_launched_waits_booked_and_shorten_at_drop_width() {
     let theme = Theme::fixed(false);
     let mut snapshot = lead_snapshot(launches());
     let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
@@ -624,21 +709,740 @@ fn the_launched_half_sits_between_waits_and_booked_and_shortens_at_its_drop_widt
         .unwrap(),
     ];
     let line = |width: usize| {
-        line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
+        let line = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
             .into_iter()
             .find(|line| line.contains('⧉'))
-            .unwrap()
+            .unwrap();
+        let cells: Vec<char> = line.chars().collect();
+        cells[1..cells.len() - 1].iter().collect::<String>()
     };
-    let long = "  ⧉ subagents (2) · ⧖ waits (1) · ▶ launched (3) · ▷ booked (1)";
-    let drop = text_width(long) + 2;
-    assert!(line(drop + 1).contains(long), "{}", line(drop + 1));
-    assert!(line(drop).contains(long), "{}", line(drop));
+    let long = "  ⧉ subagents (2) · ▶ launched (4) · ⧖ waits (1) · ▷ booked (1)";
+    let done = "✓ done (2)";
+    let drop = text_width(long) + 1 + text_width(done) + 2;
+    assert_eq!(drop, 76, "{long}");
+    for width in [drop, drop + 1] {
+        let rendered = line(width);
+        assert!(
+            rendered.starts_with(long) && rendered.ends_with(done),
+            "{width}: {rendered:?}"
+        );
+    }
     let short = line(drop - 1);
     assert!(
-        short.contains("  ⧉ 2 · ⧖ 1 · ▶ 3 · ▷ 1 "),
-        "short labels one column narrower: {short}"
+        short.starts_with("  ⧉ 2 · ▶ 4 · ⧖ 1 · ▷ 1 ") && short.ends_with(done),
+        "short labels one column narrower: {short:?}"
     );
-    assert_eq!(drop, 65, "{long}");
+}
+
+/// A card carrying every title element (all four halves, a `⚠` fix segment, a multi-step
+/// booking summary, `✓ done (N)`, and subagent cost) steps down at each element's exact drop
+/// width ± 1: long labels shorten first, then the booking summary steps down and drops, then
+/// the `⚠` reason clips to its glyph and a cell, then the cost drops, then the done mark
+/// drops, and last the halves trim at the pane edge.
+#[test]
+fn full_four_half_title_degrades_through_every_drop_width() {
+    let theme = Theme::fixed(false);
+    let mut snapshot = lead_snapshot(vec![launches().remove(0), launches().remove(2)]);
+    let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
+    card.sub_agents = (0..3)
+        .map(|index| super::super::budget::sub_agent("lead", index))
+        .collect();
+    card.sub_agents[0].status = AgentStatus::Success;
+    card.sub_agents[0].cost_usd = Some(1.2);
+    card.background_shells.push(BackgroundShell {
+        id: "shell".into(),
+        command: Some("cargo test".into()),
+        description: None,
+        started_at: fixed_now(),
+    });
+    // Bookings: 1 needing fix (short reason so full fix + widest summary fit below long_drop),
+    // 1 running, 2 ended without PR, 1 finished -> 5 total bookings, done = 1 sub + 1 launched
+    // + 1 booking = 3.
+    let mut bookings: Vec<SidebarBooking> =
+        crate::sidebar::test_support::bookings_in_each_state(fixed_now())
+            .into_iter()
+            .filter(|b| {
+                matches!(
+                    b.task.as_str(),
+                    "broken" | "lang-typed" | "lane-readers" | "spike" | "old-spike"
+                )
+            })
+            .collect();
+    for b in &mut bookings {
+        match b.task.as_str() {
+            "broken" => b.needs_fix = Some("bad".to_owned()),
+            "lane-readers" => {
+                if let crate::store::snapshot::BookingState::Fired(fire) = &mut b.state {
+                    fire.live = None;
+                    fire.pr = BookingPr::None;
+                }
+            }
+            _ => {}
+        }
+    }
+    card.bookings = bookings;
+
+    let title = |width: usize| {
+        let line = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
+            .into_iter()
+            .find(|line| line.contains('⧉'))
+            .unwrap_or_else(|| panic!("title missing at {width}"));
+        let cells: Vec<char> = line.chars().collect();
+        cells[1..cells.len() - 1].iter().collect::<String>()
+    };
+
+    let long_halves = "  ⧉ subagents (3) · ▶ launched (2) · ⧖ waits (1) · ▷ booked (5)";
+    let short_halves = "  ⧉ 3 · ▶ 2 · ⧖ 1 · ▷ 5";
+    let fix_full = "⚠ broken: bad";
+    let done = "✓ done (3)";
+    let cost = "$1.20";
+    let base_right = format!("{done}  {cost}");
+    let sum_full = format!("1 running · 2 ended, no PR  {base_right}");
+    let sum_ended = format!("2 ended, no PR  {base_right}");
+    let sum_short = format!("2 no PR  {base_right}");
+
+    // 1. Long labels drop at `long_halves + seam(3) + fix_full + gap(1) + sum_full + gutter(2)`:
+    //    long labels hold only where the full `⚠` segment, widest summary, done, and cost all fit.
+    let long_drop =
+        text_width(long_halves) + 3 + text_width(fix_full) + 1 + text_width(&sum_full) + 2;
+    assert_eq!(long_drop, 127);
+    for width in [long_drop, long_drop + 1] {
+        let line = title(width);
+        assert!(
+            line.starts_with(&format!("{long_halves} · {fix_full}")) && line.ends_with(&sum_full),
+            "long fits with full fix and widest summary at {width}: {line:?}"
+        );
+    }
+    // One column below long_drop: short halves take over without losing the summary or clipping fix.
+    let below_long = title(long_drop - 1);
+    assert!(
+        below_long.starts_with(&format!("{short_halves} · {fix_full}"))
+            && below_long.ends_with(&sum_full),
+        "short halves below long_drop keep full fix and widest summary: {below_long:?}"
+    );
+
+    // 2. Booking summary steps down: `1 running · 2 ended, no PR` -> `2 ended, no PR` -> `2 no PR` -> none.
+    let fixed_short = text_width(short_halves) + 3;
+    let sum_full_drop = fixed_short + text_width(fix_full) + 1 + text_width(&sum_full) + 2;
+    for width in [sum_full_drop, sum_full_drop + 1] {
+        let line = title(width);
+        assert!(
+            line.starts_with(&format!("{short_halves} · {fix_full}")) && line.ends_with(&sum_full),
+            "full summary at {width}: {line:?}"
+        );
+    }
+    let after_running = title(sum_full_drop - 1);
+    assert!(
+        after_running.ends_with(&sum_ended) && !after_running.contains("running"),
+        "running drops at {}: {after_running:?}",
+        sum_full_drop - 1
+    );
+
+    let sum_ended_drop = fixed_short + text_width(fix_full) + 1 + text_width(&sum_ended) + 2;
+    for width in [sum_ended_drop, sum_ended_drop + 1] {
+        assert!(
+            title(width).ends_with(&sum_ended),
+            "ended summary at {width}: {:?}",
+            title(width)
+        );
+    }
+    assert!(
+        title(sum_ended_drop - 1).ends_with(&sum_short)
+            && !title(sum_ended_drop - 1).contains("ended"),
+        "ended shortens to no PR at {}: {:?}",
+        sum_ended_drop - 1,
+        title(sum_ended_drop - 1)
+    );
+
+    let sum_short_drop = fixed_short + text_width(fix_full) + 1 + text_width(&sum_short) + 2;
+    for width in [sum_short_drop, sum_short_drop + 1] {
+        assert!(
+            title(width).ends_with(&sum_short),
+            "short summary at {width}: {:?}",
+            title(width)
+        );
+    }
+    let no_summary = title(sum_short_drop - 1);
+    assert!(
+        no_summary.starts_with(&format!("{short_halves} · {fix_full}"))
+            && no_summary.ends_with(&base_right)
+            && !no_summary.contains("no PR"),
+        "summary drops before fix clips at {}: {no_summary:?}",
+        sum_short_drop - 1
+    );
+
+    // 3. Fix reason clips down to `⚠ b…` (least_fix = 4) while keeping done + cost.
+    let fix_full_drop = fixed_short + text_width(fix_full) + 1 + text_width(&base_right) + 2;
+    for width in [fix_full_drop, fix_full_drop + 1] {
+        let line = title(width);
+        assert!(
+            line.starts_with(&format!("{short_halves} · {fix_full}"))
+                && line.ends_with(&base_right),
+            "full fix at {width}: {line:?}"
+        );
+    }
+    let fix_clipped = title(fix_full_drop - 1);
+    assert!(
+        fix_clipped.contains("· ⚠ broken: b…") && fix_clipped.ends_with(&base_right),
+        "fix clips one column below full fit: {fix_clipped:?}"
+    );
+
+    // 4. Cost drops once fix would shrink below `least_fix` (4 cells).
+    let cost_drop = fixed_short + 4 + 1 + text_width(&base_right) + 2;
+    for width in [cost_drop, cost_drop + 1] {
+        let line = title(width);
+        assert!(
+            line.contains("· ⚠ b") && line.ends_with(&base_right),
+            "cost fits with least_fix at {width}: {line:?}"
+        );
+    }
+    let no_cost = title(cost_drop - 1);
+    assert!(
+        no_cost.contains("· ⚠ broken") && no_cost.ends_with(done) && !no_cost.contains(cost),
+        "cost drops before done at {}: {no_cost:?}",
+        cost_drop - 1
+    );
+
+    // 5. Done mark drops once fix would shrink below `least_fix` (4 cells) beside done alone.
+    let done_drop = fixed_short + 4 + 1 + text_width(done) + 2;
+    for width in [done_drop, done_drop + 1] {
+        let line = title(width);
+        assert!(
+            line.contains("· ⚠ b") && line.ends_with(done),
+            "done fits with least_fix at {width}: {line:?}"
+        );
+    }
+    let no_done = title(done_drop - 1);
+    assert!(
+        no_done.contains("· ⚠ broken") && !no_done.contains("done ("),
+        "done drops before halves trim at {}: {no_done:?}",
+        done_drop - 1
+    );
+
+    // 6. Fix drops cleanly once `room < least_fix` (4 cells), then short halves trim last.
+    let fix_drop = fixed_short + 4 + 2;
+    assert!(
+        title(fix_drop).contains("· ⚠ b…") && title(fix_drop + 1).contains("· ⚠ br…"),
+        "fix at {fix_drop} / {}: {:?} / {:?}",
+        fix_drop + 1,
+        title(fix_drop),
+        title(fix_drop + 1)
+    );
+    assert_eq!(
+        title(fix_drop - 1).trim_end(),
+        short_halves,
+        "fix drops cleanly below least_fix at {}: {:?}",
+        fix_drop - 1,
+        title(fix_drop - 1)
+    );
+    let halves_drop = text_width(short_halves) + 2;
+    for width in [halves_drop, halves_drop + 1] {
+        let line = title(width);
+        assert_eq!(
+            line.trim_end(),
+            short_halves,
+            "full halves at {width}: {line:?}"
+        );
+    }
+    let trimmed = title(halves_drop - 1);
+    assert_eq!(
+        trimmed,
+        &short_halves[..short_halves.len() - 1],
+        "halves trim at pane edge: {trimmed:?}"
+    );
+}
+
+/// Long labels draw only where the line loses nothing to them: exact drop width ± 1 with a
+/// booking summary alone, with a `⚠` fix segment alone, with both together, and on the
+/// stand-alone booked line of a resting card.
+#[test]
+fn long_labels_yield_before_booking_summary_or_fix_reason_clips() {
+    let theme = Theme::fixed(false);
+    let pick = |tasks: &[&str]| -> Vec<SidebarBooking> {
+        crate::sidebar::test_support::bookings_in_each_state(fixed_now())
+            .into_iter()
+            .filter(|booking| tasks.contains(&booking.task.as_str()))
+            .collect()
+    };
+    let render_line = |snapshot: &SidebarSnapshot, selected: usize, width: usize| {
+        let line = line_texts(&group_lines_at_width(snapshot, &theme, selected, width))
+            .into_iter()
+            .find(|line| line.contains('▷'))
+            .unwrap_or_else(|| panic!("missing booked line at {width}"));
+        let cells: Vec<char> = line.chars().collect();
+        cells[1..cells.len() - 1].iter().collect::<String>()
+    };
+
+    // 1. Booking summary only (no `⚠` segment): 1 running, 2 ended no PR, 1 finished.
+    let mut summary_bookings = pick(&["lang-typed", "lane-readers", "spike", "old-spike"]);
+    for booking in &mut summary_bookings {
+        if booking.task == "lane-readers"
+            && let crate::store::snapshot::BookingState::Fired(fire) = &mut booking.state
+        {
+            fire.live = None;
+            fire.pr = BookingPr::None;
+        }
+    }
+    let mut summary_snap = lead_snapshot(Vec::new());
+    summary_snap
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .bookings = summary_bookings;
+    let summary_long = "  ▷ booked (4)";
+    let summary_short = "  ▷ 4";
+    let summary_right = "1 running · 2 ended, no PR  ✓ done (1)";
+    let summary_drop = text_width(summary_long) + 1 + text_width(summary_right) + 2;
+    assert_eq!(summary_drop, 55);
+    for width in [summary_drop, summary_drop + 1] {
+        let line = render_line(&summary_snap, 0, width);
+        assert!(
+            line.starts_with(summary_long) && line.ends_with(summary_right),
+            "summary-only long fits at {width}: {line:?}"
+        );
+    }
+    let summary_below = render_line(&summary_snap, 0, summary_drop - 1);
+    assert!(
+        summary_below.starts_with(&format!("{summary_short} "))
+            && summary_below.ends_with(summary_right),
+        "summary-only shortens before dropping running at {}: {summary_below:?}",
+        summary_drop - 1
+    );
+    // At 46 columns (44 content cells), `  ▷ 4 1 running · 2 ended, no PR  ✓ done (1)` fits whole.
+    assert_eq!(
+        render_line(&summary_snap, 0, 46),
+        format!("{summary_short} {summary_right}")
+    );
+
+    // 2. `⚠` fix segment only (no booking summary): 1 waiting booking needing a fix, 1 finished.
+    let mut fix_snap = lead_snapshot(Vec::new());
+    fix_snap
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .bookings = pick(&["broken", "old-spike"]);
+    let fix_long = "  ▷ booked (2)";
+    let fix_short = "  ▷ 2";
+    let fix_full = "⚠ broken: invalid: unknown term `pr[`";
+    let fix_right = "✓ done (1)";
+    let fix_drop = text_width(fix_long) + 3 + text_width(fix_full) + 1 + text_width(fix_right) + 2;
+    assert_eq!(fix_drop, 67);
+    for width in [fix_drop, fix_drop + 1] {
+        let line = render_line(&fix_snap, 0, width);
+        assert!(
+            line.starts_with(&format!("{fix_long} · {fix_full}")) && line.ends_with(fix_right),
+            "fix-only long fits at {width}: {line:?}"
+        );
+    }
+    let fix_below = render_line(&fix_snap, 0, fix_drop - 1);
+    assert!(
+        fix_below.starts_with(&format!("{fix_short} · {fix_full}"))
+            && fix_below.ends_with(fix_right),
+        "fix-only shortens before clipping fix at {}: {fix_below:?}",
+        fix_drop - 1
+    );
+
+    // 3. Both `⚠` fix segment and booking summary (plus done and cost).
+    let mut both_bookings = pick(&["broken", "lang-typed", "lane-readers", "spike", "old-spike"]);
+    for booking in &mut both_bookings {
+        if booking.task == "lane-readers"
+            && let crate::store::snapshot::BookingState::Fired(fire) = &mut booking.state
+        {
+            fire.live = None;
+            fire.pr = BookingPr::None;
+        }
+    }
+    let mut both_snap = lead_snapshot(Vec::new());
+    let card = both_snap.rows_mut().next().unwrap().as_agent_mut().unwrap();
+    let mut sub = super::super::budget::sub_agent("lead", 0);
+    sub.status = AgentStatus::Success;
+    sub.cost_usd = Some(1.2);
+    card.sub_agents = vec![sub];
+    card.bookings = both_bookings.clone();
+    let both_long = "  ⧉ subagents (1) · ▷ booked (5)";
+    let both_short = "  ⧉ 1 · ▷ 5";
+    let both_right = "1 running · 2 ended, no PR  ✓ done (2)  $1.20";
+    let both_drop =
+        text_width(both_long) + 3 + text_width(fix_full) + 1 + text_width(both_right) + 2;
+    assert_eq!(both_drop, 120);
+    for width in [both_drop, both_drop + 1] {
+        let line = render_line(&both_snap, 0, width);
+        assert!(
+            line.starts_with(&format!("{both_long} · {fix_full}")) && line.ends_with(both_right),
+            "both long fits at {width}: {line:?}"
+        );
+    }
+    let both_below = render_line(&both_snap, 0, both_drop - 1);
+    assert!(
+        both_below.starts_with(&format!("{both_short} · {fix_full}"))
+            && both_below.ends_with(both_right),
+        "both shortens before losing summary or clipping fix at {}: {both_below:?}",
+        both_drop - 1
+    );
+
+    // 4. Stand-alone `CardSlot::Booked` line (compact unselected) takes the same rule over
+    //    unfinished bookings only, with no done mark or cost.
+    let mut standalone_snap = lead_snapshot(Vec::new());
+    standalone_snap.theme.display.card_density = crate::config::CardDensityMode::Compact;
+    standalone_snap
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .bookings = both_bookings;
+    let standalone_long = "  ▷ booked (4)";
+    let standalone_short = "  ▷ 4";
+    let standalone_right = "1 running · 2 ended, no PR";
+    let standalone_drop = text_width(standalone_long)
+        + 3
+        + text_width(fix_full)
+        + 1
+        + text_width(standalone_right)
+        + 2;
+    assert_eq!(standalone_drop, 83);
+    for width in [standalone_drop, standalone_drop + 1] {
+        let line = render_line(&standalone_snap, usize::MAX, width);
+        assert!(
+            line.starts_with(&format!("{standalone_long} · {fix_full}"))
+                && line.ends_with(standalone_right)
+                && !line.contains("done ("),
+            "stand-alone long fits at {width}: {line:?}"
+        );
+    }
+    let standalone_below = render_line(&standalone_snap, usize::MAX, standalone_drop - 1);
+    assert!(
+        standalone_below.starts_with(&format!("{standalone_short} · {fix_full}"))
+            && standalone_below.ends_with(standalone_right)
+            && !standalone_below.contains("done ("),
+        "stand-alone shortens before losing summary or clipping fix at {}: {standalone_below:?}",
+        standalone_drop - 1
+    );
+}
+
+/// Walking a four-half title with a `⚠` segment, multi-step booking summary, `✓ done (N)`,
+/// and cost from full width down to narrow panes never loses an element at a wider column
+/// that was already drawn at a narrower one.
+#[test]
+fn four_half_title_with_fix_and_summary_never_loses_drawn_elements_when_widening() {
+    let theme = Theme::fixed(false);
+    let mut snapshot = lead_snapshot(vec![launches().remove(0), launches().remove(2)]);
+    let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
+    card.sub_agents = (0..3)
+        .map(|index| super::super::budget::sub_agent("lead", index))
+        .collect();
+    card.sub_agents[0].status = AgentStatus::Success;
+    card.sub_agents[0].cost_usd = Some(1.2);
+    card.background_shells.push(BackgroundShell {
+        id: "shell".into(),
+        command: Some("cargo test".into()),
+        description: None,
+        started_at: fixed_now(),
+    });
+    let mut bookings: Vec<SidebarBooking> =
+        crate::sidebar::test_support::bookings_in_each_state(fixed_now())
+            .into_iter()
+            .filter(|booking| {
+                matches!(
+                    booking.task.as_str(),
+                    "broken" | "lang-typed" | "lane-readers" | "spike" | "old-spike"
+                )
+            })
+            .collect();
+    for booking in &mut bookings {
+        match booking.task.as_str() {
+            "broken" => booking.needs_fix = Some("bad".to_owned()),
+            "lane-readers" => {
+                if let crate::store::snapshot::BookingState::Fired(fire) = &mut booking.state {
+                    fire.live = None;
+                    fire.pr = BookingPr::None;
+                }
+            }
+            _ => {}
+        }
+    }
+    card.bookings = bookings;
+
+    let long_halves = "  ⧉ subagents (3) · ▶ launched (2) · ⧖ waits (1) · ▷ booked (5)";
+    let short_halves = "  ⧉ 3 · ▶ 2 · ⧖ 1 · ▷ 5";
+    let fix_full = "⚠ broken: bad";
+    let done = "✓ done (3)";
+    let cost = "$1.20";
+
+    #[derive(Debug)]
+    struct Drawn {
+        width: usize,
+        line: String,
+        halves_full: bool,
+        has_fix: bool,
+        has_done: bool,
+        has_cost: bool,
+        has_summary: bool,
+        has_ended_summary: bool,
+        has_running_summary: bool,
+        has_full_fix: bool,
+        has_long_labels: bool,
+    }
+
+    let inspect = |width: usize| {
+        let raw = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
+            .into_iter()
+            .find(|line| line.contains('⧉'))
+            .unwrap_or_else(|| panic!("title missing at {width}"));
+        let cells: Vec<char> = raw.chars().collect();
+        let line: String = cells[1..cells.len() - 1].iter().collect();
+        Drawn {
+            width,
+            halves_full: line.starts_with(short_halves) || line.starts_with(long_halves),
+            has_fix: line.contains('⚠'),
+            has_done: line.contains(done),
+            has_cost: line.contains(cost),
+            has_summary: line.contains("2 no PR") || line.contains("2 ended, no PR"),
+            has_ended_summary: line.contains("2 ended, no PR"),
+            has_running_summary: line.contains("1 running"),
+            has_full_fix: line.contains(fix_full),
+            has_long_labels: line.starts_with(long_halves),
+            line,
+        }
+    };
+
+    let full_width = 132;
+    let mut wider = inspect(full_width);
+    assert!(
+        wider.has_long_labels
+            && wider.has_full_fix
+            && wider.has_running_summary
+            && wider.has_ended_summary
+            && wider.has_done
+            && wider.has_cost,
+        "full width must draw every element: {wider:?}"
+    );
+    for width in (20..full_width).rev() {
+        let narrower = inspect(width);
+        for (name, present_narrow, present_wide) in [
+            ("halves_full", narrower.halves_full, wider.halves_full),
+            ("fix", narrower.has_fix, wider.has_fix),
+            ("done", narrower.has_done, wider.has_done),
+            ("cost", narrower.has_cost, wider.has_cost),
+            ("summary", narrower.has_summary, wider.has_summary),
+            (
+                "ended_summary",
+                narrower.has_ended_summary,
+                wider.has_ended_summary,
+            ),
+            (
+                "running_summary",
+                narrower.has_running_summary,
+                wider.has_running_summary,
+            ),
+            (
+                "long_labels",
+                narrower.has_long_labels,
+                wider.has_long_labels,
+            ),
+        ] {
+            assert!(
+                !present_narrow || present_wide,
+                "{name} drawn at {} ({:?}) disappeared at {} ({:?})",
+                narrower.width,
+                narrower.line,
+                wider.width,
+                wider.line
+            );
+        }
+        // Once done and cost are both present (or unchanged between adjacent columns), a
+        // full `⚠` reason must never regress back to clipped at a wider column.
+        if narrower.has_done == wider.has_done && narrower.has_cost == wider.has_cost {
+            assert!(
+                !narrower.has_full_fix || wider.has_full_fix,
+                "full fix drawn at {} ({:?}) regressed at {} ({:?})",
+                narrower.width,
+                narrower.line,
+                wider.width,
+                wider.line
+            );
+        }
+        wider = narrower;
+    }
+}
+
+/// Two- and three-digit totals render whole in long and short forms and degrade at their
+/// exact widths.
+#[test]
+fn title_renders_two_and_three_digit_totals_and_degrades_at_exact_widths() {
+    let theme = Theme::fixed(false);
+    let mut launched = Vec::new();
+    for index in 0..100 {
+        let mut item = entry(coder(), None, (index + 1) as u64 * 60);
+        if index < 95 {
+            item.finished_at = Some(ago(30));
+        } else {
+            item.live = Some(live(AgentStatus::Running, &format!("%{index}"), None));
+        }
+        launched.push(item);
+    }
+    let mut snapshot = lead_snapshot(launched);
+    let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
+    card.sub_agents = (0..12)
+        .map(|index| {
+            let mut sub = super::super::budget::sub_agent("lead", index);
+            if index < 10 {
+                sub.status = AgentStatus::Success;
+            }
+            sub
+        })
+        .collect();
+    for index in 0..15 {
+        card.background_shells.push(BackgroundShell {
+            id: format!("shell-{index}"),
+            command: Some("cargo test".into()),
+            description: None,
+            started_at: fixed_now(),
+        });
+    }
+    let mut bookings = Vec::new();
+    for index in 0..23 {
+        bookings.push(
+            serde_json::from_value(serde_json::json!({
+                "task": format!("task-{index}"),
+                "starts": {"kind": "profile", "name": "scribe"},
+                "band": if index < 10 { "fired" } else { "next" },
+                "state": if index < 10 {
+                    serde_json::json!({
+                        "state": "fired",
+                        "at": ago(600),
+                        "ended_at": ago(60),
+                        "pr": {"pr": "merged", "number": index + 1},
+                        "finished": true,
+                    })
+                } else {
+                    serde_json::json!({"state": "waiting"})
+                },
+            }))
+            .unwrap(),
+        );
+    }
+    card.bookings = bookings;
+
+    let title = |width: usize| {
+        let line = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))
+            .into_iter()
+            .find(|line| line.contains('⧉'))
+            .unwrap();
+        let cells: Vec<char> = line.chars().collect();
+        cells[1..cells.len() - 1].iter().collect::<String>()
+    };
+
+    let long = "  ⧉ subagents (12) · ▶ launched (100) · ⧖ waits (15) · ▷ booked (23)";
+    let short = "  ⧉ 12 · ▶ 100 · ⧖ 15 · ▷ 23";
+    let done = "✓ done (115)";
+    let long_drop = text_width(long) + 1 + text_width(done) + 2;
+    for width in [long_drop, long_drop + 1] {
+        let line = title(width);
+        assert!(
+            line.starts_with(long) && line.ends_with(done),
+            "{width}: {line:?}"
+        );
+    }
+    assert!(
+        title(long_drop - 1).starts_with(&format!("{short} "))
+            && title(long_drop - 1).ends_with(done),
+        "{:?}",
+        title(long_drop - 1)
+    );
+    let done_drop = text_width(short) + 1 + text_width(done) + 2;
+    assert!(title(done_drop).starts_with(short) && title(done_drop).ends_with(done));
+    assert_eq!(title(done_drop - 1).trim_end(), short);
+}
+
+/// Across a round change, an opened card reads the exact same total counts it read while the
+/// entries ran, plus `✓ done (N)`, while an unselected card drops the title once the current
+/// round empties.
+#[test]
+fn title_totals_hold_across_round_change_when_opened_and_hide_unselected() {
+    let theme = Theme::fixed(false);
+    let mut snapshot = lead_snapshot(vec![
+        SidebarLaunched {
+            live: Some(live(AgentStatus::Running, "%9", Some("work 1"))),
+            ..entry(coder(), None, 600)
+        },
+        SidebarLaunched {
+            live: Some(live(AgentStatus::Running, "%10", Some("work 2"))),
+            ..entry(coder(), None, 500)
+        },
+    ]);
+    let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
+    card.sub_agents = (0..2)
+        .map(|index| super::super::budget::sub_agent("lead", index))
+        .collect();
+    card.bookings = vec![
+        serde_json::from_value(serde_json::json!({
+            "task": "plan",
+            "starts": {"kind": "profile", "name": "scribe"},
+            "band": "fired",
+            "state": {
+                "state": "fired",
+                "at": ago(300),
+                "live": {"status": "running", "phase": "acting"},
+                "pr": {"pr": "unread"},
+                "finished": false,
+            },
+        }))
+        .unwrap(),
+    ];
+
+    let title = |snap: &SidebarSnapshot, selected: usize| {
+        line_texts(&group_lines_at_width(snap, &theme, selected, 80))
+            .into_iter()
+            .find(|line| line.contains('⧉'))
+            .map(|line| {
+                let cells: Vec<char> = line.chars().collect();
+                cells[1..cells.len() - 1].iter().collect::<String>()
+            })
+    };
+
+    // 1. While running: both selected and unselected draw the same totals with no done mark.
+    let expected_halves = "  ⧉ subagents (2) · ▶ launched (2) · ▷ booked (1)";
+    let running_selected = title(&snapshot, 0).expect("running selected title");
+    let running_unselected = title(&snapshot, usize::MAX).expect("running unselected title");
+    assert_eq!(running_selected, running_unselected);
+    assert!(
+        running_selected.starts_with(expected_halves) && !running_selected.contains("✓ done"),
+        "{running_selected:?}"
+    );
+
+    // 2. Round changes: every entry finishes and belongs to an earlier turn.
+    let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
+    for sub in &mut card.sub_agents {
+        sub.status = AgentStatus::Success;
+        sub.prior_turn = true;
+    }
+    for launched in &mut card.launched {
+        launched.live = None;
+        launched.finished_at = Some(ago(60));
+        launched.prior_turn = true;
+    }
+    if let crate::store::snapshot::BookingState::Fired(fire) = &mut card.bookings[0].state {
+        fire.live = None;
+        fire.ended_at = Some(ago(60));
+        fire.finished = true;
+    }
+
+    // Selected card keeps the exact same counts plus `✓ done (5)`; unselected drops the title.
+    let after_selected = title(&snapshot, 0).expect("selected title after round change");
+    assert!(
+        after_selected.starts_with(expected_halves) && after_selected.ends_with("✓ done (5)"),
+        "same counts plus done after round change: {after_selected:?}"
+    );
+    assert_eq!(
+        title(&snapshot, usize::MAX),
+        None,
+        "unselected card hides title once current round is empty"
+    );
 }
 
 #[test]
@@ -1076,8 +1880,8 @@ fn resting_card_keeps_round_count_through_finished_entries_and_clears_on_next_ro
     ))
     .join("\n");
     assert!(
-        rest_text.contains("▶ launched (2)") && !rest_text.contains("✓ done"),
-        "resting unselected card keeps current-round launched count:\n{rest_text}"
+        rest_text.contains("▶ launched (2)") && rest_text.contains("✓ done (2)"),
+        "resting unselected card keeps current-round launched total and done mark:\n{rest_text}"
     );
 
     // Pinning the section closed on a card whose only current-round entries are finished
@@ -1103,7 +1907,9 @@ fn resting_card_keeps_round_count_through_finished_entries_and_clears_on_next_ro
     )
     .join("\n");
     assert!(
-        closed_text.contains("▶ launched (2)") && !closed_text.contains("review"),
+        closed_text.contains("▶ launched (2)")
+            && closed_text.contains("✓ done (2)")
+            && !closed_text.contains("review"),
         "pin-closed section keeps counted line:\n{closed_text}"
     );
 
@@ -1124,8 +1930,8 @@ fn resting_card_keeps_round_count_through_finished_entries_and_clears_on_next_ro
         "compact unselected card gains no section line:\n{compact_text}"
     );
 
-    // Moving the round boundary (prior_turn = true) clears the count & resting line,
-    // and shows the done title when opened.
+    // Moving the round boundary (prior_turn = true) hides the resting line on an unselected
+    // card, and shows the same total count plus `✓ done (2)` when opened.
     let mut next_round = finished_launched;
     for entry in &mut next_round
         .rows_mut()
@@ -1145,8 +1951,8 @@ fn resting_card_keeps_round_count_through_finished_entries_and_clears_on_next_ro
     );
     let next_open = line_texts(&group_lines_at_width(&next_round, &theme, 0, 46)).join("\n");
     assert!(
-        next_open.contains("  ▶ launched ") && next_open.contains("✓ done (2)"),
-        "done title draws once round is empty:\n{next_open}"
+        next_open.contains("  ▶ launched (2) ") && next_open.contains("✓ done (2)"),
+        "opened card keeps total count and done mark once round is empty:\n{next_open}"
     );
 }
 

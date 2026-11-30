@@ -15,7 +15,7 @@ expression: rendered
 ▌  Agents exec wrapper mapping                       ▐
 ▌  ▣ ━━━━━━━━━━━╺━╺────────────────────── 22.0% ●  4h▐
 ▌  ▤ 227k · ◌ 195k ◍ 22k ↘ 9k ↗ 28k                  ▐
-▌  ⧉ subagents (6)                              $4.72▐
+▌  ⧉ subagents (6)                  ✓ done (3)  $4.72▐
 ▌    ⠁ explorer · making progress               $1.02▐
 ▌      ◇ 206k · Sol 6.1     · xhigh · ↻ 2          2h▐
 ▌    ⠁ explorer · quiet for eight minutes       $1.02▐

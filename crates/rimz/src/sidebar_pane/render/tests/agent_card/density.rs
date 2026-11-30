@@ -796,11 +796,12 @@ fn expanded_density_shows_subagents_on_non_selected_cards() {
     let opened =
         snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &UiState::default(), 54, 31);
     // Unpaged, the current round's finished child lists unasked and the earlier round's
-    // child waits behind the done line.
+    // child waits behind the done line, while the title totals both.
     assert!(
-        opened.contains("  ⧉ subagents (1) · ⧖ waits (1)"),
+        opened.contains("  ⧉ subagents (2) · ⧖ waits (1)"),
         "{opened}"
     );
+    assert!(opened.contains("✓ done (2)"), "{opened}");
     assert!(opened.contains("map the render path"), "{opened}");
     assert!(opened.contains("▸ +1 done"), "{opened}");
     assert!(!opened.contains("previous render audit"), "{opened}");

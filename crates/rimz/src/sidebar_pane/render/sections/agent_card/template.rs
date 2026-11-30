@@ -72,9 +72,11 @@ pub(super) enum CardSlot {
     Gauge,
     Tokens,
     Cache,
-    /// The current round's subagents (with every child's cost), armed waits, the current
-    /// round's launched entries, and unfinished bookings, each counted; with the current
-    /// round empty, the done title on a card that opens it, and empty otherwise.
+    /// The delegation title: total subagents, total launched entries, open waits, and total
+    /// bookings, with any unfinished booking's `⚠` segment, booking summary, dimmed
+    /// `✓ done (N)`, and every subagent's cost pinned right. Draws while the current round
+    /// holds an entry, or with an empty current round on a card that opens its section and
+    /// holds a finished entry; empty otherwise.
     Delegation,
     /// Working entries, the current round's first ten finished entries, any paged finished
     /// entries, and the `▸ +N done` / `+M more` line over the finished entries still hidden.

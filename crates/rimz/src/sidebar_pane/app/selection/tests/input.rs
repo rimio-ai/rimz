@@ -296,7 +296,7 @@ fn a_fresh_stage_or_a_filter_invalidates_the_entry_and_a_new_prompt_keeps_it_lis
         paint(&mut view, &mut ui, &snapshot, 64);
         actual.push(handle_key(KeyAction::Enter, &mut view, &mut ui, &snapshot));
         // After a new prompt nothing is in flight, so the prior turn's children list under
-        // the done title and the entry stays where the cursor left it.
+        // the delegation title and the entry stays where the cursor left it.
         expected.push(match cause {
             "filter" | "cap" => InputOutcome::default(),
             "prompt" => InputOutcome::focus(child.clone()),
@@ -1183,7 +1183,7 @@ fn a_delegation_pin_holds_for_the_parents_turn_and_lapses_when_it_moves() {
         assert!(shows_child(&ui, &mut pane_ui, &snapshot));
 
         // A pin taken in the current turn on a card with only prior-turn children
-        // opens its section to the done title, and it drops with its row.
+        // opens its section to the delegation title, and it drops with its row.
         set_delegation_open(&mut ui, &snapshot, row_id.clone(), true);
         let card = std::sync::Arc::make_mut(
             &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,

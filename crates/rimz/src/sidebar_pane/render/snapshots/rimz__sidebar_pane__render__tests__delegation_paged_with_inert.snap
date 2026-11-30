@@ -14,7 +14,7 @@ expression: screen
 ▌  build feature                                     ▐
 ▌  ▢ ────────────────────────────────────  0.0%      ▐
 ▌  ▤ 0                                               ▐
-▌  ⧉ subagents (1)                                   ▐
+▌  ⧉ subagents (4)                         ✓ done (3)▐
 ▌    ⣾ current · task cur-wide                       ▐
 ▌      ◇ 1M · Opus 4.8                               ▐
 ▌    ✓ worker-03 · task p03                          ▐

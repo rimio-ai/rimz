@@ -14,7 +14,7 @@ expression: screen
 ▌  build feature                                     ▐
 ▌  ▢ ────────────────────────────────────  0.0%      ▐
 ▌  ▤ 0                                               ▐
-▌  ⧉ subagents                             ✓ done (1)▐
+▌  ⧉ subagents (1)                         ✓ done (1)▐
 ▌    ✓ coder · task p1                               ▐
 ▎○ codex                                             🮇
 ▎  other task                                        🮇

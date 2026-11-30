@@ -385,31 +385,57 @@ fn subagent_child_row_appears_and_moves_to_the_done_pile() {
 
         let child_id = format!("{}-child", agent.source());
         room.agent_hook(agent.source(), &subagent_start(agent.session(), &child_id));
-        let screen = room.wait_for(|s| s.contains("⧉ 1") && s.contains("review"), SETTLE);
+        let screen = room.wait_for(
+            |s| s.contains("⧉ 1") && s.contains("review") && !s.contains("done ("),
+            SETTLE,
+        );
         assert!(
-            screen.contains("⧉ 1") && screen.contains("review"),
+            screen.contains("⧉ 1") && screen.contains("review") && !screen.contains("done ("),
             "subagent start renders the child under the selected parent:\n{screen}"
         );
 
         room.agent_hook(agent.source(), &subagent_stop(agent.session(), &child_id));
         let finished_in_round =
-            |s: &str| s.contains("⧉ 1") && s.contains("✓ review") && !s.contains("done (1)");
+            |s: &str| s.contains("⧉ 1") && s.contains("✓ review") && s.contains("done (1)");
         let screen = room.wait_for(finished_in_round, SETTLE);
         assert!(
             finished_in_round(&screen),
-            "subagent stop keeps the finished child in the current round:\n{screen}"
+            "subagent stop keeps the total count and adds the done mark:\n{screen}"
         );
 
-        // A finished child stays counted in the current round until the next prompt
-        // opens a new round, which retires it into the done pile.
+        // Next prompt opens a new round: on the selected card, the title keeps the same
+        // total count and done mark while the child lists under the first page. Starting a
+        // second child populates the new round, so the earlier-round child pages behind
+        // `+1 done` instead of staying listed in the current round.
         room.agent_hook(agent.source(), &agent.prompt("next parent turn"));
-        let done = |s: &str| s.contains("done (1)") && !s.contains("⧉ 1");
-        let next_turn_in_the_pile =
-            |screen: &str| screen.contains("next parent turn") && done(screen);
+        let next_turn_in_the_pile = |screen: &str| {
+            screen.contains("next parent turn")
+                && screen.contains("⧉ 1")
+                && screen.contains("done (1)")
+                && screen.contains("✓ review")
+        };
         let screen = room.wait_for(next_turn_in_the_pile, SETTLE);
         assert!(
             next_turn_in_the_pile(&screen),
-            "next parent turn retires the prior round's child into the done pile:\n{screen}"
+            "next parent turn keeps the total count and done mark on the selected card:\n{screen}"
+        );
+
+        let second_child_id = format!("{}-child-2", agent.source());
+        room.agent_hook(
+            agent.source(),
+            &subagent_start(agent.session(), &second_child_id),
+        );
+        let moved_behind_pager = |screen: &str| {
+            screen.contains("⧉ 2")
+                && screen.contains("done (1)")
+                && screen.contains("review")
+                && screen.contains("+1 done")
+                && !screen.contains("✓ review")
+        };
+        let screen = room.wait_for(moved_behind_pager, SETTLE);
+        assert!(
+            moved_behind_pager(&screen),
+            "starting a child in the new round pages the earlier finished child behind +1 done:\n{screen}"
         );
     }
 }

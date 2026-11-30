@@ -1278,9 +1278,11 @@ fn delegation_lists_current_round_children_and_pages_prior_ones_behind_the_done_
         let rendered =
             snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &UiState::default(), 54, 44);
         assert!(
-            rendered.lines().any(|line| line.contains("subagents (9)")
-                && line.trim_end_matches(['▐', ' ']).ends_with(" $5.90")),
-            "the line counts every current-round child and prices every child:\n{rendered}"
+            rendered.lines().any(|line| line.contains("subagents (10)")
+                && line
+                    .trim_end_matches(['▐', ' '])
+                    .ends_with("✓ done (8)  $5.90")),
+            "the title counts every child of any turn and pins done and cost right:\n{rendered}"
         );
         assert!(!rendered.contains("task-prior"), "{rendered}");
         assert_snapshot(name, rendered.clone());
@@ -1628,11 +1630,11 @@ fn prior_turn_children_leave_the_closed_card_while_its_cost_keeps_them() {
     for selected in [usize::MAX, 0] {
         let lines = line_texts(&group_lines(&snapshot, &theme, selected));
         let text = lines.join("\n");
-        // Only the selected card titles its finished child, uncounted and priced, and lists
-        // it unasked.
+        // Only the selected card titles its finished child with total count, done mark, and cost,
+        // and lists it unasked.
         assert_eq!(text.contains("map sidebar"), selected == 0, "{text}");
         assert_eq!(
-            lines.iter().any(|line| line.contains("⧉ subagents")
+            lines.iter().any(|line| line.contains("⧉ subagents (1)")
                 && line
                     .trim_end_matches(['▐', '🮇', ' '])
                     .ends_with("✓ done (1)  $0.42")),
@@ -1652,7 +1654,7 @@ fn prior_turn_children_leave_the_closed_card_while_its_cost_keeps_them() {
         let rendered =
             snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &UiState::default(), 60, 20);
         assert!(
-            rendered.contains("⧉ subagents") && rendered.contains("✓ done (1)"),
+            rendered.contains("⧉ subagents (1)") && rendered.contains("✓ done (1)"),
             "{rendered}"
         );
         assert_eq!(rendered.contains("map sidebar"), open, "{rendered}");
@@ -1726,7 +1728,7 @@ fn waits_keep_the_line_and_entries_without_a_current_child() {
     let lines = line_texts(&group_lines(&snapshot, &Theme::fixed(false), 0));
     let text = lines.join("\n");
     assert!(
-        text.contains("  ⧖ waits (1)") && !text.contains('⧉'),
+        text.contains("  ⧉ subagents (1) · ⧖ waits (1)") && text.contains("✓ done (1)  $0.42"),
         "{text}"
     );
     assert!(
@@ -1822,7 +1824,21 @@ fn prior_turn_children_do_not_widen_the_entry_grid() {
         0,
     ));
     assert_eq!(beside.len(), alone.len() + 1);
-    assert_eq!(&beside[..alone.len()], alone.as_slice());
+    let title_at = alone
+        .iter()
+        .position(|line| line.contains("⧉ subagents (1)"))
+        .expect("title line");
+    assert!(
+        beside[title_at].contains("⧉ subagents (2)") && beside[title_at].contains("✓ done (1)"),
+        "total title reflects the prior-turn child: {}",
+        beside[title_at]
+    );
+    assert_eq!(&beside[..title_at], &alone[..title_at]);
+    assert_eq!(
+        &beside[title_at + 1..alone.len()],
+        &alone[title_at + 1..],
+        "prior-turn child does not shift the working child's entry grid"
+    );
     assert!(beside.last().unwrap().contains("▸ +1 done"));
     assert!(alone.iter().any(|line| line.contains("Haiku 4.5")));
 }
@@ -1865,7 +1881,7 @@ fn an_open_card_with_only_current_finished_children_keeps_its_round_count_and_li
     pin_delegation(&mut ui, row, true);
     let unpaged = snapshot_to_screen_with_alert_and_ui(&snapshot, None, &ui, &pane_ui, 54, 30);
     assert!(unpaged.contains("⧉ subagents (3)"), "{unpaged}");
-    assert!(!unpaged.contains("✓ done"), "{unpaged}");
+    assert!(unpaged.contains("✓ done (3)"), "{unpaged}");
     assert!(!unpaged.contains("▸ +"), "{unpaged}");
     for index in 0..3 {
         assert!(unpaged.contains(&format!("task-{index}")), "{unpaged}");
@@ -2560,7 +2576,8 @@ fn prior_child(
 }
 
 #[test]
-fn the_done_title_lists_a_first_page_and_each_activation_shows_ten_more_until_none_remain() {
+fn an_empty_round_section_lists_a_first_page_and_each_activation_shows_ten_more_until_none_remain()
+{
     let mut snapshot = snapshot_with(vec![agent(
         "parent",
         "claude",
@@ -2632,13 +2649,12 @@ fn the_done_title_lists_a_first_page_and_each_activation_shows_ten_more_until_no
         let joined = text.join("\n");
         assert_eq!(workers(&text), listed, "{pages} pages:\n{joined}");
         assert!(
-            text.iter().any(|line| line.contains("  ⧉ subagents ")
+            text.iter().any(|line| line.contains("  ⧉ subagents (22) ")
                 && line
                     .trim_end_matches(['▐', '🮇', ' '])
                     .ends_with("✓ done (22)")),
-            "{pages} pages: the done title counts the whole pile:\n{joined}"
+            "{pages} pages: the title counts the whole pile:\n{joined}"
         );
-        assert!(!joined.contains("subagents ("), "{pages} pages:\n{joined}");
         match line {
             Some(line) => {
                 let at = text
@@ -2756,7 +2772,7 @@ fn the_done_title_lists_a_first_page_and_each_activation_shows_ten_more_until_no
 }
 
 #[test]
-fn a_card_with_nothing_in_flight_draws_nothing_unselected_and_its_done_title_when_opened() {
+fn a_card_with_nothing_in_flight_draws_nothing_unselected_and_its_delegation_title_when_opened() {
     let mut snapshot = snapshot_with(vec![
         agent(
             "parent",
@@ -2816,8 +2832,8 @@ fn a_card_with_nothing_in_flight_draws_nothing_unselected_and_its_done_title_whe
         );
     }
 
-    // Selected (auto and compact), held (auto), and expanded (unselected): the done title
-    // over the first page of finished entries, with no pager while none stays hidden.
+    // Selected (auto and compact), held (auto), and expanded (unselected): the delegation
+    // title over the first page of finished entries, with no pager while none stays hidden.
     let held = std::collections::BTreeSet::from([row0_id.clone()]);
     for (label, selected_idx, density, use_held) in [
         (
@@ -2850,12 +2866,12 @@ fn a_card_with_nothing_in_flight_draws_nothing_unselected_and_its_done_title_whe
         let title = lines
             .iter()
             .position(|line| {
-                line.contains("  ⧉ subagents ")
+                line.contains("  ⧉ subagents (1) ")
                     && line
                         .trim_end_matches(['▐', '🮇', ' '])
                         .ends_with("✓ done (1)")
             })
-            .unwrap_or_else(|| panic!("{label}: expected the done title:\n{text}"));
+            .unwrap_or_else(|| panic!("{label}: expected the section title:\n{text}"));
         assert_eq!(
             lines.get(title + 1).map(|line| line.contains("task p1")),
             Some(true),
@@ -2906,7 +2922,7 @@ fn a_card_with_nothing_in_flight_draws_nothing_unselected_and_its_done_title_whe
         54,
         22,
     );
-    assert_snapshot("done_title_card_selected", selected_screen);
+    assert_snapshot("delegation_finished_only_selected", selected_screen);
 }
 
 #[test]
@@ -3141,7 +3157,7 @@ fn card_heights_hold_across_pages_and_in_flight_flips() {
         warm(&mut height, &snapshot, &view, "back at rest"),
         second_page
     );
-    // Inside the warm epoch: a pin closes the section, leaving the done title.
+    // Inside the warm epoch: a pin closes the section, leaving the delegation title.
     pin_delegation(&mut view, &row, false);
     let closed = warm(&mut height, &snapshot, &view, "a pin closing it");
     assert!(closed < first_page, "a closed section keeps only its title");

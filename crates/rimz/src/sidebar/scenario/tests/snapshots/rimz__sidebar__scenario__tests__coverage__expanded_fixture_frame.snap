@@ -18,7 +18,7 @@ expression: strip_sgr(&ansi)
 ▎  verify 256-color fallback                         🮇
 ▎  󰕰 ━━━━━━━━━━━━━━━╺━╺────────────────── 31.0% 󰪞  6m🮇
 ▎  󰿦 314k · 󱥸 270k  31k  12k  39k                 🮇
-▎   subagents (2)                              $0.46🮇
+▎   subagents (2)                   done (1)  $0.46🮇
 ▎    ⠁ Plan · run focused nextest               $0.12🮇
 ▎      󰿦 18k · Haiku · xhigh                       3m🮇
 ▎     Explore · audit auth watcher changes     $0.34🮇
@@ -42,7 +42,7 @@ expression: strip_sgr(&ansi)
    stabilize render diff
    󰕰 ━━━━━━━━━━━━╺━╺───────────────────── 24.0%
    󰿦 247k · 󱥸 212k  24k  9k  30k
-    subagents (2)                              $0.46
+    subagents (2)                   done (1)  $0.46
      ⠁ Plan · run focused nextest               $0.12
        󰿦 18k · Haiku · xhigh                       3m
       Explore · audit auth watcher changes     $0.34
@@ -60,7 +60,7 @@ expression: strip_sgr(&ansi)
    triage stale pane sample
    󰕰 ━━━━━━━━━━━━━━━━━━━━━━━━╺─────────── 72.1% 󰪤 54m
    󰿦 185k · 󱥸 178k  7k  23k
-    subagents (2)
+    subagents (2)                          done (1)
      ⠁ Plan · run focused nextest
        󰿦 18k · Haiku · xhigh                       3m
       Explore · audit auth watcher changes
