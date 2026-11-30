@@ -1,14 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::*;
 use crate::agents::context::PermissionSettle;
+use crate::agents::state::StallInterruptMark;
 use crate::agents::{
     AgentContext, AgentStatus, AgentTurnError, AskKind, FieldPatch, LocalContextPatch,
     LocalContextRefresh, OpenAsk, PendingWait, PendingWaitTrigger, PermissionMode,
     ProviderCapacity, RateLimitWindow, TurnErrorClass, TurnSettle, TurnSettleOutcome, spec_by_kind,
 };
-use crate::ids::AskId;
+use crate::config::MachineConfig;
+use crate::ids::{AskId, MessageId};
 use crate::store::run::{ReportTo, RunStatus};
 
 fn now() -> Timestamp {
@@ -256,10 +259,18 @@ fn text_names_the_stop_reason_deadline_and_the_parents_moves() {
     );
 }
 
+fn config_with_window(stalled_after_secs: u32, stall_nudge: bool) -> MachineConfig {
+    let mut config = MachineConfig::default();
+    config.agents.attention.stalled_after_secs = NonZeroU32::new(stalled_after_secs).unwrap();
+    config.harness.stall_nudge = stall_nudge;
+    config
+}
+
 #[test]
 fn detector_carries_the_continuation_it_read_for_a_stopped_child() {
     let (agents, run) = silent();
     let agents = with_turn_error(&agents, TurnErrorClass::PausedOverloaded);
+    let config = config_with_window(1_800, true);
     let mut asked = Vec::new();
     notify_parents_with(
         std::slice::from_ref(&run),
@@ -267,8 +278,7 @@ fn detector_carries_the_continuation_it_read_for_a_stopped_child() {
         &no_demotion(),
         &run.workspace_id,
         now(),
-        1_800,
-        60,
+        &config,
         |_| Continuation::Spent,
         |request| asked.push(request.continuation),
     );
@@ -367,6 +377,7 @@ fn detector_asks_for_one_helper_per_unnoticed_stall() {
     told.stall_noticed_at = Some(now());
     let mut settled = run.clone();
     settled.status = RunStatus::Completed;
+    let config = config_with_window(1_800, true);
     let mut asked = Vec::new();
     notify_parents_with(
         &[told, run.clone(), settled],
@@ -374,8 +385,7 @@ fn detector_asks_for_one_helper_per_unnoticed_stall() {
         &no_demotion(),
         &run.workspace_id,
         now(),
-        1_800,
-        60,
+        &config,
         |_| Continuation::Off,
         |request| asked.push(request.clone()),
     );
@@ -389,6 +399,37 @@ fn detector_asks_for_one_helper_per_unnoticed_stall() {
             continuation: Continuation::Off,
         }]
     );
+}
+
+#[test]
+fn detector_skips_every_parent_notice_when_stall_nudge_is_off() {
+    let (mid_turn_agents, run) = silent();
+    let mut never_started_agents = mid_turn_agents.clone();
+    never_started_agents[1].status = AgentStatus::Idle;
+    never_started_agents[1].turn_started_at = Some(never_started_agents[1].last_activity);
+    let stopped_agents = with_turn_error(&mid_turn_agents, TurnErrorClass::Failed);
+    let off = config_with_window(1_800, false);
+    for (label, agents) in [
+        ("mid-turn", mid_turn_agents),
+        ("never-started", never_started_agents),
+        ("stopped", stopped_agents),
+    ] {
+        let mut asked = Vec::new();
+        notify_parents_with(
+            std::slice::from_ref(&run),
+            &agents,
+            &no_demotion(),
+            &run.workspace_id,
+            now(),
+            &off,
+            |_| Continuation::Off,
+            |request| asked.push(request.clone()),
+        );
+        assert!(
+            asked.is_empty(),
+            "{label} child must spawn no parent notice when stall_nudge = false: {asked:?}"
+        );
+    }
 }
 
 #[test]
@@ -469,7 +510,14 @@ fn assert_window_restarts_from(
     first_check_at: Timestamp,
     expected_cause: Cause,
 ) {
-    for at in [first_check_at, release_at + Duration::from_secs(1_799)] {
+    let due_secs = match expected_cause {
+        Cause::Silent(ChildStall::MidTurn) => 1_860,
+        Cause::Silent(ChildStall::NeverStarted) | Cause::Stopped => 1_800,
+    };
+    for at in [
+        first_check_at,
+        release_at + Duration::from_secs(due_secs - 1),
+    ] {
         let notice = unnoticed_stall(run, agents, &no_demotion(), at, 1_800, 60, |_| {
             Continuation::Off
         });
@@ -483,14 +531,14 @@ fn assert_window_restarts_from(
         run,
         agents,
         &no_demotion(),
-        release_at + Duration::from_secs(1_800),
+        release_at + Duration::from_secs(due_secs),
         1_800,
         60,
         |_| Continuation::Off,
     )
     .expect("full window after release owes a notice");
     assert_eq!(stall.cause, expected_cause);
-    assert_eq!(stall.silent_secs, 1_800);
+    assert_eq!(stall.silent_secs, due_secs);
 }
 
 #[test]
@@ -636,5 +684,181 @@ fn child_on_spent_login_window_is_not_owed_a_stall_notice() {
         })
         .is_none(),
         "a child paused on a spent login window is not stalled"
+    );
+}
+
+#[test]
+fn mid_turn_notice_waits_for_the_settle_period_while_never_started_and_stopped_do_not() {
+    let (mut agents, run) = silent();
+
+    // Mid-turn silence waits for window + 60s, not the bare stall window.
+    for silent_secs in [1_800, 1_859] {
+        agents[1].last_activity = now() - Duration::from_secs(silent_secs);
+        assert!(
+            unnoticed_stall(&run, &agents, &no_demotion(), now(), 1_800, 60, |_| {
+                Continuation::Off
+            })
+            .is_none(),
+            "mid-turn child silent for {silent_secs}s must wait for the 60s settle period"
+        );
+    }
+    agents[1].last_activity = now() - Duration::from_secs(1_860);
+    let mid_turn = unnoticed_stall(&run, &agents, &no_demotion(), now(), 1_800, 60, |_| {
+        Continuation::Off
+    })
+    .expect("mid-turn child owes a parent notice at window + 60s");
+    assert_eq!(mid_turn.cause, Cause::Silent(ChildStall::MidTurn));
+    assert_eq!(mid_turn.silent_secs, 1_860);
+
+    // Resuming resets the clock and suppresses the notice.
+    let mut resumed = agents.clone();
+    resumed[1].last_activity = now() - Duration::from_secs(30);
+    assert!(
+        unnoticed_stall(&run, &resumed, &no_demotion(), now(), 1_800, 60, |_| {
+            Continuation::Off
+        })
+        .is_none(),
+        "a child that resumed owes no parent notice"
+    );
+
+    // A delegating child whose grandchild went silent also waits 60s past the window.
+    let mut delegating = agents.clone();
+    delegating[1].last_activity = now() - Duration::from_secs(2_400);
+    let mut grandchild = AgentState::stub("codex", "grandchild", AgentStatus::Running);
+    grandchild.parent_agent_id = Some(delegating[1].agent_id.clone());
+    grandchild.parent_agent_kind = Some(delegating[1].kind.clone());
+    grandchild.launch_depth = Some(2);
+    grandchild.last_activity = now() - Duration::from_secs(1_859);
+    delegating.push(grandchild);
+    assert!(
+        unnoticed_stall(&run, &delegating, &no_demotion(), now(), 1_800, 60, |_| {
+            Continuation::Off
+        })
+        .is_none(),
+        "grandchild inside the 60s settle period must hold off the parent notice"
+    );
+    delegating[2].last_activity = now() - Duration::from_secs(1_860);
+    assert!(
+        unnoticed_stall(&run, &delegating, &no_demotion(), now(), 1_800, 60, |_| {
+            Continuation::Off
+        })
+        .is_some(),
+        "grandchild silent for window + 60s owes the parent notice"
+    );
+
+    // Never-started (registered and provisional) is still due at the bare window.
+    let mut never_started = agents.clone();
+    never_started[1].status = AgentStatus::Idle;
+    never_started[1].last_activity = now() - Duration::from_secs(1_800);
+    never_started[1].turn_started_at = Some(never_started[1].last_activity);
+    let stall = unnoticed_stall(
+        &run,
+        &never_started,
+        &no_demotion(),
+        now(),
+        1_800,
+        60,
+        |_| Continuation::Off,
+    )
+    .expect("registered never-started child is due at the window");
+    assert_eq!(stall.cause, Cause::Silent(ChildStall::NeverStarted));
+    assert_eq!(stall.silent_secs, 1_800);
+
+    let mut provisional_agents = agents.clone();
+    provisional_agents[1].agent_id = "launch_child".into();
+    provisional_agents[1].last_activity = now() - Duration::from_secs(1_800);
+    let mut provisional_run = run.clone();
+    provisional_run.agent_id = None;
+    let stall = unnoticed_stall(
+        &provisional_run,
+        &provisional_agents,
+        &no_demotion(),
+        now(),
+        1_800,
+        60,
+        |_| Continuation::Off,
+    )
+    .expect("provisional never-started child is due at the window");
+    assert_eq!(stall.cause, Cause::Silent(ChildStall::NeverStarted));
+    assert_eq!(stall.silent_secs, 1_800);
+
+    // Stopped-on-error is still due at the bare window.
+    let mut stopped = with_turn_error(&agents, TurnErrorClass::Failed);
+    stopped[1].last_activity = now() - Duration::from_secs(1_800);
+    stopped[1]
+        .context
+        .as_mut()
+        .unwrap()
+        .turn_error
+        .as_mut()
+        .unwrap()
+        .at = now() - Duration::from_secs(1_799);
+    let stall = unnoticed_stall(&run, &stopped, &no_demotion(), now(), 1_800, 60, |_| {
+        Continuation::Off
+    })
+    .expect("stopped-on-error child is due at the window");
+    assert_eq!(stall.cause, Cause::Stopped);
+    assert_eq!(stall.silent_secs, 1_800);
+}
+
+#[test]
+fn text_reports_the_stall_interrupt_mark_only_for_mid_turn_silence() {
+    let (mut agents, mut run) = silent();
+    run.deadline_at = Some(now() + Duration::from_secs(24 * 60 + 5));
+
+    // Mid-turn with typed mark reports the typed instant.
+    agents[1].stall_interrupt = Some(StallInterruptMark {
+        message_id: MessageId::new(),
+        queued_at: now() - Duration::from_secs(130),
+        typed_at: Some(now() - Duration::from_secs(125)),
+        settled_at: None,
+    });
+    let stall = unnoticed_stall(&run, &agents, &no_demotion(), now(), 1_800, 60, |_| {
+        Continuation::Off
+    })
+    .unwrap();
+    assert_eq!(
+        text(&stall, &run, now()),
+        "@still-silver is still silent (32m) after RimZ interrupted it once 2m ago; its pane is open. Its run stays open until its deadline in 24m. RimZ will not stop it: look with `rimz pane capture @still-silver`, stop it with `rimz subagents stop @still-silver`, or relaunch the task elsewhere."
+    );
+
+    // Mid-turn with queued-only mark falls back to `queued_at`.
+    agents[1].stall_interrupt = Some(StallInterruptMark {
+        message_id: MessageId::new(),
+        queued_at: now() - Duration::from_secs(75),
+        typed_at: None,
+        settled_at: None,
+    });
+    let stall = unnoticed_stall(&run, &agents, &no_demotion(), now(), 1_800, 60, |_| {
+        Continuation::Off
+    })
+    .unwrap();
+    run.deadline_at = None;
+    assert_eq!(
+        text(&stall, &run, now()),
+        "@still-silver is still silent (32m) after RimZ interrupted it once 1m ago; its pane is open. Its run stays open. RimZ will not stop it: look with `rimz pane capture @still-silver`, stop it with `rimz subagents stop @still-silver`, or relaunch the task elsewhere."
+    );
+
+    // Never-started and stopped-on-error keep their existing sentences even if a mark is present.
+    let never_started = UnnoticedStall {
+        child: &agents[1],
+        parent: &agents[0],
+        silent_secs: 1_920,
+        cause: Cause::Silent(ChildStall::NeverStarted),
+    };
+    assert_eq!(
+        text(&never_started, &run, now()),
+        "@still-silver has not started its first turn for 32m; its pane is open. Its run stays open. RimZ will not stop it: look with `rimz pane capture @still-silver`, stop it with `rimz subagents stop @still-silver`, or relaunch the task elsewhere."
+    );
+    let stopped_agents = with_turn_error(&agents, TurnErrorClass::Failed);
+    let stopped = UnnoticedStall {
+        child: &stopped_agents[1],
+        parent: &stopped_agents[0],
+        silent_secs: 1_920,
+        cause: Cause::Stopped,
+    };
+    assert_eq!(
+        text(&stopped, &run, now()),
+        "@still-silver stopped on a turn error 32m ago: \"Auto mode is unavailable\"; its pane is open. Its run stays open. RimZ will not continue it: look with `rimz pane capture @still-silver`, continue it with `rimz message @still-silver \"continue\"`, stop it with `rimz subagents stop @still-silver`, or relaunch the task elsewhere."
     );
 }

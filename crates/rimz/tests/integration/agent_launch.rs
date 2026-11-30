@@ -6259,6 +6259,11 @@ fn silent_child_tells_its_parent_once_and_records_the_queued_assist() {
         fixture.notices().is_empty(),
         "helper uses the request's window and the folded heartbeat"
     );
+    fixture.notify(1_900);
+    assert!(
+        fixture.notices().is_empty(),
+        "mid-turn parent notice waits 60s past the configured stall window"
+    );
     fixture.notify(1_800);
     fixture.notify(1_800);
     let queued = fixture.notices();
@@ -6299,6 +6304,69 @@ fn silent_child_tells_its_parent_once_and_records_the_queued_assist() {
         fixture.notices().len(),
         1,
         "recovery and another stall do not rearm the run"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn silent_child_notice_reports_prior_stall_interrupt_mark() {
+    use rimz::ids::MessageId;
+    use rimz::store::message::{
+        DeliveryGate, HarnessNotice, MessageBody, MessageSender, MessageStatus,
+    };
+
+    let fixture = SilentChildFixture::new("codex", 1_920);
+    let interrupt_id = MessageId::new();
+    let queued_at = fixture.now - std::time::Duration::from_secs(130);
+    let typed_at = fixture.now - std::time::Duration::from_secs(125);
+    for (method, status, at) in [
+        ("message.queued", MessageStatus::Queued, queued_at),
+        ("message.sent", MessageStatus::Sent, typed_at),
+    ] {
+        let mut event = EventEnvelope::new(
+            fixture.workspace.workspace_id.clone(),
+            &fixture.workspace.session_name,
+            fixture.child_kind.as_str(),
+            "message",
+            method,
+            serde_json::json!({
+                "message_id": interrupt_id,
+                "kind": fixture.child_kind,
+                "agent_id": fixture.child_id,
+                "gate": DeliveryGate::Done,
+                "status": status,
+                "body": MessageBody::Prompt,
+                "forced": false,
+                "text_len": 40,
+                "attempts": 1,
+                "sender": MessageSender::Harness {
+                    notice: HarnessNotice::StallInterrupt,
+                },
+            }),
+        );
+        event.timestamp = at;
+        fixture
+            .store
+            .append_event(&event)
+            .expect("seed stall interrupt mark");
+    }
+
+    fixture.notify(1_900);
+    assert!(
+        fixture.notices().is_empty(),
+        "marked mid-turn child still waits for the 60s settle period"
+    );
+    fixture.notify(1_800);
+    let queued = fixture.notices();
+    assert_eq!(
+        queued.len(),
+        1,
+        "expected one parent notice past settle time"
+    );
+    assert_eq!(queued[0].agent_id, fixture.parent_id);
+    assert_eq!(
+        queued[0].text,
+        "@still-silver is still silent (32m) after RimZ interrupted it once 2m ago; its pane is open. Its run stays open. RimZ will not stop it: look with `rimz pane capture @still-silver`, stop it with `rimz subagents stop @still-silver`, or relaunch the task elsewhere."
     );
 }
 

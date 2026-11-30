@@ -16,11 +16,16 @@ use crate::store::run::{ReportTo, RunRecord};
 use crate::store::snapshot::find_agent;
 use crate::utils::time::format_duration_coarse;
 
+/// Grace period past `stalled_after_secs` before a mid-turn silent child's
+/// parent is notified, giving the stall interrupt a minute to wake the child.
+const MID_TURN_SETTLE_SECS: u64 = 60;
+
 fn default_no_request_after_secs() -> u32 {
     crate::config::AttentionConfig::default()
         .no_request_after_secs
         .get()
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StallNoticeRequest {
     pub workspace_id: WorkspaceId,
@@ -50,7 +55,10 @@ enum Cause {
 }
 
 /// Select a launcher-reporting run's unnoticed stall from heartbeat-folded
-/// agents. `no_request_after_secs` governs whether a delegating child's launched
+/// agents. Mid-turn silence waits 60 seconds past `stalled_after_secs` so the
+/// stall interrupt has a minute to wake the child; never-started and
+/// stopped-on-error children are due at `stalled_after_secs`.
+/// `no_request_after_secs` governs whether a delegating child's launched
 /// grandchild reads as waiting on a missing model request instead of silent.
 /// `continuation` is asked only for a child paused on an overload.
 pub fn unnoticed_stall<'a>(
@@ -100,6 +108,11 @@ pub fn unnoticed_stall<'a>(
             } else {
                 cause
             };
+            if cause == ChildStall::MidTurn
+                && silent_secs < u64::from(stalled_after_secs) + MID_TURN_SETTLE_SECS
+            {
+                return None;
+            }
             (silent_secs, Cause::Silent(cause))
         }
     };
@@ -148,11 +161,15 @@ fn notify_parents_with(
     demotion: &ParkDemotion,
     workspace_id: &WorkspaceId,
     now: Timestamp,
-    stalled_after_secs: u32,
-    no_request_after_secs: u32,
+    config: &crate::config::MachineConfig,
     mut continuation: impl FnMut(&AgentState) -> Continuation,
     mut spawn: impl FnMut(&StallNoticeRequest),
 ) {
+    if !config.harness.stall_nudge {
+        return;
+    }
+    let stalled_after_secs = config.agents.attention.stalled_after_secs.get();
+    let no_request_after_secs = config.agents.attention.no_request_after_secs.get();
     for run in runs {
         if let Some(stall) = unnoticed_stall(
             run,
@@ -189,6 +206,9 @@ pub(crate) fn notify_parents(
     store: Option<&crate::store::Store>,
     outcomes: &[crate::store::snapshot::ResumeOutcome],
 ) {
+    if !config.harness.stall_nudge {
+        return;
+    }
     let any_candidate = runs.iter().any(|run| {
         run.subagent
             && run.report_to == ReportTo::Launcher
@@ -205,8 +225,7 @@ pub(crate) fn notify_parents(
         &demotion,
         &runtime.workspace_id,
         now,
-        config.agents.attention.stalled_after_secs.get(),
-        config.agents.attention.no_request_after_secs.get(),
+        config,
         super::park_notice::continuation_reader(agents, runtime, config, store, outcomes),
         |request| {
             let args = crate::child_process::agent_helper_argv("stall-notice", request);
@@ -232,9 +251,14 @@ pub fn text(stall: &UnnoticedStall<'_>, run: &RunRecord, now: Timestamp) -> Stri
     );
     let silence = format_duration_coarse(i64::try_from(silent_secs).unwrap_or(i64::MAX));
     let activity = match stall.cause {
-        Cause::Silent(ChildStall::MidTurn) => {
-            format!("has been silent for {silence} and is still running")
-        }
+        Cause::Silent(ChildStall::MidTurn) => match &child.stall_interrupt {
+            Some(mark) => {
+                let interrupted_at = mark.typed_at.unwrap_or(mark.queued_at);
+                let ago = format_duration_coarse(now.duration_since(interrupted_at).as_secs());
+                format!("is still silent ({silence}) after RimZ interrupted it once {ago} ago")
+            }
+            None => format!("has been silent for {silence} and is still running"),
+        },
         Cause::Silent(ChildStall::NeverStarted) => {
             format!("has not started its first turn for {silence}")
         }
