@@ -649,10 +649,8 @@ pub fn prepare_layout(
         false,
         machine_config.agents.max_chain_length,
     )?;
-    let automation = args
-        .automation
-        .clone()
-        .or_else(|| launch_caller.and_then(|caller| caller.automation.clone()));
+    let automation =
+        context::launch_automation(store.paths(), args.automation.clone(), launch_caller, false)?;
     for row in layout
         .columns
         .iter_mut()

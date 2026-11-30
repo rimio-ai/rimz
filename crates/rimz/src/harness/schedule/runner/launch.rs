@@ -88,7 +88,7 @@ impl Fire<'_> {
         let carried = || -> Result<_> {
             Ok(crate::store::workflow_run::list(state)?
                 .into_iter()
-                .find(|run| run.starter.fire() == Some(&fire))
+                .find(|run| run.parent_run.is_none() && run.starter.fire() == Some(&fire))
                 .map(|run| (Some(run.id), run.created_at)))
         };
         let published = match &ended {

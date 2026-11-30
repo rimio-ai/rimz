@@ -329,14 +329,40 @@ pub fn cancel_run_on_sigterm(cancellation: RunCancellation) -> std::io::Result<C
     Ok(guard)
 }
 
-/// Remove the room channel and the calling agent's identity from a fire's child, so what it
-/// launches resolves its lane from its directory and no caller: a fire's command and a fire's
-/// launch child alike.
+/// Remove inherited room, worktree, agent, loop-fire, team, launch, supervised-run, workflow,
+/// mount-view, and mux-pane identity variables from a child so its environment never depends on
+/// whichever process started or woke it. Serves workflow command hosts, loop task checks,
+/// `[throttle] check`, and loop launch children alike; each caller sets what it owns afterward.
 pub(crate) fn drop_room_identity(command: &mut Command) {
     command.env_remove(crate::workspace::ENV_CHANNEL);
-    for (key, _) in
-        std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"RIMZ_AGENT_"))
-    {
+    command.env_remove(crate::workspace::ENV_WORKTREE_PATH);
+    for (key, _) in std::env::vars_os().filter(|(key, _)| {
+        let bytes = key.as_encoded_bytes();
+        bytes.starts_with(b"RIMZ_AGENT_") || bytes.starts_with(b"RIMZ_LOOP_")
+    }) {
+        command.env_remove(key);
+    }
+    for key in [
+        crate::harness::loop_task::LOOP_TASK_ENV,
+        crate::harness::loop_task::LOOP_FIRE_ENV,
+        crate::harness::loop_task::LOOP_TRIGGER_ENV,
+        crate::harness::loop_task::LOOP_BOOKED_BY_ENV,
+        crate::harness::loop_task::LOOP_ON_ENV,
+        crate::harness::launch::ENV_RUN_ID,
+        crate::harness::launch::ENV_TEAM,
+        crate::harness::launch::ENV_LAUNCH_GROUP,
+        crate::harness::launch::ENV_LAUNCH_ORDINAL,
+        "RIMZ_WORKFLOW_RUN",
+        "RIMZ_WORKFLOW_STEP",
+        crate::config::Isolation::ENV,
+        crate::config::Isolation::SCOPED_HOST_PATHS_ENV,
+        crate::config::Isolation::HOST_MNT_NS_ENV,
+        // Matches `sandbox::HOST_RELAY_ENV`; literal avoids a cycle since `sandbox` calls `run_check`.
+        "RIMZ_HOST_RELAY",
+    ] {
+        command.env_remove(key);
+    }
+    for key in crate::mux::PANE_ENV_KEYS {
         command.env_remove(key);
     }
 }

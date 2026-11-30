@@ -91,6 +91,7 @@ impl Fire<'_> {
             .into_iter()
             .find(|run| {
                 run.ended.is_none()
+                    && run.parent_run.is_none()
                     && run.checkout == checkout
                     && run
                         .starter

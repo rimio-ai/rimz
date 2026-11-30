@@ -6966,6 +6966,8 @@ fn terminal_check_outlived_by_its_session_leader_runs_to_completion() {
 fn manual_check_clears_the_agent_identity_overlay() {
     let env = Env::new();
     env.record(&env.project_root);
+    let host_ns =
+        rimz::config::Isolation::current_mount_namespace().unwrap_or_else(|| "0:0".to_owned());
     loop_ok(
         &env,
         &[
@@ -6977,7 +6979,7 @@ fn manual_check_clears_the_agent_identity_overlay() {
             "--",
             "sh",
             "-c",
-            "test -z \"${RIMZ_AGENT_ID+x}${RIMZ_AGENT_KIND+x}${RIMZ_AGENT_NAME+x}${RIMZ_AGENT_PROFILE+x}${RIMZ_AGENT_ROLE+x}${RIMZ_AGENT_MODEL+x}${RIMZ_AGENT_EFFORT+x}${RIMZ_AGENT_BUDGET+x}${RIMZ_AGENT_PID+x}\" && printf 'clean %s' \"${RIMZ_CHANNEL-unset}\"",
+            "test -z \"${RIMZ_AGENT_ID+x}${RIMZ_AGENT_KIND+x}${RIMZ_AGENT_NAME+x}${RIMZ_AGENT_PROFILE+x}${RIMZ_AGENT_ROLE+x}${RIMZ_AGENT_MODEL+x}${RIMZ_AGENT_EFFORT+x}${RIMZ_AGENT_BUDGET+x}${RIMZ_AGENT_PID+x}${RIMZ_RUN_ID+x}${RIMZ_TEAM+x}${RIMZ_LAUNCH_GROUP+x}${RIMZ_LAUNCH_ORDINAL+x}${RIMZ_WORKFLOW_STEP+x}${RIMZ_ISOLATION+x}${RIMZ_SANDBOX_HOST_PATHS+x}${RIMZ_HOST_MNT_NS+x}${RIMZ_HOST_RELAY+x}${RIMZ_LOOP_TRIGGER+x}${RIMZ_LOOP_BOOKED_BY+x}${RIMZ_LOOP_ON+x}${ZELLIJ_PANE_ID+x}${TMUX_PANE+x}\" && printf 'clean %s wt=%s' \"${RIMZ_CHANNEL-unset}\" \"${RIMZ_WORKTREE_PATH-unset}\"",
         ],
     );
     let output = env
@@ -6985,6 +6987,7 @@ fn manual_check_clears_the_agent_identity_overlay() {
         .args(["loop", "fire", "identity"])
         .envs([
             ("RIMZ_CHANNEL", "probe"),
+            ("RIMZ_WORKTREE_PATH", "/foreign/checkout"),
             ("RIMZ_AGENT_ID", "stale-launch"),
             ("RIMZ_AGENT_KIND", "claude"),
             ("RIMZ_AGENT_NAME", "old-name"),
@@ -6994,6 +6997,20 @@ fn manual_check_clears_the_agent_identity_overlay() {
             ("RIMZ_AGENT_EFFORT", "old-effort"),
             ("RIMZ_AGENT_BUDGET", "99"),
             ("RIMZ_AGENT_PID", "1"),
+            ("RIMZ_RUN_ID", "run_stale"),
+            ("RIMZ_TEAM", "forge"),
+            ("RIMZ_LAUNCH_GROUP", "group-1"),
+            ("RIMZ_LAUNCH_ORDINAL", "2"),
+            ("RIMZ_WORKFLOW_STEP", "4.1"),
+            ("RIMZ_ISOLATION", "scoped"),
+            ("RIMZ_SANDBOX_HOST_PATHS", "[]"),
+            ("RIMZ_HOST_MNT_NS", host_ns.as_str()),
+            ("RIMZ_HOST_RELAY", "/tmp/fake-relay.sock"),
+            ("RIMZ_LOOP_TRIGGER", "foreign trigger"),
+            ("RIMZ_LOOP_BOOKED_BY", "[]"),
+            ("RIMZ_LOOP_ON", "{}"),
+            ("ZELLIJ_PANE_ID", "7"),
+            ("TMUX_PANE", "%7"),
         ])
         .output()
         .unwrap();
@@ -7005,7 +7022,8 @@ fn manual_check_clears_the_agent_identity_overlay() {
     let report = wait_for_loop_report(&env, "identity");
     let journal = loop_run_journal(&env, &env.project_root, &report);
     assert_eq!(report.result, LoopRunResult::Completed, "{journal}");
-    assert!(journal.contains("clean unset"), "{journal}");
+    let expected = format!("clean unset wt={}", env.project_root.display());
+    assert!(journal.contains(&expected), "{journal}");
 }
 
 #[cfg(unix)]

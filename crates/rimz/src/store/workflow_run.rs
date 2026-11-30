@@ -107,11 +107,12 @@ pub struct Pin {
     pub attempt: u32,
 }
 
-/// Who started a run, which is who its ending is reported to.
+/// Who started a run, which decides its standing and, for a top-level run, who its ending is
+/// reported to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Starter {
-    /// A person, from a shell, or a command of another run.
+    /// A person, from a shell.
     #[default]
     Hand,
     /// An agent, by its launch id; `detach` when it asked for no report.
@@ -221,10 +222,12 @@ impl Record {
             })
     }
 
-    /// Whether the run is a shell loop task's command: a task's fire starts a script's text only
-    /// for its command, and an installed workflow by its name.
+    /// Whether the run is a shell loop task's command: a task's fire starts a top-level script's
+    /// text only for its command, and an installed workflow by its name.
     pub fn runs_task_command(&self) -> bool {
-        matches!(self.starter, Starter::Task { .. }) && matches!(self.origin, Origin::Script(_))
+        self.parent_run.is_none()
+            && matches!(self.starter, Starter::Task { .. })
+            && matches!(self.origin, Origin::Script(_))
     }
 }
 
@@ -358,11 +361,17 @@ pub struct Record {
     pub created_at: Timestamp,
     #[serde(default)]
     pub starter: Starter,
-    /// How many agent starts stand above this run: zero for a hand or task start, else one past
-    /// the run whose step stamped the starting agent's launch, or the launch of an agent above it.
+    /// The run whose step command started this run, when one did. A nested run carries the
+    /// calling run's starter for standing and reports its ending to nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run: Option<WorkflowRunId>,
+    /// How many nested workflow starts stand above this run: zero for a top-level hand or task
+    /// start, else one past the calling run (for a step command's start) or the run stamped on
+    /// the starting agent's launch (or the launch of an agent above it).
     #[serde(default)]
     pub depth: u32,
-    /// The ending is owed to the starter, until the report is delivered.
+    /// The ending is owed to the starter, until the report is delivered. Always `false` when
+    /// `parent_run` is set.
     #[serde(default)]
     pub report: bool,
 }
@@ -1045,6 +1054,7 @@ impl Record {
             ended: None,
             created_at: Timestamp::UNIX_EPOCH,
             starter: Starter::Hand,
+            parent_run: None,
             depth: 0,
             report: false,
         }

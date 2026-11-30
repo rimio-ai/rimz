@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Output;
 
 mod scripts;
+mod standing;
 
 /// An installed workflow `name` whose `workflow.js` runs `body`.
 fn install(env: &Env, name: &str, body: &str) {

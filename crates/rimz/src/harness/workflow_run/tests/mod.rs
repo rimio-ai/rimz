@@ -76,6 +76,7 @@ impl Harness {
             give_up: None,
             skip_capacity: false,
             starter: crate::store::workflow_run::Starter::Hand,
+            parent_run: None,
             depth: 0,
             check_loads: true,
         }

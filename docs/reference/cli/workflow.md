@@ -45,8 +45,9 @@ A run is `running` until it ends `done` (the script returned), `failed` (the scr
 
 A start needs an existing room (`rimz start` creates one). Before it writes anything, it refuses:
 
-- a start from an agent, or from a loop task, of anything but an installed workflow by name: `<target>: an agent starts only a workflow in <home> or an installed pack, by its name; run this directory from your own shell, or move it there or install its pack` (`a loop task` for a task);
-- a start from an agent past the depth limit ([starters and depth](#starters-and-depth));
+- a start from an agent, from a loop task, or from a step command of a run an agent or a loop task started, of anything but an installed workflow by name: `<target>: an agent starts only a workflow in <home> or an installed pack, by its name; run this directory from your own shell, or move it there or install its pack` (`a loop task` for a task);
+- a start from an agent or from a step command past the depth limit ([starters and depth](#starters-and-depth));
+- a start from a step command whose `RIMZ_WORKFLOW_RUN` is malformed or names no readable run record: it exits 1 with the reason and creates no run rather than falling back to a start by hand;
 - a RimZ home the detached engine cannot write: it opens the home-wide start lock, `~/.rimz/loops/throttle.lock`, for write without taking it, and exits 1 with `nothing was started` and the cause when the open fails. A read-only home, for example inside a provider's command sandbox, adds `this command cannot write the RimZ home` and the [sandbox remedy](./shell.md#inside-a-providers-command-sandbox). `cancel` and `resume` check the same lock (`nothing was canceled`, `nothing was resumed`).
 - a path directory that holds `agents/` or `subagents/`: `<dir> holds embedded definition tree(s) ...; install this folder under <home> or in a pack and start it by name` (an unsafe installed folder name holding `agents/` or `subagents/` refuses with a rename error, and a nested `workflow` call into any directory holding `agents/` or `subagents/` fails its call `invalid` with `embedded definitions work only when the workflow is started directly`);
 - a script that does not load, with its reason, leaving no run home.
@@ -60,9 +61,9 @@ The run's agents, commands, and watches go on without the command: whatever ends
 
 ### Starters and depth
 
-A start from a living agent is started by that agent, recorded by its kind and launch id. A start by hand, or from a run's command, has no starter. A loop task's fire is the task's.
+A start from a living agent is started by that agent, recorded by its kind and launch id. A start by hand from a user shell has no starter (`hand`, depth 0). A loop task's fire is the task's (`task`, depth 0). A start from a `shell` step command (non-empty `RIMZ_WORKFLOW_RUN` with no non-empty `RIMZ_AGENT_KIND`) carries the calling run's starter, records the calling run id in `parent_run`, sits at the calling run's `depth + 1`, and reports its ending to nobody (even after `resume`). Because it carries the calling run's starter, a path or directory target is allowed only when a person started the calling run's chain, and a task-started chain keeps carrying the fire's variables in its step commands.
 
-A run started by an agent sits one deeper than the run whose step launched that agent, or launched the agent that launched it, or at depth 0 when no run did. A start deeper than `[agents] max-workflow-depth` (default 3, [configuration](../../guide/configuration.md#agent-launch-chains)) refuses with exit 1: `this run would sit <N> deep, past [agents] max-workflow-depth = <limit>; nothing was started`. A script's own `workflow` call runs inside its run and adds no depth.
+A run started by an agent sits one deeper than the run whose `agent`, `team`, or `shell` step launched that agent (or launched the agent that launched it), or at depth 0 when no run did. A run started by a step command sits one deeper than the calling run, whoever started the chain. Any start deeper than `[agents] max-workflow-depth` (default 3, [configuration](../../guide/configuration.md#agent-launch-chains)) refuses with exit 1: `this run would sit <N> deep, past [agents] max-workflow-depth = <limit>; nothing was started`. A script's own `workflow` call runs inside its run and adds no depth.
 
 ### Workflow times
 
@@ -98,7 +99,7 @@ A run lives under `~/.rimz/ws/<workspace-dir>/owned/workflow-runs/<run-id>/`:
 
 | Entry | Holds |
 | --- | --- |
-| `record.json` | The run's state, the one truth the engine reads: its origin, checkout, `args`, bounds, open steps, starter, depth, and ending. |
+| `record.json` | The run's state, the one truth the engine reads: its origin, checkout, `args`, bounds, open steps, starter, optional `parent_run`, depth, and ending. |
 | `answers.<generation>.jsonl` | One line per answered call, in call order: the call's number, block, summary, time, and its result or failure. A result over 64 KiB is kept in its own file under `results/`. |
 | `journal.jsonl` | The run's history beside its answers: each `phase` and `log`, each start of a step's work and each stop, and the ending. |
 | `files/<generation>/` | The sealed copies of the scripts the run reads: its own, sealed at the start and at each resume, and each workflow a `workflow` call runs. An edit to the workflow directory reaches a run only through `resume`. |
@@ -114,7 +115,7 @@ A `shell` call's command runs through `sh -c` in the run's checkout (or its `cwd
 | `RIMZ_WORKFLOW_DIR` | The step's directory. Its `context.json` holds `{run, step, args, input}`: the run (or the calling workflow's) `args` and the call's `input`. |
 | `RIMZ_WORKFLOW_FILES` | The sealed copy of the calling script's directory, so a script reads the files beside it as `"$RIMZ_WORKFLOW_FILES"/checks/notes.py`. |
 
-Whichever process advances the run, its commands also get the room pin and the `PATH` the room's terminal saved, and a loop task's run adds the fire's `RIMZ_LOOP_TASK`, `RIMZ_LOOP_FIRE`, `RIMZ_LOOP_TRIGGER`, `RIMZ_LOOP_BOOKED_BY`, and `RIMZ_WORKTREE_PATH` ([loop](./loop.md)). A launch an `agent` or `team` call makes carries the run's pin (run, step, attempt) in its supervised run record and its environment.
+Whichever process starts or wakes the run, a `shell` step command runs on the host outside any caller's mount view and drops inherited `RIMZ_CHANNEL`, `RIMZ_WORKTREE_PATH`, every `RIMZ_AGENT_*` and `RIMZ_LOOP_*` variable, `RIMZ_RUN_ID`, `RIMZ_TEAM`, `RIMZ_LAUNCH_GROUP`, `RIMZ_LAUNCH_ORDINAL`, `RIMZ_WORKFLOW_RUN`, `RIMZ_WORKFLOW_STEP`, `RIMZ_ISOLATION`, `RIMZ_SANDBOX_HOST_PATHS`, `RIMZ_HOST_MNT_NS`, `RIMZ_HOST_RELAY`, `ZELLIJ_PANE_ID`, and `TMUX_PANE` for every starter before adding the room pin, the `PATH` the room's terminal saved, `RIMZ_WORKTREE_PATH` set to the run's checkout, and `RIMZ_WORKFLOW_RUN`. A task-started run's commands also get that fire's own `RIMZ_LOOP_TASK`, `RIMZ_LOOP_FIRE`, `RIMZ_LOOP_TRIGGER`, `RIMZ_LOOP_BOOKED_BY`, and `RIMZ_LOOP_ON` ([loop](./loop.md)). Inside a step command (non-empty `RIMZ_WORKFLOW_RUN` without non-empty `RIMZ_AGENT_KIND`), RimZ resolves no calling agent even if the process descends from a live agent's owner: `rimz message` sends as system (`rimz`), agent, team, and fork launches keep the user's focus, open with no launching pane, and carry the calling run's workflow automation stamp (`step: "shell"` and the run's `depth`, failing fast when `RIMZ_WORKFLOW_RUN` is malformed or names no readable run), and `rimz workflow run` starts a nested run under the calling run's standing. This guards honest workflows rather than containing a command that alters its own environment. A launch an `agent` or `team` call makes carries both `RIMZ_AGENT_*` and the run's pin (run, step, attempt) in its supervised run record and its environment, so a step agent resolves as itself.
 
 ## `workflow list`
 

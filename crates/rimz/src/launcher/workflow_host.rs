@@ -729,6 +729,7 @@ impl Room for WorkflowRoom {
         let pid = crate::child_process::spawn_detached_reaped(
             crate::proc::rimz_exe(),
             |cmd| {
+                crate::harness::check_run::drop_room_identity(cmd);
                 crate::child_process::anchor_detached_command(cmd, &runtime)
                     .args(&args)
                     .env("RIMZ_WORKFLOW_RUN", pin.run.as_str());
@@ -806,8 +807,12 @@ impl Room for WorkflowRoom {
             LOOP_BOOKED_BY_ENV, LOOP_FIRE_ENV, LOOP_ON_ENV, LOOP_TASK_ENV, LOOP_TRIGGER_ENV,
         };
         let mut env = Vec::new();
-        // Whichever process advances the run, its commands run pinned to the room and on the
-        // PATH the room's terminal saved, as a hook's or a timer's process need not have it.
+        // Whichever process starts or wakes the run, `start_host` strips inherited agent, channel,
+        // worktree, loop-fire, team, launch, supervised-run, workflow, view, and pane variables
+        // from the host process via `check_run::drop_room_identity` before this overlay runs, so a
+        // step command counts as the run and sees the same environment on every start and wake:
+        // pinned to the room, on its saved PATH, and with `RIMZ_WORKTREE_PATH` at the run's own
+        // checkout.
         if let Ok(room) = crate::workspace::record::read(&self.state.workspace_record) {
             env.extend(crate::workspace::pin_env(
                 &self.state.workspace_id,
@@ -815,6 +820,10 @@ impl Room for WorkflowRoom {
             ));
             env.extend(room.terminal_path.map(|path| ("PATH".to_owned(), path)));
         }
+        env.push((
+            crate::workspace::ENV_WORKTREE_PATH.to_owned(),
+            record.checkout.display().to_string(),
+        ));
         let Starter::Task {
             task,
             fire,
@@ -829,10 +838,6 @@ impl Room for WorkflowRoom {
         env.extend([
             (LOOP_FIRE_ENV.to_owned(), fire.to_string()),
             (LOOP_TASK_ENV.to_owned(), task.clone()),
-            (
-                crate::workspace::ENV_WORKTREE_PATH.to_owned(),
-                record.checkout.display().to_string(),
-            ),
         ]);
         env.extend(
             evidence

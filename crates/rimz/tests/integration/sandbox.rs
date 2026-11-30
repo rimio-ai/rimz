@@ -6853,6 +6853,300 @@ rm -f "$fifo"
     );
 }
 
+/// A workflow started via CLI `workflow run`, started via MCP `workflow`, or woken via
+/// `workflow advance` from inside a mount-view pane runs its `shell` step command on the host
+/// outside the view and drops the scoped caller's identity set.
+#[test]
+#[cfg(target_os = "linux")]
+fn scoped_workflow_start_and_wake_run_step_commands_on_the_host() {
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    enable(&env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+
+    let claude_skills = env.home_root.join(".claude/skills");
+    for (skill, body) in [
+        (
+            "issue",
+            "---\nname: issue\ndescription: Host callable skill\n---\nIssue skill.\n",
+        ),
+        (
+            "other",
+            "---\nname: other\ndescription: Caller skill\n---\nOther skill.\n",
+        ),
+    ] {
+        let dir = claude_skills.join(skill);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+
+    let install_workflow = |name: &str, body: &str| {
+        let dir = env.rimz_home().join("workflows").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("workflow.js"),
+            format!(
+                "export const meta = {{ name: '{name}', description: 'sandbox probe' }}\n{body}\n"
+            ),
+        )
+        .unwrap();
+    };
+    let probe_cmd = concat!(
+        "leaked=''; ",
+        "for k in RIMZ_ISOLATION RIMZ_SANDBOX_HOST_PATHS RIMZ_HOST_MNT_NS RIMZ_HOST_RELAY ",
+        "RIMZ_CHANNEL RIMZ_AGENT_ID RIMZ_AGENT_KIND RIMZ_AGENT_NAME ",
+        "RIMZ_AGENT_PROFILE RIMZ_AGENT_ROLE RIMZ_AGENT_MODEL RIMZ_AGENT_EFFORT ",
+        "RIMZ_AGENT_BUDGET RIMZ_AGENT_PID RIMZ_RUN_ID RIMZ_TEAM RIMZ_LAUNCH_GROUP ",
+        "RIMZ_LAUNCH_ORDINAL RIMZ_WORKFLOW_STEP RIMZ_LOOP_TASK RIMZ_LOOP_FIRE ",
+        "RIMZ_LOOP_TRIGGER RIMZ_LOOP_BOOKED_BY RIMZ_LOOP_ON ",
+        "ZELLIJ_PANE_ID TMUX_PANE; do ",
+        "  eval \"is_set=\\${$k+set}\"; ",
+        "  if [ -n \"$is_set\" ]; then leaked=\"$leaked $k\"; fi; ",
+        "done; ",
+        "printf 'LEAKED=%s\\nWT=%s\\nSKILL:\\n' \"$leaked\" \"${RIMZ_WORKTREE_PATH-unset}\"; ",
+        "cat \"$HOME/.claude/skills/issue/SKILL.md\""
+    );
+    install_workflow(
+        "host-probe",
+        &format!(
+            "const step = await shell({{ command: {probe_cmd:?}, timeout: '1m' }})\n\
+             return step.stdout"
+        ),
+    );
+    install_workflow(
+        "wake-probe",
+        &format!(
+            "await watch({{ when: 'team.stage=Done' }})\n\
+             const step = await shell({{ command: {probe_cmd:?}, timeout: '1m' }})\n\
+             return step.stdout"
+        ),
+    );
+
+    // Arm `wake-probe` on the host so it pauses at `watch`, then flip the board without waking it.
+    let board = env.project_root.join(".rimz/team/blackboard.md");
+    std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+    std::fs::write(&board, "Stage: Review\n").unwrap();
+    let wake_start = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "run", "wake-probe"])
+        .output()
+        .unwrap();
+    assert!(
+        wake_start.status.success(),
+        "failed to start wake-probe: {}",
+        String::from_utf8_lossy(&wake_start.stderr)
+    );
+    let wake_id = String::from_utf8_lossy(&wake_start.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap_or_else(|| panic!("missing wake run id: {:?}", wake_start))
+        .to_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let shown_out = env
+            .rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "show", &wake_id, "--json"])
+            .output()
+            .unwrap();
+        assert!(shown_out.status.success());
+        let shown: serde_json::Value = serde_json::from_slice(&shown_out.stdout).unwrap();
+        if shown["record"]["open"]
+            .as_object()
+            .is_some_and(|open| open.values().any(|step| step["block"] == "watch"))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "wake-probe did not reach watch step: {shown:#}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    crate::common::wait::wait_for_workflow_run_to_exit(&env, &wake_id);
+    std::fs::write(&board, "Stage: Done\n").unwrap();
+
+    seed_bound_agent_row(&env, "caller-workflow", "caller-agent");
+
+    let shims = env.home_root.join("host-workflow-shims");
+    let view_skill = env.project_root.join("view-issue.md");
+    let cli_out = env.project_root.join("wf-cli.out");
+    let cli_err = env.project_root.join("wf-cli.err");
+    let cli_code = env.project_root.join("wf-cli.code");
+    let mcp_out = env.project_root.join("wf-mcp.out");
+    let mcp_err = env.project_root.join("wf-mcp.err");
+    let wake_out = env.project_root.join("wf-wake.out");
+    let wake_err = env.project_root.join("wf-wake.err");
+    let wake_code = env.project_root.join("wf-wake.code");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+cat "$HOME/.claude/skills/issue/SKILL.md" > "$RIMZ_TEST_VIEW_SKILL"
+"$RIMZ_TEST_BIN" workflow run host-probe --detach > "$RIMZ_TEST_CLI_OUT" 2> "$RIMZ_TEST_CLI_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_CLI_CODE"
+fifo="/tmp/mcp-wf-$$.fifo"
+rm -f "$fifo"; mkfifo "$fifo"
+"$RIMZ_TEST_BIN" mcp serve < "$fifo" > "$RIMZ_TEST_MCP_OUT" 2> "$RIMZ_TEST_MCP_ERR" &
+srv=$!
+exec 3> "$fifo"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' >&3
+printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workflow","arguments":{"source":"name","value":"host-probe","detach":true}}}' >&3
+i=0
+while [ "$i" -lt 200 ]; do
+  grep -q '"id":2' "$RIMZ_TEST_MCP_OUT" 2>/dev/null && break
+  sleep 0.05
+  i=$((i + 1))
+done
+exec 3>&-
+wait "$srv"
+rm -f "$fifo"
+"$RIMZ_TEST_BIN" workflow advance "$RIMZ_TEST_WAKE_ID" > "$RIMZ_TEST_WAKE_OUT" 2> "$RIMZ_TEST_WAKE_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_WAKE_CODE"
+"#,
+    );
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.identity.launch_id = Some("caller-workflow".into());
+    request.identity.name = Some("caller-agent".into());
+    request.skills = Some(vec!["other".parse().unwrap()]);
+    let mut command = env.rimz();
+    command
+        .args(exec_args(&env, &request))
+        .env(
+            "SHELL",
+            write_fake_login_shell(&env, "rimz-host-wf-sh", &[]),
+        )
+        .env("PATH", path_with_front(&shims))
+        .env("RIMZ_TEST_BIN", env.rimz_bin())
+        .env("RIMZ_TEST_VIEW_SKILL", &view_skill)
+        .env("RIMZ_TEST_CLI_OUT", &cli_out)
+        .env("RIMZ_TEST_CLI_ERR", &cli_err)
+        .env("RIMZ_TEST_CLI_CODE", &cli_code)
+        .env("RIMZ_TEST_MCP_OUT", &mcp_out)
+        .env("RIMZ_TEST_MCP_ERR", &mcp_err)
+        .env("RIMZ_TEST_WAKE_ID", &wake_id)
+        .env("RIMZ_TEST_WAKE_OUT", &wake_out)
+        .env("RIMZ_TEST_WAKE_ERR", &wake_err)
+        .env("RIMZ_TEST_WAKE_CODE", &wake_code)
+        .env("RIMZ_CHANNEL", "scoped-channel")
+        .env("RIMZ_WORKTREE_PATH", "/foreign/scoped-checkout")
+        .env("RIMZ_RUN_ID", "run_stale")
+        .env("RIMZ_TEAM", "forge")
+        .env("RIMZ_LAUNCH_GROUP", "group-1")
+        .env("RIMZ_LAUNCH_ORDINAL", "2")
+        .env("RIMZ_WORKFLOW_STEP", "9.1")
+        .env("RIMZ_LOOP_TASK", "foreign-task")
+        .env("RIMZ_LOOP_FIRE", "fire_0190b8172c0070008000000000000009")
+        .env("RIMZ_LOOP_TRIGGER", "foreign trigger")
+        .env("RIMZ_LOOP_BOOKED_BY", "[]")
+        .env("RIMZ_LOOP_ON", "{}")
+        .env("ZELLIJ_PANE_ID", "7")
+        .env("TMUX_PANE", "%7");
+    let output = command.bounded_output().unwrap();
+    assert!(
+        output.status.success(),
+        "wrapper failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let rewritten = std::fs::read_to_string(&view_skill).unwrap();
+    assert!(
+        rewritten.contains("disable-model-invocation: true"),
+        "precondition: scoped view must rewrite unlisted skill `issue`, got:\n{rewritten}"
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(&cli_code).unwrap(),
+        "0",
+        "CLI workflow run from scoped view refused: {}",
+        std::fs::read_to_string(&cli_err).unwrap_or_default()
+    );
+    let cli_stdout = std::fs::read_to_string(&cli_out).unwrap();
+    let cli_id = cli_stdout
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap_or_else(|| panic!("missing CLI workflow run id in: {cli_stdout}"))
+        .to_owned();
+
+    let mcp_lines = std::fs::read_to_string(&mcp_out).unwrap();
+    let mcp_reply = mcp_lines
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|msg| msg["id"] == 2)
+        .unwrap_or_else(|| {
+            panic!(
+                "missing MCP workflow tools/call response; stdout={mcp_lines} stderr={}",
+                std::fs::read_to_string(&mcp_err).unwrap_or_default()
+            )
+        });
+    assert!(
+        mcp_reply.get("error").is_none(),
+        "MCP workflow start returned JSON-RPC error: {mcp_reply}"
+    );
+    assert_eq!(
+        mcp_reply["result"]["isError"].as_bool(),
+        Some(false),
+        "MCP workflow start from scoped view refused: {mcp_reply}"
+    );
+    let mcp_id = mcp_reply["result"]["structuredContent"]["id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("workflow:"))
+        .unwrap_or_else(|| panic!("missing workflow:<id> in MCP receipt: {mcp_reply}"))
+        .to_owned();
+
+    assert_eq!(
+        std::fs::read_to_string(&wake_code).unwrap(),
+        "0",
+        "workflow advance from scoped view failed: {}",
+        std::fs::read_to_string(&wake_err).unwrap_or_default()
+    );
+
+    for (label, run_id) in [("cli", cli_id), ("mcp", mcp_id), ("wake", wake_id)] {
+        let waited = env
+            .rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "wait", &run_id, "--timeout", "60s"])
+            .output()
+            .unwrap();
+        assert!(
+            waited.status.success(),
+            "{label} run {run_id} did not finish done: stdout={} stderr={}",
+            String::from_utf8_lossy(&waited.stdout),
+            String::from_utf8_lossy(&waited.stderr)
+        );
+        let shown_out = env
+            .rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "show", &run_id, "--json"])
+            .output()
+            .unwrap();
+        assert!(shown_out.status.success());
+        let shown: serde_json::Value = serde_json::from_slice(&shown_out.stdout).unwrap();
+        let body = shown["record"]["ended"]["ending"]["result"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label} missing string result: {shown:#}"));
+        assert!(
+            body.contains("Host callable skill")
+                && !body.contains("disable-model-invocation: true"),
+            "{label}: step command must run on the host outside the mount view, got:\n{body}"
+        );
+        let expected_prefix = format!("LEAKED=\nWT={}\n", env.project_root.display());
+        assert!(
+            body.starts_with(&expected_prefix),
+            "{label}: step command leaked view markers/caller identity or wrong worktree (expected prefix {expected_prefix:?}):\n{body}"
+        );
+    }
+}
+
 /// Rule 5 bullet 2: a scoped caller launching a scoped target with a bad listed skill
 /// refuses before opening any tab or writing a launch event.
 #[test]

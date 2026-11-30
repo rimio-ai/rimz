@@ -460,3 +460,25 @@ fn a_team_step_waits_on_the_user_when_any_of_its_seats_asks() {
         );
     }
 }
+
+#[test]
+fn parent_run_round_trips_and_decodes_older_or_newer_records() {
+    let parent = WorkflowRunId::new();
+    let mut nested = record(WorkflowRunId::new());
+    nested.parent_run = Some(parent.clone());
+    nested.depth = 1;
+    let mut raw = serde_json::to_value(&nested).unwrap();
+    assert_eq!(raw["parent_run"], json!(parent.as_str()));
+
+    // A newer binary's extra optional field is ignored rather than rejected.
+    raw["future_field"] = json!("ignored");
+    let decoded: Record = serde_json::from_value(raw).unwrap();
+    assert_eq!(decoded, nested);
+
+    // A top-level record omits `parent_run`, and an older record without it decodes as `None`.
+    let top = record(WorkflowRunId::new());
+    let top_json = serde_json::to_value(&top).unwrap();
+    assert!(top_json.get("parent_run").is_none(), "{top_json:#}");
+    let decoded_top: Record = serde_json::from_value(top_json).unwrap();
+    assert_eq!(decoded_top.parent_run, None);
+}
