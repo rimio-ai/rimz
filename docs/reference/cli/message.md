@@ -147,7 +147,7 @@ Each fan-out delivery starts with the typed selector, such as `@all, ` or `@code
 | --- | --- |
 | `--channel <NAME>` | Match only agents in that named channel. Same as an inline `#NAME`. Conflicts with `--worktree`. |
 | `--worktree <NAME>` | Match only agents in that worktree, by name or path. Conflicts with `--channel`. |
-| `--create` | When the address matches no agent, launch one from a kind (`@codex`) or profile (`@planner`) with the text as its first prompt. `--worktree <NAME>` launches in that worktree; an inline `#NAME` or `--channel <NAME>` launches into that lane, and is refused when a worktree already owns the name. A pet name or ordinal cannot create. Conflicts with `--schedule`, `--after`, and `--when`. |
+| `--create` | When the address matches no agent, launch one from a kind (`@codex`) or profile (`@planner`) with the text as its first prompt. From an agent, the created peer sends no report: read its first answer with `rimz agents wait`, and mark later messages `--reply-wanted` when you want a reply (`--reply-wanted` is refused with `--create`). `--worktree <NAME>` launches in that worktree; an inline `#NAME` or `--channel <NAME>` launches into that lane, and is refused when a worktree already owns the name. A pet name or ordinal cannot create. Conflicts with `--schedule`, `--after`, and `--when`. |
 
 When `--create --worktree NAME` finds an existing unoccupied RimZ-owned tree, it uses the [worktree entry check](./agents.md#relaunch-into-a-named-worktree). A tree holding no work is entered; one holding work refuses with the facts and a `rimz agents <spec> -w NAME --existing` command carrying the message text.
 
@@ -176,8 +176,8 @@ Read plan.md when the planner finishes.
 | --- | --- | --- |
 | `AGENT_MESSAGE` | A send from an agent, whether RimZ launched it or only saw it running | Reply address: role, else explicit name, else pet name; kind only when no role or name exists. Adds `#channel` when crossing channels, then the profile (else kind) in parentheses unless it repeats the handle base. A `--reply-wanted` send ends the line with `, wants a reply`: `From: @swift-otter (planner), wants a reply`. |
 | `SUBAGENT_REPORT` | The status digest sent once all of an agent's [subagents](./subagents.md) settle | `@rimz` |
-| `AGENT_REPORT` | The status digest for a fleet containing solo agents, including background runs and interactive peers | `@rimz` |
-| `TEAM_REPORT` | The leader's final response, sent to the agent that launched a [team](./teams.md#team-reports) when its board reaches `Done` or the cohort ends before `Done` | `@rimz` |
+| `AGENT_REPORT` | The status digest for a fleet containing solo agents that report to the launcher: `--stay false` runs without `--report=false`, peers launched with `--report`, and booked loop fires | `@rimz` |
+| `TEAM_REPORT` | The leader's final response, sent to the agent that launched a reporting [team](./teams.md#team-reports) (with `--report`, or through a booked loop fire) when its board reaches `Done` or the cohort ends before `Done` | `@rimz` |
 | `WORKFLOW_REPORT` | How a [workflow run](./workflow.md#starters-and-depth) ended (`done` with the value its script returned, `failed` with its reason, or `canceled`), its checkout and branch, and its `rimz workflow show <run>` command, sent once to the agent that started it without `--detach`; none when that agent has ended | `@rimz` |
 | `SUBAGENT_RESTARTED` | A [subagent restarted](./agents.md#restart) into a new pane with its run still open, queued for its parent once per restart unless the parent ran it; withdrawn if its run ends before delivery | `@rimz` |
 | `SUBAGENT_STALLED` | A [subagent silent mid-turn, not yet started, or stopped on a turn error nothing will retry, past the stall window](./subagents.md#a-child-silent-past-the-stall-window), queued for its parent once per run; withdrawn if its run ends before delivery | `@rimz` |

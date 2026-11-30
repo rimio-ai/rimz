@@ -232,7 +232,7 @@ A checkout holding another team (a live member, or team history with a board sta
 | `--bg` | Keep focus where it is, as agent callers always do. See the [focus rule](./agents.md#channel-worktree-and-placement). |
 | `--new-tab` | Open the launch in a new tab or tmux window. |
 | `--timeout <DURATION>` | Stop the team once this long has passed since it launched, at most `365d`. |
-| `--detach` | Launch the prompt without a [team report](#team-reports) and without holding the launching agent. Refused without a prompt and with `--continue`. |
+| `--report[=true\|false]` | Ask for a [team report](#team-reports) when the board reaches `Done` (`--report` / `--report=true`), or confirm the no-report default (`--report=false`). Passing `--report` from a plain shell still launches and prints a note on stderr that no report is sent. Refused without a prompt and with `--continue`. The retired `--detach` exits `2` naming the no-report default. |
 
 `--continue` accepts `--isolation host|scoped|sandbox`, replacing each member's recorded isolation while keeping its conversation, and queues `PROMPT` to the leader after reopening, where it replaces the return's one wake as it does for [`resume`](#resume-a-team). For model, effort, agent-base, tier, or permission overrides, use the `resume` verb below. `--channel`, `--description`, and `--budget` still conflict with resume. `--existing` conflicts with `--continue`. Without `--continue` or `--existing`, a launch into a named worktree whose cohort has closed enters with new sessions when the tree holds no work, and refuses with the tree's facts, resume command, and `--existing` command when the tree holds work, with or without a terminal. An existing unoccupied tree with no matching cohort follows the same rule, refusing with the facts and `--existing` command when it holds work; see the [entry table](./agents.md#relaunch-into-a-named-worktree). This applies to every team launch form, including `team#NAME`. Launch flags without a team name get the [no-verb refusal](#teams) (exit 2).
 
@@ -349,7 +349,7 @@ With several names, or `--any`, it prints one compact object keyed by `<team>#<l
 
 ## Team reports
 
-When an agent launches a team with a nonempty prompt, that agent gets one `TEAM_REPORT` message from `@rimz` each time [`rimz teams flip Done`](#flip-the-board-to-the-next-stage) moves the board into `Done`. It reports the prompted leader the way a [fleet report](./subagents.md#the-fleet-report) row reports one agent:
+When an agent launches a team with a nonempty prompt and `--report` (or through a booked loop fire, which reports to its booker by default), that agent gets one `TEAM_REPORT` message from `@rimz` each time [`rimz teams flip Done`](#flip-the-board-to-the-next-stage) moves the board into `Done`. It reports the prompted leader the way a [fleet report](./subagents.md#the-fleet-report) row reports one agent:
 
 ```text
 Type: TEAM_REPORT
@@ -367,11 +367,11 @@ Memory: /home/me/.rimz/ws/myrepo-f89e/team-notes/<yyyymmdd>/<run>/blackboard.md
 | Response | The leader's last final message, as a file the launcher can read, with its size: `<name>.output` for the first report, then `<name>.2.output` and so on, so an earlier report's file stays; `no response` when the leader never finished a turn |
 | Memory | The archived run's absolute board path; the checkout's `.rimz/team/blackboard.md` spelling if the link no longer resolves |
 
-The launching agent's receipt names the leader's response file and `rimz teams wait <team>#<lane>`, and, unless the launch is detached, `rimz teams stop <team>#<lane>` for once the report arrives. The report is parked and delivered at the launcher's next turn boundary. The flip receipt adds a [`report` row](#the-receipt) naming the launcher. A flip out of `Done` prints `report   TEAM_REPORT again at the next Done`, and the next `Done` sends a new report.
+The launching agent's receipt names the leader's response file and `rimz teams wait <team>#<lane>`, and, when launched with `--report`, `rimz teams stop <team>#<lane>` for once the report arrives. The report is parked and delivered at the launcher's next turn boundary. The flip receipt adds a [`report` row](#the-receipt) naming the launcher. A flip out of `Done` prints `report   TEAM_REPORT again at the next Done`, and the next `Done` sends a new report.
 
-A team launched with `--detach` sends no `TEAM_REPORT`. Its run still follows the board: `Done` and cohort death settle it and write the leader's response file, a flip out of `Done` opens the next detached stretch, and the flip receipts that move into or out of `Done` print `report   none: the team was launched detached; rimz teams wait <team>#<lane> blocks on Done` in place of the report line. The launcher is not held open or shown as waiting for it; `rimz teams wait` still blocks on `Done`.
+By default (without `--report`, or with `--report=false`), an agent-launched team sends no `TEAM_REPORT`. Its run still follows the board: `Done`, timeout, and cohort death settle it and write the leader's response file, a flip out of `Done` opens the next no-report stretch, and the flip receipts that move into or out of `Done` print `report   none: the team was launched without --report; rimz teams wait <team>#<lane> blocks on Done` in place of the report line. The launcher is not held open or shown as waiting for it; `rimz teams wait` blocks on `Done`.
 
-The seats do not report their own turns, including turns the launcher opens with `rimz message`, and they add nothing to the launcher's fleet report. When every member ends before `Done`, the launcher receives one failure `TEAM_REPORT` with the last board stage and the leader's last response; if the board already reads `Done` at settlement, it receives the completed report instead. No report is sent when you launched the team yourself, when the launch had no prompt, when the leader's provider lacks native turn hooks (the launch receipt says so), after stop, restart, or room recovery settled the run, when the launcher has ended, or when the board is edited to `Done` by hand while the cohort stays live. Resume opens no new run, so a cohort resumed after death settlement reports nothing at its next `Done`.
+The seats do not report their own turns, including turns the launcher opens with `rimz message`, and they add nothing to the launcher's fleet report. When every member of a reporting team ends before `Done`, the launcher receives one failure `TEAM_REPORT` with the last board stage and the leader's last response; if the board already reads `Done` at settlement, it receives the completed report instead. No report is sent when the launch omitted `--report` (outside a loop fire), when you launched the team yourself, when the launch had no prompt, when the leader's provider lacks native turn hooks (a `--report` launch's receipt says so), after stop, restart, or room recovery settled the run, when the launcher has ended, or when the board is edited to `Done` by hand while the cohort stays live. Resume opens no new run, so a cohort resumed after death settlement reports nothing at its next `Done`.
 
 ## Record an entry on the board
 
@@ -481,14 +481,14 @@ The header reads `Opened <stage>` on a board with no prior stage and names the f
 
 The `compact` row appears only when [flip compaction](#flip-compaction) acted: `queued for you: <n>k tokens, over <threshold>k`, `sent`, or `skipped: <reason>`.
 
-The `report` row appears only on a flip into or out of `Done`, for a cohort launched by an agent or with `--detach` ([team reports](#team-reports)):
+The `report` row appears only on a flip into or out of `Done`, for an agent-launched cohort with a team run ([team reports](#team-reports)):
 
 | `report` row | Meaning |
 | --- | --- |
 | `TEAM_REPORT to @<launcher>, sent now` | The flip reached `Done` and the launcher was at rest. |
 | `TEAM_REPORT to @<launcher>, at its next turn boundary` | The flip reached `Done` and the report is parked. |
 | `TEAM_REPORT again at the next Done` | The flip left `Done`. |
-| `none: the team was launched detached; rimz teams wait <team>#<lane> blocks on Done` | A detached launch, on a flip into or out of `Done`. |
+| `none: the team was launched without --report; rimz teams wait <team>#<lane> blocks on Done` | A no-report launch, on a flip into or out of `Done`. |
 | `TEAM_REPORT failed: <error>` | Sending the report failed. The flip itself stands. |
 
 ### The owner's notice
