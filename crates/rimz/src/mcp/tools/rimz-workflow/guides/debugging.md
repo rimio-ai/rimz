@@ -27,7 +27,7 @@ A call that fails throws an error whose `cause` the script can catch; one it doe
 | --- | --- |
 | `exit` | a command exited nonzero |
 | `died` | an agent or team ended with its task unfinished |
-| `timeout` | the call's `timeout`, or the run's, passed |
+| `timeout` | the call's `timeout`, or the run's, passed (`agent`, `team`, `workflow`, and run timeouts pause during user waits) |
 | `capacity` | a launch's wait for headroom passed its `give_up` |
 | `invalid` | the room refused a launch, an agent's answers never fit its schema, a call's object does not fit its block, or a script went over a cap |
 | `replay` | an edited script made a call other than the one its log answers |

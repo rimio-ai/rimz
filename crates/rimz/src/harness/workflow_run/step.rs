@@ -1,5 +1,6 @@
-//! The advance: owed stops, expiries, what the room shows of each step's work, a script pass, and
-//! the starts, round after round until a round moves nothing.
+//! The advance: owed stops, user-wait timer pauses and team launch widening, expiries, what the
+//! room shows of each step's work, a script pass, and the starts, round after round until a round
+//! moves nothing.
 
 use std::collections::BTreeSet;
 
@@ -16,8 +17,10 @@ use crate::harness::block::{
     AgentResult, BlockName, Cause, ScheduleResult, TeamResult, WatchResult,
 };
 use crate::store::workflow_run::{
-    Ending, Entry, Event, Hold, OpenStep, Origin, Process, Record, Settled, Stop, Work,
+    Ending, Entry, Event, Hold, OpenStep, Origin, Paused, Process, Record, Settled, Stop, Work,
 };
+
+type TimerState = (Option<Timestamp>, Option<Paused>);
 
 pub(super) fn advance(run: &Run<'_>) -> Result<Status> {
     let status = advance_rounds(run);
@@ -28,17 +31,32 @@ pub(super) fn advance(run: &Run<'_>) -> Result<Status> {
 fn advance_rounds(run: &Run<'_>) -> Result<Status> {
     loop {
         let mut moved = carry_stops(run)?;
-        if run.load()?.ended.is_some() {
+        let before = run.load()?;
+        if before.ended.is_some() {
             let seen = run.room.launches(run.id)?;
-            let record = run.load()?;
-            sweep(run, &record, &seen);
-            if !moved && record.ended.is_some() {
-                return Ok(status(&record));
+            let after = run.load()?;
+            sweep(run, &after, &seen);
+            if !moved && after.ended.is_some() {
+                return Ok(status(&after));
             }
             continue;
         }
+        // Read the record and dead starters before listing launches (R5), then reuse the listing
+        // for stray sweep (against a post-listing record), wait-pause/team-seat sync, and step
+        // observation (both judged against `before`).
+        let lost = dead_starters(run, &before);
+        let seen = run.room.launches(run.id)?;
+        let after = run.load()?;
+        sweep(run, &after, &seen);
+        if after.ended.is_some() {
+            continue;
+        }
+        moved |= sync_waits(run, &before, &seen)?;
         moved |= expire(run)?;
-        moved |= observe(run)?;
+        if run.load()?.ended.is_some() {
+            continue;
+        }
+        moved |= observe(run, &before, &lost, &seen)?;
         moved |= pass::pass(run)?;
         // A stop owed this round, a settled team's seats among them, lands before a launch.
         moved |= carry_stops(run)?;
@@ -47,6 +65,15 @@ fn advance_rounds(run: &Run<'_>) -> Result<Status> {
             return Ok(status(&run.load()?));
         }
     }
+}
+
+fn dead_starters(run: &Run<'_>, record: &Record) -> BTreeSet<u64> {
+    record
+        .open
+        .values()
+        .filter(|step| matches!(&step.work, Work::Starting { starter } if !run.room.alive(starter)))
+        .map(|step| step.number)
+        .collect()
 }
 
 fn status(record: &Record) -> Status {
@@ -61,11 +88,17 @@ fn status(record: &Record) -> Status {
         Work::Sleep { until } => Some(until),
         _ => None,
     });
+    let active_run = record
+        .bounds
+        .paused
+        .is_none()
+        .then_some(record.bounds.expires)
+        .flatten();
     let next = record
         .open
         .values()
-        .filter_map(|step| step.expires)
-        .chain(record.bounds.expires)
+        .filter_map(|step| step.paused.is_none().then_some(step.expires).flatten())
+        .chain(active_run)
         .chain(held)
         .chain(sleeping)
         .min();
@@ -131,16 +164,201 @@ fn sweep(run: &Run<'_>, record: &Record, seen: &[Seen]) {
     }
 }
 
-/// R16 and R17: the run's expiry ends it; a step's writes its `timeout` failure and owes its
-/// stop; a `workflow` call's, only when every line is covered, also drops the steps under it.
+/// Widen open team steps' recorded launches to the live seats the room lists, mark timers covered
+/// by a waiting agent or team step paused, and move cleared timers forward by the elapsed wait.
+/// Runs before `expire` so a late pass that sees an open wait pauses the timer before judging it.
+fn sync_waits(run: &Run<'_>, record: &Record, seen: &[Seen]) -> Result<bool> {
+    let mut widened: Vec<(u64, u32, Work, Work)> = Vec::new();
+    for step in record.open.values() {
+        if block_of(step) != Some(BlockName::Team) {
+            continue;
+        }
+        let Work::Launch { launches, handle } = &step.work else {
+            continue;
+        };
+        let step_pin = pin(run, step);
+        let mut next_launches = launches.clone();
+        for item in seen
+            .iter()
+            .filter(|item| item.alive && item.pin == step_pin)
+        {
+            if !next_launches.contains(&item.launch) {
+                next_launches.push(item.launch.clone());
+            }
+        }
+        if next_launches != *launches {
+            widened.push((
+                step.number,
+                step.attempt,
+                step.work.clone(),
+                Work::Launch {
+                    launches: next_launches,
+                    handle: handle.clone(),
+                },
+            ));
+        }
+    }
+
+    let raw_waiting: Vec<(u64, Timestamp, Timestamp)> = record
+        .open
+        .values()
+        .filter(|step| matches!(block_of(step), Some(BlockName::Agent | BlockName::Team)))
+        .filter(|step| matches!(step.work, Work::Starting { .. } | Work::Launch { .. }))
+        .filter_map(|step| {
+            let step_pin = pin(run, step);
+            let earliest = seen
+                .iter()
+                .filter(|item| item.alive && item.pin == step_pin)
+                .filter_map(|item| item.asking)
+                .min()?;
+            Some((step.number, step.opened, earliest))
+        })
+        .collect();
+
+    let has_timer = record.bounds.expires.is_some()
+        || record.bounds.paused.is_some()
+        || record
+            .open
+            .values()
+            .any(|step| step.expires.is_some() || step.paused.is_some());
+    let has_paused =
+        record.bounds.paused.is_some() || record.open.values().any(|step| step.paused.is_some());
+
+    let mut step_timers: Vec<(u64, TimerState, TimerState)> = Vec::new();
+    let mut run_timer: Option<(TimerState, TimerState)> = None;
+    if has_timer && (has_paused || !raw_waiting.is_empty()) {
+        let now = run.room.now();
+        let waiting: Vec<(Timestamp, u64)> = raw_waiting
+            .into_iter()
+            .map(|(step, opened, asking)| (asking.max(opened).min(now), step))
+            .collect();
+        for step in record.open.values() {
+            let old = (step.expires, step.paused);
+            if old == (None, None) {
+                continue;
+            }
+            let covered: Vec<(Timestamp, u64)> = match block_of(step) {
+                Some(BlockName::Agent | BlockName::Team) => waiting
+                    .iter()
+                    .copied()
+                    .filter(|(_, number)| *number == step.number)
+                    .collect(),
+                Some(BlockName::Workflow) => waiting
+                    .iter()
+                    .copied()
+                    .filter(|(_, number)| ancestors(record, *number).contains(&step.number))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let next = next_timer(step.expires, step.paused, &covered, now);
+            if next != old {
+                step_timers.push((step.number, old, next));
+            }
+        }
+        let old_run = (record.bounds.expires, record.bounds.paused);
+        let next_run = next_timer(record.bounds.expires, record.bounds.paused, &waiting, now);
+        if next_run != old_run {
+            run_timer = Some((old_run, next_run));
+        }
+    }
+
+    if widened.is_empty() && step_timers.is_empty() && run_timer.is_none() {
+        return Ok(false);
+    }
+
+    let published = run.publish(|on_disk, change| {
+        if on_disk.ended.is_some() {
+            return None;
+        }
+        let mut wrote = false;
+        for (number, attempt, old_work, new_work) in &widened {
+            if on_disk
+                .open
+                .get(number)
+                .is_some_and(|open| open.attempt == *attempt && open.work == *old_work)
+                && let Some(open) = change.next.open.get_mut(number)
+            {
+                open.work = new_work.clone();
+                wrote = true;
+            }
+        }
+        for (number, old_pair, new_pair) in &step_timers {
+            if on_disk
+                .open
+                .get(number)
+                .is_some_and(|open| (open.expires, open.paused) == *old_pair)
+                && let Some(open) = change.next.open.get_mut(number)
+            {
+                open.expires = new_pair.0;
+                open.paused = new_pair.1;
+                wrote = true;
+            }
+        }
+        if let Some((old_pair, new_pair)) = run_timer
+            && (on_disk.bounds.expires, on_disk.bounds.paused) == old_pair
+        {
+            change.next.bounds.expires = new_pair.0;
+            change.next.bounds.paused = new_pair.1;
+            wrote = true;
+        }
+        wrote.then_some(())
+    })?;
+    Ok(published.is_some())
+}
+
+/// Next `(expires, paused)` for one timer given its covered waiting steps (`(since, step)`).
+fn next_timer(
+    expires: Option<Timestamp>,
+    paused: Option<Paused>,
+    waiting: &[(Timestamp, u64)],
+    now: Timestamp,
+) -> TimerState {
+    let Some(instant) = expires else {
+        return (None, None);
+    };
+    let earliest = waiting.iter().copied().min();
+    match (paused, earliest) {
+        (None, None) => (Some(instant), None),
+        (None, Some((since, step))) if since < instant => {
+            (Some(instant), Some(Paused { since, step }))
+        }
+        (None, Some(_)) => (Some(instant), None),
+        (Some(mark), Some((_, fallback))) => {
+            let step = if waiting.iter().any(|(_, step)| *step == mark.step) {
+                mark.step
+            } else {
+                fallback
+            };
+            (
+                Some(instant),
+                Some(Paused {
+                    since: mark.since,
+                    step,
+                }),
+            )
+        }
+        (Some(mark), None) => {
+            let span = now
+                .duration_since(mark.since)
+                .max(jiff::SignedDuration::ZERO);
+            let moved = instant.checked_add(span).unwrap_or(Timestamp::MAX);
+            (Some(moved), None)
+        }
+    }
+}
+
+/// R16 and R17: the run's unpaused expiry ends it; a step's unpaused expiry writes its `timeout`
+/// failure and owes its stop; a `workflow` call's, only when every line is covered, also drops
+/// the steps under it.
 fn expire(run: &Run<'_>) -> Result<bool> {
     let record = run.load()?;
     let now = run.room.now();
-    if record.bounds.expires.is_some_and(|at| at <= now) {
+    if record.bounds.paused.is_none() && record.bounds.expires.is_some_and(|at| at <= now) {
         run.publish(|on_disk, change| {
             let reason = "the run ran past its timeout".to_owned();
             let failure = run_failure(Cause::Timeout, reason.clone(), None);
-            let past = on_disk.bounds.expires.is_some_and(|at| at <= now);
+            let past = on_disk.bounds.paused.is_none()
+                && on_disk.bounds.expires.is_some_and(|at| at <= now);
             (on_disk.ended.is_none() && past).then(|| {
                 change.end(
                     Ending::Failed {
@@ -158,7 +376,7 @@ fn expire(run: &Run<'_>) -> Result<bool> {
     let due: Vec<OpenStep> = record
         .open
         .values()
-        .filter(|step| step.expires.is_some_and(|at| at <= now))
+        .filter(|step| step.paused.is_none() && step.expires.is_some_and(|at| at <= now))
         .filter(|step| block_of(step) != Some(BlockName::Workflow) || quiet(&record))
         .cloned()
         .collect();
@@ -233,18 +451,10 @@ enum Decision {
     Work(Work),
 }
 
-/// Read what the room shows of each step's work and settle, take up, or restart it: the
-/// starters read dead first, then the run's launches listed (R5).
-fn observe(run: &Run<'_>) -> Result<bool> {
-    let record = run.load()?;
-    let lost: BTreeSet<u64> = record
-        .open
-        .values()
-        .filter(|step| matches!(&step.work, Work::Starting { starter } if !run.room.alive(starter)))
-        .map(|step| step.number)
-        .collect();
-    let seen = run.room.launches(run.id)?;
-    sweep(run, &run.load()?, &seen);
+/// Read what the room shows of each step's work and settle, take up, or restart it using the
+/// pre-listing snapshot `record`, dead starters `lost`, and launch listing `seen` captured at the
+/// start of the round (R5).
+fn observe(run: &Run<'_>, record: &Record, lost: &BTreeSet<u64>, seen: &[Seen]) -> Result<bool> {
     let mut decisions = Vec::new();
     for step in record.open.values() {
         let block = block_of(step);
@@ -252,13 +462,13 @@ fn observe(run: &Run<'_>) -> Result<bool> {
             (Work::Starting { .. }, Some(BlockName::Agent | BlockName::Team))
                 if lost.contains(&step.number) =>
             {
-                launched(run, step, record.files, &seen)
+                launched(run, step, record.files, seen)
             }
             (Work::Starting { .. }, Some(BlockName::Shell)) if lost.contains(&step.number) => {
                 Some(restart(step, record.files))
             }
             (Work::Launch { .. }, Some(BlockName::Agent | BlockName::Team)) => {
-                match launched(run, step, record.files, &seen) {
+                match launched(run, step, record.files, seen) {
                     Some(Decision::Work(Work::Launch { .. })) => None,
                     decision => decision,
                 }
@@ -266,7 +476,7 @@ fn observe(run: &Run<'_>) -> Result<bool> {
             (Work::Command { host, child, .. }, _) => {
                 command(run, step, record.files, host, child.as_ref())
             }
-            (Work::Watch, _) => watch(run, &record, step),
+            (Work::Watch, _) => watch(run, record, step),
             (Work::Sleep { until }, _) => (*until <= run.room.now())
                 .then(|| Decision::Settle(Settled::Result(Value::Null), Vec::new())),
             _ => None,
@@ -281,12 +491,14 @@ fn observe(run: &Run<'_>) -> Result<bool> {
         if on_disk.ended.is_some() {
             return None;
         }
+        let mut wrote = false;
         for (step, decision) in decisions {
             if on_disk.open.get(&step.number) == Some(&step) {
                 decide(change, &step, decision, now);
+                wrote = true;
             }
         }
-        Some(())
+        wrote.then_some(())
     })?;
     Ok(true)
 }
@@ -691,16 +903,22 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     Ok(true)
 }
 
-/// Whether `step`, a `workflow` call it runs under, or the run is past its expiry: the next
-/// round's `expire` settles it, so no cap or start reads it first.
+/// Whether `step`, a `workflow` call it runs under, or the run is past an unpaused expiry: the
+/// next round's `expire` settles it, so no cap or start reads it first.
 fn expired(record: &Record, step: &OpenStep, now: Timestamp) -> bool {
+    let active = |expires: Option<Timestamp>, paused: Option<Paused>| {
+        paused.is_none().then_some(expires).flatten()
+    };
     let calls = ancestors(record, step.number)
         .into_iter()
-        .filter_map(|number| record.open.get(&number)?.expires);
-    step.expires
+        .filter_map(|number| {
+            let call = record.open.get(&number)?;
+            active(call.expires, call.paused)
+        });
+    active(step.expires, step.paused)
         .into_iter()
         .chain(calls)
-        .chain(record.bounds.expires)
+        .chain(active(record.bounds.expires, record.bounds.paused))
         .any(|at| at <= now)
 }
 

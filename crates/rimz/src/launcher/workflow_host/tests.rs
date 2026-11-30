@@ -711,3 +711,102 @@ fn layout_launch_places_agent_from_base_and_leaves_team_and_worktree_untouched()
     assert_eq!(team.cwd, None);
     assert_eq!(team.cohort.worktree.as_deref(), Some("feat"));
 }
+
+#[test]
+fn seen_launches_reports_asking_for_live_agents_leaders_and_follower_seats() {
+    let dir = tempfile::tempdir().unwrap();
+    let state =
+        StatePaths::for_project_root_under(&dir.path().join("project"), dir.path()).unwrap();
+    let now = Timestamp::from_second(1_000).unwrap();
+    let waited = Timestamp::from_second(900).unwrap();
+    let seat_waited = Timestamp::from_second(950).unwrap();
+
+    let agent_row = |launch: &str,
+                     team: Option<&str>,
+                     status: crate::agents::AgentStatus,
+                     waiting_since: Option<Timestamp>| {
+        let mut row = crate::testkit::agent_state("claude", launch, now);
+        row.launch_id = Some(launch.into());
+        row.team = team.map(str::to_owned);
+        row.status = status;
+        row.waiting_since = waiting_since;
+        row
+    };
+    let pinned_run = |launch: &str, lifecycle: RunLifecycle, status: RunStatus, step: u64| {
+        let mut record = RunRecord::new(
+            state.workspace_id.clone(),
+            crate::ids::AgentKind::new_unchecked("claude"),
+            crate::agents::PermissionMode::Auto,
+            "work".to_owned(),
+            PathBuf::from("/room"),
+        );
+        record.launch_id = Some(launch.into());
+        record.lifecycle = lifecycle;
+        record.status = status;
+        let pin = Pin {
+            run: WorkflowRunId::new(),
+            step,
+            attempt: 1,
+        };
+        record.workflow_step = Some(pin.clone());
+        (pin, record)
+    };
+
+    let pinned = [
+        pinned_run("stamped", RunLifecycle::Turn, RunStatus::Running, 1),
+        pinned_run("unstamped", RunLifecycle::Turn, RunStatus::Running, 2),
+        pinned_run("busy", RunLifecycle::Turn, RunStatus::Running, 3),
+        pinned_run("done", RunLifecycle::Turn, RunStatus::Completed, 4),
+        pinned_run("lead", RunLifecycle::Session, RunStatus::Running, 5),
+    ];
+    let rows = [
+        agent_row(
+            "stamped",
+            None,
+            crate::agents::AgentStatus::Waiting,
+            Some(waited),
+        ),
+        agent_row("unstamped", None, crate::agents::AgentStatus::Waiting, None),
+        agent_row("busy", None, crate::agents::AgentStatus::Running, None),
+        agent_row(
+            "done",
+            None,
+            crate::agents::AgentStatus::Waiting,
+            Some(waited),
+        ),
+        agent_row(
+            "lead",
+            Some("forge"),
+            crate::agents::AgentStatus::Running,
+            None,
+        ),
+        agent_row(
+            "seat1",
+            Some("forge"),
+            crate::agents::AgentStatus::Waiting,
+            Some(seat_waited),
+        ),
+    ];
+
+    let seen = seen_launches(&state, &pinned, &rows, now);
+    let asking_of = |step: u64, seat: bool| {
+        seen.iter()
+            .find(|s| s.pin.step == step && s.launch.starts_with("seat:") == seat)
+            .unwrap()
+            .asking
+    };
+    assert_eq!(asking_of(1, false), Some(waited));
+    assert_eq!(asking_of(2, false), Some(now));
+    assert_eq!(asking_of(3, false), None);
+    assert_eq!(
+        asking_of(4, false),
+        None,
+        "terminal run never reports asking"
+    );
+    assert_eq!(asking_of(5, false), None, "busy team leader");
+    assert_eq!(
+        asking_of(5, true),
+        Some(seat_waited),
+        "asking follower seat"
+    );
+}

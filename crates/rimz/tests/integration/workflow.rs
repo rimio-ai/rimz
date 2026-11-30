@@ -630,3 +630,66 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
         tasks["wf-default"]
     );
 }
+
+#[test]
+fn show_words_a_paused_run_timeout_and_resume_clears_it() {
+    let env = room();
+    install(&env, "hold", "return await watch({ when: 'pr=merged' })");
+    let started = command(&env, &["workflow", "run", "hold", "--timeout", "1h"]);
+    assert!(started.status.success(), "{}", text(&started));
+    let id = String::from_utf8_lossy(&started.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap_or_else(|| panic!("expected run id: {}", text(&started)))
+        .to_owned();
+
+    let run_id: rimz::ids::WorkflowRunId = id.parse().unwrap();
+    let record_path = env
+        .state_path_for(&env.project_root)
+        .workflow_run(&run_id)
+        .record;
+    let since: jiff::Timestamp = "2026-11-30T15:05:00Z".parse().unwrap();
+    let mut raw: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    raw["bounds"]["paused"] = json!({ "since": since, "step": 1 });
+    fs::write(&record_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+    let human = text(&command(&env, &["workflow", "show", &id]));
+    let expected = format!(
+        "timeout paused since {} (step 1 waits on you)",
+        rimz::utils::time::format_local_timestamp(since)
+    );
+    assert!(
+        human.contains(&expected) && !human.contains("times out"),
+        "{human}"
+    );
+
+    let canceled = command(&env, &["workflow", "cancel", &id]);
+    assert!(canceled.status.success(), "{}", text(&canceled));
+    let canceled_json = &show(&env, &id)["record"];
+    assert!(
+        canceled_json["bounds"].get("paused").is_none(),
+        "canceled run must clear bounds.paused in --json: {canceled_json:#}"
+    );
+    let canceled_human = text(&command(&env, &["workflow", "show", &id]));
+    let canceled_times_out = format!("times out {}", local(&canceled_json["bounds"]["expires"]));
+    assert!(
+        canceled_human.contains(&canceled_times_out)
+            && !canceled_human.contains("timeout paused")
+            && !canceled_human.contains("waits on you"),
+        "canceled run must not show paused timeout: {canceled_human}"
+    );
+
+    let resumed = command(&env, &["workflow", "resume", &id, "--timeout", "2h"]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+
+    let record = &show(&env, &id)["record"];
+    assert!(record["bounds"].get("paused").is_none(), "{record:#}");
+    let human = text(&command(&env, &["workflow", "show", &id]));
+    let times_out = format!("times out {}", local(&record["bounds"]["expires"]));
+    assert!(
+        human.contains(&times_out) && !human.contains("timeout paused"),
+        "{human}"
+    );
+    let canceled = command(&env, &["workflow", "cancel", &id]);
+    assert!(canceled.status.success(), "{}", text(&canceled));
+}

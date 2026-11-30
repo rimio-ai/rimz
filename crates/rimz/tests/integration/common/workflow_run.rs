@@ -22,6 +22,7 @@ pub fn record(name: &str, checkout: &Path, starter: Starter) -> Record {
             steps: 10_000,
             parallel: 8,
             expires: None,
+            paused: None,
         },
         give_up: None,
         skip_capacity: false,
@@ -82,6 +83,7 @@ pub fn open_agent_step(record: &mut Record, opened: jiff::Timestamp, work: Work)
         opened,
         attempt: 0,
         expires: None,
+        paused: None,
         work,
     };
     record.open.insert(step.number, step);

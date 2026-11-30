@@ -443,3 +443,41 @@ fn a_resume_refuses_an_unsafe_installed_workflow_that_gained_embedded_trees() {
         "expected unsafe-name rename refusal on resume: {err}"
     );
 }
+
+#[test]
+fn a_resume_clears_a_paused_run_timeout_with_or_without_a_new_timeout() {
+    use jiff::SignedDuration;
+
+    for next_timeout in [None, Some("10m")] {
+        let h = Harness::new();
+        let t0 = h.fake.now();
+        let mut input = h.input(script(
+            "return (await agent({ profile: 'a', prompt: 'p' })).report",
+        ));
+        input.timeout = Some("5m".to_owned());
+        h.start_with(input);
+
+        let asked = t0 + SignedDuration::from_secs(60);
+        h.fake.set_asking("L1", Some(Some(asked)));
+        h.fake.set_now(t0 + SignedDuration::from_secs(90));
+        h.advance();
+        assert!(
+            h.record().bounds.paused.is_some(),
+            "run timeout must be marked paused before cancel ({next_timeout:?})"
+        );
+
+        caught(|| cancel(&h.state, &h.room, &h.id)).unwrap();
+        let resume_now = t0 + SignedDuration::from_secs(120);
+        h.fake.set_now(resume_now);
+        caught(|| resume(&h.state, &h.room, &h.id, next_timeout, None)).unwrap();
+        h.fake.reborn();
+
+        let rec = h.record();
+        assert_eq!(rec.bounds.paused, None, "{next_timeout:?}");
+        assert_eq!(
+            rec.bounds.expires,
+            next_timeout.map(|_| resume_now + SignedDuration::from_mins(10)),
+            "{next_timeout:?}"
+        );
+    }
+}

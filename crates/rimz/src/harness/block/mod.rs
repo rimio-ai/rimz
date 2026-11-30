@@ -261,8 +261,9 @@ pub struct Agent {
     /// `enum`, and `items` only. The agent is told how to hand the answer in, and the
     /// answer stands in for its last message in `join`, any report, and the call's result.
     pub schema: Option<Map<String, Value>>,
-    /// Stop the agent this long after its launch (`90m`, `2h`, `3d`), staying or not: `join`,
-    /// any report, and a script's call read timed out. None by default.
+    /// Stop the agent after this long (`90m`, `2h`, `3d`), staying or not: `join`, any report,
+    /// and a script's call read timed out. A script's call pauses this clock while the agent
+    /// waits on the user; the MCP tool's clock runs from launch without pausing. None by default.
     pub timeout: Option<String>,
     /// Ask for an `AGENT_REPORT` when the agent settles (`true`), or suppress a `stay: false`
     /// run's report (`false`). Absent follows `stay`: staying agents send no report, while
@@ -401,8 +402,10 @@ pub struct Team {
     pub existing: bool,
     /// Label each seat carries in the sidebar, a few words; `tasks` shows the team's goal.
     pub description: Option<String>,
-    /// Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): `join`, any
-    /// report, and a script's call read timed out. None by default.
+    /// Stop every seat this launch opened after this long (`90m`, `2h`, `3d`): `join`, any
+    /// report, and a script's call read timed out. A script's call pauses this clock while any
+    /// seat waits on the user; the MCP tool's clock runs from launch without pausing. None by
+    /// default.
     pub timeout: Option<String>,
     /// Ask for a `TEAM_REPORT` each time the team's board reaches `Done` (`true`). Absent or
     /// `false`: no report is sent; read the result with `join`.
@@ -523,7 +526,8 @@ pub(in crate::harness) struct Workflow {
     /// Existing directory the called workflow's steps work in unless a step names its own
     /// place: absolute, or relative to the caller's base.
     pub cwd: Option<PathBuf>,
-    /// How long the run may take (`8h`, `5d`); none by default.
+    /// How long the call may take (`8h`, `5d`); pauses while an agent or team step under it waits
+    /// on the user. None by default.
     pub timeout: Option<String>,
     /// The run's launch cap.
     pub max_launches: Option<u32>,

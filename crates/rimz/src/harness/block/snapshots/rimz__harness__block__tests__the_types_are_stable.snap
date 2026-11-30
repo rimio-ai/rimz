@@ -77,8 +77,8 @@ declare function describe(failure: unknown): Record<string, unknown>;
  * while it reads true, no case after it wins. A case with `for` wins once that long passes
  * without it reading false or a case before it reading true, so an unread stretch counts, and a
  * look after the hold still has it win. `label` and `cwd` go to each watch; `timeout` is one
- * deadline for the whole call, read with a `now` call before each watch. A list it cannot decide
- * throws before any call.
+ * deadline for the whole call, read with a `now` call before each watch, and does not pause for
+ * a user wait. A list it cannot decide throws before any call.
  */
 declare function cases(
   list: Case[],
@@ -156,8 +156,9 @@ interface Agent {
    */
   stay?: boolean | string;
   /**
-   * Stop the agent this long after its launch (`90m`, `2h`, `3d`), staying or not: `join`,
-   * any report, and a script's call read timed out. None by default.
+   * Stop the agent after this long (`90m`, `2h`, `3d`), staying or not: `join`, any report,
+   * and a script's call read timed out. A script's call pauses this clock while the agent
+   * waits on the user; the MCP tool's clock runs from launch without pausing. None by default.
    */
   timeout?: string;
   /**
@@ -204,8 +205,10 @@ interface Team {
    */
   existing?: boolean;
   /**
-   * Stop every seat this launch opened this long after it (`90m`, `2h`, `3d`): `join`, any
-   * report, and a script's call read timed out. None by default.
+   * Stop every seat this launch opened after this long (`90m`, `2h`, `3d`): `join`, any
+   * report, and a script's call read timed out. A script's call pauses this clock while any
+   * seat waits on the user; the MCP tool's clock runs from launch without pausing. None by
+   * default.
    */
   timeout?: string;
 }
@@ -318,7 +321,10 @@ interface Workflow {
   give_up?: string;
   /** Launch agent steps past every capacity hold. */
   skip_capacity?: boolean;
-  /** How long the run may take (`8h`, `5d`); none by default. */
+  /**
+   * How long the call may take (`8h`, `5d`); pauses while an agent or team step under it waits
+   * on the user. None by default.
+   */
   timeout?: string;
 }
 

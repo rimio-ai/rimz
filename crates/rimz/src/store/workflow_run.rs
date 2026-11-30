@@ -336,6 +336,14 @@ pub struct Process {
     pub start: Option<String>,
 }
 
+/// A timer held while a covered agent or team step waits on the user: when the wait began and a
+/// covered step that waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paused {
+    pub since: Timestamp,
+    pub step: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bounds {
     /// How many launches the run may make, restarts included.
@@ -347,6 +355,9 @@ pub struct Bounds {
     /// When the run fails `timeout`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<Timestamp>,
+    /// Held while an open agent or team step waits on the user; absent when counting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Paused>,
 }
 
 /// Where the answer log is: its generation, and the bytes and lines the record covers.
@@ -437,6 +448,9 @@ pub struct OpenStep {
     pub attempt: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<Timestamp>,
+    /// Held while this step or a step under it waits on the user; absent when counting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Paused>,
     pub work: Work,
 }
 
@@ -1081,6 +1095,7 @@ impl Record {
                 steps: 10_000,
                 parallel: 8,
                 expires: None,
+                paused: None,
             },
             give_up: None,
             skip_capacity: false,
@@ -1133,6 +1148,7 @@ impl Record {
                 opened: self.created_at,
                 attempt: 1,
                 expires: None,
+                paused: None,
                 work,
             },
         );

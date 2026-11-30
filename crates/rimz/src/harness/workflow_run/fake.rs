@@ -26,6 +26,9 @@ pub(super) struct Launch {
     pub handle: Option<String>,
     pub alive: bool,
     pub ending: Option<Ending>,
+    /// `None` when not waiting; `Some(Some(at))` when waiting since `at`; `Some(None)` when
+    /// waiting with no stamp (counted from `Fake::now`).
+    pub asking: Option<Option<Timestamp>>,
     pub owner: Option<String>,
     pub dir: PathBuf,
 }
@@ -274,7 +277,35 @@ impl Fake {
         if let Some(launch) = inner.launches.iter_mut().find(|launch| launch.id == id) {
             launch.alive = false;
             launch.ending = ending;
+            launch.asking = None;
         }
+    }
+
+    pub fn set_asking(&self, id: &str, asking: Option<Option<Timestamp>>) {
+        let mut inner = self.inner.borrow_mut();
+        let launch = inner
+            .launches
+            .iter_mut()
+            .find(|launch| launch.id == id)
+            .unwrap_or_else(|| panic!("no launch {id} in fake room"));
+        launch.asking = asking;
+    }
+
+    /// Add a live team follower seat listed by the room under `pin` without having been returned
+    /// by `Room::launch`.
+    pub fn add_seat(&self, pin: Pin, id: &str) {
+        self.inner.borrow_mut().launches.push(Launch {
+            pin,
+            id: id.to_owned(),
+            block: BlockName::Team,
+            object: Value::Null,
+            handle: None,
+            alive: true,
+            ending: None,
+            asking: None,
+            owner: None,
+            dir: PathBuf::new(),
+        });
     }
 
     /// A rebirth brought this launch back, alive under the pin it had.
@@ -293,6 +324,7 @@ impl Fake {
             handle: Some(format!("restored-{id}")),
             alive: true,
             ending: None,
+            asking: None,
             owner: None,
             dir: PathBuf::new(),
         });
@@ -498,6 +530,7 @@ impl Room for Fake {
                             handle,
                             alive: true,
                             ending: None,
+                            asking: None,
                             owner: owner.map(str::to_owned),
                             dir: checkout.to_path_buf(),
                         });
@@ -521,9 +554,9 @@ impl Room for Fake {
     fn launches(&self, run: &WorkflowRunId) -> anyhow::Result<Vec<Seen>> {
         self.at("launches", false);
         self.failed("launches")?;
-        let seen = self
-            .inner
-            .borrow()
+        let inner = self.inner.borrow();
+        let now = inner.now;
+        let seen = inner
             .launches
             .iter()
             .filter(|launch| launch.pin.run == *run)
@@ -533,8 +566,14 @@ impl Room for Fake {
                 handle: launch.handle.clone(),
                 alive: launch.alive,
                 ending: launch.ending.clone(),
+                asking: launch
+                    .alive
+                    .then(|| launch.asking.map(|stamp| stamp.unwrap_or(now)))
+                    .flatten(),
             })
             .collect();
+        drop(inner);
+        self.at("launches", true);
         Ok(seen)
     }
 
@@ -558,6 +597,7 @@ impl Room for Fake {
                 {
                     launch.alive = false;
                     launch.ending = Some(Ending::Canceled("stopped by its run".to_owned()));
+                    launch.asking = None;
                     inner.stopped.push(id.clone());
                 }
             }

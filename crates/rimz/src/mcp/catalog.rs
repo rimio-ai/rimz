@@ -1145,7 +1145,7 @@ pub struct WorkflowArgs {
     pub args: Option<Value>,
     /// RimZ worktree name; created if missing.
     pub worktree: Option<String>,
-    /// Maximum run duration (`8h`, `5d`).
+    /// Maximum run duration (`8h`, `5d`); pauses while an agent or team step waits on the user.
     pub timeout: Option<String>,
     /// Cap on total launches.
     pub max_launches: Option<u32>,

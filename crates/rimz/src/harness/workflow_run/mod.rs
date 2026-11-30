@@ -164,6 +164,7 @@ pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> R
             steps: STEPS,
             parallel: PARALLEL,
             expires: timeout.map(|timeout| now + timeout),
+            paused: None,
         },
         give_up,
         skip_capacity: input.skip_capacity,
@@ -349,6 +350,7 @@ pub(crate) fn resume(
                     next.bounds.launches = launches;
                 }
                 next.bounds.expires = timeout.map(|timeout| now + timeout);
+                next.bounds.paused = None;
             })
         });
     let _ = std::fs::remove_dir_all(&staged);
@@ -505,12 +507,14 @@ impl Change {
         self.next.owed.extend(stops(work));
     }
 
-    /// End the run: every open step's work owed its stop, and the numbers open at the end kept.
+    /// End the run: every open step's work owed its stop, the run's pause mark cleared (leaving
+    /// its expiry), and the numbers open at the end kept.
     fn end(&mut self, ending: Ending, at: Timestamp) {
         let open = std::mem::take(&mut self.next.open);
         for step in open.values() {
             self.owe(&step.work);
         }
+        self.next.bounds.paused = None;
         self.next.ended = Some(Ended {
             ending: ending.clone(),
             at,

@@ -16,7 +16,7 @@ use crate::harness::throttle::{StepGate, Turn};
 use crate::harness::workflow_run::{Admit, LaunchEnding, Launched, Look, Pin, Room, Seen};
 use crate::ids::{RunId, WorkflowRunId};
 use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
-use crate::store::workflow_run::{Ending, Process, Record, Starter, seat_launch};
+use crate::store::workflow_run::{Ending, Process, Record, Starter, StepAgents, seat_launch};
 use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
 
 /// One admission group: the provider kind, the account, and how many agents a call starts on it.
@@ -616,27 +616,18 @@ impl Room for WorkflowRoom {
 
     fn launches(&self, run: &WorkflowRunId) -> Result<Vec<Seen>> {
         let pinned = self.pinned(run)?;
-        let mut seen: Vec<Seen> = pinned
-            .iter()
-            .map(|(pin, record)| Seen {
-                pin: pin.clone(),
-                launch: record.run_id.to_string(),
-                handle: record.agent_name.as_ref().map(|name| format!("@{name}")),
-                alive: !record.status.is_terminal(),
-                ending: ending(&self.state, record),
-            })
-            .collect();
-        if pinned
-            .iter()
-            .any(|(_, record)| record.lifecycle == RunLifecycle::Session)
-        {
-            let rows = self
-                .ctx()?
+        let needs_rows = pinned.iter().any(|(_, record)| {
+            !record.status.is_terminal() || record.lifecycle == RunLifecycle::Session
+        });
+        let rows = if needs_rows {
+            self.ctx()?
                 .store
-                .runtime_projection(crate::RuntimeScope::Audit)?;
-            seen.extend(team_seats(&pinned, &rows.agents));
-        }
-        Ok(seen)
+                .runtime_projection(crate::RuntimeScope::Audit)?
+                .agents
+        } else {
+            Vec::new()
+        };
+        Ok(seen_launches(&self.state, &pinned, &rows, self.now()))
     }
 
     fn board(&self, pin: &Pin) -> Option<String> {
@@ -1053,6 +1044,52 @@ fn layout_launch(
     })
 }
 
+/// When the agent of `launch` began waiting on the user (or `now` if the row carries no stamp),
+/// read by the same [`StepAgents`] rule `waits_on_user` and the views use.
+fn asking_at(agents: &StepAgents<'_>, launch: &str, now: Timestamp) -> Option<Timestamp> {
+    agents.asking(launch).then(|| {
+        agents
+            .agent(launch)
+            .and_then(|agent| agent.waiting_since)
+            .unwrap_or(now)
+    })
+}
+
+/// The room's listing for a workflow run: every pinned launch and, for session-lifecycle
+/// launches, each live team follower seat, with `asking` filled from `rows` for live launches.
+fn seen_launches(
+    state: &StatePaths,
+    pinned: &[(Pin, RunRecord)],
+    rows: &[crate::agents::AgentState],
+    now: Timestamp,
+) -> Vec<Seen> {
+    let mut seen: Vec<Seen> = pinned
+        .iter()
+        .map(|(pin, record)| Seen {
+            pin: pin.clone(),
+            launch: record.run_id.to_string(),
+            handle: record.agent_name.as_ref().map(|name| format!("@{name}")),
+            alive: !record.status.is_terminal(),
+            ending: ending(state, record),
+            asking: None,
+        })
+        .collect();
+    if pinned
+        .iter()
+        .any(|(_, record)| record.lifecycle == RunLifecycle::Session)
+    {
+        seen.extend(team_seats(pinned, rows));
+    }
+    let runs: Vec<RunRecord> = pinned.iter().map(|(_, record)| record.clone()).collect();
+    let agents = StepAgents::new(&runs, rows);
+    for item in &mut seen {
+        if item.alive {
+            item.asking = asking_at(&agents, &item.launch, now);
+        }
+    }
+    seen
+}
+
 /// The live seats of each pinned team but its leader, each under its leader's pin: only the
 /// leader's launch carries the run, so its team's other seats are found through its cohort.
 /// `rows` are the room's audit rows, which keep the row of a leader that has ended.
@@ -1080,6 +1117,7 @@ fn team_seats(pinned: &[(Pin, RunRecord)], rows: &[crate::agents::AgentState]) -
                     handle: None,
                     alive: true,
                     ending: None,
+                    asking: None,
                 }),
         );
     }

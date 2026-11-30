@@ -312,9 +312,9 @@ fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, h
     }
 }
 
-/// Whether the tick advances a script run whose last tick advance was `last`: when a step's
-/// expiry, sleep, the run's timeout, or a give-up passed since then, and once a tick while it
-/// needs one.
+/// Whether the tick advances a script run whose last tick advance was `last`: when an unpaused
+/// step expiry, a sleep wake time, an unpaused run timeout, or a give-up passed since then, and
+/// once a tick while it needs one.
 fn script_run_due(
     record: &crate::store::workflow_run::Record,
     last: Option<Timestamp>,
@@ -328,15 +328,22 @@ fn script_run_due(
         return false;
     }
     let step_instants = record.open.values().flat_map(|step| {
+        let expires = step.paused.is_none().then_some(step.expires).flatten();
         let work_instant = match step.work {
             crate::store::workflow_run::Work::Workflow { give_up, .. } => give_up,
             crate::store::workflow_run::Work::Sleep { until } => Some(until),
             _ => None,
         };
-        [step.expires, work_instant]
+        [expires, work_instant]
     });
+    let run_expires = record
+        .bounds
+        .paused
+        .is_none()
+        .then_some(record.bounds.expires)
+        .flatten();
     step_instants
-        .chain([record.bounds.expires, record.give_up])
+        .chain([run_expires, record.give_up])
         .flatten()
         .any(|at| at <= now && last.is_none_or(|last| last < at))
 }

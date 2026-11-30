@@ -48,7 +48,8 @@ enum Command {
         /// The script's global `args`, as JSON.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true, value_parser = json_value)]
         args: Option<Value>,
-        /// Fail the run once it has run this long: a duration such as `90m`.
+        /// Fail the run after this much active time (pauses while an agent or team step waits on
+        /// the user): a duration such as `90m`.
         #[arg(long, value_name = "DURATION")]
         timeout: Option<String>,
         /// The most agent and team launches the run may make, restarts included.
@@ -110,7 +111,7 @@ enum Command {
     Resume {
         #[arg(value_name = "RUN")]
         id: WorkflowRunId,
-        /// A new timeout, counted from now.
+        /// A new timeout, counted from now (clears any paused timeout).
         #[arg(long, value_name = "DURATION")]
         timeout: Option<String>,
         /// A new launch cap.
@@ -455,7 +456,15 @@ fn show(id: &WorkflowRunId, json: bool) -> Result<()> {
         record.launches, record.bounds.launches
     )?;
     if let Some(expires) = record.bounds.expires {
-        writeln!(out, "times out {}", format_local_timestamp(expires))?;
+        match record.bounds.paused {
+            Some(paused) => writeln!(
+                out,
+                "timeout paused since {} (step {} waits on you)",
+                format_local_timestamp(paused.since),
+                paused.step
+            )?,
+            None => writeln!(out, "times out {}", format_local_timestamp(expires))?,
+        }
     }
     for line in &answers {
         let summary = render::one_line(&line.summary);

@@ -377,6 +377,7 @@ fn a_run_holds_only_the_open_attempt_of_a_starting_or_launched_step() {
             opened: Timestamp::UNIX_EPOCH,
             attempt: 2,
             expires: None,
+            paused: None,
             work: Work::Launch {
                 launches: vec!["run".to_owned()],
                 handle: None,
@@ -527,6 +528,7 @@ fn step_base_joins_enclosing_workflow_cwds_and_place_joins_the_steps_own() {
             opened: Timestamp::UNIX_EPOCH,
             attempt: 0,
             expires: None,
+            paused: None,
             work,
         };
     let wf = |number: u64, parent: Option<u64>, cwd: Option<&str>| {
@@ -607,4 +609,53 @@ fn step_base_joins_enclosing_workflow_cwds_and_place_joins_the_steps_own() {
         rec.place(&replaced_rel),
         PathBuf::from("/abs/place/leaf/inner")
     );
+}
+
+#[test]
+fn a_record_with_paused_timers_round_trips_and_one_without_them_decodes() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let expires: Timestamp = "2026-11-30T15:30:00Z".parse().unwrap();
+    let since: Timestamp = "2026-11-30T15:05:00Z".parse().unwrap();
+    let mark = Paused { since, step: 1 };
+    let mut paused = first.clone().with_step(
+        1,
+        "review",
+        Work::Launch {
+            launches: vec!["L1".to_owned()],
+            handle: Some("@rev".to_owned()),
+        },
+    );
+    paused.bounds.expires = Some(expires);
+    paused.bounds.paused = Some(mark);
+    let step = paused.open.get_mut(&1).unwrap();
+    step.expires = Some(expires);
+    step.paused = Some(mark);
+    commit(&paths, &first, paused.clone(), &[], &[], &guard).unwrap();
+
+    let raw: Value = serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
+    assert_eq!(
+        raw["bounds"]["paused"],
+        json!({ "since": since, "step": 1 })
+    );
+    assert_eq!(
+        raw["open"]["1"]["paused"],
+        json!({ "since": since, "step": 1 })
+    );
+    assert_eq!(load(&paths).unwrap().unwrap(), paused);
+
+    // Clearing `paused` omits the field from JSON.
+    let mut active = paused.clone();
+    active.bounds.paused = None;
+    active.open.get_mut(&1).unwrap().paused = None;
+    commit(&paths, &paused, active.clone(), &[], &[], &guard).unwrap();
+    let raw: Value = serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
+    assert!(raw["bounds"].get("paused").is_none(), "{raw:#}");
+    assert!(raw["open"]["1"].get("paused").is_none(), "{raw:#}");
+
+    // A pre-change record written without `paused` decodes with `paused: None`.
+    let decoded: Record = serde_json::from_value(raw).unwrap();
+    assert_eq!(decoded, active);
+    assert_eq!(decoded.bounds.paused, None);
+    assert_eq!(decoded.open[&1].paused, None);
 }
