@@ -146,6 +146,7 @@ pub(super) fn resume_provider(
 pub(super) fn resume_agent(
     reference: &str,
     bg: bool,
+    account: Option<rimz::ids::LoginName>,
     overrides: super::SessionResumeOverrides,
     globals: &GlobalFlags,
 ) -> Result<()> {
@@ -187,12 +188,22 @@ pub(super) fn resume_agent(
         bail!("@{name} is a provider-native subagent and cannot be reopened");
     }
     if agent.is_launched_child() {
-        return resume_launched_child(&ctx, &snapshot, &agent, is_live_in_snapshot, bg, overrides);
+        return resume_launched_child(
+            &ctx,
+            &snapshot,
+            &agent,
+            is_live_in_snapshot,
+            bg,
+            account,
+            overrides,
+        );
     }
     super::refuse_held_step(store, &agent)?;
     validate_recorded_resume(&agent, &agent.kind, None)?;
+    let mut launch_overrides = overrides.into_launch_overrides();
+    launch_overrides.account = account;
     let args = super::AgentLaunchArgs {
-        overrides: overrides.into_launch_overrides(),
+        overrides: launch_overrides,
         cohort: super::CohortLaunchArgs {
             bg,
             ..Default::default()
@@ -208,6 +219,7 @@ fn resume_launched_child(
     agent: &rimz::agents::AgentState,
     is_live_in_snapshot: bool,
     bg: bool,
+    account: Option<rimz::ids::LoginName>,
     overrides: super::SessionResumeOverrides,
 ) -> Result<()> {
     let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
@@ -224,6 +236,12 @@ fn resume_launched_child(
             rimz::store::runtime::AgentLiveness::Live { .. }
         );
     if live_child {
+        if let Some(account) = account {
+            bail!(
+                "agent `{}:{name}` is still live; switch its account with `rimz agents restart @{name} --account {account}`",
+                agent.kind
+            );
+        }
         if focus.takes_focus() {
             super::show::focus_resolved(ctx, agent)?;
             writeln!(std::io::stdout().lock(), "focused {}:{name}", agent.kind)?;
@@ -241,14 +259,31 @@ fn resume_launched_child(
         &ctx.store,
         agent,
         caller.is_some(),
+        account.as_ref(),
         &mut crate::cli::launch_interaction::CliInteraction,
     )?;
     if focus.takes_focus() {
         super::show::focus_resolved(ctx, agent)?;
     }
-    let receipt = match outcome {
+    let receipt = child_reopen_receipt(agent, outcome, focus, account.as_ref());
+    writeln!(std::io::stdout().lock(), "{receipt}")?;
+    Ok(())
+}
+
+fn child_reopen_receipt(
+    agent: &rimz::agents::AgentState,
+    outcome: rimz::launcher::child_resume::ReopenChildOutcome,
+    focus: LaunchFocus,
+    account: Option<&rimz::ids::LoginName>,
+) -> String {
+    let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
+    match outcome {
         rimz::launcher::child_resume::ReopenChildOutcome::Reopened => {
-            format!("reopened {}:{name} ({})", agent.kind, agent.agent_id)
+            let suffix = crate::cli::launch_interaction::account_receipt_suffix(account);
+            format!(
+                "reopened {}:{name} ({}){suffix}",
+                agent.kind, agent.agent_id
+            )
         }
         rimz::launcher::child_resume::ReopenChildOutcome::AlreadyBound if focus.takes_focus() => {
             format!("focused {}:{name}", agent.kind)
@@ -256,9 +291,7 @@ fn resume_launched_child(
         rimz::launcher::child_resume::ReopenChildOutcome::AlreadyBound => {
             format!("{}:{name} is already live", agent.kind)
         }
-    };
-    writeln!(std::io::stdout().lock(), "{receipt}")?;
-    Ok(())
+    }
 }
 
 fn resume_selected(
@@ -272,9 +305,12 @@ fn resume_selected(
     let snapshot = ctx.alive_snapshot()?;
     let machine = crate::cli::machine_config();
     let provider_login = match source {
-        ResumeSource::Recorded(agent) => {
-            rimz::harness::resume::relaunch_login(agent, None, true, &machine.accounts)?
-        }
+        ResumeSource::Recorded(agent) => rimz::harness::resume::relaunch_login(
+            agent,
+            args.overrides.account.as_ref(),
+            true,
+            &machine.accounts,
+        )?,
         ResumeSource::Provider(observation, _) => rimz::agents::session_login(
             &observation.kind,
             observation.login.as_ref(),
@@ -366,6 +402,7 @@ fn resume_selected(
     };
     let options = SingleResumeOptions {
         overrides: super::resume_overrides(&args.overrides, &config.selection)?,
+        login: args.overrides.account.as_ref(),
         isolation: args.overrides.isolation,
         machine_isolation: machine.agents.isolation,
     };
@@ -438,7 +475,10 @@ fn resume_selected(
     machine
         .accounts
         .validate_budget_for_login(&provider_login.key())?;
-    crate::cli::launch_interaction::preflight_hooks(
+    let account_hint = (args.resume.is_none() && matches!(source, ResumeSource::Recorded(_)))
+        .then(|| rimz::harness::resume::account_move_hint(&provider_login, true, &machine.accounts))
+        .flatten();
+    if let Err(err) = crate::cli::launch_interaction::preflight_hooks(
         provider_login.health(&rimz::agents::ambient_env()),
         || {
             caller
@@ -457,7 +497,12 @@ fn resume_selected(
         },
         &mut Default::default(),
         &mut crate::cli::render::err(),
-    )?;
+    ) {
+        return Err(rimz::harness::resume::with_account_move_hint(
+            err,
+            account_hint,
+        ));
+    }
     let repo_root = match source {
         ResumeSource::Recorded(agent) if agent.checkout.is_some() => None,
         _ => workspace.at_launch_dir(&tab.cwd)?.cwd_project_root,
@@ -480,7 +525,13 @@ fn resume_selected(
             rimz::harness::assist_log::record_tier_fallback(kind, session_id, Some(&name), launch);
         }
     };
-    let receipt = format!("resumed {kind}:{name} ({session_id})");
+    let suffix = crate::cli::launch_interaction::account_receipt_suffix(
+        args.overrides
+            .account
+            .as_ref()
+            .map(|_| provider_login.name()),
+    );
+    let receipt = format!("resumed {kind}:{name} ({session_id}){suffix}");
     if placement == Placement::NewTab {
         room.open_resume_tab(tab, focus.takes_focus())?;
         record_tier_fallback();
@@ -951,6 +1002,7 @@ fn resume_session_on_lane_miss(
     match resume_agent(
         &format!("@{scope}"),
         bg,
+        None,
         super::SessionResumeOverrides::default(),
         globals,
     ) {
@@ -1217,5 +1269,58 @@ mod tests {
         );
         assert_eq!(lane_selector(None, true), LaneResumeSelector::List);
         assert_eq!(lane_selector(None, false), LaneResumeSelector::Current);
+    }
+
+    #[test]
+    fn child_reopen_receipt_confirms_explicit_account_only_when_reopened() {
+        use rimz::launcher::child_resume::ReopenChildOutcome;
+
+        let mut child = rimz::testkit::agent_state("claude", "child-sess", Timestamp::UNIX_EPOCH);
+        child.name = Some("quiet-otter".into());
+        let work: rimz::ids::LoginName = "work".parse().unwrap();
+        let default = rimz::ids::LoginName::default_login();
+
+        let actual = [
+            child_reopen_receipt(
+                &child,
+                ReopenChildOutcome::Reopened,
+                LaunchFocus::Take,
+                None,
+            ),
+            child_reopen_receipt(
+                &child,
+                ReopenChildOutcome::Reopened,
+                LaunchFocus::Take,
+                Some(&work),
+            ),
+            child_reopen_receipt(
+                &child,
+                ReopenChildOutcome::Reopened,
+                LaunchFocus::Keep,
+                Some(&default),
+            ),
+            child_reopen_receipt(
+                &child,
+                ReopenChildOutcome::AlreadyBound,
+                LaunchFocus::Take,
+                Some(&work),
+            ),
+            child_reopen_receipt(
+                &child,
+                ReopenChildOutcome::AlreadyBound,
+                LaunchFocus::Keep,
+                Some(&work),
+            ),
+        ];
+        assert_eq!(
+            actual,
+            [
+                "reopened claude:quiet-otter (child-sess)",
+                "reopened claude:quiet-otter (child-sess); on account `work`",
+                "reopened claude:quiet-otter (child-sess); on account `default`",
+                "focused claude:quiet-otter",
+                "claude:quiet-otter is already live",
+            ]
+        );
     }
 }

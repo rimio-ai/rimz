@@ -887,6 +887,7 @@ pub enum CohortResumeErr {
     NothingToResume { spec: String },
     SessionNotResumable { label: String },
     MembersStillLive { labels: Vec<String> },
+    MultipleAccountKinds { kinds: Vec<AgentKind> },
     Login(RelaunchLoginErr),
 }
 
@@ -1230,6 +1231,7 @@ struct ResumeCandidate {
 impl ResumeCandidate {
     fn from_agent(
         agent: &AgentState,
+        explicit_login: Option<&LoginName>,
         accounts: &AccountsConfig,
         conversation_present: impl FnOnce() -> bool,
     ) -> Option<Self> {
@@ -1237,7 +1239,7 @@ impl ResumeCandidate {
             return None;
         }
         let mut candidate = Self::from_agent_identity(agent, conversation_present());
-        match relaunch_login(agent, None, true, accounts) {
+        match relaunch_login(agent, explicit_login, true, accounts) {
             Ok(login) => {
                 candidate.identity.login = (!login.is_default()).then(|| login.name().clone());
             }
@@ -1838,7 +1840,7 @@ fn plan_live_lane_split(
     let candidates = closed
         .iter()
         .filter_map(|agent| {
-            ResumeCandidate::from_agent(agent, request.accounts, || session_backed(agent))
+            ResumeCandidate::from_agent(agent, None, request.accounts, || session_backed(agent))
         })
         .collect();
     let (flat, _) = plan_resume_candidates_detailed(
@@ -2320,6 +2322,7 @@ fn plan_team_restore_tabs(
             let Ok(cohort) = plan_cohort_members(
                 &group_agents,
                 accounts,
+                None,
                 &liveness,
                 &cells,
                 Some(&team),
@@ -2528,6 +2531,7 @@ pub fn plan_resume(
 #[derive(Default)]
 pub struct SingleResumeOptions<'a> {
     pub overrides: ResumeOverrides<'a>,
+    pub login: Option<&'a LoginName>,
     pub isolation: Option<crate::config::Isolation>,
     pub machine_isolation: crate::config::Isolation,
 }
@@ -2548,9 +2552,10 @@ pub fn plan_recorded_resume(
     worktree_exists: impl Fn(&Path) -> bool,
     session_backed: impl Fn(&AgentState) -> bool,
 ) -> (ResumePlan, Option<ResumeLaunchFacts>) {
-    let candidates = ResumeCandidate::from_agent(agent, ctx.accounts, || session_backed(agent))
-        .into_iter()
-        .collect();
+    let candidates =
+        ResumeCandidate::from_agent(agent, options.login, ctx.accounts, || session_backed(agent))
+            .into_iter()
+            .collect();
     let (plan, facts) =
         plan_resume_candidates_detailed(candidates, ctx, worktree_exists, Some(options), None);
     (plan.lower(), facts)
@@ -2599,7 +2604,7 @@ pub(super) fn plan_resume_detailed(
         .filter(|agent| !ended.contains(&(agent.kind.clone(), agent.agent_id.clone())))
         .filter_map(|agent| {
             let mut candidate =
-                ResumeCandidate::from_agent(agent, ctx.accounts, || session_backed(agent))?;
+                ResumeCandidate::from_agent(agent, None, ctx.accounts, || session_backed(agent))?;
             candidate.identity.run = carried(agent);
             Some(candidate)
         })
@@ -3056,9 +3061,14 @@ fn candidate_room_channel(lane: Option<&crate::ids::Lane>) -> Option<String> {
 /// and worktree existence so the matching rules stay pure and testable.
 /// A named team with no matching member reopens every seat fresh at its newest
 /// checkout held by a pending board.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure cohort resume planner takes accounts, explicit login, liveness, and backing probes"
+)]
 pub fn plan_cohort_resume(
     agents: &[AgentState],
     accounts: &AccountsConfig,
+    explicit_login: Option<&LoginName>,
     liveness: impl Fn(&AgentState) -> AgentLiveness,
     cells: &[CohortCell],
     team: Option<&str>,
@@ -3068,6 +3078,7 @@ pub fn plan_cohort_resume(
     let plan = plan_cohort_members(
         agents,
         accounts,
+        explicit_login,
         liveness,
         cells,
         team,
@@ -3115,9 +3126,14 @@ pub fn plan_cohort_resume(
     ))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cohort member planning takes accounts, explicit login, liveness, and backing probes"
+)]
 fn plan_cohort_members(
     agents: &[AgentState],
     accounts: &AccountsConfig,
+    explicit_login: Option<&LoginName>,
     liveness: impl Fn(&AgentState) -> AgentLiveness,
     cells: &[CohortCell],
     team: Option<&str>,
@@ -3203,12 +3219,34 @@ fn plan_cohort_members(
     let mut seeds = Vec::with_capacity(cells.len());
     let mut fresh = Vec::new();
     let mut refilled = BTreeSet::new();
+    let resumable: Vec<bool> = matches
+        .iter()
+        .map(|matched| matched.is_some_and(|agent| agent.resumable() && session_backed(agent)))
+        .collect();
+    if explicit_login.is_some() {
+        let kinds = cells
+            .iter()
+            .zip(&matches)
+            .zip(&resumable)
+            .map(|((cell, matched), &can_resume)| {
+                matched
+                    .filter(|_| can_resume)
+                    .map_or(&cell.kind, |agent| &agent.kind)
+                    .clone()
+            })
+            .collect::<BTreeSet<_>>();
+        if kinds.len() > 1 {
+            return Err(CohortResumeErr::MultipleAccountKinds {
+                kinds: kinds.into_iter().collect(),
+            });
+        }
+    }
     for (index, cell) in cells.iter().enumerate() {
         let matched = matches[index];
         let seed = match matched {
-            Some(agent) if agent.resumable() && session_backed(agent) => {
-                let login =
-                    relaunch_login(agent, None, true, accounts).map_err(CohortResumeErr::Login)?;
+            Some(agent) if resumable[index] => {
+                let login = relaunch_login(agent, explicit_login, true, accounts)
+                    .map_err(CohortResumeErr::Login)?;
                 CohortSeed::Resume(Box::new(AgentState {
                     login: (!login.is_default()).then(|| login.name().clone()),
                     ..agent.clone()

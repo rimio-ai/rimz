@@ -79,7 +79,11 @@ fn launch_account_conflicts_with_provider_resume() {
         let error =
             AgentsHarness::try_parse_from(["agents", "claude", "--account", "rimio", resume])
                 .unwrap_err();
-        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::ArgumentConflict,
+            "{resume}"
+        );
     }
 }
 
@@ -106,16 +110,46 @@ fn launch_account_rejects_a_qualified_name() {
 }
 
 #[test]
-fn cohort_resume_refuses_a_launch_account() {
+fn cohort_resume_accepts_a_launch_account() {
     let parsed =
         AgentsHarness::try_parse_from(["agents", "claude", "--continue", "--account", "rimio"]);
     assert!(parsed.is_ok(), "{parsed:?}");
     let args = parsed.unwrap().args;
-    let error = validate_resume_inputs(&args.launch).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "resume reopens sessions on their own recorded account; rerun without --account"
-    );
+    validate_resume_inputs(&args.launch).expect("cohort resume must accept --account");
+
+    // Non-account fresh-only inputs still refuse alongside --continue --account.
+    for suffix in [
+        vec!["--system-prompt-file", "/prompt"],
+        vec!["--append-system-prompt-file", "/prompt"],
+        vec!["--", "extra"],
+    ] {
+        let mut argv = vec!["agents", "claude", "--continue", "--account", "rimio"];
+        argv.extend(suffix);
+        let args = AgentsHarness::try_parse_from(&argv).unwrap().args;
+        assert!(validate_resume_inputs(&args.launch).is_err(), "{argv:?}");
+    }
+}
+
+#[test]
+fn session_resume_accepts_account_and_rejects_qualified_name() {
+    let parsed =
+        AgentsHarness::try_parse_from(["agents", "resume", "@bright-otter", "--account", "work"]);
+    assert!(parsed.is_ok(), "{parsed:?}");
+    let Some(AgentsSubcmd::Resume { account, .. }) = parsed.unwrap().args.command else {
+        panic!("expected Resume subcommand");
+    };
+    assert_eq!(account, Some("work".parse().unwrap()));
+
+    let error = AgentsHarness::try_parse_from([
+        "agents",
+        "resume",
+        "@bright-otter",
+        "--account",
+        "claude@work",
+    ])
+    .unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(error.to_string().contains("invalid account name"));
 }
 
 #[test]
@@ -1508,6 +1542,7 @@ mod parse {
                 worktree: None,
                 bg: false,
                 fresh: false,
+                account: None,
                 overrides,
             })
                 if scope == "#docs" && overrides == SessionResumeOverrides::default()

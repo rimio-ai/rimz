@@ -63,6 +63,7 @@ pub fn reopen_child(
     store: &Store,
     child: &AgentState,
     caller_is_agent: bool,
+    account: Option<&crate::ids::LoginName>,
     interaction: &mut impl Interaction,
 ) -> Result<ReopenChildOutcome> {
     let name = child.name.as_deref().unwrap_or(child.agent_id.as_str());
@@ -73,6 +74,7 @@ pub fn reopen_child(
         store,
         child,
         caller_is_agent,
+        account,
         machine,
         &ambient,
         None,
@@ -92,6 +94,7 @@ fn reopen_child_with(
     store: &Store,
     child: &AgentState,
     caller_is_agent: bool,
+    account: Option<&crate::ids::LoginName>,
     machine: crate::config::MachineConfig,
     ambient: &BTreeMap<String, String>,
     backend: &dyn crate::mux::MuxBackend,
@@ -104,6 +107,7 @@ fn reopen_child_with(
         store,
         child,
         caller_is_agent,
+        account,
         std::sync::Arc::new(machine),
         ambient,
         Some(backend),
@@ -252,6 +256,8 @@ fn prepare_child_resume(
     parent: &AgentState,
     parent_isolation: Option<crate::config::Isolation>,
     unattended: Option<Unattended>,
+    account: Option<&crate::ids::LoginName>,
+    accepts_account: bool,
     machine: std::sync::Arc<crate::config::MachineConfig>,
     ambient: &BTreeMap<String, String>,
     interaction: &mut impl Interaction,
@@ -314,11 +320,17 @@ fn prepare_child_resume(
         child.kind.as_str(),
         &cwd,
     )?;
-    let (action, provider_login, fresh_reason) = relaunch_action(child, &machine.accounts, &cwd)?;
+    let (action, provider_login, fresh_reason) =
+        relaunch_action(child, account, &machine.accounts, &cwd)?;
     if let Some(reason) = fresh_reason {
         bail!("{reason}");
     }
     let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+    let account_hint = accepts_account
+        .then(|| {
+            crate::harness::resume::account_move_hint(&provider_login, true, &machine.accounts)
+        })
+        .flatten();
     if let Some(notice) = super::trust::preflight_hooks(
         provider_login.health(ambient),
         || unattended,
@@ -330,7 +342,9 @@ fn prepare_child_resume(
             )
         },
         &mut Default::default(),
-    )? {
+    )
+    .map_err(|err| crate::harness::resume::with_account_move_hint(err, account_hint))?
+    {
         interaction.notice(Notice::Trust(&notice))?;
     }
     let repo_root = if child.checkout.is_none() {
@@ -467,6 +481,7 @@ fn reopen_resolved(
     store: &Store,
     child: &AgentState,
     caller_is_agent: bool,
+    account: Option<&crate::ids::LoginName>,
     machine: std::sync::Arc<crate::config::MachineConfig>,
     ambient: &BTreeMap<String, String>,
     backend_override: Option<&dyn crate::mux::MuxBackend>,
@@ -493,6 +508,8 @@ fn reopen_resolved(
         parent,
         parent_isolation,
         unattended,
+        account,
+        true,
         machine,
         ambient,
         interaction,
@@ -582,6 +599,8 @@ fn resume_resolved(
         caller,
         crate::config::Isolation::ambient(&ambient),
         Some(Unattended::Subagent),
+        None,
+        false,
         machine,
         &ambient,
         interaction,

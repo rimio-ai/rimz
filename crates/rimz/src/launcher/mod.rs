@@ -245,6 +245,9 @@ pub enum Notice<'a> {
         /// The agent-cell index of the team's leader seat, whose handle the receipt's `Reach:`
         /// line names.
         leader_index: Option<usize>,
+        /// Explicit `--account` passed on `--continue`, confirmed on each reopened or refilled
+        /// seat's receipt line.
+        account: Option<&'a crate::ids::LoginName>,
     },
 }
 
@@ -807,6 +810,7 @@ pub fn prepare_layout(
                     )
                 },
                 unattended,
+                None,
                 empty_dir_eligible.then_some((&projection.agents, args.launch.name.as_deref())),
                 checkout,
                 interaction,
@@ -1216,9 +1220,6 @@ enum ResumeScope {
 }
 
 pub fn validate_resume_inputs(overrides: &LaunchOverrides) -> Result<()> {
-    if overrides.login.is_some() {
-        bail!("resume reopens sessions on their own recorded account; rerun without --account");
-    }
     if overrides.preset.system_prompt_file.is_some() {
         bail!(
             "resume takes system-prompt files from the current profile; update the profile or launch fresh instead of passing `--system-prompt-file`"
@@ -1418,6 +1419,7 @@ fn check_cell(
     noticed_hook_trust: &mut HashSet<crate::ids::LoginKey>,
     hook_fix: impl FnOnce() -> String,
     unattended: Option<trust::Unattended>,
+    account_move_resumes: Option<bool>,
     empty_dir: Option<(&[AgentState], Option<&str>)>,
     checkout: crate::harness::launch::PreflightCheckout,
     interaction: &mut dyn Interaction,
@@ -1519,7 +1521,13 @@ fn check_cell(
         || unattended,
         hook_fix,
         noticed_hook_trust,
-    )? {
+    )
+    .map_err(|err| {
+        let hint = account_move_resumes.and_then(|resumes| {
+            crate::harness::resume::account_move_hint(&login, resumes, &machine.accounts)
+        });
+        crate::harness::resume::with_account_move_hint(err, hint)
+    })? {
         interaction.notice(Notice::Trust(&notice))?;
     }
     let mut launch_env = crate::agents::ambient_env();
@@ -1664,6 +1672,7 @@ fn launch_resume_layout(
     let mut plan = crate::harness::resume::plan_cohort_resume(
         &agents,
         &machine_config.accounts,
+        args.launch.overrides.login.as_ref(),
         crate::store::runtime::agent_liveness,
         &cells,
         team_name.as_deref(),
@@ -1740,6 +1749,32 @@ fn launch_resume_layout(
         }
         interaction.notice(Notice::LaunchWarning(&warning))?;
     }
+    let seat_kinds: std::collections::BTreeSet<&crate::ids::AgentKind> = layout
+        .agent_cells()
+        .zip(&plan.seeds)
+        .map(|(cell, seed)| match seed {
+            crate::harness::plan::CohortSeed::Resume(agent) => &agent.kind,
+            crate::harness::plan::CohortSeed::Fresh => &cell.kind,
+        })
+        .collect();
+    let resumed_pools: std::collections::BTreeSet<crate::ids::LoginKey> = plan
+        .seeds
+        .iter()
+        .filter_map(|seed| match seed {
+            crate::harness::plan::CohortSeed::Resume(agent) => crate::agents::session_login(
+                &agent.kind,
+                agent.login.as_ref(),
+                &machine_config.accounts,
+            )
+            .ok()
+            .map(|login| login.pool()),
+            crate::harness::plan::CohortSeed::Fresh => None,
+        })
+        .collect();
+    let accepts_account = !args.launch.teams_scene
+        && !matches!(args.starter, Starter::Workflow)
+        && seat_kinds.len() == 1
+        && resumed_pools.len() <= 1;
     let cwd = plan
         .cwd
         .clone()
@@ -1812,6 +1847,7 @@ fn launch_resume_layout(
             ancestry
                 .map(|_| trust::Unattended::Agent)
                 .or_else(|| team_name.as_ref().map(|_| trust::Unattended::Team)),
+            accepts_account.then_some(!resumed_pools.is_empty()),
             None,
             crate::harness::launch::PreflightCheckout::Cwd,
             interaction,
@@ -1948,6 +1984,7 @@ fn launch_resume_layout(
         lane: &lane,
         identities: launch_batch.identities(),
         leader_index: team.and(crate::harness::spec::prompt_leader(&layout).ok()),
+        account: args.launch.overrides.login.as_ref(),
     };
     if let Some(prompt) = args
         .launch
@@ -2123,6 +2160,9 @@ fn cohort_resume_error(
                 "cannot continue {subject}; {label} has no resumable session; use `rimz agents {spec} --resume` to choose a provider session, or `rimz agents {spec}` to launch fresh"
             )
         }
+        crate::harness::resume::CohortResumeErr::MultipleAccountKinds { kinds } => {
+            resolve::multi_provider_account_error(kinds.iter().map(crate::ids::AgentKind::as_str))
+        }
         crate::harness::resume::CohortResumeErr::Login(error) => error.into(),
     }
 }
@@ -2248,6 +2288,9 @@ fn team_resume_error(
             anyhow::anyhow!(
                 "cannot resume `{address}`; {label} has no resumable session; launch with `{launch}`"
             )
+        }
+        CohortResumeErr::MultipleAccountKinds { kinds } => {
+            resolve::multi_provider_account_error(kinds.iter().map(crate::ids::AgentKind::as_str))
         }
         CohortResumeErr::Login(error) => error.into(),
     }

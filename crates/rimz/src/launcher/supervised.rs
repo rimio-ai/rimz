@@ -936,6 +936,7 @@ fn check_companions(
             },
             unattended,
             None,
+            None,
             checkout,
             interaction,
         )?;

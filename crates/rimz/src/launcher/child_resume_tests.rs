@@ -847,6 +847,7 @@ fn reopen_child_opens_in_parent_zone_without_queuing_message_and_keeps_run_and_l
         &fixture.store,
         &fixture.child,
         false,
+        None,
         crate::config::MachineConfig::default(),
         &fixture.ambient(),
         &backend,
@@ -910,6 +911,7 @@ fn reopen_child_caps_mode_and_isolation_from_parent_record_not_ambient_env() {
         &fixture.store,
         &fixture.child,
         false,
+        None,
         crate::config::MachineConfig::default(),
         &fixture.ambient(),
         &backend,
@@ -932,6 +934,7 @@ fn reopen_child_caps_mode_and_isolation_from_parent_record_not_ambient_env() {
             &fixture.store,
             &fixture.child,
             false,
+            None,
             crate::config::MachineConfig::default(),
             &fixture.ambient(),
             &backend,
@@ -954,6 +957,7 @@ fn reopen_child_caps_mode_and_isolation_from_parent_record_not_ambient_env() {
         &fixture.store,
         &fixture.child,
         true,
+        None,
         crate::config::MachineConfig::default(),
         &fixture.ambient(),
         &backend,
@@ -996,6 +1000,8 @@ fn reopen_child_caps_mode_and_isolation_from_parent_record_not_ambient_env() {
             &parent,
             Some(Scoped),
             None,
+            None,
+            false,
             std::sync::Arc::new(crate::config::MachineConfig::default()),
             &scoped_fixture.ambient(),
             &mut notices,
@@ -1029,6 +1035,8 @@ fn reopen_child_caps_mode_and_isolation_from_parent_record_not_ambient_env() {
         &sandbox_parent,
         Some(Sandbox),
         None,
+        None,
+        false,
         std::sync::Arc::new(crate::config::MachineConfig::default()),
         &fixture.ambient(),
         &mut notices,
@@ -1071,6 +1079,7 @@ fn reopen_child_refuses_when_parent_ended_or_has_no_pane() {
         &fixture.store,
         &fixture.child,
         false,
+        None,
         crate::config::MachineConfig::default(),
         &fixture.ambient(),
         &backend,
@@ -1096,6 +1105,7 @@ fn reopen_child_refuses_when_parent_ended_or_has_no_pane() {
         &fixture.store,
         &orphan,
         false,
+        None,
         crate::config::MachineConfig::default(),
         &fixture.ambient(),
         &backend,
@@ -1143,6 +1153,7 @@ fn reopen_child_refuses_when_parent_ended_or_has_no_pane() {
         &fixture.store,
         &unbound_child,
         false,
+        None,
         crate::config::MachineConfig::default(),
         &fixture.ambient(),
         &backend,
@@ -1174,6 +1185,7 @@ fn reopen_child_refuses_when_parent_ended_or_has_no_pane() {
         &fixture.store,
         &fixture.child,
         false,
+        None,
         crate::config::MachineConfig::default(),
         &fixture.ambient(),
         &backend,
@@ -1209,6 +1221,7 @@ fn reopen_child_refuses_when_bind_does_not_land_within_ceiling() {
         &fixture.store,
         &fixture.child,
         false,
+        None,
         crate::config::MachineConfig::default(),
         &fixture.ambient(),
         &backend,
@@ -1253,6 +1266,7 @@ fn concurrent_reopens_yield_one_pane_and_second_returns_already_bound() {
                 &f.store,
                 &f.child,
                 false,
+                None,
                 crate::config::MachineConfig::default(),
                 &f.ambient(),
                 b.as_ref(),
@@ -1390,6 +1404,7 @@ fn reopen_child_succeeds_when_parent_is_hibernated_booked_to_stop_or_mid_turn() 
             &fixture.store,
             &fixture.child,
             false,
+            None,
             crate::config::MachineConfig::default(),
             &fixture.ambient(),
             &backend,
@@ -1526,5 +1541,311 @@ agent = \"broken\"
             && chained_detail.contains("[subagents.profiles.broken]")
             && chained_detail.contains("description"),
         "expected caused-by failed-row detail, got: {chained_detail}"
+    );
+}
+
+#[test]
+fn reopen_child_with_explicit_account_moves_within_pool_and_refuses_cross_pool() {
+    let fixture = ReopenFixture::new(
+        Some(crate::agents::PermissionMode::Auto),
+        Some(crate::config::Isolation::Host),
+    );
+    fixture.store.record_workspace(&fixture.workspace).unwrap();
+    let claude = crate::ids::AgentKind::new_unchecked("claude");
+    let room_broken: crate::ids::LoginName = "room-broken".parse().unwrap();
+    fixture
+        .store
+        .switch_room_login(&fixture.workspace, &claude, &room_broken)
+        .unwrap();
+
+    let work_home = fixture.home.join("claude-work");
+    let apart_home = fixture.home.join("claude-apart");
+    for home in [&work_home, &apart_home] {
+        std::fs::create_dir_all(home).unwrap();
+        let mut env = fixture.ambient();
+        env.insert("CLAUDE_CONFIG_DIR".to_owned(), home.display().to_string());
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .managed_integration()
+            .unwrap()
+            .install(&env, Default::default())
+            .unwrap();
+    }
+    let accounts_toml = format!(
+        "[accounts.claude.work]\nhome = \"{}\"\n\
+         [accounts.claude.apart]\nhome = \"{}\"\nhistory = \"standalone\"\n",
+        work_home.display(),
+        apart_home.display(),
+    );
+    let rimz_home = crate::disk::paths::rimz_home();
+    std::fs::create_dir_all(&rimz_home).unwrap();
+    std::fs::write(rimz_home.join("config.toml"), &accounts_toml).unwrap();
+    let machine_config = crate::config::MachineConfig::parse_text(
+        &rimz_home.join("config.toml"),
+        &accounts_toml,
+        &rimz_home,
+    )
+    .unwrap();
+    let work: crate::ids::LoginName = "work".parse().unwrap();
+    let apart: crate::ids::LoginName = "apart".parse().unwrap();
+
+    // Cross-pool standalone target refuses before splitting any pane.
+    let refuse_backend = crate::launcher::test_backend::Backend {
+        listed: Some(vec![fixture.live_parent_pane()]),
+        split_ok: true,
+        ..Default::default()
+    };
+    let err = reopen_child_with(
+        &fixture.workspace,
+        &fixture.store,
+        &fixture.child,
+        false,
+        Some(&apart),
+        machine_config.clone(),
+        &fixture.ambient(),
+        &refuse_backend,
+        std::time::Duration::from_millis(50),
+        &mut crate::launcher::Unattended,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("keeps its history apart") && err.contains("apart"),
+        "expected cross-pool LoginMismatch refusal, got: {err}"
+    );
+    assert!(refuse_backend.splits.lock().unwrap().is_empty());
+
+    // Same-pool shared target reopens on `work` without reading or writing the room selection.
+    let store_clone = Store::open(
+        fixture.store.paths().clone(),
+        fixture.store.runtime_paths().clone(),
+    )
+    .unwrap();
+    let workspace_id = fixture.workspace.workspace_id.clone();
+    let child_kind = fixture.child.kind.clone();
+    let child_id = fixture.child.agent_id.clone();
+    let launch_id = fixture.child.launch_id.clone().unwrap();
+    let work_bind = work.clone();
+    let backend = crate::launcher::test_backend::Backend {
+        listed: Some(vec![fixture.live_parent_pane()]),
+        split_ok: true,
+        on_open: Some(Box::new(move || {
+            store_clone
+                .attach_agent_pane(
+                    &child_kind,
+                    &child_id,
+                    Some(&launch_id),
+                    &work_bind,
+                    "room",
+                    &crate::ids::PaneId::parse("tmux:%2").unwrap(),
+                    crate::pane::RuntimeOwner::new(
+                        crate::pane::RuntimeOwnerKind::Agent,
+                        "otter",
+                        999_992,
+                        None,
+                    ),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            let mut resumed = crate::agents::AgentLifecycleObservation::new(
+                Some(child_id.clone()),
+                crate::agents::LifecycleSignal::Registered,
+            );
+            resumed.launch_id = Some(launch_id.clone());
+            store_clone
+                .append_event(&crate::EventEnvelope::agent_lifecycle(
+                    workspace_id.clone(),
+                    "room",
+                    child_kind.as_str(),
+                    "rimz.agent-resumed",
+                    &resumed,
+                ))
+                .unwrap();
+        })),
+        ..Default::default()
+    };
+
+    let outcome = reopen_child_with(
+        &fixture.workspace,
+        &fixture.store,
+        &fixture.child,
+        false,
+        Some(&work),
+        machine_config,
+        &fixture.ambient(),
+        &backend,
+        std::time::Duration::from_millis(200),
+        &mut crate::launcher::Unattended,
+    )
+    .unwrap();
+    assert_eq!(outcome, ReopenChildOutcome::Reopened);
+    let splits = backend.splits.lock().unwrap();
+    assert_eq!(splits.len(), 1);
+    let command = splits[0].command.as_deref().expect("split command");
+    let payload_path = command
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+        .expect("exec request path in split argv");
+    let payload = std::fs::read_to_string(payload_path).unwrap();
+    let request = crate::harness::launch::decode_exec_request(&command[3], None, &payload).unwrap();
+    assert_eq!(request.identity.params.login.as_ref(), Some(&work));
+    let pins = crate::workspace::record::read(&fixture.store.paths().workspace_record)
+        .unwrap()
+        .pins;
+    assert_eq!(pins.get(&claude), Some(&room_broken));
+}
+
+#[test]
+fn child_resume_hook_trust_fix_names_resume_handle() {
+    let mut fixture = ReopenFixture::new(
+        Some(crate::agents::PermissionMode::Auto),
+        Some(crate::config::Isolation::Host),
+    );
+    let codex_home = fixture.home.join(".codex");
+    let mut ambient = fixture.ambient();
+    ambient.insert("CODEX_HOME".to_owned(), codex_home.display().to_string());
+    crate::agents::find_definition("codex")
+        .unwrap()
+        .managed_integration()
+        .unwrap()
+        .install(&ambient, Default::default())
+        .unwrap();
+    let config = codex_home.join("config.toml");
+    let mut table: toml::Table = std::fs::read_to_string(&config).unwrap().parse().unwrap();
+    table
+        .get_mut("hooks")
+        .unwrap()
+        .as_table_mut()
+        .unwrap()
+        .remove("state");
+    std::fs::write(&config, toml::to_string(&table).unwrap()).unwrap();
+    fixture.child.kind = crate::ids::AgentKind::new_unchecked("codex");
+    let backend = crate::launcher::test_backend::Backend {
+        listed: Some(vec![fixture.live_parent_pane()]),
+        split_ok: true,
+        ..Default::default()
+    };
+    let err = reopen_child_with(
+        &fixture.workspace,
+        &fixture.store,
+        &fixture.child,
+        true,
+        None,
+        crate::config::MachineConfig::default(),
+        &ambient,
+        &backend,
+        std::time::Duration::from_millis(50),
+        &mut crate::launcher::Unattended,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("`rimz agents resume @otter`"),
+        "expected child hook-trust fix to reopen @otter on its own account, got: {err}"
+    );
+}
+
+#[test]
+fn child_reopen_offers_account_move_hint_on_health_refusal_and_message_followup_does_not() {
+    let fixture = ReopenFixture::new(
+        Some(crate::agents::PermissionMode::Auto),
+        Some(crate::config::Isolation::Host),
+    );
+    // `work` (shared with `default`) and `apart` (standalone) both exist with missing hooks.
+    let work_home = fixture.home.join("claude-work");
+    let apart_home = fixture.home.join("claude-apart");
+    std::fs::create_dir_all(&work_home).unwrap();
+    std::fs::create_dir_all(&apart_home).unwrap();
+    let accounts_toml = format!(
+        "[accounts.claude.work]\nhome = \"{}\"\n\
+         [accounts.claude.apart]\nhome = \"{}\"\nhistory = \"standalone\"\n",
+        work_home.display(),
+        apart_home.display(),
+    );
+    let rimz_home = crate::disk::paths::rimz_home();
+    std::fs::create_dir_all(&rimz_home).unwrap();
+    let machine_config = crate::config::MachineConfig::parse_text(
+        &rimz_home.join("config.toml"),
+        &accounts_toml,
+        &rimz_home,
+    )
+    .unwrap();
+    let backend = crate::launcher::test_backend::Backend {
+        listed: Some(vec![fixture.live_parent_pane()]),
+        split_ok: true,
+        ..Default::default()
+    };
+
+    // Reopen (`rimz agents resume @otter`) on a broken shared account offers `--account <other>`.
+    let mut shared_child = fixture.child.clone();
+    shared_child.login = Some("work".parse().unwrap());
+    let reopen_err = reopen_child_with(
+        &fixture.workspace,
+        &fixture.store,
+        &shared_child,
+        false,
+        None,
+        machine_config.clone(),
+        &fixture.ambient(),
+        &backend,
+        std::time::Duration::from_millis(50),
+        &mut crate::launcher::Unattended,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        reopen_err.contains("pass `--account <other>` to run it on another account"),
+        "reopen on shared account must offer --account <other>, got: {reopen_err}"
+    );
+
+    // Reopen on a broken standalone account cannot move and offers no `--account` hint.
+    let mut standalone_child = fixture.child.clone();
+    standalone_child.login = Some("apart".parse().unwrap());
+    let standalone_err = reopen_child_with(
+        &fixture.workspace,
+        &fixture.store,
+        &standalone_child,
+        false,
+        None,
+        machine_config.clone(),
+        &fixture.ambient(),
+        &backend,
+        std::time::Duration::from_millis(50),
+        &mut crate::launcher::Unattended,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        !standalone_err.contains("--account"),
+        "standalone child reopen must not offer --account, got: {standalone_err}"
+    );
+
+    // Message follow-up (`accepts_account = false`) takes no `--account` and offers none.
+    let audit = fixture
+        .store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap();
+    let parent = crate::address::launched_parent(&audit.agents, &shared_child).unwrap();
+    let followup_err = prepare_child_resume(
+        &fixture.workspace,
+        &fixture.store,
+        &shared_child,
+        parent,
+        Some(crate::config::Isolation::Host),
+        Some(Unattended::Subagent),
+        None,
+        false,
+        std::sync::Arc::new(machine_config),
+        &fixture.ambient(),
+        &mut crate::launcher::Unattended,
+    )
+    .err()
+    .expect("missing hooks must fail")
+    .to_string();
+    assert!(
+        !followup_err.contains("--account"),
+        "message follow-up must not offer --account, got: {followup_err}"
     );
 }

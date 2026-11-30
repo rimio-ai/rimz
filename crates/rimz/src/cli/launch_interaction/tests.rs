@@ -685,7 +685,7 @@ fn resume_hint_uses_the_first_resumed_member_without_fresh_identities() {
     let feat =
         lane(serde_json::json!({"home": "worktree", "path": "/repo/.rimz/worktrees/feat-x"}));
     let mut output = Vec::new();
-    write_resume_receipt(&mut output, &plan, Some("forge"), &feat, &[], Some(0)).unwrap();
+    write_resume_receipt(&mut output, &plan, Some("forge"), &feat, &[], Some(0), None).unwrap();
     let output = String::from_utf8(output).unwrap();
     assert!(output.contains("\n\nCheck: rimz teams show forge#feat-x"));
     assert!(output.contains("Reach: rimz message @planner#feat-x '<text>'"));
@@ -697,7 +697,7 @@ fn resume_hint_uses_the_first_resumed_member_without_fresh_identities() {
         lane(serde_json::json!({"home": "trunk", "path": "/repo/checkout", "name": "design"}));
     for lane in [trunk, design, feat.clone()] {
         let mut output = Vec::new();
-        write_resume_receipt(&mut output, &plan, Some("forge"), &lane, &[], Some(0)).unwrap();
+        write_resume_receipt(&mut output, &plan, Some("forge"), &lane, &[], Some(0), None).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(&format!(
             "Check: rimz teams show forge#{}",
@@ -732,13 +732,67 @@ fn resume_hint_uses_the_first_resumed_member_without_fresh_identities() {
         (&refilled, &fresh[..], "quiet-fern"),
     ] {
         let mut output = Vec::new();
-        write_resume_receipt(&mut output, plan, Some("peer"), &feat, fresh, Some(1)).unwrap();
+        write_resume_receipt(&mut output, plan, Some("peer"), &feat, fresh, Some(1), None).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(
             output.contains(&format!("Reach: rimz message @{handle}#feat-x '<text>'")),
             "{output}"
         );
     }
+}
+
+#[test]
+fn cohort_resume_receipt_confirms_explicit_account_and_omits_it_without_flag() {
+    let mut agent = test_agent("sess-planner");
+    agent.kind = AgentKind::new_unchecked("claude");
+    agent.name = Some("valid-lagoon".to_owned());
+    agent.role = Some("planner".to_owned());
+    let plan = rimz::harness::plan::CohortResumePlan {
+        spec: "pair".to_owned(),
+        lane_label: "#feat-x".to_owned(),
+        matching_lanes: 1,
+        seeds: vec![
+            rimz::harness::plan::CohortSeed::Resume(Box::new(agent)),
+            rimz::harness::plan::CohortSeed::Fresh,
+        ],
+        cwd: Some(PathBuf::from("/repo")),
+        channel: Some("feat-x".to_owned()),
+        fresh: vec!["claude (feat-x)".to_owned()],
+        refilled: Default::default(),
+        launch_group: None,
+    };
+    let feat: rimz::ids::Lane = serde_json::from_value(serde_json::json!({
+        "home": "worktree",
+        "path": "/repo/.rimz/worktrees/feat-x"
+    }))
+    .unwrap();
+    let fresh = [launch_identity("claude", "quiet-fern")];
+    let work: rimz::ids::LoginName = "work".parse().unwrap();
+    let default = rimz::ids::LoginName::default_login();
+
+    let render = |account: Option<&rimz::ids::LoginName>| {
+        let mut output = Vec::new();
+        write_resume_receipt(
+            &mut output,
+            &plan,
+            Some("pair"),
+            &feat,
+            &fresh,
+            Some(0),
+            account,
+        )
+        .unwrap();
+        String::from_utf8(output).unwrap()
+    };
+
+    assert_eq!(
+        [render(None), render(Some(&work)), render(Some(&default))],
+        [
+            "resumed claude:valid-lagoon (sess-planner)\nstarted fresh claude (feat-x)\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @planner#feat-x '<text>'\n",
+            "resumed claude:valid-lagoon (sess-planner); on account `work`\nstarted fresh claude (feat-x); on account `work`\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @planner#feat-x '<text>'\n",
+            "resumed claude:valid-lagoon (sess-planner); on account `default`\nstarted fresh claude (feat-x); on account `default`\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @planner#feat-x '<text>'\n",
+        ]
+    );
 }
 
 /// `team`'s layout as the launcher resolves it, with its leader seat marked.

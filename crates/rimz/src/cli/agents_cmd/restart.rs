@@ -443,10 +443,8 @@ pub(in crate::cli) fn restart_resolved(
         }
     }
 
-    let mut note = String::new();
-    if flag_account.is_some() {
-        note.push_str(&format!("; on account `{account}`"));
-    }
+    let mut note =
+        crate::cli::launch_interaction::account_receipt_suffix(flag_account.map(|_| &account));
     if continues {
         note.push_str("; continue queued");
     }

@@ -174,7 +174,7 @@ fn relaunch_keeps_the_sessions_own_account_and_refuses_an_undeclared_one() {
 
     // Standalone or shared, switching the room leaves the session on its own recorded account.
     for (label, cfg) in [("standalone", &standalone), ("shared", &shared)] {
-        let (action, provider_login, _) = relaunch_action(&agent, cfg, Path::new("/repo"))
+        let (action, provider_login, _) = relaunch_action(&agent, None, cfg, Path::new("/repo"))
             .unwrap_or_else(|err| panic!("{label}: {err}"));
         let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
         assert_eq!(login, Some("personal".parse().expect("login name")));
@@ -192,7 +192,7 @@ fn relaunch_keeps_the_sessions_own_account_and_refuses_an_undeclared_one() {
         login: Some("removed".parse().expect("login name")),
         ..agent
     };
-    let err = relaunch_action(&gone, &standalone, Path::new("/repo")).unwrap_err();
+    let err = relaunch_action(&gone, None, &standalone, Path::new("/repo")).unwrap_err();
     let text = err.to_string();
     assert!(
         text.contains("removed")
