@@ -21,7 +21,7 @@ The same command serves you, your scripts, and the agents themselves: a running 
 
 If you leave the target off a send, RimZ refuses it and shows the command to use instead. Bare `rimz message` still reads your lane's messages; put inbox flags after `list`, as in `rimz message list --json`, rather than on the send form.
 
-When an agent messages a [peer it launched](./fleet.md#manage-a-running-room), the new turn reports its result back automatically. A steer into an already-running turn opens no separate report. Text you type during a launcher-requested turn becomes part of that turn's final answer; if the peer was waiting for its own children, your turn can finish that pending request too. A provider that omits prompt text from its turn-start hook cannot start a new report from that message.
+When an agent messages a [peer it launched](./fleet.md#manage-a-running-room) with `--report` (or `report: true`), the new turn reports its result back automatically; a peer launched without `--report` stays silent on later turns too (use `--reply-wanted` when you want it to message back on its own, or `rimz agents wait` to read its answer). A steer into an already-running turn opens no separate report. Text you type during a launcher-requested turn becomes part of that turn's final answer; if the peer was waiting for its own children, your turn can finish that pending request too. A provider that omits prompt text from its turn-start hook cannot start a new report from that message.
 
 ## Address an agent
 
@@ -282,8 +282,8 @@ An agent should not have to wait forever on a handoff that never arrived. RimZ t
 
 Your own sends carry no header: the agent reads them as your words, as if you had typed them in its pane, and answers in its turn text. When one delivery carries your message beside others, yours comes first, so any text before the first header is yours. RimZ's own deliveries come from `@rimz`, with the `Type` naming what produced them:
 
-- `SUBAGENT_REPORT`, the digest sent once an agent's launched subagents have all settled; `AGENT_REPORT` when the fleet includes solo agents.
-- `TEAM_REPORT`, the leader's final response and the team's board path when an agent-launched team reaches `Done` or ends before `Done`.
+- `SUBAGENT_REPORT`, the digest sent once an agent's launched subagents have all settled; `AGENT_REPORT` when the fleet includes reporting solo agents (`--stay false` runs without `--report=false`, peers launched with `--report`, or booked loop fires).
+- `TEAM_REPORT`, the leader's final response and the team's board path when a reporting agent-launched team (launched with `--report`, or through a booked loop fire) reaches `Done` or ends before `Done`.
 - `WORKFLOW_REPORT`, how a [workflow run](./workflows.md) an agent started without `--detach` ended, with the value it returned or why it failed, its checkout, and the command that shows its steps.
 - `SUBAGENT_RESTARTED`, queued for a parent once when `rimz agents restart`, run by anyone but that parent, moves one of its subagents to a new pane with its run still open; it names the child and the account it now runs on, and asks nothing of the parent. If the run ends before delivery, the notice is withdrawn.
 - `SUBAGENT_STALLED`, queued for a parent once per run when one of its [subagents](./subagents.md#deadlines-stopping-and-cleanup) stays silent mid-turn, has not started its first turn, or stays stopped on a turn error nothing will retry, past the same stall window. It too is withdrawn and reads `canceled` if the run ends before delivery.

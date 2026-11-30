@@ -109,7 +109,7 @@ A child runs one prompt and is not built to read messages mid-run. To change wha
 
 ## How results come back
 
-An [interactive peer launched by an agent](./fleet.md#manage-a-running-room) reports through the same fleet message, but keeps its pane afterward. Only its launcher's requested turns join the fleet. An open requested turn delays sibling results; a turn you type in an otherwise idle peer does not.
+An [interactive peer launched by an agent](./fleet.md#manage-a-running-room) with `--report` (or a one-task `--stay false` peer without `--report=false`) reports through the same fleet message, while a staying peer keeps its pane afterward. Only its launcher's requested turns join the fleet. An open requested turn delays sibling results; a turn you type in an otherwise idle peer does not.
 
 Each child's response file is available when that child settles, including when the parent checks on it with `rimz subagents wait`. A child that ends a turn with its report while it still waits on something (a `rimz shell` or `rimz watch`, its own children) keeps that report: a result-file child's file is taken once, as it stands when the work ends, and a final-message child's response file holds the report, then whatever the child said when it resumed work, even after a cache keepalive rather than a wake. The parent does not need to poll for a report: once every child it launched has settled or is held on a provider limit, RimZ parks one message for its next turn boundary:
 
@@ -151,7 +151,7 @@ rimz agents stop @calm-fox
 
 Stopping a parent, with `rimz agents stop` or `rimz teams stop`, stops its live children first. A parent that ends any other way takes its children with it: each child watches its parent and cancels itself when the parent's session ends, and the room sweeps up any child still running ten minutes after its parent ended. Either way the child's run reads `canceled`, with `its parent agent ended` beside it in the report, `rimz subagents list`, and `rimz subagents wait`.
 
-For work that must outlive its launcher, use a [detached peer run](../reference/cli/agents.md#supervised-runs--p): `rimz agents <spec> "<prompt>" --stay false --detach`.
+For work that must outlive its launcher without reporting back, use a [no-report peer run](../reference/cli/agents.md#supervised-runs--p): `rimz agents <spec> "<prompt>" --stay false --report=false`.
 
 A child launched with `--keep` holds its pane after it finishes, for you to read, until its parent ends. Press Ctrl-C in the held pane to close it sooner without declining the answer. While the provider is running, Ctrl-C remains the provider's own interrupt.
 
@@ -167,7 +167,7 @@ That keeps delegation one level deep. A parent's children are the whole family, 
 
 - **A provider's own subagent is right for a quick lookup you never need to see.** It is fast, runs inside the parent's process, and costs no pane.
 - **`rimz subagents` is right for a bounded task you want visible or durable.** Reach for it when the task should run on another provider, needs a deadline, might stop to ask you something, or produces a result worth keeping after the turn.
-- **`rimz agents -p` from an agent is right when the child needs a control `subagents` leaves out.** A separate worktree, `--stdin`, `--verify`, and `--retries` are there ([scripting](./scripting.md)). The result is an independent peer with its own top-level card, joined with `rimz agents wait`, and it counts toward the launch chain, which stops at three successive agent-started launches by default ([`max-chain-length`](./configuration.md#agent-launch-chains)). A background peer left unjoined still comes back in the parent's report. To replace your own session rather than delegate, use `rimz agents molt`: it keeps the generation and is unavailable to subagents.
+- **`rimz agents -p` from an agent is right when the child needs a control `subagents` leaves out.** A separate worktree, `--stdin`, `--verify`, and `--retries` are there ([scripting](./scripting.md)). The result is an independent peer with its own top-level card, joined with `rimz agents wait`, and it counts toward the launch chain, which stops at three successive agent-started launches by default ([`max-chain-length`](./configuration.md#agent-launch-chains)). A `--stay false` background peer left unjoined comes back in the parent's report unless `--report=false` drops it. To replace your own session rather than delegate, use `rimz agents molt`: it keeps the generation and is unavailable to subagents.
 - **A [team](./teams.md) is right when the work needs rounds.** A child answers once and is finished; team members keep their windows open and talk back and forth.
 - **[`rimz message`](./messaging.md) is right when the task belongs to an agent already running.** It hands the work over without starting a fresh turn.
 
