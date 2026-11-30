@@ -131,6 +131,10 @@ fn warm_fetch_sidecar_stats_depend_on_unheld_agents_not_frozen_fleet_size() {
                         step: 0,
                         wake_error: None,
                         reclaimed_bytes: 0,
+                        stage: rimz::store::hibernate::Stage::Swap,
+                        unloaded_at: None,
+                        wrapper_pid: None,
+                        wrapper_start: None,
                     },
                 )
                 .unwrap();

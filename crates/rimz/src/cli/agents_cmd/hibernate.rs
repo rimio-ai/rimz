@@ -1,7 +1,39 @@
-//! Hidden hibernation helper; the domain owns the decision and freeze transaction.
+//! Public `rimz agents hibernate` command and hidden idle-producer helper.
 
-use anyhow::{Context, Result};
-use rimz::harness::hibernate::{self, HibernateHelperRequest};
+use std::io::Write as _;
+
+use anyhow::{Context, Result, bail};
+use clap::Args;
+use rimz::harness::hibernate::{
+    self, EnteredStage, HibernateHelperRequest, HibernateOutcome, HibernateTarget, RequestedStage,
+};
+use rimz::sidebar::produce::hosting::{Hosting, read_hosting};
+
+use super::GlobalFlags;
+use crate::cli::render;
+
+#[derive(Debug, Args)]
+pub(super) struct HibernateArgs {
+    /// Agent to hibernate: @handle, @handle#lane, pet name, or pane id (tmux:%12).
+    #[arg(
+        value_name = "TARGET",
+        required_unless_present = "request",
+        conflicts_with = "request",
+        add = clap_complete::ArgValueCandidates::new(crate::cli::complete::agent_refs)
+    )]
+    pub(super) reference: Option<String>,
+    /// Stop the provider and hold the pane until the agent wakes.
+    #[arg(long, conflicts_with = "request")]
+    pub(super) unload: bool,
+    /// Hidden helper payload spawned by the idle producer.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "JSON",
+        value_parser = super::parse_helper_request::<HibernateHelperRequest>
+    )]
+    pub(super) request: Option<HibernateHelperRequest>,
+}
 
 pub(super) fn wake(request: hibernate::WakeHelperRequest) -> Result<()> {
     let ctx = super::Ctx::for_workspace(request.workspace_id.clone(), Some(request.pane_id.mux()))?;
@@ -14,6 +46,131 @@ pub(super) fn wake(request: hibernate::WakeHelperRequest) -> Result<()> {
     )
     .context("waking hibernating agent")?;
     Ok(())
+}
+
+pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()> {
+    if let Some(request) = args.request {
+        return run(request);
+    }
+    let reference = args
+        .reference
+        .as_deref()
+        .context("missing target agent reference")?;
+    let ctx = super::Ctx::open(globals)?;
+    let snapshot = ctx.fold_agent_context(ctx.alive_snapshot()?);
+    let agent = crate::cli::resolve_agent_one(
+        &ctx.store,
+        &snapshot,
+        reference,
+        None,
+        &ctx.address_context(),
+    )?
+    .clone();
+    let peers = rimz::address::addressable_agents(&snapshot);
+    let handle = rimz::address::agent_handle(&agent, &peers, false);
+
+    let mut read = match read_hosting(&ctx.workspace, &ctx.store, globals.mux) {
+        Ok(read) => read,
+        Err(mut err) => {
+            render::room::print_notices(std::mem::take(&mut err.notices))?;
+            return Err(err.into());
+        }
+    };
+    render::room::print_notices(read.take_notices())?;
+    let Hosting::Pane {
+        pane_id,
+        session_name,
+    } = read.session_hosting(&agent.kind, &agent.agent_id)
+    else {
+        bail!("cannot hibernate {handle}: agent has no live pane");
+    };
+    let backend = rimz::mux::backend_for(pane_id.mux());
+    let root_pid = backend
+        .list_panes(rimz::mux::PaneListOptions {
+            session_name: Some(session_name.clone()),
+            consistency: rimz::mux::PaneReadConsistency::RequireAuthoritative,
+            ..Default::default()
+        })
+        .ok()
+        .and_then(|listing| {
+            listing
+                .panes
+                .into_iter()
+                .find(|pane| pane.pane_id == pane_id)
+                .and_then(|pane| pane.pane_pid)
+        })
+        .unwrap_or(0);
+    let focused = pane_is_focused(backend.as_ref(), &session_name, &pane_id);
+    let config = crate::cli::machine_config();
+    let stage = if args.unload {
+        RequestedStage::Unload
+    } else {
+        RequestedStage::Auto
+    };
+    let target = HibernateTarget {
+        agent: &agent,
+        pane_id: &pane_id,
+        root_pid,
+        focused,
+        project_root: &ctx.workspace.project_root,
+        label: &handle,
+    };
+    let outcome = hibernate::hibernate_agent(&ctx.store, &target, &config, stage, false, || {
+        let _ = rimz::harness::hook_drain::drain_through(
+            &ctx.store,
+            0,
+            None,
+            std::time::Duration::from_secs(5),
+        );
+        let fresh = ctx.store.runtime_projection(rimz::RuntimeScope::Audit)?;
+        let Some(fresh_agent) =
+            rimz::store::snapshot::find_agent(&fresh.agents, agent.kind.as_str(), &agent.agent_id)
+        else {
+            return Ok(None);
+        };
+        let fresh_focused = pane_is_focused(backend.as_ref(), &session_name, &pane_id);
+        Ok(Some((fresh_agent.clone(), fresh_focused)))
+    })
+    .with_context(|| format!("hibernating {handle}"))?;
+
+    match outcome {
+        HibernateOutcome::Entered(EnteredStage::Swap { reclaimed_bytes }) => {
+            writeln!(
+                render::out(),
+                "{handle}: hibernated (swap, {} reclaimed)",
+                render::fmt_bytes(reclaimed_bytes)
+            )?;
+            Ok(())
+        }
+        HibernateOutcome::Entered(EnteredStage::Unloaded { reclaimed_bytes }) => {
+            writeln!(
+                render::out(),
+                "{handle}: hibernated (unloaded, {} reclaimed)",
+                render::fmt_bytes(reclaimed_bytes)
+            )?;
+            Ok(())
+        }
+        HibernateOutcome::Refused(hold) => {
+            bail!("cannot hibernate {handle}: {}", hold.reason());
+        }
+    }
+}
+
+fn pane_is_focused(
+    backend: &dyn rimz::mux::MuxBackend,
+    session_name: &str,
+    pane_id: &rimz::ids::PaneId,
+) -> bool {
+    backend
+        .client_view(rimz::mux::ClientFocusOptions {
+            session_name: Some(session_name.to_owned()),
+            command_timeout: Some(std::time::Duration::from_millis(250)),
+        })
+        .ok()
+        .is_some_and(|view| {
+            view.viewed_panes.contains(pane_id)
+                || view.clients.iter().any(|client| &client.pane_id == pane_id)
+        })
 }
 
 pub(super) fn run(request: HibernateHelperRequest) -> Result<()> {
@@ -31,4 +188,73 @@ pub(super) fn run(request: HibernateHelperRequest) -> Result<()> {
         reader.read(ctx.store.paths())
     })
     .context("hibernating idle agent")
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use crate::cli::agents_cmd::AgentsSubcmd;
+    use crate::cli::{Cli, Subcmd};
+
+    #[test]
+    fn hibernate_cli_parses_public_target_unload_flag_and_hidden_helper_request() {
+        let cli = Cli::try_parse_from(["rimz", "agents", "hibernate", "@otter"]).unwrap();
+        let Subcmd::Agents(agents) = cli.subcommand.unwrap() else {
+            panic!("expected agents");
+        };
+        let Some(AgentsSubcmd::Hibernate(args)) = agents.command else {
+            panic!("expected hibernate");
+        };
+        assert_eq!(args.reference.as_deref(), Some("@otter"));
+        assert!(!args.unload);
+        assert!(args.request.is_none());
+
+        let cli =
+            Cli::try_parse_from(["rimz", "agents", "hibernate", "@otter", "--unload"]).unwrap();
+        let Subcmd::Agents(agents) = cli.subcommand.unwrap() else {
+            panic!("expected agents");
+        };
+        let Some(AgentsSubcmd::Hibernate(args)) = agents.command else {
+            panic!("expected hibernate");
+        };
+        assert_eq!(args.reference.as_deref(), Some("@otter"));
+        assert!(args.unload);
+        assert!(args.request.is_none());
+
+        let payload = serde_json::json!({
+            "workspace_id": "ws_test",
+            "kind": "claude",
+            "agent_id": "sess-1",
+            "pane_id": "tmux:%1",
+            "label": "@otter",
+            "root_pid": 42,
+            "idle_secs": 600
+        })
+        .to_string();
+        let cli =
+            Cli::try_parse_from(["rimz", "agents", "hibernate", "--request", &payload]).unwrap();
+        let Subcmd::Agents(agents) = cli.subcommand.unwrap() else {
+            panic!("expected agents");
+        };
+        let Some(AgentsSubcmd::Hibernate(args)) = agents.command else {
+            panic!("expected hibernate");
+        };
+        assert!(args.reference.is_none());
+        assert!(!args.unload);
+        assert_eq!(args.request.unwrap().agent_id.as_str(), "sess-1");
+
+        assert!(Cli::try_parse_from(["rimz", "agents", "hibernate"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "rimz",
+                "agents",
+                "hibernate",
+                "@otter",
+                "--request",
+                &payload
+            ])
+            .is_err()
+        );
+    }
 }

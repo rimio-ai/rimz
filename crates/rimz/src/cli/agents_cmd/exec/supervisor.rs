@@ -16,6 +16,8 @@ use std::sync::mpsc;
 const PARK_VERSION: u32 = 2;
 const CARD_EVIDENCE_POLL: Duration = Duration::from_millis(250);
 const DRAINER_LEASE_POLL: Duration = Duration::from_millis(200);
+#[cfg(unix)]
+const UNLOAD_HOOK_DRAIN_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) fn drainer_lease(
     workspace: &rimz::ResolvedWorkspace,
@@ -56,7 +58,85 @@ struct ParkState {
     bind_guard: Option<BindGuardHandoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_relay: Option<HostRelayHandoff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    control_sock: Option<ControlSockHandoff>,
     workspace: rimz::ResolvedWorkspace,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ControlSockHandoff {
+    fd: i32,
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+pub(super) struct ControlSocket {
+    sock: std::os::unix::net::UnixDatagram,
+    path: PathBuf,
+    handed_off: bool,
+}
+
+#[cfg(unix)]
+impl ControlSocket {
+    pub(super) fn bind(
+        runtime: &rimz::RuntimePaths,
+        pane: &rimz::ids::PaneId,
+    ) -> std::io::Result<Self> {
+        let (sock, path) = rimz::harness::hibernate::bind_wrapper_control_socket(runtime, pane)?;
+        Ok(Self {
+            sock,
+            path,
+            handed_off: false,
+        })
+    }
+
+    pub(super) fn socket(&self) -> &std::os::unix::net::UnixDatagram {
+        &self.sock
+    }
+
+    fn prepare_handoff(&mut self) -> std::io::Result<(i32, PathBuf)> {
+        use std::os::fd::AsRawFd as _;
+
+        nix::fcntl::fcntl(
+            &self.sock,
+            nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()),
+        )
+        .map_err(std::io::Error::from)?;
+        self.handed_off = true;
+        Ok((self.sock.as_raw_fd(), self.path.clone()))
+    }
+
+    pub(super) fn cancel_handoff(&mut self) {
+        self.handed_off = false;
+    }
+
+    pub(super) fn defuse_unlink(&mut self) {
+        self.handed_off = true;
+    }
+
+    pub(super) fn handover(inherited_fd: i32, path: PathBuf) -> std::io::Result<Self> {
+        use std::os::unix::net::UnixDatagram;
+
+        let owned = rimz::child_process::adopt_inherited_fd(inherited_fd).inspect_err(|_| {
+            let _ = nix::unistd::close(inherited_fd);
+        })?;
+        let sock = UnixDatagram::from(owned);
+        sock.set_nonblocking(true)?;
+        Ok(Self {
+            sock,
+            path,
+            handed_off: false,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ControlSocket {
+    fn drop(&mut self) {
+        if !self.handed_off {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -274,6 +354,7 @@ impl ParkState {
             drainer_lease_fd: None,
             bind_guard: None,
             host_relay: None,
+            control_sock: None,
             workspace: workspace.clone(),
         }
     }
@@ -300,6 +381,10 @@ impl ParkState {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "park transfers each independent wrapper resource across the same-PID image handoff"
+)]
 pub(super) fn park(
     startup: ParkStartup<'_>,
     path: &Path,
@@ -307,6 +392,7 @@ pub(super) fn park(
     drainer_lease: Option<rimz::harness::hook_drain::DrainerLease>,
     bind_guard: Option<rimz::sandbox::BindGuard>,
     #[cfg(unix)] host_relay: Option<(rimz::sandbox::relay::HostRelayListener, String)>,
+    #[cfg(unix)] control_sock: Option<ControlSocket>,
     workspace: &rimz::ResolvedWorkspace,
 ) -> Result<ParkExit> {
     #[cfg(unix)]
@@ -320,6 +406,7 @@ pub(super) fn park(
         let mut state = state;
         let mut bind_guard = bind_guard;
         let mut host_relay = host_relay;
+        let mut control_sock = control_sock;
         let handoff = (|| -> Result<()> {
             state.drainer_lease_fd = drainer_lease
                 .as_ref()
@@ -341,6 +428,10 @@ pub(super) fn park(
                     context_json: context_json.clone(),
                 });
             }
+            if let Some(sock) = control_sock.as_mut() {
+                let (fd, path) = sock.prepare_handoff()?;
+                state.control_sock = Some(ControlSockHandoff { fd, path });
+            }
             rimz::disk::atomic::write_temp_then_rename_cache(path, &state)
                 .with_context(|| format!("writing park state {}", path.display()))?;
             let _signal_mask = rimz::child_process::CleanupSignalMask::block()?;
@@ -360,9 +451,13 @@ pub(super) fn park(
         if let Some((listener, _)) = host_relay.as_mut() {
             listener.cancel_handoff();
         }
+        if let Some(sock) = control_sock.as_mut() {
+            sock.cancel_handoff();
+        }
         drop(drainer_lease);
         drop(bind_guard);
         drop(host_relay);
+        drop(control_sock);
         if let Err(error) = handoff {
             let _ = writeln!(crate::cli::render::err(), "rimz: {error:#}");
         }
@@ -381,7 +476,7 @@ pub(super) fn park(
         let _drainer_lease = drainer_lease;
         let _bind_guard = bind_guard;
         let _ = guarded_entries;
-        run_loop(state, ProviderChild::Spawned(child), workspace)
+        run_loop(state, ProviderChild::Spawned(child), workspace, None)
     }
 }
 
@@ -403,7 +498,8 @@ pub(super) fn run(path: &Path) -> Result<(ParkExit, rimz::ResolvedWorkspace)> {
         install_cleanup_signal_handlers()?;
         install_interrupt_signal_handler()?;
         let pid = state.provider_pid;
-        run_loop(state, ProviderChild::Retained(pid), &workspace).map(|exit| (exit, workspace))
+        run_loop(state, ProviderChild::Retained(pid), &workspace, Some(&path))
+            .map(|exit| (exit, workspace))
     })();
     if let Err(error) = &exit {
         fail_handoff(&path, error);
@@ -442,6 +538,9 @@ pub(super) fn fail_handoff(path: &Path, error: &anyhow::Error) {
         fail_run(&state.request, &state.workspace.project_root, error);
         if let Some(relay) = state.host_relay {
             let _ = std::fs::remove_file(relay.path);
+        }
+        if let Some(control) = state.control_sock {
+            let _ = std::fs::remove_file(control.path);
         }
         let _ = std::fs::remove_file(path);
         Ok(())
@@ -493,6 +592,67 @@ impl ProviderChild {
             Self::Retained(pid) => rimz::child_process::SupervisedChild::adopt_pid(pid, wake),
         }
     }
+
+    #[cfg(unix)]
+    fn pid(&self) -> u32 {
+        match self {
+            Self::Spawned(child) => child.id(),
+            Self::Retained(pid) => *pid,
+        }
+    }
+
+    #[cfg(unix)]
+    fn try_wait_unix(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
+        use std::os::unix::process::ExitStatusExt as _;
+
+        match self {
+            Self::Spawned(child) => loop {
+                match child.try_wait() {
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    result => return result,
+                }
+            },
+            Self::Retained(pid) => loop {
+                match waitpid(Pid::from_raw(*pid as i32), Some(WaitPidFlag::WNOHANG)) {
+                    Ok(WaitStatus::Exited(_, code)) => {
+                        return Ok(Some(ExitStatus::from_raw(code << 8)));
+                    }
+                    Ok(WaitStatus::Signaled(_, signal, core_dumped)) => {
+                        return Ok(Some(ExitStatus::from_raw(
+                            signal as i32 | if core_dumped { 0x80 } else { 0 },
+                        )));
+                    }
+                    Ok(_) => return Ok(None),
+                    Err(nix::errno::Errno::EINTR) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            },
+        }
+    }
+
+    #[cfg(unix)]
+    fn signal_term_unix(&self) {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        let pid = self.pid();
+        if let Some(scope) = rimz::proc::cgroup::scope_of(pid)
+            && let Err(error) = rimz::proc::cgroup::thaw(&scope)
+        {
+            tracing::warn!(pid, %error, "could not thaw supervised child before SIGTERM");
+        }
+        let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
+    }
+
+    #[cfg(unix)]
+    fn signal_kill_unix(&self) {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        let _ = kill(Pid::from_raw(self.pid() as i32), Signal::SIGKILL);
+    }
 }
 
 #[cfg(unix)]
@@ -539,6 +699,7 @@ fn terminate_child(child: ProviderChild) -> ExecOutcome {
         abrupt: true,
         parent_ended: false,
         parent_watchdog: None,
+        unloaded: None,
     }
 }
 
@@ -546,6 +707,7 @@ fn run_loop(
     mut state: ParkState,
     mut child: ProviderChild,
     workspace: &rimz::ResolvedWorkspace,
+    park_state_path: Option<&Path>,
 ) -> Result<ParkExit> {
     let paths = rimz::StatePaths::for_project_root(&workspace.project_root)?;
     let runtime = rimz::RuntimePaths::for_state(&paths)?;
@@ -575,6 +737,14 @@ fn run_loop(
         }
         None => None,
     };
+    #[cfg(unix)]
+    let control_sock = state.control_sock.take().and_then(|handoff| {
+        ControlSocket::handover(handoff.fd, handoff.path)
+            .inspect_err(|error| tracing::debug!(%error, "control socket handover failed"))
+            .ok()
+    });
+    #[cfg(unix)]
+    let own_pane = rimz::mux::ambient_pane_id();
     let mut drainer_lease = rimz::harness::hook_drain::DrainerLease::handover(
         state.drainer_lease_fd.take(),
         || {
@@ -624,7 +794,7 @@ fn run_loop(
             let workspace_id = workspace.workspace_id.clone();
             rimz::harness::parent_watch::ParentWatchdog::from_seed(
                 seed,
-                paths,
+                paths.clone(),
                 move |seed, pane_strikes| duty::confirm(&workspace_id, seed, pane_strikes),
             )
             .start()
@@ -641,7 +811,20 @@ fn run_loop(
         .or_else(|| request.identity.name.clone());
     let mut drainer_outage = Tracker::new(&runtime, request.kind.clone(), drainer_name.clone());
     let program = state.provider.program.to_string_lossy();
+    let mut current_provider_pid = state.provider_pid;
     let (outcome, terminal_grace, startup_deaths) = loop {
+        #[cfg(unix)]
+        let unload_watch = control_sock
+            .as_ref()
+            .zip(own_pane.as_ref())
+            .map(|(sock, pane)| UnloadWatch {
+                paths: &paths,
+                pane_id: pane,
+                provider_pid: current_provider_pid,
+                control_sock: sock.socket(),
+            });
+        #[cfg(not(unix))]
+        let unload_watch: Option<UnloadWatch<'_>> = None;
         let mut outcome = supervise_child(
             child,
             run_paths.as_ref(),
@@ -660,6 +843,7 @@ fn run_loop(
             .with_follow_up_message(request.follow_up_message.clone()),
             parent_watchdog.take(),
             &mut drainer_lease,
+            unload_watch,
             |started, finished, outcome| {
                 if let Some(transition) = drainer_outage.observe(
                     started,
@@ -671,6 +855,119 @@ fn run_loop(
             },
         )
         .context("supervising agent process")?;
+        #[cfg(unix)]
+        if let Some((entry, provider_rss)) = outcome.unloaded.take() {
+            // Unload stops the provider intentionally; branch off before startup
+            // retry and normal exit settlement, drain hooks while the drainer
+            // lease is still held, publish Stage::Unloaded, and re-exec thin.
+            if let Ok(Some(store)) = crate::cli::open_existing_store(workspace) {
+                if let Some(delay_ms) = std::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_DRAIN_DELAY_MS")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                if let Err(error) = rimz::harness::hook_drain::drain_through(
+                    &store,
+                    0,
+                    None,
+                    UNLOAD_HOOK_DRAIN_WAIT,
+                ) {
+                    tracing::debug!(%error, "could not drain hooks during hibernate unload");
+                }
+                let owner = rimz::store::runtime::current_process_owner(
+                    rimz::pane::RuntimeOwnerKind::Agent,
+                    entry.agent_id.as_str(),
+                );
+                let login = store
+                    .audit_rows()
+                    .ok()
+                    .and_then(|rows| {
+                        rows.find(&entry.kind, &entry.agent_id)
+                            .and_then(|row| row.login.clone())
+                    })
+                    .unwrap_or_default();
+                let launch_id = request
+                    .identity
+                    .launch_id
+                    .as_deref()
+                    .map(AgentSessionId::from);
+                if let Err(error) = store.attach_agent_pane(
+                    &entry.kind,
+                    &entry.agent_id,
+                    launch_id.as_ref(),
+                    &login,
+                    &workspace.session_name,
+                    &entry.pane_id,
+                    owner,
+                    None,
+                    Some(state.isolation),
+                    Some(&rimz::agents::LaunchParams {
+                        epoch: request.identity.params.epoch,
+                        ..rimz::agents::LaunchParams::default()
+                    }),
+                ) {
+                    tracing::debug!(%error, "could not attach wrapper ownership during unload");
+                }
+            }
+            if let Err(error) = rimz::lsp::registry::release_lease(
+                &state.cwd,
+                request.identity.launch_id.as_deref(),
+                std::process::id(),
+            ) {
+                tracing::debug!(%error, "language-server lease release failed during unload");
+            }
+            provider_terminal.restore();
+            let unloaded_at = jiff::Timestamp::now();
+            let reclaimed_bytes = entry.reclaimed_bytes.saturating_add(provider_rss);
+            let pid = std::process::id();
+            let published = rimz::store::hibernate::Entry {
+                stage: rimz::store::hibernate::Stage::Unloaded,
+                unloaded_at: Some(unloaded_at),
+                reclaimed_bytes,
+                wake_error: None,
+                wrapper_pid: Some(pid),
+                wrapper_start: rimz::proc::process_start_token(pid),
+                ..entry.clone()
+            };
+            if !rimz::harness::hibernate::publish_unloaded_if_unloading(&paths, published)
+                .context("publishing unloaded stage under hibernate.lock")?
+            {
+                break (outcome, Duration::ZERO, None);
+            }
+            drop(drainer_lease);
+            drop(bind_guard);
+            drop(_host_relay);
+            if let Some(park_path) = park_state_path {
+                let _ = std::fs::remove_file(park_path);
+            }
+            let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+                workspace_id: workspace.workspace_id.clone(),
+                session_name: workspace.session_name.clone(),
+                project_root: workspace.project_root.clone(),
+                kind: entry.kind.clone(),
+                agent_id: entry.agent_id.clone(),
+                launch_id: request
+                    .identity
+                    .launch_id
+                    .as_deref()
+                    .map(AgentSessionId::from),
+                name: launch_identity
+                    .map(|identity| identity.name.clone())
+                    .or_else(|| request.identity.name.clone()),
+                epoch: request.identity.params.epoch,
+                cwd: Some(state.cwd.clone()),
+                entered_worktree: state.entered_worktree.clone(),
+                close_pane_on_exit: request.close_pane_on_exit,
+                attach_on_start: false,
+                wake_error: None,
+                frozen_at: Some(entry.frozen_at),
+                unloaded_at: Some(unloaded_at),
+                reclaimed_bytes,
+            };
+            return reexec_hold_unloaded(&runtime, &hold_request, &state.cwd, control_sock)
+                .map(|never| match never {});
+        }
         let provider_interrupted = interrupt_signal_flag().swap(false, Ordering::SeqCst);
         let startup = spawned_at.elapsed();
         let exit_code = outcome.status.code();
@@ -861,6 +1158,7 @@ fn run_loop(
         }
         match spawned {
             Ok(next) => {
+                current_provider_pid = next.id();
                 if let Some(context) = run_paths.as_ref() {
                     record_provider_process_paths(context, next.id());
                 }
@@ -1274,46 +1572,158 @@ pub(super) struct ExecOutcome {
     pub(super) abrupt: bool,
     pub(super) parent_ended: bool,
     pub(super) parent_watchdog: Option<rimz::harness::parent_watch::ParentWatch>,
+    pub(super) unloaded: Option<(rimz::store::hibernate::Entry, u64)>,
 }
 
+struct UnloadWatch<'a> {
+    #[cfg(unix)]
+    paths: &'a rimz::StatePaths,
+    #[cfg(unix)]
+    pane_id: &'a rimz::ids::PaneId,
+    #[cfg(unix)]
+    provider_pid: u32,
+    #[cfg(unix)]
+    control_sock: &'a std::os::unix::net::UnixDatagram,
+    #[cfg(not(unix))]
+    _marker: std::marker::PhantomData<&'a ()>,
+}
+
+#[cfg(unix)]
+struct SignalPipeGuard {
+    ids: Vec<signal_hook::SigId>,
+}
+
+#[cfg(unix)]
+impl SignalPipeGuard {
+    fn register(signals: &[i32], tx: std::os::unix::net::UnixStream) -> std::io::Result<Self> {
+        let mut ids = Vec::with_capacity(signals.len());
+        for &signal in signals {
+            let id = signal_hook::low_level::pipe::register(signal, tx.try_clone()?)?;
+            ids.push(id);
+        }
+        Ok(Self { ids })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SignalPipeGuard {
+    fn drop(&mut self) {
+        for id in self.ids.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn drain_unix_stream(stream: &mut std::os::unix::net::UnixStream) {
+    use std::io::Read as _;
+
+    let mut buf = [0u8; 64];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn drain_control_sock(sock: &std::os::unix::net::UnixDatagram) -> bool {
+    let mut nudged = false;
+    let mut buf = [0u8; 64];
+    while sock.recv(&mut buf).is_ok() {
+        nudged = true;
+    }
+    nudged
+}
+
+#[cfg(unix)]
+fn poll_supervisor_wake(
+    wake_rx: &std::os::unix::net::UnixStream,
+    control_sock: Option<&std::os::unix::net::UnixDatagram>,
+    deadline: Option<Instant>,
+) {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd as _;
+
+    let timeout = match deadline {
+        Some(deadline) => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            PollTimeout::try_from(remaining).unwrap_or(PollTimeout::MAX)
+        }
+        None => PollTimeout::NONE,
+    };
+    let mut fds = Vec::with_capacity(2);
+    fds.push(PollFd::new(wake_rx.as_fd(), PollFlags::POLLIN));
+    if let Some(sock) = control_sock {
+        fds.push(PollFd::new(sock.as_fd(), PollFlags::POLLIN));
+    }
+    match poll(&mut fds, timeout) {
+        Ok(_) | Err(nix::errno::Errno::EINTR) => {}
+        Err(_) => std::thread::sleep(Duration::from_millis(25)),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "supervise_child wires each independent lifecycle wake source into one wait loop"
+)]
 fn supervise_child(
-    child: ProviderChild,
+    #[cfg_attr(not(unix), allow(unused_mut))] mut child: ProviderChild,
     run_monitor: Option<&RunPaths>,
     session_name: &str,
     mut monitor_state: RunMonitor,
     parent_watchdog: Option<rimz::harness::parent_watch::ParentWatch>,
     drainer_lease: &mut Option<rimz::harness::hook_drain::DrainerLease>,
+    unload_watch: Option<UnloadWatch<'_>>,
     mut observe_lease: impl FnMut(Instant, Instant, Result<LeaseRefresh, HookDrainErr>),
 ) -> Result<ExecOutcome> {
     #[cfg(unix)]
-    let signal_mask = rimz::child_process::CleanupSignalMask::block()?;
-    let (wake_tx, wake_rx) = mpsc::channel();
-    let mut child = child.adopt(wake_tx.clone());
-    #[cfg(unix)]
-    let cleanup_signals = {
-        use signal_hook::consts::signal::{SIGHUP, SIGTERM};
-        vec![SIGHUP, SIGTERM]
-    };
-    #[cfg(not(unix))]
-    let cleanup_signals = Vec::new();
-    rimz::child_process::register_signal_wake(cleanup_signals, move |_| {
-        let _ = wake_tx.send(());
-    })
-    .context("registering cleanup signal wakeups")?;
-    #[cfg(unix)]
-    {
+    let (mut wake_rx, _sig_pipe) = {
+        use signal_hook::consts::signal::{SIGCHLD, SIGHUP, SIGTERM};
+        use std::os::unix::net::UnixStream;
+
+        let signal_mask = rimz::child_process::CleanupSignalMask::block()?;
+        let (wake_rx, wake_tx) = UnixStream::pair().context("creating supervisor wake pipe")?;
+        wake_rx.set_nonblocking(true)?;
+        wake_tx.set_nonblocking(true)?;
+        let sig_pipe = SignalPipeGuard::register(&[SIGHUP, SIGTERM, SIGCHLD], wake_tx)
+            .context("registering supervisor signal pipe")?;
         drop(signal_mask);
         rimz::child_process::CleanupSignalMask::unblock()?;
-    }
+        (wake_rx, sig_pipe)
+    };
+    #[cfg(not(unix))]
+    let (mut child, wake_rx) = {
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let child = child.adopt(wake_tx.clone());
+        rimz::child_process::register_signal_wake(Vec::new(), move |_| {
+            let _ = wake_tx.send(());
+        })
+        .context("registering cleanup signal wakeups")?;
+        (child, wake_rx)
+    };
 
     let mut signal_seen_at = cleanup_signal_received().then(Instant::now);
     let mut term_sent_at: Option<Instant> = None;
     let mut kill_sent = false;
     let mut run_completed = false;
     let mut parent_ended = false;
+    let mut unloading: Option<(rimz::store::hibernate::Entry, u64)> = None;
     let mut next_run_check = Instant::now();
     let mut next_lease_check = Instant::now();
     loop {
+        // Drain self-pipe and control socket before inspecting child/signal state so any
+        // arrival after this drain stays readable for the poll at the bottom of the loop.
+        #[cfg(unix)]
+        drain_unix_stream(&mut wake_rx);
+        #[cfg(unix)]
+        let ctrl_nudged = unload_watch
+            .as_ref()
+            .is_some_and(|watch| drain_control_sock(watch.control_sock));
+
         let now = Instant::now();
         if let Some(lease) = drainer_lease.as_mut()
             && now >= next_lease_check
@@ -1324,7 +1734,11 @@ fn supervise_child(
         }
         // Reconnection and runtime publication may block; later decisions need a fresh clock.
         let now = Instant::now();
-        match child.try_wait() {
+        #[cfg(unix)]
+        let wait_result = child.try_wait_unix();
+        #[cfg(not(unix))]
+        let wait_result = child.try_wait();
+        match wait_result {
             Ok(Some(status)) => {
                 return Ok(ExecOutcome {
                     status,
@@ -1334,12 +1748,33 @@ fn supervise_child(
                         || cleanup_signal_received(),
                     parent_ended,
                     parent_watchdog,
+                    unloaded: unloading,
                 });
             }
             Ok(None) => {}
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) => return Err(err).context("waiting for agent process"),
         }
+
+        #[cfg(unix)]
+        if unloading.is_none()
+            && ctrl_nudged
+            && let Some(watch) = unload_watch.as_ref()
+            && let Some(entry) =
+                rimz::store::hibernate::read(watch.paths)
+                    .into_iter()
+                    .find(|entry| {
+                        &entry.pane_id == watch.pane_id
+                            && entry.stage() == rimz::store::hibernate::Stage::Unloading
+                    })
+        {
+            let provider_rss = rimz::harness::hibernate::process_tree_rss_bytes(watch.provider_pid);
+            unloading = Some((entry, provider_rss));
+            child.signal_term_unix();
+            term_sent_at = Some(now);
+        }
+        #[cfg(not(unix))]
+        let _ = (&unload_watch, &mut unloading);
 
         if !parent_ended
             && parent_watchdog
@@ -1361,6 +1796,9 @@ fn supervise_child(
                     "could not cancel subagent run after parent exit",
                 );
             }
+            #[cfg(unix)]
+            child.signal_term_unix();
+            #[cfg(not(unix))]
             child.signal_term();
             term_sent_at = Some(now);
         }
@@ -1387,6 +1825,9 @@ fn supervise_child(
             });
             if completed {
                 run_completed = true;
+                #[cfg(unix)]
+                child.signal_term_unix();
+                #[cfg(not(unix))]
                 child.signal_term();
                 term_sent_at = Some(now);
             }
@@ -1395,6 +1836,9 @@ fn supervise_child(
         if cleanup_signal_received() {
             let first_seen = *signal_seen_at.get_or_insert(now);
             if term_sent_at.is_none() && now.duration_since(first_seen) >= CHILD_SIGNAL_GRACE {
+                #[cfg(unix)]
+                child.signal_term_unix();
+                #[cfg(not(unix))]
                 child.signal_term();
                 term_sent_at = Some(now);
             }
@@ -1403,6 +1847,9 @@ fn supervise_child(
             && !kill_sent
             && now.duration_since(sent_at) >= CHILD_SIGNAL_GRACE
         {
+            #[cfg(unix)]
+            child.signal_kill_unix();
+            #[cfg(not(unix))]
             child.signal_kill();
             kill_sent = true;
         }
@@ -1420,6 +1867,13 @@ fn supervise_child(
         .into_iter()
         .flatten()
         .min();
+        #[cfg(unix)]
+        poll_supervisor_wake(
+            &wake_rx,
+            unload_watch.as_ref().map(|watch| watch.control_sock),
+            deadline,
+        );
+        #[cfg(not(unix))]
         rimz::child_process::wait_wake(&wake_rx, deadline);
     }
 }
@@ -1453,6 +1907,190 @@ fn startup_relaunch_at(
             };
         }
         sleep(poll);
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn reexec_hold_unloaded(
+    runtime: &rimz::RuntimePaths,
+    request: &rimz::harness::launch::HoldUnloadedRequest,
+    cwd: &Path,
+    mut control_sock: Option<ControlSocket>,
+) -> Result<std::convert::Infallible> {
+    use std::os::unix::process::CommandExt as _;
+
+    let binary = rimz::reload::current_reexec_target().unwrap_or_else(rimz::proc::rimz_exe);
+    let mut argv = rimz::harness::launch::hold_unloaded_argv(&binary, runtime, request)
+        .context("encoding unloaded hold launch")?;
+    if let Some(sock) = control_sock.as_mut() {
+        let (fd, _) = sock
+            .prepare_handoff()
+            .context("preparing control socket handoff for unloaded hold")?;
+        argv.push("--control-sock-fd".to_owned());
+        argv.push(fd.to_string());
+    }
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]);
+    if cwd.is_dir() {
+        command.current_dir(cwd);
+    }
+    // Held across exec so a stop or pane close in the handoff stays pending
+    // until the hold image has registered its handlers and unblocks.
+    let _signal_mask = rimz::child_process::CleanupSignalMask::block()?;
+    if cleanup_signal_received() {
+        nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM)?;
+    }
+    let err = command.exec();
+    if let Some(sock) = control_sock.as_mut() {
+        sock.cancel_handoff();
+    }
+    Err(err).with_context(|| format!("entering unloaded hold image {}", argv[0]))
+}
+
+#[cfg(unix)]
+struct RawTtyGuard<'a> {
+    fd: std::os::fd::BorrowedFd<'a>,
+    saved: nix::sys::termios::Termios,
+}
+
+#[cfg(unix)]
+impl<'a> RawTtyGuard<'a> {
+    fn enter(fd: std::os::fd::BorrowedFd<'a>) -> Result<Self> {
+        use nix::sys::termios::{
+            ControlFlags, InputFlags, LocalFlags, SetArg, SpecialCharacterIndices, tcgetattr,
+            tcsetattr,
+        };
+
+        let saved = tcgetattr(fd).context("reading unloaded hold tty attributes")?;
+        let mut raw = saved.clone();
+        // Raw input with ISIG off so Ctrl-C / Ctrl-Z / Ctrl-D arrive as wake bytes.
+        raw.local_flags
+            .remove(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG | LocalFlags::IEXTEN);
+        raw.input_flags
+            .remove(InputFlags::IXON | InputFlags::ICRNL | InputFlags::INLCR | InputFlags::IGNCR);
+        raw.control_flags.insert(ControlFlags::CS8);
+        raw.control_chars[SpecialCharacterIndices::VMIN as usize] = 1;
+        raw.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
+        tcsetattr(fd, SetArg::TCSANOW, &raw).context("setting unloaded hold tty raw mode")?;
+        Ok(Self { fd, saved })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RawTtyGuard<'_> {
+    fn drop(&mut self) {
+        let _ =
+            nix::sys::termios::tcsetattr(self.fd, nix::sys::termios::SetArg::TCSANOW, &self.saved);
+    }
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HoldExit {
+    Resume,
+    Close,
+}
+
+#[cfg(unix)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hold_loop_with injects state, runtime, pane, session identity, socket, tty, signal pipe, and poll interval for tests"
+)]
+pub(super) fn hold_loop_with(
+    paths: &rimz::StatePaths,
+    _runtime: &rimz::RuntimePaths,
+    pane: &rimz::ids::PaneId,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    control_sock: &std::os::unix::net::UnixDatagram,
+    tty: Option<std::os::fd::BorrowedFd<'_>>,
+    signal_rx: std::os::fd::BorrowedFd<'_>,
+    poll_interval: Duration,
+) -> Result<HoldExit> {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd as _;
+
+    let _tty_guard = tty.map(RawTtyGuard::enter).transpose()?;
+    let timeout = PollTimeout::try_from(poll_interval).unwrap_or(PollTimeout::MAX);
+
+    loop {
+        let mut fds = Vec::with_capacity(3);
+        fds.push(PollFd::new(signal_rx, PollFlags::POLLIN));
+        fds.push(PollFd::new(control_sock.as_fd(), PollFlags::POLLIN));
+        if let Some(tty_fd) = tty {
+            fds.push(PollFd::new(tty_fd, PollFlags::POLLIN));
+        }
+
+        match poll(&mut fds, timeout) {
+            Ok(_) => {}
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(err) => return Err(err).context("polling unloaded hold"),
+        }
+
+        // Cleanup signals (SIGHUP / SIGTERM) always close without starting a provider.
+        if fds[0].revents().is_some_and(|flags| {
+            flags.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR)
+        }) {
+            return Ok(HoldExit::Close);
+        }
+
+        // Any keypress consumes all buffered input bytes, restores termios on exit,
+        // withdraws the unloaded entry, and resumes the provider.
+        if let (Some(tty_fd), Some(tty_poll)) = (tty, fds.get(2))
+            && let Some(revents) = tty_poll.revents()
+            && revents.intersects(PollFlags::POLLIN | PollFlags::POLLHUP)
+        {
+            if revents.contains(PollFlags::POLLHUP) && !revents.contains(PollFlags::POLLIN) {
+                return Ok(HoldExit::Close);
+            }
+            let mut got_bytes = false;
+            let mut buf = [0u8; 256];
+            loop {
+                match nix::unistd::read(tty_fd, &mut buf) {
+                    Ok(0) => {
+                        if !got_bytes {
+                            return Ok(HoldExit::Close);
+                        }
+                        break;
+                    }
+                    Ok(_) => {
+                        got_bytes = true;
+                        let mut more = [PollFd::new(tty_fd, PollFlags::POLLIN)];
+                        if !matches!(poll(&mut more, PollTimeout::ZERO), Ok(n) if n > 0) {
+                            break;
+                        }
+                    }
+                    Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR) => break,
+                    Err(_) => break,
+                }
+            }
+            if got_bytes {
+                rimz::harness::hibernate::clear_pane_closing(paths, pane);
+                let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
+                return Ok(HoldExit::Resume);
+            }
+        }
+
+        if fds[1]
+            .revents()
+            .is_some_and(|flags| flags.contains(PollFlags::POLLIN))
+        {
+            let mut buf = [0u8; 64];
+            while control_sock.recv(&mut buf).is_ok() {}
+        }
+
+        let still_unloaded = rimz::store::hibernate::read(paths).iter().any(|entry| {
+            &entry.kind == kind
+                && &entry.agent_id == agent_id
+                && &entry.pane_id == pane
+                && entry.stage() == rimz::store::hibernate::Stage::Unloaded
+        });
+        if !still_unloaded {
+            if rimz::harness::hibernate::is_pane_marked_closing(paths, pane) {
+                continue;
+            }
+            return Ok(HoldExit::Resume);
+        }
     }
 }
 

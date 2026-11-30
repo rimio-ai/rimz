@@ -31,6 +31,7 @@ fn held_session_refreshes_use_independent_checks_and_resume_on_thaw() {
         reclaimed_bytes: 0,
         step: 0,
         wake_error: None,
+        unloaded_at: None,
     };
     let mut a = root_agent("codex", "a", None);
     a.hibernation = Some(held.clone());

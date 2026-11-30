@@ -4,7 +4,603 @@
 use super::*;
 use crate::harness::assist_log::{Assist, AssistRecord};
 use crate::proc::cgroup::{self, CgroupErr, ReclaimReport};
-use crate::store::hibernate::Entry;
+use crate::store::hibernate::{Entry, Stage};
+
+/// Stage requested by a caller of [`hibernate_agent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestedStage {
+    /// Enter the first stage the host admits (swap if admitted, else unload).
+    Auto,
+    /// Enter the unloaded stage directly, thawing first if swap-frozen.
+    Unload,
+}
+
+/// Stage entered by a successful [`hibernate_agent`] transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnteredStage {
+    Swap { reclaimed_bytes: u64 },
+    Unloaded { reclaimed_bytes: u64 },
+}
+
+/// Result of attempting to hibernate one resolved agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HibernateOutcome {
+    Entered(EnteredStage),
+    Refused(Hold),
+}
+
+/// Resolved target passed to [`hibernate_agent`].
+pub struct HibernateTarget<'a> {
+    pub agent: &'a AgentState,
+    pub pane_id: &'a PaneId,
+    pub root_pid: u32,
+    pub focused: bool,
+    pub project_root: &'a Path,
+    pub label: &'a str,
+}
+
+const UNLOAD_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const UNLOAD_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+fn unload_wait_timeout() -> std::time::Duration {
+    std::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(UNLOAD_WAIT_TIMEOUT)
+}
+
+/// Shared hibernation/unload transaction for manual `rimz agents hibernate`
+/// (`apply_clock = false`) and the automatic idle helper (`apply_clock = true`).
+pub fn hibernate_agent(
+    store: &Store,
+    target: &HibernateTarget<'_>,
+    config: &MachineConfig,
+    stage: RequestedStage,
+    apply_clock: bool,
+    mut recheck: impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
+) -> Result<HibernateOutcome, HibernateErr> {
+    if !config.agents.hibernate.enabled() {
+        return Ok(HibernateOutcome::Refused(Hold::Disabled));
+    }
+    let keep_warm = SeatPolicy::load(config, Some(target.project_root));
+    let policy = Policy::new(config, &keep_warm)?;
+    let use_swap = matches!(stage, RequestedStage::Auto)
+        && swap_admitted(store.runtime_paths(), &config.agents.hibernate);
+    if use_swap {
+        hibernate_swap_agent(store, target, &policy, apply_clock, &mut recheck)
+    } else {
+        hibernate_unload_agent(store, target, config, &policy, apply_clock, &mut recheck)
+    }
+}
+
+fn swap_admitted(runtime: &crate::RuntimePaths, config: &HibernateConfig) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    if runtime
+        .live_path("hibernate")
+        .join("admission.json")
+        .exists()
+    {
+        return Admission::read(runtime).available;
+    }
+    admit(config).is_ok_and(|admission| admission.available)
+}
+
+fn check_swap_holds(
+    store: &Store,
+    agent: &AgentState,
+    pane_id: &PaneId,
+    scope: &ScopeView,
+    policy: &Policy,
+    now: jiff::Timestamp,
+    apply_clock: bool,
+) -> Result<Option<Hold>, HibernateErr> {
+    if crate::store::hibernate::read(store.paths())
+        .iter()
+        .any(|entry| entry.kind == agent.kind && entry.agent_id == agent.agent_id)
+    {
+        return Ok(Some(Hold::AlreadyHibernating));
+    }
+    Ok(swap_holds(
+        store,
+        agent,
+        Some(pane_id),
+        scope,
+        policy,
+        now,
+        apply_clock.then_some(policy.schedule.after),
+    )?)
+}
+
+fn hibernate_swap_agent(
+    store: &Store,
+    target: &HibernateTarget<'_>,
+    policy: &Policy,
+    apply_clock: bool,
+    recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
+) -> Result<HibernateOutcome, HibernateErr> {
+    let scope = ScopeView::probe(
+        &target.agent.kind,
+        &store.paths().workspace_id,
+        target.root_pid,
+        target.focused,
+    );
+    if let Some(hold) = check_swap_holds(
+        store,
+        target.agent,
+        target.pane_id,
+        &scope,
+        policy,
+        jiff::Timestamp::now(),
+        apply_clock,
+    )? {
+        return Ok(HibernateOutcome::Refused(hold));
+    }
+    let path = scope
+        .scope
+        .as_ref()
+        .expect("check_swap_holds requires a cgroup scope");
+    let provider_pid = scope.provider_pid;
+    let entry = Entry {
+        kind: target.agent.kind.clone(),
+        agent_id: target.agent.agent_id.clone(),
+        pane_id: target.pane_id.clone(),
+        scope: path.as_path().to_owned(),
+        provider_pid,
+        frozen_at: jiff::Timestamp::now(),
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 0,
+        stage: Stage::Swap,
+        unloaded_at: None,
+        wrapper_pid: None,
+        wrapper_start: None,
+    };
+    let mut refused = None;
+    let report = freeze_and_record_with(
+        store.paths(),
+        entry,
+        path,
+        policy.schedule,
+        || {
+            let Some((fresh_agent, fresh_focused)) = recheck()? else {
+                refused = Some(Hold::Ended);
+                return Ok(false);
+            };
+            let fresh_scope = ScopeView::probe(
+                &fresh_agent.kind,
+                &store.paths().workspace_id,
+                target.root_pid,
+                fresh_focused,
+            );
+            if fresh_scope.scope.as_ref() != Some(path) || fresh_scope.provider_pid != provider_pid
+            {
+                refused = Some(Hold::NoScope);
+                return Ok(false);
+            }
+            if let Some(hold) = check_swap_holds(
+                store,
+                &fresh_agent,
+                target.pane_id,
+                &fresh_scope,
+                policy,
+                jiff::Timestamp::now(),
+                apply_clock,
+            )? {
+                refused = Some(hold);
+                return Ok(false);
+            }
+            Ok(true)
+        },
+        |bytes| cgroup::reclaim(path, bytes),
+    )?;
+    match report {
+        Some(report) => Ok(HibernateOutcome::Entered(EnteredStage::Swap {
+            reclaimed_bytes: report.before.saturating_sub(report.after),
+        })),
+        None => Ok(HibernateOutcome::Refused(
+            refused.unwrap_or(Hold::AlreadyHibernating),
+        )),
+    }
+}
+
+fn check_unload_holds(
+    store: &Store,
+    target: &HibernateTarget<'_>,
+    agent: &AgentState,
+    focused: bool,
+    config: &MachineConfig,
+    policy: &Policy,
+    apply_clock: bool,
+) -> Result<Option<Hold>, HibernateErr> {
+    let now = jiff::Timestamp::now();
+    if crate::store::hibernate::read(store.paths())
+        .iter()
+        .any(|entry| {
+            entry.kind == agent.kind
+                && entry.agent_id == agent.agent_id
+                && entry.stage().is_unload()
+        })
+    {
+        return Ok(Some(Hold::AlreadyHibernating));
+    }
+    if let Some(hold) = common_holds(
+        store.runtime_paths(),
+        agent,
+        Some(target.pane_id),
+        focused,
+        policy,
+        now,
+        apply_clock.then_some(policy.schedule.after),
+    ) {
+        return Ok(Some(hold));
+    }
+    if !wrapper_control_socket_live(store.runtime_paths(), target.pane_id) {
+        return Ok(Some(Hold::NoWrapper));
+    }
+    if agent.agent_id.is_provisional() {
+        return Ok(Some(Hold::ProvisionalSession));
+    }
+    if !crate::agents::registry::session_resumable(agent.kind.as_str(), &agent.agent_id) {
+        return Ok(Some(Hold::NotResumable));
+    }
+    if agent.turn_ended_at.is_none() {
+        return Ok(Some(Hold::NoCompletedTurn));
+    }
+    if agent.is_child_session() {
+        return Ok(Some(Hold::LaunchedChild));
+    }
+    if let Some(hold) = check_session_persistence(agent, target.root_pid) {
+        return Ok(Some(hold));
+    }
+    let messages = store.list_messages()?;
+    let runs = crate::harness::run::list(store.paths()).map_err(StoreErr::from)?;
+    if let Some(hold) = crate::harness::idle_stop::debt(store, &messages, &runs, agent)? {
+        return Ok(Some(shared_hold(hold)));
+    }
+    if runs.iter().any(|run| {
+        run.kind == agent.kind
+            && run.agent_id.as_ref() == Some(&agent.agent_id)
+            && (!run.status.is_terminal() || run.keep)
+    }) {
+        return Ok(Some(Hold::SupervisedRun));
+    }
+    if let Some(reason) = unload_resume_preflight(agent, config, target.project_root) {
+        return Ok(Some(Hold::ResumePreflight { reason }));
+    }
+    Ok(None)
+}
+
+fn proc_argv_lossy(pid: u32) -> Option<Vec<String>> {
+    crate::proc::argv(pid).map(|argv| {
+        argv.into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    })
+}
+
+fn check_session_persistence(agent: &AgentState, root_pid: u32) -> Option<Hold> {
+    let adapter = crate::agents::find_definition(agent.kind.as_str())?;
+    if adapter.spec().launch.no_session_flags.is_empty() {
+        return None;
+    }
+    let (_, provider_pid) = find_wrapper_and_provider_pid(root_pid);
+    let provider_argv = provider_pid.and_then(proc_argv_lossy);
+    session_persistence_hold_from_argv(agent.kind.as_str(), provider_argv.as_deref())
+}
+
+pub(super) fn session_persistence_hold_from_argv(
+    kind: &str,
+    provider_argv: Option<&[String]>,
+) -> Option<Hold> {
+    let adapter = crate::agents::find_definition(kind)?;
+    let flags = adapter.spec().launch.no_session_flags;
+    if flags.is_empty() {
+        return None;
+    }
+    let Some(argv) = provider_argv else {
+        return Some(Hold::ResumePreflight {
+            reason: "could not read running provider arguments to verify session persistence"
+                .to_owned(),
+        });
+    };
+    matching_no_session_flag(argv, flags).map(|flag| Hold::SessionPersistenceDisabled { flag })
+}
+
+fn matching_no_session_flag(provider_argv: &[String], flags: &[&str]) -> Option<String> {
+    let argv = unwrap_launch_prefixes(provider_argv);
+    for token in argv
+        .iter()
+        .skip(1)
+        .take_while(|token| token.as_str() != "--")
+    {
+        for &flag in flags {
+            if token == flag
+                || token
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with('='))
+            {
+                return Some(flag.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn unwrap_launch_prefixes(mut argv: &[String]) -> &[String] {
+    while let Some(program) = argv.first() {
+        let base = crate::proc::command_program_basename(program);
+        if matches!(base.as_str(), "systemd-run" | "bwrap") {
+            let Some(pos) = argv[1..].iter().position(|token| token == "--") else {
+                break;
+            };
+            argv = &argv[pos + 2..];
+            continue;
+        }
+        if base == "env" {
+            let mut idx = 1;
+            while let Some(token) = argv.get(idx) {
+                if token == "--" {
+                    idx += 1;
+                    break;
+                }
+                if token == "-u" || token == "-C" || token == "--unset" || token == "--chdir" {
+                    idx += 2;
+                    continue;
+                }
+                if token.starts_with('-') || token.contains('=') {
+                    idx += 1;
+                    continue;
+                }
+                break;
+            }
+            if idx < argv.len() {
+                argv = &argv[idx..];
+                continue;
+            }
+        }
+        break;
+    }
+    argv
+}
+
+fn is_rimz_exec_argv(argv: &[String]) -> bool {
+    let Some(program) = argv.first() else {
+        return false;
+    };
+    if crate::proc::command_program_basename(program) != "rimz" {
+        return false;
+    }
+    let before_double_dash: Vec<&str> = argv[1..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|token| *token != "--")
+        .collect();
+    before_double_dash
+        .windows(2)
+        .any(|pair| pair == ["agents", "exec"])
+}
+
+fn find_wrapper_and_provider_pid(root_pid: u32) -> (Option<u32>, Option<u32>) {
+    if root_pid == 0 {
+        return (None, None);
+    }
+    let mut pid = root_pid;
+    for _ in 0..8 {
+        if proc_argv_lossy(pid)
+            .as_deref()
+            .is_some_and(is_rimz_exec_argv)
+        {
+            let provider =
+                crate::proc::sole_agent_child(crate::proc::children(pid), &crate::proc::cmdline)
+                    .map(|(child, _)| child);
+            return (Some(pid), provider);
+        }
+        let Some((child, _)) =
+            crate::proc::sole_agent_child(crate::proc::children(pid), &crate::proc::cmdline)
+        else {
+            return (None, None);
+        };
+        pid = child;
+    }
+    (None, None)
+}
+
+fn unload_resume_preflight(
+    agent: &AgentState,
+    config: &MachineConfig,
+    project_root: &Path,
+) -> Option<String> {
+    let cwd = agent
+        .worktree_path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .unwrap_or(project_root);
+    if !cwd.is_dir() {
+        return Some(format!(
+            "saved working directory {} does not exist",
+            cwd.display()
+        ));
+    }
+    if let Err(error) =
+        crate::harness::resume_preflight::relaunch_login(agent, None, true, &config.accounts)
+    {
+        return Some(error.to_string());
+    }
+    if !crate::harness::resume_preflight::resume_session_present(agent) {
+        return Some("saved provider conversation is missing or empty".to_owned());
+    }
+    if let Err(error) =
+        crate::harness::launch::preflight_agent_kind(project_root, agent.kind.as_str(), cwd)
+    {
+        return Some(error.to_string());
+    }
+    None
+}
+
+fn hibernate_unload_agent(
+    store: &Store,
+    target: &HibernateTarget<'_>,
+    config: &MachineConfig,
+    policy: &Policy,
+    apply_clock: bool,
+    recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
+) -> Result<HibernateOutcome, HibernateErr> {
+    if let Some(hold) = check_unload_holds(
+        store,
+        target,
+        target.agent,
+        target.focused,
+        config,
+        policy,
+        apply_clock,
+    )? {
+        return Ok(HibernateOutcome::Refused(hold));
+    }
+    let (wrapper_pid, _) = find_wrapper_and_provider_pid(target.root_pid);
+    let wrapper_start = wrapper_pid.and_then(crate::proc::process_start_token);
+    let guard =
+        crate::disk::lock::WorkspaceLock::acquire(&store.paths().lock_path("hibernate.lock"))
+            .map_err(StoreErr::from)?;
+    let Some((fresh_agent, fresh_focused)) = recheck()? else {
+        return Ok(HibernateOutcome::Refused(Hold::Ended));
+    };
+    if let Some(hold) = check_unload_holds(
+        store,
+        target,
+        &fresh_agent,
+        fresh_focused,
+        config,
+        policy,
+        apply_clock,
+    )? {
+        return Ok(HibernateOutcome::Refused(hold));
+    }
+    let existing = crate::store::hibernate::read(store.paths())
+        .into_iter()
+        .find(|entry| entry.kind == fresh_agent.kind && entry.agent_id == fresh_agent.agent_id);
+    let (prior_frozen_at, prior_reclaimed) = match existing {
+        Some(entry) if entry.stage().is_unload() => {
+            return Ok(HibernateOutcome::Refused(Hold::AlreadyHibernating));
+        }
+        Some(entry) => {
+            if !entry.scope.as_os_str().is_empty()
+                && let Ok(scope) =
+                    super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)
+                && scope.as_path().try_exists().unwrap_or(false)
+            {
+                cgroup::thaw(&scope)?;
+            }
+            (Some(entry.frozen_at), entry.reclaimed_bytes)
+        }
+        None => (None, 0),
+    };
+    let entering = Entry {
+        kind: fresh_agent.kind.clone(),
+        agent_id: fresh_agent.agent_id.clone(),
+        pane_id: target.pane_id.clone(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: prior_frozen_at.unwrap_or_else(jiff::Timestamp::now),
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: prior_reclaimed,
+        stage: Stage::Unloading,
+        unloaded_at: None,
+        wrapper_pid,
+        wrapper_start,
+    };
+    clear_pane_closing(store.paths(), target.pane_id);
+    crate::store::hibernate::record(store.paths(), entering)?;
+    if nudge_wrapper_control_socket(store.runtime_paths(), target.pane_id, b'u').is_err() {
+        let _ = crate::store::hibernate::withdraw(
+            store.paths(),
+            &fresh_agent.kind,
+            &fresh_agent.agent_id,
+        );
+        return Ok(HibernateOutcome::Refused(Hold::NoWrapper));
+    }
+    // Release hibernate.lock before polling so the wrapper can publish Stage::Unloaded
+    // under the lock and concurrent wakes on other panes are never stalled.
+    drop(guard);
+    let deadline = std::time::Instant::now() + unload_wait_timeout();
+    loop {
+        let entry = crate::store::hibernate::read(store.paths())
+            .into_iter()
+            .find(|entry| entry.kind == fresh_agent.kind && entry.agent_id == fresh_agent.agent_id);
+        match entry {
+            Some(entry) if entry.stage() == Stage::Unloaded => {
+                return Ok(HibernateOutcome::Entered(EnteredStage::Unloaded {
+                    reclaimed_bytes: entry.reclaimed_bytes,
+                }));
+            }
+            Some(entry) if entry.stage() == Stage::Unloading => {
+                if let Some(pid) = entry.wrapper_pid
+                    && !crate::proc::process_is_live(pid, entry.wrapper_start.as_deref())
+                {
+                    let _lock = crate::disk::lock::WorkspaceLock::acquire(
+                        &store.paths().lock_path("hibernate.lock"),
+                    )
+                    .map_err(StoreErr::from)?;
+                    if crate::store::hibernate::read(store.paths())
+                        .iter()
+                        .any(|e| {
+                            e.kind == fresh_agent.kind
+                                && e.agent_id == fresh_agent.agent_id
+                                && e.stage() == Stage::Unloading
+                                && e.wrapper_pid == Some(pid)
+                        })
+                    {
+                        let _ = crate::store::hibernate::withdraw(
+                            store.paths(),
+                            &fresh_agent.kind,
+                            &fresh_agent.agent_id,
+                        );
+                        return Ok(HibernateOutcome::Refused(Hold::NoWrapper));
+                    }
+                    continue;
+                }
+                if std::time::Instant::now() >= deadline {
+                    // Leave Stage::Unloading standing so the live wrapper finishes draining
+                    // behind the hook fence and publishes Stage::Unloaded under hibernate.lock.
+                    return Err(HibernateErr::UnloadTimeout);
+                }
+                std::thread::sleep(UNLOAD_WAIT_POLL);
+            }
+            _ => {
+                return Ok(HibernateOutcome::Refused(Hold::NoWrapper));
+            }
+        }
+    }
+}
+
+/// Publish `entry` as `Stage::Unloaded` under `hibernate.lock` only if a matching
+/// `Stage::Unloading` entry for the same `(kind, agent_id, pane_id)` still stands.
+/// Returns `Ok(true)` if published and `Ok(false)` if the unload was withdrawn first.
+pub fn publish_unloaded_if_unloading(
+    paths: &crate::StatePaths,
+    entry: Entry,
+) -> Result<bool, HibernateErr> {
+    let _lock = crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock"))
+        .map_err(StoreErr::from)?;
+    let still_unloading = crate::store::hibernate::read(paths).iter().any(|standing| {
+        standing.kind == entry.kind
+            && standing.agent_id == entry.agent_id
+            && standing.pane_id == entry.pane_id
+            && standing.stage() == Stage::Unloading
+    });
+    if !still_unloading {
+        return Ok(false);
+    }
+    clear_pane_closing(paths, &entry.pane_id);
+    crate::store::hibernate::record(paths, entry)?;
+    Ok(true)
+}
 
 pub fn run_request(
     store: &Store,
@@ -68,6 +664,10 @@ pub fn run_request(
             step: 0,
             wake_error: None,
             reclaimed_bytes: 0,
+            stage: Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         };
         freeze_and_record_with(
             store.paths(),
@@ -377,6 +977,10 @@ mod tests {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 0,
+            stage: Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         };
         (dir, paths, runtime, scope, entry, request)
     }

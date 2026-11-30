@@ -14,6 +14,7 @@ fn held_sidecars_keep_values_without_stats_until_the_boundary_or_thaw() {
         reclaimed_bytes: 0,
         step: 0,
         wake_error: None,
+        unloaded_at: None,
     });
     let base = SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), agents, at);
     for id in ["held", "live"] {

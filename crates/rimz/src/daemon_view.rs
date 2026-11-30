@@ -734,10 +734,10 @@ fn repair_daemon_shape(
             !crate::store::hibernate::read(&paths)
                 .iter()
                 .any(|entry| entry.pane_id == panel)
-                || match crate::harness::hibernate::wake_pane_at(&paths, &panel) {
+                || match crate::harness::hibernate::thaw_pane_at(&paths, &panel) {
                     Ok(_) => true,
                     Err(error) => {
-                        tracing::warn!(%error, %panel, "could not wake misshapen loop panel");
+                        tracing::warn!(%error, %panel, "could not thaw misshapen loop panel");
                         false
                     }
                 }
@@ -801,10 +801,10 @@ fn close_surplus_panes(
     close_surplus_panes_with(
         &paths,
         pane_ids,
-        |pane| match crate::harness::hibernate::wake_pane_at(&paths, pane) {
+        |pane| match crate::harness::hibernate::thaw_pane_at(&paths, pane) {
             Ok(_) => true,
             Err(error) => {
-                tracing::warn!(%error, %pane, "could not wake surplus pane before closing");
+                tracing::warn!(%error, %pane, "could not thaw surplus pane before closing");
                 false
             }
         },

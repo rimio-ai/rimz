@@ -18,6 +18,27 @@ pub enum HibernateRecordErr {
     Atomic(#[from] atomic::AtomicErr),
 }
 
+/// Which hibernation stage an entry represents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    #[default]
+    Swap,
+    Unloading,
+    Unloaded,
+}
+
+impl Stage {
+    /// Whether this stage is entering or holding the unloaded stage.
+    pub fn is_unload(self) -> bool {
+        matches!(self, Self::Unloading | Self::Unloaded)
+    }
+}
+
+fn is_swap_stage(stage: &Stage) -> bool {
+    *stage == Stage::Swap
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub kind: AgentKind,
@@ -33,6 +54,28 @@ pub struct Entry {
     pub step: u32,
     #[serde(default)]
     pub wake_error: Option<String>,
+    #[serde(default, skip_serializing_if = "is_swap_stage")]
+    pub stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unloaded_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper_start: Option<String>,
+}
+
+impl Entry {
+    /// The hibernation stage recorded on this entry.
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// An unload entry an older binary rewrote: its typed rewrite drops the unload fields, leaving
+    /// a swap entry with the empty scope no swap entry has. It reads as a withdrawn unload, so its
+    /// pane's hold resumes and wakes and reconciles withdraw it.
+    pub fn is_stripped_unload(&self) -> bool {
+        self.stage == Stage::Swap && self.scope.as_os_str().is_empty()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +171,10 @@ mod tests {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 200,
+            stage: Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         }
     }
 
@@ -199,5 +246,79 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read(&paths), [entry("old")]);
+    }
+
+    #[test]
+    fn version_one_record_reads_as_swap_and_unload_entry_round_trips_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+        let legacy = serde_json::json!({
+            "version": 1,
+            "entries": [{
+                "kind": "claude",
+                "agent_id": "swap-sess",
+                "pane_id": "tmux:%1",
+                "scope": "/sys/fs/cgroup/rimz-agent-test.scope",
+                "provider_pid": 100,
+                "frozen_at": "1970-01-01T00:00:00Z",
+                "reclaimed_bytes": 512
+            }]
+        });
+        std::fs::create_dir_all(paths.hibernation.parent().unwrap()).unwrap();
+        std::fs::write(&paths.hibernation, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let read_back = read(&paths);
+        assert_eq!(read_back.len(), 1);
+        assert_eq!(read_back[0].stage(), Stage::Swap);
+        assert_eq!(read_back[0].unloaded_at, None);
+
+        let unloaded_at = Timestamp::from_second(1_700_000_100).unwrap();
+        let unload_entry = Entry {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: "unload-sess".into(),
+            pane_id: "tmux:%2".parse().unwrap(),
+            scope: PathBuf::new(),
+            provider_pid: 0,
+            frozen_at: Timestamp::from_second(1_700_000_000).unwrap(),
+            reclaimed_bytes: 65_536,
+            anon_at_freeze: 0,
+            step: 0,
+            wake_error: None,
+            stage: Stage::Unloaded,
+            unloaded_at: Some(unloaded_at),
+            wrapper_pid: Some(4321),
+            wrapper_start: Some("98765".to_owned()),
+        };
+        record(&paths, unload_entry.clone()).unwrap();
+
+        let entries = read(&paths);
+        assert_eq!(entries.len(), 2);
+        let swap = entries
+            .iter()
+            .find(|e| e.agent_id.as_str() == "swap-sess")
+            .unwrap();
+        let unloaded = entries
+            .iter()
+            .find(|e| e.agent_id.as_str() == "unload-sess")
+            .unwrap();
+        assert_eq!(swap.stage(), Stage::Swap);
+        assert_eq!(unloaded.stage(), Stage::Unloaded);
+        assert_eq!(unloaded, &unload_entry);
+
+        let wire: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&paths.hibernation).unwrap()).unwrap();
+        assert_eq!(wire["version"], 1);
+        let wire_unloaded = wire["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["agent_id"] == "unload-sess")
+            .unwrap();
+        assert_eq!(wire_unloaded["stage"], "unloaded");
+        assert_eq!(wire_unloaded["scope"], "");
+        assert_eq!(wire_unloaded["provider_pid"], 0);
+        assert_eq!(wire_unloaded["reclaimed_bytes"], 65_536);
+        assert!(wire_unloaded.get("frozen_at").is_some());
+        assert!(wire_unloaded.get("unloaded_at").is_some());
     }
 }

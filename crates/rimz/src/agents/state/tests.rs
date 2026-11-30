@@ -273,6 +273,7 @@ fn hibernation_preserves_real_status_and_armed_waits() {
             step: 0,
             reclaimed_bytes: 200,
             wake_error: None,
+            unloaded_at: None,
         });
         assert_eq!(agent.effective_status(now), status);
         agent.pending_waits.push(PendingWait {

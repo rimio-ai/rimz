@@ -358,6 +358,7 @@ fn producer_fires_at_each_seats_own_floor_with_its_brief() {
         step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
+        unloaded_at: None,
     });
     assert_eq!(fire(&frozen).len(), 1, "a hibernated seat still compacts");
 
@@ -399,6 +400,7 @@ fn frozen_seats_remain_eligible_for_idle_compaction() {
         step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
+        unloaded_at: None,
     });
     assert!(due(&candidate), "a frozen seat is still due");
 }
@@ -675,6 +677,7 @@ fn a_spent_window_defers_idle_compaction_after_the_hold_lets_go() {
         step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
+        unloaded_at: None,
     });
     let spent = || {
         Some(vec![
@@ -804,6 +807,7 @@ fn the_helpers_recheck_reads_the_window_spent_since_the_producer() {
         step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
+        unloaded_at: None,
     });
     let mut harness = HarnessConfig::default();
     harness.idle_compact = crate::config::IdleCompact::Tokens(50_000);

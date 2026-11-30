@@ -1176,6 +1176,12 @@ impl RuntimePaths {
         self.sock_dir.join(format!("relay.{id}.sock"))
     }
 
+    /// Control datagram socket owned by one `rimz agents exec` wrapper for its pane.
+    pub fn wrapper_control_socket_path(&self, pane: &crate::ids::PaneId) -> PathBuf {
+        self.sock_dir
+            .join(format!("wrap.{}.sock", pane_socket_key(pane)))
+    }
+
     /// Held by a session's room host for its whole life: one host per session.
     pub(crate) fn sidebar_host_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
         self.lock_path(format!(
@@ -2262,6 +2268,12 @@ pub(super) fn previous_log(live: &Path) -> PathBuf {
 /// One room host per mux session: the key every host path of a session shares.
 fn sidebar_host_key(mux: MuxName, session_name: &str) -> String {
     let digest = Sha256::digest(format!("{mux}\0{session_name}"));
+    hex::encode(&digest[..6])
+}
+
+/// One wrapper control socket per pane id.
+fn pane_socket_key(pane: &crate::ids::PaneId) -> String {
+    let digest = Sha256::digest(format!("pane\0{pane}"));
     hex::encode(&digest[..6])
 }
 

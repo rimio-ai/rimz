@@ -114,6 +114,7 @@ fn hibernating_agent_is_due_for_idle_stop() {
         step: 0,
         reclaimed_bytes: 100,
         wake_error: None,
+        unloaded_at: None,
     });
     assert_eq!(
         verdict(&store, &agent, &stop, DUE),

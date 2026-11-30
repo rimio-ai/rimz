@@ -47,6 +47,10 @@ pub struct AgentLifecycleReceipt {
     /// The event's row is a session another session of its agent replaced:
     /// it may still trigger session-level effects, never agent-level ones.
     pub replaced: bool,
+    /// An unload entry stands for the session, so the provider's observation
+    /// was neither logged nor applied and triggers nothing: only the wrapper
+    /// ends an unloaded session.
+    pub fenced: bool,
 }
 
 /// A side conversation's receipt: the card owner hosting it, resolved at this
@@ -238,6 +242,7 @@ impl Store {
                     }),
                     stale: false,
                     replaced: false,
+                    fenced: false,
                 };
                 if known_side {
                     return Ok(receipt);
@@ -259,6 +264,21 @@ impl Store {
                     .as_ref()
                     .and_then(|agent_id| agents.find(&intent.agent_kind, agent_id));
                 let prior_status = row.map(|agent| agent.status);
+                if !intent.event_name.starts_with("rimz.")
+                    && intent.observation.agent_id.as_ref().is_some_and(|agent_id| {
+                        crate::store::hibernate::read_cached(txn.paths).iter().any(|entry| {
+                            entry.kind == intent.agent_kind
+                                && &entry.agent_id == agent_id
+                                && entry.stage().is_unload()
+                        })
+                    })
+                {
+                    return Ok(AgentLifecycleReceipt {
+                        prior_status,
+                        fenced: true,
+                        ..Default::default()
+                    });
+                }
                 // Read before the fold.
                 let (stale, replaced) = session_place(agents, row, intent.observation);
                 let transition =
@@ -386,6 +406,7 @@ impl Store {
                     side_conversation: None,
                     stale,
                     replaced,
+                    fenced: false,
                 }
             };
             if let Some((_, at)) = txn.ingress {

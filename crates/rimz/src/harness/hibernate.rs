@@ -15,13 +15,16 @@ use crate::{Store, store::StoreErr};
 const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 mod execute;
-pub use execute::run_request;
+pub use execute::{
+    EnteredStage, HibernateOutcome, HibernateTarget, RequestedStage, hibernate_agent,
+    publish_unloaded_if_unloading, run_request,
+};
 mod wake;
 pub use crate::proc::cgroup::scope_prefix;
-pub(crate) use wake::wake_pane_in;
+pub(crate) use wake::thaw_pane_in;
 pub use wake::{
-    ReconcileReport, RefaultHelperRequest, Woken, reconcile, reconcile_at, sample_wake_refault,
-    wake_pane, wake_pane_at, wake_request,
+    ReconcileReport, RefaultHelperRequest, Thawed, Woken, reconcile, reconcile_at,
+    sample_wake_refault, thaw_pane, thaw_pane_at, wake_pane, wake_pane_at, wake_request,
 };
 
 pub struct Policy {
@@ -148,6 +151,7 @@ pub struct ScopeView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hold {
+    Disabled,
     Ended,
     ProviderSubagent,
     AwaitingInput,
@@ -165,6 +169,54 @@ pub enum Hold {
     NoScope,
     ForeignProcess { pid: u32, comm: String },
     AlreadyHibernating,
+    NoWrapper,
+    ProvisionalSession,
+    NotResumable,
+    NoCompletedTurn,
+    LaunchedChild,
+    SupervisedRun,
+    SessionPersistenceDisabled { flag: String },
+    ResumePreflight { reason: String },
+}
+
+impl Hold {
+    /// Human-readable reason explaining why hibernation was refused.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Disabled => "hibernation is disabled in configuration".into(),
+            Self::Ended => "agent session has already ended".into(),
+            Self::ProviderSubagent => "provider-managed subagents cannot be hibernated".into(),
+            Self::AwaitingInput => "agent is waiting for input".into(),
+            Self::BudgetPark => "agent is parked on its budget cap".into(),
+            Self::Compacting => "agent is compacting its context".into(),
+            Self::Busy => "agent is busy running a turn".into(),
+            Self::Clock => "agent has not been idle long enough".into(),
+            Self::WakeClock => "agent woke recently and is still within its wake grace".into(),
+            Self::Owed(owed) => format!("agent has pending {} owed", owed.as_str()),
+            Self::Message => "agent has queued or undelivered messages".into(),
+            Self::OpenRun => "agent has an open supervised run".into(),
+            Self::KeepWarm => "agent is held warm by cache-keepalive seat policy".into(),
+            Self::Focused => "agent pane is currently focused".into(),
+            Self::RemoteControl => "remote control is enabled for this agent".into(),
+            Self::NoScope => {
+                "agent is not running inside a delegated hibernation cgroup scope".into()
+            }
+            Self::ForeignProcess { pid, comm } => {
+                format!("unexpected process {comm} (pid {pid}) shares the agent cgroup scope")
+            }
+            Self::AlreadyHibernating => "agent is already hibernating".into(),
+            Self::NoWrapper => "agent pane has no live rimz exec wrapper control socket".into(),
+            Self::ProvisionalSession => "agent has not registered a provider session id yet".into(),
+            Self::NotResumable => "agent provider does not support exact-id session resume".into(),
+            Self::NoCompletedTurn => "agent has not completed a turn yet".into(),
+            Self::LaunchedChild => "launched child subagents cannot be unloaded".into(),
+            Self::SupervisedRun => "agent supervises a run and cannot be unloaded".into(),
+            Self::SessionPersistenceDisabled { flag } => {
+                format!("session persistence is disabled by launch flag `{flag}`")
+            }
+            Self::ResumePreflight { reason } => format!("resume preflight failed: {reason}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,22 +245,74 @@ pub fn decide(
             },
         ));
     }
-    if let Some(hold) = cheap_hold(agent, config, now, scope.focused) {
+    let pane_id = agent.pane.as_ref().map(|pane| &pane.pane_id);
+    if let Some(hold) = swap_holds(
+        store,
+        agent,
+        pane_id,
+        scope,
+        config,
+        now,
+        Some(config.schedule.after),
+    )? {
         return Ok(Verdict::Hold(hold));
     }
-    if wake_stamp_holds(
-        store.runtime_paths(),
-        agent.pane.as_ref().map(|pane| &pane.pane_id),
-        config.schedule.after,
-        now,
-    ) {
-        return Ok(Verdict::Hold(Hold::WakeClock));
+    Ok(Verdict::Hibernate {
+        idle_secs: now.duration_since(rested_at(agent)).as_secs().max(0) as u64,
+    })
+}
+
+pub(super) fn pane_focus_anchor_active(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
+    crate::mux::focus_anchor::load(runtime).is_some_and(|anchor| {
+        &anchor.pane_id == pane
+            && crate::mux::focus_anchor::is_fresh(
+                anchor.applied_at_ms.unwrap_or(anchor.issued_at_ms),
+                crate::utils::time::unix_now_ms(),
+            )
+    })
+}
+
+pub(super) fn common_holds(
+    runtime: &crate::RuntimePaths,
+    agent: &AgentState,
+    pane_id: Option<&PaneId>,
+    focused: bool,
+    policy: &Policy,
+    now: jiff::Timestamp,
+    clock: Option<std::time::Duration>,
+) -> Option<Hold> {
+    if let Err(hold) = super::idle_stop::resting(agent, now) {
+        return Some(shared_hold(hold));
     }
-    if scope.scope.is_none() {
-        return Ok(Verdict::Hold(Hold::NoScope));
+    if let Some(after) = clock
+        && now.duration_since(rested_at(agent)).as_nanos() < after.as_nanos() as i128
+    {
+        return Some(Hold::Clock);
     }
-    if !scope.members.contains(&scope.provider_pid) {
-        return Ok(Verdict::Hold(Hold::NoScope));
+    if focused || pane_id.is_some_and(|pane| pane_focus_anchor_active(runtime, pane)) {
+        return Some(Hold::Focused);
+    }
+    if policy.remote_control.enabled_for(agent.kind.as_str()) {
+        return Some(Hold::RemoteControl);
+    }
+    if policy
+        .keep_warm
+        .holding(agent, &policy.harness, now)
+        .is_some()
+    {
+        return Some(Hold::KeepWarm);
+    }
+    if let Some(after) = clock
+        && wake_stamp_holds(runtime, pane_id, after, now)
+    {
+        return Some(Hold::WakeClock);
+    }
+    None
+}
+
+pub(super) fn scope_holds(scope: &ScopeView) -> Option<Hold> {
+    if scope.scope.is_none() || !scope.members.contains(&scope.provider_pid) {
+        return Some(Hold::NoScope);
     }
     let mut ancestors = std::collections::BTreeSet::new();
     let mut pid = scope.provider_pid;
@@ -226,26 +330,50 @@ pub fn decide(
         let mut visited = std::collections::BTreeSet::new();
         while pid != scope.provider_pid {
             if !visited.insert(pid) || !scope.parents.contains_key(&pid) {
-                return Ok(Verdict::Hold(Hold::ForeignProcess {
+                return Some(Hold::ForeignProcess {
                     pid: member,
                     comm: scope
                         .parents
                         .get(&member)
                         .map(|(comm, _)| comm.clone())
                         .unwrap_or_else(|| "unknown".into()),
-                }));
+                });
             }
             pid = scope.parents[&pid].1;
         }
     }
+    None
+}
+
+pub(super) fn swap_holds(
+    store: &Store,
+    agent: &AgentState,
+    pane_id: Option<&PaneId>,
+    scope: &ScopeView,
+    policy: &Policy,
+    now: jiff::Timestamp,
+    clock: Option<std::time::Duration>,
+) -> Result<Option<Hold>, StoreErr> {
+    if let Some(hold) = common_holds(
+        store.runtime_paths(),
+        agent,
+        pane_id,
+        scope.focused,
+        policy,
+        now,
+        clock,
+    ) {
+        return Ok(Some(hold));
+    }
+    if let Some(hold) = scope_holds(scope) {
+        return Ok(Some(hold));
+    }
     let messages = store.list_messages()?;
     let runs = super::run::list(store.paths())?;
     if let Some(hold) = super::idle_stop::debt(store, &messages, &runs, agent)? {
-        return Ok(Verdict::Hold(shared_hold(hold)));
+        return Ok(Some(shared_hold(hold)));
     }
-    Ok(Verdict::Hibernate {
-        idle_secs: now.duration_since(rested_at(agent)).as_secs().max(0) as u64,
-    })
+    Ok(None)
 }
 
 fn next_step(
@@ -253,6 +381,9 @@ fn next_step(
     schedule: crate::config::Schedule,
     now: jiff::Timestamp,
 ) -> Option<u32> {
+    if entry.stage() != crate::store::hibernate::Stage::Swap {
+        return None;
+    }
     let step = entry.step.checked_add(1)?;
     (step <= schedule.final_step()
         && now.duration_since(entry.frozen_at).as_nanos() >= schedule.due(step).as_nanos() as i128)
@@ -417,9 +548,6 @@ fn hibernate_idle_agents_with(
     mut spawn: impl FnMut(&HibernateHelperRequest) -> bool,
     wake: impl FnMut(&PaneId),
 ) {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     update_focus_trail(runtime, snapshot.focused_pane.as_ref(), snapshot.now);
     let entries = crate::store::hibernate::read(paths);
     if let Some(pane) = &snapshot.focused_pane {
@@ -435,7 +563,10 @@ fn hibernate_idle_agents_with(
             wake,
         );
     }
-    if !config.agents.hibernate.enabled() || !Admission::read(runtime).available {
+    if !cfg!(target_os = "linux")
+        || !config.agents.hibernate.enabled()
+        || !Admission::read(runtime).available
+    {
         return;
     }
     let policy = match Policy::new(config, keep_warm) {
@@ -657,6 +788,9 @@ pub(crate) fn project_hibernation(
             step: entry.step,
             reclaimed_bytes: entry.reclaimed_bytes,
             wake_error: entry.wake_error.clone(),
+            unloaded_at: (entry.stage() == crate::store::hibernate::Stage::Unloaded)
+                .then_some(entry.unloaded_at)
+                .flatten(),
         })
     };
     if snapshot
@@ -668,6 +802,121 @@ pub(crate) fn project_hibernation(
     }
     for agent in std::sync::Arc::make_mut(&mut snapshot.agents) {
         agent.hibernation = projected(agent);
+    }
+}
+
+fn closing_marker_path(paths: &crate::StatePaths, pane: &PaneId) -> PathBuf {
+    paths.cache_dir.join(format!(
+        "hibernate-closing-{}.stamp",
+        crate::store::sidecar::digest("pane", &pane.to_string())
+    ))
+}
+
+pub(super) fn mark_pane_closing(paths: &crate::StatePaths, pane: &PaneId) {
+    let path = closing_marker_path(paths, pane);
+    if let Err(error) = crate::disk::atomic::write_cache_bytes_atomically(&path, b"1") {
+        tracing::debug!(%error, %pane, "failed to record hibernation closing marker");
+    }
+}
+
+/// Remove any closing marker recorded by `thaw_pane` for `pane`.
+pub fn clear_pane_closing(paths: &crate::StatePaths, pane: &PaneId) {
+    let _ = std::fs::remove_file(closing_marker_path(paths, pane));
+}
+
+/// Whether `thaw_pane` marked `pane` as closing so withdrawal must not resume a provider.
+pub fn is_pane_marked_closing(paths: &crate::StatePaths, pane: &PaneId) -> bool {
+    closing_marker_path(paths, pane).is_file()
+}
+
+/// Bind the per-pane wrapper control datagram socket using RimZ's AF_UNIX path budget.
+#[cfg(unix)]
+pub fn bind_wrapper_control_socket(
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+) -> std::io::Result<(std::os::unix::net::UnixDatagram, PathBuf)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixDatagram;
+
+    let path = runtime.wrapper_control_socket_path(pane);
+    crate::sock::validate_socket_path(&path).map_err(std::io::Error::other)?;
+    crate::disk::paths::ensure_private_runtime_dir(&runtime.sock_dir)
+        .map_err(std::io::Error::other)?;
+    let _ = std::fs::remove_file(&path);
+    let sock = UnixDatagram::bind(&path)?;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    sock.set_nonblocking(true)?;
+    Ok((sock, path))
+}
+
+#[cfg(unix)]
+pub(super) fn wrapper_control_socket_live(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
+    let path = runtime.wrapper_control_socket_path(pane);
+    if !path.exists() {
+        return false;
+    }
+    std::os::unix::net::UnixDatagram::unbound()
+        .and_then(|sock| sock.connect(&path))
+        .is_ok()
+}
+
+#[cfg(not(unix))]
+pub(super) fn wrapper_control_socket_live(_runtime: &crate::RuntimePaths, _pane: &PaneId) -> bool {
+    false
+}
+
+#[cfg(unix)]
+pub(super) fn nudge_wrapper_control_socket(
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+    byte: u8,
+) -> std::io::Result<()> {
+    let path = runtime.wrapper_control_socket_path(pane);
+    let sock = std::os::unix::net::UnixDatagram::unbound()?;
+    sock.set_nonblocking(true)?;
+    sock.send_to(&[byte], &path)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub(super) fn nudge_wrapper_control_socket(
+    _runtime: &crate::RuntimePaths,
+    _pane: &PaneId,
+    _byte: u8,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "wrapper control socket is unavailable on this platform",
+    ))
+}
+
+/// Best-effort resident memory of `root_pid` and its descendants in bytes.
+pub fn process_tree_rss_bytes(root_pid: u32) -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack = vec![root_pid];
+        let mut total = 0u64;
+        while let Some(pid) = stack.pop() {
+            if !seen.insert(pid) {
+                continue;
+            }
+            if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status"))
+                && let Some(kb) = status.lines().find_map(|line| {
+                    let rest = line.strip_prefix("VmRSS:")?;
+                    rest.split_whitespace().next()?.parse::<u64>().ok()
+                })
+            {
+                total = total.saturating_add(kb.saturating_mul(1024));
+            }
+            stack.extend(crate::proc::children(pid));
+        }
+        total
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = root_pid;
+        0
     }
 }
 
@@ -683,6 +932,8 @@ pub enum HibernateErr {
     Cgroup(#[from] crate::proc::cgroup::CgroupErr),
     #[error(transparent)]
     Schedule(#[from] crate::config::HibernateScheduleErr),
+    #[error("wrapper did not finish unloading before the timeout; unload is still in progress")]
+    UnloadTimeout,
 }
 
 impl From<HibernateErr> for crate::blocker::Blocker {

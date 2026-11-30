@@ -11,14 +11,14 @@ Live checks: [Live check](#live-check) covers freeze, deepen, and wake in a [san
 | Path | Owns |
 | --- | --- |
 | `crates/rimz/src/harness/hibernate.rs` | Admission and doctor checks, the producer pass, `decide`, the runtime caches, record projection, `scope_argv`. It is in the sidebar import graph. |
-| `crates/rimz/src/harness/hibernate/execute.rs` | The freeze helper: `run_request`, the freeze and deepen transactions, hold assists. |
-| `crates/rimz/src/harness/hibernate/wake.rs` | Synchronous wake, the focus-wake helper and its dwell, lock-timeout recovery, the refault sampler, start reconciliation. |
+| `crates/rimz/src/harness/hibernate/execute.rs` | `hibernate_agent` (manual swap/unload transactions), the freeze helper `run_request`, the freeze and deepen transactions, and hold assists. |
+| `crates/rimz/src/harness/hibernate/wake.rs` | Synchronous wake (`wake_pane` returning `Woken::Thawed` or `Woken::Resuming`), thaw-only close/replace withdrawal (`thaw_pane`), the focus-wake helper and its dwell, lock-timeout recovery, the refault sampler, and start reconciliation. |
 | `crates/rimz/src/proc/cgroup.rs` | `ScopePath`, `scope_prefix`, freeze, thaw, reclaim, `memory_stat`, workspace scope listing. |
 | `crates/rimz/src/config/agents.rs` | `HibernateConfig` and the validated `Schedule`. |
 | `crates/rimz/src/store/hibernate.rs` | The durable record `records/hibernation.json`, whose schema [store.md](../store.md) owns. |
 | `crates/rimz/src/diag/hibernate.rs` | The wake diagnostics in `audit/hibernate.log.jsonl`. |
 | `crates/rimz/src/child_process.rs` | The helper-scope escape in `spawn_detached_reaped` and the weighted drainer scope in `spawn_hook_drainer`. |
-| `crates/rimz/src/cli/agents_cmd/hibernate.rs` | The hidden `agents hibernate`, `agents wake`, and `agents wake-refault` helper commands. |
+| `crates/rimz/src/cli/agents_cmd/hibernate.rs` | Public `rimz agents hibernate <target> [--unload]` plus the hidden `--request`, `agents wake`, and `agents wake-refault` helper commands. |
 
 ## Rules a change keeps
 
@@ -159,15 +159,23 @@ Each transaction holds `hibernate.lock` for one reclaim. Input that arrives duri
 
 ## What a frozen row shows
 
-`crates/rimz/src/harness/hibernate.rs::project_hibernation` attaches a `Hibernation` (`frozen_at`, `step`, `reclaimed_bytes`, `wake_error`) to each open row that has an entry of the same kind and session id. Read-only folds reuse the atomic record's cached parse; locked record updates remain uncached. The projection drives the [hibernated sidebar cadence](../sidebar/state.md#cadences), not lifecycle: a frozen row keeps its displayed status and glyph, ranking, unread episodes, notifications, and turn-completion behaviour. A pending wait keeps its working or sleeping classification, and idle-stop reads the real state, so an armed wait still holds a frozen agent as sleeping. Cache keepalive skips rows with an entry; idle compaction wakes eligible frozen rows.
+`crates/rimz/src/harness/hibernate.rs::project_hibernation` attaches a `Hibernation` (`frozen_at`, `step`, `reclaimed_bytes`, `wake_error`, and `unloaded_at` when `stage` is `unloaded`) to each open row that has an entry of the same kind and session id. Read-only folds reuse the atomic record's cached parse; locked record updates remain uncached. The projection drives the [hibernated sidebar cadence](../sidebar/state.md#cadences), not lifecycle: a hibernated row keeps its displayed status and glyph, ranking, unread episodes, notifications, and turn-completion behaviour. A pending wait keeps its working or sleeping classification, and idle-stop reads the real state, so an armed wait still holds a frozen agent as sleeping. Cache keepalive skips rows with an entry; idle compaction wakes eligible frozen rows.
 
-`rimz agents list --json` and `show --json` carry `hibernation` whenever the row carries the projection. An entry with no matching live row shows nowhere. `rimz agents show` renders `hibernating since <frozen_at>, step <n> of <final>, <bytes> reclaimed`, and appends `, wake failed: <error>` when `wake_error` is set. `<final>` comes from the current machine config's schedule and prints `?` when that schedule is invalid. [stats.md](../stats.md) counts freezes and keeps reclaimed memory apart from GC disk recovery.
+`rimz agents list --json` and `show --json` carry `hibernation` whenever the row carries the projection, including `unloaded_at` once the entry reaches the unloaded stage. An entry with no matching live row shows nowhere. `rimz agents show` renders `hibernating since <frozen_at>, step <n> of <final>, <bytes> reclaimed` for swap-frozen rows, or `unloaded since <unloaded_at>, <bytes> reclaimed` for unloaded rows, and appends `, wake failed: <error>` when `wake_error` is set. `<final>` comes from the current machine config's schedule and prints `?` when that schedule is invalid. [stats.md](../stats.md) counts freezes and keeps reclaimed memory apart from GC disk recovery.
+
+## Unload stage
+
+Manual `rimz agents hibernate <target> [--unload]` enters the unloaded stage directly with `--unload`, or when swap hibernation is not admitted on the host. `crates/rimz/src/harness/hibernate/execute.rs::hibernate_agent` enforces the resting, focus, remote-control, keep-warm, and debt holds (skipping only rest-duration clocks on manual calls), requires a live wrapper control socket (`wrap.<digest>.sock` under `sock/`), and requires a resumable parentless session that has completed a turn, runs without a session-persistence-off flag (`LaunchSpec::no_session_flags`), supervises no run, and passes resume preflight.
+
+Under `hibernate.lock`, an unload transaction thaws any existing swap-stage scope first, records `Stage::Unloading`, nudges the wrapper's control socket, and waits while holding the lock for the wrapper to finish. While `Stage::Unloading` or `Stage::Unloaded` stands, `crates/rimz/src/store/writer/lifecycle.rs::Store::append_agent_lifecycle` fences provider lifecycle observations so a provider's exit hook cannot stamp the card ended or restamp its owner. The wrapper (`crates/rimz/src/cli/agents_cmd/exec/supervisor.rs`) stops its provider with `SIGTERM` then `SIGKILL` after `CHILD_SIGNAL_GRACE`, drains hook ingress, releases its LSP lease, restores terminal modes, attaches wrapper ownership to the row, publishes `Stage::Unloaded`, drops its heavy leases, and re-execs at the same PID into `rimz agents exec <kind> --hold-unloaded <path> --control-sock-fd <fd>` (`crates/rimz/src/harness/launch.rs::hold_unloaded_argv`).
+
+The thin hold image (`crates/rimz/src/cli/agents_cmd/exec.rs::run_hold_unloaded` and `crates/rimz/src/cli/agents_cmd/exec/supervisor.rs::hold_loop_with`) prints a resting notice and polls its control socket, its cleanup signal pipe (`SIGHUP`/`SIGTERM`), and its terminal in raw mode with `ISIG` cleared so any keypress (including Ctrl-C) consumes buffered input, restores terminal modes, withdraws the entry, and re-execs an exact-ID resume in the same pane at the same PID. A failed resume before the provider reports a hook returns to `--hold-unloaded` with `attach_on_start = true` and `wake_error` set, leaving the row unended and queued messages intact. Closing or replacing callers use `crates/rimz/src/harness/hibernate/wake.rs::thaw_pane` (`thaw_pane_at`, `thaw_pane_in`), which writes a closing marker in `StatePaths::cache_dir` and withdraws the unloaded entry without nudging the control socket so the wrapper closes on signal without starting a provider.
 
 ## Wake
 
 ### Synchronous wake
 
-`crates/rimz/src/harness/hibernate/wake.rs::wake_pane` thaws a pane before its caller writes to it or closes it. `wake_pane_at` does the same for a caller that has state paths but no `Store`, and opens or creates none. The crate-private `wake_pane_in` also takes the cgroup root. All three return `NotHibernating` at once when the room has neither `hibernate.lock` nor a record, so ordinary pane input in such a room creates no lock or stamp. Under the lock, a synchronous wake:
+`crates/rimz/src/harness/hibernate/wake.rs::wake_pane` thaws a swap-frozen pane (`Woken::Thawed`) or withdraws an unloaded entry and nudges its wrapper to resume (`Woken::Resuming`) before its caller writes to or focuses it. `wake_pane_at` does the same for a caller that has state paths but no `Store`, and opens or creates none. Closing and replacing callers use `thaw_pane`, `thaw_pane_at`, and the crate-private `thaw_pane_in`, which thaw swap-frozen panes (`Thawed::Thawed`) and withdraw unloaded entries marked closing without nudging the wrapper (`Thawed::Withdrawn`). All of them return `NotHibernating` at once when the room has neither `hibernate.lock` nor a record, so ordinary pane input in such a room creates no lock or stamp, and none ever withdraws an entry in `Stage::Unloading`. Under the lock, a synchronous wake:
 
 1. Writes the pane's synchronous wake stamp before it reads the record, so a freeze helper that publishes later still sees the grace. A failed stamp write stops the wake before any thaw.
 2. Reads the pane's entries. With none it returns `NotHibernating`.
@@ -189,18 +197,18 @@ A later successful wake withdraws the entry and its `wake_error` together, so a 
 | `rimz pane focus @agent` | `crates/rimz/src/cli/pane.rs::focus_agent`, through `crates/rimz/src/launcher/agent_pane.rs::find` | re-reads hosting after the wake, then focuses the pane, or nothing when the agent left it |
 | `rimz agents focus`, `rimz teams focus` | `crates/rimz/src/cli/agents_cmd/show.rs::focus_resolved`, through `crates/rimz/src/launcher/agent_pane.rs::find` | re-reads hosting after the wake, then focuses the pane, or nothing when the agent left it |
 | A resume that finds the agent live | `crates/rimz/src/cli/agents_cmd/resume.rs::resume_lane`, `crates/rimz/src/launcher/reconcile.rs::focus_existing`, through `crates/rimz/src/launcher/agent_pane.rs::find` | re-reads hosting after the wake, then focuses the pane, or nothing when the agent left it |
-| `rimz agents restart`, `rimz teams restart` | `crates/rimz/src/cli/agents_cmd/restart.rs::restart_resolved`, through `crates/rimz/src/launcher/agent_pane.rs::find` after its checks | re-reads hosting after the wake, then opens the replacement and closes the old pane once it binds, or refuses when the agent left the pane |
-| `rimz agents molt` | `crates/rimz/src/launcher/molt.rs::MoltSource::launch`, through `crates/rimz/src/launcher/agent_pane.rs::find` | re-reads hosting after the wake, then opens the replacement and, once it binds, books the caller's pane to close at its turn end, or refuses when the caller left the pane |
-| `rimz agents stop` | `crates/rimz/src/launcher/stop.rs::Stopper::close` | re-reads hosting after the wake, then closes the pane |
-| Supervised run cleanup | `crates/rimz/src/cli/supervised/pane.rs::close_run_pane` | closes the run's pane |
+| `rimz agents restart`, `rimz teams restart` | `crates/rimz/src/cli/agents_cmd/restart.rs::restart_resolved`, through `crates/rimz/src/launcher/agent_pane.rs::find_for_close` (`thaw_pane`) after its checks | re-reads hosting after the thaw/withdrawal, then opens the replacement and closes the old pane once it binds, or refuses when the agent left the pane |
+| `rimz agents molt` | `crates/rimz/src/launcher/molt.rs::MoltSource::launch`, through `crates/rimz/src/launcher/agent_pane.rs::find_for_close` (`thaw_pane`) | re-reads hosting after the thaw/withdrawal, then opens the replacement and, once it binds, books the caller's pane to close at its turn end, or refuses when the caller left the pane |
+| `rimz agents stop` | `crates/rimz/src/launcher/stop.rs::Stopper::close` (`thaw_pane`) | re-reads hosting after the thaw/withdrawal, then closes the pane |
+| Supervised run cleanup | `crates/rimz/src/cli/supervised/pane.rs::close_run_pane` (`thaw_pane`) | closes the run's pane |
 | Orphaned subagent repair | `crates/rimz/src/cli/agents_cmd/orphan_subagent.rs::repair_orphan` | closes the pane |
-| Daemon view | `crates/rimz/src/daemon_view.rs::close_surplus_panes`, `repair_daemon_shape` | closes the pane. A failed wake ends the pass with `Retry`. |
-| Exec wrapper exit | `crates/rimz/src/cli/agents_cmd/exec.rs::close_own_pane` | closes its own pane. A wake failure is logged and the pane still closes. |
-| Session retirement | `crates/rimz/src/harness/schedule/arm.rs::retire_session_in` | retires the session's wait rows. A wake failure is logged. |
+| Daemon view | `crates/rimz/src/daemon_view.rs::close_surplus_panes`, `repair_daemon_shape` (`thaw_pane_at`) | closes the pane. A failed thaw ends the pass with `Retry`. |
+| Exec wrapper exit | `crates/rimz/src/cli/agents_cmd/exec.rs::close_own_pane` (`thaw_pane_at`) | closes its own pane. A thaw failure is logged and the pane still closes. |
+| Session retirement | `crates/rimz/src/harness/schedule/arm.rs::retire_session_in` (`thaw_pane_in`) | retires the session's wait rows. A thaw failure is logged. |
 
 `rimz pane send` outside a managed room is ordinary multiplexer input and wakes nothing. Typed keys that arrive before a thaw stay queued in the pty and reach the provider after it.
 
-`xtask/src/invariants.rs::ensure_pane_writes_wake_first` guards the writers. Outside the multiplexer layer and test sources, each function that contains `PaneWriter::open(` must contain an earlier `hibernate::wake_pane(`, `hibernate::wake_pane_at(`, or `hibernate::wake_pane_in(` in the same function. The multiplexer layer is exempt so it takes no harness dependency. The check has no caller allowlist, and its regression test rejects an open placed before the wake. It does not see pane closes: a new close path must call the wake itself.
+`xtask/src/invariants.rs::ensure_pane_writes_wake_first` guards the writers. Outside the multiplexer layer and test sources, each function that contains `PaneWriter::open(` must contain an earlier `hibernate::wake_pane(`, `hibernate::wake_pane_at(`, or `hibernate::wake_pane_in(` in the same function. The multiplexer layer is exempt so it takes no harness dependency. The check has no caller allowlist, and its regression test rejects an open placed before the wake. It does not see pane closes: a new close path must call `hibernate::thaw_pane`, `thaw_pane_at`, or `thaw_pane_in` itself so a swap-frozen pane thaws before closing and an unloaded pane withdraws its entry without resuming its provider.
 
 ### Lock-timeout recovery
 
@@ -208,10 +216,10 @@ Only a timeout on `hibernate.lock` lets a wake go on without the lock. Every oth
 
 1. Writes the workspace-wide wake stamp, without the lock. A failed write stops the wake.
 2. Thaws every scope with this workspace's prefix, including scopes the helper froze but has not yet recorded.
-3. For each entry in the workspace, appends a `wake` diagnostic with trigger `lock_timeout` and withdraws the entry through the store's record update, which takes the workspace lock.
+3. For each non-`Unloading` entry in the workspace, appends a `wake` diagnostic with trigger `lock_timeout` and withdraws the entry through the store's record update, which takes the workspace lock (and for `Unloaded` entries, clears any stale closing marker and nudges the wrapper control socket). `Unloading` entries are left in place so the provider-stop lifecycle fence stays up until the unload transaction finishes or rolls back.
 4. Appends one `wake_lock_timeout` diagnostic.
 
-It returns `Thawed` when the requested pane had an entry and `NotHibernating` otherwise, and starts no refault samplers. The room-wide reset is reserved for this case. The workspace stamp holds every pane for the full `after`, so agents that stay idle freeze again only after that grace. If a delayed helper later publishes an entry over a thawed scope, the next wake of that pane, deepen step, or start reconciliation withdraws it.
+It returns `Thawed` when the requested pane had a swap entry, `Resuming` when it had an unloaded entry, and `NotHibernating` otherwise, and starts no refault samplers. The room-wide reset is reserved for this case. The workspace stamp holds every pane for the full `after`, so agents that stay idle freeze again only after that grace. If a delayed helper later publishes an entry over a thawed scope, the next wake of that pane, deepen step, or start reconciliation withdraws it.
 
 ### Focus wakes
 
@@ -264,10 +272,10 @@ Paths that signal or close agents thaw before they act:
 
 ## Start reconciliation
 
-`crates/rimz/src/harness/hibernate/wake.rs::reconcile_at` runs at every `rimz start` (`crates/rimz/src/cli/room/mod.rs::start`) and before a recovery (`preflight_recovery`). It returns at once when the room has neither a record nor a scope with its prefix. Otherwise, under `hibernate.lock`, it:
+`crates/rimz/src/harness/hibernate/wake.rs::reconcile_at` runs at every `rimz start` (`crates/rimz/src/cli/room/mod.rs::start`) and before a recovery (`preflight_recovery`) on every platform. It returns at once when the room has neither a record nor a scope with its prefix. Otherwise, under `hibernate.lock`, it:
 
-1. Withdraws each entry whose scope is missing or not frozen.
-2. Thaws each scope with this workspace's prefix that has no entry and is frozen or has a freeze requested (`cgroup.freeze` reads `1`), whether or not `cgroup.events` has confirmed it.
+1. Withdraws each `Stage::Swap` entry whose scope is missing or not frozen, each `Stage::Unloaded` entry whose wrapper process is no longer live, and any stranded `Stage::Unloading` entry left behind by a crashed transaction.
+2. On Linux, thaws each scope with this workspace's prefix that has no swap entry and is frozen or has a freeze requested (`cgroup.freeze` reads `1`), whether or not `cgroup.events` has confirmed it.
 
 Scopes of other workspaces are untouched. A missing, corrupt, or unknown-version record reads as empty ([store.md](../store.md)), so reconciliation then thaws every frozen scope of the workspace.
 

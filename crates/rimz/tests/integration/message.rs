@@ -9387,6 +9387,7 @@ fn assert_parent_follow_up_case(
         reminder_section: None,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
+        unload_wake: None,
     };
     request.identity.name = Some(child_name.clone());
     request.identity.name_explicit = true;

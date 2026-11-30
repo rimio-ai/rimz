@@ -486,6 +486,7 @@ fn provider_compiler_preserves_action_and_trailing_argument_order() {
 fn request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,
+        unload_wake: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked(kind),
         action,
@@ -3422,6 +3423,7 @@ fn exec_wire_round_trips_maximal_launch_identity() {
     };
     let invocation = ExecRequest {
         result_file: None,
+        unload_wake: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked("claude"),
         action: ExecAction::Launch {
@@ -3556,6 +3558,41 @@ fn exec_wire_defaults_missing_skill_tool_flag_and_round_trips_true() {
         (payload.get("no_skill_tool"), decoded),
         (Some(&serde_json::json!(true)), request)
     );
+}
+
+#[test]
+fn hold_unloaded_argv_writes_request_file_and_targets_agents_exec() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = crate::ids::WorkspaceId::from_project_root(dir.path());
+    let runtime = RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let request = HoldUnloadedRequest {
+        workspace_id: id,
+        session_name: "room".into(),
+        project_root: dir.path().to_path_buf(),
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "sess-1".into(),
+        launch_id: Some("launch_1".into()),
+        name: Some("otter".into()),
+        epoch: Some(1),
+        cwd: Some(dir.path().to_path_buf()),
+        entered_worktree: None,
+        close_pane_on_exit: false,
+        attach_on_start: true,
+        wake_error: Some("auth expired".into()),
+        frozen_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        reclaimed_bytes: 2048,
+    };
+    let argv = hold_unloaded_argv(Path::new("/bin/rimz"), &runtime, &request).unwrap();
+    assert_eq!(
+        &argv[..5],
+        ["/bin/rimz", "agents", "exec", "claude", "--hold-unloaded"]
+    );
+    let path = Path::new(&argv[5]);
+    assert!(path.is_file(), "hold request artifact must exist on disk");
+    let decoded: HoldUnloadedRequest =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(decoded, request);
 }
 
 #[test]

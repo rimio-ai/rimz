@@ -64,6 +64,10 @@ fn inspection_refolds_held_context_after_its_refresh() {
             anon_at_freeze: 0,
             step: 0,
             wake_error: None,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();

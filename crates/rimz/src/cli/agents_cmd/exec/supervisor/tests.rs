@@ -109,6 +109,7 @@ fn unsupported_park_state_names_the_file_and_refuses() {
         drainer_lease_fd: None,
         bind_guard: None,
         host_relay: None,
+        control_sock: None,
         workspace: super::super::tests::test_workspace(dir.path()),
     };
     rimz::disk::atomic::write_temp_then_rename_cache(&path, &state).unwrap();
@@ -563,6 +564,7 @@ fn park_errors_before_supervision_fail_the_run_and_end_the_provider() {
             drainer_lease_fd: None,
             bind_guard: None,
             host_relay: None,
+            control_sock: None,
             workspace: workspace.clone(),
         };
         let path = paths.park_state_file(Some("test"), None, std::process::id());
@@ -574,6 +576,8 @@ fn park_errors_before_supervision_fail_the_run_and_end_the_provider() {
             request_file: Some(request_file),
             request: None,
             supervise: Some(path),
+            hold_unloaded: None,
+            control_sock_fd: None,
         };
         let globals = GlobalFlags {
             mux: None,
@@ -653,6 +657,7 @@ fn failed_settle_store_reopen_still_fails_the_run_without_folding() {
             abrupt: true,
             parent_ended: false,
             parent_watchdog: None,
+            unloaded: None,
         },
         terminal_grace: Duration::ZERO,
         startup_deaths: None,
@@ -1329,5 +1334,221 @@ mod monitor {
                 "awaiting={awaiting:?} without a follow-up must still linger"
             );
         }
+    }
+}
+
+#[cfg(unix)]
+mod unloaded_hold_tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::os::fd::AsFd as _;
+    use std::os::unix::net::{UnixDatagram, UnixStream};
+
+    fn hold_fixture() -> (
+        tempfile::TempDir,
+        rimz::StatePaths,
+        rimz::RuntimePaths,
+        rimz::ids::PaneId,
+        AgentKind,
+        AgentSessionId,
+        UnixDatagram,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = rimz::WorkspaceId::from_project_root(dir.path());
+        let paths = rimz::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+        let runtime = rimz::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
+        let pane: rimz::ids::PaneId = "tmux:%5".parse().unwrap();
+        let kind = AgentKind::new_unchecked("claude");
+        let agent_id = AgentSessionId::from("sess-hold");
+        let sock_path = runtime.wrapper_control_socket_path(&pane);
+        std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+        let sock = UnixDatagram::bind(&sock_path).unwrap();
+        sock.set_nonblocking(true).unwrap();
+        rimz::store::hibernate::record(
+            &paths,
+            rimz::store::hibernate::Entry {
+                kind: kind.clone(),
+                agent_id: agent_id.clone(),
+                pane_id: pane.clone(),
+                scope: PathBuf::new(),
+                provider_pid: 0,
+                frozen_at: jiff::Timestamp::UNIX_EPOCH,
+                reclaimed_bytes: 0,
+                anon_at_freeze: 0,
+                step: 0,
+                wake_error: None,
+                stage: rimz::store::hibernate::Stage::Unloaded,
+                unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+                wrapper_pid: Some(std::process::id()),
+                wrapper_start: None,
+            },
+        )
+        .unwrap();
+        (dir, paths, runtime, pane, kind, agent_id, sock)
+    }
+
+    #[test]
+    fn hold_loop_resumes_on_keypress_consumes_byte_and_restores_termios() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let original = nix::sys::termios::tcgetattr(&pty.slave).unwrap();
+        let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+
+        let mut master = std::fs::File::from(pty.master);
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            master.write_all(b"k").unwrap();
+            master.flush().unwrap();
+            master
+        });
+
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            Some(pty.slave.as_fd()),
+            sig_rx.as_fd(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        let _master = writer.join().unwrap();
+        assert_eq!(outcome, HoldExit::Resume);
+        assert!(
+            rimz::store::hibernate::read(&paths).is_empty(),
+            "keypress wake must withdraw the unloaded entry"
+        );
+        let restored = nix::sys::termios::tcgetattr(&pty.slave).unwrap();
+        assert_eq!(
+            restored, original,
+            "hold loop must restore terminal modes before resuming"
+        );
+        // The wake keypress must have been consumed so it never leaks into the resumed provider.
+        let pending = rustix::io::ioctl_fionread(&pty.slave).unwrap_or(0);
+        assert_eq!(pending, 0, "wake keypress must be consumed");
+    }
+
+    #[test]
+    fn hold_loop_treats_ctrl_c_as_wake_key_without_closing_pane() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+
+        let mut master = std::fs::File::from(pty.master);
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            master.write_all(&[0x03]).unwrap();
+            master.flush().unwrap();
+            master
+        });
+
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            Some(pty.slave.as_fd()),
+            sig_rx.as_fd(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        let _master = writer.join().unwrap();
+        assert_eq!(
+            outcome,
+            HoldExit::Resume,
+            "Ctrl-C must wake rather than close the unloaded pane"
+        );
+    }
+
+    #[test]
+    fn hold_loop_resumes_on_entry_withdrawal_via_nudge_and_via_poll() {
+        for send_nudge in [true, false] {
+            let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+            let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+            sig_rx.set_nonblocking(true).unwrap();
+
+            let paths_bg = paths.clone();
+            let runtime_bg = runtime.clone();
+            let pane_bg = pane.clone();
+            let kind_bg = kind.clone();
+            let id_bg = agent_id.clone();
+            let trigger = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                rimz::store::hibernate::withdraw(&paths_bg, &kind_bg, &id_bg).unwrap();
+                if send_nudge {
+                    let sender = UnixDatagram::unbound().unwrap();
+                    let _ = sender.send_to(b"w", runtime_bg.wrapper_control_socket_path(&pane_bg));
+                }
+            });
+
+            let outcome = hold_loop_with(
+                &paths,
+                &runtime,
+                &pane,
+                &kind,
+                &agent_id,
+                &sock,
+                None,
+                sig_rx.as_fd(),
+                Duration::from_millis(80),
+            )
+            .unwrap();
+            trigger.join().unwrap();
+            assert_eq!(
+                outcome,
+                HoldExit::Resume,
+                "withdrawal with send_nudge={send_nudge} must resume"
+            );
+        }
+    }
+
+    #[test]
+    fn hold_loop_closes_on_signal_and_ignores_withdrawal_marked_closing() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let (sig_rx, mut sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+
+        let signal_sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal_sent_bg = std::sync::Arc::clone(&signal_sent);
+        let paths_bg = paths.clone();
+        let pane_bg = pane.clone();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            rimz::harness::hibernate::thaw_pane_at(&paths_bg, &pane_bg).unwrap();
+            // Let a poll cycle pass after thaw_pane before sending cleanup signal.
+            std::thread::sleep(Duration::from_millis(120));
+            signal_sent_bg.store(true, std::sync::atomic::Ordering::Release);
+            let _ = sig_tx.write_all(b"x");
+        });
+
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            None,
+            sig_rx.as_fd(),
+            Duration::from_millis(40),
+        )
+        .unwrap();
+        let closed_after_signal = signal_sent.load(std::sync::atomic::Ordering::Acquire);
+        closer.join().unwrap();
+        assert!(
+            closed_after_signal,
+            "hold loop must stay parked after thaw_pane until cleanup signal arrives"
+        );
+        assert_eq!(
+            outcome,
+            HoldExit::Close,
+            "thaw_pane followed by pane close must not resume a provider"
+        );
     }
 }

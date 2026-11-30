@@ -360,9 +360,9 @@ fn thaw_session(
         .filter(|entry| &entry.kind == kind && &entry.agent_id == session)
     {
         if let Err(error) =
-            crate::harness::hibernate::wake_pane_in(paths, &entry.pane_id, cgroup_root)
+            crate::harness::hibernate::thaw_pane_in(paths, &entry.pane_id, cgroup_root)
         {
-            tracing::warn!(%error, "retire: waking hibernating session");
+            tracing::warn!(%error, "retire: thawing hibernating session");
         }
     }
 }

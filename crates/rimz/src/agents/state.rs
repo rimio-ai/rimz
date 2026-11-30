@@ -418,6 +418,8 @@ pub struct Hibernation {
     pub step: u32,
     #[serde(default)]
     pub wake_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unloaded_at: Option<Timestamp>,
 }
 
 /// Agent status as the sidebar reads it. The first five are the lifecycle

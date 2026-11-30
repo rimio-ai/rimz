@@ -170,6 +170,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
     thread_key: ThreadKey::PerFile,
     launch: super::LaunchSpec {
         long_cache_env: None,
+        no_session_flags: &[],
         picker: Some(&["claude", "--resume"]),
         definitions: DEFINITIONS,
         program: Some("claude"),

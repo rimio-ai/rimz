@@ -542,6 +542,10 @@ fn close_of_a_thawed_card_reads_again_before_the_close() {
             anon_at_freeze: 0,
             step: 0,
             wake_error: None,
+            stage: rimz::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();
@@ -1046,6 +1050,10 @@ fn close_tab_leaves_the_tab_when_an_agent_stop_fails_before_its_close() {
             anon_at_freeze: 0,
             step: 0,
             wake_error: None,
+            stage: rimz::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();

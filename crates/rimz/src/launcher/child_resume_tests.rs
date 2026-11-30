@@ -96,6 +96,7 @@ fn resumed_child_reuses_newest_run_and_preserves_keep_and_lineage() {
             request,
             ExecRequest {
                 result_file: newer.result_file.clone(),
+                unload_wake: None,
                 kind: child.kind.clone(),
                 action: ExecAction::Resume {
                     session_id: child.agent_id.to_string(),
@@ -1314,6 +1315,10 @@ fn reopen_child_succeeds_when_parent_is_hibernated_booked_to_stop_or_mid_turn() 
                         anon_at_freeze: 0,
                         step: 1,
                         wake_error: None,
+                        stage: crate::store::hibernate::Stage::Swap,
+                        unloaded_at: None,
+                        wrapper_pid: None,
+                        wrapper_start: None,
                     },
                 )
                 .unwrap();

@@ -124,6 +124,7 @@ fn subagent_run_closes_its_pane_after_terminal_completion() {
         request,
         rimz::harness::launch::ExecRequest {
             result_file: None,
+            unload_wake: None,
             isolation_default: Some(rimz::config::Isolation::Scoped),
             kind: rimz::agents::definition_by_kind("codex")
                 .unwrap()

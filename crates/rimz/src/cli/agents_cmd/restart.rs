@@ -458,11 +458,11 @@ pub(in crate::cli) fn restart_resolved(
     })
 }
 
-/// Wake the pane the restart replaces, `old_pane`, and refuse unless the lookup still finds
-/// the agent there after the wake.
+/// Thaw or withdraw hibernation on `old_pane` without resuming an unloaded
+/// provider, and refuse unless the lookup still finds the agent there afterward.
 fn find_replaced_pane(ctx: &Ctx, agent: &AgentState, old_pane: &rimz::ids::PaneId) -> Result<()> {
     let mut notices = Vec::new();
-    let found = rimz::launcher::agent_pane::find(
+    let found = rimz::launcher::agent_pane::find_for_close(
         &ctx.workspace,
         &ctx.store,
         Some(old_pane.mux()),

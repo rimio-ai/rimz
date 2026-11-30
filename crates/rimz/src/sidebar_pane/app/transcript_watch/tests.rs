@@ -91,6 +91,10 @@ fn hold_session(state: &crate::StatePaths, session: &str) {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 0,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();

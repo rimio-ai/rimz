@@ -42,6 +42,10 @@ fn focus_consumer_wakes_both_backends_and_paces_repeated_events() {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 0,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         };
         let event = SidebarEvent::FocusChanged {
             focused: vec![pane.clone()],
@@ -166,6 +170,10 @@ fn sync_waking_restarts_grace_for_a_queued_helper_and_recorded_pane() {
                     step: 0,
                     wake_error: None,
                     reclaimed_bytes: 0,
+                    stage: crate::store::hibernate::Stage::Swap,
+                    unloaded_at: None,
+                    wrapper_pid: None,
+                    wrapper_start: None,
                 },
             )
             .unwrap();
@@ -832,6 +840,10 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 300,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();
@@ -870,6 +882,10 @@ fn decision_does_not_refreeze_a_recorded_session() {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 100,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();
@@ -935,6 +951,10 @@ fn producer_repairs_lost_focus_events_and_focus_during_freeze() {
                 step: 0,
                 wake_error: None,
                 reclaimed_bytes: 0,
+                stage: crate::store::hibernate::Stage::Swap,
+                unloaded_at: None,
+                wrapper_pid: None,
+                wrapper_start: None,
             },
         )
         .unwrap();
@@ -1039,6 +1059,10 @@ fn record_projection_clears_stale_state_and_preserves_real_status() {
             step: 0,
             wake_error: None,
             reclaimed_bytes: 200,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();
@@ -1080,6 +1104,10 @@ fn hibernation_entry_joins_only_open_agents_of_the_same_kind_and_session() {
         step: 0,
         wake_error: None,
         reclaimed_bytes: 200,
+        stage: crate::store::hibernate::Stage::Swap,
+        unloaded_at: None,
+        wrapper_pid: None,
+        wrapper_start: None,
     }];
     let mut ended = agent.clone();
     ended.ended_at = Some(agent.last_activity);
@@ -1340,4 +1368,409 @@ fn scope_argv_preserves_inner_command_and_names_workspace() {
     );
     assert_eq!(&wrapped[12..], argv);
     assert_ne!(wrapped[8], scope_argv(&workspace, "claude", &argv)[8]);
+}
+
+#[test]
+fn project_hibernation_projects_unloaded_at_only_when_unloaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let frozen_at = jiff::Timestamp::from_second(1_000).unwrap();
+    let unloaded_at = jiff::Timestamp::from_second(2_000).unwrap();
+    let make_agent = |sess: &str| {
+        AgentState::seed(
+            AgentKind::new_unchecked("claude"),
+            sess.into(),
+            crate::agents::AgentStatus::Idle,
+            frozen_at,
+        )
+    };
+    let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        id,
+        vec![
+            make_agent("swap"),
+            make_agent("unloading"),
+            make_agent("unloaded"),
+        ],
+        unloaded_at,
+    );
+    for (sess, stage, u_at) in [
+        ("swap", crate::store::hibernate::Stage::Swap, None),
+        ("unloading", crate::store::hibernate::Stage::Unloading, None),
+        (
+            "unloaded",
+            crate::store::hibernate::Stage::Unloaded,
+            Some(unloaded_at),
+        ),
+    ] {
+        crate::store::hibernate::record(
+            &paths,
+            crate::store::hibernate::Entry {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: sess.into(),
+                pane_id: format!("tmux:%{sess}").parse().unwrap(),
+                scope: PathBuf::new(),
+                provider_pid: 0,
+                frozen_at,
+                reclaimed_bytes: 4096,
+                anon_at_freeze: 0,
+                step: 0,
+                wake_error: None,
+                stage,
+                unloaded_at: u_at,
+                wrapper_pid: Some(std::process::id()),
+                wrapper_start: None,
+            },
+        )
+        .unwrap();
+    }
+    project_hibernation(&mut snapshot, &paths);
+    let by_id = |sess: &str| {
+        snapshot
+            .agents
+            .iter()
+            .find(|a| a.agent_id.as_str() == sess)
+            .unwrap()
+            .hibernation
+            .as_ref()
+            .unwrap()
+    };
+    assert_eq!(by_id("swap").unloaded_at, None);
+    assert_eq!(by_id("unloading").unloaded_at, None);
+    assert_eq!(by_id("unloaded").unloaded_at, Some(unloaded_at));
+    assert_eq!(by_id("unloaded").frozen_at, frozen_at);
+    assert_eq!(by_id("unloaded").reclaimed_bytes, 4096);
+}
+
+#[cfg(unix)]
+#[test]
+fn unload_eligibility_enforces_every_choice_8_hold_and_resumability_refusal() {
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = WorkspaceId::from_project_root(&project);
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let pane: PaneId = "tmux:%9".parse().unwrap();
+    let transcript = dir.path().join("session.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.enabled = Some(true);
+
+    let sock_path = store.runtime_paths().wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _sock = UnixDatagram::bind(&sock_path).unwrap();
+
+    let mut base = AgentState::seed(
+        AgentKind::new_unchecked("claude"),
+        "native-session-1".into(),
+        crate::agents::AgentStatus::Idle,
+        jiff::Timestamp::from_second(1_000).unwrap(),
+    );
+    base.turn_ended_at = Some(base.last_activity);
+    base.worktree_path = Some(project.display().to_string());
+    base.transcript_path = Some(transcript.display().to_string());
+
+    let check = |agent: &AgentState, cfg: &MachineConfig, focused: bool, pane: &PaneId| {
+        let target = HibernateTarget {
+            agent,
+            pane_id: pane,
+            root_pid: std::process::id(),
+            focused,
+            project_root: &project,
+            label: "@agent",
+        };
+        let outcome = hibernate_agent(&store, &target, cfg, RequestedStage::Unload, false, || {
+            Ok(Some((agent.clone(), focused)))
+        })
+        .unwrap();
+        match outcome {
+            HibernateOutcome::Refused(hold) => {
+                assert!(
+                    !hold.reason().is_empty(),
+                    "every refusal must name its reason: {hold:?}"
+                );
+                hold
+            }
+            HibernateOutcome::Entered(stage) => panic!("expected refusal, got {stage:?}"),
+        }
+    };
+
+    // Disabled config refuses even --unload.
+    let mut disabled = config.clone();
+    disabled.agents.hibernate.enabled = Some(false);
+    assert_eq!(check(&base, &disabled, false, &pane), Hold::Disabled);
+
+    // Busy agent refuses.
+    let mut busy = base.clone();
+    busy.status = crate::agents::AgentStatus::Running;
+    assert_eq!(check(&busy, &config, false, &pane), Hold::Busy);
+
+    // Focused pane refuses even on manual hibernate.
+    assert_eq!(check(&base, &config, true, &pane), Hold::Focused);
+
+    // Missing wrapper control socket refuses before changing anything.
+    let no_sock_pane: PaneId = "tmux:%99".parse().unwrap();
+    assert_eq!(check(&base, &config, false, &no_sock_pane), Hold::NoWrapper);
+
+    // Provisional session ID refuses.
+    let mut provisional = base.clone();
+    provisional.agent_id = "launch_abc123".into();
+    assert_eq!(
+        check(&provisional, &config, false, &pane),
+        Hold::ProvisionalSession
+    );
+
+    // Adapter without exact-ID resume (unknown kind or adapter-refused session id) refuses.
+    let mut unresumable = base.clone();
+    unresumable.kind = AgentKind::new_unchecked("antigravity");
+    unresumable.agent_id = "-dash-led".into();
+    assert_eq!(
+        check(&unresumable, &config, false, &pane),
+        Hold::NotResumable
+    );
+    let mut unknown_kind = base.clone();
+    unknown_kind.kind = AgentKind::new_unchecked("no-such-provider");
+    assert_eq!(
+        check(&unknown_kind, &config, false, &pane),
+        Hold::NotResumable
+    );
+
+    // Unprompted session with no completed turn refuses.
+    let mut no_turn = base.clone();
+    no_turn.turn_ended_at = None;
+    assert_eq!(
+        check(&no_turn, &config, false, &pane),
+        Hold::NoCompletedTurn
+    );
+
+    // Provider subagent and parented launched-child rows both refuse.
+    let mut subagent = base.clone();
+    subagent.parent_agent_id = Some("parent-sess".into());
+    assert_eq!(
+        check(&subagent, &config, false, &pane),
+        Hold::ProviderSubagent
+    );
+    let mut child = base.clone();
+    child.parent_agent_id = Some("parent-sess".into());
+    child.launch_depth = Some(1);
+    assert_eq!(check(&child, &config, false, &pane), Hold::LaunchedChild);
+
+    // Session persistence disabled flags declared on Pi, OMP, and Muse adapters are checked
+    // against the live provider process argv; unreadable live argv fails closed at preflight.
+    for (kind_name, flag) in [
+        ("pi", "--no-session"),
+        ("omp", "--no-session"),
+        ("muse", "--no-session-log"),
+    ] {
+        let adapter = crate::agents::find_definition(kind_name).expect("adapter");
+        assert!(
+            adapter.spec().launch.no_session_flags.contains(&flag),
+            "{kind_name} must declare {flag} in LaunchSpec::no_session_flags"
+        );
+        let argv = |tokens: &[&str]| tokens.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            execute::session_persistence_hold_from_argv(kind_name, Some(&argv(&[kind_name, flag]))),
+            Some(Hold::SessionPersistenceDisabled { flag: flag.into() })
+        );
+        assert_eq!(
+            execute::session_persistence_hold_from_argv(
+                kind_name,
+                Some(&argv(&[
+                    "systemd-run",
+                    "--user",
+                    "--scope",
+                    "--",
+                    "bwrap",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--",
+                    "env",
+                    "FOO=1",
+                    kind_name,
+                    &format!("{flag}=true"),
+                ])),
+            ),
+            Some(Hold::SessionPersistenceDisabled { flag: flag.into() })
+        );
+        assert_eq!(
+            execute::session_persistence_hold_from_argv(
+                kind_name,
+                Some(&argv(&[kind_name, "--", flag])),
+            ),
+            None
+        );
+        assert_eq!(
+            execute::session_persistence_hold_from_argv(
+                kind_name,
+                Some(&argv(&[kind_name, "--model", "opus"])),
+            ),
+            None
+        );
+        assert!(matches!(
+            execute::session_persistence_hold_from_argv(kind_name, None),
+            Some(Hold::ResumePreflight { .. })
+        ));
+        let mut eph = base.clone();
+        eph.kind = AgentKind::new_unchecked(kind_name);
+        assert!(matches!(
+            check(&eph, &config, false, &pane),
+            Hold::ResumePreflight { .. }
+        ));
+    }
+    assert_eq!(
+        execute::session_persistence_hold_from_argv("claude", None),
+        None
+    );
+
+    // Saved cwd gone refuses at resume preflight.
+    let mut missing_cwd = base.clone();
+    missing_cwd.worktree_path = Some(dir.path().join("gone").display().to_string());
+    assert!(matches!(
+        check(&missing_cwd, &config, false, &pane),
+        Hold::ResumePreflight { .. }
+    ));
+
+    // Missing transcript refuses at resume preflight.
+    let mut missing_session = base.clone();
+    missing_session.transcript_path = Some(dir.path().join("missing.jsonl").display().to_string());
+    assert!(matches!(
+        check(&missing_session, &config, false, &pane),
+        Hold::ResumePreflight { .. }
+    ));
+
+    // Pending message holds with Hold::Message.
+    store
+        .queue_message(
+            &crate::store::message::MessageRecord::new(
+                store.paths().workspace_id.clone(),
+                &base,
+                "hello".to_owned(),
+                crate::store::message::DeliveryGate::Done,
+            ),
+            "rimz-test",
+        )
+        .unwrap();
+    assert_eq!(check(&base, &config, false, &pane), Hold::Message);
+
+    // Supervised run holds with Hold::SupervisedRun (even when terminal/kept).
+    let mut run = crate::store::run::RunRecord::new(
+        id,
+        base.kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "work".into(),
+        project.clone(),
+    );
+    run.agent_id = Some(base.agent_id.clone());
+    run.status = crate::store::run::RunStatus::Completed;
+    run.keep = true;
+    crate::harness::run::create(store.paths(), &run).unwrap();
+    let mut other = base.clone();
+    other.agent_id = "native-session-2".into();
+    let mut run2 = crate::store::run::RunRecord::new(
+        store.paths().workspace_id.clone(),
+        other.kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "work".into(),
+        project.clone(),
+    );
+    run2.agent_id = Some(other.agent_id.clone());
+    run2.status = crate::store::run::RunStatus::Completed;
+    run2.keep = true;
+    crate::harness::run::create(store.paths(), &run2).unwrap();
+    assert_eq!(check(&other, &config, false, &pane), Hold::SupervisedRun);
+}
+
+#[test]
+fn unload_resume_preflight_uses_relaunch_login_remediation_text() {
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = WorkspaceId::from_project_root(&project);
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths.clone(), runtime.clone()).unwrap();
+    let pane: PaneId = "tmux:%10".parse().unwrap();
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _sock = UnixDatagram::bind(&sock_path).unwrap();
+
+    let transcript = dir.path().join("session.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+    let rested = jiff::Timestamp::now() - std::time::Duration::from_secs(600);
+    let mut agent = AgentState::seed(
+        AgentKind::new_unchecked("claude"),
+        "native-login-mismatch".into(),
+        crate::agents::AgentStatus::Idle,
+        rested,
+    );
+    agent.name = Some("otter".into());
+    agent.turn_ended_at = Some(rested);
+    agent.worktree_path = Some(project.display().to_string());
+    agent.transcript_path = Some(transcript.display().to_string());
+    agent.login = Some("work".parse().unwrap());
+
+    let config = MachineConfig::default();
+
+    let target = HibernateTarget {
+        agent: &agent,
+        pane_id: &pane,
+        root_pid: std::process::id(),
+        focused: false,
+        project_root: &project,
+        label: "@otter",
+    };
+    let outcome = hibernate_agent(
+        &store,
+        &target,
+        &config,
+        RequestedStage::Unload,
+        false,
+        || Ok(Some((agent.clone(), false))),
+    )
+    .unwrap();
+    match outcome {
+        HibernateOutcome::Refused(Hold::ResumePreflight { reason }) => {
+            assert!(
+                reason.contains("rimz accounts add claude work"),
+                "unload preflight must carry resume's remediation text, got: {reason}"
+            );
+        }
+        other => panic!("expected ResumePreflight refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn decide_holds_on_active_focus_anchor_without_focused_scope() {
+    let (_dir, store, mut agent, policy, scope) = decision_fixture();
+    let pane: PaneId = "tmux:%11".parse().unwrap();
+    agent.pane = Some(crate::pane::PaneRef::from_id(pane.clone()));
+    let anchor = crate::mux::focus_anchor::FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: pane,
+        origin: crate::mux::focus_anchor::FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: None,
+        issued_at_ms: crate::utils::time::unix_now_ms(),
+        applied_at_ms: Some(crate::utils::time::unix_now_ms()),
+        state: crate::mux::focus_anchor::FocusIntentState::Applied,
+        pre_action: Vec::new(),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(store.runtime_paths(), &anchor).unwrap();
+
+    assert_eq!(
+        decision(&store, &agent, &policy, &scope, 2_000),
+        Verdict::Hold(Hold::Focused),
+        "decide must honor an active focus anchor even when ScopeView::focused is false"
+    );
 }

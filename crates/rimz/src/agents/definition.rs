@@ -290,6 +290,8 @@ pub struct LaunchSpec {
     pub presets: PresetMatchers,
     /// Provider env pair requesting long prompt-cache retention for a keep-warm launch.
     pub long_cache_env: Option<(&'static str, &'static str)>,
+    /// CLI flags that switch off the provider's session persistence.
+    pub no_session_flags: &'static [&'static str],
 }
 
 impl LaunchSpec {
@@ -311,6 +313,7 @@ impl LaunchSpec {
         message_keys: MessageKeys::NOT_YET_IMPLEMENTED,
         presets: PresetMatchers::EMPTY,
         long_cache_env: None,
+        no_session_flags: &[],
     };
 
     /// Render argv that forks a prior session under a provider-assigned new id.

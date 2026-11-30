@@ -128,6 +128,7 @@ pub(super) fn handle_lifecycle_frame(
             let derived = if let Some(recorded) = recorded.as_ref().filter(|recorded| {
                 recorded.receipt.side_conversation.is_none()
                     && !recorded.receipt.stale
+                    && !recorded.receipt.fenced
                     && !recorded.observation.is_state_snapshot()
                     && recorded.observation.agent_id.is_some()
                     && recorded.observation.parent_agent_id.is_none()
@@ -146,6 +147,13 @@ pub(super) fn handle_lifecycle_frame(
             Ok((released, recorded, derived))
         })?
     };
+    // A fenced crash leaves no envelope, so its frame is redone rather than replayed.
+    if recorded
+        .as_ref()
+        .is_some_and(|recorded| recorded.receipt.fenced)
+    {
+        return Ok(decoded.reply().clone());
+    }
     // A rest report that records nothing is no activity: it refreshes and reacts to nothing.
     if decoded.reports_provider_rest() && recorded.is_none() {
         return Ok(decoded.reply().clone());

@@ -723,6 +723,7 @@ fn side_conversation_receipts_append_only_the_registration() {
             rotation_due: false,
             stale: false,
             replaced: false,
+            fenced: false,
             side_conversation: Some(SideConversation {
                 host: Some(AgentSessionId::from("sess-1")),
                 host_running: true,
@@ -3172,4 +3173,114 @@ fn parent_unparked_turn_end_clears_reconciled_child_background_shell_and_rests_p
         repeat_child_events.is_empty(),
         "repeated rest report after shell clear must be idempotent: {repeat_child_events:?}"
     );
+}
+
+#[test]
+fn unload_entry_fences_provider_end_and_owner_restamp_observations() {
+    let (_dir, store) = test_store();
+    let kind = AgentKind::new_unchecked("claude");
+    let agent_id = AgentSessionId::from("sess-fenced");
+    let pane: crate::ids::PaneId = "tmux:%4".parse().unwrap();
+    let wrapper_owner = crate::store::runtime::process_owner(
+        crate::pane::RuntimeOwnerKind::Agent,
+        agent_id.as_str(),
+        std::process::id(),
+    );
+
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    reg.pane_id = Some(pane.clone());
+    reg.runtime_owner = Some(wrapper_owner.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    for stage in [
+        crate::store::hibernate::Stage::Unloading,
+        crate::store::hibernate::Stage::Unloaded,
+    ] {
+        crate::store::hibernate::record(
+            store.paths(),
+            crate::store::hibernate::Entry {
+                kind: kind.clone(),
+                agent_id: agent_id.clone(),
+                pane_id: pane.clone(),
+                scope: std::path::PathBuf::new(),
+                provider_pid: 0,
+                frozen_at: jiff::Timestamp::UNIX_EPOCH,
+                reclaimed_bytes: 0,
+                anon_at_freeze: 0,
+                step: 0,
+                wake_error: None,
+                stage,
+                unloaded_at: (stage == crate::store::hibernate::Stage::Unloaded)
+                    .then_some(jiff::Timestamp::UNIX_EPOCH),
+                wrapper_pid: Some(std::process::id()),
+                wrapper_start: None,
+            },
+        )
+        .unwrap();
+
+        let mut end_obs =
+            AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Ended);
+        end_obs.pane_id = Some(pane.clone());
+        end_obs.runtime_owner = Some(crate::store::runtime::process_owner(
+            crate::pane::RuntimeOwnerKind::Agent,
+            agent_id.as_str(),
+            999_999,
+        ));
+        let receipt = store
+            .append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: "room",
+                agent_kind: kind.clone(),
+                event_name: "SessionEnd",
+                observation: &end_obs,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+        assert!(
+            receipt.fenced && receipt.events.is_empty(),
+            "stage {stage:?} must fence provider SessionEnd without emitting events"
+        );
+        let row = store
+            .runtime_projection(crate::RuntimeScope::Audit)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|a| a.agent_id == agent_id)
+            .unwrap();
+        assert_eq!(row.ended_at, None, "stage {stage:?} must not stamp ended");
+        assert_eq!(
+            row.runtime_owner,
+            Some(wrapper_owner.clone()),
+            "stage {stage:?} must not restamp runtime_owner"
+        );
+    }
+
+    crate::store::hibernate::withdraw(store.paths(), &kind, &agent_id).unwrap();
+    let end_obs = AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Ended);
+    let receipt = store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionEnd",
+            observation: &end_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(!receipt.fenced && !receipt.events.is_empty());
+    let row = store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|a| a.agent_id == agent_id)
+        .unwrap();
+    assert!(row.ended_at.is_some());
 }

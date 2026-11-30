@@ -1,0 +1,1173 @@
+//! End-to-end tmux tests for manual hibernation unload, hook fencing, wake,
+//! close/stop/swap while unloaded, failed resume recovery, refusals, and memory budget.
+
+#![allow(clippy::print_stdout)]
+
+use super::support::*;
+use crate::common::git::{git_missing, init_repo};
+use crate::common::path_with_front;
+use rimz::agents::AgentStatus;
+use rimz::store::hibernate::Stage;
+
+struct UnloadFixture {
+    env: Env,
+    workspace: rimz::ResolvedWorkspace,
+    server: TmuxServer,
+    control_pane: PaneId,
+    agent_pane: PaneId,
+    wrapper_pid: u32,
+    agent_bin: PathBuf,
+    provider_pid_file: PathBuf,
+    starts_log: PathBuf,
+    fail_once_file: PathBuf,
+    worktree: PathBuf,
+    session_id: String,
+    handle: String,
+}
+
+impl UnloadFixture {
+    fn rimz(&self) -> Command {
+        let mut cmd = self.env.rimz();
+        cmd.env("PATH", path_with_front(&self.agent_bin));
+        cmd
+    }
+}
+
+#[derive(Default)]
+struct ShimOptions {
+    kind: Option<&'static str>,
+    extra_args: Vec<String>,
+    wrapper_env: Vec<(&'static str, String)>,
+    ignore_sigterm: bool,
+    fire_end_hook_on_term: bool,
+    complete_turn: bool,
+    busy_after_start: bool,
+}
+
+fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
+    if which::which("tmux").is_err() || git_missing() {
+        return None;
+    }
+    let kind_name = opts.kind.unwrap_or("claude");
+    let env = Env::new();
+    init_repo(&env.project_root);
+    env.record(&env.project_root);
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = \"host\"\n\n[agents.hibernate]\nenabled = true\n",
+    )
+    .unwrap();
+    env.rimz()
+        .args(["worktree", "new", "unload-lane"])
+        .assert_success_within_timeout("create unload worktree");
+    let worktree = env.home_root.join("project-worktrees/unload-lane");
+    env.install_agent_hooks(kind_name);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let server = TmuxServer::in_runtime_root(&env.runtime_root);
+    server
+        .backend
+        .ensure_session(&session_opts(
+            &workspace.session_name,
+            workspace.workspace_id.clone(),
+            &workspace.project_root,
+            &workspace.worktree_root,
+            Some((160, 40)),
+        ))
+        .expect("ensure tmux room");
+    let control_pane = PaneId::from_parts(
+        MuxName::Tmux,
+        server.display(&workspace.session_name, "#{pane_id}"),
+    );
+
+    let session_id = "native-unload-sess-1".to_owned();
+    let transcript = env.home_root.join("unload-transcript.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"assistant\",\"text\":\"ok\"}\n").unwrap();
+    let provider_pid_file = env.home_root.join("provider.pid");
+    let starts_log = env.home_root.join("provider-starts.log");
+    let fail_once_file = env.home_root.join("fail-once");
+    let ready = env.home_root.join("provider-ready");
+
+    let agent_bin = env.home_root.join("agent-bin");
+    std::fs::create_dir_all(&agent_bin).unwrap();
+    let shim = agent_bin.join(kind_name);
+    let rimz_bin = env.rimz_bin();
+    let start_hook_cmd = if kind_name == "pi" {
+        format!(
+            "printf '{{\"hook_event_name\":\"session_start\",\"session_id\":\"{session_id}\",\"cwd\":\"{}\"}}' \
+             | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source pi >/dev/null 2>&1 || true\n",
+            worktree.display(),
+            rimz_bin.display(),
+        )
+    } else {
+        format!(
+            "printf '{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
+             | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n",
+            transcript.display(),
+            worktree.display(),
+            rimz_bin.display(),
+        )
+    };
+    let complete_turn_cmd = if opts.complete_turn {
+        if kind_name == "pi" {
+            format!(
+                "if ! printf '%s ' \"$@\" | grep -q -- '--session'; then\n\
+                   printf '{{\"hook_event_name\":\"before_agent_start\",\"session_id\":\"{session_id}\",\"prompt\":\"work\",\"cwd\":\"{}\"}}' \
+                   | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source pi >/dev/null 2>&1 || true\n\
+                   printf '{{\"hook_event_name\":\"agent_settled\",\"session_id\":\"{session_id}\",\"stop_reason\":\"stop\",\"cwd\":\"{}\"}}' \
+                   | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source pi >/dev/null 2>&1 || true\n\
+                 fi\n",
+                worktree.display(),
+                rimz_bin.display(),
+                worktree.display(),
+                rimz_bin.display(),
+            )
+        } else {
+            format!(
+                "if ! printf '%s ' \"$@\" | grep -q -- '--resume'; then\n\
+                   printf '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{session_id}\",\"prompt\":\"work\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
+                   | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+                   printf '{{\"hook_event_name\":\"Stop\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
+                   | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+                 fi\n",
+                transcript.display(),
+                worktree.display(),
+                rimz_bin.display(),
+                transcript.display(),
+                worktree.display(),
+                rimz_bin.display(),
+            )
+        }
+    } else if opts.busy_after_start {
+        format!(
+            "printf '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{session_id}\",\"prompt\":\"work\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
+             | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n",
+            transcript.display(),
+            worktree.display(),
+            rimz_bin.display(),
+        )
+    } else {
+        String::new()
+    };
+    let term_trap = if opts.ignore_sigterm {
+        "trap '' TERM\n".to_owned()
+    } else if opts.fire_end_hook_on_term {
+        format!(
+            "on_term() {{\n\
+               printf '{{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
+               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+               exit 0\n\
+             }}\n\
+             trap on_term TERM\n",
+            transcript.display(),
+            worktree.display(),
+            rimz_bin.display(),
+        )
+    } else {
+        String::new()
+    };
+    let script = format!(
+        "#!/bin/bash\n\
+         case \"${{1:-}}\" in\n\
+           --version) printf 'claude 2.0.0\\n'; exit 0;;\n\
+           auth|login) exit 1;;\n\
+         esac\n\
+         printf 'START|%s\\n' \"$(printf '%s ' \"$@\" | tr '\\n' ' ')\" >> \"{}\"\n\
+         if [ -f \"{}\" ]; then\n\
+           rm -f \"{}\"\n\
+           printf 'login expired\\n' >&2\n\
+           exit 1\n\
+         fi\n\
+         printf '%s' \"$$\" > \"{}\"\n\
+         {term_trap}\
+         {start_hook_cmd}\
+         {complete_turn_cmd}\
+         printf ready > \"{}\"\n\
+         while true; do sleep 60 & wait $!; done\n",
+        starts_log.display(),
+        fail_once_file.display(),
+        fail_once_file.display(),
+        provider_pid_file.display(),
+        ready.display(),
+    );
+    std::fs::write(&shim, script).unwrap();
+    chmod_executable(&shim);
+
+    let path_str = path_with_front(&agent_bin).to_string_lossy().into_owned();
+    for (key, value) in [
+        ("RIMZ_HOME", env.rimz_home().display().to_string()),
+        ("XDG_STATE_HOME", env.state_root().display().to_string()),
+        ("XDG_RUNTIME_DIR", env.runtime_root.display().to_string()),
+        ("XDG_CONFIG_HOME", env.config_root().display().to_string()),
+        ("HOME", env.home_root.display().to_string()),
+        ("PATH", path_str.clone()),
+        ("RIMZ_BIN", env.rimz_bin().display().to_string()),
+    ] {
+        server.tmux(&[
+            "set-environment",
+            "-t",
+            &workspace.session_name,
+            key,
+            &value,
+        ]);
+    }
+    let trust_cfg = toml::to_string(&serde_json::json!({
+        "agents": [{
+            "name": kind_name,
+            "env": { "PATH": path_str },
+        }],
+    }))
+    .unwrap();
+    env.write_config(&env.project_root, &trust_cfg);
+    env.rimz()
+        .args(["trust", "grant"])
+        .assert_success_within_timeout("trust unload fixture PATH");
+
+    let request = rimz::harness::launch::ExecRequest {
+        result_file: None,
+        unload_wake: None,
+        isolation_default: Some(rimz::config::Isolation::Host),
+        kind: AgentKind::new_unchecked(kind_name),
+        action: rimz::harness::launch::ExecAction::Launch {
+            prompt: None,
+            extra_args: opts.extra_args,
+        },
+        system_prompt_file: None,
+        append_system_prompt_files: Vec::new(),
+        team_prompt: None,
+        skills: None,
+        seat_consensus_skill: false,
+        mcps: None,
+        no_skill_tool: false,
+        allowed_tools: None,
+        tools: None,
+        provider_account: rimz::harness::launch::ProviderAccountState::Unbound,
+        run_id: None,
+        worktree_path: Some(worktree.clone()),
+        close_pane_on_exit: false,
+        exit_on_run_completion: false,
+        subagent: false,
+        continue_session: false,
+        no_continue: false,
+        follow_up_message: None,
+        reminder_section: None,
+        identity: rimz::harness::launch::ExecIdentity {
+            name: Some("otter".into()),
+            name_explicit: true,
+            launch_id: Some("launch_unload_1".into()),
+            ..Default::default()
+        },
+        rimz_capabilities: None,
+    };
+    let exec = rimz::harness::launch::exec_argv(&env.rimz_bin(), &env.runtime_paths(), &request)
+        .expect("exec argv");
+    let mut command = vec![
+        "/usr/bin/env".to_owned(),
+        format!("RIMZ_HOME={}", env.rimz_home().display()),
+        format!("XDG_STATE_HOME={}", env.state_root().display()),
+        format!("XDG_RUNTIME_DIR={}", env.runtime_root.display()),
+        format!("XDG_CONFIG_HOME={}", env.config_root().display()),
+        format!("HOME={}", env.home_root.display()),
+        format!("PATH={}", path_with_front(&agent_bin).to_string_lossy()),
+        format!("RIMZ_BIN={}", env.rimz_bin().display()),
+    ];
+    for (key, value) in opts.wrapper_env {
+        command.push(format!("{key}={value}"));
+    }
+    command.push(env.rimz_bin().to_string_lossy().into_owned());
+    command.extend(exec.into_iter().skip(1));
+
+    // Open in an unfocused split beside control_pane so control_pane remains focused.
+    let agent_pane = server
+        .backend
+        .split_pane(SplitPaneOptions {
+            target: SplitTarget::SessionPane {
+                session_name: workspace.session_name.clone(),
+                pane_id: control_pane.clone(),
+            },
+            cwd: Some(worktree.display().to_string()),
+            command: Some(command),
+            title: Some(kind_name.into()),
+            close_on_exit: false,
+            env: Default::default(),
+            placement: SplitPlacement::Rejoin(rimz::mux::SplitDirection::Right),
+            focus: false,
+        })
+        .expect("split agent pane")
+        .expect("new pane id");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ready.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "stub provider did not start: {}",
+            server.stdout(&["capture-pane", "-p", "-t", agent_pane.raw()])
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let store = env.store();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+        let snap = store.snapshot_cached().unwrap();
+        if let Some(row) = snap
+            .agents
+            .iter()
+            .find(|a| a.agent_id.as_str() == session_id)
+        {
+            let ready_state = if opts.complete_turn {
+                row.turn_ended_at.is_some() && row.status == AgentStatus::Success
+            } else if opts.busy_after_start {
+                row.status == AgentStatus::Running
+            } else {
+                true
+            };
+            if ready_state {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "session {session_id} never reached expected state"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let pane_pid: u32 = server
+        .display(agent_pane.raw(), "#{pane_pid}")
+        .parse()
+        .expect("pane pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let wrapper_pid = loop {
+        let mut stack = vec![pane_pid];
+        let mut found = None;
+        while let Some(pid) = stack.pop() {
+            if rimz::proc::argv(pid).is_some_and(|argv| argv.iter().any(|arg| arg == "--supervise"))
+            {
+                found = Some(pid);
+                break;
+            }
+            stack.extend(rimz::proc::children(pid));
+        }
+        if let Some(pid) = found {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "wrapper never entered supervise");
+        thread::sleep(Duration::from_millis(25));
+    };
+
+    Some(UnloadFixture {
+        env,
+        workspace,
+        server,
+        control_pane,
+        agent_pane,
+        wrapper_pid,
+        agent_bin,
+        provider_pid_file,
+        starts_log,
+        fail_once_file,
+        worktree,
+        session_id,
+        handle: "@otter".into(),
+    })
+}
+
+fn provider_pid(path: &Path) -> u32 {
+    std::fs::read_to_string(path)
+        .expect("provider pid file")
+        .trim()
+        .parse()
+        .expect("numeric provider pid")
+}
+
+fn start_count(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+#[test]
+fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
+    for ignore_sigterm in [false, true] {
+        let Some(fx) = spawn_unload_fixture(ShimOptions {
+            ignore_sigterm,
+            complete_turn: true,
+            ..Default::default()
+        }) else {
+            return;
+        };
+        let initial_provider = provider_pid(&fx.provider_pid_file);
+        assert!(rimz::proc::process_is_live(initial_provider, None));
+
+        let out = fx
+            .rimz()
+            .args([
+                "--mux",
+                "tmux",
+                "agents",
+                "hibernate",
+                &fx.handle,
+                "--unload",
+            ])
+            .bounded_output()
+            .expect("manual hibernate --unload");
+        assert!(
+            out.status.success(),
+            "manual hibernate --unload failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.to_ascii_lowercase().contains("unloaded"),
+            "command must report unloaded stage: {stdout}"
+        );
+
+        assert!(
+            !rimz::proc::process_is_live(initial_provider, None),
+            "provider must be gone after unload (ignore_sigterm={ignore_sigterm})"
+        );
+        assert!(
+            rimz::proc::process_is_live(fx.wrapper_pid, None),
+            "wrapper must remain alive at the same PID while holding the unloaded pane"
+        );
+        assert!(
+            list_session_panes(&fx.server, &fx.workspace.session_name)
+                .iter()
+                .any(|p| p.pane_id == fx.agent_pane),
+            "unloaded pane must stay open"
+        );
+
+        let store = fx.env.store();
+        let entries = rimz::store::hibernate::read(store.paths());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].stage(), Stage::Unloaded);
+        assert!(entries[0].unloaded_at.is_some());
+        assert_eq!(entries[0].wrapper_pid, Some(fx.wrapper_pid));
+
+        let row = store
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|a| a.agent_id.as_str() == fx.session_id)
+            .unwrap();
+        assert_eq!(row.ended_at, None, "unloaded row must stay unended");
+        assert_eq!(
+            row.status,
+            AgentStatus::Success,
+            "unloaded row must keep its last resting status"
+        );
+        assert_eq!(row.name.as_deref(), Some("otter"));
+
+        let show = fx
+            .env
+            .rimz()
+            .args(["--mux", "tmux", "agents", "show", &fx.handle])
+            .bounded_output()
+            .expect("agents show while unloaded");
+        assert!(
+            show.status.success(),
+            "agents show failed: {}",
+            String::from_utf8_lossy(&show.stderr)
+        );
+        let show_text = String::from_utf8_lossy(&show.stdout);
+        assert!(
+            show_text.contains("unloaded since"),
+            "agents show must report unloaded stage: {show_text}"
+        );
+
+        let show_json_out = fx
+            .rimz()
+            .args(["--mux", "tmux", "agents", "show", &fx.handle, "--json"])
+            .bounded_output()
+            .expect("agents show --json while unloaded");
+        assert!(
+            show_json_out.status.success(),
+            "agents show --json failed: {}",
+            String::from_utf8_lossy(&show_json_out.stderr)
+        );
+        let show_json: serde_json::Value = serde_json::from_slice(&show_json_out.stdout).unwrap();
+        assert!(
+            show_json["agent"]["hibernation"]["unloaded_at"].is_string(),
+            "show --json must carry agent.hibernation.unloaded_at: {show_json}"
+        );
+
+        // Publish a live pane frame from the real tmux panes so `agents list` binds the
+        // unloaded pane just as the running sidebar host does.
+        let frame = rimz::sidebar::frame::assemble_frame(
+            list_session_panes(&fx.server, &fx.workspace.session_name),
+            rimz::utils::time::unix_now_ms(),
+            &fx.workspace.session_name,
+        );
+        let frame_path = store.runtime_paths().pane_frame_path();
+        std::fs::create_dir_all(frame_path.parent().unwrap()).unwrap();
+        std::fs::write(&frame_path, serde_json::to_vec(&frame).unwrap()).unwrap();
+
+        let list = fx
+            .rimz()
+            .args(["--mux", "tmux", "agents", "list", "--all", "--json"])
+            .bounded_output()
+            .expect("agents list --json while unloaded");
+        assert!(
+            list.status.success(),
+            "agents list --json failed: {}",
+            String::from_utf8_lossy(&list.stderr)
+        );
+        let list_json: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+        let card = list_json["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == fx.session_id)
+            .expect("unloaded agent in list --json");
+        assert!(
+            card["hibernation"]["unloaded_at"].is_string(),
+            "list --json must carry hibernation.unloaded_at: {card}"
+        );
+
+        // Wake via synchronous wake_pane and verify exact-ID Resume at the same wrapper PID.
+        let before_starts = start_count(&fx.starts_log);
+        let woken = rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap();
+        assert_eq!(
+            woken,
+            rimz::harness::hibernate::Woken::Resuming {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: fx.session_id.clone().into(),
+            }
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while start_count(&fx.starts_log) <= before_starts {
+            assert!(
+                Instant::now() < deadline,
+                "unloaded wrapper did not resume provider after wake: {}",
+                fx.server
+                    .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()])
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        let log = std::fs::read_to_string(&fx.starts_log).unwrap();
+        let last_args = log.lines().last().unwrap();
+        assert!(
+            last_args.contains("--resume") && last_args.contains(&fx.session_id),
+            "wake must resume by exact session ID: {last_args}"
+        );
+        assert!(
+            rimz::proc::process_is_live(fx.wrapper_pid, None),
+            "wake must replace the wrapper image at the same PID"
+        );
+        assert!(rimz::store::hibernate::read(store.paths()).is_empty());
+    }
+}
+
+#[test]
+fn unload_fences_provider_session_end_hook_and_preserves_session_state() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        fire_end_hook_on_term: true,
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let store = fx.env.store();
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload with SessionEnd hook on SIGTERM");
+
+    let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+    let row = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|a| a.agent_id.as_str() == fx.session_id)
+        .unwrap();
+    assert_eq!(
+        row.ended_at, None,
+        "provider SessionEnd hook during unload must be fenced"
+    );
+    assert!(fx.worktree.is_dir(), "worktree must not be cleaned up");
+    assert!(
+        list_session_panes(&fx.server, &fx.workspace.session_name)
+            .iter()
+            .any(|p| p.pane_id == fx.agent_pane),
+        "pane must stay open"
+    );
+    let entries = rimz::store::hibernate::read(store.paths());
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].stage(), Stage::Unloaded);
+}
+
+#[test]
+fn stop_pane_close_and_restart_while_unloaded_start_no_provider() {
+    // 1. `rimz agents stop` while unloaded.
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload before stop");
+    let before = start_count(&fx.starts_log);
+    fx.env
+        .rimz()
+        .args(["--mux", "tmux", "agents", "stop", &fx.handle])
+        .assert_success_within_timeout("agents stop while unloaded");
+    assert_eq!(
+        start_count(&fx.starts_log),
+        before,
+        "agents stop while unloaded must not start a provider"
+    );
+    let store = fx.env.store();
+    assert!(rimz::store::hibernate::read(store.paths()).is_empty());
+    let row = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|a| a.agent_id.as_str() == fx.session_id)
+        .unwrap();
+    assert!(row.ended_at.is_some(), "stop must record normal end");
+
+    // 2. Direct pane close in tmux while unloaded.
+    let Some(fx2) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx2.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx2.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload before pane close");
+    let before2 = start_count(&fx2.starts_log);
+    fx2.server
+        .backend
+        .close_pane(&fx2.workspace.session_name, &fx2.agent_pane)
+        .unwrap();
+    let store2 = fx2.env.store();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ended = store2
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|a| a.agent_id.as_str() == fx2.session_id)
+            .is_some_and(|a| a.ended_at.is_some());
+        if ended && rimz::store::hibernate::read(store2.paths()).is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pane close while unloaded did not record normal end and withdraw entry"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        start_count(&fx2.starts_log),
+        before2,
+        "closing unloaded pane must not start a provider"
+    );
+
+    // 3. `rimz agents restart` while unloaded replaces the pane without resuming the old one.
+    let Some(fx3) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx3.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx3.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload before restart");
+    let before3 = start_count(&fx3.starts_log);
+    fx3.rimz()
+        .args(["--mux", "tmux", "agents", "restart", &fx3.handle])
+        .assert_success_within_timeout("agents restart while unloaded");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while start_count(&fx3.starts_log) <= before3 {
+        assert!(
+            Instant::now() < deadline,
+            "replacement provider never started after restart"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    thread::sleep(Duration::from_millis(300));
+    let log3 = std::fs::read_to_string(&fx3.starts_log).unwrap_or_default();
+    let new_starts: Vec<&str> = log3.lines().skip(before3).collect();
+    assert_eq!(
+        new_starts.len(),
+        1,
+        "restart while unloaded must start only the replacement provider, not resume the unloaded one: {new_starts:?}"
+    );
+    let store3 = fx3.env.store();
+    assert!(rimz::store::hibernate::read(store3.paths()).is_empty());
+}
+
+#[test]
+fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let store = fx.env.store();
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload before failed resume");
+
+    // Queue a message while unloaded and arm the one-shot resume failure.
+    let msg = rimz::store::message::MessageRecord::new_for_card(
+        fx.workspace.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        fx.session_id.clone().into(),
+        Some("otter".to_owned()),
+        "hello after wake".to_owned(),
+        rimz::store::message::DeliveryGate::Done,
+    );
+    let msg_id = msg.message_id.clone();
+    store
+        .queue_message(&msg, &fx.workspace.session_name)
+        .unwrap();
+    std::fs::write(&fx.fail_once_file, "1").unwrap();
+
+    // First wake triggers a resume that exits 1 before registering.
+    rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let failed_entry = loop {
+        let entries = rimz::store::hibernate::read(store.paths());
+        if let Some(entry) = entries.into_iter().find(|e| {
+            e.agent_id.as_str() == fx.session_id
+                && e.stage() == Stage::Unloaded
+                && e.wake_error.is_some()
+        }) {
+            break entry;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "failed resume did not return to unloaded hold with wake_error: {}",
+            fx.server
+                .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()])
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+    assert!(failed_entry.wake_error.is_some());
+    let row = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|a| a.agent_id.as_str() == fx.session_id)
+        .unwrap();
+    assert_eq!(row.ended_at, None, "failed resume must not end the card");
+    let pending = store.list_pending_messages().unwrap();
+    assert!(
+        pending.iter().any(|m| m.message_id == msg_id),
+        "queued message must stay queued after failed resume"
+    );
+
+    // Second wake retries and succeeds.
+    let before = start_count(&fx.starts_log);
+    rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while start_count(&fx.starts_log) <= before
+        || !rimz::store::hibernate::read(store.paths()).is_empty()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "second wake after failed resume did not succeed"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
+    // 1. Busy agent refuses.
+    let Some(busy) = spawn_unload_fixture(ShimOptions {
+        busy_after_start: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let out = busy
+        .rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &busy.handle,
+            "--unload",
+        ])
+        .bounded_output()
+        .expect("refuse busy agent");
+    assert!(!out.status.success(), "busy agent must be refused");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    assert!(
+        stderr.contains("busy") || stderr.contains("running"),
+        "refusal must name busy hold: {stderr}"
+    );
+
+    // 2. Unresumable (no completed turn) refuses.
+    let Some(no_turn) = spawn_unload_fixture(ShimOptions {
+        complete_turn: false,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let out = no_turn
+        .rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &no_turn.handle,
+            "--unload",
+        ])
+        .bounded_output()
+        .expect("refuse no-turn agent");
+    assert!(
+        !out.status.success(),
+        "agent with no completed turn must be refused"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    assert!(
+        stderr.contains("turn"),
+        "refusal must name no-completed-turn hold: {stderr}"
+    );
+
+    // 3. Focused pane, owed message, and disabled config all refuse on an otherwise eligible agent.
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    // Attach a real client so tmux `list-clients` reports live focus, then focus the agent pane.
+    let _client =
+        AttachedTmuxClient::attach(&fx.server.socket, &fx.workspace.session_name, 160, 40);
+    fx.server
+        .backend
+        .focus_pane(&fx.agent_pane, Some(&fx.workspace.session_name))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fx
+        .server
+        .backend
+        .client_view(ClientFocusOptions {
+            session_name: Some(fx.workspace.session_name.clone()),
+            command_timeout: Some(Duration::from_secs(2)),
+        })
+        .is_ok_and(|view| view.viewed_panes.contains(&fx.agent_pane))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "attached client never reported agent pane as focused"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let out = fx
+        .rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .bounded_output()
+        .expect("refuse focused agent");
+    assert!(!out.status.success(), "focused pane must be refused");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    assert!(
+        stderr.contains("focus"),
+        "refusal must name focused-pane hold: {stderr}"
+    );
+
+    // Move focus back to control pane, queue a message so agent is owed.
+    fx.server
+        .backend
+        .focus_pane(&fx.control_pane, Some(&fx.workspace.session_name))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fx
+        .server
+        .backend
+        .client_view(ClientFocusOptions {
+            session_name: Some(fx.workspace.session_name.clone()),
+            command_timeout: Some(Duration::from_secs(2)),
+        })
+        .is_ok_and(|view| view.viewed_panes.contains(&fx.control_pane))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "attached client never returned focus to control pane"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let store = fx.env.store();
+    let owed = rimz::store::message::MessageRecord::new_for_card(
+        fx.workspace.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        fx.session_id.clone().into(),
+        Some("otter".to_owned()),
+        "still owed".to_owned(),
+        rimz::store::message::DeliveryGate::Done,
+    );
+    store
+        .queue_message(&owed, &fx.workspace.session_name)
+        .unwrap();
+    let out = fx
+        .rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .bounded_output()
+        .expect("refuse owed agent");
+    assert!(
+        !out.status.success(),
+        "agent with pending message must be refused"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    assert!(
+        stderr.contains("message"),
+        "refusal must name pending-message hold: {stderr}"
+    );
+}
+
+#[test]
+fn unloaded_wrapper_holds_under_4_mib() {
+    if !cfg!(target_os = "linux") {
+        crate::common::skip("Linux smaps_rollup not available");
+        return;
+    }
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let budget_mib = std::env::var("RIMZ_TEST_PARK_BUDGET_MIB")
+        .map_or(crate::common::WRAPPER_BUDGET_MIB, |value| {
+            value.parse::<u64>().expect("park budget in MiB")
+        });
+    let budget_kib = budget_mib * 1024;
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload before memory budget measurement");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rimz::proc::argv(fx.wrapper_pid)
+        .is_some_and(|argv| argv.iter().any(|arg| arg == "--hold-unloaded"))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "wrapper did not enter thin --hold-unloaded image"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    thread::sleep(Duration::from_secs(5));
+    let memory =
+        crate::common::measure_wrapper_memory("unloaded wrapper hold", fx.wrapper_pid, budget_kib);
+    memory.assert_within(budget_kib);
+}
+
+#[test]
+fn unload_refuses_pi_launched_with_cli_no_session_flag_and_leaves_provider_running() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        kind: Some("pi"),
+        extra_args: vec!["--no-session".into()],
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+
+    let provider_pid: u32 = std::fs::read_to_string(&fx.provider_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let provider_start = rimz::proc::process_start_token(provider_pid);
+
+    let out = fx
+        .rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .bounded_output()
+        .expect("unload pi with --no-session");
+    assert!(
+        !out.status.success(),
+        "unload must refuse pi launched with --no-session; stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--no-session"),
+        "refusal must name --no-session: {stderr}"
+    );
+    assert!(
+        rimz::proc::process_is_live(provider_pid, provider_start.as_deref()),
+        "refused unload must leave the provider process running"
+    );
+    let state_paths = fx.env.state_path_for(&fx.env.project_root);
+    assert!(
+        rimz::store::hibernate::read(&state_paths).is_empty(),
+        "refused unload must leave no hibernation entry"
+    );
+}
+
+#[test]
+fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        fire_end_hook_on_term: true,
+        wrapper_env: vec![("RIMZ_TEST_HIBERNATE_UNLOAD_DRAIN_DELAY_MS", "1500".into())],
+        ..Default::default()
+    }) else {
+        return;
+    };
+
+    let wrapper_start = rimz::proc::process_start_token(fx.wrapper_pid);
+    let out = fx
+        .rimz()
+        .env("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS", "250")
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .bounded_output()
+        .expect("unload with short timeout during slow wrapper drain");
+    assert!(
+        !out.status.success(),
+        "requester must hit timeout when wrapper drain exceeds unload timeout"
+    );
+
+    // While the wrapper is still in its slow drain after the requester's timeout,
+    // a late SessionEnd hook must still meet a standing fence (never withdrawn).
+    let state_paths = fx.env.state_path_for(&fx.env.project_root);
+    let mid_entries = rimz::store::hibernate::read(&state_paths);
+    assert_eq!(
+        mid_entries.len(),
+        1,
+        "requester timeout must not withdraw Stage::Unloading while wrapper is still finishing: {mid_entries:?}"
+    );
+    let late_end = format!(
+        "{{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"{}\",\"cwd\":\"{}\"}}",
+        fx.session_id,
+        fx.worktree.display()
+    );
+    let mut feed = fx.rimz();
+    feed.args(["hooks", "feed", "--source", "claude"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = feed.spawn().expect("spawn late SessionEnd feed");
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(late_end.as_bytes())
+        .unwrap();
+    let _ = child.wait();
+
+    // Wait for the wrapper to finish its slow drain and settle the pane.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let entries = rimz::store::hibernate::read(&state_paths);
+        if entries
+            .iter()
+            .any(|e| e.agent_id.as_str() == fx.session_id && e.stage() == Stage::Unloaded)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "wrapper did not finish publishing Stage::Unloaded after slow drain; entries={entries:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // Drain any residual hooks and confirm the hook fence never dropped while
+    // SessionEnd fired during the slow drain.
+    let store = fx.env.store();
+    let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+    let snap = store.snapshot_cached().unwrap();
+    let row = snap
+        .agents
+        .iter()
+        .find(|a| a.agent_id.as_str() == fx.session_id)
+        .expect("agent row present");
+    assert!(
+        row.ended_at.is_none(),
+        "unload timeout must never drop the hook fence and end the row: ended_at={:?}",
+        row.ended_at
+    );
+    assert!(
+        rimz::proc::process_is_live(fx.wrapper_pid, wrapper_start.as_deref()),
+        "wrapper must stay alive in --hold-unloaded at the same PID"
+    );
+}
