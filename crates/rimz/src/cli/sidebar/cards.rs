@@ -447,15 +447,14 @@ fn close_tab_with_read(
 /// Close the cards of `panes` through `read`, one hosting read, which also names each pane's
 /// owner ([`HostingRead::pane_owner`]): a pane `read` does not list refuses the whole close,
 /// with nothing closed; a pane no session holds closes as a raw pane; and every owning agent
-/// stops in one batch, children before parents, acting
-/// on that read unless a pane closed here sat between it and the stop. `tab` is the stop's
-/// [`TabClose`], and these closes keep it: under `WhenLast` (Alt+x) a pane the gating read
-/// finds the last working pane of its tab closes with its tab, and under `Whole` (Alt+Shift+X)
-/// none closes here, the stop carries them as its `loose` panes, and the tab closes once,
-/// after the stop or, with no agent to stop, on this read. A read that gives the tab no
-/// anchor (this process in it, the session's only tab) closes each pane on its own. Each
-/// stopped root that offers a resume enters the closed-card list, in `panes` order, as the
-/// session its stop stopped. Whether the close went ahead.
+/// stops in one batch, children before parents, acting on that read unless a pane closed here sat
+/// between it and the stop. `tab` is the stop's [`TabClose`], and these closes keep it: under
+/// `WhenLast` (Alt+x) a pane the gating read finds the last working pane of its tab closes with
+/// its tab, and under `Whole` (Alt+X) none closes here, the stop carries them as its `loose`
+/// panes, and the tab closes once, after the stop or, with no agent to stop, on this read. A read
+/// that gives the tab no anchor (this process in it, the session's only tab) closes each pane on
+/// its own. Each stopped root that offers a resume enters the closed-card list, in `panes` order,
+/// as the session its stop stopped. Whether the close went ahead.
 fn close(
     ctx: &Ctx,
     globals: &GlobalFlags,

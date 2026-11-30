@@ -3846,7 +3846,7 @@ path = "crates/rimz/src/mux"
 # exclude_pane_input shares pane-write exclusions with the palette (+1).
 # write_client_mode and ClientModeWriteError share mode publication with wake ingestion (+2).
 # MuxBackend::show_view and its ViewShown outcome show a fixed view by name without creating it (+2).
-# MuxBackend::close_tab_of_pane closes a card's tab with its last working pane (Alt+x).
+# MuxBackend::close_tab_of_pane closes a card's tab with its last working pane (Alt+x) or whole tab (Alt+X).
 # `PANE_ENV_KEYS` is the one mux pane env key list that `pane_env_key` and `check_run::drop_room_identity` share (+1).
 surface-budget = 343
 
@@ -4477,7 +4477,7 @@ path = "crates/rimz/src/sidebar"
 # refresh::read_provider_accounts and its refresh re-export let `accounts list` re-read the
 # record after its own usage refresh (+2).
 # HostingRead::closing_empties_tab answers the Alt+x tab close from the gating read.
-# HostingRead::tab_anchor picks the listed pane the Alt+Shift+X tab close closes by (+1).
+# HostingRead::tab_anchor picks the listed pane the Alt+X tab close closes by (+1).
 # HostingRead::listed answers the Alt+x sidebar test from the listing the close acts on (+1).
 # HostingRead::pane_owner and PaneUnlisted give every card close its owner from its own read,
 # not the host's lagging fold (+2).
