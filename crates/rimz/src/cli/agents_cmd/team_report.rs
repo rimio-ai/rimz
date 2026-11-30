@@ -1,5 +1,5 @@
-//! The `TEAM_REPORT` an agent-launched team owes its launcher when its cohort dies before
-//! `Done`; the flip into `Done` reports through `rimz::harness::team_stage::flip_cohort`.
+//! The `TEAM_REPORT` a reporting agent-launched team owes its launcher when its cohort dies
+//! before `Done`; the flip into `Done` settles through `rimz::harness::team_stage::flip_cohort`.
 
 use rimz::harness::run;
 use rimz::harness::run::report::ReportErr;

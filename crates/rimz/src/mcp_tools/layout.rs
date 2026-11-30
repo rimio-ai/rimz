@@ -353,7 +353,7 @@ fn unknown_spec(error: &anyhow::Error) -> Option<&UnknownSpec> {
     })
 }
 
-/// Run the command's launch, as `--bg --new-tab`, reporting to the caller. A launch that opens
+/// Run the command's launch, as `--bg --new-tab`, with `launch.report_to`. A launch that opens
 /// nothing the caller owns is a failure, which says so when the brief still reached a cohort.
 fn open(
     room: &Room,

@@ -302,8 +302,9 @@ pub struct LaunchParams {
     pub launch_depth: Option<u8>,
     /// The agent that launched this top-level peer. Absent for subagents,
     /// which name their launcher through `parent_agent_id`, and for launches
-    /// from a human shell. It never nests, reaps, or cascades: it only routes
-    /// the launcher's fleet report. Boxed to keep launch events compact.
+    /// from a human shell. It never nests, reaps, or cascades: it records
+    /// launch lineage for the sidebar, `tasks`, and routing reports when
+    /// `report_to` asks. Boxed to keep launch events compact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_by: Option<Box<LaunchedBy>>,
     /// Durable reporting choice stamped on a peer launch; absent means the launcher.

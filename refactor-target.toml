@@ -2719,7 +2719,7 @@ path = "crates/rimz/src/harness"
 # The idle-rest parser and default, and the notes list default and filter help, move from the CLI so the MCP tools share them (+7).
 # The task label rule moves from the CLI so the MCP wait tool holds it too (+1).
 # report::defers_to_report is the one rule for whether an agent's join defers to its report, and
-# FleetRuns::reports_to_launcher the detached rule it reads (+2).
+# FleetRuns::reports_to_launcher the report-policy rule it reads (+2).
 # workflow::started_runs_running gives the cancel receipt and the MCP stop the runs a cancel leaves going (+1).
 # workflow::join moves the workflow wait's look and poll from the CLI so the MCP join shares them (+9).
 # TaskCatalog::remove_keeping_runs is the schedule stop that leaves the task's runs going (+1).
@@ -6468,7 +6468,7 @@ allowed-dependencies = [
     "theme::fmt",
 ]
 # may_claim holds the person-or-launcher read-mark rule `agents wait` applies.
-# defers_to_report reads the detached rule from `harness::fleet`, its one home.
+# defers_to_report reads the report-policy rule from `harness::fleet`, its one home.
 # The digest text moves out of the CLI so the team report composes in the library: ReportErr,
 # ResponseFile with its path and summary, ResumeAccount, Clock with its now, tz and local,
 # DigestRow, compose_digest, compose_digest_row, and compose_answer_row (+9).

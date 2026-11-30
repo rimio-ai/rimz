@@ -320,7 +320,8 @@ pub fn refuse_shared_board(
 
 /// Flip the cohort's board under the team as the room's config now defines it, refused while
 /// the project is untrusted, with the flipping member's hand-off compaction, then settle the
-/// team report the flip owes the team's launcher, also when it failed after its board write.
+/// team run for the flip (and its `TEAM_REPORT` when the team reports to its launcher), also
+/// when it failed after its board write.
 pub fn flip_cohort(request: CohortFlipRequest<'_>) -> Result<CohortFlip, CohortFlipErr> {
     let cohort = request.cohort;
     let team_name = cohort.team();

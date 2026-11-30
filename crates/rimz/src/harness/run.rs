@@ -349,9 +349,8 @@ pub enum SupervisedRunOutcome {
     Background {
         agent_name: String,
         run_id: RunId,
-        /// Where the launching agent's fleet report will write the captured
-        /// final response, as a host path. `None` when no agent
-        /// launched the run, so nothing reports back.
+        /// Where the settled run will write the captured final response, as a
+        /// host path. `None` when no agent launched the run.
         response_path: Option<std::path::PathBuf>,
         /// True when the caller explicitly requested `--report` (`true`) with no agent or booked
         /// fire to receive a report.
@@ -709,7 +708,7 @@ fn write_record_locked<T>(
                 }
             }
             // Waiters read the record unlocked, so a terminal record must imply its file.
-            // A detached plain run is outside the fleet, so this is its only publisher.
+            // A no-report plain run is outside the fleet, so this is its only publisher.
             if newly_terminal
                 && (record.subagent
                     || record.peer.is_some()
@@ -1915,7 +1914,7 @@ fn fold_lifecycle(
         record
             .earlier_answers
             .retain(|answer| answer.joined_at.is_none());
-        // A detached answer was owed to nobody; the follow-up is the launcher's.
+        // A no-report answer was owed to nobody; the follow-up is the launcher's.
         if record.joined_at.is_none() && record.report_to == ReportTo::Launcher {
             record.earlier_answers.push(EarlierAnswer {
                 ordinal: record.follow_ups + 1,

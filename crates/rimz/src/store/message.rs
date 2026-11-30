@@ -107,7 +107,8 @@ pub enum HarnessNotice {
     Wait,
     Signal,
     Stage,
-    /// The leader of an agent-launched team, reported when its board reaches Done.
+    /// The leader of an agent-launched reporting team, reported when its board reaches Done or
+    /// the cohort ends before Done.
     TeamReport,
     /// A launched child `rimz agents restart` handed to a replacement pane with its run
     /// still open; queued for its parent once per handover.
