@@ -51,8 +51,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         .as_ref()
         .map(|caller| resolve_launch_caller(&snapshot.agents, caller))
         .transpose()?;
-    let automation =
-        rimz::launcher::context::launch_automation(store.paths(), None, launch_caller, false)?;
+    let automation = fork_automation(store.paths(), launch_caller)?;
     let source = resolve_fork_source(store, workspace, ctx.runtime(), &snapshot, &args.reference)?;
     if source.checkout.is_some() {
         let cwd = source
@@ -69,13 +68,12 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
     let catalog = rimz::agents::machine_login_catalog();
     let mut seed = validate_fork_source(
         &source,
-        launch_caller,
+        automation,
         &logins,
         &catalog,
         rimz::harness::resume::resume_session_present,
         Path::is_dir,
     )?;
-    seed.launch.automation = automation;
     let source_name = source.name.as_deref().unwrap_or("unnamed").to_owned();
     let channel = seed
         .launch
@@ -366,9 +364,18 @@ fn resolve_fork_source(
     .map(|(agent, _)| agent)
 }
 
+/// The automation stamp a fork launches with, decided once before any reentry
+/// directory or pane work starts.
+fn fork_automation(
+    state: &rimz::StatePaths,
+    caller: Option<&AgentState>,
+) -> Result<Option<rimz::agents::Automation>> {
+    rimz::launcher::context::launch_automation(state, None, caller, false)
+}
+
 fn validate_fork_source(
     agent: &AgentState,
-    caller: Option<&AgentState>,
+    automation: Option<rimz::agents::Automation>,
     logins: &rimz::agents::RoomAccounts,
     catalog: &rimz::agents::LoginCatalog,
     session_backed: impl FnOnce(&AgentState) -> bool,
@@ -431,7 +438,7 @@ fn validate_fork_source(
             tier: agent.tier.clone(),
             mode: agent.mode,
             isolation: agent.isolation,
-            automation: caller.and_then(|caller| caller.automation.clone()),
+            automation,
             // The fork continues the source's place in an agent-launch
             // chain: it copies the source's generation, whoever runs the
             // command, so a fork never restarts the chain at 0. It is not a
