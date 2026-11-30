@@ -93,7 +93,7 @@ A launch refuses before it writes a run record or opens a pane when:
 | `123`, `124`, `130` | With `--wait` only: the run's status ([exit codes](./agents.md#supervised-runs--p)). |
 | `75` | With `--wait` only: the child is still running, and its answer comes in the fleet report, or a prompt for the calling agent was queued ([the message stop](./agents.md#wait)). |
 
-`rimz subagents` has no `--ask`, `--budget`, `--worktree`, `--channel`, `--stdin`, `--continue`, placement flags, output or input formats, `--retries`, or `--verify`. `--detach` on `launch` or `fanout` is refused with exit 2, because a subagent ends with its parent; for a run that outlives the caller, launch a peer with `rimz agents <spec> "<prompt>" --stay false --detach`. Use `rimz agents` when a launch needs one of those; from an agent, that starts an independent peer that counts against `[agents] max-chain-length`. Use `rimz teams` when the workers are peers rather than children.
+`rimz subagents` has no `--ask`, `--budget`, `--worktree`, `--channel`, `--stdin`, `--continue`, placement flags, output or input formats, `--retries`, or `--verify`. `--detach` on `launch` or `fanout` is refused with exit 2, because a subagent ends with its parent; for a run that outlives the caller, launch a peer with `rimz agents <spec> "<prompt>" --stay false --report=false`. Use `rimz agents` when a launch needs one of those; from an agent, that starts an independent peer that counts against `[agents] max-chain-length`. Use `rimz teams` when the workers are peers rather than children.
 
 ## Fan out a task list
 
@@ -143,7 +143,7 @@ A launch that fails partway stops the remaining launches. The error names the ch
 
 ## The fleet report
 
-A parent that does not join its children gets one `SUBAGENT_REPORT` message from `@rimz` once every child it launched has settled or is [held on a provider limit](#a-child-paused-on-a-provider-limit). A background run it launched with [`rimz agents <kind> --stay false`](./agents.md#supervised-runs--p) belongs to the same fleet; a fleet containing any solo agent run gets `AGENT_REPORT` instead. The message is parked and delivered at the parent's next turn boundary:
+A parent that does not join its children gets one `SUBAGENT_REPORT` message from `@rimz` once every child it launched has settled or is [held on a provider limit](#a-child-paused-on-a-provider-limit). A reporting solo run it launched (a [`rimz agents <kind> --stay false`](./agents.md#supervised-runs--p) run without `--report=false`, or a peer launched with `--report`) belongs to the same fleet; a fleet containing any solo agent run gets `AGENT_REPORT` instead. The message is parked and delivered at the parent's next turn boundary:
 
 ```text
 Type: SUBAGENT_REPORT
@@ -171,7 +171,7 @@ The report lists status and where each answer is, and asks for nothing: reading 
 
 Rows follow launch order, with a child's earlier answers before its current answer. Each unreported, unjoined answer gets a row; the heading counts rows, so one child can contribute several. A held child's line repeats in every report composed while it is held, and a fleet whose only open children are held sends no report until an answer is owed. Every path is the host path, in every isolation; the host state path is reachable from a scoped pane. A subagent's file is available before its wait returns, even while siblings run or if joining it omits it from the report. Closing the room keeps the files; `rimz gc` removes one once it is 7 days old and no run record names its agent, and `rimz reset --hard` removes them all. Opening one does not count as reading the result.
 
-Launcher-opened turns of persistent interactive peers also join this fleet. Every unreported turn retains its own response at `out/<launcher>/<name>.output` for the first turn, then `<name>.2.output` and so on, numbered past the answers of that agent's own earlier runs under the launcher (a turn recorded by an older RimZ keeps `<name>.<run_id>.output`), with that turn's prompt as its task and its own elapsed time. Two rows can name the same peer. An open peer run delays the whole fleet report; a user-typed turn without an open peer run does not. These rows use the `background agent` heading and never close the peer's pane.
+Launcher-opened turns of persistent interactive peers launched with `--report` (or under a booked loop fire) also join this fleet. Every unreported turn retains its own response at `out/<launcher>/<name>.output` for the first turn, then `<name>.2.output` and so on, numbered past the answers of that agent's own earlier runs under the launcher (a turn recorded by an older RimZ keeps `<name>.<run_id>.output`), with that turn's prompt as its task and its own elapsed time. Two rows can name the same peer. An open reporting peer run delays the whole fleet report; a no-report peer run and a user-typed turn without an open reporting peer run do not. These rows use the `background agent` heading and never close the peer's pane.
 
 A fleet is every child launched before the report is composed. A child launched while its siblings still run joins that fleet; one launched after composition starts belongs to the next. No report is sent when the parent has ended.
 
