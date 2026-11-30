@@ -554,7 +554,8 @@ upward-dependencies = [
 # seat's up-front board load has none, and let explain place each beside the load it sets (+3).
 # LaunchCapability::inherit_model and AgentContext::model_provider carry per-kind `model: inherit`
 # mapping and Pi's selected model provider across the agents seam (+1 past prior headroom).
-surface-budget = 1434
+# AgentContext::resting_marker shares producer-recorded open local-session waits (`wait_observed_at`) across projection and harness readers (+1).
+surface-budget = 1435
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -4976,7 +4977,8 @@ path = "crates/rimz/src/store"
 # `raised::withdraw_audited` withdraws a raised ask and appends its `ask.withdrawn` audit event for both `rimz asks withdraw` and the MCP `stop` tool (+1).
 # `store::agent_context::record_wait_release` records monotonic wait releases from the sidebar producer when watched local-session waits end (+1).
 # `workflow_run::Work::waits_on` shares an open step's waits-on wording between CLI and MCP `tasks` (+1).
-surface-budget = 656
+# `store::agent_context::record_wait_observed` converges `wait_observed_at` from the sidebar producer for open and cleared local-session waits (+1).
+surface-budget = 657
 
 [[verdict]]
 kind = "item"
@@ -13179,9 +13181,14 @@ reason = "The producer's rate-limit step gathers live session windows into panel
 [[verdict]]
 kind = "item"
 key = "store::agent_context::record_wait_release"
-reason = "The sidebar producer stamps monotonic wait_released_at through update_record when a watched local-session wait ends, before publishing agent-projection.json or folding."
+reason = "The sidebar producer stamps monotonic wait_released_at and clears wait_observed_at in one update_record write when a watched local-session wait ends, before publishing agent-projection.json or folding."
+
+[[verdict]]
+kind = "item"
+key = "store::agent_context::record_wait_observed"
+reason = "The sidebar producer converges wait_observed_at (stat-gated via read_cached_one, written via update_record) for live sessions with open local-session waits and clears stale marks on probed Running rows, before publishing agent-projection.json or folding."
 
 [[verdict]]
 kind = "item"
 key = "sidebar::agent_projection::AgentProjectionState"
-reason = "Holds the producer's publish cache beside its separate, startup-empty watched-wait memory across FetchWorker, SnapshotProducer, and the producer step without growing argument lists."
+reason = "Holds the producer's publish cache beside its separate, startup-empty watched-wait memory across FetchWorker, SnapshotProducer, and reconcile_observed_waits without growing argument lists."

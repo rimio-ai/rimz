@@ -3460,3 +3460,105 @@ fn project_display_stall_rung_takes_the_wait_release_clock() {
         }
     }
 }
+
+#[test]
+fn wait_observed_at_resting_marker_precedence_and_admission() {
+    let ts = |s| Timestamp::from_second(s).unwrap();
+    let make_ctx =
+        |observed: Option<i64>, released: Option<i64>, settle: Option<(i64, TurnSettleOutcome)>| {
+            AgentContext {
+                wait_observed_at: observed.map(ts),
+                wait_released_at: released.map(ts),
+                settle: settle.map(|(at, outcome)| TurnSettle::new(ts(at), outcome)),
+                ..AgentContext::new("cursor", ts(2_000))
+            }
+        };
+
+    // Stands alone on Running when wait_observed_at > last_activity.
+    let alone = make_ctx(Some(1_500), None, None);
+    assert_eq!(
+        settled_outcome(AgentStatus::Running, Some(&alone), ts(1_000)),
+        Some(TurnSettleOutcome::NativeWait)
+    );
+    let mut running = test_agent(AgentStatus::Running, 1_000);
+    running.context = Some(alone.clone());
+    assert!(running.is_awaiting_input());
+    assert_eq!(running.effective_status(ts(2_000)), AgentStatus::Waiting);
+
+    // Ignored when wait_released_at >= wait_observed_at; stands when earlier.
+    let earlier_release = make_ctx(Some(1_500), Some(1_499), None);
+    assert_eq!(
+        settled_outcome(AgentStatus::Running, Some(&earlier_release), ts(1_000)),
+        Some(TurnSettleOutcome::NativeWait)
+    );
+    for released in [1_500, 1_501] {
+        let ctx = make_ctx(Some(1_500), Some(released), None);
+        assert_eq!(
+            settled_outcome(AgentStatus::Running, Some(&ctx), ts(1_000)),
+            None,
+            "release at {released} must outrank wait_observed_at 1500"
+        );
+        running.context = Some(ctx);
+        assert!(!running.is_awaiting_input());
+    }
+
+    // Beats an earlier settle; loses to a settle at the same or a later instant.
+    let earlier_settle = make_ctx(
+        Some(1_500),
+        None,
+        Some((1_499, TurnSettleOutcome::Complete)),
+    );
+    assert_eq!(
+        settled_outcome(AgentStatus::Running, Some(&earlier_settle), ts(1_000)),
+        Some(TurnSettleOutcome::NativeWait)
+    );
+    for settle_at in [1_500, 1_501] {
+        let ctx = make_ctx(
+            Some(1_500),
+            None,
+            Some((settle_at, TurnSettleOutcome::Complete)),
+        );
+        assert_eq!(
+            settled_outcome(AgentStatus::Running, Some(&ctx), ts(1_000)),
+            Some(TurnSettleOutcome::Complete),
+            "Complete settle at {settle_at} must outrank wait_observed_at 1500"
+        );
+        running.context = Some(ctx);
+        assert!(!running.is_awaiting_input());
+        assert_eq!(running.effective_status(ts(2_000)), AgentStatus::Success);
+    }
+
+    // Gone once last_activity reaches or passes wait_observed_at.
+    for activity in [1_500, 1_501] {
+        assert_eq!(
+            settled_outcome(AgentStatus::Running, Some(&alone), ts(activity)),
+            None,
+            "activity at {activity} must clear wait_observed_at 1500"
+        );
+        let mut active = test_agent(AgentStatus::Running, activity);
+        active.context = Some(alone.clone());
+        assert!(!active.is_awaiting_input());
+    }
+
+    // Not admitted on any raw status other than Running.
+    for status in [
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Failed,
+        AgentStatus::Waiting,
+        AgentStatus::Paused,
+        AgentStatus::Sleeping,
+    ] {
+        assert_eq!(
+            settled_outcome(status, Some(&alone), ts(1_000)),
+            None,
+            "wait_observed_at must not be admitted on raw {status:?}"
+        );
+        let mut row = test_agent(status, 1_000);
+        row.context = Some(alone.clone());
+        assert!(
+            !row.is_awaiting_input(),
+            "non-Running row ({status:?}) with no ask must not await input via wait_observed_at"
+        );
+    }
+}

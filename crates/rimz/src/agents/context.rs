@@ -231,13 +231,21 @@ pub struct AgentContext {
     /// The asking Code Mode cell's terminal result, keyed to the permission ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_settle: Option<PermissionSettle>,
+    /// Observation `last_activity` of an open local-session `Waiting`
+    /// observation recorded by the sidebar producer (`record_wait_observed`).
+    /// Omitted when absent and preserved across non-producer sidecar writes;
+    /// readers see it as a `NativeWait` resting marker while it postdates
+    /// `wait_released_at` and any stored `settle` (`Self::resting_marker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_observed_at: Option<Timestamp>,
     /// Latest hookless wait-release timestamp stamped by
     /// [`crate::store::agent_context::update_record`]: either the observation
     /// time of a sidecar write that ended a waiting settle (`NativeWait` or
     /// `PlanProposed`), or the sidebar producer's pass time when a watched
-    /// local-session `Waiting` observation ended (`record_wait_release`).
-    /// Carried monotonically across writes and read by `quiet_since` to
-    /// restart the shared silence clock when a wait clears without a hook.
+    /// local-session `Waiting` observation ended (`record_wait_release`, which
+    /// also clears `wait_observed_at`). Carried monotonically across writes
+    /// and read by `quiet_since` to restart the shared silence clock when a
+    /// wait clears without a hook.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_released_at: Option<Timestamp>,
     /// When the producer observed this record. Snapshot liveness comes from
@@ -271,8 +279,9 @@ pub enum TurnSettleOutcome {
     /// A completed planning turn rests on the provider's native plan selector.
     /// Settles a running row to `waiting`.
     PlanProposed,
-    /// A provider status channel or validated local transcript reports a native
-    /// input dialog. Settles a running row to `waiting` as a display-only
+    /// A provider status channel, validated local transcript, or producer-recorded
+    /// local-session wait observation (`AgentContext::wait_observed_at`) reports a
+    /// native input dialog. Settles a running row to `waiting` as a display-only
     /// attention edge: it creates no durable ask and the provider pane remains
     /// the answer surface.
     NativeWait,
@@ -340,6 +349,7 @@ impl Default for AgentContext {
             turn_error: None,
             settle: None,
             permission_settle: None,
+            wait_observed_at: None,
             wait_released_at: None,
             observed_at: Timestamp::UNIX_EPOCH,
         }
@@ -384,6 +394,22 @@ impl AgentContext {
                 TurnSettleOutcome::NativeWait | TurnSettleOutcome::PlanProposed
             )
         })
+    }
+
+    /// The resting-turn marker a reader sees: `NativeWait` at
+    /// `wait_observed_at` when `wait_released_at` is absent or earlier than it
+    /// and `settle` is absent or earlier than it, otherwise the stored
+    /// `settle`.
+    pub(crate) fn resting_marker(&self) -> Option<TurnSettle> {
+        if let Some(observed_at) = self.wait_observed_at
+            && self
+                .wait_released_at
+                .is_none_or(|released_at| released_at < observed_at)
+            && self.settle.is_none_or(|settle| settle.at < observed_at)
+        {
+            return Some(TurnSettle::new(observed_at, TurnSettleOutcome::NativeWait));
+        }
+        self.settle
     }
 }
 

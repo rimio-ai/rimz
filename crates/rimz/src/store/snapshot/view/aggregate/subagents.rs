@@ -177,7 +177,10 @@ fn delegated_wait_start(child: &AgentState, alert_at: Option<Timestamp>) -> Dele
     if let Some(ask) = child.raised_ask.as_ref() {
         return DelegatedWaitStart::Fixed(ask.opened_at.unwrap_or(ask.raised_at));
     }
-    if let Some(settle) = child.context.as_ref().and_then(|ctx| ctx.settle)
+    if let Some(settle) = child
+        .context
+        .as_ref()
+        .and_then(crate::agents::AgentContext::resting_marker)
         && matches!(
             settle.outcome,
             TurnSettleOutcome::NativeWait | TurnSettleOutcome::PlanProposed

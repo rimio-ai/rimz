@@ -2566,3 +2566,46 @@ fn parked_launched_child_projects_success_with_parked_phase_and_frozen_clock() {
         (AgentStatus::Failed, TurnPhase::Idle, true)
     );
 }
+
+#[test]
+fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
+    use crate::agents::{AgentContext, DelegatedWaitStart, TurnSettle, TurnSettleOutcome};
+
+    let parent = agent("claude", "root", AgentStatus::Idle, 0).worktree("/repo/main");
+    let project_wait = |ctx: AgentContext| {
+        let mut child = child_state("root", "child", AgentStatus::Running, 2_400);
+        child.kind = AgentKind::new_unchecked("cursor");
+        child.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+        child.launch_depth = Some(1);
+        child.name = Some("child".to_owned());
+        child.registered_at = Some(ago(2_500));
+        child.attach_context(Some(ctx));
+        let snapshot = room_with_agent_panes(vec![parent.clone(), child]);
+        row(&snapshot, "root").delegated_wait().cloned()
+    };
+
+    // Standalone wait_observed_at yields Refreshed at its instant.
+    let wait_at = ago(100);
+    let mut standalone = AgentContext::new("cursor", wait_at);
+    standalone.wait_observed_at = Some(wait_at);
+    assert_eq!(
+        project_wait(standalone).map(|wait| wait.start),
+        Some(DelegatedWaitStart::Refreshed(wait_at)),
+    );
+
+    // Same-instant or later waiting settle wins over wait_observed_at.
+    let settle_at = ago(90);
+    let mut later_settle = AgentContext::new("cursor", settle_at);
+    later_settle.wait_observed_at = Some(wait_at);
+    later_settle.settle = Some(TurnSettle::new(settle_at, TurnSettleOutcome::NativeWait));
+    assert_eq!(
+        project_wait(later_settle).map(|wait| wait.start),
+        Some(DelegatedWaitStart::Refreshed(settle_at)),
+    );
+
+    // Released wait_observed_at does not produce a delegated wait.
+    let mut released = AgentContext::new("cursor", wait_at);
+    released.wait_observed_at = Some(wait_at);
+    released.wait_released_at = Some(wait_at);
+    assert_eq!(project_wait(released), None);
+}

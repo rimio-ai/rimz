@@ -373,31 +373,74 @@ pub(super) fn probe(
     }
 }
 
-/// Record a sidecar wait release for every local-session observation watched
-/// as `Waiting` on this producer's previous pass whose `(kind, workspace)`
-/// this pass probed and that is absent or not `Waiting` on this pass, then
-/// replace the watched-wait memory with this pass's `Waiting` observations.
+/// Reconcile per-session context sidecars against this producer pass's
+/// local-session `Waiting` observations before `publish_if_changed` and the
+/// fold:
+///
+/// 1. For each `Waiting` lifecycle observation whose `(kind, session_id)` has
+///    a live row (`ended_at.is_none()`), converge `wait_observed_at` to the
+///    observation's `last_activity` (no-op when already equal).
+/// 2. For each wait watched on this producer's previous pass whose probed
+///    `(kind, workspace)` no longer reports it `Waiting`, stamp
+///    `wait_released_at` at `now` and clear `wait_observed_at` in one write,
+///    then replace `state.watched_waits` with this pass's `Waiting`
+///    observations (regardless of publish outcome).
+/// 3. For each live `Running` row whose `(kind, normalized worktree_path)` was
+///    probed on this pass, has no `Waiting` observation now, and was not
+///    handled by step 2, clear any stored `wait_observed_at` without touching
+///    `wait_released_at` (level-triggered convergence across host restarts and
+///    fresh producers).
+///
 /// Matches observations by `(kind, session_id)` rather than bound rows so
-/// unbound observations (such as launched Cursor children) still refresh
-/// their sidecar; runs before `publish_if_changed` and the fold so the
-/// memory moves whatever publishing returns and readers opening the
-/// publication before sidecars see the release beside the cleared wait.
-/// Posts one `StoreDelta` wake when at least one sidecar write succeeds.
-pub(super) fn record_ended_waits(
+/// unbound observations (such as launched Cursor children) update their
+/// sidecar. Posts one `StoreDelta` wake when at least one sidecar write lands.
+pub(super) fn reconcile_observed_waits(
     runtime: &RuntimePaths,
+    agents: &[crate::agents::AgentState],
     state: &mut AgentProjectionState,
     current: &AgentProjectionPublication,
-    released_at: Timestamp,
+    now: Timestamp,
 ) {
+    let open_waits = waiting_observations(current);
     let previous = std::mem::replace(&mut state.watched_waits, watched_waits(current));
+    let probed = current.inputs.normalized_keys();
+    let live_rows: BTreeSet<(&AgentKind, &AgentSessionId)> = agents
+        .iter()
+        .filter(|agent| agent.ended_at.is_none())
+        .map(|agent| (&agent.kind, &agent.agent_id))
+        .collect();
+
     let mut wrote_any = false;
-    for (kind, session_id) in ended_wait_sessions(&previous, &state.watched_waits, &current.inputs)
-    {
+    for (&(kind, session_id), &wait_at) in &open_waits {
+        if !live_rows.contains(&(kind, session_id)) {
+            continue;
+        }
+        match crate::store::agent_context::record_wait_observed(
+            runtime,
+            kind.as_str(),
+            session_id.as_str(),
+            Some(wait_at),
+        ) {
+            Ok(wrote) => wrote_any |= wrote,
+            Err(err) => {
+                tracing::debug!(
+                    kind = kind.as_str(),
+                    session = %session_id,
+                    tags.operation = "session.wait_observed",
+                    error = &err as &dyn std::error::Error,
+                    "sidebar: failed to record observed wait",
+                );
+            }
+        }
+    }
+
+    let ended = ended_wait_sessions(&previous, &state.watched_waits, &probed);
+    for &(kind, session_id) in &ended {
         match crate::store::agent_context::record_wait_release(
             runtime,
             kind.as_str(),
             session_id.as_str(),
-            released_at,
+            now,
         ) {
             Ok(wrote) => wrote_any |= wrote,
             Err(err) => {
@@ -411,20 +454,77 @@ pub(super) fn record_ended_waits(
             }
         }
     }
+
+    if !probed.is_empty() {
+        let mut cleared = BTreeSet::new();
+        for agent in agents {
+            if agent.ended_at.is_some() || agent.status != AgentStatus::Running {
+                continue;
+            }
+            let key = (&agent.kind, &agent.agent_id);
+            if open_waits.contains_key(&key) || ended.contains(&key) || !cleared.insert(key) {
+                continue;
+            }
+            let Some(worktree) = agent.worktree_path.as_deref() else {
+                continue;
+            };
+            let workspace = crate::utils::path::normalize_path_lexical(Path::new(worktree));
+            if !probed.contains(&(agent.kind.clone(), workspace)) {
+                continue;
+            }
+            match crate::store::agent_context::record_wait_observed(
+                runtime,
+                agent.kind.as_str(),
+                agent.agent_id.as_str(),
+                None,
+            ) {
+                Ok(wrote) => wrote_any |= wrote,
+                Err(err) => {
+                    tracing::debug!(
+                        kind = agent.kind.as_str(),
+                        session = %agent.agent_id,
+                        tags.operation = "session.wait_observed_clear",
+                        error = &err as &dyn std::error::Error,
+                        "sidebar: failed to clear observed wait",
+                    );
+                }
+            }
+        }
+    }
+
     if wrote_any {
         let _ = crate::wakeup::wake_store_delta(runtime, None, None);
     }
 }
 
+fn waiting_observations(
+    publication: &AgentProjectionPublication,
+) -> BTreeMap<(&AgentKind, &AgentSessionId), Timestamp> {
+    let mut waits = BTreeMap::new();
+    for observation in &publication.observations {
+        if matches!(
+            &observation.projection,
+            LocalSessionProjection::Lifecycle(state) if state.status == AgentStatus::Waiting
+        ) {
+            waits
+                .entry((&observation.kind, &observation.session_id))
+                .and_modify(|existing: &mut Timestamp| {
+                    *existing = (*existing).max(observation.last_activity);
+                })
+                .or_insert(observation.last_activity);
+        }
+    }
+    waits
+}
+
 fn ended_wait_sessions<'a>(
     previous: &'a BTreeSet<WatchedWait>,
     current: &BTreeSet<WatchedWait>,
-    inputs: &LocalSessionInputs,
+    probed: &BTreeSet<(AgentKind, PathBuf)>,
 ) -> BTreeSet<(&'a AgentKind, &'a AgentSessionId)> {
-    if previous.is_empty() {
+    if previous.is_empty() || probed.is_empty() {
         return BTreeSet::new();
     }
-    let probed = inputs.normalized_keys();
     let still_waiting: BTreeSet<_> = current
         .iter()
         .map(|wait| (&wait.kind, &wait.session_id))

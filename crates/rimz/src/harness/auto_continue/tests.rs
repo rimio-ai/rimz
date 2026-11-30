@@ -371,6 +371,7 @@ fn parked_agent(activity: i64, error_at: i64, class: TurnErrorClass, label: &str
         }),
         settle: None,
         permission_settle: None,
+        wait_observed_at: None,
         wait_released_at: None,
         observed_at: ts(error_at),
     });

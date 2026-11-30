@@ -504,25 +504,19 @@ fn cursor_wait_answered_past_stall_window_restarts_silence_clock_from_producer_p
     let durable = cursor_durable_root(&pane, "cursor-session", at_wait, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
-    let waiting = rig.pass(
-        vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-session",
-            at_wait,
-            stall,
-            AgentStatus::Waiting,
-        )],
-        at_wait,
-    );
+    let wait_obs = cursor_observation("cursor-session", at_wait, stall, AgentStatus::Waiting);
+    let wait_at = wait_obs.last_activity;
+    let waiting = rig.pass(vec![durable.clone()], vec![wait_obs], at_wait);
     assert_eq!(
         row_by_id(&waiting, "cursor-session").status(),
         Some(AgentStatus::Waiting),
         "the open AskQuestion holds the row"
     );
-    assert!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-session").is_none(),
-        "an open wait writes no sidecar on the producer's first pass"
-    );
+    let open_sidecar =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-session")
+            .expect("open wait writes wait_observed_at sidecar for live row");
+    assert_eq!(open_sidecar.context.wait_observed_at, Some(wait_at));
+    assert_eq!(open_sidecar.context.wait_released_at, None);
 
     // Once answered, Cursor emits no observation and no hook fires immediately.
     let answered = rig.pass(vec![durable.clone()], Vec::new(), at_answer);
@@ -536,6 +530,7 @@ fn cursor_wait_answered_past_stall_window_restarts_silence_clock_from_producer_p
     );
     let sidecar = crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-session")
         .expect("ended wait writes wait_released_at sidecar");
+    assert_eq!(sidecar.context.wait_observed_at, None);
     assert_eq!(sidecar.context.wait_released_at, Some(at_answer));
 
     // The silence clock restarts at `at_answer`: still Running just before the
@@ -586,30 +581,24 @@ fn producer_pass_reads_updated_sidecar_through_parse_cache_when_wait_ends() {
         false,
     )
     .unwrap();
-    let sidecar_path =
-        crate::store::agent_context::path_for(&rig.runtime, "cursor", "cursor-cached");
-    let before_bytes = std::fs::read(&sidecar_path).unwrap();
+    let wait_obs = cursor_observation("cursor-cached", at_wait, stall, AgentStatus::Waiting);
+    let wait_at = wait_obs.last_activity;
 
-    // Pass 1 warms the thread-local sidecar parse cache with the pre-release record.
-    let waiting = rig.pass(
-        vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-cached",
-            at_wait,
-            stall,
-            AgentStatus::Waiting,
-        )],
-        at_wait,
-    );
+    // Pass 1 records wait_observed_at while preserving existing fields and warms
+    // the thread-local sidecar parse cache with the open-wait record.
+    let waiting = rig.pass(vec![durable.clone()], vec![wait_obs], at_wait);
     assert_eq!(
         row_by_id(&waiting, "cursor-cached").status(),
         Some(AgentStatus::Waiting)
     );
-    assert_eq!(
-        std::fs::read(&sidecar_path).unwrap(),
-        before_bytes,
-        "an open wait leaves existing sidecar bytes untouched"
-    );
+    let during = agent_by_id(&waiting, "cursor-cached")
+        .context
+        .as_ref()
+        .expect("context attached during open wait");
+    assert_eq!(during.wait_observed_at, Some(wait_at));
+    assert_eq!(during.wait_released_at, None);
+    assert_eq!(during.model_id.as_deref(), Some("claude-4"));
+    assert_eq!(during.observed_at, pre_wait);
 
     // Pass 2 runs on the same thread immediately: the atomic rename gives a new
     // inode/stamp so the parse cache misses and the same pass reads the release.
@@ -623,6 +612,7 @@ fn producer_pass_reads_updated_sidecar_through_parse_cache_when_wait_ends() {
         .context
         .as_ref()
         .expect("context attached");
+    assert_eq!(attached.wait_observed_at, None);
     assert_eq!(attached.wait_released_at, Some(at_answer));
     assert_eq!(attached.model_id.as_deref(), Some("claude-4"));
     assert_eq!(attached.observed_at, pre_wait);
@@ -734,7 +724,7 @@ fn ended_wait_sidecar_lands_before_published_projection_drops_observation() {
 }
 
 #[test]
-fn launched_cursor_child_ended_wait_stamps_sidecar_and_clears_helper_stall() {
+fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_clock() {
     let stall = default_stall_secs();
     let stall_u32 = u32::try_from(stall).unwrap();
     let at_wait = fixed_epoch();
@@ -766,32 +756,55 @@ fn launched_cursor_child_ended_wait_stamps_sidecar_and_clears_helper_stall() {
     run.agent_id = Some(child.agent_id.clone());
     run.agent_name = Some("calm-lark".to_owned());
 
-    // Pass 1: the child's observation is present on the observation list, does
-    // not bind to the child row (root-only keys + fresh_binding_at: None), and
-    // leaves no sidecar yet; the detached helper reads the child as silent.
-    let during_wait = rig.pass(
-        vec![parent.clone(), child.clone()],
-        vec![cursor_observation(
-            "cursor-child",
-            at_wait,
-            stall,
-            AgentStatus::Waiting,
-        )],
-        at_wait,
-    );
-    assert_eq!(
-        agent_by_id(&during_wait, "cursor-child").status,
-        AgentStatus::Running,
-        "Cursor child observation does not bind to the child row while open"
-    );
+    let wait_obs = cursor_observation("cursor-child", at_wait, stall, AgentStatus::Waiting);
+    let wait_at = wait_obs.last_activity;
+
+    // Pass 1: while the child's AskQuestion is open, the sidebar parent card,
+    // the spawner's folded agents, and the detached helper's durable view all
+    // read the child as waiting with no stall notice.
+    let during_wait = rig.pass(vec![parent.clone(), child.clone()], vec![wait_obs], at_wait);
+    let parent_during = row_by_id(&during_wait, "parent-session")
+        .as_agent()
+        .expect("parent card");
+    let nested_during = parent_during
+        .sub_agents
+        .iter()
+        .find(|entry| entry.id == "cursor-child")
+        .expect("launched child nested under parent");
+    let spawner_stall = unnoticed_stall(&run, &during_wait.agents, at_wait, stall_u32, |_| {
+        Continuation::Off
+    })
+    .is_some();
     let mut helper_before = vec![parent.clone(), child.clone()];
     crate::store::agent_context::attach_rest_certificates(&rig.runtime, helper_before.iter_mut());
-    assert!(
-        unnoticed_stall(&run, &helper_before, at_wait, stall_u32, |_| {
-            Continuation::Off
-        })
-        .is_some(),
-        "before the wait ends, the helper reads the child as silent"
+    let helper_stall = unnoticed_stall(&run, &helper_before, at_wait, stall_u32, |_| {
+        Continuation::Off
+    })
+    .is_some();
+    assert_eq!(
+        (
+            nested_during.status,
+            nested_during.stalled,
+            parent_during
+                .delegated_wait
+                .as_ref()
+                .map(|wait| wait.child_id.as_str()),
+            spawner_stall,
+            helper_stall,
+        ),
+        (
+            AgentStatus::Waiting,
+            false,
+            Some("cursor-child"),
+            false,
+            false,
+        ),
+        "open Cursor child wait must read waiting without stalling in sidebar, parent rollup, spawner, and helper"
+    );
+    assert_eq!(parent_during.status, AgentStatus::Waiting);
+    assert_eq!(
+        parent_during.delegated_wait.as_ref().map(|wait| wait.start),
+        Some(crate::agents::DelegatedWaitStart::Refreshed(wait_at)),
     );
 
     // Pass 2: the child's observation disappears. Because the edge is read from
@@ -866,27 +879,32 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
         .unwrap();
     let wait_path = crate::store::agent_context::path_for(&rig.runtime, "cursor", "waiting-sess");
     let run_path = crate::store::agent_context::path_for(&rig.runtime, "cursor", "running-sess");
-    let wait_stamp = FileStamp::from_metadata(&std::fs::metadata(&wait_path).unwrap());
     let run_stamp = FileStamp::from_metadata(&std::fs::metadata(&run_path).unwrap());
     let wait_bytes = std::fs::read(&wait_path).unwrap();
     let run_bytes = std::fs::read(&run_path).unwrap();
 
     // Pass 1 (producer's first pass): waiting + running observations, plus a
-    // session with no sidecar (`no-sidecar-wait`). None should write a sidecar.
+    // rowless session (`no-sidecar-wait`). Only `waiting-sess` (live row + Waiting)
+    // writes `wait_observed_at`; `running-sess` and rowless `no-sidecar-wait` stay
+    // untouched.
+    let waiting_obs = cursor_observation("waiting-sess", t0, stall, AgentStatus::Waiting);
+    let waiting_at = waiting_obs.last_activity;
     rig.pass(
         vec![waiting_agent.clone(), running_agent.clone()],
         vec![
-            cursor_observation("waiting-sess", t0, stall, AgentStatus::Waiting),
+            waiting_obs.clone(),
             cursor_observation("no-sidecar-wait", t0, stall, AgentStatus::Waiting),
             cursor_observation("running-sess", t0, stall, AgentStatus::Running),
         ],
         t0,
     );
-    assert_eq!(
-        FileStamp::from_metadata(&std::fs::metadata(&wait_path).unwrap()),
-        wait_stamp,
-        "first pass must not rewrite existing waiting sidecar"
-    );
+    let after_open =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "waiting-sess").unwrap();
+    assert_eq!(after_open.context.wait_observed_at, Some(waiting_at));
+    assert_eq!(after_open.context.wait_released_at, None);
+    let wait_stamp_after_open = FileStamp::from_metadata(&std::fs::metadata(&wait_path).unwrap());
+    let wait_bytes_after_open = std::fs::read(&wait_path).unwrap();
+    assert_ne!(wait_bytes_after_open, wait_bytes);
     assert_eq!(
         FileStamp::from_metadata(&std::fs::metadata(&run_path).unwrap()),
         run_stamp,
@@ -894,25 +912,25 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
     );
     assert!(
         crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait").is_none(),
-        "first pass must not create a sidecar"
+        "first pass must not create a sidecar for a rowless waiting session"
     );
 
-    // Pass 2: waiting sessions stay open; running session disappears.
-    // Still no ended wait edge -> every sidecar stays byte- and stamp-identical.
+    // Pass 2: waiting sessions stay open at the same observation `last_activity`;
+    // running session disappears. Rule 2 leaves `waiting-sess` byte- and stamp-identical.
     rig.pass(
         vec![waiting_agent.clone(), running_agent.clone()],
         vec![
-            cursor_observation("waiting-sess", t1, stall, AgentStatus::Waiting),
+            waiting_obs,
             cursor_observation("no-sidecar-wait", t1, stall, AgentStatus::Waiting),
         ],
         t1,
     );
     assert_eq!(
         FileStamp::from_metadata(&std::fs::metadata(&wait_path).unwrap()),
-        wait_stamp,
-        "a wait that stays open must not touch the sidecar"
+        wait_stamp_after_open,
+        "a wait whose stored wait_observed_at already matches must not touch the sidecar"
     );
-    assert_eq!(std::fs::read(&wait_path).unwrap(), wait_bytes);
+    assert_eq!(std::fs::read(&wait_path).unwrap(), wait_bytes_after_open);
     assert_eq!(
         FileStamp::from_metadata(&std::fs::metadata(&run_path).unwrap()),
         run_stamp,
@@ -921,17 +939,17 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
     assert_eq!(std::fs::read(&run_path).unwrap(), run_bytes);
     assert!(
         crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait").is_none(),
-        "a wait that stays open must not create a sidecar"
+        "a rowless wait that stays open must not create a sidecar"
     );
 
     // Positive control on Pass 3: once the waiting observations end, both
-    // waiting sessions get stamped while the never-waited session stays untouched.
+    // waiting sessions get stamped (and `waiting-sess` clears `wait_observed_at`)
+    // while the never-waited session stays untouched.
     rig.pass(vec![waiting_agent, running_agent], Vec::new(), t2);
-    assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "waiting-sess")
-            .and_then(|record| record.context.wait_released_at),
-        Some(t2)
-    );
+    let released =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "waiting-sess").unwrap();
+    assert_eq!(released.context.wait_observed_at, None);
+    assert_eq!(released.context.wait_released_at, Some(t2));
     assert_eq!(
         crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait")
             .and_then(|record| record.context.wait_released_at),
@@ -1218,12 +1236,14 @@ fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
     .unwrap();
     let existing_path =
         crate::store::agent_context::path_for(&rig.runtime, "cursor", "unprobed-existing");
-    let before_bytes = std::fs::read(&existing_path).unwrap();
-    let before_stamp = FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap());
+    let missing_path =
+        crate::store::agent_context::path_for(&rig.runtime, "cursor", "unprobed-missing");
 
-    // Pass 1: `(cursor, /repo/main)` is probed with two open waits (one with an
-    // unnormalized workspace path to verify lexical normalization matches).
+    // Pass 1: `(cursor, /repo/main)` is probed with two open waits for live rows
+    // (one with an unnormalized workspace path to verify lexical normalization
+    // matches). Rule 1 records `wait_observed_at` on both sidecars.
     let mut existing_obs = cursor_observation("unprobed-existing", t0, stall, AgentStatus::Waiting);
+    let wait_at_0 = existing_obs.last_activity;
     existing_obs.workspace = PathBuf::from("/repo/main/.");
     rig.pass(
         vec![with_sidecar.clone(), no_sidecar.clone()],
@@ -1233,9 +1253,26 @@ fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
         ],
         t0,
     );
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-existing")
+            .and_then(|record| record.context.wait_observed_at),
+        Some(wait_at_0)
+    );
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-missing")
+            .and_then(|record| record.context.wait_observed_at),
+        Some(wait_at_0)
+    );
+    let after_pass1_existing_bytes = std::fs::read(&existing_path).unwrap();
+    let after_pass1_existing_stamp =
+        FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap());
+    let after_pass1_missing_bytes = std::fs::read(&missing_path).unwrap();
+    let after_pass1_missing_stamp =
+        FileStamp::from_metadata(&std::fs::metadata(&missing_path).unwrap());
 
     // Pass 2: `(cursor, /repo/main)` is no longer probed (only another kind in
-    // `/repo/main` and a Cursor pane in `/repo/other` remain). Neither wait is stamped.
+    // `/repo/main` and a Cursor pane in `/repo/other` remain). Neither wait is
+    // stamped or cleared.
     rig.set_panes(vec![claude_main, cursor_other]);
     rig.pass(
         vec![with_sidecar.clone(), no_sidecar.clone()],
@@ -1244,38 +1281,43 @@ fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
     );
     assert_eq!(
         std::fs::read(&existing_path).unwrap(),
-        before_bytes,
+        after_pass1_existing_bytes,
         "unprobed workspace must leave existing sidecar bytes untouched"
     );
     assert_eq!(
         FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap()),
-        before_stamp
+        after_pass1_existing_stamp
     );
-    assert!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-missing").is_none(),
-        "unprobed workspace must not create a sidecar"
+    assert_eq!(
+        std::fs::read(&missing_path).unwrap(),
+        after_pass1_missing_bytes,
+        "unprobed workspace must leave sidecar created on pass 1 untouched"
+    );
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&missing_path).unwrap()),
+        after_pass1_missing_stamp
     );
 
-    // Pass 3: `(cursor, /repo/main)` returns to inputs with the waits already gone.
-    // The forgotten waits must not be stamped now either.
+    // Pass 3: `(cursor, /repo/main)` returns to inputs with the waits already gone
+    // and the watched-wait memory empty. Rule 4 clears `wait_observed_at` on both
+    // without stamping `wait_released_at`.
     rig.set_panes(vec![cursor_main]);
     rig.pass(
         vec![with_sidecar.clone(), no_sidecar.clone()],
         Vec::new(),
         t2,
     );
+    let cleared_existing =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-existing").unwrap();
+    assert_eq!(cleared_existing.context.wait_observed_at, None);
     assert_eq!(
-        std::fs::read(&existing_path).unwrap(),
-        before_bytes,
-        "waits dropped when their workspace left inputs must stay forgotten when it returns"
+        cleared_existing.context.wait_released_at, None,
+        "waits dropped when their workspace left inputs must not stamp a release when it returns"
     );
-    assert_eq!(
-        FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap()),
-        before_stamp
-    );
-    assert!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-missing").is_none()
-    );
+    let cleared_missing =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-missing").unwrap();
+    assert_eq!(cleared_missing.context.wait_observed_at, None);
+    assert_eq!(cleared_missing.context.wait_released_at, None);
 
     // Positive control: a fresh wait observed once the workspace is probed again
     // IS stamped when it ends on the next probed pass.
@@ -1283,11 +1325,10 @@ fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
     fresh_obs.workspace = PathBuf::from("/repo/sub/../main");
     rig.pass(vec![with_sidecar.clone()], vec![fresh_obs], t3);
     rig.pass(vec![with_sidecar], Vec::new(), t4);
-    assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-existing")
-            .and_then(|record| record.context.wait_released_at),
-        Some(t4)
-    );
+    let released =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-existing").unwrap();
+    assert_eq!(released.context.wait_observed_at, None);
+    assert_eq!(released.context.wait_released_at, Some(t4));
 }
 
 #[test]
@@ -1333,18 +1374,29 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
         events
     };
 
-    // Pass 1: open wait writes no sidecar -> no wake.
-    rig.pass(
-        vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-wake",
-            t0,
-            stall,
-            AgentStatus::Waiting,
-        )],
-        t0,
+    // Pass 1: open wait for live row writes `wait_observed_at` -> one StoreDelta wake.
+    let first_obs = cursor_observation("cursor-wake", t0, stall, AgentStatus::Waiting);
+    rig.pass(vec![durable.clone()], vec![first_obs.clone()], t0);
+    let open_wakes = drain(&listener);
+    assert_eq!(
+        open_wakes.len(),
+        1,
+        "first open wait write must post one wake"
     );
-    assert!(drain(&listener).is_empty(), "open wait must post no wake");
+    assert_eq!(
+        open_wakes[0].event,
+        SidebarEvent::StoreDelta {
+            event_method: None,
+            agent_signal: None,
+        }
+    );
+
+    // Repeated open wait with unchanged observation timestamp writes nothing -> no wake.
+    rig.pass(vec![durable.clone()], vec![first_obs], t0);
+    assert!(
+        drain(&listener).is_empty(),
+        "unchanged open wait must post no wake"
+    );
 
     // Pass 2: ended wait writes sidecar -> one StoreDelta wake.
     rig.pass(vec![durable.clone()], Vec::new(), t1);
@@ -1365,7 +1417,9 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
         "pass with no ended wait must post no wake"
     );
 
-    // Monotonic no-op: stored wait_released_at already postdates release pass -> no wake.
+    // Rule 3 when wait_released_at already postdates the release pass:
+    // - with wait_observed_at still set, clears it (preserving newer release) and posts one wake;
+    // - when wait_observed_at is already cleared too, writes nothing and posts no wake.
     let newer = t4 + Duration::from_secs(60);
     assert!(
         crate::store::agent_context::record_wait_release(
@@ -1386,7 +1440,35 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
         )],
         t3,
     );
+    assert_eq!(
+        drain(&listener).len(),
+        1,
+        "recording wait_observed_at posts one wake"
+    );
     rig.pass(vec![durable.clone()], Vec::new(), t4);
+    assert_eq!(
+        drain(&listener).len(),
+        1,
+        "clearing wait_observed_at under an already-newer wait_released_at still writes and wakes"
+    );
+    let after_clear =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-wake").unwrap();
+    assert_eq!(after_clear.context.wait_observed_at, None);
+    assert_eq!(after_clear.context.wait_released_at, Some(newer));
+
+    // Monotonic no-op (rowless session already has newer wait_released_at and no wait_observed_at).
+    rig.pass(
+        Vec::new(),
+        vec![cursor_observation(
+            "cursor-wake",
+            t3,
+            stall,
+            AgentStatus::Waiting,
+        )],
+        t3,
+    );
+    assert!(drain(&listener).is_empty());
+    rig.pass(Vec::new(), Vec::new(), t4);
     assert!(
         drain(&listener).is_empty(),
         "monotonic no-op that writes no sidecar must post no wake"
@@ -1403,11 +1485,157 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
         )],
         t5,
     );
+    assert_eq!(drain(&listener).len(), 1);
     std::fs::remove_dir_all(&rig.runtime.agent_context_dir).unwrap();
     std::fs::write(&rig.runtime.agent_context_dir, b"not a directory").unwrap();
     rig.pass(vec![durable], Vec::new(), t6);
     assert!(
         drain(&listener).is_empty(),
         "failed sidecar write must post no wake"
+    );
+}
+
+#[test]
+fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_guards() {
+    let stall = default_stall_secs();
+    let t0 = fixed_epoch();
+    let t1 = t0 + Duration::from_secs(5);
+    let t2 = t1 + Duration::from_secs(5);
+    let main_pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let other_pane = test_support::pane("2", Some("cursor-agent"), Some("/repo/other"));
+
+    let running_main = cursor_durable_root(&main_pane, "running-main", t0, stall);
+    let mut idle_main = cursor_durable_root(&main_pane, "idle-main", t0, stall);
+    idle_main.status = AgentStatus::Idle;
+    let mut ended_main = cursor_durable_root(&main_pane, "ended-main", t0, stall);
+    ended_main.ended_at = Some(t0);
+    let mut running_other = cursor_durable_root(&other_pane, "running-other", t0, stall);
+    running_other.worktree_path = Some("/repo/other".to_owned());
+
+    let mut rig = ProducerWaitRig::new(vec![main_pane.clone()]);
+
+    // Rule 1: follows a moved observation `last_activity` on a live row, skips an
+    // ended row, and writes nothing on a repeated pass with the same timestamp.
+    let obs_v1 = cursor_observation("running-main", t0, stall, AgentStatus::Waiting);
+    let wait_v1 = obs_v1.last_activity;
+    let mut obs_v2 = obs_v1.clone();
+    obs_v2.last_activity = wait_v1 + Duration::from_secs(12);
+    let wait_v2 = obs_v2.last_activity;
+    let obs_ended = cursor_observation("ended-main", t0, stall, AgentStatus::Waiting);
+
+    rig.pass(
+        vec![running_main.clone(), ended_main.clone()],
+        vec![obs_v1, obs_ended],
+        t0,
+    );
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "running-main")
+            .and_then(|record| record.context.wait_observed_at),
+        Some(wait_v1)
+    );
+    assert!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "ended-main").is_none(),
+        "ended row must not gain wait_observed_at"
+    );
+
+    rig.pass(vec![running_main.clone()], vec![obs_v2], t1);
+    let updated =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "running-main").unwrap();
+    assert_eq!(updated.context.wait_observed_at, Some(wait_v2));
+
+    // Seed stored `wait_observed_at` on `idle-main` and `running-other` to prove
+    // Rule 4 on a fresh producer (empty watched-wait memory, e.g. after host restart)
+    // clears only live Running rows in probed workspaces without touching wait_released_at.
+    assert!(
+        crate::store::agent_context::record_wait_observed(
+            &rig.runtime,
+            "cursor",
+            "idle-main",
+            Some(wait_v2)
+        )
+        .unwrap()
+    );
+    assert!(
+        crate::store::agent_context::record_wait_observed(
+            &rig.runtime,
+            "cursor",
+            "running-other",
+            Some(wait_v2)
+        )
+        .unwrap()
+    );
+    rig.projection_state = AgentProjectionState::default();
+
+    let after_restart = rig.pass(
+        vec![
+            running_main.clone(),
+            idle_main.clone(),
+            ended_main,
+            running_other.clone(),
+        ],
+        Vec::new(),
+        t2,
+    );
+    let cleared =
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "running-main").unwrap();
+    assert_eq!(
+        (
+            cleared.context.wait_observed_at,
+            cleared.context.wait_released_at,
+            row_by_id(&after_restart, "running-main").status(),
+        ),
+        (None, None, Some(AgentStatus::Failed)),
+        "Rule 4 clears stale wait_observed_at on a fresh producer without stamping release"
+    );
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "idle-main")
+            .and_then(|record| record.context.wait_observed_at),
+        Some(wait_v2),
+        "Rule 4 leaves non-Running rows alone"
+    );
+    assert_eq!(
+        crate::store::agent_context::read_one(&rig.runtime, "cursor", "running-other")
+            .and_then(|record| record.context.wait_observed_at),
+        Some(wait_v2),
+        "Rule 4 leaves rows outside probed workspaces alone"
+    );
+}
+
+#[test]
+fn failed_observed_wait_sidecar_write_logs_debug_without_failing_pass() {
+    let stall = default_stall_secs();
+    let t0 = fixed_epoch();
+    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let durable = cursor_durable_root(&pane, "cursor-open-err", t0, stall);
+    let mut rig = ProducerWaitRig::new(vec![pane]);
+
+    std::fs::remove_dir_all(&rig.runtime.agent_context_dir).unwrap();
+    std::fs::write(&rig.runtime.agent_context_dir, b"not a directory").unwrap();
+
+    let logs = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(Arc::new(logs.reopen().unwrap()))
+        .finish();
+    let folded = tracing::subscriber::with_default(subscriber, || {
+        rig.pass(
+            vec![durable],
+            vec![cursor_observation(
+                "cursor-open-err",
+                t0,
+                stall,
+                AgentStatus::Waiting,
+            )],
+            t0,
+        )
+    });
+    assert!(folded.rows().any(|row| row.id == "cursor-open-err"));
+    let log_text = std::fs::read_to_string(logs.path()).unwrap();
+    assert!(
+        log_text.contains("DEBUG")
+            && log_text.contains("session.wait_observed")
+            && !log_text.contains("WARN"),
+        "level-triggered observed-wait write failure should log at debug, not warn:\n{log_text}"
     );
 }
