@@ -794,22 +794,34 @@ impl LayoutRoom {
     /// `rimz <args>` run as the parent agent from the room, through the same fake room the
     /// server launches into.
     fn cli(&self, args: &[&str]) -> std::process::Output {
+        self.cli_as("parent-launch", "2", &self.env.project_root, args)
+    }
+
+    /// `rimz <args>` run as agent `launch` in zellij pane `pane` from `cwd`, through the same
+    /// fake room the server launches into.
+    fn cli_as(
+        &self,
+        launch: &str,
+        pane: &str,
+        cwd: &std::path::Path,
+        args: &[&str],
+    ) -> std::process::Output {
         use crate::common::room::MATERIALIZED_ROOM_PANES;
 
         self.env
             .rimz()
-            .current_dir(&self.env.project_root)
+            .current_dir(cwd)
             .args(["--mux", "zellij"])
             .args(args)
             .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
-            .env(rimz::harness::launch::ENV_AGENT_ID, "parent-launch")
+            .env(rimz::harness::launch::ENV_AGENT_ID, launch)
             .env("SHELL", &self.shell)
             .env("PATH", crate::common::path_with_front(&self.agent_bin))
             .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
             .env("RIMZ_TEST_ZELLIJ_LOG", &self.trace)
             .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
             .env("RIMZ_PRESENCE_PLUGIN", &self.presence)
-            .env("ZELLIJ_PANE_ID", "2")
+            .env("ZELLIJ_PANE_ID", pane)
             .env("ZELLIJ_SESSION_NAME", &self.session)
             .env(
                 "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
@@ -1398,7 +1410,7 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
 /// 1. `report: true` on a provider that cannot report preserves the "cannot report" wording.
 /// 2. `report: true` on a `team.role` seat says no `AGENT_REPORT` comes (opening the team's run
 ///    names `TEAM_REPORT` at Done; seating into an already-open team says a seat does not report
-///    on its own).
+///    on its own, and so does the seat's CLI receipt from the leader's shell).
 /// 3. `schema` and `timeout` on a no-report launch promise no report, keep `ReportTo::Nobody`,
 ///    and leave the handed-in answer readable via `join`.
 #[cfg(unix)]
@@ -1497,6 +1509,31 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_schema_
         ),
         "{helper_ans}"
     );
+    let checkout = std::path::Path::new(lead.worktree_path.as_deref().expect("lead's checkout"));
+    let out = room.cli_as(
+        lead.agent_id.as_str(),
+        "4",
+        checkout,
+        &["agents", "helper", "--prompt", "help", "--report"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let receipt = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        receipt.ends_with(
+            "This launch joined duo#duo-optin's open run, and a seat does not report on its own: \
+             no TEAM_REPORT will reach you from this launch.\nTo block until Done: rimz teams \
+             wait duo#duo-optin\n"
+        ),
+        "{receipt}"
+    );
+    let joined_run = rimz::harness::run::open_team_run_for(
+        room.store.paths(),
+        &"duo#duo-optin".parse().unwrap(),
+    )
+    .unwrap()
+    .expect("the run the seat joined");
+    assert_eq!(joined_run.report_to, rimz::store::run::ReportTo::Launcher);
+    assert_eq!(joined_run.reader, team_run.reader);
     live_lead.kill().unwrap();
     live_lead.wait().unwrap();
 
