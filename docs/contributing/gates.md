@@ -21,7 +21,7 @@ A new gate task is documented in two places: the row of each composite that runs
 
 - It prints one compact line per passing step and fails fast with a trimmed excerpt and a `NEXT:` hint. `check`, the clippy passes of `lint`, and a captured `test` run report a failure in the same form.
 - A test step that passed only on retry adds nextest's `FLAKY` line for each flaky test.
-- `--check` verifies formatting with `cargo fmt --all -- --check` and leaves the tree unmodified.
+- `--check` verifies formatting with `cargo fmt --all -- --check` and leaves the tree unmodified. Pass it for a run that must leave the tree untouched, such as a delegated gate.
 - `--keep-going` runs every step and ends with a `gate: fail (<steps>)` line that names each failed step. The lint step runs all three clippy passes under cargo's own `--keep-going`, so one crate's compile failure does not hide another's. The test step adds nextest's `--no-fail-fast`.
 - A step that cannot run at all (a spawn error, a budget overrun) ends the gate at once, with or without `--keep-going`.
 - The two flags combine in either order.
