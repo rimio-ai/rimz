@@ -33,6 +33,9 @@ allow = [
     # `arrayref` (BSD-2-Clause), reached through `tiny-skia` for provider logo
     # rasterization: a permissive, OSI-approved license.
     "BSD-2-Clause",
+    # `xxhash-rust` (BSL-1.0), reached through `notify` 9's polling content
+    # hashes: the Boost license is permissive and OSI-approved.
+    "BSL-1.0",
 ]
 confidence-threshold = 0.93
 
