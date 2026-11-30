@@ -571,7 +571,8 @@ pub(super) enum PromptRead {
     Newest,
     /// Those that opened the invocation which began with this many steps.
     OpenedBelow(u64),
-    /// Those the invocation which began with this many steps took in while it ran.
+    /// Those the invocation which began with this many steps took in while it ran (a steer, an
+    /// in-turn compaction close, or a prompt queued behind a bare `/compact`).
     TakenInFrom(u64),
 }
 
@@ -579,6 +580,10 @@ pub(super) enum PromptRead {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PromptEvidence {
     Prompt(String),
+    /// User rows starting at `initialNumSteps` right after a `SYSTEM` / `CHECKPOINT` row that
+    /// closed a bare `/compact`: queued behind that standalone compaction, so they open a turn
+    /// rather than steering one.
+    QueuedBehindCompact(String),
     /// Step `initialNumSteps - 1` is a bare `/compact` user row: the opener starts a compaction.
     Compact,
     /// The invocation range held a `SYSTEM` / `CHECKPOINT` row, closing an in-turn or
@@ -686,10 +691,13 @@ fn prompt_opened_in(lines: &str, bound: u64, from_file_start: bool) -> Option<Pr
 }
 
 /// Inspect the invocation range starting at `from_step`, falling back to the whole transcript
-/// when the tail starts past `from_step`. The range ends at the first of the invocation's own
-/// `PLANNER_RESPONSE`, a `SYSTEM` / `CHECKPOINT` row, or a bare `/compact` row (bracketed by
-/// its own opener and `Stop`), and rows past that end are not reported. A `CHECKPOINT` end
-/// reports an automatic compaction close carrying any stripped user prompts read before it.
+/// when the tail does not reach the rows the classification needs. The range ends at the first of
+/// the invocation's own `PLANNER_RESPONSE`, a `SYSTEM` / `CHECKPOINT` row, or a bare `/compact`
+/// row (bracketed by its own opener and `Stop`), and rows past that end are not reported. A
+/// `CHECKPOINT` end reports an automatic compaction close carrying any stripped user prompts read
+/// before it. When the first joined user row sits at `from_step` right after a `SYSTEM` /
+/// `CHECKPOINT` closing a bare `/compact`, the read reports `QueuedBehindCompact` so the hook
+/// emits a `TurnStarted` edge instead of a state snapshot.
 fn taken_in_under(home: &Path, path: &Path, session_id: &str, from_step: u64) -> PromptEvidence {
     if !valid_transcript_under(home, path, session_id) {
         return PromptEvidence::Unread;
@@ -709,19 +717,48 @@ fn taken_in_under(home: &Path, path: &Path, session_id: &str, from_step: u64) ->
         .unwrap_or(PromptEvidence::Unread)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BeforeCheckpoint {
+    Unknown,
+    BareCompact,
+    Other,
+}
+
 fn taken_in_in(lines: &str, from_step: u64, from_file_start: bool) -> Option<PromptEvidence> {
-    if !from_file_start {
-        let first_step = parse_records(lines).next()?.step_index;
-        if first_step > from_step {
-            return None;
-        }
+    let mut records = parse_records(lines).peekable();
+    let first_step = records.peek().map(|record| record.step_index);
+    if !from_file_start && first_step.is_none_or(|step| step > from_step) {
+        return None;
     }
+    let mut before_checkpoint = BeforeCheckpoint::Unknown;
+    let mut checkpoint_before_bound = false;
     let mut saw_checkpoint = false;
+    let mut first_prompt_step = None;
     let mut prompts = Vec::new();
-    for record in parse_records(lines)
-        .skip_while(|record| record.step_index < from_step)
-        .take_while(|record| record.record_type != "PLANNER_RESPONSE")
-    {
+    for record in records {
+        if record.step_index < from_step {
+            if record.step_index + 1 == from_step {
+                checkpoint_before_bound =
+                    record.source == "SYSTEM" && record.record_type == "CHECKPOINT";
+            } else if is_turn_start(&record) {
+                before_checkpoint = if matches!(
+                    user_row_prompt(record.content.as_deref()),
+                    Some(UserRowPrompt::CompactOnly)
+                ) {
+                    BeforeCheckpoint::BareCompact
+                } else {
+                    BeforeCheckpoint::Other
+                };
+            } else if !(matches!(record.source.as_str(), "SYSTEM" | "SYSTEM_SDK")
+                && record.record_type == "SYSTEM_MESSAGE")
+            {
+                before_checkpoint = BeforeCheckpoint::Other;
+            }
+            continue;
+        }
+        if record.record_type == "PLANNER_RESPONSE" {
+            break;
+        }
         if record.source == "SYSTEM" && record.record_type == "CHECKPOINT" {
             saw_checkpoint = true;
             break;
@@ -729,19 +766,33 @@ fn taken_in_in(lines: &str, from_step: u64, from_file_start: bool) -> Option<Pro
         if is_turn_start(&record) {
             match user_row_prompt(record.content.as_deref()) {
                 Some(UserRowPrompt::CompactOnly) => break,
-                Some(UserRowPrompt::Prompt(text)) => prompts.push(text),
+                Some(UserRowPrompt::Prompt(text)) => {
+                    first_prompt_step.get_or_insert(record.step_index);
+                    prompts.push(text);
+                }
                 None => {}
             }
         }
     }
     let prompt = (!prompts.is_empty()).then(|| prompts.join("\n\n"));
-    Some(if saw_checkpoint {
-        PromptEvidence::CompactionEnded { prompt }
-    } else if let Some(prompt) = prompt {
-        PromptEvidence::Prompt(prompt)
-    } else {
-        PromptEvidence::NoPrompt
-    })
+    if saw_checkpoint {
+        return Some(PromptEvidence::CompactionEnded { prompt });
+    }
+    let Some(prompt) = prompt else {
+        return Some(PromptEvidence::NoPrompt);
+    };
+    if first_prompt_step == Some(from_step) && from_step > 0 {
+        if !from_file_start
+            && (first_step.is_none_or(|step| step >= from_step)
+                || (checkpoint_before_bound && before_checkpoint == BeforeCheckpoint::Unknown))
+        {
+            return None;
+        }
+        if checkpoint_before_bound && before_checkpoint == BeforeCheckpoint::BareCompact {
+            return Some(PromptEvidence::QueuedBehindCompact(prompt));
+        }
+    }
+    Some(PromptEvidence::Prompt(prompt))
 }
 
 pub(super) fn correlate_subagent(

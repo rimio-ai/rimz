@@ -3097,7 +3097,7 @@ fn terminal_resume_outcomes_exhaust_park_through_store_projection() {
             .unwrap()
             .unwrap();
         store.record_sent_batch(&[claimed], "session").unwrap();
-        let delivered = store
+        let delivered: Vec<_> = store
             .confirm_delivered_for_card_with(
                 agent.card_ref(),
                 crate::store::writer::DeliveryAck::TurnStarted { prompt: None },
@@ -3106,7 +3106,10 @@ fn terminal_resume_outcomes_exhaust_park_through_store_projection() {
                 "session",
                 |_, _| {},
             )
-            .unwrap();
+            .unwrap()
+            .into_iter()
+            .flat_map(|batch| batch.records)
+            .collect();
         assert_eq!(delivered.len(), 1);
         assert_eq!(delivered[0].status, MessageStatus::Delivered);
         assert!(store.list_messages().unwrap().is_empty());

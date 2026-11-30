@@ -698,7 +698,7 @@ fn a_textless_turn_start_after_a_swap_leaves_the_replaced_sessions_prompt_to_ret
         started.observation.agent_name = Some("coder".to_owned());
         started.observation.launch_id = Some("launch_coder".into());
         started.observation.launch.epoch = epoch;
-        confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace)
+        confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace).delivered
     };
 
     let replaced = sent("typed into the old session", Some(0));
@@ -793,9 +793,7 @@ fn a_molt_to_another_kind_confirms_and_wakes_the_records_queued_for_the_agent() 
         vec![sent.message_id.clone()]
     );
     assert_eq!(
-        ids(confirm_sent_message_for_lifecycle(
-            &store, codex, &started, &workspace
-        )),
+        ids(confirm_sent_message_for_lifecycle(&store, codex, &started, &workspace).delivered),
         vec![sent.message_id.clone()]
     );
 
@@ -862,7 +860,8 @@ fn triggered_compaction_end_acknowledges_sent_command_and_echo_or_failure_does_n
             ),
             receipt: Default::default(),
         };
-        let delivered = confirm_sent_message_for_lifecycle(&store, agent, &recorded, &workspace);
+        let delivered =
+            confirm_sent_message_for_lifecycle(&store, agent, &recorded, &workspace).delivered;
         assert_eq!(
             delivered.len(),
             usize::from(should_confirm),
@@ -1690,6 +1689,291 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
         assert!(
             !rendered.contains("READY_FOR_NEXT_TASK"),
             "turn-end continue's own reply must stay hidden:\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
+    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
+    use rimz::store::idle_stop::{self, IdleStopRequest};
+    use rimz::store::message::{
+        DeliveryGate, MessageBody, MessageRecord, MessageSender, MessageStatus,
+    };
+    use rimz::transcript::SectionOrigin;
+
+    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let workspace = workspace();
+    let agent_sender = || MessageSender::Agent {
+        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        agent_id: None,
+        name: Some("wire".to_owned()),
+        profile: None,
+        role: None,
+        channel: None,
+    };
+    let setup = |id: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+        let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+        let store = Store::open(paths, runtime).unwrap();
+        let state = rimz::testkit::agent_state("claude", id, jiff::Timestamp::UNIX_EPOCH);
+        (dir, store, state)
+    };
+    let queue_sent = |store: &Store, state: &rimz::agents::AgentState, text: &str, sender, body| {
+        let mut record =
+            MessageRecord::new(workspace_id(), state, text.to_owned(), DeliveryGate::Done)
+                .with_sender(sender)
+                .with_body(body);
+        record.status = MessageStatus::Sent;
+        record.last_sent_at = Some(jiff::Timestamp::now());
+        store
+            .queue_message(&record, &workspace.session_name)
+            .unwrap();
+        record
+    };
+
+    // 1. Input of store::message::tests::identical_in_flight_records_are_each_matched_once at the
+    //    hook seam: two Sent System "/compact" records plus an Agent batch. The confirm loop
+    //    confirms the agent batch then `first`; classify must bind leading "/compact" to `second`,
+    //    the agent batch to `aligned`, and trailing "/compact" to `first` (never `first` twice).
+    {
+        let (_dir, store, state) = setup("sess-dup");
+        let first = queue_sent(
+            &store,
+            &state,
+            "/compact",
+            MessageSender::System,
+            MessageBody::Prompt,
+        );
+        let second = queue_sent(
+            &store,
+            &state,
+            "/compact",
+            MessageSender::System,
+            MessageBody::Prompt,
+        );
+        let aligned = queue_sent(
+            &store,
+            &state,
+            "queued",
+            agent_sender(),
+            MessageBody::Prompt,
+        );
+        let prompt = "/compact\nType: AGENT_MESSAGE\nFrom: @wire\nContent:\nqueued/compact";
+        let mut started = turn_started();
+        started.observation.agent_id = Some(state.agent_id.clone());
+        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(prompt));
+        let in_flight = in_flight_messages_for_lifecycle(&store, agent, &started);
+        let confirmed = confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace);
+        let in_flight_refs = in_flight.iter().collect::<Vec<_>>();
+        let sections = confirmed.classify(&in_flight_refs);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|section| (
+                    section.text.as_str(),
+                    section.origin.clone(),
+                    section.record.map(|record| record.message_id.clone()),
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "/compact",
+                    SectionOrigin::Harness,
+                    Some(second.message_id.clone()),
+                ),
+                (
+                    "queued",
+                    SectionOrigin::Agent("@wire".to_owned()),
+                    Some(aligned.message_id.clone()),
+                ),
+                (
+                    "/compact",
+                    SectionOrigin::Harness,
+                    Some(first.message_id.clone()),
+                ),
+            ],
+            "each record must answer for at most one section across batches"
+        );
+    }
+
+    // 2. Referee's `ping` case through full handle_lifecycle_frame: human-typed `ping` on both
+    //    sides of an agent paste with one Sent System `ping`. One `ping` must stay Human so
+    //    human_opened_turn withdraws idle-stop and records user input.
+    {
+        let (_dir, store, state) = setup("sess-ping-classify");
+        let sys_ping = queue_sent(
+            &store,
+            &state,
+            "ping",
+            MessageSender::System,
+            MessageBody::Prompt,
+        );
+        let aligned = queue_sent(
+            &store,
+            &state,
+            "queued",
+            agent_sender(),
+            MessageBody::Prompt,
+        );
+        let prompt = "ping\nType: AGENT_MESSAGE\nFrom: @wire\nContent:\nqueuedping";
+        let mut started = turn_started();
+        started.observation.agent_id = Some(state.agent_id.clone());
+        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(prompt));
+        let in_flight = in_flight_messages_for_lifecycle(&store, agent, &started);
+        let confirmed = confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace);
+        let in_flight_refs = in_flight.iter().collect::<Vec<_>>();
+        let sections = confirmed.classify(&in_flight_refs);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|section| (
+                    section.text.as_str(),
+                    section.origin.clone(),
+                    section.record.map(|record| record.message_id.clone()),
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("ping", SectionOrigin::Human, None),
+                (
+                    "queued",
+                    SectionOrigin::Agent("@wire".to_owned()),
+                    Some(aligned.message_id.clone()),
+                ),
+                (
+                    "ping",
+                    SectionOrigin::Harness,
+                    Some(sys_ping.message_id.clone()),
+                ),
+            ],
+            "one `ping` stays Human instead of binding the confirmed System record twice"
+        );
+
+        // Full hook frame verifies idle-stop withdrawal and user-input recording.
+        let (_dir, store, state) = setup("sess-ping-frame");
+        let _sys_ping = queue_sent(
+            &store,
+            &state,
+            "ping",
+            MessageSender::System,
+            MessageBody::Prompt,
+        );
+        let _aligned = queue_sent(
+            &store,
+            &state,
+            "queued",
+            agent_sender(),
+            MessageBody::Prompt,
+        );
+        idle_stop::arm(
+            store.paths(),
+            IdleStopRequest {
+                kind: state.kind.clone(),
+                agent_id: state.agent_id.clone(),
+                stop: rimz::agents::state::IdleStop {
+                    after_secs: 300,
+                    requested_at: jiff::Timestamp::from_second(1_000).unwrap(),
+                    requested_by: Some("@lead".into()),
+                },
+            },
+        )
+        .unwrap();
+        let payload = serde_json::json!({"session_id": state.agent_id, "prompt": prompt});
+        let frame = rimz::store::ingress::HookIngress {
+            soft_compact_claim: None,
+            boot_id: None,
+            schema_version: "1".into(),
+            event_id: rimz::ids::EventId::new(),
+            ts: jiff::Timestamp::from_second(1_001).unwrap(),
+            source: state.kind.clone(),
+            event: Some("UserPromptSubmit".into()),
+            payload: payload.to_string(),
+            cwd: workspace.project_root.clone(),
+            hook_pid: std::process::id(),
+            env: Default::default(),
+        };
+        let mut decoded = agent.decode_hook("UserPromptSubmit", &payload).unwrap();
+        let recovered = store.read_events().unwrap();
+        with_frame_env(&frame, FrameAttempt::First, || {
+            super::super::handle_lifecycle_frame(
+                &workspace,
+                &store,
+                agent,
+                &mut decoded,
+                &payload,
+                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
+                &crate::cli::GlobalFlags {
+                    root: None,
+                    mux: None,
+                    zellij: false,
+                    tmux: false,
+                    color: crate::cli::ColorWhen::Never,
+                },
+                &recovered,
+            )
+        })
+        .unwrap();
+        assert!(
+            idle_stop::read(store.paths()).is_empty(),
+            "human-typed `ping` must keep human_opened_turn true and withdraw idle-stop"
+        );
+        assert!(
+            !rimz::agents::spending::user_input::load_in(user_input_state_root(&store).unwrap())
+                .is_empty(),
+            "human-typed `ping` must record user input"
+        );
+    }
+
+    // 3. Unconfirmed headerless in-flight record (a Sent Command that TurnStarted does not confirm)
+    //    must still be consumed at most once across batches and `rest`.
+    {
+        let (_dir, store, state) = setup("sess-shared-pool");
+        let cmd = queue_sent(
+            &store,
+            &state,
+            "/compact",
+            MessageSender::System,
+            MessageBody::Command,
+        );
+        let aligned = queue_sent(
+            &store,
+            &state,
+            "queued",
+            agent_sender(),
+            MessageBody::Prompt,
+        );
+        let prompt = "/compact\nType: AGENT_MESSAGE\nFrom: @wire\nContent:\nqueued/compact";
+        let mut started = turn_started();
+        started.observation.agent_id = Some(state.agent_id.clone());
+        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(prompt));
+        let in_flight = in_flight_messages_for_lifecycle(&store, agent, &started);
+        let confirmed = confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace);
+        let in_flight_refs = in_flight.iter().collect::<Vec<_>>();
+        let sections = confirmed.classify(&in_flight_refs);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|section| (
+                    section.text.as_str(),
+                    section.origin.clone(),
+                    section.record.map(|record| record.message_id.clone()),
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "/compact",
+                    SectionOrigin::Harness,
+                    Some(cmd.message_id.clone()),
+                ),
+                (
+                    "queued",
+                    SectionOrigin::Agent("@wire".to_owned()),
+                    Some(aligned.message_id.clone()),
+                ),
+                ("/compact", SectionOrigin::Human, None),
+            ],
+            "an unconfirmed in-flight record consumed in batch 0 cannot bind `rest` too"
         );
     }
 }

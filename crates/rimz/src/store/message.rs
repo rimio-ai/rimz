@@ -1991,6 +1991,20 @@ pub fn classify_submitted_prompt<'a>(
     delivered: &[&'a MessageRecord],
     in_flight: &[&'a MessageRecord],
 ) -> Vec<PromptSection<'a>> {
+    // The in-flight lookup consumes its match, as the `delivered` cursor does:
+    // two sections carrying the same text are two records, and binding both to
+    // the first would stamp one `message_id` on two entries.
+    let mut unmatched = in_flight.to_vec();
+    classify_submitted_prompt_with_pool(prompt, delivered, &mut unmatched)
+}
+
+/// Same as [`classify_submitted_prompt`], consuming in-flight matches from a caller-owned
+/// `unmatched` pool so consecutive calls across one prompt never bind one record to two sections.
+pub fn classify_submitted_prompt_with_pool<'a>(
+    prompt: &str,
+    delivered: &[&'a MessageRecord],
+    unmatched: &mut Vec<&'a MessageRecord>,
+) -> Vec<PromptSection<'a>> {
     let delivered = paste_order(delivered.iter().copied());
     let aligned = align_submitted_prompt(prompt, &delivered);
     let batch_aligned = aligned.is_some();
@@ -2008,10 +2022,6 @@ pub fn classify_submitted_prompt<'a>(
             .collect()
     };
     let mut cursor = 0;
-    // The in-flight lookup consumes its match, as the `delivered` cursor does:
-    // two sections carrying the same text are two records, and binding both to
-    // the first would stamp one `message_id` on two entries.
-    let mut unmatched = in_flight.to_vec();
     let mut sections = Vec::new();
     for (segment, aligned_record) in segments {
         let header = parse_message_header(segment.trim_start());

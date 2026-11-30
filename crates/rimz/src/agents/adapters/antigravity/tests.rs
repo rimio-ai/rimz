@@ -6179,6 +6179,329 @@ fn post_invocation_reports_each_prompt_taken_in_mid_turn_once() {
     );
     assert_eq!(fields.agent_id.as_deref(), Some(SESSION_ID));
 }
+
+#[test]
+fn post_invocation_behind_bare_compact_opens_turn_while_other_rows_stay_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let decode = |lines: &[String], initial_steps: u64, invocation: u64| {
+        let transcript = write_transcript_named(
+            dir.path(),
+            SESSION_ID,
+            "transcript_full.jsonl",
+            &lines.join("\n"),
+        );
+        let payload = with(
+            &hook_payload(),
+            [
+                ("transcriptPath", json!(transcript)),
+                ("invocationNum", json!(invocation)),
+                ("initialNumSteps", json!(initial_steps)),
+                ("lastUserInput", json!("/compact")),
+            ],
+        );
+        let obs = decode_lifecycle_fields("PostInvocation", &payload, |path, id, read| {
+            session::read_prompt_under(dir.path(), path, id, read)
+        })
+        .lifecycle
+        .expect("PostInvocation with user row emits TurnStarted");
+        let is_snapshot = obs.is_state_snapshot();
+        (
+            obs.signal,
+            obs.prompt.map(|prompt| prompt.to_string()),
+            is_snapshot,
+        )
+    };
+    let checkpoint = |step: u64, content: &str| {
+        record(step, "SYSTEM", "CHECKPOINT", "DONE", AT_10, content).to_string()
+    };
+    let sys_msg = |step: u64, content: &str| {
+        record(step, "SYSTEM", "SYSTEM_MESSAGE", "DONE", AT_10, content).to_string()
+    };
+    let sdk_sys_msg = |step: u64, content: &str| {
+        record(step, "SYSTEM_SDK", "SYSTEM_MESSAGE", "DONE", AT_10, content).to_string()
+    };
+    let tool_row =
+        |step: u64| record(step, "MODEL", "GENERIC", "DONE", AT_10, "tool output").to_string();
+
+    // Tail starting exactly at from_step (622): the 70 KiB CHECKPOINT at 621 exceeds the
+    // 64 KiB tail budget so the tail drops step 621 and starts at step 622.
+    let big_checkpoint_lines = vec![
+        planner_record(619, AT_09, None),
+        user_record(620, AT_10, "<USER_REQUEST>\n/compact\n</USER_REQUEST>"),
+        checkpoint(621, &"s".repeat(70_000)),
+        user_record(
+            622,
+            AT_11,
+            "<USER_REQUEST>\nFollow-up after large checkpoint.\n</USER_REQUEST>",
+        ),
+        planner_record(623, AT_11, None),
+    ];
+    let big_path = write_transcript_named(
+        dir.path(),
+        SESSION_ID,
+        "transcript_full.jsonl",
+        &big_checkpoint_lines.join("\n"),
+    );
+    let tail = crate::agents::transcript_fs::read_transcript_tail_with_status(&big_path)
+        .expect("tail reads");
+    assert!(
+        !tail.whole_file,
+        "70 KiB checkpoint forces a bounded tail read"
+    );
+    assert!(
+        tail.text
+            .lines()
+            .next()
+            .is_some_and(|line| line.contains("\"step_index\":622")),
+        "tail must start exactly at from_step (622), got: {:?}",
+        tail.text.lines().next()
+    );
+
+    // Tail starting at from_step - 1 (621): size step 621 so steps 621..=623 fit inside the
+    // 64 KiB tail while step 620 (/compact) is cut off before the tail start.
+    let edge_tail_suffix = [
+        user_record(
+            622,
+            AT_11,
+            "<USER_REQUEST>\nFollow-up at checkpoint tail edge.\n</USER_REQUEST>",
+        ),
+        planner_record(623, AT_11, None),
+    ];
+    let edge_cp_overhead = checkpoint(621, "").len() + edge_tail_suffix.join("\n").len() + 2;
+    let edge_cp_pad = (64 * 1024) - edge_cp_overhead - 40;
+    let checkpoint_edge_lines = vec![
+        record(
+            619,
+            "MODEL",
+            "PLANNER_RESPONSE",
+            "DONE",
+            AT_09,
+            &"p".repeat(4_000),
+        )
+        .to_string(),
+        user_record(620, AT_10, "<USER_REQUEST>\n/compact\n</USER_REQUEST>"),
+        checkpoint(621, &"s".repeat(edge_cp_pad)),
+        edge_tail_suffix[0].clone(),
+        edge_tail_suffix[1].clone(),
+    ];
+    let edge_path = write_transcript_named(
+        dir.path(),
+        SESSION_ID,
+        "transcript_full.jsonl",
+        &checkpoint_edge_lines.join("\n"),
+    );
+    let edge_tail = crate::agents::transcript_fs::read_transcript_tail_with_status(&edge_path)
+        .expect("edge tail reads");
+    assert!(!edge_tail.whole_file);
+    assert!(
+        edge_tail
+            .text
+            .lines()
+            .next()
+            .is_some_and(|line| line.contains("\"step_index\":621")),
+        "edge tail must start at from_step - 1 (621), got: {:?}",
+        edge_tail.text.lines().next()
+    );
+
+    struct Case<'a> {
+        label: &'a str,
+        lines: Vec<String>,
+        bound: u64,
+        invocation: u64,
+        prompt: &'a str,
+        is_snapshot: bool,
+    }
+    let cases = [
+        Case {
+            label: "incident_bare_compact_then_checkpoint_then_followup",
+            lines: vec![
+                planner_record(619, AT_09, None),
+                user_record(620, AT_10, "<USER_REQUEST>\n/compact\n</USER_REQUEST>"),
+                checkpoint(621, "summary"),
+                user_record(
+                    622,
+                    AT_11,
+                    "<USER_REQUEST>\nType: AGENT_MESSAGE\nFrom: @coder\nContent:\nContinue.\n</USER_REQUEST>",
+                ),
+                planner_record(623, AT_11, None),
+            ],
+            bound: 622,
+            invocation: 0,
+            prompt: "Type: AGENT_MESSAGE\nFrom: @coder\nContent:\nContinue.",
+            is_snapshot: false,
+        },
+        Case {
+            label: "two_followups_queued_behind_bare_compact",
+            lines: vec![
+                planner_record(619, AT_09, None),
+                user_record(620, AT_10, "/compact"),
+                checkpoint(621, "summary"),
+                user_record(622, AT_11, "First follow-up."),
+                user_record(623, AT_11, "Second follow-up."),
+                planner_record(624, AT_11, None),
+            ],
+            bound: 622,
+            invocation: 0,
+            prompt: "First follow-up.\n\nSecond follow-up.",
+            is_snapshot: false,
+        },
+        Case {
+            label: "bare_compact_with_intervening_system_message_before_checkpoint",
+            lines: vec![
+                planner_record(619, AT_09, None),
+                user_record(620, AT_10, "/compact"),
+                sys_msg(621, "Server restarted"),
+                checkpoint(622, "summary"),
+                user_record(623, AT_11, "Follow-up after restart notice."),
+                planner_record(624, AT_11, None),
+            ],
+            bound: 623,
+            invocation: 0,
+            prompt: "Follow-up after restart notice.",
+            is_snapshot: false,
+        },
+        Case {
+            label: "bare_compact_with_injected_system_sdk_message_before_checkpoint",
+            lines: vec![
+                planner_record(619, AT_09, None),
+                user_record(620, AT_10, "/compact"),
+                sdk_sys_msg(621, "Smart compaction reminder"),
+                checkpoint(622, "summary"),
+                user_record(623, AT_11, "Follow-up after injected reminder."),
+                planner_record(624, AT_11, None),
+            ],
+            bound: 623,
+            invocation: 0,
+            prompt: "Follow-up after injected reminder.",
+            is_snapshot: false,
+        },
+        Case {
+            label: "bare_compact_with_nonzero_invocation_num_opens_turn",
+            lines: vec![
+                planner_record(619, AT_09, None),
+                user_record(620, AT_10, "<USER_REQUEST>\n/compact\n</USER_REQUEST>"),
+                checkpoint(621, "summary"),
+                user_record(622, AT_11, "Follow-up on invocation 1."),
+                planner_record(623, AT_11, None),
+            ],
+            bound: 622,
+            invocation: 1,
+            prompt: "Follow-up on invocation 1.",
+            is_snapshot: false,
+        },
+        Case {
+            label: "tail_starting_exactly_at_from_step_falls_back_to_whole_file",
+            lines: big_checkpoint_lines,
+            bound: 622,
+            invocation: 0,
+            prompt: "Follow-up after large checkpoint.",
+            is_snapshot: false,
+        },
+        Case {
+            label: "tail_starting_at_checkpoint_falls_back_to_whole_file",
+            lines: checkpoint_edge_lines,
+            bound: 622,
+            invocation: 0,
+            prompt: "Follow-up at checkpoint tail edge.",
+            is_snapshot: false,
+        },
+        Case {
+            label: "checkpoint_closing_compact_with_text_stays_snapshot",
+            lines: vec![
+                planner_record(619, AT_09, None),
+                user_record(
+                    620,
+                    AT_10,
+                    "<USER_REQUEST>\n/compact continue\n</USER_REQUEST>",
+                ),
+                checkpoint(621, "summary"),
+                user_record(622, AT_11, "Steer after compact continue."),
+                planner_record(623, AT_11, None),
+            ],
+            bound: 622,
+            invocation: 1,
+            prompt: "Steer after compact continue.",
+            is_snapshot: true,
+        },
+        Case {
+            label: "checkpoint_without_bare_compact_stays_snapshot",
+            lines: vec![
+                user_record(618, AT_09, "/compact"),
+                checkpoint(619, "earlier summary"),
+                tool_row(620),
+                checkpoint(621, "auto summary"),
+                user_record(622, AT_11, "Steer after auto checkpoint."),
+                planner_record(623, AT_11, None),
+            ],
+            bound: 622,
+            invocation: 1,
+            prompt: "Steer after auto checkpoint.",
+            is_snapshot: true,
+        },
+        Case {
+            label: "planner_response_at_from_step_minus_one_stays_snapshot",
+            lines: vec![
+                user_record(620, AT_10, "/compact"),
+                planner_record(621, AT_10, None),
+                user_record(622, AT_11, "Steer after planner."),
+                planner_record(623, AT_11, None),
+            ],
+            bound: 622,
+            invocation: 1,
+            prompt: "Steer after planner.",
+            is_snapshot: true,
+        },
+        Case {
+            label: "tool_row_at_from_step_minus_one_stays_snapshot",
+            lines: vec![
+                user_record(620, AT_10, "/compact"),
+                tool_row(621),
+                user_record(622, AT_11, "Steer after tool."),
+                planner_record(623, AT_11, None),
+            ],
+            bound: 622,
+            invocation: 1,
+            prompt: "Steer after tool.",
+            is_snapshot: true,
+        },
+        Case {
+            label: "continuation_whose_first_user_row_is_above_from_step_stays_snapshot",
+            lines: vec![
+                planner_record(619, AT_09, None),
+                user_record(620, AT_10, "/compact"),
+                checkpoint(621, "summary"),
+                sys_msg(622, "Task finished"),
+                user_record(623, AT_11, "Steer into continuation."),
+                planner_record(624, AT_11, None),
+            ],
+            bound: 622,
+            invocation: 0,
+            prompt: "Steer into continuation.",
+            is_snapshot: true,
+        },
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|case| {
+            let (signal, prompt, is_snapshot) = decode(&case.lines, case.bound, case.invocation);
+            (case.label, signal, prompt, is_snapshot)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|case| {
+            (
+                case.label,
+                LifecycleSignal::TurnStarted { turn_id: None },
+                Some(case.prompt.to_owned()),
+                case.is_snapshot,
+            )
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}
+
 /// The invocation-0 openers and transcripts of the agy 1.5.15 capture: a first prompt (bound 1),
 /// a message drained at a turn's end (bound 5), a background command's result after a steer
 /// taken in at step 3 (bound 8), and a native subagent's result waking the parent (bound 4).

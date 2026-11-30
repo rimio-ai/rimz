@@ -5004,7 +5004,8 @@ path = "crates/rimz/src/store"
 # `workflow_run::Work::waits_on` shares an open step's waits-on wording between CLI and MCP `tasks` (+1).
 # `store::agent_context::record_wait_observed` converges `wait_observed_at` from the sidebar producer for open and cleared local-session waits (+1).
 # LaunchedVerdict carries a closed launched entry's verdict from the launched lane to the renderer (+1).
-surface-budget = 658
+# `ConfirmedBatch` and `store::message::classify_submitted_prompt_with_pool` share single-commit multi-batch prompt confirmation and shared-pool origin classification with lifecycle hooks (+2).
+surface-budget = 660
 
 [[verdict]]
 kind = "item"

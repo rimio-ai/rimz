@@ -5796,7 +5796,10 @@ fn antigravity_parked_turn_compaction_keeps_row_parked_acks_compact_once_and_set
                 let delivered = store
                     .confirm_delivered_for_card_with(card, ack, None, 0, "session", |_, _| {})
                     .unwrap();
-                compact_acks += delivered.len();
+                compact_acks += delivered
+                    .iter()
+                    .map(|batch| batch.records.len())
+                    .sum::<usize>();
             }
             record_lifecycle(
                 &paths,

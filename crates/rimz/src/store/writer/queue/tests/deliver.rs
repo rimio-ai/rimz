@@ -863,7 +863,7 @@ fn assert_later_human_turn_does_not_confirm_launcher_steer(prompt: Option<&str>)
     append_lifecycle(LifecycleSignal::TurnStarted { turn_id: None });
 
     let mut selection = None;
-    let delivered = q
+    let delivered: Vec<_> = q
         .confirm_delivered_for_card_with(
             AgentCardRef::new(&sent[0].kind, &sent[0].agent_id, None),
             DeliveryAck::TurnStarted { prompt },
@@ -872,7 +872,10 @@ fn assert_later_human_turn_does_not_confirm_launcher_steer(prompt: Option<&str>)
             "session",
             |_, selected| selection = Some(selected),
         )
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .flat_map(|batch| batch.records)
+        .collect();
 
     if prompt.is_some() {
         assert_eq!(selection, None);

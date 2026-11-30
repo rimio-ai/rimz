@@ -411,8 +411,13 @@ pub(super) fn handle_lifecycle_frame(
                 }
             )
             && recorded.observation.prompt.is_some();
-        let (in_flight, delivered) = if replaced {
-            (Vec::new(), Vec::new())
+        let (in_flight, confirmed) = if replaced {
+            (
+                Vec::new(),
+                ConfirmedPromptBatches::unconfirmed(
+                    recorded.observation.prompt.as_deref().unwrap_or_default(),
+                ),
+            )
         } else if compaction_prompt {
             // Confirm and record any continuation prompt carried on the close before the
             // compaction ack withdraws queued records with broken premises.
@@ -433,17 +438,13 @@ pub(super) fn handle_lifecycle_frame(
         let sections = if compaction_prompt {
             Vec::new()
         } else {
-            rimz::store::message::classify_submitted_prompt(
-                recorded.observation.prompt.as_deref().unwrap_or_default(),
-                &delivered.iter().collect::<Vec<_>>(),
-                &in_flight.iter().collect::<Vec<_>>(),
-            )
+            confirmed.classify(&in_flight.iter().collect::<Vec<_>>())
         };
         let opened_by_human = rimz::store::message::human_opened_turn(
             &recorded.observation,
             payload,
             &sections,
-            &delivered,
+            &confirmed.delivered,
             env_run_id().is_some(),
         );
         if !replay {
@@ -492,7 +493,7 @@ pub(super) fn handle_lifecycle_frame(
                     &recorded.observation,
                     payload,
                     &sections,
-                    &delivered,
+                    &confirmed.delivered,
                 );
         record_raised_attention(
             workspace,
@@ -1001,45 +1002,9 @@ fn record_prompt_taken_in(
 ) {
     let in_flight = in_flight_messages_for_lifecycle(store, agent, recorded);
     let in_flight = in_flight.iter().collect::<Vec<_>>();
-    // One report carries every prompt the invocation took in, in the order it took them in,
-    // and each may be a separate send: confirm from the front until no record matches.
-    let mut rest = recorded
-        .observation
-        .prompt
-        .as_deref()
-        .unwrap_or_default()
-        .trim();
-    let mut confirmed = Vec::new();
-    while !rest.is_empty() {
-        let ack = rimz::store::writer::DeliveryAck::TurnStarted { prompt: Some(rest) };
-        let delivered = confirm_sent_message_with_ack(store, agent, recorded, workspace, ack);
-        if delivered.is_empty() {
-            break;
-        }
-        let end = rimz::store::message::align_submitted_prompt(
-            rest,
-            &delivered.iter().collect::<Vec<_>>(),
-        )
-        .and_then(|(_, _, trailing)| trailing)
-        .map_or(rest.len(), |trailing| rest.len() - trailing.len());
-        confirmed.push((&rest[..end], delivered));
-        rest = rest[end..].trim_start();
-    }
-    let mut sections = confirmed
-        .iter()
-        .flat_map(|(text, delivered)| {
-            rimz::store::message::classify_submitted_prompt(
-                text,
-                &delivered.iter().collect::<Vec<_>>(),
-                &in_flight,
-            )
-        })
-        .collect::<Vec<_>>();
-    sections.extend(rimz::store::message::classify_submitted_prompt(
-        rest,
-        &[],
-        &in_flight,
-    ));
+    let prompt = recorded.observation.prompt.as_deref().unwrap_or_default();
+    let confirmed = confirm_prompt_batches(store, agent, recorded, workspace, prompt);
+    let sections = confirmed.classify(&in_flight);
     let run_id = session_run_id(store, agent, recorded.observation.agent_id.as_ref());
     if let Err(err) = record_conversation(
         workspace,

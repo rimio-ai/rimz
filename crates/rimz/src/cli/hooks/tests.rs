@@ -2958,7 +2958,6 @@ fn a_rest_report_under_an_open_hard_compaction_debt_is_a_clean_turn_end() {
 
 #[test]
 fn antigravity_quota_stop_keeps_subagent_run_open_and_survives_statusline() {
-    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
     use rimz::store::run::{LimitHold, ParkCause, ReportTo, RunStatus};
     use rimz::transcript::TranscriptKind;
 
@@ -2966,40 +2965,6 @@ fn antigravity_quota_stop_keeps_subagent_run_open_and_survives_statusline() {
 
     let (_dir, store) = hooks_test_store();
     let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
-    let feed_in = |store: &rimz::Store,
-                   adapter: &rimz::agents::AgentDefinition,
-                   event_name: &str,
-                   payload: serde_json::Value,
-                   env: &std::collections::BTreeMap<String, String>,
-                   ts: jiff::Timestamp| {
-        let workspace = hooks_test_workspace(Some("main"));
-        let frame = rimz::store::ingress::HookIngress {
-            soft_compact_claim: None,
-            boot_id: None,
-            schema_version: "1".into(),
-            event_id: rimz::EventId::new(),
-            ts,
-            source: adapter.spec().kind_id(),
-            event: Some(event_name.to_owned()),
-            payload: serde_json::to_string(&payload).unwrap(),
-            cwd: workspace.project_root.clone(),
-            hook_pid: std::process::id(),
-            env: env.clone(),
-        };
-        with_frame_env(&frame, FrameAttempt::First, || {
-            let mut decoded = adapter.decode_hook_in(event_name, &payload, env).unwrap();
-            handle_lifecycle_hook(
-                &workspace,
-                &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
-                adapter,
-                &mut decoded,
-                &payload,
-                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
-                &hooks_test_globals(),
-            )
-            .unwrap();
-        });
-    };
 
     // 1. Admitted subagent run stays open on captured quota Stop, clears interrupt/park stamps,
     //    records an Error transcript entry, and survives a statusline push reading Paused.
@@ -3013,7 +2978,7 @@ fn antigravity_quota_stop_keeps_subagent_run_open_and_survives_statusline() {
 
     let mut start = antigravity_payload("agy-child");
     start["invocationNum"] = serde_json::json!(0);
-    feed_in(
+    feed_antigravity_in(
         &store,
         adapter,
         "PreInvocation",
@@ -3033,7 +2998,7 @@ fn antigravity_quota_stop_keeps_subagent_run_open_and_survives_statusline() {
     quota_stop["terminationReason"] = serde_json::json!("ERROR");
     quota_stop["fullyIdle"] = serde_json::json!(true);
     quota_stop["error"] = serde_json::json!(CAPTURED_QUOTA_ERROR);
-    feed_in(&store, adapter, "Stop", quota_stop.clone(), &run_env, t1);
+    feed_antigravity_in(&store, adapter, "Stop", quota_stop.clone(), &run_env, t1);
 
     let after_stop = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
     assert_eq!(
@@ -3103,7 +3068,7 @@ fn antigravity_quota_stop_keeps_subagent_run_open_and_survives_statusline() {
 
     // A second limit Stop ends a hold claimed since its turn started, and opens a new park.
     let t2 = t1 + std::time::Duration::from_secs(300);
-    feed_in(&store, adapter, "PreInvocation", start, &run_env, t2);
+    feed_antigravity_in(&store, adapter, "PreInvocation", start, &run_env, t2);
     let held_at = t2 + std::time::Duration::from_secs(1);
     let hold = LimitHold {
         activity: held_at,
@@ -3112,7 +3077,7 @@ fn antigravity_quota_stop_keeps_subagent_run_open_and_survives_statusline() {
     };
     assert!(rimz::harness::run::claim_limit_hold(store.paths(), &run.run_id, hold).unwrap());
     let t3 = held_at + std::time::Duration::from_secs(1);
-    feed_in(&store, adapter, "Stop", quota_stop.clone(), &run_env, t3);
+    feed_antigravity_in(&store, adapter, "Stop", quota_stop.clone(), &run_env, t3);
     let after_second = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
     assert_eq!(after_second.status, RunStatus::Running);
     assert_eq!(
@@ -3130,7 +3095,7 @@ fn antigravity_quota_stop_keeps_subagent_run_open_and_survives_statusline() {
     non_limit_stop["terminationReason"] = serde_json::json!("ERROR");
     non_limit_stop["fullyIdle"] = serde_json::json!(true);
     non_limit_stop["error"] = serde_json::json!("invalid tool schema");
-    feed_in(&store, adapter, "Stop", non_limit_stop, &non_limit_env, t3);
+    feed_antigravity_in(&store, adapter, "Stop", non_limit_stop, &non_limit_env, t3);
     assert_eq!(
         rimz::harness::run::load(store.paths(), &non_limit_run.run_id)
             .unwrap()
@@ -3148,7 +3113,7 @@ fn antigravity_quota_stop_keeps_subagent_run_open_and_survives_statusline() {
     )]);
     let mut nobody_stop = quota_stop;
     nobody_stop["conversationId"] = serde_json::json!("agy-nobody");
-    feed_in(&store, adapter, "Stop", nobody_stop, &nobody_env, t3);
+    feed_antigravity_in(&store, adapter, "Stop", nobody_stop, &nobody_env, t3);
     let nobody_settled = rimz::harness::run::load(store.paths(), &nobody_run.run_id).unwrap();
     assert_eq!(
         (
@@ -4398,6 +4363,601 @@ fn prompts_taken_in_by_one_invocation_each_confirm_their_steer() {
             ("Also include RZLIVE3TC.", Some(&steers[2].message_id)),
         ],
         "{entries:?}"
+    );
+}
+
+fn feed_antigravity_in(
+    store: &rimz::Store,
+    adapter: &rimz::agents::AgentDefinition,
+    event_name: &str,
+    payload: serde_json::Value,
+    env: &std::collections::BTreeMap<String, String>,
+    ts: jiff::Timestamp,
+) {
+    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
+
+    let workspace = hooks_test_workspace(Some("main"));
+    let frame = rimz::store::ingress::HookIngress {
+        soft_compact_claim: None,
+        boot_id: None,
+        schema_version: "1".into(),
+        event_id: rimz::EventId::new(),
+        ts,
+        source: adapter.spec().kind_id(),
+        event: Some(event_name.to_owned()),
+        payload: serde_json::to_string(&payload).unwrap(),
+        cwd: workspace.project_root.clone(),
+        hook_pid: std::process::id(),
+        env: env.clone(),
+    };
+    with_frame_env(&frame, FrameAttempt::First, || {
+        let mut decoded = adapter.decode_hook_in(event_name, &payload, env).unwrap();
+        handle_lifecycle_hook(
+            &workspace,
+            &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
+            adapter,
+            &mut decoded,
+            &payload,
+            rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
+            &hooks_test_globals(),
+        )
+        .unwrap();
+    });
+}
+
+fn write_antigravity_transcript_rows(
+    home: &std::path::Path,
+    agent_id: &str,
+    rows: &[serde_json::Value],
+) -> std::path::PathBuf {
+    let path = home
+        .join("brain")
+        .join(agent_id)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let content = rows
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, format!("{content}\n")).unwrap();
+    path
+}
+
+fn delivered_message_ids(store: &rimz::Store) -> Vec<rimz::ids::MessageId> {
+    store
+        .read_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.method == "message.delivered")
+        .filter_map(|event| match event.kind() {
+            rimz::store::event::EventKind::Message { payload, .. } => Some(payload.message_id),
+            _ => None,
+        })
+        .collect()
+}
+
+struct AntigravityPostCompactFixture {
+    _dir: tempfile::TempDir,
+    agy_home: tempfile::TempDir,
+    store: rimz::Store,
+    adapter: &'static rimz::agents::AgentDefinition,
+    agent_id: &'static str,
+    run_id: rimz::ids::RunId,
+    env: std::collections::BTreeMap<String, String>,
+    transcript: std::path::PathBuf,
+    t0: jiff::Timestamp,
+    checkpoint_rows: Vec<serde_json::Value>,
+    follow_ups: Vec<rimz::store::message::MessageRecord>,
+}
+
+impl AntigravityPostCompactFixture {
+    fn new(agent_id: &'static str, follow_up_texts: &[&str]) -> Self {
+        use rimz::store::message::{DeliveryGate, MessageRecord, MessageSender};
+        use rimz::store::run::RunStatus;
+
+        let (dir, store) = hooks_test_store();
+        let agy_home = tempfile::tempdir().unwrap();
+        let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
+        let t0 = jiff::Timestamp::now();
+        let run = create_antigravity_child_run(&store, agent_id);
+        let env = std::collections::BTreeMap::from([
+            ("RIMZ_RUN_ID".to_owned(), run.run_id.to_string()),
+            (
+                "RIMZ_ANTIGRAVITY_HOME".to_owned(),
+                agy_home.path().to_string_lossy().into_owned(),
+            ),
+        ]);
+
+        let first_turn_row = serde_json::json!({
+            "step_index": 619,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:45:19Z",
+            "content": "first turn answer"
+        });
+        let transcript = write_antigravity_transcript_rows(
+            agy_home.path(),
+            agent_id,
+            std::slice::from_ref(&first_turn_row),
+        );
+        let mut fixture = Self {
+            _dir: dir,
+            agy_home,
+            store,
+            adapter,
+            agent_id,
+            run_id: run.run_id,
+            env,
+            transcript,
+            t0,
+            checkpoint_rows: Vec::new(),
+            follow_ups: Vec::new(),
+        };
+
+        // Turn 1 runs and completes, with its first report already sent.
+        fixture.feed(
+            "PreInvocation",
+            serde_json::json!({ "invocationNum": 0 }),
+            0,
+        );
+        fixture.feed(
+            "Stop",
+            serde_json::json!({ "terminationReason": "STOP", "fullyIdle": true }),
+            1,
+        );
+        let mut settled = fixture.load_run();
+        assert_eq!(settled.status, RunStatus::Completed);
+        settled.report_message_id = Some(rimz::ids::MessageId::new());
+        rimz::harness::run::create(fixture.store.paths(), &settled).unwrap();
+        assert!(!settled.owes_report());
+
+        // Queue and send each follow-up from @coder behind RimZ's bare /compact.
+        let card = antigravity_row(&fixture.store, agent_id);
+        for text in follow_up_texts {
+            let message = MessageRecord::new(
+                fixture.store.paths().workspace_id.clone(),
+                &card,
+                (*text).to_owned(),
+                DeliveryGate::Any,
+            )
+            .with_sender(MessageSender::Agent {
+                agent_id: None,
+                kind: rimz::ids::AgentKind::new_unchecked("codex"),
+                name: None,
+                profile: None,
+                role: Some("coder".to_owned()),
+                channel: None,
+            });
+            fixture.store.queue_message(&message, "hooks-test").unwrap();
+            fixture
+                .store
+                .record_sent_batch(std::slice::from_ref(&message), "hooks-test")
+                .unwrap();
+            fixture.follow_ups.push(message);
+        }
+
+        // Bare /compact opener and its closing Stop, leaving the checkpoint at step 621.
+        let mut pre_compact_rows = vec![
+            first_turn_row,
+            serde_json::json!({
+                "step_index": 620,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-11-30T11:47:18Z",
+                "content": "<USER_REQUEST>\n/compact\n</USER_REQUEST>"
+            }),
+        ];
+        write_antigravity_transcript_rows(fixture.agy_home.path(), agent_id, &pre_compact_rows);
+        fixture.feed(
+            "PreInvocation",
+            serde_json::json!({
+                "invocationNum": 0,
+                "initialNumSteps": 621,
+                "lastUserInput": "/compact"
+            }),
+            2,
+        );
+        fixture.feed(
+            "Stop",
+            serde_json::json!({
+                "terminationReason": "TERMINAL_CUSTOM_HOOK",
+                "fullyIdle": true,
+                "lastUserInput": "/compact"
+            }),
+            3,
+        );
+        pre_compact_rows.push(serde_json::json!({
+            "step_index": 621,
+            "source": "SYSTEM",
+            "type": "CHECKPOINT",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:47:19Z",
+            "content": "# Resuming from a compaction\nsummary"
+        }));
+        fixture.checkpoint_rows = pre_compact_rows;
+        fixture
+    }
+
+    fn feed(&self, event_name: &str, extra: serde_json::Value, secs: i64) {
+        let mut payload = antigravity_payload(self.agent_id);
+        payload["transcriptPath"] = serde_json::json!(&self.transcript);
+        if let Some(obj) = extra.as_object() {
+            for (k, v) in obj {
+                payload[k] = v.clone();
+            }
+        }
+        feed_antigravity_in(
+            &self.store,
+            self.adapter,
+            event_name,
+            payload,
+            &self.env,
+            self.t0 + jiff::SignedDuration::from_secs(secs),
+        );
+    }
+
+    fn write_after_checkpoint(&self, extra_rows: &[serde_json::Value]) {
+        let mut rows = self.checkpoint_rows.clone();
+        rows.extend(extra_rows.iter().cloned());
+        write_antigravity_transcript_rows(self.agy_home.path(), self.agent_id, &rows);
+    }
+
+    fn load_run(&self) -> rimz::store::run::RunRecord {
+        rimz::harness::run::load(self.store.paths(), &self.run_id).unwrap()
+    }
+}
+
+#[test]
+fn antigravity_prompt_queued_behind_bare_compact_reopens_terminal_subagent_run() {
+    use rimz::store::run::RunStatus;
+
+    let follow_up_text = "Continue with the fix.";
+    let fixture = AntigravityPostCompactFixture::new("agy-compact-followup", &[follow_up_text]);
+    let follow_up_id = fixture.follow_ups[0].message_id.clone();
+
+    // Incident transcript steps 619 to 623: CHECKPOINT at 621, follow-up at 622, tool call at 623.
+    fixture.write_after_checkpoint(&[
+        serde_json::json!({
+            "step_index": 622,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:47:21Z",
+            "content": format!(
+                "<USER_REQUEST>\nType: AGENT_MESSAGE\nFrom: @coder\nContent:\n{follow_up_text}\n</USER_REQUEST>"
+            )
+        }),
+        serde_json::json!({
+            "step_index": 623,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:48:00Z",
+            "content": "",
+            "tool_calls": [{"name": "read_file", "args": {"Path": "/tmp/hooks-test/a.rs"}}]
+        }),
+    ]);
+
+    // The follow-up's opener sees the CHECKPOINT at 621 and emits no lifecycle observation,
+    // PostToolUse reconciles the card to Running without reopening the terminal run, and
+    // PostInvocation bound at 622 must report the queued prompt as a real TurnStarted edge.
+    fixture.feed(
+        "PreInvocation",
+        serde_json::json!({
+            "invocationNum": 0,
+            "initialNumSteps": 622,
+            "lastUserInput": "/compact"
+        }),
+        4,
+    );
+    fixture.feed(
+        "PostToolUse:observed",
+        serde_json::json!({ "toolCall": { "name": "read_file" } }),
+        5,
+    );
+    fixture.feed(
+        "PostInvocation",
+        serde_json::json!({
+            "invocationNum": 0,
+            "initialNumSteps": 622,
+            "lastUserInput": "/compact"
+        }),
+        6,
+    );
+
+    let reopened = fixture.load_run();
+    assert_eq!(
+        (reopened.status, reopened.follow_ups, reopened.opened_by),
+        (RunStatus::Running, 1, vec![follow_up_id.clone()]),
+        "PostInvocation behind bare /compact must reopen the terminal subagent run and stamp opened_by"
+    );
+    assert!(
+        fixture.store.list_messages().unwrap().is_empty(),
+        "follow-up message leaves the live queue once confirmed delivered"
+    );
+    assert_eq!(
+        delivered_message_ids(&fixture.store),
+        vec![follow_up_id.clone()],
+        "follow-up message is recorded Delivered"
+    );
+
+    // Final Stop completes the reopened turn and marks a second report owed.
+    fixture.feed(
+        "Stop",
+        serde_json::json!({ "terminationReason": "STOP", "fullyIdle": true }),
+        7,
+    );
+    let finished = fixture.load_run();
+    assert_eq!(
+        (
+            finished.status,
+            finished.follow_ups,
+            finished.opened_by.as_slice(),
+            finished.owes_report(),
+        ),
+        (
+            RunStatus::Completed,
+            1,
+            std::slice::from_ref(&follow_up_id),
+            true,
+        ),
+        "final Stop settles the reopened run with a second report owed"
+    );
+}
+
+#[test]
+fn antigravity_two_followups_queued_behind_bare_compact_both_deliver_on_one_edge() {
+    use rimz::store::run::RunStatus;
+
+    let fixture = AntigravityPostCompactFixture::new(
+        "agy-compact-two-followups",
+        &[
+            "First follow-up behind compact.",
+            "Second follow-up behind compact.",
+        ],
+    );
+    let first_id = fixture.follow_ups[0].message_id.clone();
+    let second_id = fixture.follow_ups[1].message_id.clone();
+
+    fixture.write_after_checkpoint(&[
+        serde_json::json!({
+            "step_index": 622,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:47:21Z",
+            "content": "<USER_REQUEST>\nType: AGENT_MESSAGE\nFrom: @coder\nContent:\nFirst follow-up behind compact.\n</USER_REQUEST>"
+        }),
+        serde_json::json!({
+            "step_index": 623,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:47:22Z",
+            "content": "<USER_REQUEST>\nType: AGENT_MESSAGE\nFrom: @coder\nContent:\nSecond follow-up behind compact.\n</USER_REQUEST>"
+        }),
+        serde_json::json!({
+            "step_index": 624,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:48:00Z",
+            "content": "handled both"
+        }),
+    ]);
+
+    fixture.feed(
+        "PostInvocation",
+        serde_json::json!({
+            "invocationNum": 0,
+            "initialNumSteps": 622,
+            "lastUserInput": "/compact"
+        }),
+        4,
+    );
+
+    let reopened = fixture.load_run();
+    let live = fixture.store.list_messages().unwrap();
+    assert!(
+        live.is_empty(),
+        "both follow-ups queued behind one compaction must be confirmed Delivered, remaining: {live:?}"
+    );
+    assert_eq!(
+        delivered_message_ids(&fixture.store),
+        vec![first_id.clone(), second_id.clone()],
+        "each follow-up logs its own message.delivered event"
+    );
+    assert_eq!(
+        (reopened.status, reopened.follow_ups, reopened.opened_by),
+        (
+            RunStatus::Running,
+            1,
+            vec![first_id.clone(), second_id.clone()],
+        ),
+        "the single TurnStarted edge reopens the run and records both follow-ups in opened_by"
+    );
+    assert_eq!(
+        reopened
+            .follow_up
+            .as_ref()
+            .and_then(|turn| turn.prompt.as_deref()),
+        Some("First follow-up behind compact.\n\nSecond follow-up behind compact."),
+        "both follow-ups confirmed on one edge reach follow_up.prompt joined"
+    );
+    let entries = rimz::transcript::read_all(fixture.store.paths()).unwrap();
+    let recorded: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.agent_id == fixture.agent_id && entry.message_id.is_some())
+        .map(|entry| (entry.text.as_str(), entry.message_id.as_ref()))
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            ("First follow-up behind compact.", Some(&first_id)),
+            ("Second follow-up behind compact.", Some(&second_id)),
+        ],
+        "both follow-ups are recorded as separate transcript entries: {entries:?}"
+    );
+}
+
+#[test]
+fn antigravity_requeued_premised_second_followup_behind_bare_compact_delivers_both() {
+    use rimz::store::message::{
+        DeliveryGate, MessageBody, MessageRecord, MessageSender, MessageStatus, Premise,
+    };
+    use rimz::store::run::RunStatus;
+
+    let fixture = AntigravityPostCompactFixture::new(
+        "agy-compact-requeued-premised",
+        &["First follow-up behind compact."],
+    );
+    let first_id = fixture.follow_ups[0].message_id.clone();
+
+    // Queue a second follow-up carrying NotPromptedSince against the pre-edge prompt timestamp,
+    // send it, and reconcile it past its delivery window so it sits Queued + awaiting_late_ack
+    // before the PostInvocation arrives.
+    let card = antigravity_row(&fixture.store, fixture.agent_id);
+    let mut second = MessageRecord::new(
+        fixture.store.paths().workspace_id.clone(),
+        &card,
+        "Second premised follow-up behind compact.".to_owned(),
+        DeliveryGate::Any,
+    )
+    .with_sender(MessageSender::Agent {
+        agent_id: None,
+        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        name: None,
+        profile: None,
+        role: Some("coder".to_owned()),
+        channel: None,
+    });
+    second.premises = vec![Premise::NotPromptedSince {
+        last_prompt_at: card.last_prompt_at,
+    }];
+    let second_id = second.message_id.clone();
+    fixture.store.queue_message(&second, "hooks-test").unwrap();
+    let sent_second = fixture
+        .store
+        .record_sent_batch(std::slice::from_ref(&second), "hooks-test")
+        .unwrap();
+    let reconcile_at = sent_second[0].last_sent_at.unwrap() + MessageBody::Prompt.delivery_window();
+    let report = fixture
+        .store
+        .reconcile_stale_messages("hooks-test", reconcile_at, 3)
+        .unwrap();
+    assert!(report.requeued >= 1, "reconcile requeues the stale send");
+    let requeued_second = fixture
+        .store
+        .list_messages()
+        .unwrap()
+        .into_iter()
+        .find(|record| record.message_id == second_id)
+        .expect("second follow-up stays live after reconcile");
+    assert_eq!(requeued_second.status, MessageStatus::Queued);
+    assert!(
+        requeued_second.awaiting_late_ack(),
+        "requeued second follow-up awaits late ack"
+    );
+
+    // Also queue an unrelated premised record that the prompt does NOT carry: it must still be
+    // withdrawn once the edge lands.
+    let mut unrelated = MessageRecord::new(
+        fixture.store.paths().workspace_id.clone(),
+        &card,
+        "Unrelated stale nudge.".to_owned(),
+        DeliveryGate::Done,
+    );
+    unrelated.premises = vec![Premise::NotPromptedSince {
+        last_prompt_at: card.last_prompt_at,
+    }];
+    let unrelated_id = unrelated.message_id.clone();
+    fixture
+        .store
+        .queue_message(&unrelated, "hooks-test")
+        .unwrap();
+
+    fixture.write_after_checkpoint(&[
+        serde_json::json!({
+            "step_index": 622,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:47:21Z",
+            "content": "<USER_REQUEST>\nType: AGENT_MESSAGE\nFrom: @coder\nContent:\nFirst follow-up behind compact.\n</USER_REQUEST>"
+        }),
+        serde_json::json!({
+            "step_index": 623,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:47:22Z",
+            "content": "<USER_REQUEST>\nType: AGENT_MESSAGE\nFrom: @coder\nContent:\nSecond premised follow-up behind compact.\n</USER_REQUEST>"
+        }),
+        serde_json::json!({
+            "step_index": 624,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-11-30T11:48:00Z",
+            "content": "handled both"
+        }),
+    ]);
+
+    fixture.feed(
+        "PostInvocation",
+        serde_json::json!({
+            "invocationNum": 0,
+            "initialNumSteps": 622,
+            "lastUserInput": "/compact"
+        }),
+        4,
+    );
+
+    assert!(
+        fixture.store.list_messages().unwrap().is_empty(),
+        "both delivered follow-ups and the withdrawn unrelated nudge leave the live queue"
+    );
+    assert_eq!(
+        delivered_message_ids(&fixture.store),
+        vec![first_id.clone(), second_id.clone()],
+        "both follow-ups behind bare /compact must end Delivered even when the second is Queued with NotPromptedSince"
+    );
+    let reopened = fixture.load_run();
+    assert_eq!(
+        (reopened.status, reopened.follow_ups, reopened.opened_by),
+        (
+            RunStatus::Running,
+            1,
+            vec![first_id.clone(), second_id.clone()],
+        ),
+        "requeued premised second follow-up must stay in opened_by"
+    );
+    assert_eq!(
+        reopened
+            .follow_up
+            .as_ref()
+            .and_then(|turn| turn.prompt.as_deref()),
+        Some("First follow-up behind compact.\n\nSecond premised follow-up behind compact."),
+        "both delivered follow-ups join into follow_up.prompt"
+    );
+    let canceled_ids: Vec<_> = fixture
+        .store
+        .read_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.method == "message.canceled")
+        .filter_map(|event| match event.kind() {
+            rimz::store::event::EventKind::Message { payload, .. } => Some(payload.message_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        canceled_ids,
+        vec![unrelated_id],
+        "only the unrelated queued record is withdrawn, never the prompt's second follow-up"
     );
 }
 
