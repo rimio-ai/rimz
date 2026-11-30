@@ -109,20 +109,38 @@ fn check_command_pane(measure_memory: bool) {
             })
         })
         .collect();
-    server.backend.split_pane(SplitPaneOptions {
-        target: SplitTarget::Pane(unrelated.clone()),
-        command: Some(vec![env.rimz_bin().display().to_string(), "--tmux".into(), "agents".into(),
-            "run-command".into(), "--workspace".into(), workspace.workspace_id.to_string(),
-            "--run".into(), record.run_id.to_string(), "--".into(), "sh".into(), "-c".into(),
-            "printf ready > \"$1\"; read -r line; printf '%s' \"$line\" > \"$2\"; exec sleep 60".into(),
-            "command".into(), ready.display().to_string(), received.display().to_string()]),
-        cwd: Some(env.project_root.display().to_string()),
-        env: environment,
-        title: None,
-        close_on_exit: false,
-        placement: SplitPlacement::default(),
-        focus: false,
-    }).unwrap();
+    server
+        .backend
+        .split_pane(SplitPaneOptions {
+            target: SplitTarget::Pane(unrelated.clone()),
+            command: Some(vec![
+                env.rimz_bin().display().to_string(),
+                "--tmux".into(),
+                "agents".into(),
+                "run-command".into(),
+                "--workspace".into(),
+                workspace.workspace_id.to_string(),
+                "--run".into(),
+                record.run_id.to_string(),
+                "--".into(),
+                "sh".into(),
+                "-c".into(),
+                // mv publishes the input whole: the redirect creates it before printf writes.
+                "printf ready > \"$1\"; read -r line; printf '%s' \"$line\" > \"$2.tmp\"; \
+                 mv \"$2.tmp\" \"$2\"; exec sleep 60"
+                    .into(),
+                "command".into(),
+                ready.display().to_string(),
+                received.display().to_string(),
+            ]),
+            cwd: Some(env.project_root.display().to_string()),
+            env: environment,
+            title: None,
+            close_on_exit: false,
+            placement: SplitPlacement::default(),
+            focus: false,
+        })
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ready.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(25));
