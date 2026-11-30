@@ -12,7 +12,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use super::provider_file;
-use super::{AgentErr, Result, StatusLineChange, settings_json};
+use super::{AgentErr, Result, StatusLineChange, managed_statusline, settings_json};
 use crate::agents::{HookInstallFilePreview, read_optional_file};
 
 const STATUS_LINE_KEY: &str = "statusLine";
@@ -37,7 +37,15 @@ impl OwnedStatusLine {
         &self,
         path: &Path,
     ) -> Result<(Map<String, Value>, Option<Value>)> {
-        let mut root = settings_json::read_json_object(self.agent, path)?;
+        let root = settings_json::read_json_object(self.agent, path)?;
+        self.install_candidate_from(path, root)
+    }
+
+    fn install_candidate_from(
+        &self,
+        path: &Path,
+        mut root: Map<String, Value>,
+    ) -> Result<(Map<String, Value>, Option<Value>)> {
         let existing = root.get(STATUS_LINE_KEY).cloned();
         if self.object_only
             && let Some(found) = existing.as_ref().filter(|value| !value.is_object())
@@ -68,15 +76,19 @@ impl OwnedStatusLine {
 
     /// An owned statusline that differs from what install would write.
     pub(super) fn outdated_at(&self, path: &Path) -> bool {
-        let (Ok(root), Ok((candidate, _))) = (
-            settings_json::read_json_object(self.agent, path),
-            self.install_candidate(path),
-        ) else {
+        let Ok(root) = settings_json::read_json_object(self.agent, path) else {
             return false;
         };
-        root.get(STATUS_LINE_KEY)
+        if !root
+            .get(STATUS_LINE_KEY)
             .is_some_and(|value| self.owns(value))
-            && root.get(STATUS_LINE_KEY) != candidate.get(STATUS_LINE_KEY)
+        {
+            return false;
+        }
+        let Ok((candidate, _)) = self.install_candidate_from(path, root.clone()) else {
+            return false;
+        };
+        root.get(STATUS_LINE_KEY) != candidate.get(STATUS_LINE_KEY)
     }
 
     pub(super) fn installed_at(&self, path: &Path) -> bool {
@@ -112,13 +124,13 @@ impl OwnedStatusLine {
                 legacy_wrapped(root.get(STATUS_LINE_KEY)?)?
             }
         };
-        statusline_command(&original)
+        managed_statusline::command(&original)
             .filter(|command| !command.contains(self.marker))
             .map(ToOwned::to_owned)
     }
 
     fn owns(&self, value: &Value) -> bool {
-        statusline_command(value).is_some_and(|command| command.contains(self.marker))
+        managed_statusline::command(value).is_some_and(|command| command.contains(self.marker))
     }
 
     fn displaced(&self, existing: Option<&Value>) -> Option<Value> {
@@ -300,19 +312,8 @@ fn strip_legacy_keys(value: Value) -> Value {
     Value::Object(object)
 }
 
-fn statusline_command(value: &Value) -> Option<&str> {
-    match value {
-        Value::String(command) if !command.is_empty() => Some(command),
-        Value::Object(object) => object
-            .get("command")
-            .and_then(Value::as_str)
-            .filter(|command| !command.is_empty()),
-        _ => None,
-    }
-}
-
 fn display_statusline(value: &Value) -> String {
-    statusline_command(value)
+    managed_statusline::command(value)
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| value.to_string())
 }

@@ -47,7 +47,7 @@ impl ManagedJsonHookSpec {
         env_paths: &[ManagedEnvPath<'_>],
     ) -> Result<HookInstallReport> {
         let existed = path.exists();
-        let (root, installed_events) = self.candidate(path, env_paths)?;
+        let (root, installed_events) = self.candidate_from(self.read_json(path)?, env_paths)?;
         self.write_json(path, &root)?;
         Ok(HookInstallReport {
             plugin_dir: None,
@@ -69,9 +69,12 @@ impl ManagedJsonHookSpec {
         path: &Path,
         env_paths: &[ManagedEnvPath<'_>],
     ) -> Result<HookInstallPreview> {
-        let existed = path.exists();
         let original = read_optional_file(self.agent, path)?;
-        let existing = self.read_json(path)?;
+        let existed = original.is_some();
+        let existing = match original.as_deref() {
+            Some(text) => settings_json::parse_json_object(self.agent, path, text)?,
+            None => Map::new(),
+        };
         let status_line_change = self
             .status_lines
             .first()
@@ -80,7 +83,7 @@ impl ManagedJsonHookSpec {
             .status_lines
             .get(1)
             .and_then(|spec| managed_statusline::classify(&existing, spec));
-        let (candidate, planned_events) = self.candidate(path, env_paths)?;
+        let (candidate, planned_events) = self.candidate_from(existing, env_paths)?;
         Ok(HookInstallPreview {
             agent: self.agent,
             files: vec![HookInstallFilePreview {
@@ -203,24 +206,26 @@ impl ManagedJsonHookSpec {
         let Ok(root) = self.read_json(path) else {
             return false;
         };
-        let Ok((candidate, _)) = self.candidate(path, env_paths) else {
-            return false;
-        };
         let owned = self.owned_hooks(&root);
         let has_owned = !owned.is_empty()
             || self
                 .status_lines
                 .iter()
                 .any(|spec| managed_statusline::is_managed(&root, spec));
-        has_owned
-            && (owned != self.owned_hooks(&candidate)
-                || self.status_lines.iter().any(|spec| {
-                    managed_statusline::managed_value(&root, spec)
-                        != managed_statusline::managed_value(&candidate, spec)
-                })
-                || env_paths
-                    .iter()
-                    .any(|entry| entry.is_listed(&root) != entry.wanted))
+        if !has_owned {
+            return false;
+        }
+        let Ok((candidate, _)) = self.candidate_from(root.clone(), env_paths) else {
+            return false;
+        };
+        owned != self.owned_hooks(&candidate)
+            || self.status_lines.iter().any(|spec| {
+                managed_statusline::managed_value(&root, spec)
+                    != managed_statusline::managed_value(&candidate, spec)
+            })
+            || env_paths
+                .iter()
+                .any(|entry| entry.is_listed(&root) != entry.wanted)
     }
 
     fn owned_hooks(&self, root: &Map<String, Value>) -> Map<String, Value> {
@@ -254,12 +259,11 @@ impl ManagedJsonHookSpec {
         managed_statusline::wrapped_command(&root, spec)
     }
 
-    fn candidate(
+    fn candidate_from(
         &self,
-        path: &Path,
+        mut root: Map<String, Value>,
         env_paths: &[ManagedEnvPath<'_>],
     ) -> Result<(Map<String, Value>, Vec<String>)> {
-        let mut root = self.read_json(path)?;
         self.reject_async_blocking(&root)?;
         self.strip_owned(&mut root);
         for hook in self.catalog {

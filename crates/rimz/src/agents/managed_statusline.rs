@@ -267,7 +267,7 @@ fn non_recursive_value(value: Value, spec: &ManagedStatusLineSpec) -> Option<Val
     }
 }
 
-fn command(value: &Value) -> Option<&str> {
+pub(super) fn command(value: &Value) -> Option<&str> {
     match value {
         Value::String(command) if !command.is_empty() => Some(command),
         Value::Object(object) => object
