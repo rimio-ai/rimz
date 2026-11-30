@@ -39,21 +39,23 @@ async function merged() {
 const notes = async () => JSON.parse((await shell({
   command: 'uv run --script "$RIMZ_WORKFLOW_FILES"/checks/notes.py', timeout: '5m' })).stdout)
 
-await merged()
-// Three triage rounds, each read again after. A judge decides whether notes of an unknown shape
-// need one.
-for (let round = 1; round <= 4; round++) {
-  const open = await notes()
-  if (open.outcome === 'none') return { pr: 'merged', notes: 'ruled' }
-  if (round === 4) break
-  if (open.outcome === 'unsure') {
-    const ruling = await agent({
-      profile: 'haiku', stay: false, timeout: '3d', prompt: brief('checks/triage-judge', { open }),
-      schema: { type: 'object', required: ['outcome'],
-                properties: { outcome: { enum: ['skip', 'triage'] }, answer: { type: 'string' } } } })
-    if (ruling.outcome === 'skip') return { pr: 'merged', notes: 'skipped' }
-    open.answer = ruling.answer
+export default async function () {
+  await merged()
+  // Three triage rounds, each read again after. A judge decides whether notes of an unknown shape
+  // need one.
+  for (let round = 1; round <= 4; round++) {
+    const open = await notes()
+    if (open.outcome === 'none') return { pr: 'merged', notes: 'ruled' }
+    if (round === 4) break
+    if (open.outcome === 'unsure') {
+      const ruling = await agent({
+        profile: 'haiku', stay: false, timeout: '3d', prompt: brief('checks/triage-judge', { open }),
+        schema: { type: 'object', required: ['outcome'],
+                  properties: { outcome: { enum: ['skip', 'triage'] }, answer: { type: 'string' } } } })
+      if (ruling.outcome === 'skip') return { pr: 'merged', notes: 'skipped' }
+      open.answer = ruling.answer
+    }
+    await agent({ profile: 'yagni', stay: false, timeout: '1d', prompt: brief('prompts/triage', { open }) })
   }
-  await agent({ profile: 'yagni', stay: false, timeout: '1d', prompt: brief('prompts/triage', { open }) })
+  throw new Error('the notes are still open after three triage rounds')
 }
-throw new Error('the notes are still open after three triage rounds')

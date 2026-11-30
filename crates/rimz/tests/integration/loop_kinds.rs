@@ -24,7 +24,7 @@ fn deploy_workflow(env: &Env, name: &str, shell: &str) {
         dir.join("workflow.js"),
         format!(
             "export const meta = {{ name: '{name}', description: 'a fixture' }}\n\
-             return await shell({{ command: {shell:?}, timeout: '5m' }})\n"
+             export default async function () {{ return await shell({{ command: {shell:?}, timeout: '5m' }}) }}\n"
         ),
     )
     .unwrap();

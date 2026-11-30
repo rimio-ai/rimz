@@ -1087,7 +1087,7 @@ criteria = "safe-to-deploy"
 [[exemptions.relative-path]]
 version = "2.0.3"
 criteria = "safe-to-deploy"
-notes = "Optional dependency of rquickjs-core, enabled only by its `loader` feature, which RimZ leaves off: it is in Cargo.lock but never compiled into RimZ."
+notes = "Optional pure-Rust (no dependencies) dependency of rquickjs-core, compiled in by its `loader` feature for workflow script ES module imports."
 
 [[exemptions.resvg]]
 version = "0.50.0"

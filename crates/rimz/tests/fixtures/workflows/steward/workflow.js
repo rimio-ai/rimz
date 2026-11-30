@@ -142,20 +142,22 @@ async function lane(job, l) {
   }
 }
 
-const job = await steward('lanes')
-for (const l of job.lanes) {
-  for (const unit of l.units) {
-    if (!KINDS.includes(unit.kind)) {
-      throw new Error('unit ' + unit.id + ' names a kind this workflow does not run')
+export default async function () {
+  const job = await steward('lanes')
+  for (const l of job.lanes) {
+    for (const unit of l.units) {
+      if (!KINDS.includes(unit.kind)) {
+        throw new Error('unit ' + unit.id + ' names a kind this workflow does not run')
+      }
     }
   }
+
+  // Every lane works in the job's one worktree, side by side.
+  const lanes = await pipeline(job.lanes, l => lane(job, l))
+
+  // The report runs when the job finished and when a judge halted it. A report that fails ends
+  // the run failed, and its starter is told.
+  await agent({ profile: 'opus', stay: false, timeout: '2h',
+                prompt: brief('prompts/report', { lanes, halted }) })
+  return { lanes, halted }
 }
-
-// Every lane works in the job's one worktree, side by side.
-const lanes = await pipeline(job.lanes, l => lane(job, l))
-
-// The report runs when the job finished and when a judge halted it. A report that fails ends
-// the run failed, and its starter is told.
-await agent({ profile: 'opus', stay: false, timeout: '2h',
-              prompt: brief('prompts/report', { lanes, halted }) })
-return { lanes, halted }

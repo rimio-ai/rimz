@@ -111,16 +111,18 @@ async function land() {
 const RULING = { type: 'object', required: ['outcome'],
                  properties: { outcome: { enum: ['again', 'stop'] } } }
 
-for (let round = 1; ; round++) {
-  try {
-    return await land()
-  } catch (failure) {
-    if (round === 3) throw failure
-    // An agent that stays open beside the user and waits for them. It answers again once the
-    // cause is fixed. A stop, or a pane closed with no answer, ends the run failed.
-    const ruling = await agent({ profile: 'opus', schema: RULING,
-                                 prompt: brief('prompts/debug', { failure: told(failure) }) })
-      .catch(() => undefined)
-    if (ruling?.outcome !== 'again') throw failure
+export default async function () {
+  for (let round = 1; ; round++) {
+    try {
+      return await land()
+    } catch (failure) {
+      if (round === 3) throw failure
+      // An agent that stays open beside the user and waits for them. It answers again once the
+      // cause is fixed. A stop, or a pane closed with no answer, ends the run failed.
+      const ruling = await agent({ profile: 'opus', schema: RULING,
+                                   prompt: brief('prompts/debug', { failure: told(failure) }) })
+        .catch(() => undefined)
+      if (ruling?.outcome !== 'again') throw failure
+    }
   }
 }

@@ -10,7 +10,7 @@ use crate::harness::block::digest;
 const META: &str = "export const meta = { name: 'try', description: 'A script under test' }\n";
 
 fn script(body: &str) -> String {
-    format!("{META}{body}")
+    format!("{META}export default async function () {{{body}\n}}")
 }
 
 fn pass<'a>(text: &'a str, log: &'a Log) -> Pass<'a> {
@@ -130,32 +130,6 @@ fn no_host_module_reaches_the_file_system_network_or_process() {
             "undefined",
             "undefined"
         ]))
-    );
-}
-
-#[test]
-fn a_dynamic_import_finds_no_module_loader() {
-    assert_eq!(
-        ran("try { await import('./checks/gate.js') } catch (error) { return String(error) }"),
-        returned(json!(
-            "ReferenceError: could not load module 'checks/gate.js'"
-        ))
-    );
-}
-
-#[test]
-fn an_import_statement_is_refused_with_its_line() {
-    assert_eq!(
-        refused(&script("const a = 1\nimport { b } from './b.js'\nreturn b")),
-        "line 3: a workflow script has no imports: its globals are the blocks, `pipeline`, `parallel`, `cases`, `file`, `ms`, `reads`, `phase`, `log`, and `args`"
-    );
-}
-
-#[test]
-fn a_second_export_is_refused_with_its_line() {
-    assert_eq!(
-        refused(&script("export const other = 1")),
-        "line 2: a workflow script exports only `meta`, in its first statement"
     );
 }
 
@@ -825,29 +799,21 @@ fn the_memory_cap_stops_an_allocating_loop() {
 fn meta_is_read_without_running_the_body() {
     let loaded = load::load(&script("while (true) {}")).unwrap();
     assert_eq!(
-        loaded.meta,
+        loaded,
         Meta {
             name: "try".to_owned(),
             description: "A script under test".to_owned()
         }
     );
-    assert_eq!(loaded.body.lines().count(), 2, "{}", loaded.body);
-    assert!(loaded.body.starts_with(&" ".repeat(70)), "{}", loaded.body);
 }
 
 #[test]
 fn meta_takes_comments_before_it_and_a_literal_of_any_quote() {
     let loaded = load::load(
-        "// land: a header\n/* a block\n comment */\nexport const meta = {\n  name: \"land\",\n  'description': `Lands a PR\\u0021`, // why\n};\nreturn 1\n",
+        "// land: a header\n/* a block\n comment */\nexport const meta = {\n  name: \"land\",\n  'description': `Lands a PR\\u0021`, // why\n};\nexport default async function () { return 1 }\n",
     )
     .unwrap();
-    assert_eq!(loaded.meta.description, "Lands a PR!");
-    assert_eq!(
-        loaded.body.lines().nth(7),
-        Some("return 1"),
-        "{}",
-        loaded.body
-    );
+    assert_eq!(loaded.description, "Lands a PR!");
 }
 
 #[test]
@@ -1602,18 +1568,20 @@ fn the_meta_statement_ends_at_its_literal() {
         ]
     );
     for text in [
-        format!("{meta}; return 7"),
-        format!("{meta}\nreturn 7"),
-        format!("{meta}  \nreturn 7"),
-        format!("{meta}\r\nreturn 7"),
-        format!("{meta} // note\nreturn 7"),
-        format!("{meta} /* note */\nreturn 7"),
-        format!("{meta} /* note */; return 7"),
-        format!("{meta}\n// note\n; return 7"),
-        format!("{meta}\ninner: for (;;) {{ break inner }}\nreturn 7"),
-        format!("{meta}\nif (true) return 7"),
-        format!("{meta}\n++globalThis.count\nreturn 7"),
-        format!("{meta}\n--globalThis.count\nreturn 7"),
+        format!("{meta}; export default async function () {{ return 7 }}"),
+        format!("{meta}\nexport default async function () {{ return 7 }}"),
+        format!("{meta}  \nexport default async function () {{ return 7 }}"),
+        format!("{meta}\r\nexport default async function () {{ return 7 }}"),
+        format!("{meta} // note\nexport default async function () {{ return 7 }}"),
+        format!("{meta} /* note */\nexport default async function () {{ return 7 }}"),
+        format!("{meta} /* note */; export default async function () {{ return 7 }}"),
+        format!("{meta}\n// note\n; export default async function () {{ return 7 }}"),
+        format!(
+            "{meta}\ninner: for (;;) {{ break inner }}\nexport default async function () {{ return 7 }}"
+        ),
+        format!("{meta}\nif (true) {{}}\nexport default async function () {{ return 7 }}"),
+        format!("{meta}\n++globalThis.count\nexport default async function () {{ return 7 }}"),
+        format!("{meta}\n--globalThis.count\nexport default async function () {{ return 7 }}"),
     ] {
         let log = Log::Answers(Vec::new());
         assert_eq!(
@@ -1700,9 +1668,11 @@ fn made(replay: &Replay) -> Vec<(u64, BlockName, Option<u64>)> {
 }
 
 const CHILD: &str = "export const meta = { name: 'child', description: 'A called workflow' }\n\
-    const x = await shell({ command: 'x' })\n\
-    const won = await cases([{ when: 'pr=merged', outcome: 'merged' }])\n\
-    return [x, won.outcome]";
+    export default async function () {\n\
+      const x = await shell({ command: 'x' })\n\
+      const won = await cases([{ when: 'pr=merged', outcome: 'merged' }])\n\
+      return [x, won.outcome]\n\
+    }";
 
 #[test]
 fn a_called_workflows_calls_take_the_callers_numbers_and_name_their_parent() {
@@ -1741,8 +1711,10 @@ fn a_called_workflows_calls_take_the_callers_numbers_and_name_their_parent() {
 }
 
 const LANE: &str = "export const meta = { name: 'lane', description: 'One lane' }\n\
-    phase('checking ' + args.lane)\n\
-    return await shell({ command: 'check ' + args.lane })";
+    export default async function () {\n\
+      phase('checking ' + args.lane)\n\
+      return await shell({ command: 'check ' + args.lane })\n\
+    }";
 
 #[test]
 fn called_workflows_side_by_side_keep_their_numbers_and_phases_on_a_second_replay() {
@@ -1783,9 +1755,9 @@ fn called_workflows_side_by_side_keep_their_numbers_and_phases_on_a_second_repla
 #[test]
 fn a_called_body_settles_its_call_with_what_it_returns_or_throws() {
     let replay = called(
-        "const got = await workflow({ source: 'script', value: 'return args.n + 1', args: { n: 1 } })\n\
+        "const got = await workflow({ source: 'script', value: 'export default () => args.n + 1', args: { n: 1 } })\n\
          let thrown\n\
-         try { await workflow({ source: 'script', value: \"throw { why: 'no' }\" }) } catch (value) { thrown = value }\n\
+         try { await workflow({ source: 'script', value: \"export default () => { throw { why: 'no' } }\" }) } catch (value) { thrown = value }\n\
          return [got, thrown]",
         Vec::new(),
         reading(&[]),
@@ -1811,7 +1783,9 @@ fn a_called_body_reads_its_own_files_and_throws_at_its_own_line() {
     let reader: Rc<Reader> = Rc::new(move |_: &Calling<'_>| {
         Ok(Called {
             name: "child.js".to_owned(),
-            text: format!("{META}log(file('brief.md'))\nthrow new Error('boom')"),
+            text: format!(
+                "{META}export default async function () {{log(file('brief.md'))\nthrow new Error('boom')\n}}"
+            ),
             dir: Some(files.clone()),
         })
     });
@@ -1873,9 +1847,12 @@ fn a_called_workflow_that_cannot_be_read_fails_at_its_number() {
 #[test]
 fn a_line_answers_a_workflow_call_only_with_a_failure_before_its_body_ends() {
     let slow = "export const meta = { name: 'slow', description: 'Waits' }\n\
-                await shell({ command: 'x' })\n\
-                return 'late'";
-    let quick = "export const meta = { name: 'quick', description: 'Returns' }\nreturn 'quick'";
+                export default async function () {\n\
+                  await shell({ command: 'x' })\n\
+                  return 'late'\n\
+                }";
+    let quick = "export const meta = { name: 'quick', description: 'Returns' }\n\
+                 export default async function () { return 'quick' }";
     let call = |value: &str| json!({ "source": "name", "value": value, "timeout": "1h" });
     let body = |value: &str| {
         format!(
@@ -1939,7 +1916,7 @@ fn a_line_answers_a_workflow_call_only_with_a_failure_before_its_body_ends() {
 #[test]
 fn a_step_left_open_under_a_settled_workflow_call_is_never_settled() {
     let replay = called(
-        "return await workflow({ source: 'script', value: \"shell({ command: 'left' })\\nreturn 'done'\" })",
+        "return await workflow({ source: 'script', value: \"export default async function () { shell({ command: 'left' }); return 'done' }\" })",
         Vec::new(),
         reading(&[]),
     );
@@ -1952,7 +1929,7 @@ fn a_step_left_open_under_a_settled_workflow_call_is_never_settled() {
 #[test]
 fn a_body_makes_no_call_once_its_workflow_call_has_settled() {
     let replay = called(
-        "await workflow({ source: 'script', value: \"(async () => { await null; await null; await null; shell({ command: 'late' }) })()\\nreturn 'done'\" })\nawait new Promise(() => {})",
+        "await workflow({ source: 'script', value: \"export default async function () { (async () => { await null; await null; await null; shell({ command: 'late' }) })(); return 'done' }\" })\nawait new Promise(() => {})",
         Vec::new(),
         reading(&[]),
     );
@@ -1973,7 +1950,7 @@ fn a_body_makes_no_call_once_its_workflow_call_has_settled() {
 #[test]
 fn a_script_waiting_only_on_a_workflow_call_is_stuck() {
     let replay = called(
-        "await workflow({ source: 'script', value: 'await new Promise(() => {})' })",
+        "await workflow({ source: 'script', value: 'export default async function () { await new Promise(() => {}) }' })",
         Vec::new(),
         reading(&[]),
     );
@@ -1993,7 +1970,7 @@ fn a_script_waiting_only_on_a_workflow_call_is_stuck() {
 #[test]
 fn a_workflow_call_past_eight_deep_fails_at_its_number() {
     let deep = "export const meta = { name: 'deep', description: 'Calls itself' }\n\
-                return await workflow({ source: 'name', value: 'deep' })";
+                export default async function () { return await workflow({ source: 'name', value: 'deep' }) }";
     let replay = called(
         "return await workflow({ source: 'name', value: 'deep' })",
         Vec::new(),
@@ -2040,8 +2017,9 @@ fn the_call_past_the_step_cap_is_not_made_and_ends_the_pass() {
 
 #[test]
 fn the_first_call_to_run_is_never_an_open_workflow_call() {
-    let text =
-        script("await workflow({ source: 'script', value: \"await shell({ command: 'x' })\" })");
+    let text = script(
+        "await workflow({ source: 'script', value: \"export default async function () { await shell({ command: 'x' }) }\" })",
+    );
     let log = Log::Recorded(Vec::new());
     let first = |open_at_end: &[u64]| {
         let replayed = replay(&Pass {
@@ -2056,7 +2034,7 @@ fn the_first_call_to_run_is_never_an_open_workflow_call() {
 
 #[test]
 fn a_line_for_a_call_under_a_workflow_call_that_settled_earlier_in_the_pass_is_consumed() {
-    let body = "const got = await workflow({ source: 'script', value: 'const a = now()\\nconst b = now()\\nreturn await a' })\n\
+    let body = "const got = await workflow({ source: 'script', value: 'export default async function () { const a = now(); const b = now(); return await a }' })\n\
                 return [got, await now()]";
     let now = |number: u64, value: Value| logged(number, BlockName::Now, json!({}), result(value));
     let consumed = called(
@@ -2094,38 +2072,10 @@ fn an_error_whose_stack_getter_logs_is_described() {
 }
 
 #[test]
-fn a_called_script_whose_braces_do_not_balance_fails_at_its_number() {
-    let replay = called(
-        "const tried = []\n\
-         for (const value of ['object', 'number']) {\n\
-           try { await workflow({ source: 'name', value }) } catch (failure) { tried.push([failure.cause, failure.step, failure.reason]) }\n\
-         }\n\
-         return tried",
-        Vec::new(),
-        reading(&[
-            ("object", "object.js", &script("} }); ({ a: function () {")),
-            (
-                "number",
-                "number.js",
-                &script("} }); (function () { return 1 || function () {"),
-            ),
-        ]),
-    );
-    let unbalanced = "the body's braces do not balance: it closes the function it runs in";
-    assert_eq!(
-        replay.end,
-        returned(json!([
-            ["invalid", 1, format!("object.js: {unbalanced}")],
-            ["invalid", 2, format!("number.js: {unbalanced}")],
-        ]))
-    );
-}
-
-#[test]
 fn a_line_for_a_dropped_workflow_call_answers_it_only_with_a_failure() {
-    let body = "const got = await workflow({ source: 'script', value: \"const w = workflow({ source: 'script', value: 'return await now()' })\\nreturn 1\" })\n\
+    let body = "const got = await workflow({ source: 'script', value: \"export default async function () { const w = workflow({ source: 'script', value: 'export default async function () { return await now() }' }); return 1 }\" })\n\
                 return [got, await now()]";
-    let inner = json!({ "source": "script", "value": "return await now()" });
+    let inner = json!({ "source": "script", "value": "export default async function () { return await now() }" });
     let timeout = Outcome::Failure(pass_failure(
         Cause::Timeout,
         "the workflow ran past its timeout".to_owned(),
@@ -2143,6 +2093,588 @@ fn a_line_for_a_dropped_workflow_call_answers_it_only_with_a_failure() {
             "the log answers call 2, a workflow, with a result: a workflow's body gives its result"
                 .to_owned(),
             Some(2),
+        ))
+    );
+}
+
+#[test]
+fn a_module_default_export_runs_async_or_sync_and_allows_other_exports() {
+    let log = Log::Answers(vec![result(json!({"code": 0}))]);
+    let async_text = format!(
+        "{META}\
+         export const EXTRA = 41\n\
+         export default async function () {{\n\
+           const ran = await shell({{ command: 'ok' }})\n\
+           return EXTRA + (ran.code === 0 ? 1 : 0)\n\
+         }}\n"
+    );
+    let replayed = replay(&pass(&async_text, &log)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(replayed.end, returned(json!(42)));
+
+    let sync_text = format!(
+        "{META}\
+         export function helper() {{ return 7 }}\n\
+         export default function () {{ return helper() }}\n"
+    );
+    let empty = Log::Answers(Vec::new());
+    let replayed = replay(&pass(&sync_text, &empty)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(replayed.end, returned(json!(7)));
+}
+
+#[test]
+fn invalid_module_forms_do_not_load() {
+    let top_return = refused(&format!("{META}\nreturn 1\n"));
+    assert!(
+        top_return.contains("line 3:")
+            && top_return.contains("export default async function () { ... }")
+            && top_return.contains("return"),
+        "top-level return refusal: {top_return}"
+    );
+
+    let no_default = refused(&format!("{META}const x = 1\n"));
+    assert!(
+        no_default.contains("export default async function () { ... }")
+            && !no_default.contains("line "),
+        "missing default export refusal: {no_default}"
+    );
+
+    let non_fn_default = refused(&format!("{META}export default 42\n"));
+    assert!(
+        non_fn_default.contains("export default async function () { ... }")
+            && !non_fn_default.contains("line "),
+        "non-function default refusal: {non_fn_default}"
+    );
+
+    // A module whose top level throws synchronously with no default export, or with a
+    // non-function default export, does not load (and fails `loads` / `validate`).
+    let throw_no_default = format!("{META}throw new Error('top boom')\n");
+    for reason in [
+        refused(&throw_no_default),
+        loads("workflow.js", &throw_no_default, None).unwrap_err(),
+    ] {
+        assert!(
+            reason.contains("export default async function () { ... }"),
+            "sync top-level throw without default export: {reason}"
+        );
+    }
+
+    let non_fn_then_throw = format!("{META}export default 7\nthrow new Error('top boom')\n");
+    for reason in [
+        refused(&non_fn_then_throw),
+        loads("workflow.js", &non_fn_then_throw, None).unwrap_err(),
+    ] {
+        assert!(
+            reason.contains("default export must be a function"),
+            "non-function default before sync throw: {reason}"
+        );
+    }
+
+    // A non-function default export beside or behind a top-level `await` fails `loads` / `validate`.
+    let non_fn_before_await = format!("{META}export default 7\nawait 0\n");
+    for reason in [
+        refused(&non_fn_before_await),
+        loads("workflow.js", &non_fn_before_await, None).unwrap_err(),
+    ] {
+        assert!(
+            reason.contains("default export must be a function"),
+            "non-function default before top-level await: {reason}"
+        );
+    }
+
+    let non_fn_after_await = format!("{META}await 0\nexport default 7\n");
+    let after_await_err = loads("workflow.js", &non_fn_after_await, None).unwrap_err();
+    assert!(
+        after_await_err.contains("default export must be a function"),
+        "non-function default after top-level await: {after_await_err}"
+    );
+}
+
+#[test]
+fn a_helper_named_angle_bindings_loads_as_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("<bindings>"),
+        "export const tag = 'from-helper'\nexport const hasShell = typeof shell\n",
+    )
+    .unwrap();
+    let text = format!(
+        "{META}\
+         import {{ tag, hasShell }} from './<bindings>'\n\
+         export default async function () {{ return [tag, hasShell] }}\n"
+    );
+    let empty = Log::Answers(Vec::new());
+    let replayed = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(replayed.end, returned(json!(["from-helper", "function"])));
+}
+
+#[test]
+fn a_helper_function_calls_a_block_with_its_bodys_parent_and_bindings() {
+    let root_dir = tempfile::tempdir().unwrap();
+    fs::write(root_dir.path().join("note.txt"), "root-note").unwrap();
+    fs::write(
+        root_dir.path().join("helper.js"),
+        "export async function run(cmd) {\n\
+           return [await shell({ command: cmd }), file('note.txt'), args.who, typeof globalThis.shell]\n\
+         }\n",
+    )
+    .unwrap();
+    let root_text = format!(
+        "{META}\
+         import {{ run }} from './helper.js'\n\
+         export default async function () {{\n\
+           const a = await run('root-cmd')\n\
+           const b = await workflow({{ source: 'name', value: 'child', args: {{ who: 'child' }} }})\n\
+           const c = await workflow({{ source: 'script', value: 'export default () => args.n + 1', args: {{ n: 9 }} }})\n\
+           return [a, b, c]\n\
+         }}\n"
+    );
+
+    let child_dir = tempfile::tempdir().unwrap();
+    fs::write(child_dir.path().join("note.txt"), "child-note").unwrap();
+    fs::write(
+        child_dir.path().join("helper.js"),
+        "export async function run(cmd) {\n\
+           return [await shell({ command: cmd }), file('note.txt'), args.who, typeof globalThis.args]\n\
+         }\n",
+    )
+    .unwrap();
+    let child_text = format!(
+        "{META}\
+         import {{ run }} from './helper.js'\n\
+         export default async function () {{\n\
+           return await run('child-cmd')\n\
+         }}\n"
+    );
+    let child_path = child_dir.path().to_path_buf();
+    let reader: Rc<Reader> = Rc::new(move |calling: &Calling<'_>| {
+        if calling.source == WorkflowSource::Script {
+            return Ok(Called {
+                name: "script.js".to_owned(),
+                text: calling.value.to_owned(),
+                dir: None,
+            });
+        }
+        Ok(Called {
+            name: "child.js".to_owned(),
+            text: child_text.clone(),
+            dir: Some(child_path.clone()),
+        })
+    });
+    let log = Log::Recorded(vec![
+        line(1, "root-cmd", result(json!("r"))),
+        line(3, "child-cmd", result(json!("c"))),
+    ]);
+    let root_args = json!({ "who": "root" });
+    let replayed = replay(&Pass {
+        args: Some(&root_args),
+        dir: Some(root_dir.path()),
+        reader: Some(reader),
+        ..pass(&root_text, &log)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        made(&replayed),
+        [
+            (1, BlockName::Shell, None),
+            (2, BlockName::Workflow, None),
+            (3, BlockName::Shell, Some(2)),
+            (4, BlockName::Workflow, None),
+        ]
+    );
+    assert_eq!(
+        replayed.end,
+        returned(json!([
+            ["r", "root-note", "root", "undefined"],
+            ["c", "child-note", "child", "undefined"],
+            10,
+        ]))
+    );
+}
+
+#[test]
+fn a_hoisted_helper_reached_through_a_circular_import_calls_a_block() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.js"),
+        "import { boot } from './b.js'\n\
+         export const early = boot()\n\
+         export function ping() { return now() }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("b.js"),
+        "import { ping } from './a.js'\n\
+         export function boot() { return ping() }\n",
+    )
+    .unwrap();
+    let text = format!(
+        "{META}\
+         import {{ early }} from './a.js'\n\
+         export default async function () {{ return await early }}\n"
+    );
+    let log = Log::Answers(vec![result(json!(1234))]);
+    let replayed = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&text, &log)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(made(&replayed), [(1, BlockName::Now, None)]);
+    assert_eq!(replayed.end, returned(json!(1234)));
+}
+
+#[test]
+fn two_calls_of_one_workflow_keep_separate_module_state() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("counter.js"),
+        "let n = 0\nexport function bump() { n += 1; return n }\n",
+    )
+    .unwrap();
+    let child_text = format!(
+        "{META}\
+         import {{ bump }} from './counter.js'\n\
+         export default async function () {{ return [bump(), bump()] }}\n"
+    );
+    let child_dir = dir.path().to_path_buf();
+    let reader: Rc<Reader> = Rc::new(move |_: &Calling<'_>| {
+        Ok(Called {
+            name: "child.js".to_owned(),
+            text: child_text.clone(),
+            dir: Some(child_dir.clone()),
+        })
+    });
+    let root_text = format!(
+        "{META}\
+         export default async function () {{\n\
+           const first = await workflow({{ source: 'name', value: 'c' }})\n\
+           const second = await workflow({{ source: 'name', value: 'c' }})\n\
+           return [first, second]\n\
+         }}\n"
+    );
+    let log = Log::Answers(Vec::new());
+    let replayed = replay(&Pass {
+        reader: Some(reader),
+        ..pass(&root_text, &log)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(replayed.end, returned(json!([[1, 2], [1, 2]])));
+}
+
+#[test]
+fn static_import_resolution_and_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.js"), "export const s = 1\n").unwrap();
+    fs::create_dir_all(dir.path().join("lib")).unwrap();
+    fs::write(dir.path().join("common.js"), "export const v = 'ok'\n").unwrap();
+    fs::write(
+        dir.path().join("lib/steps.js"),
+        "import { v } from '../common.js'\nexport const answer = () => v\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        outside.path().join("secret.js"),
+        dir.path().join("escape.js"),
+    )
+    .unwrap();
+
+    // '../common.js' from a subfolder resolves.
+    let ok_text = format!(
+        "{META}\
+         import {{ answer }} from './lib/steps.js'\n\
+         export default () => answer()\n"
+    );
+    let empty = Log::Answers(Vec::new());
+    let replayed = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&ok_text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(replayed.end, returned(json!("ok")));
+
+    let refuse_in = |text: &str, root: Option<&Path>| {
+        replay(&Pass {
+            dir: root,
+            ..pass(text, &empty)
+        })
+        .unwrap_err()
+    };
+
+    // Non-relative specifier.
+    let bare = refuse_in(
+        &format!("{META}import x from 'lodash'\nexport default () => x\n"),
+        Some(dir.path()),
+    );
+    assert!(
+        bare.contains("workflow.js") && bare.contains("lodash"),
+        "bare specifier refusal: {bare}"
+    );
+
+    // Relative path leaving the folder.
+    let leaves = refuse_in(
+        &format!("{META}import x from '../secret.js'\nexport default () => x\n"),
+        Some(dir.path()),
+    );
+    assert!(
+        leaves.contains("workflow.js") && leaves.contains("../secret.js"),
+        "leaving folder refusal: {leaves}"
+    );
+
+    // Symlink leaving the folder.
+    #[cfg(unix)]
+    {
+        let link = refuse_in(
+            &format!("{META}import x from './escape.js'\nexport default () => x\n"),
+            Some(dir.path()),
+        );
+        assert!(
+            link.contains("workflow.js") && link.contains("./escape.js"),
+            "symlink escape refusal: {link}"
+        );
+    }
+
+    // Missing file from a helper names the importing helper and specifier.
+    fs::write(
+        dir.path().join("lib/bad.js"),
+        "import { nope } from './missing.js'\nexport const y = nope\n",
+    )
+    .unwrap();
+    let missing = refuse_in(
+        &format!("{META}import {{ y }} from './lib/bad.js'\nexport default () => y\n"),
+        Some(dir.path()),
+    );
+    assert!(
+        missing.contains("lib/bad.js") && missing.contains("./missing.js"),
+        "missing file refusal: {missing}"
+    );
+
+    // Single-file body (no directory).
+    let no_dir = refuse_in(
+        &format!("{META}import {{ v }} from './common.js'\nexport default () => v\n"),
+        None,
+    );
+    assert!(
+        no_dir.contains("workflow.js")
+            && no_dir.contains("./common.js")
+            && no_dir.contains("one file has no directory"),
+        "single-file import refusal: {no_dir}"
+    );
+
+    // Dynamic import() rejects when it runs.
+    let dynamic_text = format!(
+        "{META}\
+         export default async function () {{\n\
+           try {{ await import('./common.js'); return 'loaded' }}\n\
+           catch (error) {{ return error.message }}\n\
+         }}\n"
+    );
+    let dynamic = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&dynamic_text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    let End::Returned(Value::String(reason)) = dynamic.end else {
+        panic!(
+            "expected dynamic import rejection string, got {:?}",
+            dynamic.end
+        );
+    };
+    assert!(
+        reason.contains("static") && reason.contains("import"),
+        "dynamic import rejection: {reason}"
+    );
+}
+
+#[test]
+fn an_error_thrown_in_a_helper_names_the_helpers_path_and_line() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("lib")).unwrap();
+    fs::write(
+        dir.path().join("lib/boom.js"),
+        "export function fail() {\n  const x = 1\n  throw new Error('helper blew up')\n}\n",
+    )
+    .unwrap();
+    let text = format!(
+        "{META}\
+         import {{ fail }} from './lib/boom.js'\n\
+         export default async function () {{ fail() }}\n"
+    );
+    let empty = Log::Answers(Vec::new());
+    let replayed = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        replayed.end,
+        End::Threw("helper blew up (lib/boom.js:3)".to_owned())
+    );
+
+    // A throw during module graph evaluation is also the script's own error.
+    fs::write(
+        dir.path().join("lib/top.js"),
+        "\nthrow new Error('top blew up')\n",
+    )
+    .unwrap();
+    let top_text = format!(
+        "{META}\
+         import './lib/top.js'\n\
+         export default async function () {{}}\n"
+    );
+    let top = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&top_text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(top.end, End::Threw("top blew up (lib/top.js:2)".to_owned()));
+}
+
+#[test]
+fn an_error_in_a_called_bodys_helper_names_the_called_workflow_and_file() {
+    let child_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(child_dir.path().join("lib")).unwrap();
+    fs::write(
+        child_dir.path().join("lib/x.js"),
+        "export function boom() {\n  const n = 1\n  throw new Error('callee broke')\n}\n",
+    )
+    .unwrap();
+    let child_text = format!(
+        "{META}\
+         import {{ boom }} from './lib/x.js'\n\
+         export default async function () {{ boom() }}\n"
+    );
+    let child_path = child_dir.path().to_path_buf();
+    let reader: Rc<Reader> = Rc::new(move |_calling: &Calling<'_>| {
+        Ok(Called {
+            name: "workflow.js".to_owned(),
+            text: child_text.clone(),
+            dir: Some(child_path.clone()),
+        })
+    });
+    let empty = Log::Answers(Vec::new());
+
+    for (call_js, expected_frame) in [
+        (
+            "workflow({ source: 'name', value: 'review' })",
+            "review/lib/x.js:3",
+        ),
+        (
+            "workflow({ source: 'path', value: './sub/' })",
+            "./sub/lib/x.js:3",
+        ),
+    ] {
+        let root_text = format!("{META}export default async function () {{ await {call_js} }}\n");
+        let replayed = replay(&Pass {
+            reader: Some(Rc::clone(&reader)),
+            ..pass(&root_text, &empty)
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            replayed.end,
+            End::Threw(format!("callee broke ({expected_frame})")),
+            "{call_js}"
+        );
+    }
+}
+
+#[test]
+fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("other.js"), "export const helper = 1\n").unwrap();
+    let empty = Log::Answers(Vec::new());
+    for (decl, name, expected_line) in [
+        ("const shell = 1", "shell", "line 3:"),
+        ("let args = {}", "args", "line 3:"),
+        ("var file = 2", "file", "line 3:"),
+        ("function agent() {}", "agent", "line 3:"),
+        // QuickJS's `js_parse_class` consumes `}` before calling `define_var`, so the parser's
+        // token is on the following line when no semicolon ends the class.
+        ("class watch {}", "watch", "line 4:"),
+        ("export const phase = 1", "phase", "line 3:"),
+        (
+            "import { helper as shell } from './other.js'",
+            "shell",
+            "line 3:",
+        ),
+        ("import * as team from './other.js'", "team", "line 3:"),
+    ] {
+        let text = format!("{META}\n{decl}\nexport default async function () {{}}\n");
+        let err = replay(&Pass {
+            dir: Some(dir.path()),
+            ..pass(&text, &empty)
+        })
+        .unwrap_err();
+        assert!(
+            err.contains(expected_line) && err.contains(name) && err.contains("workflow global"),
+            "decl `{decl}` gave: {err}"
+        );
+    }
+
+    // Also caught inside a helper file, naming the helper path and line.
+    fs::write(dir.path().join("bad.js"), "\nconst shell = 1\n").unwrap();
+    let text = format!(
+        "{META}\
+         import './bad.js'\n\
+         export default async function () {{}}\n"
+    );
+    let err = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&text, &empty)
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("bad.js")
+            && err.contains("line 2:")
+            && err.contains("shell")
+            && err.contains("workflow global"),
+        "helper decl gave: {err}"
+    );
+
+    // None of the per-body names are reachable on globalThis, while true globals stay there.
+    let probe = ran("return {\n\
+           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'cases', 'file', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
+           globals: ['pipeline', 'parallel', 'ms', 'reads', 'log'].map(k => typeof globalThis[k]),\n\
+         }");
+    assert_eq!(
+        probe,
+        returned(json!({
+            "perBody": vec!["undefined"; 11],
+            "globals": vec!["function"; 5],
+        }))
+    );
+}
+
+#[test]
+fn a_helper_file_larger_than_the_heap_cap_ends_the_pass_on_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let big = format!("export const big = '{}'\n", "x".repeat(3 * 1024 * 1024));
+    fs::write(dir.path().join("big.js"), big).unwrap();
+    let text = format!(
+        "{META}\
+         import {{ big }} from './big.js'\n\
+         export default () => big.length\n"
+    );
+    let empty = Log::Answers(Vec::new());
+    let replayed = replay(&Pass {
+        caps: Caps {
+            memory: 2 << 20,
+            ..Caps::PASS
+        },
+        dir: Some(dir.path()),
+        ..pass(&text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("expected cap end, got load error: {e}"));
+    assert_eq!(
+        replayed.end,
+        End::Failed(pass_failure(
+            Cause::Invalid,
+            "the script passed the 2 MiB memory cap of one pass".to_owned(),
+            None,
         ))
     );
 }

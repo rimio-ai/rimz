@@ -4,7 +4,24 @@ A [loop task](./loops.md) runs one command when its trigger fires, and [`rimz ag
 
 A workflow writes the plan down as a short JavaScript file, `workflow.js`, in `~/.rimz/workflows/<name>/` or in an installed [pack](../reference/cli/packs.md) as `workflows/<name>/`, optionally beside its own `agents/` and `subagents/` [embedded definitions](../reference/definitions.md#workflow-embedded-definitions). Its calls are the same tools an agent holds: `agent` and `team` launch agents, `shell` runs a command, `watch` waits for a condition on the PR, CI, or a usage window, `workflow` runs another workflow inside this one, and `schedule` books a loop task. RimZ records the answer each call gets. When anything changes, it replays the script from its top over those answers, so a run picks up where it was after an agent dies, the terminal closes, or the machine reboots: nothing about the run lives in a process.
 
-This page covers running workflows someone wrote. Writing one is the job of the script's own types: `rimz workflow types` prints them.
+This page covers running workflows and the shape of a workflow script. `rimz workflow types` prints the full TypeScript declarations for every global a script calls.
+
+## Write a workflow script
+
+A workflow's `workflow.js` is an ES module. It starts with `export const meta = { name, description }` and exports its flow as its default function:
+
+```js
+export const meta = { name: 'check', description: 'Run checks and report' }
+
+import { runGate } from './lib/gate.js'
+
+export default async function () {
+  const result = await runGate()
+  return result
+}
+```
+
+Any file inside the workflow directory can import sibling or subfolder helpers with static relative `import` statements (`./` or `../`). Helpers reach the same globals as `workflow.js` (`agent`, `team`, `shell`, `watch`, `workflow`, `schedule`, `now`, `cases`, `file`, `phase`, `args`, `pipeline`, `parallel`, `ms`, `reads`, and `log`). Imports that leave the workflow directory, bare package specifiers, and dynamic `import()` are refused.
 
 ## Check a workflow before you run it
 

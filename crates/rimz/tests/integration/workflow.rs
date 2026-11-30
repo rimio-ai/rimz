@@ -16,7 +16,10 @@ fn install(env: &Env, name: &str, body: &str) {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("workflow.js"),
-        format!("export const meta = {{ name: '{name}', description: 'a fixture' }}\n{body}\n"),
+        format!(
+            "export const meta = {{ name: '{name}', description: 'a fixture' }}\n\
+             export default async function () {{\n{body}\n}}\n"
+        ),
     )
     .unwrap();
 }
@@ -294,7 +297,8 @@ fn embedded_definitions_stay_out_of_listings_and_validate_reports_a_broken_one()
     fs::create_dir_all(local.join("agents")).unwrap();
     fs::write(
         local.join("workflow.js"),
-        "export const meta = { name: 'local', description: 'a fixture' }\nreturn 1\n",
+        "export const meta = { name: 'local', description: 'a fixture' }\n\
+         export default async function () { return 1 }\n",
     )
     .unwrap();
     let by_path = command(&env, &["workflow", "validate", &local.to_string_lossy()]);

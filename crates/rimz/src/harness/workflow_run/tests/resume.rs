@@ -79,7 +79,7 @@ fn a_resume_past_an_edit_runs_the_edited_call_and_keeps_the_answers_before_it() 
     h.advance();
     die(&h, "L2");
     assert_eq!(h.failed().1, Some(3));
-    std::fs::write(dir.join("workflow.js"), format!("{META}{}", body("v2"))).unwrap();
+    std::fs::write(dir.join("workflow.js"), module(&body("v2"))).unwrap();
     resumed(&h);
     assert!(
         h.fake.take_hosts().is_empty(),
@@ -167,9 +167,9 @@ fn a_resume_past_an_edit_inside_a_workflow_call_whose_timeout_was_caught_runs_th
          const last = await agent({ profile: 'z', prompt: 'z' })\nreturn [called, last.report]",
     );
     let child = |command: &str| {
-        format!(
-            "{META}await shell({{ command: '{command}' }})\nreturn (await agent({{ profile: 'c', prompt: 'c' }})).report"
-        )
+        module(&format!(
+            "await shell({{ command: '{command}' }})\nreturn (await agent({{ profile: 'c', prompt: 'c' }})).report"
+        ))
     };
     std::fs::create_dir_all(dir.join("child")).unwrap();
     std::fs::write(dir.join("child/workflow.js"), child("echo v1")).unwrap();
@@ -197,7 +197,7 @@ fn a_resume_past_an_edit_inside_a_workflow_call_whose_timeout_was_caught_runs_th
 fn a_resume_with_a_workflow_call_open_at_the_end_keeps_its_finished_childrens_answers() {
     let h = Harness::new();
     h.start(script(
-        "return await workflow({ source: 'script', value: \"await shell({ command: 'echo a' })\\nreturn (await agent({ profile: 'c', prompt: 'c' })).report\" })",
+        "return await workflow({ source: 'script', value: \"export default async function () { await shell({ command: 'echo a' }); return (await agent({ profile: 'c', prompt: 'c' })).report }\" })",
     ));
     h.run_hosts();
     assert_eq!(h.fake.live().len(), 1);

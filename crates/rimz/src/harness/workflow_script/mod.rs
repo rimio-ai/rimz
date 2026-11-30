@@ -1,11 +1,12 @@
 //! The engine of a workflow script: a sandboxed JavaScript context, the loader, and the replay.
 //!
-//! A replay runs the script from the top in a fresh context, makes every call a block of
-//! `harness::block` named a pending promise with the next number, and hands the log's answers
-//! back one at a time in the order they arrived. Everything a script learns about the world comes
-//! from those answers, so a second replay of the same inputs makes the same calls with the same
-//! numbers: the context has no clock but the `now` block, no time zone, no randomness, no timers,
-//! no weak references, no module loader, and no host access but the blocks, `file`, and `args`.
+//! A replay runs the script's ES module graph from the top in a fresh context, calls its default
+//! export, makes every call a block of `harness::block` named a pending promise with the next
+//! number, and hands the log's answers back one at a time in the order they arrived. Everything a
+//! script learns about the world comes from those answers, so a second replay of the same inputs
+//! makes the same calls with the same numbers: the context has no clock but the `now` block, no
+//! time zone, no randomness, no timers, no weak references, static relative imports confined to
+//! the workflow's directory, and no host access but the blocks, `file`, and `args`.
 //! Its `ms` and `reads` are pure, so they make no call, its `phase` and `log` only mark the pass
 //! for display, and its `cases` calls only `watch` and `now`. A `workflow` call runs the body of
 //! the script it names in the same context, at once, its calls numbered in the run beside the
@@ -80,7 +81,8 @@ pub struct Pass<'a> {
     pub args: Option<&'a Value>,
     pub log: &'a Log,
     pub caps: Caps,
-    /// The workflow's directory, which `file` reads; a workflow without one refuses `file`.
+    /// The workflow's directory, which `file` and static imports read; a workflow without one
+    /// refuses both.
     pub dir: Option<&'a Path>,
     /// What reads the script a `workflow` call names; without one such a call is refused.
     pub reader: Option<Rc<Reader>>,
@@ -177,8 +179,8 @@ pub enum End {
 
 /// Run `pass` once against its log. An error is a script that cannot load, with its line.
 pub fn replay(pass: &Pass<'_>) -> Result<Replay, String> {
-    let loaded = load::load(pass.text)?;
-    engine::run(pass, loaded)
+    let meta = load::load(pass.text)?;
+    engine::run(pass, meta)
 }
 
 /// Load `text`, the script `name` reading files in `dir`, by one pass that answers no call and
@@ -196,7 +198,13 @@ pub fn loads(name: &str, text: &str, dir: Option<&Path>) -> Result<Meta, String>
         covered: None,
         steps: None,
     };
-    replay(&pass).map(|replay| replay.meta)
+    let replayed = replay(&pass)?;
+    if let End::Threw(reason) = replayed.end
+        && reason == engine::NOT_FUNCTION
+    {
+        return Err(reason);
+    }
+    Ok(replayed.meta)
 }
 
 /// The lowest-numbered call a resume of a run must run again (design 7.2), from a replay of the

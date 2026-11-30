@@ -124,7 +124,7 @@ fn a_step_already_past_its_timeout_fails_timeout_before_any_cap_is_read() {
 fn a_step_under_a_workflow_call_past_its_timeout_fails_the_call_timeout_before_any_cap_is_read() {
     let h = Harness::new();
     let mut input = h.input(script(
-        "try { await workflow({ source: 'script', value: \"return (await agent({ profile: 'a', prompt: 'p' })).report\", timeout: '0s' }) } catch (e) { return e.cause }",
+        "try { await workflow({ source: 'script', value: \"export default async function () { return (await agent({ profile: 'a', prompt: 'p' })).report }\", timeout: '0s' }) } catch (e) { return e.cause }",
     ));
     input.max_launches = Some(0);
     h.start_with(input);

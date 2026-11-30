@@ -597,7 +597,7 @@ fn waiting_workflow(
         dir.join("workflow.js"),
         format!(
             "export const meta = {{ name: '{workflow}', description: 'a fixture' }}\n\
-             return await watch({{ when: 'pr=merged' }})\n"
+             export default async function () {{ return await watch({{ when: 'pr=merged' }}) }}\n"
         ),
     )
     .unwrap();

@@ -12,7 +12,7 @@ Paths are under `crates/rimz/src/`.
 
 | Path | Owns |
 | --- | --- |
-| `harness/workflow_script/` | The script engine: `loads` (the `meta` literal, no import, no other export), `replay` over a log of answers in a capped QuickJS pass with no clock, randomness, or timers, and the `prelude.js` that adds `pipeline`, `parallel`, and `cases`. It imports nothing from `harness::schedule`. |
+| `harness/workflow_script/` | The script engine: `loads` (ES module graph with leading `meta` literal, default-exported function, and static relative helper imports inside the workflow directory), `replay` over a log of answers in a capped QuickJS pass with no clock, randomness, or timers, and `prelude.js` (`pipeline`, `parallel`, and `cases`). It imports nothing from `harness::schedule`. |
 | `harness/block/` | The seven blocks: each one's object and result types, their JSON Schemas, the `Failure` and its causes, and the TypeScript `rimz workflow types` prints. The MCP tools take the same objects. |
 | `harness/workflow_run/mod.rs` | The run's entries (`create`, `advance`, `cancel`, `resume`, `strike_report`, `release`), the bounds a start sets none of (`LAUNCHES`, `STEPS`, `PARALLEL`), and `Run::publish`. `pub(crate)`, and it imports nothing from `harness::schedule`, `harness::throttle`, `launcher`, `mux`, or `mcp` (its `[[module]]` entry in `refactor-target.toml`). |
 | `harness/workflow_run/step.rs` | The advance: owed stops, expiries, what the room shows of each step's work, a pass, and the starts, round after round. |

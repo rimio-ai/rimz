@@ -409,7 +409,7 @@ fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it()
     h.fake
         .set_admit(Admit::Hold("5h headroom is 3%".to_owned(), None));
     h.start(script(
-        "return await workflow({ source: 'script', value: \"return (await agent({ profile: 'opus', prompt: 'p' })).report\", skip_capacity: true })",
+        "return await workflow({ source: 'script', value: \"export default async function () { return (await agent({ profile: 'opus', prompt: 'p' })).report }\", skip_capacity: true })",
     ));
     assert_eq!(
         (h.fake.live().len(), h.fake.calls("admit")),
@@ -454,7 +454,7 @@ fn a_called_workflow_runs_in_the_run_with_no_line_of_its_own() {
 fn a_workflow_calls_timeout_drops_the_steps_under_it_and_stops_their_work() {
     let h = Harness::new();
     h.start(script(
-        "try { await workflow({ source: 'script', value: \"await agent({ profile: 'opus', prompt: 'p' })\", timeout: '1m' }) } catch (e) { return [e.cause, e.step] }",
+        "try { await workflow({ source: 'script', value: \"export default async function () { await agent({ profile: 'opus', prompt: 'p' }) }\", timeout: '1m' }) } catch (e) { return [e.cause, e.step] }",
     ));
     assert_eq!(h.fake.live().len(), 1);
     h.fake.later(jiff::SignedDuration::from_mins(2));
@@ -468,7 +468,7 @@ fn a_workflow_calls_timeout_drops_the_steps_under_it_and_stops_their_work() {
 fn a_step_still_open_when_its_workflow_call_returns_is_stopped() {
     let h = Harness::new();
     h.start(script(
-        "return await workflow({ source: 'script', value: \"agent({ profile: 'opus', prompt: 'p' })\\nawait now()\\nreturn 'early'\" })",
+        "return await workflow({ source: 'script', value: \"export default async function () { agent({ profile: 'opus', prompt: 'p' }); await now(); return 'early' }\" })",
     ));
     assert_eq!(h.done(), json!("early"));
     assert_eq!(h.fake.stopped(), ["L1"]);
@@ -503,7 +503,7 @@ fn a_called_workflow_reads_its_own_files_and_a_relative_path_against_its_callers
     std::fs::create_dir_all(root.join("inner")).unwrap();
     std::fs::write(
         root.join("inner/workflow.js"),
-        format!("{META}return file('note.md')"),
+        module("return file('note.md')"),
     )
     .unwrap();
     std::fs::write(root.join("inner/note.md"), "inner note").unwrap();
@@ -592,7 +592,7 @@ fn the_room_admits_each_launch_by_its_call() {
 fn a_workflow_call_and_its_child_expiring_together_owe_the_childs_stop_once() {
     let h = Harness::new();
     h.start(script(
-        "try { await workflow({ source: 'script', value: \"return (await agent({ profile: 'c', prompt: 'c', timeout: '1m' })).report\", timeout: '1m' }) } catch (e) { return e.cause }",
+        "try { await workflow({ source: 'script', value: \"export default async function () { return (await agent({ profile: 'c', prompt: 'c', timeout: '1m' })).report }\", timeout: '1m' }) } catch (e) { return e.cause }",
     ));
     h.fake.later(jiff::SignedDuration::from_mins(2));
     h.advance();
@@ -662,11 +662,11 @@ fn a_called_script_the_run_cannot_read_fails_its_call_invalid() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     std::fs::create_dir_all(dir.join("linked")).unwrap();
-    std::fs::write(dir.join("linked/secret.js"), format!("{META}return 1")).unwrap();
+    std::fs::write(dir.join("linked/secret.js"), module("return 1")).unwrap();
     std::os::unix::fs::symlink("secret.js", dir.join("linked/workflow.js")).unwrap();
     mode(&dir.join("linked/secret.js"), 0o000);
     std::fs::create_dir_all(dir.join("closed")).unwrap();
-    std::fs::write(dir.join("closed/workflow.js"), format!("{META}return 1")).unwrap();
+    std::fs::write(dir.join("closed/workflow.js"), module("return 1")).unwrap();
     mode(&dir.join("closed"), 0o000);
     let ran = caught(|| start(&h.state, &h.room, h.input(Origin::Path(flow))));
     mode(&dir.join("linked/secret.js"), 0o600);
@@ -709,10 +709,10 @@ fn root_and_nested_calls_report_root_body_to_admit_launch_and_book() {
     );
     std::fs::write(
         root.join("sub.js"),
-        format!(
-            "{META}await agent({{ profile: 'nested-agent', prompt: 'p' }})\n\
-             await schedule({{ name: 'nested-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'nested-agent', prompt: 'p' }} }})\n\
-             return 'ok'"
+        module(
+            "await agent({ profile: 'nested-agent', prompt: 'p' })\n\
+             await schedule({ name: 'nested-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'nested-agent', prompt: 'p' } })\n\
+             return 'ok'",
         ),
     )
     .unwrap();
@@ -784,7 +784,7 @@ fn seal_refuses_embedded_trees_on_path_start_and_nested_call() {
     std::fs::create_dir_all(child_installed.join("agents")).unwrap();
     let child_rel = root.join("child-rel");
     std::fs::create_dir_all(child_rel.join("subagents")).unwrap();
-    std::fs::write(child_rel.join("workflow.js"), format!("{META}return 'rel'")).unwrap();
+    std::fs::write(child_rel.join("workflow.js"), module("return 'rel'")).unwrap();
     h.fake.install("land", &root);
     h.fake.install("child-installed", &child_installed);
     h.start(Origin::Name("land".to_owned()));
@@ -836,4 +836,53 @@ fn seal_refuses_unsafe_installed_workflow_name_with_embedded_trees() {
     h2.fake.install("pr.plain", &unsafe_plain);
     h2.start(Origin::Name("pr.plain".to_owned()));
     assert_eq!(h2.done(), json!("ok"));
+}
+
+#[test]
+fn a_workflow_folder_with_a_helper_is_sealed_and_runs_and_missing_helper_refuses_start() {
+    let h = Harness::new();
+    let dir = h.dir_path().join("with-helper");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("lib/step.js"),
+        "export async function run() { return (await shell({ command: 'echo hi' })).stdout.trim() }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("workflow.js"),
+        format!(
+            "{META}\
+             import {{ run }} from './lib/step.js'\n\
+             export default async function () {{ return await run() }}\n"
+        ),
+    )
+    .unwrap();
+    h.start(Origin::Path(dir.clone()));
+    // Editing the origin helper after start does not affect the sealed copy.
+    std::fs::write(
+        dir.join("lib/step.js"),
+        "export async function run() { return 'edited' }\n",
+    )
+    .unwrap();
+    h.run_hosts();
+    assert_eq!(h.done(), json!("hi"));
+
+    let broken = h.dir_path().join("missing-helper");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(
+        broken.join("workflow.js"),
+        format!(
+            "{META}\
+             import {{ nope }} from './missing.js'\n\
+             export default async function () {{ return nope }}\n"
+        ),
+    )
+    .unwrap();
+    let err = create(&h.state, &h.room, h.input(Origin::Path(broken)))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("workflow.js") && err.contains("./missing.js"),
+        "expected missing helper refusal at start: {err}"
+    );
 }

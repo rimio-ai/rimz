@@ -640,9 +640,10 @@ fn script_of(origin: &Origin, target: &Path) -> Result<(PathBuf, Option<PathBuf>
     Ok((dir.join("workflow.js"), Some(dir)))
 }
 
-/// `validate`: the script loads, its `meta` first, with no import and no other export; an
-/// installed workflow's embedded definitions load (and an unsafe folder name holds none), and a
-/// directory named by path holds none.
+/// `validate`: the script loads as an ES module (`meta` first, a default-exported function, and
+/// any static relative helper imports resolved inside the folder); an installed workflow's
+/// embedded definitions load (and an unsafe folder name holds none), and a directory named by
+/// path holds none.
 fn validate(target: &Path) -> Result<()> {
     let origin = workflow_start::resolve_target(target)?;
     let (script, dir) = script_of(&origin, target)?;
