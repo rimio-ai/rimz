@@ -27,14 +27,16 @@ pub(super) fn withdraw_before_candidacy(
     }
     let rows = store.audit_rows()?;
     let holders = crate::agents::state::LaunchHolders::new(rows.iter());
-    // With its context, as the write check reads it: the hand-off premise reads occupancy.
+    // With its context, activity heartbeat, and sign-in, as the write check reads it: the hand-off
+    // premise reads occupancy and cache warmth.
     let row = store
         .rows_with_live_context(rows.iter().find(|agent| {
             message.same_agent_card(agent) && agent.ended_at.is_none() && !holders.replaced(agent)
         }))
         .into_iter()
-        .next();
-    let Some(reason) = broken(store, message, row.as_deref(), Timestamp::now())? else {
+        .next()
+        .map(|row| super::delivery_row(workspace, store, row.into_owned()));
+    let Some(reason) = broken(store, message, row.as_ref(), Timestamp::now())? else {
         return Ok(false);
     };
     let withdrawn = store.withdraw_messages(&workspace.session_name, |live| {

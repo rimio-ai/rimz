@@ -512,11 +512,7 @@ impl SidebarSnapshot {
             else {
                 continue;
             };
-            agent.last_tool_at = touch.tool_at;
-            if touch.at >= agent.last_activity {
-                agent.last_activity = touch.at;
-                agent.tool_repeat = touch.repeat.clone();
-            }
+            agent.apply_activity(touch);
         }
         self
     }

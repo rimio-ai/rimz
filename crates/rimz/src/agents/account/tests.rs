@@ -1543,3 +1543,65 @@ fn refusal_records_round_trip_veto_stand_and_clear_across_model_shapes() {
     );
     assert_eq!(dedup.login(&login).values().next().unwrap().refused_at, t2);
 }
+
+#[test]
+fn accounts_cache_in_use_filters_to_room_logins_and_maps_sign_in() {
+    use crate::agents::context::SignIn;
+    use crate::ids::LoginName;
+
+    assert_eq!(
+        AgentAccount {
+            metered: Some(true),
+            ..Default::default()
+        }
+        .sign_in(),
+        Some(SignIn::Subscription)
+    );
+    assert_eq!(
+        AgentAccount {
+            metered: Some(false),
+            ..Default::default()
+        }
+        .sign_in(),
+        Some(SignIn::ApiKey)
+    );
+    assert_eq!(AgentAccount::default().sign_in(), None);
+
+    let codex_default = LoginKey::default_for(AgentKind::new_unchecked("codex"));
+    let claude_default = LoginKey::default_for(AgentKind::new_unchecked("claude"));
+    let codex_work = LoginKey::new(
+        AgentKind::new_unchecked("codex"),
+        "work".parse::<LoginName>().unwrap(),
+    );
+    let record = |metered| ProviderRecord {
+        ok: true,
+        login: Some(RecordedLogin::LoggedIn),
+        account: Some(AgentAccount {
+            metered,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut cache = AccountsCache::default();
+    cache
+        .logins
+        .insert(codex_default.clone(), record(Some(true)));
+    cache.logins.insert(codex_work.clone(), record(Some(false)));
+    cache.logins.insert(
+        claude_default.clone(),
+        ProviderRecord {
+            ok: true,
+            account: None,
+            ..Default::default()
+        },
+    );
+
+    let logins = RoomLoginSet::native();
+    let in_use = cache.in_use(&logins);
+    assert_eq!(
+        in_use.get(&codex_default).and_then(AgentAccount::sign_in),
+        Some(SignIn::Subscription)
+    );
+    assert!(!in_use.contains_key(&codex_work));
+    assert!(!in_use.contains_key(&claude_default));
+}

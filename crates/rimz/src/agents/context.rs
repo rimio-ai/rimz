@@ -995,6 +995,19 @@ impl AgentAccount {
     pub fn is_undecided(&self) -> bool {
         self.provisional && self.sub_provider.is_none()
     }
+
+    /// Billing classification for provider prompt-cache defaults: metered
+    /// accounts run on a subscription, unmetered accounts on an API key, and
+    /// unknown metering yields `None`.
+    pub(crate) fn sign_in(&self) -> Option<SignIn> {
+        self.metered.map(|metered| {
+            if metered {
+                SignIn::Subscription
+            } else {
+                SignIn::ApiKey
+            }
+        })
+    }
 }
 
 impl std::fmt::Debug for AgentAccount {

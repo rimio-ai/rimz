@@ -278,3 +278,338 @@ fn head_check_judges_a_premise_on_the_holder_not_the_replaced_session() {
 
     assert!(!withdraw_before_candidacy(&workspace, &store, &premised).unwrap());
 }
+
+/// The head check's hand-off cache check reads both the activity heartbeat (`last_tool_at`)
+/// and the published accounts cache (`sign_in`): a tool-bearing Antigravity turn and a Codex
+/// subscription receiver resting past 30m hold while warm and withdraw once cold.
+#[test]
+fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
+    use crate::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
+    use crate::agents::context::record::AgentContextRecord;
+    use crate::agents::{
+        AgentAccount, AgentContext, AgentCurrentUsage, AgentLifecycleObservation, AgentTokenUsage,
+        LifecycleSignal,
+    };
+    use crate::ids::{AgentKind, LoginKey};
+    use crate::store::event::EventEnvelope;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    let now = Timestamp::now();
+    let cold_reason = "agent's prompt cache went cold before the compaction was typed";
+
+    let run = |kind: &str,
+               turn_start: Timestamp,
+               tool_at: Option<Timestamp>,
+               stop_at: Timestamp,
+               metered: Option<bool>| {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_id = WorkspaceId::parse("ws_000000000000000000000000").unwrap();
+        let workspace = ResolvedWorkspace {
+            workspace_id: workspace_id.clone(),
+            project_root: dir.path().into(),
+            cwd_project_root: None,
+            root_class: crate::workspace::RootClass::Directory,
+            worktree_root: dir.path().into(),
+            worktree_branch: None,
+            session_name: "room".into(),
+            mux_hint: None,
+        };
+        let store = Store::open(
+            crate::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+            crate::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        )
+        .unwrap();
+        let append = |signal: LifecycleSignal, at: Timestamp| {
+            let mut event = EventEnvelope::agent_lifecycle(
+                workspace_id.clone(),
+                "room",
+                kind,
+                "test",
+                &AgentLifecycleObservation::new(Some("sess".into()), signal),
+            );
+            event.timestamp = at;
+            store.append_event(&event).unwrap();
+        };
+        append(LifecycleSignal::Registered, turn_start);
+        append(LifecycleSignal::TurnStarted { turn_id: None }, turn_start);
+        if let Some(tool_at) = tool_at {
+            crate::agent_activity::touch(
+                store.runtime_paths(),
+                kind,
+                "sess",
+                crate::agent_activity::ToolRun::Reset,
+                true,
+                tool_at,
+            )
+            .unwrap();
+        }
+        append(
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+            stop_at,
+        );
+        if tool_at.is_some() {
+            crate::agent_activity::touch(
+                store.runtime_paths(),
+                kind,
+                "sess",
+                crate::agent_activity::ToolRun::Reset,
+                false,
+                stop_at,
+            )
+            .unwrap();
+        }
+        let mut context = AgentContext::new(kind, now);
+        context.tokens = Some(AgentTokenUsage {
+            context_window_size: Some(200_000),
+            current_usage: Some(AgentCurrentUsage {
+                input_tokens: Some(150_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let record = AgentContextRecord::new(kind, "sess", context);
+        crate::store::agent_context::write_record(store.runtime_paths(), &record).unwrap();
+        if let Some(metered) = metered {
+            let mut logins = BTreeMap::new();
+            logins.insert(
+                LoginKey::default_for(AgentKind::new_unchecked(kind)),
+                ProviderRecord {
+                    login: Some(RecordedLogin::LoggedIn),
+                    probed_at_ms: crate::utils::time::unix_now_ms(),
+                    ok: true,
+                    account: Some(AgentAccount {
+                        metered: Some(metered),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &store.runtime_paths().shared_accounts_path(),
+                &AccountsCache { logins },
+            )
+            .unwrap();
+        }
+        let row = store.audit_rows().unwrap().iter().next().unwrap().clone();
+        let mut compact = MessageRecord::new(
+            workspace_id,
+            &row,
+            "/compact".to_owned(),
+            DeliveryGate::Done,
+        )
+        .with_body(crate::store::message::MessageBody::Command);
+        compact
+            .premises
+            .push(Premise::OverHandOffLimit { threshold: 100_000 });
+        store.queue_message(&compact, "room").unwrap();
+
+        let withdrawn = withdraw_before_candidacy(&workspace, &store, &compact).unwrap();
+        let error = store
+            .list_message_history()
+            .unwrap()
+            .into_iter()
+            .find(|record| record.message_id == compact.message_id)
+            .and_then(|record| record.last_error);
+        (withdrawn, error)
+    };
+
+    let warm_start = now - Duration::from_secs(63 * 60 + 30);
+    let cold_start = now - Duration::from_secs(65 * 60);
+    let rest_45m = now - Duration::from_secs(45 * 60);
+    let rest_12h5m = now - Duration::from_secs(12 * 3600 + 5 * 60);
+    let results = vec![
+        (
+            "antigravity-warm",
+            run(
+                "antigravity",
+                warm_start,
+                Some(warm_start + Duration::from_secs(4 * 60)),
+                warm_start + Duration::from_secs(4 * 60 + 10),
+                None,
+            ),
+        ),
+        (
+            "antigravity-cold",
+            run(
+                "antigravity",
+                cold_start,
+                Some(cold_start + Duration::from_secs(4 * 60)),
+                cold_start + Duration::from_secs(4 * 60 + 10),
+                None,
+            ),
+        ),
+        (
+            "codex-sub-warm-45m",
+            run("codex", rest_45m, None, rest_45m, Some(true)),
+        ),
+        (
+            "codex-sub-cold-12h5m",
+            run("codex", rest_12h5m, None, rest_12h5m, Some(true)),
+        ),
+        (
+            "codex-api-cold-45m",
+            run("codex", rest_45m, None, rest_45m, Some(false)),
+        ),
+    ];
+    assert_eq!(
+        results,
+        vec![
+            ("antigravity-warm", (false, None)),
+            ("antigravity-cold", (true, Some(cold_reason.to_owned()))),
+            ("codex-sub-warm-45m", (false, None)),
+            ("codex-sub-cold-12h5m", (true, Some(cold_reason.to_owned()))),
+            ("codex-api-cold-45m", (true, Some(cold_reason.to_owned()))),
+        ]
+    );
+}
+
+/// Missing or corrupt sidecars, out-of-catalog logins, older/newer touches, and TTL precedence all
+/// follow the sidebar's rules without failing delivery.
+#[test]
+fn delivery_row_handles_missing_inputs_and_precedence() {
+    use crate::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
+    use crate::agents::context::{CacheWriteRetention, SignIn};
+    use crate::agents::{AgentAccount, AgentContext};
+    use crate::config::HarnessConfig;
+    use crate::ids::{AgentKind, LoginKey, LoginName};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = WorkspaceId::parse("ws_000000000000000000000000").unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id: workspace_id.clone(),
+        project_root: dir.path().into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: dir.path().into(),
+        worktree_branch: None,
+        session_name: "room".into(),
+        mux_hint: None,
+    };
+    let store = Store::open(
+        crate::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        crate::RuntimePaths::under(workspace_id, dir.path()).unwrap(),
+    )
+    .unwrap();
+    let base_at = Timestamp::from_second(1_700_000_500).unwrap();
+    let mut base = AgentState::stub("codex", "sess", AgentStatus::Idle);
+    base.last_activity = base_at;
+
+    // 1. Missing heartbeat, missing accounts cache, and absent workspace_record leave the row
+    // untouched.
+    let missing = super::super::delivery_row(&workspace, &store, base.clone());
+    assert_eq!(missing.last_activity, base_at);
+    assert_eq!(missing.last_tool_at, None);
+    assert_eq!(missing.tool_repeat, None);
+    assert_eq!(missing.sign_in, None);
+
+    // 2. A touch older than `last_activity` sets `last_tool_at` and leaves `last_activity` and
+    // `tool_repeat` untouched; a newer touch advances all three.
+    let older = base_at - Duration::from_secs(60);
+    crate::agent_activity::touch(
+        store.runtime_paths(),
+        "codex",
+        "sess",
+        crate::agent_activity::ToolRun::Call {
+            tool: "Bash",
+            digest: "d1",
+        },
+        true,
+        older,
+    )
+    .unwrap();
+    let with_older = super::super::delivery_row(&workspace, &store, base.clone());
+    assert_eq!(with_older.last_tool_at, Some(older));
+    assert_eq!(with_older.last_activity, base_at);
+    assert_eq!(with_older.tool_repeat, None);
+
+    let newer = base_at + Duration::from_secs(60);
+    crate::agent_activity::touch(
+        store.runtime_paths(),
+        "codex",
+        "sess",
+        crate::agent_activity::ToolRun::Call {
+            tool: "Bash",
+            digest: "d1",
+        },
+        true,
+        newer,
+    )
+    .unwrap();
+    let with_newer = super::super::delivery_row(&workspace, &store, base.clone());
+    assert_eq!(with_newer.last_tool_at, Some(newer));
+    assert_eq!(with_newer.last_activity, newer);
+    assert_eq!(
+        with_newer.tool_repeat.as_ref().map(|repeat| (
+            repeat.tool.as_str(),
+            repeat.digest.as_str(),
+            repeat.count
+        )),
+        Some(("Bash", "d1", 2))
+    );
+
+    // 3. A named login outside the room's resolved catalog leaves `sign_in` unset even when
+    // `accounts.json` holds an entry for it, while the room's default login resolves to
+    // `SignIn::Subscription`.
+    let mut logins = BTreeMap::new();
+    let record = ProviderRecord {
+        login: Some(RecordedLogin::LoggedIn),
+        probed_at_ms: crate::utils::time::unix_now_ms(),
+        ok: true,
+        account: Some(AgentAccount {
+            metered: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    logins.insert(
+        LoginKey::default_for(AgentKind::new_unchecked("codex")),
+        record.clone(),
+    );
+    logins.insert(
+        LoginKey::new(
+            AgentKind::new_unchecked("codex"),
+            "work".parse::<LoginName>().unwrap(),
+        ),
+        record,
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &store.runtime_paths().shared_accounts_path(),
+        &AccountsCache { logins },
+    )
+    .unwrap();
+
+    let mut uncataloged = base.clone();
+    uncataloged.login = Some("work".parse::<LoginName>().unwrap());
+    let uncataloged = super::super::delivery_row(&workspace, &store, uncataloged);
+    assert_eq!(uncataloged.sign_in, None);
+
+    let default_sub = super::super::delivery_row(&workspace, &store, base.clone());
+    assert_eq!(default_sub.sign_in, Some(SignIn::Subscription));
+    assert_eq!(
+        HarnessConfig::default().prompt_cache_lifetime(&default_sub),
+        Some(Duration::from_secs(12 * 3600))
+    );
+
+    // 4. Plain `prompt_cache_ttl.codex` and an observed split cache write still win over `sign_in`.
+    let plain_cfg: HarnessConfig = toml::from_str("[prompt_cache_ttl]\ncodex = '15m'").unwrap();
+    assert_eq!(
+        plain_cfg.prompt_cache_lifetime(&default_sub),
+        Some(Duration::from_secs(15 * 60))
+    );
+    let mut with_split = default_sub;
+    with_split.context = Some(AgentContext {
+        last_cache_write: Some(CacheWriteRetention::FiveMinutes),
+        ..AgentContext::default()
+    });
+    assert_eq!(
+        plain_cfg.prompt_cache_lifetime(&with_split),
+        Some(Duration::from_secs(5 * 60))
+    );
+}

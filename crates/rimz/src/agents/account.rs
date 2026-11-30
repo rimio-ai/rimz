@@ -63,6 +63,19 @@ pub struct AccountsCache {
     pub logins: BTreeMap<LoginKey, ProviderRecord>,
 }
 
+impl AccountsCache {
+    /// The in-use logins' recorded accounts: what every display and delivery
+    /// fold reads.
+    pub(crate) fn in_use(&self, logins: &RoomLoginSet) -> BTreeMap<LoginKey, AgentAccount> {
+        let in_use = logins.keys_in_use();
+        self.logins
+            .iter()
+            .filter(|(key, _)| in_use.contains(*key))
+            .filter_map(|(key, record)| Some((key.clone(), record.display_account()?)))
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProviderRecord {
     pub probed_at_ms: u64,

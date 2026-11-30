@@ -15266,6 +15266,142 @@ fn steer_auto_compact_runs_before_a_resting_agents_prompt() {
             ..
         } if kind.as_str() == "claude" && agent_id == "sess-ac" && label == "@claude"
     ));
+
+    // When the receiver carries an under-lock heartbeat, its enriched row does
+    // not equal its peer in `snapshot`. With another peer's role shadowing
+    // `@claude` in the same lane, resolving the peer by card identity keeps the
+    // assist label on the sidebar handle instead of falling into
+    // `absent_agent_handle_base`.
+    let shadowed = Env::new();
+    shadowed.record(&shadowed.project_root);
+    register_resting_agent(
+        &shadowed,
+        "sess-ac",
+        "feature-ac",
+        &[("ZELLIJ_PANE_ID", "3")],
+    );
+    let claude_lane = shadowed
+        .store()
+        .snapshot()
+        .expect("snapshot before peer launch")
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == "sess-ac")
+        .expect("resting claude")
+        .lane
+        .clone();
+    let workspace = shadowed.resolve_workspace(&shadowed.project_root);
+    let peer_launch = shadowed
+        .store()
+        .begin_agent_launch_batch(
+            &[rimz::store::writer::AgentLaunchRequest {
+                login: rimz::store::writer::LaunchLogin::RoomDefault,
+                kind: rimz::ids::AgentKind::new_unchecked("codex"),
+                agent_id: rimz::ids::AgentSessionId::from("launch-codex"),
+                name: rimz::store::writer::AgentLaunchName::Mint,
+                launch: rimz::agents::LaunchParams {
+                    role: Some("claude".into()),
+                    lane: claude_lane,
+                    ..Default::default()
+                },
+                run_id: None,
+                prompt: None,
+            }],
+            rimz::store::writer::AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: shadowed.home_root.join("feature-ac"),
+                branch: Some("feature-ac".into()),
+                description: None,
+            },
+        )
+        .expect("launch shadowing codex peer");
+    shadowed
+        .store()
+        .bind_agent_launch(
+            peer_launch.single_identity().expect("single identity"),
+            &workspace.session_name,
+            &shadowed.home_root.join("feature-ac"),
+            &rimz::ids::PaneId::parse("zellij:4").unwrap(),
+            None,
+        )
+        .expect("bind shadowing codex peer");
+    seed_context_fill(&shadowed, "sess-ac", 80);
+    let touch_at = jiff::Timestamp::now();
+    rimz::agent_activity::touch(
+        &shadowed.runtime_paths(),
+        "claude",
+        "sess-ac",
+        rimz::agent_activity::ToolRun::Reset,
+        true,
+        touch_at,
+    )
+    .expect("touch heartbeat");
+    let snap = shadowed.store().snapshot().expect("snapshot");
+    let peers = rimz::address::addressable_agents(&snap);
+    let claude = snap
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == "sess-ac")
+        .expect("resting claude");
+    let expected_handle = rimz::address::agent_handle(claude, &peers, false);
+    let target_address = rimz::address::agent_handle(claude, &peers, true);
+    assert_ne!(
+        expected_handle, "@claude",
+        "codex peer with role `claude` must shadow `@claude`"
+    );
+    let mut enriched = claude.clone();
+    enriched.last_tool_at = Some(touch_at);
+    assert_eq!(
+        rimz::address::agent_handle(&enriched, &peers, false),
+        "@claude",
+        "without peer resolution, an enriched row falls through to `@claude`"
+    );
+
+    let shadowed_log = shadowed.project_root.join("zellij-ac-shadowed-trace.log");
+    let listing = r#"[{"id":3,"is_plugin":false,"tab_id":1,"title":"sh","pane_command":"claude"},{"id":4,"is_plugin":false,"tab_id":1,"title":"sh","pane_command":"codex"}]"#;
+    run_success(
+        traced_rimz(&shadowed, &shadowed_log)
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", listing)
+            .args([
+                "message",
+                "--steer",
+                &target_address,
+                "--smart-compact",
+                "70%",
+                "--",
+                "go",
+            ]),
+        "shadowed smart compact steer",
+    );
+    let shadowed_cmd = shadowed
+        .store()
+        .list_messages()
+        .expect("messages")
+        .into_iter()
+        .find(|message| message.body == MessageBody::Command)
+        .expect("shadowed command message");
+    let shadowed_assist =
+        rimz::harness::assist_log::recent(&shadowed.rimz_home().join("logs"), None)
+            .into_iter()
+            .find(|record| {
+                matches!(
+                    &record.assist,
+                    rimz::harness::assist_log::Assist::AutoCompact { message_id, .. }
+                        if message_id == shadowed_cmd.message_id.as_str()
+                )
+            })
+            .expect("shadowed auto-compact assist");
+    assert!(
+        matches!(
+            &shadowed_assist.assist,
+            rimz::harness::assist_log::Assist::AutoCompact {
+                label: Some(label),
+                ..
+            } if label == &expected_handle
+        ),
+        "assist label must stay {expected_handle}, got {:?}",
+        shadowed_assist.assist
+    );
 }
 
 #[test]
