@@ -2684,6 +2684,8 @@ impl AgentState {
     }
 
     /// Match this session, its current launch, or any earlier launch identity.
+    /// The match ignores the row's kind, and a session id is kind-scoped, so a
+    /// caller gathering one agent's rows uses [`launch_members`].
     pub fn answers_to(&self, id: &AgentSessionId) -> bool {
         self.identity_ids().any(|identity| identity == id)
     }
