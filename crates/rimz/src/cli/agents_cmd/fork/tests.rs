@@ -529,33 +529,188 @@ fn fork_keeps_the_sources_stored_lane_when_its_path_has_moved() {
 
 #[test]
 fn fork_validation_inherits_the_callers_automation_not_the_sources() {
-    let mut agent = source("session-1");
-    agent.automation = Some(rimz::agents::Automation::Loop);
-    let mut caller = source("caller");
-    for automation in [
-        None,
-        Some(rimz::agents::Automation::Loop),
-        Some(rimz::agents::Automation::Workflow {
-            workflow: "review".into(),
-            step: "build".into(),
-            depth: None,
-        }),
-    ] {
-        caller.automation = automation.clone();
-        let seed = validate_fork_source(
-            &agent,
-            Some(&caller),
-            &NO_LOGINS,
-            &NO_ACCOUNTS,
-            |_| true,
-            |_| true,
-        )
-        .unwrap();
-        assert_eq!(seed.launch.automation, automation);
+    use rimz::agents::Automation;
+    use rimz::ids::WorkflowRunId;
+    use rimz::store::workflow_run::{self, Bounds, LogCursor, Origin, Record, Starter};
+
+    const CASE_ENV: &str = "RIMZ_TEST_FORK_AUTOMATION_CASE";
+    const ROOM_ENV: &str = "RIMZ_TEST_FORK_AUTOMATION_ROOM";
+    let test_name = concat!(
+        module_path!(),
+        "::fork_validation_inherits_the_callers_automation_not_the_sources"
+    )
+    .split_once("::")
+    .expect("test module has a crate prefix")
+    .1;
+
+    if let Ok(case) = std::env::var(CASE_ENV) {
+        let room = PathBuf::from(std::env::var(ROOM_ENV).unwrap());
+        let state = rimz::StatePaths::for_project_root(&room).unwrap();
+        let seed_for = |agent: &AgentState, caller: Option<&AgentState>| {
+            let automation = fork_automation(&state, caller)?;
+            validate_fork_source(
+                agent,
+                automation,
+                &NO_LOGINS,
+                &NO_ACCOUNTS,
+                |_| true,
+                |_| true,
+            )
+            .map(|seed| seed.launch.automation)
+        };
+        let mut loop_source = source("session-1");
+        loop_source.automation = Some(Automation::Loop);
+        let mut workflow_source = source("session-2");
+        workflow_source.automation = Some(Automation::Workflow {
+            workflow: "source-flow".into(),
+            step: "agent".into(),
+            depth: Some(0),
+        });
+        match case.as_str() {
+            "outside-workflow" => {
+                let mut caller = source("caller");
+                let workflow_stamp = Some(Automation::Workflow {
+                    workflow: "review".into(),
+                    step: "build".into(),
+                    depth: None,
+                });
+                let mut actual = Vec::new();
+                for (agent, automation) in [
+                    (&loop_source, None),
+                    (&workflow_source, Some(Automation::Loop)),
+                    (&loop_source, workflow_stamp.clone()),
+                ] {
+                    caller.automation = automation;
+                    actual.push(seed_for(agent, Some(&caller)).unwrap());
+                }
+                actual.push(seed_for(&loop_source, None).unwrap());
+                assert_eq!(
+                    actual,
+                    vec![None, Some(Automation::Loop), workflow_stamp, None]
+                );
+            }
+            "step-command" => {
+                let got = seed_for(&loop_source, None)
+                    .expect("workflow step command must stamp fork with calling run");
+                assert_eq!(
+                    got,
+                    Some(Automation::Workflow {
+                        workflow: "nightly".into(),
+                        step: "shell".into(),
+                        depth: Some(2),
+                    })
+                );
+            }
+            "step-agent" => {
+                let mut caller = source("caller");
+                caller.automation = Some(Automation::Workflow {
+                    workflow: "review".into(),
+                    step: "build".into(),
+                    depth: Some(1),
+                });
+                let got = seed_for(&loop_source, Some(&caller))
+                    .expect("step agent fork must inherit caller automation");
+                assert_eq!(got, caller.automation);
+            }
+            "malformed-run-id" => {
+                let err = seed_for(&loop_source, None)
+                    .expect_err("malformed RIMZ_WORKFLOW_RUN must fail fast");
+                assert_eq!(
+                    err.to_string(),
+                    "invalid RIMZ_WORKFLOW_RUN `not-a-run-id`; nothing was launched"
+                );
+            }
+            other => panic!("unknown case {other}"),
+        }
+        return;
     }
-    let seed =
-        validate_fork_source(&agent, None, &NO_LOGINS, &NO_ACCOUNTS, |_| true, |_| true).unwrap();
-    assert_eq!(seed.launch.automation, None);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let rimz_home = tmp.path().join("rimz-home");
+    let room = tmp.path().join("room");
+    std::fs::create_dir_all(&rimz_home).unwrap();
+    std::fs::create_dir_all(&room).unwrap();
+    let state = rimz::StatePaths::for_project_root_under(&room, &rimz_home).unwrap();
+    let wf_id = WorkflowRunId::parse("wf_0190b8172c0070008000000000000011").unwrap();
+    let run_paths = state.workflow_run(&wf_id);
+    std::fs::create_dir_all(&run_paths.home).unwrap();
+    let record = Record {
+        version: workflow_run::VERSION,
+        id: wf_id.clone(),
+        origin: Origin::Name("nightly".to_owned()),
+        checkout: room.clone(),
+        args: None,
+        engine: 1,
+        bounds: Bounds {
+            launches: 10,
+            steps: 100,
+            parallel: 4,
+            expires: None,
+        },
+        give_up: None,
+        skip_capacity: false,
+        launches: 0,
+        files: 0,
+        log: LogCursor::default(),
+        journal: 0,
+        covered: None,
+        open: Default::default(),
+        owed: Vec::new(),
+        ended: None,
+        created_at: jiff::Timestamp::UNIX_EPOCH,
+        starter: Starter::Hand,
+        parent_run: None,
+        depth: 2,
+        report: false,
+    };
+    std::fs::write(&run_paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    let cases: &[(&str, Option<&str>, Option<&str>)] = &[
+        ("outside-workflow", None, None),
+        ("step-command", Some(wf_id.as_str()), None),
+        ("step-agent", Some("not-a-run-id"), Some("claude")),
+        ("malformed-run-id", Some("not-a-run-id"), None),
+    ];
+    let mut failures = Vec::new();
+    for &(case, wf_run, agent_kind) in cases {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test_name, "--nocapture"])
+            .env(CASE_ENV, case)
+            .env(ROOM_ENV, &room)
+            .env("RIMZ_HOME", &rimz_home)
+            .env("HOME", tmp.path())
+            .env_remove("RIMZ_UNIT_TEST_RIMZ_HOME");
+        match wf_run {
+            Some(value) => {
+                cmd.env("RIMZ_WORKFLOW_RUN", value);
+            }
+            None => {
+                cmd.env_remove("RIMZ_WORKFLOW_RUN");
+            }
+        }
+        match agent_kind {
+            Some(value) => {
+                cmd.env("RIMZ_AGENT_KIND", value);
+            }
+            None => {
+                cmd.env_remove("RIMZ_AGENT_KIND");
+            }
+        }
+        let output = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success() || !stdout.contains("1 passed") {
+            failures.push(format!(
+                "{case}: status={} stdout={stdout} stderr={}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "fork automation failures:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
