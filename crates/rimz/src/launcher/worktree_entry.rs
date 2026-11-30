@@ -187,6 +187,12 @@ fn launch_fresh(name: &str, subject: &str, interaction: &mut dyn Interaction) ->
     )))
 }
 
+/// The two commands a work-in-progress refusal offers in place of the refused launch: the cohort
+/// resume, absent for a subagent profile, and the same launch with `--existing`.
+///
+/// Both are rebuilt from these arguments, never from the caller's argv, so a launch flag this
+/// signature does not take is absent from the suggestion. A flag added to `rimz agents` or
+/// `rimz teams` is passed here and carried, or left out on purpose with the reason beside it.
 #[allow(clippy::too_many_arguments)]
 pub fn relaunch_commands(
     name: &str,
