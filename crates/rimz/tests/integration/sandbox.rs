@@ -3358,6 +3358,7 @@ fn sandbox_unconfigured_unreadable_skills_keep_native_launch_behavior() {
             continue;
         }
         enable(&env);
+        let shell = write_fake_login_shell(&env, "skills-shell", &[]);
         let shim_dir = write_env_dump_shim(&env, "codex");
         std::fs::write(
             shim_dir.join("codex"),
@@ -3368,6 +3369,7 @@ fn sandbox_unconfigured_unreadable_skills_keep_native_launch_behavior() {
         let probe = env.store().paths().temp_unit_dir(None).join("skill-probe");
         env.rimz()
             .args(exec_args(&env, &request))
+            .env("SHELL", &shell)
             .env("PATH", path_with_front(&shim_dir))
             .assert_success_within_timeout("unconfigured native skill discovery");
         assert_eq!(std::fs::read_to_string(&probe).unwrap(), "ran");
@@ -3376,6 +3378,7 @@ fn sandbox_unconfigured_unreadable_skills_keep_native_launch_behavior() {
         let output = env
             .rimz()
             .args(exec_args(&env, &request))
+            .env("SHELL", &shell)
             .env("PATH", path_with_front(&shim_dir))
             .bounded_output()
             .unwrap();
@@ -3591,6 +3594,7 @@ printf consumed > /tmp/library-probe
     let request = ExecRequest::bare_launch(AgentKind::new_unchecked("codex"), Vec::new());
     env.rimz()
         .args(exec_args(&env, &request))
+        .env("SHELL", write_fake_login_shell(&env, "library-shell", &[]))
         .env("PATH", path_with_front(&shim_dir))
         .assert_success_within_timeout("library-only skill discovery");
     assert_eq!(
@@ -4522,6 +4526,10 @@ fn sandbox_symlinked_manual_skills_resolve_shared_modules() {
         request.skills = Some(vec![]);
         env.rimz()
             .args(exec_args(&env, &request))
+            .env(
+                "SHELL",
+                write_fake_login_shell(&env, "symlink-skills-shell", &[]),
+            )
             .env("PATH", path_with_front(&shim_dir))
             .env_remove("CLAUDE_CONFIG_DIR")
             .assert_success_within_timeout("symlinked skill shared module import");
@@ -4885,8 +4893,10 @@ test ! -e "$RIMZ_TEST_HOST_VAR_TMP_FILE"
     request.identity.name = Some("otter".to_owned());
     request.identity.params.parent_agent_id = Some("scout-launch".into());
     request.identity.params.parent_agent_kind = Some(AgentKind::new_unchecked("codex"));
+    let temp_unit_shell = write_fake_login_shell(&env, "temp-unit-shell", &[]);
     env.rimz()
         .args(exec_args(&env, &request))
+        .env("SHELL", &temp_unit_shell)
         .env("PATH", path_with_front(&shim_dir))
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
@@ -4908,6 +4918,7 @@ test ! -e "$RIMZ_TEST_HOST_VAR_TMP_FILE"
     request.identity.params.parent_agent_kind = None;
     env.rimz()
         .args(exec_args(&env, &request))
+        .env("SHELL", &temp_unit_shell)
         .env("PATH", path_with_front(&shim_dir))
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
@@ -6040,6 +6051,7 @@ fn sandboxed_run_timeout_stops_provider() {
     let mut child = env
         .rimz()
         .args(exec_args(&env, &request))
+        .env("SHELL", write_fake_login_shell(&env, "timeout-shell", &[]))
         .env("PATH", path_with_front(&shim_dir))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -6150,6 +6162,10 @@ impl ViewWriter {
         let mut wrapper = env
             .rimz()
             .args(exec_args(&env, &request))
+            .env(
+                "SHELL",
+                write_fake_login_shell(&env, "reset-writer-shell", &[]),
+            )
             .env("PATH", path_with_front(&shim_dir))
             .stdin(Stdio::null())
             .stdout(Stdio::null())

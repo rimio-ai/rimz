@@ -7,6 +7,7 @@ use portable_pty::CommandBuilder;
 use rimz::testkit::sandbox::{SandboxSpec, TestSandbox};
 use tempfile::TempDir;
 
+use super::env::LOGIN_PROFILE;
 use super::{CommandTimeoutExt, ScrubSessionEnvExt};
 
 /// The `config.kdl` every test-born Zellij server reads: stock behavior without
@@ -48,6 +49,7 @@ impl ZellijNamespace {
         std::fs::create_dir_all(&config_dir).expect("zellij config dir");
         std::fs::write(config_dir.join("config.kdl"), HERMETIC_CONFIG_KDL)
             .expect("zellij config.kdl");
+        std::fs::write(root_path.join(".profile"), LOGIN_PROFILE).expect("zellij login .profile");
         Self {
             sandbox,
             _root: root,
@@ -111,4 +113,16 @@ impl Default for ZellijNamespace {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[test]
+fn zellij_namespace_seeds_login_profile_in_home() {
+    let namespace = ZellijNamespace::new();
+    let profile = namespace.path().join(".profile");
+    assert_eq!(
+        std::fs::read_to_string(&profile).ok().as_deref(),
+        Some("PATH=/nonexistent/rimz-test-login-path\n"),
+        "ZellijNamespace::new must seed the login profile in {}",
+        profile.display(),
+    );
 }

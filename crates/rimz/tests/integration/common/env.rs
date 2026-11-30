@@ -22,6 +22,13 @@ const DIAG_TAIL_RECORDS: usize = 20;
 
 const RIMZ_HOME_DIR: &str = "rimz-home";
 
+/// Seeded into every fixture home (and `runtime_root` / `ZellijNamespace`, which
+/// `ZellijBackend::with_runtime_dir` pins as `HOME`) so a real `/bin/sh` login
+/// shell resets `PATH` to a missing path on every host, matching CI's login-profile
+/// reset without exposing provider CLIs installed in system directories.
+/// `xtask/src/sandbox.rs` writes the same line for the test-process HOME.
+pub(super) const LOGIN_PROFILE: &str = "PATH=/nonexistent/rimz-test-login-path\n";
+
 /// Keeps a panicking fixture's roots for a flake hunt to read.
 const KEEP_FAILED_ENV: &str = "RIMZ_TEST_KEEP_FAILED";
 const KEPT_PREFIX: &str = "rimz-test-kept-";
@@ -190,6 +197,10 @@ impl Env {
             HERMETIC_CONFIG_KDL,
         )
         .expect("write test Zellij config");
+        for root in [&env.home_root, &env.runtime_root] {
+            std::fs::write(root.join(".profile"), LOGIN_PROFILE)
+                .unwrap_or_else(|err| panic!("write login profile in {}: {err}", root.display()));
+        }
         // Pre-create the heartbeat dir so sidebar writes never race the store creating it.
         std::fs::create_dir_all(env.heartbeat_dir()).expect("mkdir heartbeat");
         env
@@ -942,4 +953,25 @@ fn rimz_command_pins_the_codex_app_server_to_a_missing_binary() {
         .flatten()
         .expect("RIMZ_CODEX_BIN missing from Env::rimz");
     assert!(!codex.exists(), "{} exists", codex.display());
+}
+
+#[test]
+fn env_seeds_login_profile_in_home_and_runtime_roots() {
+    let env = Env::new();
+    let actual = [
+        (
+            "home_root",
+            std::fs::read_to_string(env.home_root.join(".profile")).ok(),
+        ),
+        (
+            "runtime_root",
+            std::fs::read_to_string(env.runtime_root.join(".profile")).ok(),
+        ),
+    ];
+    let expected = Some("PATH=/nonexistent/rimz-test-login-path\n".to_owned());
+    assert_eq!(
+        actual,
+        [("home_root", expected.clone()), ("runtime_root", expected)],
+        "Env::new must seed the login profile in home_root and runtime_root",
+    );
 }

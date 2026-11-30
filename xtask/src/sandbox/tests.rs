@@ -169,24 +169,28 @@ fn only_a_test_sandbox_exports_unit_test_roots_and_its_runs_keep_them() {
 }
 
 #[test]
-fn only_a_test_sandbox_pins_tmux_default_shell_in_home() {
+fn only_a_test_sandbox_writes_tmux_default_shell_and_login_profile_in_home() {
     let workspace = TempDir::new().unwrap();
     let sandbox = HostSandbox::for_tests(workspace.path()).unwrap();
-    let tmux_conf = sandbox.env["HOME"].join(".tmux.conf");
-    assert_eq!(
-        std::fs::read_to_string(&tmux_conf).ok().as_deref(),
-        Some("set -g default-shell /bin/sh\n"),
-        "test sandbox must pin tmux default-shell in {}",
-        tmux_conf.display(),
-    );
-
     let manual = HostSandbox::for_manual_command().unwrap();
-    let manual_tmux_conf = manual.env["HOME"].join(".tmux.conf");
-    assert!(
-        !manual_tmux_conf.exists(),
-        "manual sandbox must not write {}",
-        manual_tmux_conf.display(),
-    );
+    for (file, expected) in [
+        (".tmux.conf", "set -g default-shell /bin/sh\n"),
+        (".profile", "PATH=/nonexistent/rimz-test-login-path\n"),
+    ] {
+        let path = sandbox.env["HOME"].join(file);
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some(expected),
+            "test sandbox must write {file} in {}",
+            path.display(),
+        );
+        let manual_path = manual.env["HOME"].join(file);
+        assert!(
+            !manual_path.exists(),
+            "manual sandbox must not write {}",
+            manual_path.display(),
+        );
+    }
 }
 
 #[test]

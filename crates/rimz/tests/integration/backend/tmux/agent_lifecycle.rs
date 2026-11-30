@@ -502,8 +502,10 @@ fn in_place_profile_launch_names_the_tab_instead_of_the_wrapper() {
                 },
             )
             .expect("pending status rename");
+        let launch_path = format!("PATH={}", path_with_front(&agent_bin));
         let launch = shlex::try_join([
             "/usr/bin/env",
+            launch_path.as_str(),
             "SHELL=/definitely/not/a/shell",
             env.rimz_bin().to_str().expect("binary path"),
             "--mux",
