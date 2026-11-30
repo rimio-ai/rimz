@@ -42,8 +42,8 @@ const DEPTH: usize = 8;
 
 /// The per-body names bound in every module of a body via its engine-made bindings module.
 const PER_BODY: &[&str] = &[
-    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "cases", "file", "phase",
-    "args",
+    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "cases", "file", "brief",
+    "phase", "args",
 ];
 
 /// Internal specifier for a body's engine-made bindings module.
@@ -80,10 +80,12 @@ struct State {
     halt: Option<Failure>,
     /// Rejected promises nothing handles yet, with their reasons, in the order they were rejected.
     unhandled: Vec<(Persistent<JsValue<'static>>, Persistent<JsValue<'static>>)>,
-    /// Prelude helpers: failure error maker, per-body `cases` maker, promise link, default-export
-    /// runners.
+    /// Prelude helpers: failure error maker, per-body `cases` and `brief` makers, `shell.json`
+    /// parser wrapper, promise link, default-export runners.
     fail: Option<Persistent<Function<'static>>>,
     cases_of: Option<Persistent<Function<'static>>>,
+    brief_of: Option<Persistent<Function<'static>>>,
+    shell_json: Option<Persistent<Function<'static>>>,
     link: Option<Persistent<Function<'static>>>,
     invoke: Option<Persistent<Function<'static>>>,
     after_eval: Option<Persistent<Function<'static>>>,
@@ -570,6 +572,8 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
             (
                 state.fail.take(),
                 state.cases_of.take(),
+                state.brief_of.take(),
+                state.shell_json.take(),
                 state.link.take(),
                 state.invoke.take(),
                 state.after_eval.take(),
@@ -1408,7 +1412,8 @@ fn resolve_relative(importing_rel: &str, specifier: &str) -> Result<String, Reso
 }
 
 /// The true globals shared by every body in the context: `ms`, `reads`, `log`, and the prelude's
-/// `pipeline` and `parallel` (plus its determinism guards). Per-body names stay off `globalThis`.
+/// `pipeline`, `parallel`, and `describe` (plus its determinism guards). Per-body names stay off
+/// `globalThis`.
 fn install<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
@@ -1445,6 +1450,8 @@ fn install<'js>(
     let mut state = state.borrow_mut();
     state.fail = Some(Persistent::save(ctx, made.get::<_, Function>("fail")?));
     state.cases_of = Some(Persistent::save(ctx, made.get::<_, Function>("casesOf")?));
+    state.brief_of = Some(Persistent::save(ctx, made.get::<_, Function>("briefOf")?));
+    state.shell_json = Some(Persistent::save(ctx, made.get::<_, Function>("shellJson")?));
     state.link = Some(Persistent::save(ctx, made.get::<_, Function>("link")?));
     state.invoke = Some(Persistent::save(ctx, made.get::<_, Function>("invoke")?));
     state.after_eval = Some(Persistent::save(ctx, made.get::<_, Function>("afterEval")?));
@@ -1452,7 +1459,7 @@ fn install<'js>(
 }
 
 /// The per-body bindings object exported by one body's engine-made bindings module: the seven
-/// blocks, `cases`, `file`, `phase`, and `args`.
+/// blocks (with `shell.json`), `cases`, `file`, `brief`, `phase`, and `args`.
 fn body_bindings<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
@@ -1463,19 +1470,41 @@ fn body_bindings<'js>(
 ) -> rquickjs::Result<Object<'js>> {
     let bindings = Object::new(ctx.clone())?;
     for (name, function) in blocks(ctx, state, heap, parent)? {
+        if name == BlockName::Shell.as_str() {
+            let json = {
+                let (state, heap) = (Rc::clone(state), Rc::clone(heap));
+                Function::new(
+                    ctx.clone(),
+                    move |ctx: Ctx<'js>, object: Opt<JsValue<'js>>| {
+                        call_shell_json(&ctx, &state, &heap, object.0, parent)
+                    },
+                )?
+            };
+            function
+                .as_object()
+                .ok_or(rquickjs::Error::Unknown)?
+                .set("json", json)?;
+        }
         bindings.set(name, function)?;
     }
-    let cases_of = state
-        .borrow()
-        .cases_of
-        .clone()
-        .ok_or(rquickjs::Error::Unknown)?;
+    let (cases_of, brief_of) = {
+        let held = state.borrow();
+        (
+            held.cases_of.clone().ok_or(rquickjs::Error::Unknown)?,
+            held.brief_of.clone().ok_or(rquickjs::Error::Unknown)?,
+        )
+    };
     let cases = cases_of.restore(ctx)?.call::<_, Function>((
         bindings.get::<_, JsValue>("watch")?,
         bindings.get::<_, JsValue>("now")?,
     ))?;
     bindings.set("cases", cases)?;
-    bindings.set("file", file(ctx, dir)?)?;
+    let read = file(ctx, dir)?;
+    let brief = brief_of
+        .restore(ctx)?
+        .call::<_, Function>((read.clone(),))?;
+    bindings.set("file", read)?;
+    bindings.set("brief", brief)?;
     bindings.set("phase", phase(ctx, state, heap, parent)?)?;
     bindings.set("args", json_value(ctx, args)?)?;
     Ok(bindings)
@@ -1570,6 +1599,40 @@ fn call<'js, B: Block>(
     object: Option<JsValue<'js>>,
     parent: Option<u64>,
 ) -> rquickjs::Result<Promise<'js>> {
+    Ok(call_numbered::<B>(ctx, state, heap, object, parent)?.0)
+}
+
+/// `shell.json(object)`: makes the `shell` call and parses its stdout as one JSON value when it
+/// resolves, failing with a `shell` `Failure` of cause `invalid` at the call's step number when
+/// stdout does not parse.
+fn call_shell_json<'js>(
+    ctx: &Ctx<'js>,
+    state: &Rc<RefCell<State>>,
+    heap: &Rc<Heap>,
+    object: Option<JsValue<'js>>,
+    parent: Option<u64>,
+) -> rquickjs::Result<Promise<'js>> {
+    let (promise, number) = call_numbered::<Shell>(ctx, state, heap, object, parent)?;
+    let Some(step) = number else {
+        return Ok(promise);
+    };
+    let shell_json = state
+        .borrow()
+        .shell_json
+        .clone()
+        .ok_or(rquickjs::Error::Unknown)?;
+    shell_json
+        .restore(ctx)?
+        .call::<_, Promise<'js>>((promise, step))
+}
+
+fn call_numbered<'js, B: Block>(
+    ctx: &Ctx<'js>,
+    state: &Rc<RefCell<State>>,
+    heap: &Rc<Heap>,
+    object: Option<JsValue<'js>>,
+    parent: Option<u64>,
+) -> rquickjs::Result<(Promise<'js>, Option<u64>)> {
     let (promise, resolve, reject) = ctx.promise()?;
     let object = match object {
         Some(_) if B::BARE => Err(format!(
@@ -1597,12 +1660,12 @@ fn call<'js, B: Block>(
             ..pass_failure(Cause::Invalid, refusal.unwrap_or_default(), None)
         };
         reject.call::<_, ()>((failure_error(ctx, state, &failure)?,))?;
-        return Ok(promise);
+        return Ok((promise, None));
     };
     let digest = digest(B::NAME, &object);
     let mut held = state.borrow_mut();
     if parent.is_some_and(|parent| !held.open.contains_key(&parent)) {
-        return Ok(promise);
+        return Ok((promise, None));
     }
     let number = held.calls.len() as u64 + 1;
     if let Some(cap) = held.steps
@@ -1613,7 +1676,7 @@ fn call<'js, B: Block>(
                 format!("the script would make call {number}, past the run's step cap of {cap}");
             held.halt = Some(pass_failure(Cause::Steps, reason, Some(number)));
         }
-        return Ok(promise);
+        return Ok((promise, None));
     }
     if held.halt.is_none()
         && let Some((logged, logged_digest)) = held.expected.get(&number)
@@ -1654,7 +1717,7 @@ fn call<'js, B: Block>(
     if B::NAME == BlockName::Workflow {
         start_called(ctx, state, heap, number)?;
     }
-    Ok(promise)
+    Ok((promise, Some(number)))
 }
 
 /// Start the body of `workflow` call `number` at once, its calls numbered in the caller's run,

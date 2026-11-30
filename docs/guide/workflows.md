@@ -21,7 +21,9 @@ export default async function () {
 }
 ```
 
-Any file inside the workflow directory can import sibling or subfolder helpers with static relative `import` statements (`./` or `../`). Helpers reach the same globals as `workflow.js` (`agent`, `team`, `shell`, `watch`, `workflow`, `schedule`, `now`, `cases`, `file`, `phase`, `args`, `pipeline`, `parallel`, `ms`, `reads`, and `log`). Imports that leave the workflow directory, bare package specifiers, and dynamic `import()` are refused.
+Any file inside the workflow directory can import sibling or subfolder helpers with static relative `import` statements (`./` or `../`). Helpers reach the same globals as `workflow.js` (`agent`, `team`, `shell` with `shell.json`, `watch`, `workflow`, `schedule`, `now`, `cases`, `file`, `brief`, `phase`, `args`, `pipeline`, `parallel`, `ms`, `reads`, `log`, and `describe`). Imports that leave the workflow directory, bare package specifiers, and dynamic `import()` are refused.
+
+Three built-in helpers cut the boilerplate repeated across workflow scripts. `brief(path, data)` reads a prompt file from the workflow directory as `file(path)` does and appends `data` as indented JSON (`file(path) + '\n\n' + JSON.stringify(data, null, 2)`), or returns `file(path)` alone when `data` is omitted. `shell.json(object)` makes the same `shell` call (same command, digest, and answer log entry) and parses the stdout the result carries (the last 64 KiB of stdout) as one JSON value, failing the call with cause `invalid` and the log path when that text is not one JSON value. `describe(failure)` returns a plain object of a failure's own enumerable fields without `stdout` while keeping `output` and filling `reason` from `message` when absent, so a prompt or log carries the failure without dumping command output (non-objects, including `null`, become `{ reason: String(failure) }`).
 
 ## Check a workflow before you run it
 

@@ -56,8 +56,7 @@ export const meta = {
 class Stop extends Error {}
 
 // A brief: a prompt file, and as JSON under it the run's arguments and the values it needs.
-const brief = (path, data) =>
-  file(path + '.md') + '\n\n' + JSON.stringify({ args, ...data }, null, 2)
+const promptFor = (path, data) => brief(path + '.md', { args, ...data })
 // What an agent is told of a failure: a block's failure carries its own fields (a command's
 // log path stands for its output), and any other error its message.
 const told = failure => ({
@@ -69,7 +68,7 @@ const ralph = async (entry, input, timeout = '10m') => JSON.parse(
 
 // A judge: an agent that answers one of the words it is given. Its prompt sits under checks/.
 const judge = (name, words, data, timeout = '2h') => agent({
-  profile: 'judge', stay: false, timeout, prompt: brief('checks/' + name, data),
+  profile: 'judge', stay: false, timeout, prompt: promptFor('checks/' + name, data),
   schema: { type: 'object', required: ['outcome'], properties: { outcome: { enum: words } } } })
 
 // What a worker hands in: done, or blocked with its question. A timed-out or dead attempt is
@@ -78,7 +77,7 @@ const CLAIM = { type: 'object', required: ['outcome'],
                 properties: { outcome: { enum: ['done', 'blocked'] },
                               question: { type: 'string' } } }
 const worker = (name, timeout, data, profile = 'opus') =>
-  agent({ profile, stay: false, timeout, schema: CLAIM, prompt: brief('prompts/' + name, data) })
+  agent({ profile, stay: false, timeout, schema: CLAIM, prompt: promptFor('prompts/' + name, data) })
     .catch(failure => failure)
 
 // Four attempts at one piece of work: a plan item, or a review's fixes. Each attempt reads why
@@ -241,14 +240,14 @@ export default async function () {
     ending = { outcome: 'complete' }
   } catch (failure) {
     if (!(failure instanceof Stop)) {
-      await agent({ profile: 'ralph', prompt: brief('prompts/break', { failure: told(failure) }) })
+      await agent({ profile: 'ralph', prompt: promptFor('prompts/break', { failure: told(failure) }) })
         .catch(() => undefined)
       throw failure
     }
     ending = { outcome: 'stopped', reason: failure.message }
   }
   await agent({ profile: 'opus', stay: false, timeout: '2h',
-                prompt: brief('prompts/report', { ending }) })
+                prompt: promptFor('prompts/report', { ending }) })
   if (ending.outcome === 'stopped') throw new Error(ending.reason)
   return ending
 }

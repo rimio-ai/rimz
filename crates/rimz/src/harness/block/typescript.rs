@@ -24,6 +24,13 @@ declare const args: any;
 declare function file(path: string): string;
 
 /**
+ * Reads `path` from the workflow's directory as `file` does, and appends `data` as indented JSON
+ * (`file(path) + '\\n\\n' + JSON.stringify(data, null, 2)`), or returns `file(path)` alone when
+ * `data` is `undefined`. Throws when `data` is given and `JSON.stringify` yields no text.
+ */
+declare function brief(path: string, data?: unknown): string;
+
+/**
  * Runs every item through the stages in turn and gives one result per item, in the order of
  * the items. A stage is called with the result of the stage before it (the item itself, for the
  * first stage), the item, and its index. Waits for every lane to settle, then throws the first
@@ -65,6 +72,13 @@ declare function phase(title: string): void;
 declare function log(message: string): void;
 
 /**
+ * Returns a plain object of `failure`'s own enumerable fields without `stdout` (`output` kept),
+ * filling `reason` from `message` when absent. Non-objects, `null` included, give
+ * `{ reason: String(failure) }`. It makes no call.
+ */
+declare function describe(failure: unknown): Record<string, unknown>;
+
+/**
  * Watches until a case of `list` wins, and gives its `outcome` with the readings of the look it
  * won on. The first case in order whose `when` reads true wins. A case with no `outcome` waits:
  * while it reads true, no case after it wins. A case with `for` wins once that long passes
@@ -97,9 +111,9 @@ interface CasesResult {
 }
 ";
 
-/// The declarations of every global a workflow script reaches: `args`, `file`, `pipeline`,
-/// `parallel`, `ms`, `reads`, `phase`, `log`, `cases`, the seven blocks with their objects and
-/// results, and the failure a call throws.
+/// The declarations of every global a workflow script reaches: `args`, `file`, `brief`,
+/// `pipeline`, `parallel`, `ms`, `reads`, `phase`, `log`, `describe`, `cases`, the seven blocks
+/// (with `shell.json`) and their objects and results, and the failure a call throws.
 pub fn typescript() -> String {
     let mut out = String::from(GLOBALS);
     declare_block::<Agent>(&mut out);
@@ -158,6 +172,19 @@ fn declare_block<B: Block>(out: &mut String) {
     out.push_str(&format!(
         "declare function {name}(block: {object}): Promise<{result}>;\n"
     ));
+    if B::NAME == BlockName::Shell {
+        out.push_str(
+            "declare namespace shell {\n\
+             \x20 /**\n\
+             \x20  * Runs the same `shell` call (same object, digest, and answer line) and parses the whole of\n\
+             \x20  * the stdout the result carries as one JSON value. A command result keeps the last 64 KiB\n\
+             \x20  * of stdout; stdout that is not one JSON value fails with a `shell` `Failure` of cause\n\
+             \x20  * `invalid` carrying the parser message and log path.\n\
+             \x20  */\n\
+             \x20 function json(block: Shell): Promise<any>;\n\
+             }\n",
+        );
+    }
     out.push('\n');
     interface(out, &object, &object_schema, "");
     if result != "any" {
