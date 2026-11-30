@@ -563,6 +563,8 @@ upward-dependencies = [
 # and spent-login silence across subagent projection, parent notices, and wait classification (+3).
 # agents::state::StallInterruptMark carries the per-turn stall-interrupt mark across the fold,
 # delivery premises, and helper recheck (+1).
+# HookCapability::waits_for_hook_reply moves the feed receipt-wait rule onto the adapter seam (+1,
+# offset by removing HookCapability::decode_hook_in -1).
 surface-budget = 1442
 
 [[module]]

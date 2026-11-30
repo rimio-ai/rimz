@@ -321,6 +321,12 @@ pub trait HookCapability: CoreCapability {
         true
     }
 
+    /// Whether `rimz hooks feed` waits for the drainer's reply receipt on `event_name` instead of
+    /// nudging and printing the payload-only reply immediately.
+    fn waits_for_hook_reply(&self, _event_name: &str) -> bool {
+        false
+    }
+
     /// The payload-only decision reply, without lifecycle decode or provider reads.
     fn payload_hook_reply(&self, _event_name: &str, _payload: &Value) -> HookReply {
         HookReply::Silent

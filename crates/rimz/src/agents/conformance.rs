@@ -183,6 +183,10 @@ fn prompt_context_capability_agrees_with_native_reply_support() {
             if adapter.attach_prompt_context(&mut decoded, "prompt context") {
                 attached = true;
                 assert!(supported, "{kind}");
+                assert!(
+                    adapter.waits_for_hook_reply(sample.event_name),
+                    "{kind}: prompt context reply requires the feed to wait for the drainer"
+                );
                 let super::HookReply::Json(reply) = decoded.reply() else {
                     panic!("{kind}: prompt context needs a JSON reply");
                 };
@@ -203,10 +207,21 @@ fn prompt_context_capability_agrees_with_native_reply_support() {
                 );
             } else {
                 assert_eq!(decoded.reply(), &before, "{kind}");
+                assert_eq!(
+                    adapter.waits_for_hook_reply(sample.event_name),
+                    kind == "antigravity",
+                    "{kind}: unexpected receipt wait on {}",
+                    sample.event_name
+                );
             }
         }
         assert_eq!(attached, supported, "{kind}");
     }
+    assert!(
+        super::find_definition("agy")
+            .unwrap()
+            .waits_for_hook_reply("Stop")
+    );
 }
 
 fn message_keys_of(kind: &str) -> super::MessageKeys {

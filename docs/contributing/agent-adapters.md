@@ -183,11 +183,11 @@ Done means: `cargo xtask gate` is green (format, invariants, docs-links, lint, f
 - [ ] `payloads.rs` typed wire · `spend.rs` · `account.rs` (± `oauth_usage.rs`) · install surface
 - [ ] Private module in `adapters/mod.rs`, one composed entry in `registry::BUILTINS`
 - [ ] Curated art for the kind in `crates/rimz/src/agents/emblems.toml` · its logo in `crates/rimz/logos/<kind>.svg` on a transparent ground, marks without colors of their own drawn in `currentColor`, its source and license recorded in that directory's README, and an entry in `SHIPPED_LOGOS` in `crates/rimz/src/agents/emblems.rs`
-- [ ] `decode_hook` · typed canonical facts · explicit `HookReply` · complete classification corpus
+- [ ] `decode_hook` · typed canonical facts · explicit `HookReply` · `waits_for_hook_reply` when the adapter answers from the drainer · complete classification corpus
 - [ ] One managed integration covering install / preview / uninstall / `hooks_installed` · machine and login-home refusals through `install_blocker` · provider paths checked under the tmux-pinned and inherited pane env
 - [ ] Complete `wiring_input_paths` for detection, managed disabled/trust checks, and default models · optional pure `untracked_mode_fix` only for proven command-line gaps, with action-first fix text
 - [ ] `permission_args` · `render_preset` · `resume_command` · `compact_command` with verified instruction support · launch prompt style proven live
-- [ ] Spend changes to existing transcripts bump `SPENDING_CACHE_VERSION` · shared pins moved in the same commit: the conformance preset snapshot, `permission_mode_table_matches_the_declared_arguments`, the `builtin_config_homes_*` cases, the coverage matrices, integration hook counts, the provider-name lists in `xtask/src/invariants.rs`, `PROVIDER_HOME_ENV` in `xtask/src/sandbox.rs`, and the prompt-context reply-wait kinds in `crates/rimz/src/cli/hooks.rs::run_feed_inner` when the adapter answers with context
+- [ ] Spend changes to existing transcripts bump `SPENDING_CACHE_VERSION` · shared pins moved in the same commit: the conformance preset snapshot, `permission_mode_table_matches_the_declared_arguments`, the `builtin_config_homes_*` cases, the coverage matrices, integration hook counts, the provider-name lists in `xtask/src/invariants.rs`, and `PROVIDER_HOME_ENV` in `xtask/src/sandbox.rs`
 - [ ] `launch_reminders` coverage declared from `append_system_text_channel`
 - [ ] Context source(s): tail parse, `observe_context` transport, or payload-stamped gauge
 - [ ] `probe_account` · `spending_sources` + `parse_spend` · positive-cost conformance fixture

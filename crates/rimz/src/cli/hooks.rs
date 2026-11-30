@@ -1162,9 +1162,7 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         let lock = SharedAppendLock::acquire(&store.paths().hook_ingress_lock)?;
         ingress::append(store.paths(), &frame, &lock)?
     };
-    if source == "antigravity"
-        || (matches!(source.as_str(), "claude" | "codex") && event_name == "UserPromptSubmit")
-    {
+    if agent.waits_for_hook_reply(&event_name) {
         let receipt = match sandbox_connection {
             Some(connection) => connection.reply(through, frame.event_id, reply_wait()),
             None => hook_drain::drain_through(&store, through, Some(frame.event_id), reply_wait()),
