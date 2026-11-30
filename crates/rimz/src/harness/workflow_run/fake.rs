@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use super::room::{Admit, Ending, Launched, Look, Pin, Room, Seen};
+use super::room::{Admit, Ending, Launched, Look, Pin, Room, Seen, StepFacts};
 use crate::harness::block::BlockName;
 use crate::ids::WorkflowRunId;
-use crate::store::workflow_run::Process;
+use crate::store::workflow_run::{Process, StepAgent, StepSeat, TimeoutSnapshot};
 
 /// Fake processes are numbered from here, past any real process id.
 pub(super) const FAKE_PID: u32 = 10_000_000;
@@ -57,6 +57,10 @@ struct Inner {
     lingering: BTreeSet<u32>,
     launches: Vec<Launch>,
     boards: BTreeMap<(u64, u32), String>,
+    board_stages: BTreeMap<(u64, u32), String>,
+    agent_facts: BTreeMap<(u64, u32), StepAgent>,
+    seats: BTreeMap<(u64, u32), Vec<StepSeat>>,
+    timeout_snapshots: BTreeMap<(u64, u32), TimeoutSnapshot>,
     admit: Admit,
     admits: BTreeMap<String, Admit>,
     admit_owners: Vec<(String, Option<String>)>,
@@ -94,6 +98,10 @@ impl Fake {
                 lingering: BTreeSet::new(),
                 launches: Vec::new(),
                 boards: BTreeMap::new(),
+                board_stages: BTreeMap::new(),
+                agent_facts: BTreeMap::new(),
+                seats: BTreeMap::new(),
+                timeout_snapshots: BTreeMap::new(),
                 admit: Admit::Go,
                 admits: BTreeMap::new(),
                 admit_owners: Vec::new(),
@@ -331,10 +339,36 @@ impl Fake {
     }
 
     pub fn board_done(&self, step: u64, attempt: u32, message: &str) {
+        let mut inner = self.inner.borrow_mut();
+        inner.boards.insert((step, attempt), message.to_owned());
+        inner
+            .board_stages
+            .insert((step, attempt), "Done".to_owned());
+    }
+
+    pub fn set_board_stage(&self, step: u64, attempt: u32, stage: &str) {
         self.inner
             .borrow_mut()
-            .boards
-            .insert((step, attempt), message.to_owned());
+            .board_stages
+            .insert((step, attempt), stage.to_owned());
+    }
+
+    pub fn set_agent_facts(&self, step: u64, attempt: u32, agent: StepAgent) {
+        self.inner
+            .borrow_mut()
+            .agent_facts
+            .insert((step, attempt), agent);
+    }
+
+    pub fn set_seats(&self, step: u64, attempt: u32, seats: Vec<StepSeat>) {
+        self.inner.borrow_mut().seats.insert((step, attempt), seats);
+    }
+
+    pub fn set_timeout_snapshot(&self, step: u64, attempt: u32, snapshot: TimeoutSnapshot) {
+        self.inner
+            .borrow_mut()
+            .timeout_snapshots
+            .insert((step, attempt), snapshot);
     }
 
     pub fn take_hosts(&self) -> Vec<(Pin, Process)> {
@@ -512,16 +546,21 @@ impl Room for Fake {
                 Some(answer @ Launched::Refused(_)) => answer,
                 answer => {
                     let seats = if block == BlockName::Team { 2 } else { 1 };
+                    let start = inner.launches.len();
                     let mut ids = Vec::new();
-                    for _ in 0..seats {
+                    for seat in 0..seats {
                         let id = format!("L{}", inner.launches.len() + 1);
-                        let handle = (block == BlockName::Agent).then(|| {
-                            object
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("agent")
-                                .to_owned()
-                        });
+                        let handle = match block {
+                            BlockName::Agent => Some(
+                                object
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("agent")
+                                    .to_owned(),
+                            ),
+                            BlockName::Team if seat == 0 => Some("leader".to_owned()),
+                            _ => None,
+                        };
                         inner.launches.push(Launch {
                             pin: pin.clone(),
                             id: id.clone(),
@@ -536,10 +575,9 @@ impl Room for Fake {
                         });
                         ids.push(id);
                     }
-                    let handle = inner
-                        .launches
-                        .last()
-                        .and_then(|launch| launch.handle.clone());
+                    let handle = inner.launches[start..]
+                        .iter()
+                        .find_map(|launch| launch.handle.clone());
                     answer.unwrap_or(Launched::Started {
                         launches: ids,
                         handle,
@@ -584,6 +622,81 @@ impl Room for Fake {
             .boards
             .get(&(pin.step, pin.attempt))
             .cloned()
+    }
+
+    fn step_facts(&self, block: BlockName, pin: &Pin, timeout: bool) -> StepFacts {
+        self.at("step_facts", false);
+        let inner = self.inner.borrow();
+        let key = (pin.step, pin.attempt);
+        let mine: Vec<&Launch> = inner
+            .launches
+            .iter()
+            .filter(|launch| launch.pin == *pin)
+            .collect();
+        let agent = inner.agent_facts.get(&key).cloned().or_else(|| {
+            let leader = mine.first()?;
+            Some(StepAgent {
+                handle: leader.handle.clone(),
+                provider: "fake".to_owned(),
+                session: Some(format!("sess-{}", leader.id)),
+                run: Some(leader.id.clone()),
+                transcript: Some(format!("/tmp/{}.jsonl", leader.id)),
+            })
+        });
+        let seats = if block == BlockName::Team {
+            inner.seats.get(&key).cloned().unwrap_or_else(|| {
+                mine.iter()
+                    .enumerate()
+                    .map(|(index, seat)| StepSeat {
+                        handle: seat.handle.clone(),
+                        name: seat.handle.clone(),
+                        role: Some(if index == 0 {
+                            "leader".to_owned()
+                        } else {
+                            format!("seat-{index}")
+                        }),
+                        leader: index == 0,
+                        provider: "fake".to_owned(),
+                        session: Some(format!("sess-{}", seat.id)),
+                        run: (index == 0).then(|| seat.id.clone()),
+                    })
+                    .collect()
+            })
+        } else {
+            Vec::new()
+        };
+        let board = if block == BlockName::Team {
+            inner.board_stages.get(&key).cloned()
+        } else {
+            None
+        };
+        let at_timeout = if timeout {
+            if let Some(snapshot) = inner.timeout_snapshots.get(&key) {
+                Some(snapshot.clone())
+            } else if mine.is_empty() {
+                Some(TimeoutSnapshot::not_registered())
+            } else {
+                Some(TimeoutSnapshot {
+                    agent: crate::store::workflow_run::TimeoutAgent {
+                        handle: None,
+                        provider: None,
+                        state: crate::store::workflow_run::TimeoutAgentState::Unknown,
+                        since: None,
+                        last_activity: None,
+                        ask: None,
+                    },
+                    children: Vec::new(),
+                })
+            }
+        } else {
+            None
+        };
+        StepFacts {
+            agent,
+            seats,
+            board,
+            at_timeout,
+        }
     }
 
     fn stop_launches(&self, launches: &[String]) -> anyhow::Result<()> {

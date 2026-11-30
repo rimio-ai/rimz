@@ -1,8 +1,9 @@
 //! The record of a run of a workflow script and the files beside it, at
 //! `owned/workflow-runs/<id>/`: `record.json`, the only truth; `answers.<generation>.jsonl`, the
-//! answer log; `journal.jsonl`, evidence nothing routes on; `files/<generation>/`, the sealed
-//! copies of the scripts the run reads; `steps/<number>/`, a command step's directory; and
-//! `results/`, the results too large for a line.
+//! answer log; `calls.<generation>.jsonl`, the display call log of closed `workflow` calls;
+//! `journal.jsonl`, evidence nothing routes on; `files/<generation>/`, the sealed copies of the
+//! scripts the run reads; `steps/<number>/`, a command step's directory; and `results/`, the
+//! results and inputs too large for a line.
 //!
 //! The record holds the length of the log and of the journal, so a line past it does not count:
 //! [`commit`] is the one writer of all three, under the workspace lock, and cuts a file back to the
@@ -169,7 +170,25 @@ impl Starter {
     }
 }
 
+/// How many times a step is started in one files generation before its work gone with no ending
+/// fails it `died`.
+pub const STARTS: u32 = 3;
+
+/// The attempt a step opens at under files generation `files`. Each generation's steps open past
+/// the last attempt the generation before could start, so a pin names one attempt for the run's
+/// life and a resume never reads a launch of an earlier copy as its own.
+pub const fn first_attempt(files: u32) -> u32 {
+    files.saturating_sub(1).saturating_mul(STARTS)
+}
+
 impl Record {
+    /// Starts made on `step` in this run's current files generation, or `None` for a block that
+    /// never starts work (`watch`, `sleep`, `workflow`, `schedule`, `now`).
+    pub fn step_attempts(&self, step: &OpenStep) -> Option<u32> {
+        matches!(step.block.as_str(), "agent" | "team" | "shell")
+            .then(|| step.attempt.saturating_sub(first_attempt(self.files)))
+    }
+
     /// The run's state word: `running` until it ends, then `done`, `failed`, or `canceled`.
     pub fn state(&self) -> &'static str {
         match self.ended.as_ref().map(|ended| &ended.ending) {
@@ -283,7 +302,7 @@ impl<'a> StepAgents<'a> {
 
     /// The agent of `launch`: a supervised run's, or a team seat's.
     pub fn agent(&self, launch: &str) -> Option<&'a crate::agents::AgentState> {
-        if launch.starts_with("seat:") {
+        if is_seat_launch(launch) {
             return self
                 .agents
                 .iter()
@@ -302,15 +321,24 @@ impl<'a> StepAgents<'a> {
 
     /// Whether the agent of `launch` asks or awaits the user.
     pub fn asking(&self, launch: &str) -> bool {
-        self.agent(launch)
-            .is_some_and(|agent| agent.status == crate::agents::AgentStatus::Waiting)
+        self.agent(launch).is_some_and(|agent| {
+            agent.ended_at.is_none() && agent.status == crate::agents::AgentStatus::Waiting
+        })
     }
 }
+
+const SEAT_LAUNCH_PREFIX: &str = "seat:";
 
 /// A team seat's launch as a team step's launches name it: a seat other than its team's leader
 /// carries no supervised run.
 pub fn seat_launch(seat: &crate::agents::AgentState) -> String {
-    format!("seat:{}:{}", seat.kind, seat.launch_key())
+    format!("{SEAT_LAUNCH_PREFIX}{}:{}", seat.kind, seat.launch_key())
+}
+
+/// Whether `launch` encodes a non-leader team seat (produced by [`seat_launch`]) rather than a
+/// supervised run id.
+pub fn is_seat_launch(launch: &str) -> bool {
+    launch.starts_with(SEAT_LAUNCH_PREFIX)
 }
 
 /// The first open agent or team step of `record` that waits on the user: one whose launch
@@ -352,6 +380,9 @@ pub struct Bounds {
     pub steps: u64,
     /// How many of the run's agent and team steps may hold a launch at once.
     pub parallel: u32,
+    /// The run's timeout duration as given at start or resume (e.g. `"3h"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
     /// When the run fails `timeout`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<Timestamp>,
@@ -394,6 +425,9 @@ pub struct Record {
     /// The generation of the sealed copies.
     pub files: u32,
     pub log: LogCursor,
+    /// The display call log's length in bytes (`calls.<log.generation>.jsonl`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub display_log: u64,
     /// The journal's length in bytes.
     pub journal: u64,
     /// How many of the log's lines the last script pass covered; none before the first.
@@ -421,6 +455,10 @@ pub struct Record {
     /// `parent_run` is set.
     #[serde(default)]
     pub report: bool,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 /// A field that is present, `null` included.
@@ -452,6 +490,9 @@ pub struct OpenStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Paused>,
     pub work: Work,
+    /// The newest false look recorded for an open `watch` step, updated only when readings change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_look: Option<WatchLook>,
 }
 
 /// What an open step waits on.
@@ -576,6 +617,299 @@ pub enum Ending {
     Canceled,
 }
 
+/// Facts about the agent (or team leader) that ran an `agent` or `team` step, recorded when the
+/// step settles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+}
+
+/// One seat of a `team` step's cohort, ended seats included, recorded when the step settles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepSeat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub leader: bool,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+/// What the step's agent (or team leader) was doing at the moment of a timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeoutAgentState {
+    MidTurn,
+    AtRest,
+    AskingUser,
+    NotRegistered,
+    Unknown,
+}
+
+/// The agent's state at a timeout, with its identity, turn/rest/ask clock, and open ask text when
+/// present.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeoutAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub state: TimeoutAgentState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+}
+
+/// Whether a live child taken by a timeout's tree stop was launched as a subagent or an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeoutChildKind {
+    Subagent,
+    Agent,
+}
+
+/// How RimZ's owed stop acted on a child recorded at a timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeoutChildStop {
+    WithParent,
+}
+
+/// A live RimZ-launched child that the parent's owed timeout tree stop selects.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeoutChild {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    pub kind: TimeoutChildKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<Timestamp>,
+    pub state: TimeoutAgentState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub stop: TimeoutChildStop,
+}
+
+impl TimeoutAgent {
+    /// Classify an agent's turn/waiting state from its projected state row.
+    ///
+    /// Used both for timeout snapshots (`WorkflowRoom::step_facts`) and live step state
+    /// (`cli::workflow_view`) so both paths agree on asking, mid-turn, at-rest (with one
+    /// at-rest `since`), and unknown states.
+    pub fn from_agent(
+        state: &crate::disk::paths::StatePaths,
+        holder: Option<&crate::agents::AgentState>,
+    ) -> Self {
+        let Some(row) = holder.filter(|row| !row.agent_id.is_provisional()) else {
+            return Self {
+                handle: None,
+                provider: None,
+                state: TimeoutAgentState::Unknown,
+                since: None,
+                last_activity: None,
+                ask: None,
+            };
+        };
+        let handle = row
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map(|name| format!("@{name}"));
+        let provider = Some(row.kind.to_string());
+        if row.status == crate::agents::AgentStatus::Waiting {
+            let since = row
+                .open_ask
+                .as_ref()
+                .map(|ask| ask.since)
+                .or(row.waiting_since)
+                .or_else(|| row.actionable_asks().next().map(|(ask, _)| ask.since));
+            let ask = open_ask_text(state, row);
+            return Self {
+                handle,
+                provider,
+                state: TimeoutAgentState::AskingUser,
+                since,
+                last_activity: Some(row.last_activity),
+                ask,
+            };
+        }
+        let turn_lifecycle_supported = crate::agents::find_definition(row.kind.as_str())
+            .is_some_and(|def| {
+                !matches!(
+                    def.spec().coverage.turn_lifecycle,
+                    crate::agents::ConcernCoverage::Unsupported { .. }
+                )
+            });
+        if !turn_lifecycle_supported {
+            return Self {
+                handle,
+                provider,
+                state: TimeoutAgentState::Unknown,
+                since: None,
+                last_activity: Some(row.last_activity),
+                ask: None,
+            };
+        }
+        if row.holds_open_turn() {
+            return Self {
+                handle,
+                provider,
+                state: TimeoutAgentState::MidTurn,
+                since: row.turn_started_at,
+                last_activity: Some(row.last_activity),
+                ask: None,
+            };
+        }
+        let rest_marker = row
+            .context
+            .as_ref()
+            .and_then(|ctx| ctx.resting_marker())
+            .map(|marker| marker.at);
+        let never_started = row.ended_at.is_none()
+            && row.turn_started_at.is_none()
+            && row.last_prompt_at.is_none()
+            && row.turn_ended_at.is_none()
+            && row.finished_at.is_none()
+            && rest_marker.is_none();
+        if matches!(
+            row.status,
+            crate::agents::AgentStatus::Paused | crate::agents::AgentStatus::Sleeping
+        ) || row.phase == crate::agents::TurnPhase::Parked
+            || row.budget_park.is_some()
+            || never_started
+        {
+            return Self {
+                handle,
+                provider,
+                state: TimeoutAgentState::Unknown,
+                since: None,
+                last_activity: Some(row.last_activity),
+                ask: None,
+            };
+        }
+        let since = [row.finished_at, row.turn_ended_at, rest_marker]
+            .into_iter()
+            .flatten()
+            .max()
+            .or_else(|| row.rest_instant());
+        Self {
+            handle,
+            provider,
+            state: TimeoutAgentState::AtRest,
+            since,
+            last_activity: Some(row.last_activity),
+            ask: None,
+        }
+    }
+}
+
+fn open_ask_text(
+    state: &crate::disk::paths::StatePaths,
+    row: &crate::agents::AgentState,
+) -> Option<String> {
+    if let Ok(Some(detail)) = crate::agents::read_open_ask(state, row, None) {
+        if let Some(question) = detail
+            .questions
+            .iter()
+            .map(|item| item.question.trim())
+            .find(|text| !text.is_empty())
+        {
+            return Some(question.to_owned());
+        }
+        if let Some(text) = detail
+            .open
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            return Some(text.to_owned());
+        }
+        if let Some(context) = detail
+            .context
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            return Some(context.to_owned());
+        }
+    }
+    row.open_ask
+        .as_ref()
+        .and_then(|ask| ask.detail.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// Snapshot of a timed-out agent or team step, read off-lock before the owed stop runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeoutSnapshot {
+    pub agent: TimeoutAgent,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<TimeoutChild>,
+}
+
+impl TimeoutSnapshot {
+    /// Snapshot for a step that timed out before any supervised run registered for its pin.
+    pub fn not_registered() -> Self {
+        Self {
+            agent: TimeoutAgent {
+                handle: None,
+                provider: None,
+                state: TimeoutAgentState::NotRegistered,
+                since: None,
+                last_activity: None,
+                ask: None,
+            },
+            children: Vec::new(),
+        }
+    }
+}
+
+/// One false look's time and readings for a `watch` step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchLook {
+    pub at: Timestamp,
+    pub readings: BTreeMap<String, Option<String>>,
+}
+
+/// An open step dropped when its enclosing `workflow` call closed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DroppedStep {
+    pub number: u64,
+    pub block: String,
+    pub summary: String,
+}
+
 /// How a call settled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -584,27 +918,88 @@ pub enum Settled {
     Failure(Value),
 }
 
-/// One line of the answer log.
+/// One line of the answer log or display call log.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnswerLine {
     pub number: u64,
+    pub parent: Option<u64>,
     pub block: String,
     pub digest: String,
     pub phase: Option<String>,
     pub summary: String,
+    pub opened: Option<Timestamp>,
     pub at: Timestamp,
+    pub input: Option<Value>,
+    pub attempts: Option<u32>,
+    pub agent: Option<StepAgent>,
+    pub seats: Vec<StepSeat>,
+    pub board: Option<String>,
+    pub at_timeout: Option<TimeoutSnapshot>,
+    pub last_look: Option<WatchLook>,
+    pub dropped: Vec<DroppedStep>,
     pub settled: Settled,
+}
+
+/// One step of a workflow run as stored: an answered step from the answers log, a closed
+/// `workflow` call from the display call log, or an open step from the record.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    Answered(AnswerLine),
+    Called(AnswerLine),
+    Open(OpenStep),
+}
+
+impl Step {
+    pub fn number(&self) -> u64 {
+        match self {
+            Self::Answered(line) | Self::Called(line) => line.number,
+            Self::Open(step) => step.number,
+        }
+    }
+
+    pub fn parent(&self) -> Option<u64> {
+        match self {
+            Self::Answered(line) | Self::Called(line) => line.parent,
+            Self::Open(step) => step.parent,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct WireLine {
     number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<u64>,
     block: String,
     digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     phase: Option<String>,
     summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opened: Option<Timestamp>,
     at: Timestamp,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<StepAgent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    seats: Vec<StepSeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at_timeout: Option<TimeoutSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_look: Option<WatchLook>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dropped: Vec<DroppedStep>,
     #[serde(flatten)]
     outcome: WireOutcome,
 }
@@ -779,14 +1174,18 @@ pub fn commit(
     on_disk: &Record,
     mut next: Record,
     answers: &[AnswerLine],
+    calls: &[AnswerLine],
     entries: &[Entry],
     _guard: &WorkspaceLock,
 ) -> Result<Record> {
     if next.log.generation == on_disk.log.generation {
         let log = paths.answers(next.log.generation);
-        let bytes = encode_lines(paths, next.log.generation, answers)?;
+        let bytes = encode_lines(paths, next.log.generation, answers, false)?;
         next.log.length = append_fitted(&log, on_disk.log.length, &bytes)?;
         next.log.lines = on_disk.log.lines + answers.len();
+        let display = paths.calls(next.log.generation);
+        let call_bytes = encode_lines(paths, next.log.generation, calls, true)?;
+        next.display_log = append_display_fitted(&display, on_disk.display_log, &call_bytes)?;
     }
     let mut journal = Vec::new();
     for entry in entries {
@@ -798,14 +1197,16 @@ pub fn commit(
     Ok(next)
 }
 
-/// Write a whole new log of `generation` holding `lines`, replacing any file of that generation
-/// (one the record does not name yet), its large results included, and give its cursor.
+/// Write a whole new log of `generation` holding `lines` and display `calls`, replacing any file
+/// of that generation (one the record does not name yet), its large results and inputs included,
+/// and give its cursor and display-log length.
 pub fn write_log(
     paths: &WorkflowRunPaths,
     generation: u32,
     lines: &[AnswerLine],
+    calls: &[AnswerLine],
     _guard: &WorkspaceLock,
-) -> Result<LogCursor> {
+) -> Result<(LogCursor, u64)> {
     let prefix = format!("{generation}.");
     for entry in read_dir(&paths.results())? {
         if entry.file_name().to_string_lossy().starts_with(&prefix) {
@@ -813,16 +1214,32 @@ pub fn write_log(
             std::fs::remove_file(&path).map_err(io_err(&path))?;
         }
     }
-    let bytes = encode_lines(paths, generation, lines)?;
+    let bytes = encode_lines(paths, generation, lines, false)?;
     crate::disk::atomic::write_bytes_atomically(&paths.answers(generation), &bytes)?;
-    Ok(LogCursor {
-        generation,
-        length: bytes.len() as u64,
-        lines: lines.len(),
-    })
+    let display_log = if calls.is_empty() {
+        let path = paths.calls(generation);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io_err(&path)(source)),
+        }
+        0
+    } else {
+        let call_bytes = encode_lines(paths, generation, calls, true)?;
+        crate::disk::atomic::write_bytes_atomically(&paths.calls(generation), &call_bytes)?;
+        call_bytes.len() as u64
+    };
+    Ok((
+        LogCursor {
+            generation,
+            length: bytes.len() as u64,
+            lines: lines.len(),
+        },
+        display_log,
+    ))
 }
 
-/// Remove every log, large result, and files generation `record` does not name.
+/// Remove every log, display call log, large sidecar, and files generation `record` does not name.
 pub fn remove_stale(
     paths: &WorkflowRunPaths,
     record: &Record,
@@ -832,7 +1249,10 @@ pub fn remove_stale(
         let name = entry.file_name();
         let Some(generation) = name
             .to_str()
-            .and_then(|name| name.strip_prefix("answers."))
+            .and_then(|name| {
+                name.strip_prefix("answers.")
+                    .or_else(|| name.strip_prefix("calls."))
+            })
             .and_then(|name| name.strip_suffix(".jsonl"))
             .and_then(|name| name.parse::<u32>().ok())
         else {
@@ -872,29 +1292,132 @@ fn read_dir(dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
 pub fn answers(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<AnswerLine>> {
     let path = paths.answers(record.log.generation);
     let bytes = covered(&path, record.log.length)?;
-    bytes
-        .split_inclusive(|byte| *byte == b'\n')
-        .map(|line| {
-            let wire: WireLine = serde_json::from_slice(line).map_err(json_err(&path))?;
-            let settled = match wire.outcome {
-                WireOutcome::Result(value) => Settled::Result(value),
-                WireOutcome::Failure(value) => Settled::Failure(value),
-                WireOutcome::ResultFile(file) => {
-                    let bytes = std::fs::read(&file).map_err(io_err(&file))?;
-                    Settled::Result(serde_json::from_slice(&bytes).map_err(json_err(&file))?)
+    decode_lines(&path, &bytes, false)
+}
+
+/// The closed `workflow` calls recorded in the display call log (`calls.<generation>.jsonl`)
+/// that `record` covers. Missing or short display logs return empty, and malformed lines are
+/// skipped with a warning rather than failing.
+pub fn display_calls(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<AnswerLine>> {
+    if record.display_log == 0 {
+        return Ok(Vec::new());
+    }
+    let path = paths.calls(record.log.generation);
+    let mut bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(io_err(&path)(source)),
+    };
+    if (bytes.len() as u64) < record.display_log {
+        tracing::warn!(
+            path = %path.display(),
+            recorded = record.display_log,
+            found = bytes.len(),
+            "display call log is shorter than its record; ignoring it"
+        );
+        return Ok(Vec::new());
+    }
+    // The length fits in memory: the file it covers was just read whole.
+    bytes.truncate(record.display_log as usize);
+    decode_lines(&path, &bytes, true)
+}
+
+/// Every step of `record` in ascending number order: closed `workflow` calls from the display
+/// call log, open steps from the record (winning over any stale display row of the same number),
+/// and answered lines from the answers log (winning over both).
+pub fn steps(paths: &WorkflowRunPaths, record: &Record) -> Result<Vec<Step>> {
+    let mut merged = BTreeMap::new();
+    for call in display_calls(paths, record)? {
+        merged.insert(call.number, Step::Called(call));
+    }
+    for step in record.open.values() {
+        merged.insert(step.number, Step::Open(step.clone()));
+    }
+    for answer in answers(paths, record)? {
+        merged.insert(answer.number, Step::Answered(answer));
+    }
+    Ok(merged.into_values().collect())
+}
+
+fn decode_lines(path: &Path, bytes: &[u8], display_only: bool) -> Result<Vec<AnswerLine>> {
+    let mut decoded = Vec::new();
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        let wire: WireLine = match serde_json::from_slice(line) {
+            Ok(wire) => wire,
+            Err(error) if display_only => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "skipping malformed workflow display call line"
+                );
+                continue;
+            }
+            Err(error) => return Err(json_err(path)(error)),
+        };
+        let settled = match wire.outcome {
+            WireOutcome::Result(value) => Settled::Result(value),
+            WireOutcome::Failure(value) => Settled::Failure(value),
+            WireOutcome::ResultFile(file) => {
+                let read = std::fs::read(&file)
+                    .map_err(io_err(&file))
+                    .and_then(|bytes| serde_json::from_slice(&bytes).map_err(json_err(&file)));
+                match read {
+                    Ok(value) => Settled::Result(value),
+                    Err(error) if display_only => {
+                        tracing::warn!(
+                            path = %file.display(),
+                            step = wire.number,
+                            %error,
+                            "skipping unreadable workflow call result sidecar"
+                        );
+                        Settled::Result(Value::Null)
+                    }
+                    Err(error) => return Err(error),
                 }
-            };
-            Ok(AnswerLine {
-                number: wire.number,
-                block: wire.block,
-                digest: wire.digest,
-                phase: wire.phase,
-                summary: wire.summary,
-                at: wire.at,
-                settled,
-            })
-        })
-        .collect()
+            }
+        };
+        let input = match (wire.input, wire.input_file) {
+            (Some(value), _) => Some(value),
+            (None, Some(file)) => {
+                match std::fs::read(&file)
+                    .map_err(io_err(&file))
+                    .and_then(|bytes| serde_json::from_slice(&bytes).map_err(json_err(&file)))
+                {
+                    Ok(value) => Some(value),
+                    Err(error) => {
+                        tracing::warn!(
+                            path = %file.display(),
+                            step = wire.number,
+                            %error,
+                            "skipping unreadable workflow step input sidecar"
+                        );
+                        None
+                    }
+                }
+            }
+            (None, None) => None,
+        };
+        decoded.push(AnswerLine {
+            number: wire.number,
+            parent: wire.parent,
+            block: wire.block,
+            digest: wire.digest,
+            phase: wire.phase,
+            summary: wire.summary,
+            opened: wire.opened,
+            at: wire.at,
+            input,
+            attempts: wire.attempts,
+            agent: wire.agent,
+            seats: wire.seats,
+            board: wire.board,
+            at_timeout: wire.at_timeout,
+            last_look: wire.last_look,
+            dropped: wire.dropped,
+            settled,
+        });
+    }
+    Ok(decoded)
 }
 
 /// The journal's entries the record covers.
@@ -928,6 +1451,7 @@ fn encode_lines(
     paths: &WorkflowRunPaths,
     generation: u32,
     lines: &[AnswerLine],
+    is_call: bool,
 ) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for line in lines {
@@ -938,27 +1462,67 @@ fn encode_lines(
                 if text.len() <= LINE_RESULT_CAP {
                     WireOutcome::Result(value.clone())
                 } else {
-                    let dir = paths.results();
-                    crate::disk::atomic::create_dir_all_mode(&dir, 0o700)?;
-                    let file = dir.join(format!("{generation}.{}.json", line.number));
-                    crate::disk::atomic::write_bytes_atomically(&file, &text)?;
+                    let suffix = if is_call { "call.json" } else { "json" };
+                    let file = spill_sidecar(paths, generation, line.number, suffix, &text)?;
                     WireOutcome::ResultFile(file)
+                }
+            }
+        };
+        let (input, input_file) = match &line.input {
+            None => (None, None),
+            Some(value) => {
+                let text = serde_json::to_vec(value).map_err(json_err(&paths.home))?;
+                if text.len() <= LINE_RESULT_CAP {
+                    (Some(value.clone()), None)
+                } else {
+                    let suffix = if is_call {
+                        "call.input.json"
+                    } else {
+                        "input.json"
+                    };
+                    let file = spill_sidecar(paths, generation, line.number, suffix, &text)?;
+                    (None, Some(file))
                 }
             }
         };
         let wire = WireLine {
             number: line.number,
+            parent: line.parent,
             block: line.block.clone(),
             digest: line.digest.clone(),
             phase: line.phase.clone(),
             summary: line.summary.clone(),
+            opened: line.opened,
             at: line.at,
+            input,
+            input_file,
+            attempts: line.attempts,
+            agent: line.agent.clone(),
+            seats: line.seats.clone(),
+            board: line.board.clone(),
+            at_timeout: line.at_timeout.clone(),
+            last_look: line.last_look.clone(),
+            dropped: line.dropped.clone(),
             outcome,
         };
         serde_json::to_writer(&mut bytes, &wire).map_err(json_err(&paths.home))?;
         bytes.push(b'\n');
     }
     Ok(bytes)
+}
+
+fn spill_sidecar(
+    paths: &WorkflowRunPaths,
+    generation: u32,
+    number: u64,
+    suffix: &str,
+    text: &[u8],
+) -> Result<PathBuf> {
+    let dir = paths.results();
+    crate::disk::atomic::create_dir_all_mode(&dir, 0o700)?;
+    let file = dir.join(format!("{generation}.{number}.{suffix}"));
+    crate::disk::atomic::write_bytes_atomically(&file, text)?;
+    Ok(file)
 }
 
 /// Cut `path` back to `recorded` bytes, refusing a shorter file, append `bytes`, sync, and
@@ -985,6 +1549,39 @@ fn append_fitted(path: &Path, recorded: u64, bytes: &[u8]) -> Result<u64> {
     crate::disk::atomic::append_record_bytes(path, bytes)?;
     crate::disk::atomic::sync_file_data(path)?;
     Ok(recorded + bytes.len() as u64)
+}
+
+/// Like [`append_fitted`] for the display call log: cuts torn tails past `recorded`, and starts
+/// fresh at 0 instead of failing if the display log was removed or truncated externally.
+fn append_display_fitted(path: &Path, recorded: u64, bytes: &[u8]) -> Result<u64> {
+    let base = match std::fs::metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+        Err(source) => return Err(io_err(path)(source)),
+        Ok(metadata) => {
+            let found = metadata.len();
+            if found < recorded {
+                tracing::warn!(
+                    path = %path.display(),
+                    recorded,
+                    found,
+                    "display call log is shorter than its record; resetting it"
+                );
+                crate::disk::atomic::truncate_file(path, 0)?;
+                0
+            } else {
+                if found > recorded {
+                    crate::disk::atomic::truncate_file(path, recorded)?;
+                }
+                recorded
+            }
+        }
+    };
+    if bytes.is_empty() {
+        return Ok(base);
+    }
+    crate::disk::atomic::append_record_bytes(path, bytes)?;
+    crate::disk::atomic::sync_file_data(path)?;
+    Ok(base + bytes.len() as u64)
 }
 
 /// The sealed outcome under `dir`, if one was published.
@@ -1094,6 +1691,7 @@ impl Record {
                 launches: 50,
                 steps: 10_000,
                 parallel: 8,
+                timeout: None,
                 expires: None,
                 paused: None,
             },
@@ -1106,6 +1704,7 @@ impl Record {
                 length: 0,
                 lines: 0,
             },
+            display_log: 0,
             journal: 0,
             covered: None,
             open: BTreeMap::new(),
@@ -1150,6 +1749,7 @@ impl Record {
                 expires: None,
                 paused: None,
                 work,
+                last_look: None,
             },
         );
         self

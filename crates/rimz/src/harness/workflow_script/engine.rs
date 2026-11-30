@@ -73,6 +73,10 @@ struct State {
     /// The calls taken out of `open` when a `workflow` call they ran under settled: a line for
     /// one is the run's, answered before the pass saw the call settle, and settles nothing.
     dropped: BTreeSet<u64>,
+    /// Open call numbers moved out of `open` by each closing `workflow` call (when its body
+    /// settled or a recorded failure line answered it); kept off the pass's heap charge, like
+    /// `called`.
+    dropped_by: BTreeMap<u64, BTreeSet<u64>>,
     /// A recorded log's block and digest per call number.
     expected: BTreeMap<u64, (BlockName, String)>,
     /// The first failure of the pass itself: a call that differs from the log, or the call past
@@ -102,6 +106,10 @@ struct State {
     reader: Option<Rc<Reader>>,
     /// Per-pass module table shared with the QuickJS resolver and loader.
     modules: Rc<RefCell<Modules>>,
+    /// Settled outcomes of `workflow` calls whose bodies finished during this pass, serialized at
+    /// settle in settlement order; kept off the pass's heap charge so display bookkeeping never
+    /// fails a run.
+    called: Vec<(u64, End)>,
 }
 
 struct BodyMeta {
@@ -429,18 +437,24 @@ impl State {
         self.calls.get(index)
     }
 
-    /// Take every call open under `workflow` call `number`, at any depth, out of the open
-    /// calls into the dropped ones, so none is ever settled.
+    /// Take every call open under `workflow` call `number`, at any depth, out of the open calls
+    /// into the dropped ones, so none is ever settled, and record the moved call numbers under
+    /// `number`.
     fn drop_under(&mut self, number: u64) {
         let mut under = BTreeSet::from([number]);
+        let mut moved = BTreeSet::new();
         let after = usize::try_from(number).unwrap_or(usize::MAX);
         for call in self.calls.iter().skip(after) {
             if call.parent.is_some_and(|parent| under.contains(&parent)) {
                 under.insert(call.number);
                 if self.open.remove(&call.number).is_some() {
                     self.dropped.insert(call.number);
+                    moved.insert(call.number);
                 }
             }
+        }
+        if !moved.is_empty() {
+            self.dropped_by.insert(number, moved);
         }
     }
 
@@ -544,8 +558,9 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
     context.with(|ctx| {
         let _ = ctx.remove_userdata::<BodyExports<'_>>();
     });
-    let (calls, marks, used, open, held) = {
+    let (calls, marks, used, open, called, dropped, held) = {
         let mut state = state.borrow_mut();
+        state.reader = None;
         let open = state.open.keys().copied().collect::<Vec<_>>();
         let held = (
             std::mem::take(&mut state.unhandled),
@@ -560,12 +575,13 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
                 state.after_eval.take(),
             ),
         );
-        let marks = std::mem::take(&mut state.marks);
         (
             std::mem::take(&mut state.calls),
-            marks,
+            std::mem::take(&mut state.marks),
             state.used,
             open,
+            std::mem::take(&mut state.called),
+            std::mem::take(&mut state.dropped_by),
             held,
         )
     };
@@ -577,6 +593,8 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
         open,
         used,
         marks,
+        called,
+        dropped,
         end,
     })
 }
@@ -858,43 +876,56 @@ impl Engine<'_> {
     }
 
     fn thrown_end<'js>(&self, ctx: &Ctx<'js>, value: JsValue<'js>) -> End {
-        let error = value
-            .as_object()
-            .and_then(|object| Exception::from_object(object.clone()));
-        if let Ok(Value::Object(fields)) = json_of(ctx, value.clone())
-            && fields.contains_key("block")
-            && let Ok(failure) = serde_json::from_value::<Failure>(Value::Object(fields))
-        {
-            return End::Failed(failure);
-        }
-        End::Threw(match error {
-            Some(error) => self.describe(&error),
-            None => value
-                .get::<rquickjs::convert::Coerced<String>>()
-                .map_or_else(|_| "a value that is not text".to_owned(), |text| text.0),
-        })
+        thrown_end_for(ctx, self.state, value)
     }
+}
 
-    /// An error's message and the script or helper line it was thrown at.
-    fn describe(&self, error: &Exception<'_>) -> String {
-        let name = error.get::<_, String>("name").unwrap_or_default();
-        let message = error.message().unwrap_or_default();
-        let text = if name.is_empty() || name == "Error" {
-            message
-        } else {
-            format!("{name}: {message}")
-        };
-        // A script's own `stack` getter may call a block function, which borrows the state.
-        let stack = error.stack();
-        let modules = self.modules.borrow();
-        let names = modules
-            .display
-            .iter()
-            .map(|(key, (display, _))| (key.as_str(), display.as_str()));
-        match stack.and_then(|stack| first_frame(&stack, names)) {
-            Some((display, line)) => format!("{text} ({display}:{line})"),
-            None => text,
+fn thrown_end_for<'js>(ctx: &Ctx<'js>, state: &RefCell<State>, value: JsValue<'js>) -> End {
+    let error = value
+        .as_object()
+        .and_then(|object| Exception::from_object(object.clone()));
+    if let Ok(Value::Object(fields)) = json_of(ctx, value.clone())
+        && fields.contains_key("block")
+        && let Ok(mut failure) = serde_json::from_value::<Failure>(Value::Object(fields))
+    {
+        let calls = state.borrow().calls.len() as u64;
+        if failure.step.is_some_and(|step| step == 0 || step > calls) {
+            failure.step = None;
         }
+        return End::Failed(failure);
+    }
+    End::Threw(match error {
+        Some(error) => describe_for(state, &error),
+        None => value
+            .get::<rquickjs::convert::Coerced<String>>()
+            .catch(ctx)
+            .map_or_else(|_| "a value that is not text".to_owned(), |text| text.0),
+    })
+}
+
+/// An error's message and the script or helper line it was thrown at.
+fn describe_for(state: &RefCell<State>, error: &Exception<'_>) -> String {
+    let name = error
+        .get::<_, String>("name")
+        .catch(error.ctx())
+        .unwrap_or_default();
+    let message = error.message().unwrap_or_default();
+    let text = if name.is_empty() || name == "Error" {
+        message
+    } else {
+        format!("{name}: {message}")
+    };
+    // A script's own `stack` getter may call a block function, which borrows the state.
+    let stack = error.stack();
+    let state = state.borrow();
+    let modules = state.modules.borrow();
+    let names = modules
+        .display
+        .iter()
+        .map(|(key, (display, _))| (key.as_str(), display.as_str()));
+    match stack.and_then(|stack| first_frame(&stack, names)) {
+        Some((display, line)) => format!("{text} ({display}:{line})"),
+        None => text,
     }
 }
 
@@ -1746,7 +1777,7 @@ fn start_called<'js>(
             ..pass_failure(Cause::Invalid, reason, Some(number))
         };
         let error = failure_error(ctx, state, &failure)?;
-        settle_called(ctx, state, number, Err(error))
+        settle_called(ctx, state, heap, number, Err(error))
     };
     if depth > DEPTH {
         return refused(format!(
@@ -1816,29 +1847,31 @@ fn start_called<'js>(
         .clone()
         .ok_or(rquickjs::Error::Unknown)?;
     let settled = {
-        let state = Rc::clone(state);
+        let (state, heap) = (Rc::clone(state), Rc::clone(heap));
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, value: JsValue<'js>| {
-            settle_called(&ctx, &state, number, Ok(value))
+            settle_called(&ctx, &state, &heap, number, Ok(value))
         })?
     };
     let failed = {
-        let state = Rc::clone(state);
+        let (state, heap) = (Rc::clone(state), Rc::clone(heap));
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, value: JsValue<'js>| {
-            settle_called(&ctx, &state, number, Err(value))
+            settle_called(&ctx, &state, &heap, number, Err(value))
         })?
     };
     link.restore(ctx)?.call::<_, ()>((body, settled, failed))
 }
 
 /// Settle `workflow` call `number` with what its body gave, unless it is settled already,
-/// and take every call still open under it out of the open calls.
+/// serialize its display outcome as it stood at settle (without charging the pass's heap cap or
+/// leaving a pending exception), and take every call still open under it out of the open calls.
 fn settle_called<'js>(
     ctx: &Ctx<'js>,
     state: &RefCell<State>,
+    heap: &Heap,
     number: u64,
     outcome: Result<JsValue<'js>, JsValue<'js>>,
 ) -> rquickjs::Result<()> {
-    let (resolve, reject) = {
+    let settlers = {
         let mut held = state.borrow_mut();
         let Some(settlers) = held.open.remove(&number) else {
             return Ok(());
@@ -1846,6 +1879,16 @@ fn settle_called<'js>(
         held.drop_under(number);
         settlers
     };
+    // Serialize while `state` is unborrowed so `toJSON` or error getters cannot collide with a
+    // RefCell borrow; `heap.soft` prevents display serialization from tripping the pass's
+    // memory-cap latch.
+    let end = heap.soft(|| match &outcome {
+        Ok(value) => End::Returned(json_of(ctx, value.clone()).unwrap_or(Value::Null)),
+        Err(value) => thrown_end_for(ctx, state, value.clone()),
+    });
+    let _ = ctx.catch();
+    state.borrow_mut().called.push((number, end));
+    let (resolve, reject) = settlers;
     match outcome {
         Ok(value) => resolve.restore(ctx)?.call((value,)),
         Err(value) => reject.restore(ctx)?.call((value,)),

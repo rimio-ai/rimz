@@ -23,8 +23,8 @@ use crate::disk::paths::{StatePaths, WorkflowRunPaths};
 use crate::harness::block::{BlockName, Cause, Failure};
 use crate::ids::WorkflowRunId;
 use crate::store::workflow_run::{
-    self as store, AnswerLine, Ended, Ending, Entry, Event, OpenStep, Origin, Record, Settled,
-    Starter, Stop, Work,
+    self as store, AnswerLine, DroppedStep, Ended, Ending, Entry, Event, OpenStep, Origin, Record,
+    STARTS, Settled, Starter, Stop, WatchLook, Work, first_attempt,
 };
 
 mod command;
@@ -40,7 +40,7 @@ mod tests;
 
 pub(crate) use command::host;
 pub(crate) use files::read_called;
-pub(crate) use room::{Admit, Ending as LaunchEnding, Launched, Look, Pin, Room, Seen};
+pub(crate) use room::{Admit, Ending as LaunchEnding, Launched, Look, Pin, Room, Seen, StepFacts};
 
 /// The version of this engine, which a run's record keeps.
 const ENGINE: u32 = 1;
@@ -50,15 +50,6 @@ const LAUNCHES: u32 = 50;
 const STEPS: u64 = 10_000;
 /// How many of a run's agent and team steps may hold a launch at once; a start does not set it.
 const PARALLEL: u32 = 8;
-/// How many times a step is started before its work gone with no ending fails it `died`.
-const STARTS: u32 = 3;
-
-/// The attempt a step opens at under the run's copy `files`. Each copy's steps open past the
-/// last attempt the copy before could start, so a pin names one attempt for the run's life and a
-/// resume never reads a launch of an earlier copy as its own.
-fn first_attempt(files: u32) -> u32 {
-    (files - 1) * STARTS
-}
 /// How much of a command's stdout its result keeps.
 const STDOUT_CAP: usize = 64 * 1024;
 
@@ -163,6 +154,7 @@ pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> R
             launches: input.max_launches.unwrap_or(LAUNCHES),
             steps: STEPS,
             parallel: PARALLEL,
+            timeout: input.timeout,
             expires: timeout.map(|timeout| now + timeout),
             paused: None,
         },
@@ -175,6 +167,7 @@ pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> R
             length: 0,
             lines: 0,
         },
+        display_log: 0,
         journal: 0,
         covered: None,
         open: Default::default(),
@@ -267,24 +260,13 @@ fn rewrite(
     if change(&mut next).is_none() {
         return Ok(false);
     }
-    store::commit(&paths, &on_disk, next, &[], &[], guard)?;
+    store::commit(&paths, &on_disk, next, &[], &[], &[], guard)?;
     Ok(true)
 }
 
-/// Run an ended run again from the first call that must run, with a new `timeout`, and a new
-/// `max_launches` when one is given: refused for a run that has not ended, for one that ended
-/// done, and while any launch or command of it is alive. The fresh copy and the kept lines are
-/// worked out in a staging directory of this resume's own, and only a resume that finds the record
-/// as it read it, under the lock, publishes them and then removes what the record no longer names.
-pub(crate) fn resume(
-    state: &StatePaths,
-    room: &Rc<dyn Room>,
-    id: &WorkflowRunId,
-    timeout: Option<&str>,
-    max_launches: Option<u32>,
-) -> Result<Status> {
-    let run = Run::new(state, room, id);
-    let record = run.load()?;
+/// The liveness and ending gate shared by [`can_resume`] and [`resume`].
+fn check_resumable(record: &Record, room: &dyn Room) -> Result<()> {
+    let id = &record.id;
     match &record.ended {
         None => bail!("workflow run {id} has not ended, so it does not resume"),
         Some(Ended {
@@ -308,6 +290,31 @@ pub(crate) fn resume(
             "workflow run {id} still has a command alive ({stop:?}); stop it before the run resumes"
         );
     }
+    Ok(())
+}
+
+/// Whether `resume` would admit `record` now: the run has ended other than done, and no launch or
+/// owed command of it is alive. Read-only; [`resume`] calls the same check.
+pub(crate) fn can_resume(record: &Record, room: &dyn Room) -> bool {
+    check_resumable(record, room).is_ok()
+}
+
+/// Run an ended run again from the first call that must run, with a new `timeout`, and a new
+/// `max_launches` when one is given: refused for a run that has not ended, for one that ended
+/// done, and while any launch or command of it is alive. The fresh copy and the kept lines are
+/// worked out in a staging directory of this resume's own, and only a resume that finds the record
+/// as it read it, under the lock, publishes them and then removes what the record no longer names.
+pub(crate) fn resume(
+    state: &StatePaths,
+    room: &Rc<dyn Room>,
+    id: &WorkflowRunId,
+    timeout: Option<&str>,
+    max_launches: Option<u32>,
+) -> Result<Status> {
+    let run = Run::new(state, room, id);
+    let record = run.load()?;
+    check_resumable(&record, &**room)?;
+    let timeout_raw = timeout.map(str::to_owned);
     let timeout = timeout.map(duration).transpose()?;
     let files = record.files + 1;
     let staged = run.paths.home.join("files").join(format!(
@@ -349,6 +356,7 @@ pub(crate) fn resume(
                 if let Some(launches) = max_launches {
                     next.bounds.launches = launches;
                 }
+                next.bounds.timeout = timeout_raw;
                 next.bounds.expires = timeout.map(|timeout| now + timeout);
                 next.bounds.paused = None;
             })
@@ -368,7 +376,7 @@ fn apply_resume(
     run: &Run<'_>,
     record: &Record,
     staged: &std::path::Path,
-    kept: Option<Vec<AnswerLine>>,
+    kept: Option<pass::Kept>,
     guard: &WorkspaceLock,
     change: impl FnOnce(&mut Record),
 ) -> Result<bool> {
@@ -381,14 +389,23 @@ fn apply_resume(
     }
     crate::disk::atomic::publish_staged_no_replace(staged, &generation)?;
     let log = kept
-        .map(|lines| store::write_log(&run.paths, record.log.generation + 1, &lines, guard))
+        .map(|kept| {
+            store::write_log(
+                &run.paths,
+                record.log.generation + 1,
+                &kept.answers,
+                &kept.calls,
+                guard,
+            )
+        })
         .transpose()?;
     let published = run.publish_held(guard, |on_disk, building| {
         if on_disk != record {
             return None;
         }
-        if let Some(log) = log {
+        if let Some((log, display_log)) = log {
             building.next.log = log;
+            building.next.display_log = display_log;
         }
         change(&mut building.next);
         Some(building.next.clone())
@@ -414,11 +431,12 @@ struct Run<'a> {
     published: std::cell::RefCell<Vec<(Record, Record, Vec<u64>)>>,
 }
 
-/// A publish being built from the record on disk: the next record, and the lines and entries
-/// it appends.
+/// A publish being built from the record on disk: the next record, and the lines, display calls,
+/// and entries it appends.
 struct Change {
     next: Record,
     lines: Vec<AnswerLine>,
+    calls: Vec<AnswerLine>,
     entries: Vec<Entry>,
 }
 
@@ -467,6 +485,7 @@ impl<'a> Run<'a> {
         let mut building = Change {
             next: on_disk.clone(),
             lines: Vec::new(),
+            calls: Vec::new(),
             entries: Vec::new(),
         };
         let Some(out) = change(&on_disk, &mut building) else {
@@ -478,6 +497,7 @@ impl<'a> Run<'a> {
             &on_disk,
             building.next,
             &building.lines,
+            &building.calls,
             &building.entries,
             guard,
         )?;
@@ -489,16 +509,40 @@ impl<'a> Run<'a> {
 impl Change {
     /// Answer open step `number` with `settled`: its line, and the step closed.
     fn settle(&mut self, number: u64, settled: Settled, at: Timestamp) {
+        self.settle_with(number, settled, at, StepFacts::default(), None, Vec::new());
+    }
+
+    /// Answer open step `number` with `settled` and the step facts collected off the lock.
+    fn settle_with(
+        &mut self,
+        number: u64,
+        settled: Settled,
+        at: Timestamp,
+        facts: StepFacts,
+        last_look: Option<WatchLook>,
+        dropped: Vec<DroppedStep>,
+    ) {
         let Some(step) = self.next.open.remove(&number) else {
             return;
         };
+        let attempts = self.next.step_attempts(&step);
         self.lines.push(AnswerLine {
             number,
+            parent: step.parent,
             block: step.block,
             digest: step.digest,
             phase: step.phase,
             summary: step.summary,
+            opened: Some(step.opened),
             at,
+            input: Some(step.object),
+            attempts,
+            agent: facts.agent,
+            seats: facts.seats,
+            board: facts.board,
+            at_timeout: facts.at_timeout,
+            last_look,
+            dropped,
             settled,
         });
     }

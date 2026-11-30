@@ -277,6 +277,11 @@ impl WorkflowRunPaths {
         self.home.join(format!("answers.{generation}.jsonl"))
     }
 
+    /// The display call log of one generation (closed `workflow` calls, never read by replay).
+    pub fn calls(&self, generation: u32) -> PathBuf {
+        self.home.join(format!("calls.{generation}.jsonl"))
+    }
+
     /// The sealed copies of one generation, one directory per script.
     pub fn files(&self, generation: u32) -> PathBuf {
         self.home.join("files").join(generation.to_string())

@@ -1306,3 +1306,445 @@ fn workflow_cwd_missing_or_file_fails_invalid_and_starts_nothing_under_it() {
         other => panic!("expected Failed ending, got {other:?}"),
     }
 }
+
+#[test]
+fn settled_steps_record_opened_parent_input_and_generation_attempts() {
+    use crate::store::workflow_run::{StepAgent, StepSeat};
+
+    let h = Harness::new();
+    let expected_agent = StepAgent {
+        handle: Some("@bold-pillar".to_owned()),
+        provider: "antigravity".to_owned(),
+        session: Some("sess-agent".to_owned()),
+        run: Some("run_agent".to_owned()),
+        transcript: Some("/tmp/agent.jsonl".to_owned()),
+    };
+    let expected_leader = StepAgent {
+        handle: Some("@glad-hazel".to_owned()),
+        provider: "claude".to_owned(),
+        session: Some("sess-lead".to_owned()),
+        run: Some("run_lead".to_owned()),
+        transcript: Some("/tmp/lead.jsonl".to_owned()),
+    };
+    let expected_seats = vec![
+        StepSeat {
+            handle: Some("@glad-hazel".to_owned()),
+            name: Some("glad-hazel".to_owned()),
+            role: Some("coder".to_owned()),
+            leader: true,
+            provider: "claude".to_owned(),
+            session: Some("sess-lead".to_owned()),
+            run: Some("run_lead".to_owned()),
+        },
+        StepSeat {
+            handle: Some("@steady-quill".to_owned()),
+            name: Some("steady-quill".to_owned()),
+            role: Some("reviewer".to_owned()),
+            leader: false,
+            provider: "codex".to_owned(),
+            session: Some("sess-rev".to_owned()),
+            run: None,
+        },
+    ];
+    h.fake.set_agent_facts(5, 2, expected_agent.clone());
+    h.fake.set_agent_facts(6, 1, expected_leader.clone());
+    h.fake.set_seats(6, 1, expected_seats.clone());
+    h.fake.set_look(
+        "pr=merged",
+        Look {
+            truth: Some(true),
+            readings: BTreeMap::from([("pr".to_owned(), Some("merged".to_owned()))]),
+        },
+    );
+
+    h.start(script(
+        "await now()\n\
+         await schedule({ name: 'n', trigger: 'at', value: '1h', tool: 'agent', arguments: { profile: 'o', prompt: 'p' } })\n\
+         await shell({ command: 'echo ok' })\n\
+         await watch({ when: 'pr=merged' })\n\
+         await agent({ profile: 'sweeper', prompt: 'p' })\n\
+         await team({ team: 'spot', prompt: 't', worktree: 'w' })\n\
+         return await workflow({ source: 'script', value: 'export default async function () { return await now() }' })",
+    ));
+    h.run_hosts();
+    // Restart agent step 5 once so its generation attempts count is 2.
+    let first = h.fake.live()[0].id.clone();
+    h.fake.end(&first, None);
+    h.advance();
+    let second = h.fake.live()[0].id.clone();
+    h.fake.end(&second, completed("restarted and done"));
+    h.advance();
+    // Settle team step 6 via board Done.
+    h.fake.board_done(6, 1, "shipped");
+    h.advance();
+    assert_eq!(h.done(), json!(h.fake.now().as_millisecond()));
+
+    let by_number: BTreeMap<u64, AnswerLine> = h
+        .lines()
+        .into_iter()
+        .map(|line| (line.number, line))
+        .collect();
+    // 1: now, 2: schedule, 3: shell, 4: watch, 5: agent, 6: team, 8: child now (parent 7)
+    assert_eq!(
+        by_number.keys().copied().collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6, 8]
+    );
+    for (num, parent, attempts) in [
+        (1, None, None),
+        (2, None, None),
+        (3, None, Some(1)),
+        (4, None, None),
+        (5, None, Some(2)),
+        (6, None, Some(1)),
+        (8, Some(7), None),
+    ] {
+        let line = &by_number[&num];
+        assert!(line.opened.is_some(), "step {num} missing opened");
+        assert!(line.input.is_some(), "step {num} missing input");
+        assert_eq!(line.parent, parent, "step {num} parent");
+        assert_eq!(line.attempts, attempts, "step {num} attempts");
+    }
+    assert_eq!(
+        by_number[&3].input.as_ref().unwrap()["command"],
+        json!("echo ok")
+    );
+    assert_eq!(by_number[&5].agent, Some(expected_agent));
+    assert_eq!(by_number[&6].agent, Some(expected_leader));
+    assert_eq!(by_number[&6].seats, expected_seats);
+    assert_eq!(by_number[&6].board.as_deref(), Some("Done"));
+}
+
+#[test]
+fn team_answer_keeps_leader_handle_seats_and_non_done_board_on_failure() {
+    use crate::store::workflow_run::{StepAgent, StepSeat};
+
+    let h = Harness::new();
+    // Recover the live team from Work::Starting to also cover launched()'s live-team branch.
+    h.fake.crash_at("launch", 1, true);
+    assert!(
+        h.start(script(
+            "try { await team({ team: 'spot', prompt: 'p', worktree: 'w' }) } catch (e) { return [e.cause, e.handle] }",
+        ))
+        .is_none()
+    );
+    h.advance();
+    assert!(
+        matches!(h.work(1), Work::Launch { handle: Some(ref handle), .. } if handle == "leader"),
+        "live team step must keep leader handle, got {:?}",
+        h.work(1)
+    );
+
+    let seats = vec![
+        StepSeat {
+            handle: Some("@glad-hazel".to_owned()),
+            name: Some("glad-hazel".to_owned()),
+            role: Some("coder".to_owned()),
+            leader: true,
+            provider: "claude".to_owned(),
+            session: Some("sess-lead".to_owned()),
+            run: Some("run_lead".to_owned()),
+        },
+        StepSeat {
+            handle: Some("@ended-seat".to_owned()),
+            name: Some("ended-seat".to_owned()),
+            role: Some("reviewer".to_owned()),
+            leader: false,
+            provider: "codex".to_owned(),
+            session: Some("sess-ended".to_owned()),
+            run: None,
+        },
+    ];
+    let leader = StepAgent {
+        handle: Some("@glad-hazel".to_owned()),
+        provider: "claude".to_owned(),
+        session: Some("sess-lead".to_owned()),
+        run: Some("run_lead".to_owned()),
+        transcript: None,
+    };
+    h.fake.set_agent_facts(1, 1, leader.clone());
+    h.fake.set_seats(1, 1, seats.clone());
+    h.fake.set_board_stage(1, 1, "Build");
+    h.fake.end("L1", completed("done talking"));
+    h.fake.end("L2", None);
+    h.advance();
+
+    assert_eq!(h.done(), json!(["died", "leader"]));
+    let lines = h.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].agent, Some(leader));
+    assert_eq!(lines[0].seats, seats);
+    assert_eq!(lines[0].board.as_deref(), Some("Build"));
+}
+
+#[test]
+fn a_called_workflow_is_stored_in_the_display_log_both_at_once_and_after_rounds() {
+    use crate::store::workflow_run::{DroppedStep, Step};
+
+    let h = Harness::new();
+    h.start(script(
+        "const immediate = await workflow({ source: 'script', value: 'export default () => ({ fast: 1 })' })\n\
+         const delayed = await workflow({ source: 'script', value: 'export default async function () { const t = await now(); return { slow: t } }' })\n\
+         let threw\n\
+         try {\n\
+           await workflow({ source: 'script', value: 'export default async function () { agent({ profile: \"opus\", prompt: \"bg\" }); await now(); throw new Error(\"child boom\") }' })\n\
+         } catch (e) { threw = e.message }\n\
+         await now()\n\
+         return [immediate, delayed, threw]",
+    ));
+    assert_eq!(
+        h.done(),
+        json!([
+            { "fast": 1 },
+            { "slow": h.fake.now().as_millisecond() },
+            "child boom"
+        ])
+    );
+
+    // Answers log has NO workflow call lines at all (steps 3, 6, 7 are `now`).
+    let answer_blocks: Vec<(u64, String)> =
+        h.lines().into_iter().map(|l| (l.number, l.block)).collect();
+    assert_eq!(
+        answer_blocks,
+        [
+            (3, "now".to_owned()),
+            (6, "now".to_owned()),
+            (7, "now".to_owned()),
+        ]
+    );
+
+    // Display call log holds all three workflow calls once each, with their outcomes & dropped steps.
+    let paths = h.state.workflow_run(&h.id);
+    let calls = store::display_calls(&paths, &h.record()).unwrap();
+    assert_eq!(
+        calls.iter().map(|c| c.number).collect::<Vec<_>>(),
+        [1, 2, 4],
+        "{calls:#?}"
+    );
+    assert_eq!(calls[0].settled, Settled::Result(json!({ "fast": 1 })));
+    assert_eq!(calls[0].attempts, None);
+    assert!(calls[0].opened.is_some());
+    assert!(calls[0].input.is_some());
+    assert_eq!(
+        calls[1].settled,
+        Settled::Result(json!({ "slow": h.fake.now().as_millisecond() }))
+    );
+    assert!(
+        matches!(&calls[2].settled, Settled::Failure(v) if v["reason"].as_str().is_some_and(|r| r.contains("child boom"))),
+        "{:?}",
+        calls[2].settled
+    );
+    assert_eq!(
+        calls[2].dropped,
+        [DroppedStep {
+            number: 5,
+            block: "agent".to_owned(),
+            summary: "opus".to_owned(),
+        }]
+    );
+
+    // store::steps merges answers and display calls in ascending number order.
+    let merged = store::steps(&paths, &h.record()).unwrap();
+    let kinds: Vec<(u64, &str)> = merged
+        .iter()
+        .map(|step| match step {
+            Step::Answered(l) => (l.number, "answered"),
+            Step::Called(l) => (l.number, "called"),
+            Step::Open(o) => (o.number, "open"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (1, "called"),
+            (2, "called"),
+            (3, "answered"),
+            (4, "called"),
+            (6, "answered"),
+            (7, "answered"),
+        ]
+    );
+}
+
+#[test]
+fn a_timed_out_watch_records_its_newest_false_look_without_spinning_advance() {
+    let h = Harness::new();
+    let look_one = BTreeMap::from([
+        ("ci".to_owned(), Some("pending".to_owned())),
+        ("pr".to_owned(), Some("open".to_owned())),
+    ]);
+    h.fake.set_look(
+        "pr=merged",
+        Look {
+            truth: Some(false),
+            readings: look_one.clone(),
+        },
+    );
+    h.start(script(
+        "try { await watch({ when: 'pr=merged', timeout: '10m' }) } catch (e) { return e.cause }",
+    ));
+    let t1 = h.fake.now();
+    assert_eq!(
+        h.record().open[&1]
+            .last_look
+            .as_ref()
+            .map(|l| (&l.at, &l.readings)),
+        Some((&t1, &look_one))
+    );
+    let looks_after_start = h.fake.calls("look");
+
+    // Same readings at a later clock: no write, no spin, timestamp stays t1.
+    h.fake.later(jiff::SignedDuration::from_mins(2));
+    h.advance();
+    assert_eq!(
+        h.fake.calls("look"),
+        looks_after_start + 1,
+        "unchanged false look must not spin advance_rounds"
+    );
+    assert_eq!(h.record().open[&1].last_look.as_ref().unwrap().at, t1);
+
+    // Unknown look (truth: None): must not overwrite the recorded false look.
+    h.fake.later(jiff::SignedDuration::from_mins(2));
+    h.fake.set_look(
+        "pr=merged",
+        Look {
+            truth: None,
+            readings: BTreeMap::from([("ci".to_owned(), None), ("pr".to_owned(), None)]),
+        },
+    );
+    h.advance();
+    assert_eq!(
+        h.record().open[&1].last_look.as_ref().unwrap().readings,
+        look_one
+    );
+
+    // Changed false readings: updates last_look without spinning advance_rounds.
+    h.fake.later(jiff::SignedDuration::from_mins(2));
+    let t2 = h.fake.now();
+    let look_two = BTreeMap::from([
+        ("ci".to_owned(), Some("passed".to_owned())),
+        ("pr".to_owned(), Some("open".to_owned())),
+    ]);
+    h.fake.set_look(
+        "pr=merged",
+        Look {
+            truth: Some(false),
+            readings: look_two.clone(),
+        },
+    );
+    let looks_before_update = h.fake.calls("look");
+    h.advance();
+    assert_eq!(
+        h.fake.calls("look"),
+        looks_before_update + 1,
+        "recording a changed last_look must not count as round progress"
+    );
+    assert_eq!(
+        h.record().open[&1]
+            .last_look
+            .as_ref()
+            .map(|l| (&l.at, &l.readings)),
+        Some((&t2, &look_two))
+    );
+
+    // Timeout takes one fresh look off-lock and records its readings with the timeout look's time.
+    h.fake.later(jiff::SignedDuration::from_mins(10));
+    let t3 = h.fake.now();
+    h.advance();
+    assert_eq!(h.done(), json!("timeout"));
+    let lines = h.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].last_look,
+        Some(crate::store::workflow_run::WatchLook {
+            at: t3,
+            readings: look_two,
+        })
+    );
+}
+
+#[test]
+fn a_timed_out_watch_keeps_its_open_last_look_when_the_timeout_look_fails() {
+    let h = Harness::new();
+    let look_one = BTreeMap::from([
+        ("ci".to_owned(), Some("passed".to_owned())),
+        ("pr".to_owned(), Some("open".to_owned())),
+    ]);
+    h.fake.set_look(
+        "pr=merged",
+        Look {
+            truth: Some(false),
+            readings: look_one.clone(),
+        },
+    );
+    h.start(script(
+        "try { await watch({ when: 'pr=merged', timeout: '10m' }) } catch (e) { return e.cause }",
+    ));
+    let t1 = h.fake.now();
+
+    // At timeout, the fresh look fails (unknown truth) -> fall back to the open step's last look
+    // at its real timestamp t1.
+    h.fake.set_look(
+        "pr=merged",
+        Look {
+            truth: None,
+            readings: BTreeMap::new(),
+        },
+    );
+    h.fake.later(jiff::SignedDuration::from_mins(11));
+    h.advance();
+    assert_eq!(h.done(), json!("timeout"));
+    let lines = h.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].last_look,
+        Some(crate::store::workflow_run::WatchLook {
+            at: t1,
+            readings: look_one,
+        })
+    );
+}
+
+#[test]
+fn parent_mutating_returned_workflow_object_after_later_step_appends_no_replacement_row() {
+    let h = Harness::new();
+    h.start(script(
+        "const r = await workflow({ source: 'script', value: 'export default () => ({ a: 1 })' })\n\
+         const b = await agent({ profile: 'b', prompt: 'p' })\n\
+         r.extra = 1\n\
+         return [r, b.report]",
+    ));
+    let paths = h.state.workflow_run(&h.id);
+    let before = store::display_calls(&paths, &h.record()).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].settled, Settled::Result(json!({ "a": 1 })));
+    let len_before = h.record().display_log;
+
+    h.fake.end("L1", completed("ok"));
+    h.advance();
+    assert_eq!(h.done(), json!([{ "a": 1, "extra": 1 }, "ok"]));
+
+    let after = store::display_calls(&paths, &h.record()).unwrap();
+    assert_eq!(
+        after.len(),
+        1,
+        "later parent mutation must not append a replacement display row: {after:#?}"
+    );
+    assert_eq!(after[0].settled, Settled::Result(json!({ "a": 1 })));
+    assert_eq!(h.record().display_log, len_before);
+}
+
+#[test]
+fn thrown_failure_object_with_invalid_step_records_no_step_on_ending() {
+    for bad_step in [0_u64, 99] {
+        let h = Harness::new();
+        h.start(script(&format!(
+            "throw {{ block: 'shell', cause: 'exit', reason: 'boom', step: {bad_step} }}"
+        )));
+        let (reason, step, _) = h.failed();
+        assert_eq!(reason, "boom");
+        assert_eq!(
+            step, None,
+            "unmade step {bad_step} must not become Ending::Failed.step"
+        );
+    }
+}

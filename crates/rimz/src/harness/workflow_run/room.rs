@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::harness::block::BlockName;
 use crate::ids::WorkflowRunId;
 pub(crate) use crate::store::workflow_run::Pin;
-use crate::store::workflow_run::{Process, Record};
+use crate::store::workflow_run::{Process, Record, StepAgent, StepSeat, TimeoutSnapshot};
 
 /// Whether the room would launch a step now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +71,15 @@ pub(crate) struct Look {
     pub readings: BTreeMap<String, Option<String>>,
 }
 
+/// Durable step facts read from the room off-lock right before a step settles or times out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StepFacts {
+    pub agent: Option<StepAgent>,
+    pub seats: Vec<StepSeat>,
+    pub board: Option<String>,
+    pub at_timeout: Option<TimeoutSnapshot>,
+}
+
 pub(crate) trait Room {
     fn now(&self) -> Timestamp;
     /// The time zone a calendar `give_up` resolves in.
@@ -110,6 +119,12 @@ pub(crate) trait Room {
     fn launches(&self, run: &WorkflowRunId) -> anyhow::Result<Vec<Seen>>;
     /// The leader's last message once the board of the team under `pin` has read done.
     fn board(&self, pin: &Pin) -> Option<String>;
+    /// Durable facts for an `agent` or `team` step under `pin`, read off the workspace lock before
+    /// any owed stop runs. When `timeout` is true, also captures the timeout snapshot.
+    fn step_facts(&self, block: BlockName, pin: &Pin, timeout: bool) -> StepFacts {
+        let _ = (block, pin, timeout);
+        StepFacts::default()
+    }
     fn stop_launches(&self, launches: &[String]) -> anyhow::Result<()>;
     /// Stop `process`, or the group it leads, only while its identity still matches.
     fn kill(&self, process: &Process, group: bool) -> anyhow::Result<()>;

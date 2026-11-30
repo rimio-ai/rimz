@@ -14,8 +14,33 @@ use crate::harness::workflow_script::{
     Call, Caps, End, Line, Log, Outcome, Pass, Progress, Replay, first_to_run, replay,
 };
 use crate::store::workflow_run::{
-    self as store, AnswerLine, Ending, Entry, Event, OpenStep, Record, Settled, Work,
+    self as store, AnswerLine, DroppedStep, Ending, Entry, Event, OpenStep, Record, Settled, Work,
 };
+
+/// The lines a resume carries into the next log generation: answers and display calls.
+pub(super) struct Kept {
+    pub answers: Vec<AnswerLine>,
+    pub calls: Vec<AnswerLine>,
+}
+
+/// Read the display call log for `record`, treating a read error as an empty log with a warning
+/// so an unreadable display file never stops a run from advancing or resuming.
+fn read_display_calls(
+    paths: &crate::disk::paths::WorkflowRunPaths,
+    record: &Record,
+) -> Vec<AnswerLine> {
+    match store::display_calls(paths, record) {
+        Ok(calls) => calls,
+        Err(error) => {
+            tracing::warn!(
+                run = %record.id,
+                %error,
+                "ignoring unreadable workflow display call log"
+            );
+            Vec::new()
+        }
+    }
+}
 
 /// Run a pass when the log holds a line the last one did not cover, or before the first; true
 /// when it published, or found the record moved and owes another round.
@@ -28,6 +53,7 @@ pub(super) fn pass(run: &Run<'_>) -> Result<bool> {
     let zone = run.room.zone();
     let moved = |on_disk: &Record| {
         on_disk.log != record.log
+            || on_disk.display_log != record.display_log
             || on_disk.files != record.files
             || on_disk.covered != record.covered
     };
@@ -44,11 +70,16 @@ pub(super) fn pass(run: &Run<'_>) -> Result<bool> {
         Err(_) if moved(&run.load()?) => return Ok(true),
         Err(error) => return Err(error),
     };
+    let calls = read_display_calls(&run.paths, &record);
+    let mut existing_display: BTreeMap<u64, &AnswerLine> = BTreeMap::new();
+    for line in &calls {
+        existing_display.insert(line.number, line);
+    }
     run.publish(|on_disk, change| {
         if on_disk.ended.is_some() || moved(on_disk) {
             return None;
         }
-        apply(change, replayed, &lines, now, &zone);
+        apply(change, replayed, &lines, &existing_display, now, &zone);
         Some(())
     })?;
     Ok(true)
@@ -121,6 +152,7 @@ fn apply(
     change: &mut Change,
     replayed: std::result::Result<Replay, String>,
     lines: &[AnswerLine],
+    existing_display: &BTreeMap<u64, &AnswerLine>,
     now: Timestamp,
     zone: &jiff::tz::TimeZone,
 ) {
@@ -166,11 +198,14 @@ fn apply(
         .filter(|number| !open.contains(number))
         .copied()
         .collect();
+    let mut removed_open: BTreeMap<u64, OpenStep> = BTreeMap::new();
     for number in gone {
         if let Some(step) = change.next.open.remove(&number) {
             change.owe(&step.work);
+            removed_open.insert(number, step);
         }
     }
+    record_settled_calls(change, &replay, lines, existing_display, &removed_open, now);
     let files = change.next.files;
     for call in replay
         .calls
@@ -202,6 +237,144 @@ fn apply(
             },
             now,
         ),
+    }
+}
+
+fn call_at(calls: &[Call], number: u64) -> Option<&Call> {
+    let index = usize::try_from(number.checked_sub(1)?).ok()?;
+    calls.get(index).filter(|call| call.number == number)
+}
+
+/// Keep only the dropped-step entries that `replay`'s engine itself moved when `call_number`
+/// closed with the same `block`, refreshing each surviving entry's `summary` from `replay.calls`.
+fn filter_dropped(dropped: &[DroppedStep], call_number: u64, replay: &Replay) -> Vec<DroppedStep> {
+    if dropped.is_empty() {
+        return Vec::new();
+    }
+    let Some(moved) = replay.dropped.get(&call_number) else {
+        return Vec::new();
+    };
+    dropped
+        .iter()
+        .filter_map(|step| {
+            if !moved.contains(&step.number) {
+                return None;
+            }
+            let call = call_at(&replay.calls, step.number)?;
+            if call.block.as_str() != step.block {
+                return None;
+            }
+            Some(DroppedStep {
+                number: step.number,
+                block: step.block.clone(),
+                summary: summary(call.block, &call.object),
+            })
+        })
+        .collect()
+}
+
+/// Record newly settled `workflow` calls, and replacements for any whose replayed outcome,
+/// metadata, or filtered `dropped` list differs from the stored display row, into `change.calls`
+/// (the display log). Open steps removed with a closing call are attributed from `replay.dropped`
+/// (each closing call owns what the engine dropped at its close); otherwise an earlier row's
+/// `dropped` list is carried over only after filtering it against `replay`, and an earlier row's
+/// `opened` is reused only when the digests match.
+fn record_settled_calls(
+    change: &mut Change,
+    replay: &Replay,
+    lines: &[AnswerLine],
+    existing_display: &BTreeMap<u64, &AnswerLine>,
+    removed_open: &BTreeMap<u64, OpenStep>,
+    now: Timestamp,
+) {
+    let answered: BTreeSet<u64> = lines.iter().map(|line| line.number).collect();
+    let mut to_write: Vec<(&Call, Settled, Vec<DroppedStep>)> = Vec::new();
+    for (number, end) in &replay.called {
+        if answered.contains(number) {
+            continue;
+        }
+        let Some(call) = call_at(&replay.calls, *number) else {
+            continue;
+        };
+        let settled = match end {
+            End::Pending => continue,
+            End::Returned(value) => Settled::Result(value.clone()),
+            End::Failed(failure) => Settled::Failure(to_value(failure)),
+            End::Threw(reason) => Settled::Failure(serde_json::json!({
+                "block": BlockName::Workflow.as_str(),
+                "step": number,
+                "reason": reason,
+            })),
+        };
+        let carried_dropped = existing_display
+            .get(number)
+            .filter(|prev| prev.digest == call.digest)
+            .map(|prev| filter_dropped(&prev.dropped, *number, replay))
+            .unwrap_or_default();
+        let unchanged = existing_display.get(number).is_some_and(|prev| {
+            prev.settled == settled
+                && prev.digest == call.digest
+                && prev.parent == call.parent
+                && prev.phase.as_deref() == call.phase.as_deref()
+                && prev.dropped == carried_dropped
+        });
+        if unchanged {
+            continue;
+        }
+        to_write.push((call, settled, carried_dropped));
+    }
+    if to_write.is_empty() {
+        return;
+    }
+    for (call, settled, carried_dropped) in to_write {
+        let number = call.number;
+        let opened_at = removed_open
+            .get(&number)
+            .map(|step| step.opened)
+            .or_else(|| {
+                existing_display
+                    .get(&number)
+                    .filter(|prev| prev.digest == call.digest)
+                    .and_then(|prev| prev.opened)
+            })
+            .unwrap_or(now);
+        let fresh_dropped: Vec<DroppedStep> = replay
+            .dropped
+            .get(&number)
+            .into_iter()
+            .flatten()
+            .filter(|dropped_num| !answered.contains(dropped_num))
+            .filter_map(|dropped_num| removed_open.get(dropped_num))
+            .map(|step| DroppedStep {
+                number: step.number,
+                block: step.block.clone(),
+                summary: step.summary.clone(),
+            })
+            .collect();
+        let dropped = if !fresh_dropped.is_empty() {
+            fresh_dropped
+        } else {
+            carried_dropped
+        };
+        change.calls.push(AnswerLine {
+            number,
+            parent: call.parent,
+            block: call.block.as_str().to_owned(),
+            digest: call.digest.clone(),
+            phase: call.phase.as_deref().map(str::to_owned),
+            summary: summary(call.block, &call.object),
+            opened: Some(opened_at),
+            at: now,
+            input: Some(call.object.clone()),
+            attempts: None,
+            agent: None,
+            seats: Vec::new(),
+            board: None,
+            at_timeout: None,
+            last_look: None,
+            dropped,
+            settled,
+        });
     }
 }
 
@@ -276,6 +449,7 @@ fn opened(call: &Call, files: u32, now: Timestamp, zone: &jiff::tz::TimeZone) ->
         expires,
         paused: None,
         work,
+        last_look: None,
     }
 }
 
@@ -297,12 +471,13 @@ pub(super) fn run_failure(cause: Cause, reason: String, step: Option<u64>) -> Fa
 /// numbered below the first call to run less the timeout line of each `workflow` call it was made
 /// under; none when every call keeps its answer. The copies its replay sealed at or past that call
 /// are removed: those numbers belong to the calls the resumed run makes there.
-pub(super) fn kept_lines(
-    run: &Run<'_>,
-    record: &Record,
-    at: &Path,
-) -> Result<Option<Vec<AnswerLine>>> {
+pub(super) fn kept_lines(run: &Run<'_>, record: &Record, at: &Path) -> Result<Option<Kept>> {
     let lines = store::answers(&run.paths, record)?;
+    let display_calls = read_display_calls(&run.paths, record);
+    let mut latest_display: BTreeMap<u64, AnswerLine> = BTreeMap::new();
+    for line in display_calls {
+        latest_display.insert(line.number, line);
+    }
     let open_at_end = record
         .ended
         .as_ref()
@@ -311,9 +486,54 @@ pub(super) fn kept_lines(
     let log = Log::Recorded(recorded(&lines)?);
     let loads = |error: String| anyhow!("the workflow's script does not load: {error}");
     let replayed = replay_logged(run, record, at, &log, None)?.map_err(loads)?;
+    fn settled_digests(replay: &Replay) -> BTreeMap<u64, &str> {
+        replay
+            .called
+            .iter()
+            .filter(|(_, end)| !matches!(end, End::Pending))
+            .filter_map(|(number, _)| {
+                call_at(&replay.calls, *number).map(|call| (*number, call.digest.as_str()))
+            })
+            .collect()
+    }
     let Some(first) = first_to_run(&replayed, &log, &open_at_end) else {
+        let settled = settled_digests(&replayed);
+        let mut changed = false;
+        let mut answers = Vec::with_capacity(lines.len());
+        for mut line in lines {
+            let filtered = filter_dropped(&line.dropped, line.number, &replayed);
+            if filtered != line.dropped {
+                changed = true;
+                line.dropped = filtered;
+            }
+            answers.push(line);
+        }
+        let mut calls = Vec::new();
+        for mut line in latest_display.into_values() {
+            if settled.get(&line.number) != Some(&line.digest.as_str()) {
+                changed = true;
+                continue;
+            }
+            let filtered = filter_dropped(&line.dropped, line.number, &replayed);
+            if filtered != line.dropped {
+                changed = true;
+                line.dropped = filtered;
+            }
+            calls.push(line);
+        }
+        if changed {
+            return Ok(Some(Kept { answers, calls }));
+        }
         return Ok(None);
     };
+    let calls = replayed.calls;
+    let parent = |number: u64| call_at(&calls, number).and_then(|call| call.parent);
+    let mut under = BTreeSet::new();
+    let mut ancestor = parent(first);
+    while let Some(number) = ancestor {
+        under.insert(number);
+        ancestor = parent(number);
+    }
     for entry in std::fs::read_dir(at)? {
         let entry = entry?;
         let past = entry
@@ -325,23 +545,36 @@ pub(super) fn kept_lines(
             std::fs::remove_dir_all(entry.path())?;
         }
     }
-    let calls = replayed.calls;
-    let parent = |number: u64| {
-        calls
-            .iter()
-            .find(|call| call.number == number)
-            .and_then(|call| call.parent)
-    };
-    let mut under = BTreeSet::new();
-    let mut at = parent(first);
-    while let Some(number) = at {
-        under.insert(number);
-        at = parent(number);
-    }
-    Ok(Some(
-        lines
+    let keep = |line: &AnswerLine| line.number < first && !under.contains(&line.number);
+    let mut kept_answers: Vec<AnswerLine> = lines.into_iter().filter(keep).collect();
+    let candidate_display: Vec<AnswerLine> = latest_display.into_values().filter(keep).collect();
+    let need_kept_replay =
+        !candidate_display.is_empty() || kept_answers.iter().any(|line| !line.dropped.is_empty());
+    let kept_calls = if !need_kept_replay {
+        Vec::new()
+    } else {
+        // Replay over the kept answers alone, as the resumed run will: the copies past the cut are
+        // gone, so each call it makes there seals its own. A display row survives only if the
+        // resumed script still settles a call with the same digest at that number without any
+        // answer the cut dropped, and every kept answer or display row filters its `dropped` list
+        // against the calls that replay's engine itself dropped when the row's call closed.
+        let kept_log = Log::Recorded(recorded(&kept_answers)?);
+        let replayed_kept = replay_logged(run, record, at, &kept_log, None)?.map_err(loads)?;
+        for line in &mut kept_answers {
+            line.dropped = filter_dropped(&line.dropped, line.number, &replayed_kept);
+        }
+        let settled_in_kept = settled_digests(&replayed_kept);
+        candidate_display
             .into_iter()
-            .filter(|line| line.number < first && !under.contains(&line.number))
-            .collect(),
-    ))
+            .filter(|line| settled_in_kept.get(&line.number) == Some(&line.digest.as_str()))
+            .map(|mut line| {
+                line.dropped = filter_dropped(&line.dropped, line.number, &replayed_kept);
+                line
+            })
+            .collect()
+    };
+    Ok(Some(Kept {
+        answers: kept_answers,
+        calls: kept_calls,
+    }))
 }

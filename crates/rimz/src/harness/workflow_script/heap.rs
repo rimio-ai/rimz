@@ -38,6 +38,16 @@ impl Heap {
         self.refused.get()
     }
 
+    /// Run `f` without letting an allocation refusal inside it mark the pass as having passed the
+    /// memory cap: the cap itself still bounds allocations while `f` runs, so display
+    /// serialization degrades to `null` near the cap instead of failing the run.
+    pub(super) fn soft<T>(&self, f: impl FnOnce() -> T) -> T {
+        let prior = self.refused.get();
+        let out = f();
+        self.refused.set(prior);
+        out
+    }
+
     /// Count `bytes` the pass keeps for the script outside the engine's heap, when they fit under
     /// the cap; a refusal is recorded.
     pub(super) fn hold(&self, bytes: usize) -> bool {
