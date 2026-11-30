@@ -82,6 +82,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "name": "n",
             "trigger": "cron",
             "value": "*/30 * * * *",
+            "on": "fail",
             "tool": "shell",
             "arguments": {"command": "cargo test 2>&1 | tail", "cwd": "sub", "timeout": "20m", "label": "run the tests"},
         }),
@@ -195,11 +196,6 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "unknown field `for`",
         ),
         (
-            "removed on field",
-            json!({"name": "n", "trigger": "cron", "value": "@daily", "on": "fail", "tool": "agent", "arguments": agent_args}),
-            "unknown field `on`",
-        ),
-        (
             "removed max_strikes field",
             json!({"name": "n", "trigger": "cron", "value": "@daily", "max_strikes": 5, "tool": "agent", "arguments": agent_args}),
             "unknown field `max_strikes`",
@@ -266,7 +262,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         (
             "shell on",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "shell", "arguments": {"command": "make", "on": "fail"}}),
-            "`arguments.on`: a scheduled command always reports its outcome",
+            "`arguments.on`: pass top-level `on`",
         ),
         (
             "shell zero timeout",
@@ -598,7 +594,16 @@ fn calls_carry_their_arguments_as_data() {
     };
     assert_eq!(lsp.verb, LspVerb::Refs);
     assert_eq!(lsp.targets, ["--help", "Store"]);
-    assert!(lsp.no_tests && !lsp.all);
+    assert!(lsp.no_tests && !lsp.all && !lsp.fix);
+    let Call::Lsp(check) = call(
+        "lsp",
+        json!({"verb": "check", "targets": ["notes.md"], "fix": true}),
+    ) else {
+        panic!("an lsp check call");
+    };
+    assert_eq!(check.verb, LspVerb::Check);
+    assert_eq!(check.targets, ["notes.md"]);
+    assert!(check.fix);
     let Call::Shell(shell) = call(
         "shell",
         json!({"command": "--version; echo $(id)", "on": "fail", "timeout": "2h"}),
@@ -1021,7 +1026,10 @@ fn arguments_outside_the_schema_shape_are_refused() {
             json!({"profile": "general", "prompt": "p", "yolo": true}),
         ),
         ("lsp", json!({"verb": "refs", "targets": []})),
-        ("lsp", json!({"verb": "check", "targets": ["a.md"]})),
+        (
+            "lsp",
+            json!({"verb": "check", "targets": ["a.md"], "hints": true}),
+        ),
         ("lsp", json!({"verb": "refs", "targets": ["X"], "limit": 5})),
         (
             "lsp",
@@ -1083,7 +1091,8 @@ fn schemas_are_inline_objects_without_null_types() {
     assert_eq!(
         lsp["inputSchema"]["properties"]["verb"]["enum"],
         json!([
-            "def", "hover", "refs", "callers", "callees", "impl", "symbols", "find", "show"
+            "def", "hover", "refs", "callers", "callees", "impl", "symbols", "find", "show",
+            "check"
         ])
     );
     let shell = tool("shell").listing(&Wording::built_in());

@@ -7538,33 +7538,21 @@ fn each_fire_of_a_booking_messages_its_booker_while_it_lives() {
     );
     let mut server = serve_as_agent(&env);
     server.initialize();
-    for (id, name, command) in [
-        (1, "passes", "true"),
-        (2, "breaks", "exit 3"),
-        (3, "passes-quietly", "true"),
-        (4, "breaks-quietly", "exit 3"),
+    for (id, name, command, on) in [
+        (1, "passes", "true", None),
+        (2, "breaks", "exit 3", None),
+        (3, "passes-quietly", "true", Some("fail")),
+        (4, "breaks-quietly", "exit 3", Some("success")),
     ] {
-        let call = json!({"name": name, "trigger": "cron", "value": "0 0 1 1 *",
-                          "tool": "shell", "arguments": {"command": command}});
+        let mut call = json!({"name": name, "trigger": "cron", "value": "0 0 1 1 *",
+                              "tool": "shell", "arguments": {"command": command}});
+        if let Some(on) = on {
+            call["on"] = json!(on);
+        }
         let (booked, is_error) = server.answer(id, "schedule", call);
         assert!(!is_error, "{name}: {booked}");
     }
     server.close();
-    // Workflow scripts and loop.toml still carry `on` outcome filters even though MCP `schedule`
-    // omits the parameter; set `on` on the two quiet rows to keep testing outcome filtering.
-    let loop_path = env.rimz_home().join("loop.toml");
-    let mut loop_doc =
-        toml::from_str::<toml::Table>(&std::fs::read_to_string(&loop_path).unwrap()).unwrap();
-    let tasks = loop_doc["tasks"].as_table_mut().unwrap();
-    tasks["passes-quietly"]
-        .as_table_mut()
-        .unwrap()
-        .insert("on".to_owned(), toml::Value::String("fail".to_owned()));
-    tasks["breaks-quietly"]
-        .as_table_mut()
-        .unwrap()
-        .insert("on".to_owned(), toml::Value::String("success".to_owned()));
-    std::fs::write(&loop_path, toml::to_string_pretty(&loop_doc).unwrap()).unwrap();
     let reports = || -> Vec<(String, String)> {
         env.store()
             .list_messages()
