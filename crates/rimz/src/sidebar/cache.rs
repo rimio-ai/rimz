@@ -21,6 +21,10 @@ use crate::sidebar::timing::{
 use crate::utils::time::unix_now_ms;
 
 /// Held keys check immediately, then on their own cadence; unheld keys forget the stamp.
+///
+/// A caller asks only once its lane's gate has opened for its own reasons: a held deadline never
+/// opens a shared gate, or N keys on staggered stamps open it every pass. A held key skips only its
+/// own probes, and stays in every cross-item count of its pass with its retained values.
 pub(crate) fn hibernated_check_due<K: Eq + Hash>(
     checks: &mut HashMap<K, Instant>,
     key: K,

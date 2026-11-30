@@ -455,6 +455,8 @@ These files are the multiplexer's side of the channel, written outside the sideb
 
 The fetch worker publishes process metrics and group roots alongside pane production. The cache refresher owns the rest, and asks the separately elected spending service to refresh spend.
 
+A top-level agent leaves the fold's `snapshot.agents` when it ends, so a card fact that must outlive its agent (booked and launched entries) is read from the room's Audit rows (`crates/rimz/src/sidebar/refresh/bookings.rs::audit_rows`) in a refresher lane and published as a cache, and that lane's gate never depends on a live row in the fold. A row alive in the fold with no card is a launch whose card has not landed or a close whose end has not drained, and the fold cannot tell which. A rule keyed on that state has a test at each moment, and tells the two apart by the entry's published history (`LaunchedFacts::begun` and `closed` in `crates/rimz/src/sidebar/refresh/launched.rs`, as `crates/rimz/src/sidebar/enrich/launched.rs::starting` does), never by a missing pane binding, which a new launch shows too.
+
 The project-root trunk lane publishes `lanes/trunk-state.json` separately from per-worktree diff stats and emits through a detached helper. It reads the trunk ref without HEAD, forking `git for-each-ref` only in a reftable repository whose stack or trunk setting changed. Its baseline and single-flight contract live in [Trunk and worktree signals](../harness/loops.md#trunk-and-worktree-signals).
 
 | Lane | Scope | Carries |
@@ -712,6 +714,8 @@ A RimZ-initiated focus action, a user jump or an automatic repair, is a two-phas
 
 - `Requested` is written and broadcast with `FocusIntent` before the one-way mux focus command.
 - `Applied` records that the mux accepted the command, without reseeding presentation. Native confirmation and fencing read this phase.
+
+The sidebar data plane only reads and folds the anchor. Requests, applies, and clears go through `mux/focus_anchor.rs`.
 
 ### The anchor record
 

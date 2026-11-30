@@ -714,6 +714,8 @@ pub(super) fn fill_own_lanes(
     snapshot.own_lanes = lanes;
 }
 
+/// A change here or in a step this calls times the `enrich_cached` bench, base against head,
+/// before hand-off (Timing comparisons in `docs/contributing/running-gates.md`).
 fn enrich_core(
     mut snapshot: SidebarSnapshot,
     frame: Option<&PaneFrame>,
