@@ -445,6 +445,25 @@ fn displayed_status_rungs() -> Vec<StatusRung> {
             expect_delegated_wait: false,
         },
         StatusRung {
+            name: "promoted child's stalled spent fallback pauses",
+            agent: {
+                let mut child = agent("claude", "root", AgentStatus::Running, 0)
+                    .worktree("/repo/main")
+                    .active_ago(stalled_secs)
+                    .limits(spent_windows());
+                child.parent_agent_id = Some("parent-gone".into());
+                child.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+                child.launch_depth = Some(1);
+                child
+            },
+            with_waiting_child: false,
+            with_live_child: false,
+            budget_windows: spent_windows(),
+            expect: AgentStatus::Paused,
+            expect_error_label: false,
+            expect_delegated_wait: false,
+        },
+        StatusRung {
             name: "failed marker beats no-request alert",
             agent: records_request_starts(
                 agent("claude", "root", AgentStatus::Running, 0)
