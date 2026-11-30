@@ -44,6 +44,56 @@ fn standalone_sidebar_repair_does_not_stage_a_build() {
 }
 
 #[test]
+fn reload_defers_build_sweep_inside_agent_launch_and_sweeps_outside() {
+    let env = Env::new();
+    let stale_dir = env.rimz_home().join("builds").join("stale-agent-test");
+    std::fs::create_dir_all(&stale_dir).expect("mkdir stale build");
+    std::fs::write(stale_dir.join("rimz"), b"stale build").expect("write stale build");
+    std::fs::File::open(&stale_dir)
+        .expect("open stale build dir")
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .expect("backdate stale build dir");
+
+    let in_agent = env
+        .rimz()
+        .arg("reload")
+        .env(rimz::harness::launch::ENV_AGENT_ID, "launch_agent_test")
+        .env("RIMZ_TEST_SKIP_STATS_RELOAD", "1")
+        .output()
+        .expect("run reload inside agent launch");
+    assert!(
+        in_agent.status.success(),
+        "reload inside agent launch failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&in_agent.stdout),
+        String::from_utf8_lossy(&in_agent.stderr),
+    );
+    assert!(
+        stale_dir.exists(),
+        "reload run inside an agent launch must not sweep an old unreferenced build: {}",
+        stale_dir.display(),
+    );
+
+    let on_host = env
+        .rimz()
+        .arg("reload")
+        .env_remove(rimz::harness::launch::ENV_AGENT_ID)
+        .env("RIMZ_TEST_SKIP_STATS_RELOAD", "1")
+        .output()
+        .expect("run reload outside agent launch");
+    assert!(
+        on_host.status.success(),
+        "reload outside agent launch failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&on_host.stdout),
+        String::from_utf8_lossy(&on_host.stderr),
+    );
+    assert!(
+        !stale_dir.exists(),
+        "reload run outside an agent launch must sweep the old unreferenced build: {}",
+        stale_dir.display(),
+    );
+}
+
+#[test]
 fn missing_presence_artifact_is_a_reload_problem_with_or_without_repair() {
     let env = Env::new();
     env.record(&env.project_root);

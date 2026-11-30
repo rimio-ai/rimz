@@ -117,6 +117,27 @@ pub(crate) fn exe_path(pid: u32) -> Option<(PathBuf, bool)> {
     )
 }
 
+/// Executable paths of live non-zombie processes, resolved with
+/// `std::fs::canonicalize` (falling back to the raw path when resolution
+/// fails), or `None` when the `sysinfo` refresh fails.
+pub(super) fn running_exe_paths() -> Option<Vec<PathBuf>> {
+    let system = refreshed_system(
+        ProcessesToUpdate::All,
+        process_refresh_identity().with_exe(UpdateKind::Always),
+    )?;
+    Some(
+        system
+            .processes()
+            .values()
+            .filter(|process| !matches!(process.status(), ProcessStatus::Zombie))
+            .filter_map(|process| {
+                let exe = process.exe()?;
+                Some(std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf()))
+            })
+            .collect(),
+    )
+}
+
 pub(crate) fn stat_metrics(pid: u32) -> Option<StatMetrics> {
     process_with(pid, process_refresh_stat(), |process| {
         Some(StatMetrics {

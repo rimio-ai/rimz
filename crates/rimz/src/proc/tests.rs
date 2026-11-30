@@ -762,3 +762,16 @@ fn a_spawned_child_reads_a_chain_through_the_test_process() {
         "a reaped child has no parent to read"
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn running_exe_paths_includes_current_executable() {
+    let current = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let exes = running_exe_paths().expect("running_exe_paths returned None on Linux/macOS");
+    assert!(
+        exes.iter().any(|path| path == &current),
+        "running_exe_paths did not include current executable {} (count={})",
+        current.display(),
+        exes.len(),
+    );
+}

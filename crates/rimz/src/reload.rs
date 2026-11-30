@@ -282,6 +282,24 @@ fn stage_build_under(source: &Path, state_root: &Path) -> Result<StagedBuild, St
 }
 
 fn sweep_unreferenced_builds(state_root: &Path, builds_dir: &Path, keep: &str) {
+    sweep_unreferenced_builds_with(state_root, builds_dir, keep, || {
+        // An agent launch may run inside a mount view or provider sandbox whose
+        // process table hides host wrappers while leaving the builds dir writable.
+        if std::env::var_os(crate::harness::launch::ENV_AGENT_ID)
+            .is_some_and(|value| !value.is_empty())
+        {
+            return None;
+        }
+        crate::proc::running_exe_paths()
+    });
+}
+
+fn sweep_unreferenced_builds_with(
+    state_root: &Path,
+    builds_dir: &Path,
+    keep: &str,
+    live_exes: impl FnOnce() -> Option<Vec<PathBuf>>,
+) {
     let mut referenced = HashSet::from([keep.to_owned()]);
     let workspaces = crate::disk::paths::workspaces_dir_under(state_root);
     if let Ok(entries) = fs::read_dir(workspaces) {
@@ -297,6 +315,7 @@ fn sweep_unreferenced_builds(state_root: &Path, builds_dir: &Path, keep: &str) {
     let Ok(entries) = fs::read_dir(builds_dir) else {
         return;
     };
+    let mut candidates = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -313,6 +332,25 @@ fn sweep_unreferenced_builds(state_root: &Path, builds_dir: &Path, keep: &str) {
             .and_then(|modified| modified.elapsed().map_err(io::Error::other))
             .is_ok_and(|age| age < STAGED_BUILD_GC_GRACE)
         {
+            continue;
+        }
+        candidates.push(path);
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let Some(live_exes) = live_exes() else {
+        return;
+    };
+    // A process reports its executable by the resolved path, so a build in use is
+    // looked up under the resolved builds directory.
+    let builds_dir = fs::canonicalize(builds_dir).unwrap_or_else(|_| builds_dir.to_path_buf());
+    let live_exes: HashSet<PathBuf> = live_exes.into_iter().collect();
+    for path in candidates {
+        let in_use = path
+            .file_name()
+            .is_some_and(|name| live_exes.contains(&builds_dir.join(name).join("rimz")));
+        if in_use {
             continue;
         }
         if let Err(err) = fs::remove_dir_all(&path) {

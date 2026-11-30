@@ -271,6 +271,217 @@ fn staging_sweeps_builds_only_referenced_by_legacy_rooms() {
     assert!(!legacy.exists());
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct ReapOnDrop(Option<std::process::Child>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ReapOnDrop {
+    fn spawn_staged_sleep(staged_bin: &Path) -> Self {
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new(staged_bin);
+        child
+            .arg0("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = child.spawn().expect("spawn staged sleep");
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "staged sleep exited immediately"
+        );
+        Self(Some(child))
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.as_ref().expect("live child").id()
+    }
+
+    fn kill_and_reap(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Drop for ReapOnDrop {
+    fn drop(&mut self) {
+        self.kill_and_reap();
+    }
+}
+
+fn backdate_past_grace(dir: &Path) {
+    fs::File::open(dir)
+        .unwrap()
+        .set_modified(SystemTime::now() - STAGED_BUILD_GC_GRACE - Duration::from_secs(1))
+        .unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn staging_spares_unreferenced_build_while_a_live_process_runs_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let sleep_bin = which::which("sleep").expect("sleep binary on PATH");
+    let first = stage_build_under(&sleep_bin, dir.path()).unwrap();
+    let second_source = dir.path().join("second");
+    fs::write(&second_source, b"second build").unwrap();
+
+    let mut live = ReapOnDrop::spawn_staged_sleep(&first.path);
+    let expected_exe = fs::canonicalize(&first.path).unwrap();
+    assert_eq!(
+        crate::proc::exe_path(live.pid()),
+        Some((expected_exe, false)),
+        "live child must report the staged build executable"
+    );
+    let first_dir = first.path.parent().unwrap();
+    backdate_past_grace(first_dir);
+
+    let second = stage_build_under(&second_source, dir.path()).unwrap();
+    assert!(
+        first.path.is_file(),
+        "unreferenced staged build past grace must survive while a live process runs from it: {}",
+        first.path.display(),
+    );
+    assert!(second.path.is_file());
+
+    live.kill_and_reap();
+    let again = stage_build_under(&second_source, dir.path()).unwrap();
+    assert_eq!(again, second);
+    assert!(
+        !first_dir.exists(),
+        "first staging after the live process is reaped must remove the unreferenced build: {}",
+        first_dir.display(),
+    );
+    assert!(second.path.is_file());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn staging_spares_restaged_build_while_a_process_runs_its_deleted_inode() {
+    let dir = tempfile::tempdir().unwrap();
+    let sleep_bin = which::which("sleep").expect("sleep binary on PATH");
+    let first = stage_build_under(&sleep_bin, dir.path()).unwrap();
+    let second_source = dir.path().join("second");
+    fs::write(&second_source, b"second build").unwrap();
+
+    let mut live = ReapOnDrop::spawn_staged_sleep(&first.path);
+    let expected_exe = fs::canonicalize(&first.path).unwrap();
+    fs::remove_file(&first.path).unwrap();
+    assert_eq!(
+        crate::proc::exe_path(live.pid()),
+        Some((expected_exe, true)),
+        "unlinked staged binary must report deleted=true at its original path"
+    );
+    let restaged = stage_build_under(&sleep_bin, dir.path()).unwrap();
+    assert_eq!(restaged, first);
+    let first_dir = first.path.parent().unwrap();
+    backdate_past_grace(first_dir);
+
+    let second = stage_build_under(&second_source, dir.path()).unwrap();
+    assert!(
+        first.path.is_file(),
+        "restaged build must survive while a process runs from its deleted inode: {}",
+        first.path.display(),
+    );
+    assert!(second.path.is_file());
+
+    live.kill_and_reap();
+    stage_build_under(&second_source, dir.path()).unwrap();
+    assert!(
+        !first_dir.exists(),
+        "first staging after the deleted-inode process is reaped must remove the build: {}",
+        first_dir.display(),
+    );
+}
+
+#[test]
+fn sweep_scans_processes_only_when_an_old_unreferenced_build_exists() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&project, None).unwrap();
+    let paths = StatePaths::under(workspace.workspace_id.clone(), home.path()).unwrap();
+    let mut record = record::WorkspaceRecord::from_resolved(&workspace);
+    record.rimz_build = Some("recorded".to_owned());
+    record::write(&paths, &record).unwrap();
+
+    let builds = crate::disk::paths::builds_dir_under(home.path());
+    for name in ["keep", "recorded", "young"] {
+        let dir = builds.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("rimz"), name).unwrap();
+    }
+    backdate_past_grace(&builds.join("keep"));
+    backdate_past_grace(&builds.join("recorded"));
+
+    let mut scans = 0usize;
+    sweep_unreferenced_builds_with(home.path(), &builds, "keep", || {
+        scans += 1;
+        Some(Vec::new())
+    });
+    assert_eq!(
+        scans, 0,
+        "sweep with no old unreferenced build must not scan processes"
+    );
+    for name in ["keep", "recorded", "young"] {
+        assert!(builds.join(name).exists(), "{name} must remain");
+    }
+
+    for name in ["live", "other-file", "nested", "dead"] {
+        let dir = builds.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("rimz"), name).unwrap();
+        backdate_past_grace(&dir);
+    }
+    let canonical_builds = fs::canonicalize(&builds).unwrap();
+    sweep_unreferenced_builds_with(home.path(), &builds, "keep", || {
+        scans += 1;
+        Some(vec![
+            canonical_builds.join("live/rimz"),
+            canonical_builds.join("other-file/not-rimz"),
+            canonical_builds.join("nested/sub/rimz"),
+            PathBuf::from("/elsewhere/builds/dead/rimz"),
+        ])
+    });
+    assert_eq!(
+        (
+            scans,
+            builds.join("live").exists(),
+            builds.join("other-file").exists(),
+            builds.join("nested").exists(),
+            builds.join("dead").exists(),
+        ),
+        (1, true, false, false, false),
+        "sweep must scan once and spare only exact builds/<id>/rimz matches",
+    );
+
+    // When the process view is unknown, the sweep removes nothing.
+    sweep_unreferenced_builds_with(home.path(), &builds, "keep", || {
+        scans += 1;
+        None
+    });
+    assert_eq!(
+        (scans, builds.join("live").exists()),
+        (2, true),
+        "unknown process view must keep the old unreferenced build",
+    );
+
+    // A known-empty executable list still sweeps the old unreferenced build.
+    sweep_unreferenced_builds_with(home.path(), &builds, "keep", || {
+        scans += 1;
+        Some(Vec::new())
+    });
+    assert_eq!(
+        (scans, builds.join("live").exists()),
+        (3, false),
+        "known-empty executable list must sweep the old unreferenced build",
+    );
+}
+
 #[test]
 fn recorded_target_requires_the_recorded_digest() {
     let dir = tempfile::tempdir().unwrap();

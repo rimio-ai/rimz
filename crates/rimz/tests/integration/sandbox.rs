@@ -7552,6 +7552,170 @@ printf '%s' "$?" > "$RIMZ_TEST_EXPLAIN_CODE"
     );
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+fn parked_wrapper_relay_survives_later_staging_past_build_grace() {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant, SystemTime};
+
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    let builds = crate::common::builds::RoomBuilds::new(&env);
+    let first_id = rimz::build_id::of_file(&builds.first).unwrap();
+    let second_id = rimz::build_id::of_file(&builds.second).unwrap();
+    builds.record(&env, &builds.second);
+    enable(&env);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+
+    let shims = env.home_root.join("swept-build-relay-shims");
+    let ready = env.project_root.join("ready");
+    let go = env.project_root.join("go");
+    let explain_code = env.project_root.join("explain.code");
+    let explain_err = env.project_root.join("explain.err");
+    crate::common::write_path_shim(
+        &shims,
+        "claude",
+        r#"
+if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+printf ready > "$RIMZ_TEST_READY"
+while [ ! -f "$RIMZ_TEST_GO" ]; do /usr/bin/sleep 0.02; done
+"$RIMZ_TEST_BIN" agents explain codex --json > /dev/null 2> "$RIMZ_TEST_EXPLAIN_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_EXPLAIN_CODE"
+"#,
+    );
+
+    let barrier = env
+        .runtime_paths()
+        .sock_dir
+        .join("swept-build-handoff.sock");
+    std::fs::create_dir_all(barrier.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&barrier).unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.identity.name = Some("park-relay".into());
+    let mut wrapper = env
+        .rimz_at(&builds.second)
+        .args(exec_args(&env, &request))
+        .env("RIMZ_TEST_BIN", &builds.first)
+        .env("RIMZ_TEST_READY", &ready)
+        .env("RIMZ_TEST_GO", &go)
+        .env("RIMZ_TEST_EXPLAIN_CODE", &explain_code)
+        .env("RIMZ_TEST_EXPLAIN_ERR", &explain_err)
+        .env("RIMZ_TEST_DRAINER_LEASE_HANDOVER", &barrier)
+        .env("PATH", path_with_front(&shims))
+        .env("SHELL", write_fake_login_shell(&env, "swept-relay-sh", &[]))
+        .spawn()
+        .unwrap();
+
+    // Wait for the parked wrapper to pass re-exec from its staged build.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut release = loop {
+        if let Ok((stream, _)) = listener.accept() {
+            break stream;
+        }
+        assert!(
+            wrapper.try_wait().unwrap().is_none(),
+            "wrapper exited before park handoff"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "parked image never reached handover barrier"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    release.write_all(&[1]).unwrap();
+    drop(release);
+
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "provider never became ready");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Seed a live room so `rimz reload` moves the workspace record to `builds.first`
+    // without sweeping live runtime claims, then stage again past the build grace.
+    let workspace = env.resolve_workspace(&env.project_root);
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        Vec::new(),
+    );
+    for (path, mut heartbeat) in
+        rimz::wakeup::heartbeat::read_current_heartbeats(&env.runtime_paths().heartbeat_dir)
+            .unwrap()
+    {
+        heartbeat.build = Some(first_id.clone());
+        rimz::disk::atomic::write_temp_then_rename_cache(&path, &heartbeat).unwrap();
+        crate::common::room::date_heartbeat_as_live(&path);
+    }
+    let run_reload = |label: &str| {
+        let output = env
+            .rimz_at(&builds.first)
+            .arg("reload")
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env(
+                "RIMZ_TEST_ZELLIJ_LOG",
+                env.project_root.join(format!("reload-{label}.trace")),
+            )
+            .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_PANES",
+                crate::common::room::MATERIALIZED_ROOM_PANES,
+            )
+            .env("RIMZ_TEST_SKIP_STATS_RELOAD", "1")
+            .bounded_output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "reload ({label}) failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    };
+
+    run_reload("move-record");
+    let record = rimz::workspace::record::read(&env.store().paths().workspace_record).unwrap();
+    assert_eq!(
+        record.rimz_build.as_deref(),
+        Some(first_id.as_str()),
+        "workspace record must no longer name the wrapper's build {second_id}"
+    );
+
+    let wrapper_build_dir = builds.second.parent().unwrap();
+    std::fs::File::open(wrapper_build_dir)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    run_reload("sweep-past-grace");
+
+    // Let the provider invoke a forwarded command through the parked wrapper's relay.
+    std::fs::write(&go, "go").unwrap();
+    assert!(wrapper.wait().unwrap().success());
+    let code = std::fs::read_to_string(&explain_code).unwrap();
+    let err = std::fs::read_to_string(&explain_err).unwrap();
+    assert_eq!(
+        code, "0",
+        "forwarded command through parked relay failed after later staging: {err}"
+    );
+    assert!(
+        builds.second.is_file(),
+        "wrapper's staged build must have survived while the wrapper ran: {}",
+        builds.second.display()
+    );
+
+    // Once the wrapper has exited and been reaped, the next staging sweeps its build.
+    run_reload("sweep-after-exit");
+    assert!(
+        !wrapper_build_dir.exists(),
+        "staged build must be swept after the wrapper exits: {}",
+        wrapper_build_dir.display()
+    );
+}
+
 /// Rule 5 bullet 7: a process inside a view never starts the hook drainer.
 #[test]
 #[cfg(target_os = "linux")]
