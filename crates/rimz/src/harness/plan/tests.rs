@@ -3193,6 +3193,18 @@ fn profile_scope_reports_profiles_configured_for_the_other_doorway() {
         err.to_string(),
         "profile `child-only` is defined under [subagents.profiles], but `rimz agents` resolves [agents.profiles]; launch it with `rimz agents child-only --subagent-profile`, or move or copy the profile to the expected section"
     );
+    // An embedded row never launches by hand, so its refusal names no hand launch.
+    let embedded = crate::harness::spec::LayoutErr::ProfileWrongDoorway {
+        name: "land~helper".to_owned(),
+        defined_in: "subagents",
+        command: "`rimz agents`",
+        expected_in: "agents",
+        names_flag: true,
+    };
+    assert!(
+        !embedded.to_string().contains("launch it with"),
+        "{embedded}"
+    );
 }
 
 #[test]
