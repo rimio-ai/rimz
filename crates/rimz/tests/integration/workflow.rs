@@ -410,3 +410,95 @@ fn an_unknown_run_id_is_refused_by_name() {
         );
     }
 }
+
+#[test]
+fn called_workflow_uses_its_own_embedded_profiles_and_refuses_scheduling_them() {
+    let env = room();
+    let write_def = |rel: &str, body: &str| {
+        let path = env.rimz_home().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    };
+    write_def(
+        "agents/shared_only.md",
+        "---\ndescription: Shared only\nagent: claude\n---\nShared only.\n",
+    );
+    write_def(
+        "agents/broken.md",
+        "---\ndescription: Shared broken\nagent: shared_bad_parent\n---\nShared broken.\n",
+    );
+    install(
+        &env,
+        "caller",
+        "const results = {}\n\
+         try { await agent({ profile: 'callee~callee_only', prompt: 'p' }) } catch (e) { results.cross_caller = [e.cause, e.reason] }\n\
+         results.callee = await workflow({ source: 'name', value: 'callee' })\n\
+         return results",
+    );
+    write_def(
+        "workflows/caller/agents/caller_only.md",
+        "---\ndescription: Caller only\nagent: claude\n---\nCaller only.\n",
+    );
+    let inline = "export default async function () {\n\
+        const out = {}\n\
+        try { await agent({ profile: 'broken', prompt: 'p' }) } catch (e) { out.broken = [e.cause, e.reason] }\n\
+        try { await schedule({ name: 'script-bad', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'callee_only', prompt: 'p' } }) } catch (e) { out.sched = [e.cause, e.reason] }\n\
+        return out\n\
+    }";
+    install(
+        &env,
+        "callee",
+        &format!(
+            "const out = {{}}\n\
+             try {{ await agent({{ profile: 'caller~caller_only', prompt: 'p' }}) }} catch (e) {{ out.cross_callee = [e.cause, e.reason] }}\n\
+             try {{ await agent({{ profile: 'broken', prompt: 'p' }}) }} catch (e) {{ out.broken = [e.cause, e.reason] }}\n\
+             try {{ await schedule({{ name: 'bad-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'callee_only', prompt: 'p' }} }}) }} catch (e) {{ out.sched_bad = [e.cause, e.reason] }}\n\
+             out.sched_ok = (await schedule({{ name: 'ok-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'shared_only', prompt: 'p' }} }})).id\n\
+             out.inline = await workflow({{ source: 'script', value: {} }})\n\
+             return out",
+            serde_json::to_string(inline).unwrap()
+        ),
+    );
+    write_def(
+        "workflows/callee/agents/callee_only.md",
+        "---\ndescription: Callee only\nagent: codex\n---\nCallee only.\n",
+    );
+    write_def(
+        "workflows/callee/agents/broken.md",
+        "---\ndescription: Callee broken\nagent: callee_bad_parent\n---\nCallee broken.\n",
+    );
+
+    let id = start(&env, "caller");
+    let (code, waited) = wait(&env, &id, "60s");
+    let shown = show(&env, &id);
+    assert_eq!(code, Some(0), "{waited}{shown:#}");
+    let result = &shown["record"]["ended"]["ending"]["result"];
+    assert_eq!(result["cross_caller"][0], "invalid", "{result:#}");
+    let callee = &result["callee"];
+    assert_eq!(callee["cross_callee"][0], "invalid", "{callee:#}");
+    assert_eq!(callee["broken"][0], "invalid", "{callee:#}");
+    let broken_reason = callee["broken"][1].as_str().unwrap_or("");
+    assert!(
+        broken_reason.contains("callee_bad_parent") && !broken_reason.contains("shared_bad_parent"),
+        "expected callee embedded definition, got: {broken_reason}"
+    );
+    assert_eq!(callee["sched_bad"][0], "invalid", "{callee:#}");
+    let sched_reason = callee["sched_bad"][1].as_str().unwrap_or("");
+    assert!(
+        sched_reason.contains("callee_only")
+            && sched_reason.contains("callee")
+            && sched_reason.contains("outside the run"),
+        "expected callee embedded schedule refusal, got: {sched_reason}"
+    );
+    assert!(callee["sched_ok"].is_string(), "{callee:#}");
+    let inline_broken = callee["inline"]["broken"][1].as_str().unwrap_or("");
+    assert!(
+        inline_broken.contains("callee_bad_parent") && !inline_broken.contains("shared_bad_parent"),
+        "expected inherited owner in inline script, got: {inline_broken}"
+    );
+    let inline_sched = callee["inline"]["sched"][1].as_str().unwrap_or("");
+    assert!(
+        inline_sched.contains("callee_only") && inline_sched.contains("callee"),
+        "expected inherited owner schedule refusal in inline script, got: {inline_sched}"
+    );
+}

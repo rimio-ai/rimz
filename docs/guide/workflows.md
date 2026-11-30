@@ -108,13 +108,14 @@ subagents: [lookup]
 Use subagent(lookup) to gather context, then return the label as JSON.
 ```
 
-In `triage/workflow.js`, the root script calls `agent({ profile: 'triager', prompt: '...' })`. RimZ resolves `triager` against `triage`'s embedded definitions first, then falls back to your shared machine profiles (and an embedded definition whose `agent:` names its own file stem inherits the shared profile of that name). When `triager` runs, its subagent catalog and `subagent` tool resolve `lookup` in `triage` first under its bare name, while callers outside `triage` (including peers launched through `agent`, or a shared profile the script launches without an embedded `--agent`) see only shared subagents. Embedded definitions are read live from the installed folder at launch and on relaunch. The sidebar card, `rimz agents list`, and `rimz agents show` display the agent as `triager`, while `--json` outputs and `rimz stats` keep the stored name `triage~triager`, which tells it apart from a shared `triager`. `rimz workflow validate triage` reports an embedded definition that fails to load.
+In `triage/workflow.js`, the script calls `agent({ profile: 'triager', prompt: '...' })`. RimZ resolves `triager` against `triage`'s embedded definitions first, then falls back to your shared machine profiles (and an embedded definition whose `agent:` names its own file stem inherits the shared profile of that name). When `triager` runs, its subagent catalog and `subagent` tool resolve `lookup` in `triage` first under its bare name, while callers outside `triage` (including peers launched through `agent`, or a shared profile the script launches without an embedded `--agent`) see only shared subagents. Embedded definitions are read live from the installed folder at launch and on relaunch. The sidebar card, `rimz agents list`, and `rimz agents show` display the agent as `triager`, while `--json` outputs and `rimz stats` keep the stored name `triage~triager`, which tells it apart from a shared `triager`. `rimz workflow validate triage` reports an embedded definition that fails to load.
 
-Embedded definitions apply only to root-body `agent` calls of an installed workflow started by name:
+Embedded definitions follow the workflow that owns each step:
 
-- Starting a folder that holds `agents/` or `subagents/` by path, or calling such a folder as a nested `workflow` step, is refused; install the folder under `~/.rimz/workflows/` or in a pack and start it by name.
-- A nested `workflow` body resolves only shared profiles.
-- A `team` call binds shared profiles, and a script `schedule` call whose target names an embedded profile is refused because scheduled launches fire outside the run.
+- A step's owner is its nearest enclosing installed workflow: a `workflow` call with `source: 'name'` owns its own calls, a `source: 'script'` call inherits its caller's owner, a `source: 'path'` call has no owner, and a top-level step is owned by the run's installed name when started by name.
+- An `agent` call resolves its owner's embedded definitions first, then your shared profiles, and never another workflow's (a caller cannot use a callee's embedded profiles and a callee cannot use its caller's).
+- Starting a folder that holds `agents/` or `subagents/` by path in a run, or calling one by path through `workflow` (in a run or in `rimz workflow try`), is refused; install the folder under `~/.rimz/workflows/` or in a pack and reference it by name.
+- A `team` call binds shared profiles, and a script `schedule` call whose target names an embedded profile of its owning workflow is refused because scheduled launches fire outside the run.
 
 ## See also
 

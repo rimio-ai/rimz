@@ -699,55 +699,137 @@ fn a_launch_whose_outcome_is_unknown_hands_its_step_back_when_the_launches_do_no
 }
 
 #[test]
-fn root_and_nested_calls_report_root_body_to_admit_launch_and_book() {
+fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
     let h = Harness::new();
+    let inline_under_root = module(
+        "await agent({ profile: 'root-script-agent', prompt: 'p' })\n\
+         await schedule({ name: 'root-script-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'root-script-agent', prompt: 'p' } })\n\
+         return 'sr'",
+    );
+    let inline_under_child = module(
+        "await agent({ profile: 'child-script-agent', prompt: 'p' })\n\
+         await schedule({ name: 'child-script-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'child-script-agent', prompt: 'p' } })\n\
+         return 'sc'",
+    );
+    let inline_under_path = module(
+        "await agent({ profile: 'path-script-agent', prompt: 'p' })\n\
+         await schedule({ name: 'path-script-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'path-script-agent', prompt: 'p' } })\n\
+         return 'sp'",
+    );
     let root = h.workflow(
         "land",
-        "await agent({ profile: 'root-agent', prompt: 'p' })\n\
-         await schedule({ name: 'root-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'root-agent', prompt: 'p' } })\n\
-         return await workflow({ source: 'path', value: 'sub.js' })",
+        &format!(
+            "await agent({{ profile: 'root-agent', prompt: 'p' }})\n\
+             await schedule({{ name: 'root-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'root-agent', prompt: 'p' }} }})\n\
+             await workflow({{ source: 'script', value: {} }})\n\
+             return await workflow({{ source: 'name', value: 'child' }})",
+            serde_json::to_string(&inline_under_root).unwrap()
+        ),
+    );
+    let child = h.workflow(
+        "child",
+        &format!(
+            "await agent({{ profile: 'child-agent', prompt: 'p' }})\n\
+             await schedule({{ name: 'child-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'child-agent', prompt: 'p' }} }})\n\
+             await workflow({{ source: 'script', value: {} }})\n\
+             await workflow({{ source: 'name', value: 'grandchild' }})\n\
+             return await workflow({{ source: 'path', value: 'rel.js' }})",
+            serde_json::to_string(&inline_under_child).unwrap()
+        ),
+    );
+    let grandchild = h.workflow(
+        "grandchild",
+        "await agent({ profile: 'grandchild-agent', prompt: 'p' })\n\
+         await schedule({ name: 'grandchild-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'grandchild-agent', prompt: 'p' } })\n\
+         return 'gc'",
     );
     std::fs::write(
-        root.join("sub.js"),
-        module(
-            "await agent({ profile: 'nested-agent', prompt: 'p' })\n\
-             await schedule({ name: 'nested-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'nested-agent', prompt: 'p' } })\n\
+        child.join("rel.js"),
+        module(&format!(
+            "await agent({{ profile: 'path-agent', prompt: 'p' }})\n\
+             await schedule({{ name: 'path-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'path-agent', prompt: 'p' }} }})\n\
+             await workflow({{ source: 'script', value: {} }})\n\
              return 'ok'",
-        ),
+            serde_json::to_string(&inline_under_path).unwrap()
+        )),
     )
     .unwrap();
     h.fake.install("land", &root);
+    h.fake.install("child", &child);
+    h.fake.install("grandchild", &grandchild);
     h.start(Origin::Name("land".to_owned()));
-    h.fake.end("L1", completed("root done"));
-    h.advance();
-    h.fake.end("L2", completed("nested done"));
-    h.advance();
+    for id in ["L1", "L2", "L3", "L4", "L5", "L6", "L7"] {
+        h.fake.end(id, completed("done"));
+        h.advance();
+    }
     assert_eq!(h.done(), json!("ok"));
+    let expected = [
+        ("root", Some("land")),
+        ("root-script", Some("land")),
+        ("child", Some("child")),
+        ("child-script", Some("child")),
+        ("grandchild", Some("grandchild")),
+        ("path", None),
+        ("path-script", None),
+    ];
+    let agents: Vec<_> = expected
+        .iter()
+        .map(|(k, owner)| (format!("{k}-agent"), owner.map(str::to_owned)))
+        .collect();
+    let scheds: Vec<_> = expected
+        .iter()
+        .map(|(k, owner)| (format!("{k}-sched"), owner.map(str::to_owned)))
+        .collect();
+    assert_eq!(h.fake.admit_owners(), agents);
+    assert_eq!(h.fake.launch_owners(), agents);
+    assert_eq!(h.fake.booking_owners(), scheds);
+
+    // A path-started root carries no owner, while a name call inside it carries the callee's.
+    let h2 = Harness::new();
+    let path_root = h2.workflow(
+        "by-path",
+        "await agent({ profile: 'path-root-agent', prompt: 'p' })\n\
+         await schedule({ name: 'path-root-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'path-root-agent', prompt: 'p' } })\n\
+         return await workflow({ source: 'name', value: 'callee' })",
+    );
+    let callee = h2.workflow(
+        "callee",
+        "await agent({ profile: 'callee-agent', prompt: 'p' })\n\
+         await schedule({ name: 'callee-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'callee-agent', prompt: 'p' } })\n\
+         return 'from-path'",
+    );
+    h2.fake.install("callee", &callee);
+    h2.start(Origin::Path(path_root));
+    for id in ["L1", "L2"] {
+        h2.fake.end(id, completed("done"));
+        h2.advance();
+    }
+    assert_eq!(h2.done(), json!("from-path"));
     assert_eq!(
-        h.fake.admit_roots(),
+        h2.fake.admit_owners(),
         [
-            ("root-agent".to_owned(), true),
-            ("nested-agent".to_owned(), false),
+            ("path-root-agent".to_owned(), None),
+            ("callee-agent".to_owned(), Some("callee".to_owned())),
         ]
     );
     assert_eq!(
-        h.fake.launch_roots(),
+        h2.fake.launch_owners(),
         [
-            ("root-agent".to_owned(), true),
-            ("nested-agent".to_owned(), false),
+            ("path-root-agent".to_owned(), None),
+            ("callee-agent".to_owned(), Some("callee".to_owned())),
         ]
     );
     assert_eq!(
-        h.fake.booking_roots(),
+        h2.fake.booking_owners(),
         [
-            ("root-sched".to_owned(), true),
-            ("nested-sched".to_owned(), false),
+            ("path-root-sched".to_owned(), None),
+            ("callee-sched".to_owned(), Some("callee".to_owned())),
         ]
     );
 }
 
 #[test]
-fn seal_refuses_embedded_trees_on_path_start_and_nested_call() {
+fn seal_allows_name_call_with_embedded_trees_and_refuses_path_or_unsafe_name() {
     let h = Harness::new();
     let path_flow = h.workflow("path-flow", "return 'ok'");
     std::fs::create_dir_all(path_flow.join("agents")).unwrap();
@@ -770,14 +852,15 @@ fn seal_refuses_embedded_trees_on_path_start_and_nested_call() {
 
     let root = h.workflow(
         "land",
-        "const out = []\n\
+        "const installed = await workflow({ source: 'name', value: 'child-installed' })\n\
+         const refused = []\n\
          for (const call of [\n\
-           { source: 'name', value: 'child-installed' },\n\
            { source: 'path', value: 'child-rel' },\n\
+           { source: 'name', value: 'pr.child' },\n\
          ]) {\n\
-           try { await workflow(call) } catch (e) { out.push([e.cause, e.reason]) }\n\
+           try { await workflow(call) } catch (e) { refused.push([e.cause, e.reason]) }\n\
          }\n\
-         return out",
+         return { installed, refused }",
     );
     std::fs::create_dir_all(root.join("agents")).unwrap();
     let child_installed = h.workflow("child-installed", "return 'child'");
@@ -785,27 +868,35 @@ fn seal_refuses_embedded_trees_on_path_start_and_nested_call() {
     let child_rel = root.join("child-rel");
     std::fs::create_dir_all(child_rel.join("subagents")).unwrap();
     std::fs::write(child_rel.join("workflow.js"), module("return 'rel'")).unwrap();
+    let unsafe_child = h.workflow("pr.child", "return 'unsafe'");
+    std::fs::create_dir_all(unsafe_child.join("agents")).unwrap();
     h.fake.install("land", &root);
     h.fake.install("child-installed", &child_installed);
+    h.fake.install("pr.child", &unsafe_child);
     h.start(Origin::Name("land".to_owned()));
     let done = h.done();
-    let calls = done.as_array().unwrap();
-    assert_eq!(calls.len(), 2, "{done}");
-    assert_eq!(calls[0][0], json!("invalid"), "{done}");
-    let installed_reason = calls[0][1].as_str().unwrap();
-    assert!(
-        installed_reason.contains(&child_installed.display().to_string())
-            && installed_reason.contains("agents/")
-            && installed_reason.contains("started directly"),
-        "unexpected nested installed refusal: {installed_reason}"
-    );
-    assert_eq!(calls[1][0], json!("invalid"), "{done}");
-    let rel_reason = calls[1][1].as_str().unwrap();
+    assert_eq!(done["installed"], json!("child"), "{done}");
+    let refused = done["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 2, "{done}");
+    assert_eq!(refused[0][0], json!("invalid"), "{done}");
+    let rel_reason = refused[0][1].as_str().unwrap();
     assert!(
         rel_reason.contains(&child_rel.display().to_string())
             && rel_reason.contains("subagents/")
-            && rel_reason.contains("started directly"),
+            && rel_reason.contains("workflows")
+            && rel_reason.contains("by name")
+            && !rel_reason.contains("started directly"),
         "unexpected nested path refusal: {rel_reason}"
+    );
+    assert_eq!(refused[1][0], json!("invalid"), "{done}");
+    let unsafe_reason = refused[1][1].as_str().unwrap();
+    assert!(
+        unsafe_reason.contains(&unsafe_child.display().to_string())
+            && unsafe_reason.contains("agents/")
+            && unsafe_reason.contains("pr.child")
+            && unsafe_reason.contains("rename")
+            && !unsafe_reason.contains("started directly"),
+        "unexpected nested unsafe-name refusal: {unsafe_reason}"
     );
 }
 
