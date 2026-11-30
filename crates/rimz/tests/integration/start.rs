@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 use crate::common::room::{MATERIALIZED_ROOM_PANES, ShimRoom, seed_sidebar_heartbeat};
-use crate::common::{COMMAND_TIMEOUT, CommandTimeoutExt, Env, path_with_front, zellij_trace_shim};
+use crate::common::{
+    COMMAND_TIMEOUT, CommandTimeoutExt, Env, path_with_front, write_fake_login_shell,
+    zellij_trace_shim,
+};
 
 fn seed_actionable_agent(env: &Env) -> PathBuf {
     let bin_dir = env.home_root.join("agent-bin");
@@ -2683,6 +2686,7 @@ fn closing_an_agent_resumed_while_pending_ends_it() {
     // The hand resume runs the launch account check, which needs the hooks.
     env.install_agent_hooks("claude");
     let (lost, agent_path) = seed_lost_tmux_agent(&env);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
     let store = env.store();
     let pending = || -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(&store.paths().pending_recovery).expect("record"))
@@ -2699,6 +2703,7 @@ fn closing_an_agent_resumed_while_pending_ends_it() {
                 r#"*" new-window "*" rename-window "*" ##"*) exit 1 ;;"#,
             ),
         )
+        .env("RIMZ_USER_SHELL", &shell)
         .args(["--mux", "tmux", "start", "--no-attach"])
         .bounded_output()
         .expect("run the birth");
@@ -2814,9 +2819,11 @@ fn closing_a_pane_at_its_wrappers_first_attach_ends_the_agent() {
     // The launch runs the account check, which needs the hooks.
     env.install_agent_hooks("claude");
     let agent_path = host_claude_path(&env);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
     let birth = env
         .rimz()
         .env("PATH", &agent_path)
+        .env("RIMZ_USER_SHELL", &shell)
         .args(["--mux", "tmux", "start", "--no-attach"])
         .bounded_output()
         .expect("run the birth");
@@ -2950,6 +2957,7 @@ fn attended_start_waits_for_a_birth_to_confirm_its_resume_window() {
     };
     let env = Env::new();
     let (_lost, agent_path) = seed_lost_tmux_agent(&env);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
     let reached = env.home_root.join("resume-window-reached");
     let release = env.home_root.join("resume-window-release");
     // Parks the birth where it opens the resume window: settled, the session
@@ -2965,6 +2973,7 @@ fn attended_start_waits_for_a_birth_to_confirm_its_resume_window() {
             "PATH",
             path_with_tmux_wrapper(&env, &tmux, &agent_path, &arms),
         )
+        .env("RIMZ_USER_SHELL", &shell)
         .args(["--mux", "tmux", "start", "--no-attach"]);
     let birth = std::thread::spawn(move || birth.bounded_output().expect("run the birth"));
     let deadline = Instant::now() + COMMAND_TIMEOUT;

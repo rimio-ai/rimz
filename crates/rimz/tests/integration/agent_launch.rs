@@ -9972,6 +9972,65 @@ fn trusted_agent_env_overrides_shell_rc_env() {
 
 #[cfg(unix)]
 #[test]
+fn real_login_shell_hides_inherited_provider_path_unless_trusted() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let shim_dir = write_env_dump_shim(&env, "codex");
+    let dump = env.home_root.join("codex-real-login.env");
+    let inherited_path = path_with_front(&shim_dir);
+
+    let refused = env
+        .rimz()
+        .args(exec_args(&env, &fresh_exec("codex", None)))
+        .env("PATH", &inherited_path)
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump)
+        .bounded_output()
+        .expect("run codex through the scrubbed /bin/sh login shell");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        refused.status.code(),
+        Some(rimz::agents::capabilities::SESSION_STEP_REFUSED),
+        "real login shell must refuse a stand-in only on inherited PATH; status={} stderr:\n{stderr}",
+        refused.status,
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line == "rimz: cannot find `codex` on PATH"),
+        "expected missing-provider refusal on stderr:\n{stderr}",
+    );
+    assert!(
+        !dump.exists(),
+        "stand-in must not run when hidden by the login profile",
+    );
+
+    let config = toml::to_string(&serde_json::json!({
+        "agents": [{
+            "name": "codex",
+            "env": { "PATH": inherited_path.to_str().expect("UTF-8 PATH") },
+        }],
+    }))
+    .expect("serialize trusted provider PATH");
+    env.write_config(&env.project_root, &config);
+    env.rimz().args(["trust", "grant"]).assert().success();
+
+    env.rimz()
+        .args(exec_args(&env, &fresh_exec("codex", None)))
+        .env("PATH", &inherited_path)
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump)
+        .assert_success_within_timeout("codex with trusted PATH through real login shell");
+
+    let dumped = std::fs::read_to_string(&dump).expect("read env dump");
+    assert!(
+        dumped
+            .lines()
+            .any(|line| line == format!("PATH={}", inherited_path.to_string_lossy())),
+        "trusted PATH did not reach the stand-in through the real login shell:\n{dumped}",
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn missing_shell_path_falls_back_to_direct_exec() {
     let env = Env::new();
     env.record(&env.project_root);

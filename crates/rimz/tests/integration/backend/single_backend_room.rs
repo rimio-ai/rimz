@@ -1368,8 +1368,10 @@ fn pane_mux_probe(env: &Env, marker: &Path, doctor: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ");
+    let host_path = std::env::var("PATH").expect("test PATH");
+    let path = shlex::try_quote(&host_path).expect("shell quote PATH");
     format!(
-        "for key in TMUX TMUX_PANE ZELLIJ ZELLIJ_PANE_ID ZELLIJ_SESSION_NAME; do if value=$(printenv \"$key\"); then printf '%s=%s\\n' \"$key\" \"$value\"; fi; done > {marker}; env {pinned_env} {rimz} doctor --json --no-log-text > {doctor}; printf '|done' >> {marker}; sleep 60",
+        "export PATH={path}; for key in TMUX TMUX_PANE ZELLIJ ZELLIJ_PANE_ID ZELLIJ_SESSION_NAME; do if value=$(printenv \"$key\"); then printf '%s=%s\\n' \"$key\" \"$value\"; fi; done > {marker}; env {pinned_env} {rimz} doctor --json --no-log-text > {doctor}; printf '|done' >> {marker}; sleep 60",
         marker = shlex::try_quote(&marker.to_string_lossy()).expect("shell quote marker"),
         doctor = shlex::try_quote(&doctor.to_string_lossy()).expect("shell quote doctor marker"),
         rimz =

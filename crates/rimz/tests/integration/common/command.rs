@@ -22,7 +22,8 @@ const AMBIENT_SESSION_PREFIXES: [&str; 3] = ["RIMZ_", "ZELLIJ", "TMUX"];
 /// branch keeps its own unit coverage in `cli::loop_timer`.
 /// `ENV`, `BASH_ENV`, and `ZDOTDIR` point shells at host startup files; an
 /// interactive `/bin/sh` pane sources `ENV`, so dropping them keeps the pinned
-/// shell free of host profiles.
+/// shell off host startup files (each test home seeds its own `.profile` that
+/// resets `PATH` for login shells).
 /// Claude traffic switches likewise belong to the fixture: inheriting them
 /// disables remote control regardless of the test's configured settings.
 const AMBIENT_SESSION_KEYS: [&str; 7] = [
@@ -100,8 +101,10 @@ fn ambient_session_keys() -> impl Iterator<Item = String> {
 /// (`ENV`, `BASH_ENV`, `ZDOTDIR`) from a child's environment, and pin
 /// `SHELL=/bin/sh`, so a suite run from inside a live RimZ room behaves like a
 /// clean shell on every host. Apply at builder construction: a test that *sets*
-/// one of these afterwards wins over the scrub. Every builder that runs `rimz`
-/// or creates a mux server goes through this — a mux server captures the
+/// one of these afterwards wins over the scrub, while a launch through the
+/// pinned shell reads the home's `.profile`
+/// ([`LOGIN_PROFILE`](super::env::LOGIN_PROFILE)). Every builder that runs
+/// `rimz` or creates a mux server goes through this — a mux server captures the
 /// spawning environment and hands it to every pane it ever creates. Point
 /// `RIMZ_CODEX_BIN` at a missing path, so no fixture child starts the
 /// developer's installed codex; a test about codex behaviour sets it afterwards

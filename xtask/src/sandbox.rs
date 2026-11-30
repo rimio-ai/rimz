@@ -73,6 +73,12 @@ const SANDBOX_PREFIX: &str = "rimz-sandbox-";
 const REAPER_ARG: &str = "__sandbox-reaper";
 const KEEP_MARKER: &str = "kept";
 
+/// Seeded into a test sandbox's `HOME/.profile` (never a manual sandbox, which
+/// runs real providers) so any real `/bin/sh` login shell under that HOME resets
+/// `PATH` to a missing path on every host. Kept byte-identical to
+/// `crates/rimz/tests/integration/common/env.rs::LOGIN_PROFILE`.
+const LOGIN_PROFILE: &str = "PATH=/nonexistent/rimz-test-login-path\n";
+
 /// One short-lived filesystem namespace for host-facing test processes.
 ///
 /// XDG roots keep Zellij and RimZ state off the host, while `TMUX_TMPDIR`
@@ -102,6 +108,8 @@ impl HostSandbox {
             "set -g default-shell /bin/sh\n",
         )
         .context("writing sandbox tmux config")?;
+        std::fs::write(sandbox.env["HOME"].join(".profile"), LOGIN_PROFILE)
+            .context("writing sandbox login profile")?;
         sandbox.trust_workspace_for_git(workspace_root, &git_local_env)?;
         sandbox.git_local_env = Some(git_local_env);
         let skip_log = sandbox.root.join("skipped-tests");
