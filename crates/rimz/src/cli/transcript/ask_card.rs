@@ -50,7 +50,10 @@ pub(super) fn folded_answers(
     let Some(answer) = answer else {
         return (Vec::new(), None);
     };
-    (answer.chat.answers.clone(), Some(answer.chat.from.as_str()))
+    (
+        answer.chat.answers.clone(),
+        Some(super::chat::human_sender(answer)),
+    )
 }
 
 pub(super) fn match_question_answers(
@@ -252,8 +255,11 @@ pub(super) fn write_text_card(
             StyledFragment::styled("●", render::palette::good().bold()),
             StyledFragment::prose(line, Some(render::palette::good().bold())),
         ];
-        if let Some(suffix) = answer_suffix_text(Some(&answer.chat.from), None, &mut suffix_written)
-        {
+        if let Some(suffix) = answer_suffix_text(
+            Some(super::chat::human_sender(answer)),
+            None,
+            &mut suffix_written,
+        ) {
             fragments.push(StyledFragment::styled(suffix, render::palette::muted()));
         }
         write_wrapped_spine_fragments(out, true, fragments, "  ")?;

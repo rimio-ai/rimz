@@ -160,11 +160,12 @@ pub(super) fn assemble_threads(
     display
 }
 
-/// Drops RimZ automation from the human view as whole turns: harness openers,
-/// and the `Assistant`/`Error` output of turns opened only by harness messages.
-/// Asks stay because a blocking question still needs the user, and so does the
-/// output of a turn that asked one. `asked_ids` names the messages whose turns
-/// asked in the full log, since superseded asks leave the view before this runs.
+/// Drops RimZ automation from channel and room human views as whole turns:
+/// harness openers, and the `Assistant`/`Error` output of turns opened only by
+/// harness messages. Asks stay because a blocking question still needs the
+/// user, and so does the output of a turn that asked one. `asked_ids` names the
+/// messages whose turns asked in the full log, since superseded asks leave the
+/// view before this runs.
 pub(super) fn hide_harness_turns(
     entries: Vec<RenderEntry>,
     asked_ids: &HashSet<String>,

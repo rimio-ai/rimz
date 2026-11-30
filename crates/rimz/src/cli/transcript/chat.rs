@@ -62,8 +62,10 @@ pub(super) fn render_entry_for_flip(
     }
 }
 
-/// The rendered author of a turn-opening entry. `"user"` is reserved for a
-/// human origin; anything RimZ or an agent introduced renders as its handle.
+/// The stored author for a turn-opening `ChatLine` (carried in JSON and used
+/// for focus matching). `"user"` is reserved for a human origin; human
+/// rendering maps every `EntryOrigin::Harness` entry to the `rimz` chip via
+/// [`human_sender`].
 fn chat_from(entry: &TranscriptEntry) -> String {
     if entry.origin() == EntryOrigin::Human {
         return rimz::transcript::HUMAN_FROM.to_owned();
@@ -407,7 +409,7 @@ fn write_entry_content(
             out,
             &questions,
             &entry.chat.answers,
-            Some(&entry.chat.from),
+            Some(human_sender(entry)),
         )
     } else if entry.chat.error {
         write_body_lines_with(
@@ -562,9 +564,19 @@ pub(super) fn within_window(
     !gap.is_negative() && gap.as_secs() <= GROUP_WINDOW_SECS
 }
 
+/// The sender label rendered in the human view: every RimZ-origin entry
+/// renders as the `rimz` chip regardless of its stored `from`.
+pub(super) fn human_sender(entry: &RenderEntry) -> &str {
+    if entry.is_harness() {
+        rimz::transcript::HARNESS_FROM
+    } else {
+        &entry.chat.from
+    }
+}
+
 pub(super) fn group_key(entry: &RenderEntry, grouped: bool) -> (String, Option<String>) {
     (
-        display_handle(&entry.chat.from, grouped).to_owned(),
+        display_handle(human_sender(entry), grouped).to_owned(),
         entry
             .chat
             .to
@@ -581,7 +593,7 @@ pub(super) fn write_entry_header(
     tz: &TimeZone,
     show_date: bool,
 ) -> Result<()> {
-    let mut header = paint_handle(&entry.chat.from, grouped, brands);
+    let mut header = paint_handle(human_sender(entry), grouped, brands);
     if let Some(to) = entry.chat.to.as_deref() {
         header.push_str(&render::paint(render::palette::faint(), " → "));
         header.push_str(&paint_handle(to, grouped, brands));
@@ -621,7 +633,10 @@ pub(super) fn paint_handle(handle: &str, grouped: bool, brands: &BrandColors) ->
         rimz::transcript::HUMAN_FROM => {
             chip(render::palette::human_chip(), rimz::transcript::HUMAN_FROM)
         }
-        "rimz" => chip(render::palette::system_chip(), "rimz"),
+        rimz::transcript::HARNESS_FROM => chip(
+            render::palette::system_chip(),
+            rimz::transcript::HARNESS_FROM,
+        ),
         _ => render::paint(brands.style_for(handle), display_handle(handle, grouped)),
     }
 }

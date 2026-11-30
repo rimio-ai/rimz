@@ -25,7 +25,7 @@ The target names a channel or one agent, using the [agent-address grammar](./age
 | `'#main'` | The root lane, labelled `#main`. The project's directory name and its root path are ordinary channel text and do not select it, and an entry recorded with no lane is in no channel. |
 | `@all` | Every channel in the workspace, with each handle suffixed by its channel. With `-w <channel>`, that channel. |
 | `@all#<channel>` | That channel. |
-| `@<handle>` | One agent, looked up in the current channel. |
+| `@<handle>` | One agent, looked up in the current channel, or across channels when no running agent matches and only one channel holds a closed match. |
 | `@<handle>#<channel>` | One agent, looked up in that channel. |
 | `@me` | The calling agent's live session. |
 | a pane id (`tmux:%110`, `zellij:terminal_3`) | The live agent bound to that pane. |
@@ -42,13 +42,13 @@ A channel view merges the transcript of every root agent in the channel into one
 
 ### One agent
 
-An agent view shows the messages the agent sent or received, including its messages as recorded in its peers' logs. Messages between agents in other channels are outside the view.
+An agent view shows that agent's whole conversation, including RimZ deliveries, the output of turns RimZ opened, and the messages the agent sent as recorded in its peers' logs. Messages between agents in other channels are outside the view.
 
 The target resolves to exactly one agent session, in this order:
 
 1. A `run_<id>` resolves to the run's bound session.
 2. The live agent resolver runs, just as for `pane` and `agents show`. An exact session id wins across channels; other selectors use the [current channel](agents.md#addressing-agents). Several live matches refuse with addresses to retype. A resolved live agent owns the view even when it has no transcript lines. `@me` never falls through to step 3: from outside an agent pane, or for an ended or still-starting caller, it fails.
-3. Only a live miss searches historical transcript identities. An exact session id wins across channels. Otherwise handle, provider kind, name, profile, role, or session-id prefix matches within the channel. Matches sharing one handle and channel select the latest transcript activity; distinct handles or channels refuse. Historical suggestions use `@handle#channel`, or the full session id when a live agent shadows that address, so retyping selects the historical session.
+3. Only a live miss searches historical transcript identities. An exact session id wins across channels. Otherwise handle, provider kind, name, profile, role, or session-id prefix matches within the channel. When no running agent matched in any channel (an agent that has ended counts as not running, such as a closed subagent whose parent still runs), no explicit `#channel` or `-w` was passed, and the current channel holds no historical match, the search retries across every channel. Matches sharing one handle and channel select the latest transcript activity; distinct handles or channels refuse. Historical suggestions use `@handle#channel`, or the full session id when a roster entry shadows that address, so retyping selects the historical session.
 
 No match fails with the live resolver's error, naming `rimz agents list` or the channel where the agent runs. This also applies when the log is empty. When the live miss found no agent of that name in any channel and the name is a configured launch profile, command, or team, the error says so: ``` `coder` is a launch profile, not a running agent; run `rimz agents list` to see live agents ```.
 
@@ -122,7 +122,7 @@ Review docs/reference/cli/transcript.md against the transcript CLI code.
 
 A view of one channel, and an agent view whose agent has a channel, opens with a `#<channel>` line and drops the `#channel` suffix from handles. A view across channels (`@all`, or no target outside a channel) has no such line, and each handle keeps its suffix.
 
-Each header names the sender, then `→` and the receiver when there is one, then the time as `HH:MM` in the configured [`timezone`](../../guide/configuration.md#sidebar-rendering), else the system zone. Human senders show as the `user` chip, and RimZ itself as the `rimz` chip. Consecutive entries from the same sender to the same receiver share one header when they fall within 5 minutes of each other, on the same day, in the same margin or thread. A rule labelled `Today` or with the date (`Sat, Jun 27 2026`) marks a change of day.
+Each header names the sender, then `→` and the receiver when there is one, then the time as `HH:MM` in the configured [`timezone`](../../guide/configuration.md#sidebar-rendering), else the system zone. Human senders show as the `user` chip, and every RimZ-origin entry (system prompts, waits, and fleet or subagent reports) shows as the `rimz` chip. Consecutive entries from the same rendered sender to the same receiver share one header when they fall within 5 minutes of each other, on the same day, in the same margin or thread. A rule labelled `Today` or with the date (`Sat, Jun 27 2026`) marks a change of day.
 
 A message's time is its creation time when known, otherwise its recorded time. When delivery trails creation by at least 60 seconds, the header reads `12:41 · delivered 12:45`. Delivery on a different local date includes that date, as in `23:58 · delivered Mon, Jun 29 2026 · 00:02`. Such a line gets its own header, and the next line cannot share it. Older entries without a recorded creation time keep their original timestamp.
 
@@ -158,19 +158,19 @@ The transition prints in the accent tone and the note faint, with further note l
 
 ## What the human view hides
 
-The human view leaves out RimZ's own deliveries, so a conversation shows the work and not the wakeups that resumed it. `--json` keeps every one of them.
+Channel and room human views (`#<channel>`, `@all`, `@all#<channel>`, or no target) leave out RimZ's own deliveries, so a multi-agent conversation shows the work and not the wakeups that resumed it. One-agent views (`@<handle>`, `@<handle>#<channel>`, `@me`, a pane id, a session id, or `run_<id>`) keep every one of them, rendering each RimZ-origin entry with the `rimz` chip and threading its turn's replies beneath it. `--json` keeps every entry in every scope.
 
-| Hidden entry | Source |
+| Hidden in channel and room views | Source |
 | --- | --- |
 | Fleet digest | The status-only `SUBAGENT_REPORT` from `@rimz` when an agent's launched subagents settle, or `AGENT_REPORT` for a fleet containing solo agents. |
 | Wait | A [`rimz shell`](./shell.md), [`rimz watch`](./watch.md), or loop delivery-row delivery, signal, stage, keepalive, deadline, restarted-child, stalled-child, queued, undelivered, or unknown notice from `@rimz`. |
-| `rimz` prompt or command | A prompt or command RimZ sent without a header, such as a nudge, a `rimz message --no-from` send, or a system `/compact`. A loop-spawned run's launch prompt is also hidden. |
+| `rimz` prompt or command | A prompt or command RimZ sent without a header, such as a nudge, a `rimz message --no-from` send, or a system `/compact`. A loop-spawned run's launch prompt is also hidden in channel and room views. |
 
-Each hidden entry takes with it the agent's replies and error output in the turn it opened. Three things stay visible: an ask raised in that turn, the output of a turn that asked the user, and any message the agent sends. A turn opened by both a hidden entry and a visible message stays visible. No flag shows hidden entries in the human view.
+In channel and room views, each hidden entry takes with it the agent's replies and error output in the turn it opened. Three things stay visible: an ask raised in that turn, the output of a turn that asked the user, and any message the agent sends. A turn opened by both a hidden entry and a visible message stays visible. Target one agent or pass `--json` to read those entries.
 
 ## Tail with `--last`
 
-Without `-n`, the human view keeps the last `20` entries in display order, after hidden entries are removed. This bound also applies with `--all`, `--flat`, and to the first view when following. `-n 0` reads every entry; `-n N` chooses another bound. One entry is one message, however many lines its body takes; an ask card and its folded answer together count as one. An answer goes with its ask: a tail that drops an old ask also drops its answer, however recent. An answer to an archived ask likewise stays in the archive. The JSON tail keeps or drops the same pair. When the cut lands inside a thread, the tail widens back to the displayed thread's first line so the conversation keeps its opener. `--flat` keeps arrival order instead, so a cut that leaves an answer without its ask uses the answer-card fallback.
+Without `-n`, the human view keeps the last `20` entries in display order, after any channel-view hiding runs (so in a one-agent view, RimZ entries count toward the bound). This bound also applies with `--all`, `--flat`, and to the first view when following. `-n 0` reads every entry; `-n N` chooses another bound. One entry is one message, however many lines its body takes; an ask card and its folded answer together count as one. An answer goes with its ask: a tail that drops an old ask also drops its answer, however recent. An answer to an archived ask likewise stays in the archive. The JSON tail keeps or drops the same pair. When the cut lands inside a thread, the tail widens back to the displayed thread's first line so the conversation keeps its opener. `--flat` keeps arrival order instead, so a cut that leaves an answer without its ask uses the answer-card fallback.
 
 When the default bound hides entries, a separate faint line on stderr counts the displayed entries before and after the cut:
 
@@ -184,7 +184,7 @@ The count can exceed `20` when a thread keeps its opener. No bound note prints w
 
 All views, including `--json` and `--follow`, require an existing room. Outside a room the command exits `1` with ``no room at <root>: run `rimz start` there, or pass --root <room>`` before reading or following anything.
 
-A resolved live agent with nothing to show exits 0 and prints `@handle#channel has no messages yet (launched 37s ago, no turn opened)` on stderr (without the suffix when it has no channel). The age uses its recorded launch time; once a turn has opened, the `no turn opened` clause disappears. Without a recorded launch time, it prints `@handle#channel has no messages yet`. An agent found only in history reads `No conversation for @handle#channel yet.`. When entries exist but the human view hides them all as RimZ automation traffic, it prints `<scope> shows only RimZ traffic: N entries hidden (--json shows them)` instead. A channel or room scope with nothing to show also exits 0: `No conversation for #<channel> yet.`, `No conversation for <target> yet.`, or `No conversation for this room yet.`; an empty log without an agent target reads `No conversation recorded yet.`. With `--json`, stdout gets `{"entries": []}`, plus `"older_omitted": true` when older weekly files were skipped. An unknown agent is an error, not an empty conversation.
+A resolved live agent with nothing to show exits 0 and prints `@handle#channel has no messages yet (launched 37s ago, no turn opened)` on stderr (without the suffix when it has no channel). The age uses its recorded launch time; once a turn has opened, the `no turn opened` clause disappears. Without a recorded launch time, it prints `@handle#channel has no messages yet`. An agent found only in history reads `No conversation for @handle#channel yet.`. When entries exist in a channel or room scope but the human view hides them all as RimZ automation traffic, it prints `<scope> shows only RimZ traffic: N entries hidden (--json shows them)` instead. A channel or room scope with nothing to show also exits 0: `No conversation for #<channel> yet.`, `No conversation for <target> yet.`, or `No conversation for this room yet.`; an empty log without an agent target reads `No conversation recorded yet.`. With `--json`, stdout gets `{"entries": []}`, plus `"older_omitted": true` when older weekly files were skipped. An unknown agent is an error, not an empty conversation.
 
 With `--follow`, an empty first view prints nothing and waits. Following honours `-n` for the first view and keeps the selected channel and `--flat` rendering for subsequent entries, until interrupted or the output pipe closes.
 
@@ -199,7 +199,7 @@ With `--follow`, every entry is one JSON object per line, including the first vi
 | `channel` | When the view has a channel | The channel name, without `#`. |
 | `focus` | Agent targets only | The focal agent's handle. |
 | `entries` | Always | The entries, described below. |
-| `archived_count` | When prior-session entries are left out | How many entries read were from before the current live cohort and left out, including ones the human view hides. |
+| `archived_count` | When prior-session entries are left out | How many entries read were from before the current live cohort and left out, including ones a channel or room human view hides. |
 | `older_omitted` | When older weekly files were skipped | `true`; `--all` reads that older retained history too. Present even for an empty result, absent with `--all`. |
 
 Each entry carries these fields. A field shown as optional is absent when empty or false.
@@ -219,7 +219,7 @@ Each entry carries these fields. A field shown as optional is absent when empty 
 | `answers` | Optional. An answer's picks: `question`, `chosen` (a list of strings), `note`. |
 | `stage` | Optional. A flip: `team`, `from`, `to`, `owner`, `by`. |
 
-Entries carry no kind field. A system prompt or command reads `from: "rimz"`, never `user`. A flip reads `user` when a human flipped it. A system `/compact` carries `origin: "harness"`; a command requested by a human or agent keeps that caller's origin. Agent replies remain `origin: "agent"` even when the human view hides them with a harness opener. `reply_to` records causality as delivered. The human view builds threads from it, but only from turn output and replies back to the sender, so two entries linked in JSON can print in separate exchanges.
+Entries carry no kind field. A system prompt or command reads `from: "rimz"`, never `user`. A flip reads `user` when a human flipped it. A system `/compact` carries `origin: "harness"`; a command requested by a human or agent keeps that caller's origin. Agent replies remain `origin: "agent"` even when a channel or room human view hides them with a harness opener. `reply_to` records causality as delivered. The human view builds threads from it, but only from turn output and replies back to the sender, so two entries linked in JSON can print in separate exchanges.
 
 ## Exit codes
 

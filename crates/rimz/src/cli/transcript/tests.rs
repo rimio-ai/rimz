@@ -49,8 +49,12 @@ fn empty_live_focus_explains_launch_age_and_turn_state() {
         assert_eq!(empty_scope_message(&scope, None, 0, now), expected);
     }
     assert_eq!(
-        empty_scope_message(&scope, None, 11, now),
-        "@fresh shows only RimZ traffic: 11 entries hidden (--json shows them)"
+        empty_scope_message(&Scope::for_channel(Some("chat".to_owned())), None, 11, now),
+        "#chat shows only RimZ traffic: 11 entries hidden (--json shows them)"
+    );
+    assert_eq!(
+        empty_scope_message(&Scope::for_channel(None), None, 1, now),
+        "this room shows only RimZ traffic: 1 entry hidden (--json shows them)"
     );
 }
 
@@ -1563,7 +1567,7 @@ fn recorded_harness_prompt_does_not_steal_unlinked_reply_from_typed_opener() {
     for (label, flat, last) in [
         ("transcript", false, None),
         ("transcript --flat", true, None),
-        ("agents show recent", false, Some(6)),
+        ("transcript -n 6", false, Some(6)),
     ] {
         let human = view(false, flat, last);
         assert_eq!(
@@ -3330,4 +3334,237 @@ fn matching_identities_matches_embedded_profile_by_bare_name_and_stored_name() {
         assert_eq!(matched.len(), 1, "{selector}");
         assert_eq!(matched[0].0, &key, "{selector}");
     }
+}
+
+#[test]
+fn one_agent_human_view_shows_harness_turns_with_rimz_chip() {
+    use TranscriptKind::{Assistant, Error, Message, Prompt, SubagentReport, Wait};
+    let project = tempfile::TempDir::new().expect("project tempdir");
+    let (workspace, paths) = temp_workspace(&project);
+    let msg = |index: u64| rimz::ids::MessageId::parse(&message_id(index)).expect("message id");
+    let mut logged = Vec::new();
+    let mut push = |kind, from: Option<&str>, text, id: Option<u64>, parents: &[u64]| {
+        let mut entry = log_entry("claude", "bold-pillar-sess", kind, from, text);
+        entry.name = Some("bold-pillar".to_owned());
+        entry.channel = Some(rimz::ids::LaneName::dashed("workflow-agents"));
+        entry.at = ts(&format!("2026-06-01T00:00:{:02}Z", logged.len()));
+        entry.message_id = id.map(msg);
+        entry.reply_to = parents.iter().copied().map(msg).collect();
+        logged.push(entry);
+    };
+    push(Prompt, Some("rimz"), "scheduled kickoff", Some(1), &[]);
+    push(Assistant, None, "kickoff reply", None, &[1]);
+    push(Prompt, Some("rimz"), "loop launch prompt", None, &[]);
+    push(Assistant, None, "loop launch reply", None, &[]);
+    push(Wait, Some("@rimz"), "shell finished", Some(2), &[]);
+    push(Error, None, "provider error in wait turn", None, &[2]);
+    push(SubagentReport, Some("@rimz"), "fleet digest", Some(3), &[]);
+    push(Assistant, None, "digest reply", None, &[3]);
+    push(
+        SubagentReport,
+        Some("@child"),
+        "legacy child report",
+        Some(4),
+        &[],
+    );
+    push(Assistant, None, "legacy report reply", None, &[4]);
+    push(
+        Message,
+        Some("@child"),
+        "direct child message",
+        Some(5),
+        &[],
+    );
+    push(Assistant, None, "direct child reply", None, &[5]);
+    for entry in &logged {
+        rimz::transcript::append(&paths, entry).expect("append");
+    }
+    let run_id = run_record(&paths, Some("bold-pillar-sess"));
+
+    let view = |target: Option<&str>, json: bool, flat: bool| {
+        chat_view_with_mode(
+            &workspace,
+            &paths,
+            target,
+            None,
+            None,
+            false,
+            ViewMode {
+                hidden: Hidden::for_json(json),
+                flat,
+                since: ts("2026-05-01T00:00:00Z"),
+            },
+        )
+        .expect("view")
+    };
+
+    for target in [
+        "@bold-pillar#workflow-agents",
+        "@bold-pillar-sess",
+        run_id.as_str(),
+    ] {
+        for flat in [false, true] {
+            let human = view(Some(target), false, flat);
+            let texts: Vec<_> = selected_lines(&human)
+                .into_iter()
+                .map(|line| line.text)
+                .collect();
+            assert_eq!(
+                texts,
+                [
+                    "scheduled kickoff",
+                    "kickoff reply",
+                    "loop launch prompt",
+                    "loop launch reply",
+                    "shell finished",
+                    "provider error in wait turn",
+                    "fleet digest",
+                    "digest reply",
+                    "legacy child report",
+                    "legacy report reply",
+                    "direct child message",
+                    "direct child reply",
+                ],
+                "target={target} flat={flat}"
+            );
+            if !flat {
+                let display = entries_for_view(&human);
+                for (opener_text, reply_text) in [
+                    ("scheduled kickoff", "kickoff reply"),
+                    ("loop launch prompt", "loop launch reply"),
+                    ("shell finished", "provider error in wait turn"),
+                    ("fleet digest", "digest reply"),
+                    ("legacy child report", "legacy report reply"),
+                    ("direct child message", "direct child reply"),
+                ] {
+                    let opener = display
+                        .iter()
+                        .find(|item| item.entry.chat.text == opener_text)
+                        .expect("opener");
+                    let reply = display
+                        .iter()
+                        .find(|item| item.entry.chat.text == reply_text)
+                        .expect("reply");
+                    assert_eq!(
+                        opener.block, reply.block,
+                        "target={target}: {reply_text} should thread under {opener_text}"
+                    );
+                    assert!(
+                        !reply.lane.is_margin(),
+                        "target={target}: {reply_text} should sit behind the thread spine"
+                    );
+                }
+            }
+            let mut raw = Vec::new();
+            render_lines_to(&mut raw, &human, &TimeZone::UTC, Prose::Raw).expect("render raw");
+            let raw = String::from_utf8(raw).expect("utf8");
+            assert!(
+                raw.contains(&render::paint(render::palette::system_chip(), " rimz ")),
+                "target={target} flat={flat}: missing rimz system chip:\n{raw:?}"
+            );
+            let mut stripped = anstream::StripStream::new(Vec::new());
+            render_lines_to(&mut stripped, &human, &TimeZone::UTC, Prose::Raw)
+                .expect("render stripped");
+            let rendered = String::from_utf8(stripped.into_inner()).expect("utf8");
+            assert_eq!(
+                rendered.matches(" rimz  → @bold-pillar").count(),
+                5,
+                "target={target} flat={flat}: every RimZ opener should render with the rimz chip:\n{rendered}"
+            );
+            assert!(
+                !rendered.contains(" user "),
+                "target={target} flat={flat}: RimZ entry rendered as user:\n{rendered}"
+            );
+            assert!(
+                !rendered.contains("@rimz"),
+                "target={target} flat={flat}: RimZ entry rendered as @rimz handle:\n{rendered}"
+            );
+            assert_eq!(
+                rendered.matches("@child → @bold-pillar").count(),
+                1,
+                "target={target} flat={flat}: only the agent Message should render as @child:\n{rendered}"
+            );
+        }
+
+        let json_lines = selected_lines(&view(Some(target), true, true));
+        assert_eq!(json_lines.len(), logged.len(), "target={target}");
+        assert_eq!(json_lines[0].from, "rimz");
+        assert_eq!(json_lines[0].origin, EntryOrigin::Harness);
+        assert_eq!(json_lines[4].from, "@rimz");
+        assert_eq!(json_lines[4].origin, EntryOrigin::Harness);
+        assert_eq!(json_lines[6].from, "@rimz");
+        assert_eq!(json_lines[6].origin, EntryOrigin::Harness);
+        assert_eq!(json_lines[8].from, "@child");
+        assert_eq!(json_lines[8].origin, EntryOrigin::Harness);
+        assert_eq!(json_lines[10].from, "@child");
+        assert_eq!(json_lines[10].origin, EntryOrigin::Agent);
+    }
+
+    for scope_target in [
+        Some("#workflow-agents"),
+        Some("@all"),
+        Some("@all#workflow-agents"),
+        None,
+    ] {
+        let channel_view = view(scope_target, false, false);
+        let texts: Vec<_> = selected_lines(&channel_view)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(
+            texts,
+            ["direct child message", "direct child reply"],
+            "channel/room target {scope_target:?} must keep hiding harness turns"
+        );
+    }
+}
+
+#[test]
+fn rimz_chip_renders_every_harness_origin_and_keeps_grouping_distinct() {
+    use TranscriptKind::{Message, Prompt, SubagentReport, Wait};
+    let entries = [
+        log_entry("claude", "sess-1", Prompt, Some("rimz"), "system prompt"),
+        {
+            let mut wait = log_entry("claude", "sess-1", Wait, Some("@rimz"), "wait notice");
+            wait.at = ts("2026-06-01T00:01:00Z");
+            wait
+        },
+        {
+            let mut report = log_entry(
+                "claude",
+                "sess-1",
+                SubagentReport,
+                Some("@child"),
+                "legacy report",
+            );
+            report.at = ts("2026-06-01T00:02:00Z");
+            report
+        },
+        {
+            let mut message =
+                log_entry("claude", "sess-1", Message, Some("@child"), "agent message");
+            message.at = ts("2026-06-01T00:03:00Z");
+            message
+        },
+    ];
+    let identities = build_identities(&entries);
+    let render_entries: Vec<_> = entries
+        .iter()
+        .map(|entry| render_entry_for_log_entry(entry, &identities, false))
+        .collect();
+    let mut stripped = anstream::StripStream::new(Vec::new());
+    render_chat_to(
+        &mut stripped,
+        None,
+        &render_entries,
+        0,
+        &TimeZone::UTC,
+        jiff::civil::date(2026, 6, 1),
+    )
+    .expect("render");
+    let rendered = String::from_utf8(stripped.into_inner()).expect("utf8");
+    assert_eq!(
+        rendered,
+        " rimz  → @claude  00:00\nsystem prompt\nwait notice\nlegacy report\n\n@child → @claude  00:03\nagent message\n"
+    );
 }
