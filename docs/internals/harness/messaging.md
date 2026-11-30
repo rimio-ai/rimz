@@ -618,8 +618,8 @@ Content:
 | --- | --- | --- |
 | `AGENT_MESSAGE` | A send from an identified agent caller | Stable reply address, followed by the profile (else kind) in parentheses unless it repeats the handle base, then `, wants a reply` when the record's `reply_wanted` is set |
 | `SUBAGENT_REPORT` | The status-only fleet digest when every row is a `rimz subagents` run | `@rimz` |
-| `AGENT_REPORT` | The status-only fleet digest containing any solo agent row, including `--stay false` runs and launcher-opened interactive peer turns | `@rimz` |
-| `TEAM_REPORT` | An agent-launched team's leader, reported when the board flips to `Done` or the cohort ends before `Done`, followed by `Memory: <absolute board path>` as seen by the launcher | `@rimz` |
+| `AGENT_REPORT` | The status-only fleet digest containing any reporting solo agent row (`--stay false` runs without `--report=false`, launcher-opened turns of peers launched with `--report`, and booked loop fires) | `@rimz` |
+| `TEAM_REPORT` | A reporting agent-launched team's leader (launched with `--report`, or through a booked loop fire), reported when the board flips to `Done` or the cohort ends before `Done`, followed by `Memory: <absolute board path>` as seen by the launcher | `@rimz` |
 | `WORKFLOW_REPORT` | A workflow run's ending, its result or failure reason, checkout and branch, and history command, queued once for the live agent that started it without `--detach` ([workflow CLI](../../reference/cli/workflow.md#the-report)) | `@rimz` |
 | `SUBAGENT_RESTARTED` | A launched child `rimz agents restart` handed to a replacement pane with its run open, queued for its parent once per handover (none when the parent ran the restart) and withdrawn if its run ends before delivery | `@rimz` |
 | `SUBAGENT_STALLED` | A launched child silent mid-turn, not yet started, or stopped on a turn error nothing will retry, past the same stall window, queued for its parent once per run and withdrawn if its run ends before delivery ([backstops](./subagents.md#backstops)) | `@rimz` |
