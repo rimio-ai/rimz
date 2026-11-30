@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value};
 
-use super::{Agent, Block, BlockName, Now, Schedule, Shell, Team, Watch, Workflow, schema};
+use super::{Agent, Block, BlockName, Now, Schedule, Shell, Sleep, Team, Watch, Workflow, schema};
 use crate::harness::when::WhenExpr;
 
 /// The result a call of `block` with `object` gives, each value a placeholder: an empty string,
@@ -22,6 +22,7 @@ pub fn template(block: BlockName, object: &Value) -> Value {
         BlockName::Workflow => schema::<<Workflow as Block>::Result>(),
         BlockName::Schedule => schema::<<Schedule as Block>::Result>(),
         BlockName::Now => schema::<<Now as Block>::Result>(),
+        BlockName::Sleep => schema::<<Sleep as Block>::Result>(),
     };
     let mut answer = placeholder(&result);
     if let Some(Value::Object(readings)) = answer.get_mut("readings")

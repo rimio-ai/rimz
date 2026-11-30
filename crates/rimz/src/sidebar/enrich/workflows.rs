@@ -90,6 +90,7 @@ fn word(work: &Work, asking: bool) -> &'static str {
         Work::Starting { .. } => "starting",
         Work::Command { .. } | Work::Launch { .. } => "running",
         Work::Watch => "watching",
+        Work::Sleep { .. } => "sleeping",
         Work::Workflow { .. } => "calling",
     }
 }

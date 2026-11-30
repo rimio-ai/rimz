@@ -59,6 +59,13 @@ fn seeds_name_the_asking_step_else_the_oldest_and_skip_ended_and_task_command_ru
         2,
         20,
     );
+    let sleeping = sample("/repo/sleep").with_step(
+        1,
+        "15m",
+        Work::Sleep {
+            until: Timestamp::from_second(900).unwrap(),
+        },
+    );
     let mut ended = sample("/repo/c").with_step(1, "gone", Work::Watch);
     ended.ended = Some(Ended {
         ending: Ending::Canceled,
@@ -74,7 +81,13 @@ fn seeds_name_the_asking_step_else_the_oldest_and_skip_ended_and_task_command_ru
     task_command.origin = Origin::Script("return 1".to_owned());
 
     let seeds = super::super::workflows::seeds(
-        &[asking.clone(), oldest.clone(), ended, task_command],
+        &[
+            asking.clone(),
+            oldest.clone(),
+            sleeping.clone(),
+            ended,
+            task_command,
+        ],
         &agents,
     );
 
@@ -100,6 +113,7 @@ fn seeds_name_the_asking_step_else_the_oldest_and_skip_ended_and_task_command_ru
                 Some("asker")
             ),
             (oldest.id, Some(("earlier", "watching", false)), 2, None),
+            (sleeping.id, Some(("15m", "sleeping", false)), 1, None),
         ]
     );
 }

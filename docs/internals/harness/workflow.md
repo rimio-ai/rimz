@@ -1,6 +1,6 @@
 # Workflow engine
 
-A workflow is a script, `workflow.js`, whose calls (`agent`, `team`, `shell`, `watch`, `workflow`, `schedule`, `now`) are the run's steps. A run never keeps a live interpreter: each time something changes, RimZ replays the script from its top over the answers its calls already got, in a sandboxed QuickJS pass, and the calls the replay makes past the last answer are the steps that are open. A step's work (a launch, a command, a watch) runs outside any pass, and its ending is written as the call's answer, which the next pass reads.
+A workflow is a script, `workflow.js`, whose calls (`agent`, `team`, `shell`, `watch`, `workflow`, `schedule`, `now`, `sleep`) are the run's steps. A run never keeps a live interpreter: each time something changes, RimZ replays the script from its top over the answers its calls already got, in a sandboxed QuickJS pass, and the calls the replay makes past the last answer are the steps that are open. A step's work (a launch, a command, a watch, a sleep) runs outside any pass, and its ending is written as the call's answer, which the next pass reads.
 
 Three rules hold the engine together. The run record (`crates/rimz/src/store/workflow_run.rs::Record`) is the only truth: every change is one publish under the room's workspace lock, compared there with the record it was computed from and dropped when that moved (`crates/rimz/src/harness/workflow_run/mod.rs::Run::publish`). Everything that launches, stops, books, or starts a host runs off the lock, and the room hears of each publish only after the lock is released. A step's work starts only after a publish shows the step open at an attempt with its starter, and a later attempt starts only once everything the record names for the earlier one is found dead with no ending, so one attempt never has two live copies. Start reading at `crates/rimz/src/harness/workflow_run/step.rs::advance`.
 
@@ -13,7 +13,7 @@ Paths are under `crates/rimz/src/`.
 | Path | Owns |
 | --- | --- |
 | `harness/workflow_script/` | The script engine: `loads` (ES module graph with leading `meta` literal, default-exported function, and static relative helper imports inside the workflow directory), `replay` over a log of answers in a capped QuickJS pass with no clock, randomness, or timers, and `prelude.js` (`pipeline`, `parallel`, `cases`, `brief`, `shell.json`, and `describe`). It imports nothing from `harness::schedule`. |
-| `harness/block/` | The seven blocks: each one's object and result types, their JSON Schemas, the `Failure` and its causes, and the TypeScript `rimz workflow types` prints. The MCP tools take the same objects. |
+| `harness/block/` | The eight blocks: each one's object and result types, their JSON Schemas, the `Failure` and its causes, and the TypeScript `rimz workflow types` prints. Each MCP tool defines its own argument type and docs in `mcp/catalog.rs`, separate from `rimz workflow types`. |
 | `harness/workflow_run/mod.rs` | The run's entries (`create`, `advance`, `cancel`, `resume`, `strike_report`, `release`), the bounds a start sets none of (`LAUNCHES`, `STEPS`, `PARALLEL`), and `Run::publish`. `pub(crate)`, and it imports nothing from `harness::schedule`, `harness::throttle`, `launcher`, `mux`, or `mcp` (its `[[module]]` entry in `refactor-target.toml`). |
 | `harness/workflow_run/step.rs` | The advance: owed stops, expiries, what the room shows of each step's work, a pass, and the starts, round after round. |
 | `harness/workflow_run/pass.rs` | One script pass applied in one publish, and the answers a resume keeps. |
@@ -30,7 +30,7 @@ Paths are under `crates/rimz/src/`.
 
 A run's home is `owned/workflow-runs/<id>/` under the room's state directory. The record carries the run's origin (an installed name, a path, or built-in script text), checkout, `args`, bounds (launch cap, step cap, parallel cap, expiry), `give_up` and `skip_capacity`, its launch count, the generations of its sealed files and its answer log, how many answer lines the last pass covered, its open steps, the stops it owes, its ending, and who it belongs to: its starter (the hand; an agent, by kind and launch id, with the call's `detach`; or a loop task's fire, with the task, the fire, its evidence, and its booking chain), its depth, and whether its ending is still owed to that starter (`report`).
 
-Each open step holds its call (number, block, object, summary, phase, the `workflow` call it runs under), its attempt, its expiry, and its work: `Due`, `Held` (by the run's parallel cap or the room), `Starting` (a start published, by the process that made it), `Command` (its host and child processes), `Launch` (the launch ids, the leader first, and an agent's handle), `Watch`, or `Workflow` (a called workflow's own bounds).
+Each open step holds its call (number, block, object, summary, phase, the `workflow` call it runs under), its attempt, its expiry, and its work: `Due`, `Held` (by the run's parallel cap or the room), `Starting` (a start published, by the process that made it), `Command` (its host and child processes), `Launch` (the launch ids, the leader first, and an agent's handle), `Watch`, `Sleep` (a fixed wake instant `until`, with no `expires`), or `Workflow` (a called workflow's own bounds).
 
 The answer log holds one line per answered call. A line's `digest` ties it to the call that made it: a pass whose call under that number has another block or object halts there rather than read the old answer as its own.
 
@@ -59,6 +59,7 @@ A pass that finds the record moved since it read it is dropped, and the next rou
 - `workflow`: the called script is sealed once, the first time a pass meets the call, with its refusal in its place when it cannot be read, so every later pass reads the same body. Its steps are the run's own, numbered under the call. A called directory holding `agents/` or `subagents/` is refused at `crates/rimz/src/harness/workflow_run/files.rs::seal_call`.
 - `schedule`: a booking under the call's name, so a booking again replaces it. It books as its run's starter. A root-body `agent` schedule of a name-origin run whose target profile or `--agent` override would qualify into the workflow is refused by `WorkflowRoom::book`; non-`agent` schedules skip effective agent-config loading so a broken project agent config never blocks them.
 - `now`: the room's time, as epoch milliseconds.
+- `sleep`: opens directly as `Work::Sleep { until }` (`now` plus the call's `for` duration, with no `expires` and nothing started or held in the room); once `until <= now`, `observe` settles the step with `null` and the same advance replays the script and starts its next call. A `workflow` call's timeout drops a sleep under it, a `resume` opens an unanswered sleep afresh, and a user wait never pauses it.
 
 ## Admission
 
@@ -82,7 +83,7 @@ A wake only spawns the pass process; it carries no workflow state, though the sp
 
 ### The tick
 
-`crates/rimz/src/harness/schedule/fire.rs::tick_workflows` reads every run record of the room and keeps its pace in the runtime cache `workflow-tick.json`. A run is due when a step's expiry, a `workflow` call's `give_up`, the run's timeout, or its `give_up` has passed since its last tick advance, and once a minute while it has not ended, whatever its open work, since the wake a settlement, a signal, or a process sends may be lost. An ended run is due once a minute while it owes a stop or a report, and never after. The tick only reads records.
+`crates/rimz/src/harness/schedule/fire.rs::tick_workflows` reads every run record of the room and keeps its pace in the runtime cache `workflow-tick.json`. A run is due when a step's expiry, a `sleep` step's `until`, a `workflow` call's `give_up`, the run's timeout, or its `give_up` has passed since its last tick advance, and once a minute while it has not ended, whatever its open work, since the wake a settlement, a signal, or a process sends may be lost. An ended run is due once a minute while it owes a stop or a report, and never after. The tick only reads records.
 
 ## Cancel and resume
 

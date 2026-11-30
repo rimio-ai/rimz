@@ -6524,10 +6524,11 @@ allowed-dependencies = [
     "utils::time",
 ]
 # The module itself and `typescript`, the one item `rimz workflow types` prints (+2).
-# The six blocks, their results, the enums their fields take, and the failure: the types the
-# script engine reads, and the `agent`, `team`, `shell`, `watch`, and `schedule` tools take
+# The first six blocks, their results, the enums their fields take, and the failure: the types
+# the script engine reads, and the `agent`, `team`, `shell`, `watch`, and `schedule` tools take
 # (+18).
 # `Now`, the seventh block: the clock a script reads as a call its log answers (+1).
+# `Sleep`, the eighth block: a durable wait a script calls and the run answers `null` (+1).
 # `ms` and `reads`, the duration grammar and the condition walk a script calls as pure
 # functions, kept here so the script engine reaches nothing past this module (+2).
 # `template`, the answer `rimz workflow try` offers for a call it has none for (+1).
@@ -6545,7 +6546,7 @@ allowed-dependencies = [
 # `schema_refusal`, the one schema check, which `rimz agents --schema` shares (+1).
 # `timeout`, the one launch `timeout` grammar, which each CLI `--timeout` of a launch option
 # parses with (+1).
-surface-budget = 45
+surface-budget = 46
 
 [[module]]
 path = "crates/rimz/src/mcp"

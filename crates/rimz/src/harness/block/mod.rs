@@ -1,4 +1,4 @@
-//! The seven blocks a workflow script calls: one Rust type, one schema, and one parser per
+//! The eight blocks a workflow script calls: one Rust type, one schema, and one parser per
 //! block, each block's result, and the one failure a call that did not end as asked gives in
 //! place of a result. Beside them, the two field grammars a script also reads by hand: a
 //! duration (`ms`) and a condition's truth over readings (`reads`).
@@ -36,7 +36,7 @@ pub(crate) enum Caller {
 }
 
 /// The name of a block, which is also the name of its script function and, for every block but
-/// `now`, of its tool.
+/// `now` and `sleep`, of its tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum BlockName {
@@ -47,6 +47,7 @@ pub enum BlockName {
     Workflow,
     Schedule,
     Now,
+    Sleep,
 }
 
 impl BlockName {
@@ -59,6 +60,7 @@ impl BlockName {
             Self::Workflow => "workflow",
             Self::Schedule => "schedule",
             Self::Now => "now",
+            Self::Sleep => "sleep",
         }
     }
 }
@@ -132,6 +134,7 @@ pub fn summary(block: BlockName, object: &Value) -> String {
         BlockName::Workflow => format!("{} {}", field("source"), field("value")),
         BlockName::Schedule => field("name").to_owned(),
         BlockName::Now => String::new(),
+        BlockName::Sleep => field("for").to_owned(),
     }
 }
 
@@ -612,6 +615,17 @@ pub(crate) struct ScheduleResult {
 #[serde(deny_unknown_fields)]
 pub(in crate::harness) struct Now {}
 
+/// Waits for a duration in the grammar `timeout` takes (`90s`, `15m`, `2h`, `3d`, at most
+/// `365d`), then resolves to `null`. Survives restarts of RimZ and of the machine; never pauses
+/// for a user wait.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(in crate::harness) struct Sleep {
+    /// How long to sleep, in the grammar `timeout` takes (`15m`, `2h`, `3d`).
+    #[serde(rename = "for")]
+    pub duration: String,
+}
+
 /// Why a call did not end as asked, or why a run ended without one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -841,6 +855,15 @@ impl Block for Now {
 
     fn refusal(&self, _caller: Caller) -> Option<String> {
         None
+    }
+}
+
+impl Block for Sleep {
+    const NAME: BlockName = BlockName::Sleep;
+    type Result = ();
+
+    fn refusal(&self, _caller: Caller) -> Option<String> {
+        duration_refusal("for", Some(&self.duration))
     }
 }
 

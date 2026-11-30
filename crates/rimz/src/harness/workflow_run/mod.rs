@@ -542,23 +542,18 @@ fn stops(work: &Work) -> Vec<Stop> {
         | Work::Held { .. }
         | Work::Starting { .. }
         | Work::Watch
+        | Work::Sleep { .. }
         | Work::Workflow { .. } => Vec::new(),
     }
 }
 
 /// The block a step was opened for; the engine wrote its name from a `BlockName`.
 fn block_of(step: &OpenStep) -> Option<BlockName> {
-    [
-        BlockName::Agent,
-        BlockName::Team,
-        BlockName::Shell,
-        BlockName::Watch,
-        BlockName::Workflow,
-        BlockName::Schedule,
-        BlockName::Now,
-    ]
-    .into_iter()
-    .find(|block| block.as_str() == step.block)
+    use serde::Deserialize as _;
+    use serde::de::IntoDeserializer as _;
+    let deserializer: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
+        step.block.as_str().into_deserializer();
+    BlockName::deserialize(deserializer).ok()
 }
 
 /// A step's failure, which carries an agent's handle.

@@ -845,7 +845,7 @@ A strip belongs to a workflow run that has not ended. The run keeps its worktree
    land ◉ merge queue watching 23m                25m
 ```
 
-The strip names the workflow, then `◉` and, in bold, the summary of the step it names: the agent or team step whose agent is asking you, else the oldest open step. A word follows for what that step waits on: `asking`, `due`, `held`, `starting`, `running` (a command or an agent), `watching`, or `calling` (a called workflow). Then come how long that step has been open, `+N` for the run's other open steps, and the run's age pinned right. A run with no open step reads `running`.
+The strip names the workflow, then `◉` and, in bold, the summary of the step it names: the agent or team step whose agent is asking you, else the oldest open step. A word follows for what that step waits on: `asking`, `due`, `held`, `starting`, `running` (a command or an agent), `watching`, `sleeping`, or `calling` (a called workflow). Then come how long that step has been open, `+N` for the run's other open steps, and the run's age pinned right. A run with no open step reads `running`.
 
 With the named step's card in the group, the mark and summary use that card's status tone and animation phase and leave the word to the card. Otherwise the mark and summary use a static running tone, or a waiting tone while the step asks, and `asking` takes the waiting word's yellow.
 

@@ -57,12 +57,17 @@ fn status(record: &Record) -> Status {
         } => enclosing(record, step).0,
         _ => None,
     });
+    let sleeping = record.open.values().filter_map(|step| match step.work {
+        Work::Sleep { until } => Some(until),
+        _ => None,
+    });
     let next = record
         .open
         .values()
         .filter_map(|step| step.expires)
         .chain(record.bounds.expires)
         .chain(held)
+        .chain(sleeping)
         .min();
     Status {
         ended: record.ended.as_ref().map(|ended| ended.ending.clone()),
@@ -262,6 +267,8 @@ fn observe(run: &Run<'_>) -> Result<bool> {
                 command(run, step, record.files, host, child.as_ref())
             }
             (Work::Watch, _) => watch(run, &record, step),
+            (Work::Sleep { until }, _) => (*until <= run.room.now())
+                .then(|| Decision::Settle(Settled::Result(Value::Null), Vec::new())),
             _ => None,
         };
         decisions.extend(decision.map(|decision| (step.clone(), decision)));
@@ -487,7 +494,7 @@ fn begin(run: &Run<'_>) -> Result<bool> {
             Some(BlockName::Schedule) => schedule(run, step)?,
             Some(BlockName::Shell) => start_command(run, &record, step)?,
             Some(BlockName::Agent | BlockName::Team) => start_launch(run, &record, step)?,
-            _ => false,
+            Some(BlockName::Watch | BlockName::Workflow | BlockName::Sleep) | None => false,
         };
     }
     Ok(moved)

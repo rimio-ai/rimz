@@ -16,6 +16,7 @@
 - `its command`: a `shell` call's command runs.
 - `agent <handle>` or `launch <ids>`: an agent or team works. An agent's question waits in its pane: tell the user, and that `rimz agents focus <handle>` takes them there.
 - `its watch`: a `watch` call's condition reads false; RimZ looks again on each signal and once a minute.
+- `sleep until <time>`: a `sleep` call waits until that instant passes, then resolves to `null`.
 - `the called workflow`: a `workflow` call's script runs.
 
 ## Failure causes

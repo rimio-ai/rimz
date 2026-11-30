@@ -28,8 +28,8 @@ use super::{
     pass_failure,
 };
 use crate::harness::block::{
-    Agent, Block, BlockName, Caller, Cause, Failure, Now, Schedule, Shell, Team, Watch, Workflow,
-    WorkflowSource, digest, ms, parse, reads,
+    Agent, Block, BlockName, Caller, Cause, Failure, Now, Schedule, Shell, Sleep, Team, Watch,
+    Workflow, WorkflowSource, digest, ms, parse, reads,
 };
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -42,8 +42,8 @@ const DEPTH: usize = 8;
 
 /// The per-body names bound in every module of a body via its engine-made bindings module.
 const PER_BODY: &[&str] = &[
-    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "cases", "file", "brief",
-    "phase", "args",
+    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "sleep", "cases", "file",
+    "brief", "phase", "args",
 ];
 
 /// Internal specifier for a body's engine-made bindings module.
@@ -1458,7 +1458,7 @@ fn install<'js>(
     Ok(())
 }
 
-/// The per-body bindings object exported by one body's engine-made bindings module: the seven
+/// The per-body bindings object exported by one body's engine-made bindings module: the eight
 /// blocks (with `shell.json`), `cases`, `file`, `brief`, `phase`, and `args`.
 fn body_bindings<'js>(
     ctx: &Ctx<'js>,
@@ -1510,13 +1510,13 @@ fn body_bindings<'js>(
     Ok(bindings)
 }
 
-/// The seven blocks, by name, whose calls carry `parent`.
+/// The eight blocks, by name, whose calls carry `parent`.
 fn blocks<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
     heap: &Rc<Heap>,
     parent: Option<u64>,
-) -> rquickjs::Result<[(&'static str, Function<'js>); 7]> {
+) -> rquickjs::Result<[(&'static str, Function<'js>); 8]> {
     Ok([
         block::<Agent>(ctx, state, heap, parent)?,
         block::<Team>(ctx, state, heap, parent)?,
@@ -1525,6 +1525,7 @@ fn blocks<'js>(
         block::<Workflow>(ctx, state, heap, parent)?,
         block::<Schedule>(ctx, state, heap, parent)?,
         block::<Now>(ctx, state, heap, parent)?,
+        block::<Sleep>(ctx, state, heap, parent)?,
     ])
 }
 
@@ -1639,6 +1640,18 @@ fn call_numbered<'js, B: Block>(
             "a `{name}` call takes no object: call `{name}()`",
             name = B::NAME.as_str()
         )),
+        Some(value) if B::NAME == BlockName::Sleep => match value.as_string() {
+            Some(text) => text
+                .to_string()
+                .map(|raw| serde_json::json!({ "for": raw }))
+                .map_err(|error| error.to_string()),
+            None => {
+                Err("a `sleep` call takes one duration string, such as `sleep('15m')`".to_owned())
+            }
+        },
+        None if B::NAME == BlockName::Sleep => {
+            Err("a `sleep` call takes one duration string, such as `sleep('15m')`".to_owned())
+        }
         Some(object) => json_of(ctx, object),
         None if B::BARE => Ok(Value::Object(serde_json::Map::new())),
         None => Ok(Value::Null),

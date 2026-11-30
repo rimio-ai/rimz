@@ -2,7 +2,7 @@
 
 A [loop task](./loops.md) runs one command when its trigger fires, and [`rimz agents -p --verify`](./scripting.md#verify-and-retry) re-prompts one agent until a check passes. Those two cover "sweep the PRs every morning" and "fix until the tests pass". They do not cover work in stages that waits on the world between them: keep this PR alive until it merges, launch a fixer each time CI fails, stop after five tries, and hand the failure back to whoever asked. Written as a prompt, that plan lives in one agent's context, and a crashed or compacted agent loses it. Written as a shell `while` loop, it dies with the terminal and cannot wait on a PR for two days.
 
-A workflow writes the plan down as a short JavaScript file, `workflow.js`, in `~/.rimz/workflows/<name>/` or in an installed [pack](../reference/cli/packs.md) as `workflows/<name>/`, optionally beside its own `agents/` and `subagents/` [embedded definitions](../reference/definitions.md#workflow-embedded-definitions). Its calls are the same tools an agent holds: `agent` and `team` launch agents, `shell` runs a command, `watch` waits for a condition on the PR, CI, or a usage window, `workflow` runs another workflow inside this one, and `schedule` books a loop task. RimZ records the answer each call gets. When anything changes, it replays the script from its top over those answers, so a run picks up where it was after an agent dies, the terminal closes, or the machine reboots: nothing about the run lives in a process.
+A workflow writes the plan down as a short JavaScript file, `workflow.js`, in `~/.rimz/workflows/<name>/` or in an installed [pack](../reference/cli/packs.md) as `workflows/<name>/`, optionally beside its own `agents/` and `subagents/` [embedded definitions](../reference/definitions.md#workflow-embedded-definitions). Its calls are the same tools an agent holds (`agent` and `team` launch agents, `shell` runs a command, `watch` waits for a condition on the PR, CI, or a usage window, `workflow` runs another workflow inside this one, and `schedule` books a loop task) plus `now` for the recorded clock and `sleep` for a durable wait. RimZ records the answer each call gets. When anything changes, it replays the script from its top over those answers, so a run picks up where it was after an agent dies, the terminal closes, or the machine reboots: nothing about the run lives in a process.
 
 This page covers running workflows and the shape of a workflow script. `rimz workflow types` prints the full TypeScript declarations for every global a script calls.
 
@@ -21,7 +21,7 @@ export default async function () {
 }
 ```
 
-Any file inside the workflow directory can import sibling or subfolder helpers with static relative `import` statements (`./` or `../`). Helpers reach the same globals as `workflow.js` (`agent`, `team`, `shell` with `shell.json`, `watch`, `workflow`, `schedule`, `now`, `cases`, `file`, `brief`, `phase`, `args`, `pipeline`, `parallel`, `ms`, `reads`, `log`, and `describe`). Imports that leave the workflow directory, bare package specifiers, and dynamic `import()` are refused.
+Any file inside the workflow directory can import sibling or subfolder helpers with static relative `import` statements (`./` or `../`). Helpers reach the same globals as `workflow.js` (`agent`, `team`, `shell` with `shell.json`, `watch`, `workflow`, `schedule`, `now`, `sleep`, `cases`, `file`, `brief`, `phase`, `args`, `pipeline`, `parallel`, `ms`, `reads`, `log`, and `describe`). Imports that leave the workflow directory, bare package specifiers, and dynamic `import()` are refused.
 
 Three built-in helpers cut the boilerplate repeated across workflow scripts. `brief(path, data)` reads a prompt file from the workflow directory as `file(path)` does and appends `data` as indented JSON (`file(path) + '\n\n' + JSON.stringify(data, null, 2)`), or returns `file(path)` alone when `data` is omitted. `shell.json(object)` makes the same `shell` call (same command, digest, and answer log entry) and parses the stdout the result carries (the last 64 KiB of stdout) as one JSON value, failing the call with cause `invalid` and the log path when that text is not one JSON value. `describe(failure)` returns a plain object of a failure's own enumerable fields without `stdout` while keeping `output` and filling `reason` from `message` when absent, so a prompt or log carries the failure without dumping command output (non-objects, including `null`, become `{ reason: String(failure) }`).
 
@@ -53,7 +53,7 @@ What it does on your machine, in order:
 
 1. Loads the script and refuses one that does not load, creating nothing.
 2. Copies the workflow's files into `~/.rimz/ws/<workspace-dir>/owned/workflow-runs/<run-id>/files/`. The run reads this copy, so an edit you make to the workflow afterwards does not reach a run already going (`resume` takes it).
-3. Writes the run's record beside it and runs the script until it waits: on an agent, a command, a watch.
+3. Writes the run's record beside it and runs the script until it waits: on an agent, a command, a watch, or a sleep.
 4. Prints the run id and `→ rimz workflow show <run>`, and exits.
 
 The run goes on without the command. An agent's turn end, a command's exit, a signal, and the room's minute tick each wake it, and it runs the script again, as far as it goes.
@@ -68,13 +68,13 @@ rimz workflow show wf_0190b8172c0070008000000000000009
 rimz workflow wait wf_0190b8172c0070008000000000000009 --timeout 30m
 ```
 
-`list` shows the runs still going in every room (`--all` adds the ones that ended). `show` prints a run's calls in order with what each answered or how it failed, then each open step and what it waits on: its agent's handle, its command, its watch, or the hold that keeps it from launching. `wait` blocks until the runs end, and returns early with exit 3 when an agent of a run waits on you, so a script of yours can hand you the pane. Every command after `run` takes the run id, from any directory.
+`list` shows the runs still going in every room (`--all` adds the ones that ended). `show` prints a run's calls in order with what each answered or how it failed, then each open step and what it waits on: its agent's handle, its command, its watch, its sleep wake time, or the hold that keeps it from launching. `wait` blocks until the runs end, and returns early with exit 3 when an agent of a run waits on you, so a script of yours can hand you the pane. Every command after `run` takes the run id, from any directory.
 
 When an agent starts a run, the run tells it how the run ended: one `WORKFLOW_REPORT` message at its next turn boundary, with the run's result or its failure and the command to read its history. `--detach` drops that report; the agent joins the run with `rimz workflow wait` instead.
 
 ## Wait on the outside world
 
-A workflow waits on a PR, CI, or a usage window with `watch` (or `cases`, a list of conditions where the first true one wins) and holds no agent while it waits: the run is a record, and the room looks at the condition again when a [signal](./loops.md) arrives and each minute. A babysitter that waits two days for CI costs nothing until CI answers.
+A workflow waits on a PR, CI, or a usage window with `watch` (or `cases`, a list of conditions where the first true one wins) and holds no agent while it waits: the run is a record, and the room looks at the condition again when a [signal](./loops.md) arrives and each minute. A babysitter that waits two days for CI costs nothing until CI answers. To pause for a fixed duration (`await sleep('15m')`), use `sleep`: RimZ records the wake instant in the run record, starts no process, wakes the run when the instant passes, and resolves to `null`, surviving restarts of RimZ and of the machine (unlike a `shell` running `sleep`, which restarts from zero after a reboot).
 
 ## Stop a run and clean up
 
