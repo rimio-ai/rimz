@@ -1,164 +1,365 @@
 # Grok Build protocol reference
 
-> RimZ's mapping of this surface lives in [adapter_grok.md](../../internals/agents/adapter_grok.md): hook installation, lifecycle signals, transcript fold, context, account, and spend mapping, and the known gaps. The provider-neutral agent model is [model.md](../../internals/agents/model.md), and the account and spend model is [providers.md](../../internals/agents/providers.md).
+> RimZ's Grok adapter mapping lives in [adapter_grok.md](../../internals/agents/adapter_grok.md). The provider-neutral agent model is [model.md](../../internals/agents/model.md), the account and spend model is [providers.md](../../internals/agents/providers.md), and the adapter playbook is [agent-adapters.md](../../contributing/agent-adapters.md).
 
-This page mirrors the upstream surface of xAI's Grok Build CLI (`grok`) that a RimZ adapter binds to: native lifecycle hooks with their envelope, turn-end reports, and decision channel. the session directory and its durable files. structured headless output. the Agent Client Protocol (ACP) mode and its client-registered hooks. and the authentication store. It records what upstream ships. Coverage is depth on the stock-TUI observation surfaces (hooks, `summary.json`, `updates.jsonl`, `signals.json`, `events.jsonl`, `auth.json`) and breadth as an index for the rest.
+This page records the upstream surface of xAI's Grok Build CLI (`grok`) on the unified 2.0.x channel that a RimZ adapter binds to. It covers launch modes and CLI flags, unified `agent-host` session storage and transcripts, native lifecycle hooks, the status line, account identity and billing quota, folder trust, permissions, sandbox profiles, headless structured output, ACP mode, MCP servers, skills, rules, and TUI terminal controls. It describes what upstream ships and makes no claim about what RimZ supports.
 
 ## Baseline and sources
 
-The stable release baseline is Grok Build **1.0.52**, published 2026-10-11, checked 2026-10-12 against the [npm `latest` dist-tag](https://registry.npmjs.org/@xai-official%2Fgrok). The [installer stable channel](https://x.ai/cli/stable) also selects 1.0.52. The released Linux x64 binary reports `grok 1.0.52 (0920c8169e27)`. CLI help was captured from that [versioned package](https://registry.npmjs.org/@xai-official/grok-linux-x64/1.0.52).
+The release baseline is Grok Build **2.0.6** on the unified channel, checked 2026-12-01 against the installed Linux x64 binary (`~/.grok/bin/grok`). `grok --version` prints `grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]`, and `grok version --json` prints `{"currentVersion":"2.0.6 (945b2101f8a1, public 1.0.97)","channel":"unified"}`.
 
-Upstream publishes no release tags or release-to-commit mapping. The public mirror's newest sync is [`2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8`](https://github.com/xai-org/grok-build/tree/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8), dated 2026-09-29. Source-derived contracts below use that snapshot, with paths relative to `crates/codegen/`. They cannot establish unpublished changes between the sync and 1.0.52. The mirror's npm package version does not track releases. The [sync history since the 1.0.30 reference baseline](https://github.com/xai-org/grok-build/compare/37949780c144e37df692e3d669051a21fec24f20...2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8) contains no per-release changelog. The [official release changelog](https://x.ai/build/changelog) returned HTTP 403 during this refresh. Release-only protocol changes after the sync remain unverified.
+Grok Build 2.0.x unifies the Grok CLI with the Cursor CLI `agent-host` daemon. The public source mirror [`xai-org/grok-build`](https://github.com/xai-org/grok-build/tree/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8) has no release tags and its last observed sync commit `2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8` (2026-09-29) predates the 2.0.x unified channel. The shipping binary extracts its current 29-chapter user guide into `$GROK_HOME/docs/user-guide/` on launch.
 
-| Surface | Source |
+Evidence in this page comes from three tiers. Where the extracted user guide and the 2.0.6 unified runtime disagree, this page follows the wire and records the disagreement in [Documentation drift and upstream scope](#documentation-drift-and-upstream-scope).
+
+| Tier | Evidence | How this page marks it |
+| --- | --- | --- |
+| Installed 2.0.6 binary | `grok --version`, `grok version --json`, `grok help`, subcommand `--help`, `grok inspect --json`, binary string inspection, and isolated `GROK_HOME` flag/subcommand probes on 2026-12-01 | "2.0.6 help", "2.0.6 probe" |
+| Extracted user guide | The 29 Markdown chapters extracted by 2.0.6 into `$GROK_HOME/docs/user-guide/` (dated 2026-12-01) | cited by chapter filename, such as `10-hooks.md` |
+| Live 2.0.6 unified captures | Read-only inspection of `~/.grok/agent-host/` session directories, `session.sqlite`, transcripts, `active_sessions.json`, `trusted_folders.toml`, and `auth.json` keys, plus live 2.0.6 unified daemon hook, status-line, `grok whoami`, and `grok usage` captures | "2.0.6 capture" |
+
+### Upstream chapters and sources
+
+| Surface | Extracted user-guide chapter or upstream source |
 | --- | --- |
-| Authentication, credential precedence | [user guide: authentication](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/02-authentication.md). `xai-grok-login/src/model.rs` `GrokAuth`, `AuthMode`. `xai-grok-login/src/storage.rs` `auth_json_path`. `xai-grok-shell/src/agent/config.rs` `resolve_credentials` |
-| Hooks: sources, trust, events, decisions, env, HTTP | [user guide: hooks](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md) |
-| Hook envelope, payloads, timeouts, discovery | `xai-grok-hooks/src/event.rs` `HookEventEnvelope`, `HookPayload`. `xai-grok-hooks/src/config.rs`. `xai-grok-hooks/src/discovery.rs` `registry_from_specs_deduped`. `xai-grok-shell/src/util/hooks.rs`. `xai-grok-config/src/loader.rs` `hook_config_layers_at` |
-| Hook runners | `xai-grok-hooks/src/runner/mod.rs`, `runner/command.rs` `find_unresolved_env_vars`, `runner/http.rs` |
-| Hook fire sites | `xai-grok-shell/src/session/acp_session_impl/` (`hook_dispatch.rs` `notification_hook_for_update`, `updates.rs`, `tool_calls.rs`, `turn.rs`, `stop_gate.rs`, `turn_end_hooks.rs`, `run_loop.rs` `fire_session_end_hooks`, `agent_ops.rs`). `xai-grok-shell/src/extensions/idle_prompt.rs` |
-| Claude tool-name aliases | `xai-grok-tools/src/types/claude_alias.rs` |
-| Headless flags, output formats, exit codes | [user guide: headless mode](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md). `xai-grok-pager/src/headless.rs`, `headless/reducer/acp.rs`, `headless/signals.rs`, `xai-grok-shell/src/extensions/notification.rs` `project_result_usage` |
-| ACP mode, extension catalog, `_meta` options | [user guide: agent mode](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md) |
-| ACP client-registered hooks | `xai-grok-shell/src/extensions/hooks.rs` `ClientHookGroup`, `ClientHookResponse`. `xai-grok-shell/src/session/acp_session/hooks.rs` |
-| ACP billing extension | `xai-grok-shell/src/extensions/billing.rs` |
-| Subagents | [user guide: subagents](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/16-subagents.md) |
-| Sessions, resume, rewind, `grok usage` | [user guide: sessions](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md). `xai-grok-shell/src/session/persistence.rs` `Summary`, `session_dir_in`. `session/storage/mod.rs` `SessionUpdateEnvelope`. `session/signals.rs`. `session/usage_file.rs` `SessionUsageFile` |
-| Session event log (`events.jsonl`) | `xai-grok-session-events/src/log.rs` `EventWriter`, `types.rs` `Event` |
-| Permissions and permission modes | [user guide: permissions](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/22-permissions-and-safety.md) |
-| Change history | the sync commit messages on [`main`](https://github.com/xai-org/grok-build/commits/main). npm [version times](https://registry.npmjs.org/@xai-official%2Fgrok) |
+| Install, launch, overview | `01-getting-started.md`, [installer script](https://x.ai/cli/install.sh) |
+| Authentication, credentials, login flows | `02-authentication.md`, 2.0.6 `grok whoami --help` |
+| TUI keyboard shortcuts and slash commands | `03-keyboard-shortcuts.md`, `04-slash-commands.md` |
+| Configuration layers, `[compat.*]`, `[ui]` | `05-configuration.md`, `26-config-reference.md` |
+| MCP servers, OAuth, `headers_helper` | `07-mcp-servers.md`, 2.0.6 `grok mcp --help` |
+| Skills, commands, `--plugin-dir`, project rules | `08-skills.md`, `09-plugins.md`, `12-project-rules.md` |
+| Lifecycle hooks, matchers, decisions, HTTP | `10-hooks.md`, 2.0.6 live daemon hook capture |
+| Headless flags, output formats, spend | `14-headless-mode.md`, 2.0.6 `grok help` |
+| Agent Client Protocol (ACP) | `15-agent-mode.md`, 2.0.6 `grok agent --help` |
+| Sessions, worktrees, `grok usage` | `17-sessions.md`, 2.0.6 `agent-host` storage inspection |
+| Sandbox profiles and OS confinement | `18-sandbox.md` |
+| Permissions, rules, folder trust | `22-permissions-and-safety.md`, `10-hooks.md` |
+| Status line config and JSON payload | `25-status-line.md`, 2.0.6 live status-line capture |
 
 ## Surface map
 
-The table locates lifecycle, session, and billing signals by their upstream carrier. The sections below give the full shapes.
+The table maps lifecycle, session, context, and billing signals to their Grok Build 2.0.x unified carriers.
 
-| Signal | Upstream surface |
+| Signal | Upstream 2.0.x unified surface |
 | --- | --- |
-| Session identity | `sessionId` on every hook envelope: a UUID, stable across resume, compaction, rewind, and model changes |
+| Session identity | `sessionId` (`session_id`) on every hook envelope and status-line payload, and `meta.json` under `$GROK_HOME/agent-host/sessions/<id>/` |
 | Session start and end | `SessionStart` and `SessionEnd` hooks |
 | Turn start | `UserPromptSubmit` hook |
-| Turn end | `Stop`, `StopFailure`, or `StopCancelled`. Delivery can repeat or be absent. See [Turn-end reports](#turn-end-reports) |
-| Tool activity | `PostToolUse` and `PostToolUseFailure` hooks |
-| Awaiting the user | `Notification` hook (`permission_prompt`, `elicitation_dialog`). `events.jsonl` `permission_requested` / `permission_resolved` records |
-| Compaction | `PreCompact` and `PostCompact` hooks |
-| Subagents | `SubagentStart` from the parent session. `SubagentStop` inside the child session |
-| Model, effort, title | `summary.json` |
-| Live context fill | the last `_meta.totalTokens` in `updates.jsonl` |
-| Completed-turn usage and cost | `turn_completed` records in `updates.jsonl`. `usage.json` via `grok usage` |
-| Supervised run result | `--output-format streaming-json` terminal `end` or `error` record |
-| Account identity | `auth.json` metadata |
-| Billing windows | ACP `x.ai/billing`, or the TUI's `/usage` |
+| Turn end | `Stop` (`reason: "end_turn"`), `StopFailure`, or `StopCancelled` hook. Teardown emits a trailing `Stop` with `reason: "shutdown"` or `"channel_closed"` alongside `SessionEnd` |
+| Tool activity | `PreToolUse`, `PostToolUse`, and `PostToolUseFailure` hooks (Grok snake_case wire tool names) |
+| Awaiting the user | `Notification` hook (`permission_prompt`, `elicitation_dialog`) |
+| Compaction | `PreCompact` and `PostCompact` hooks, plus `grok-session-tally` `compactions` counter |
+| Subagents | `SubagentStart` from the parent session, `SubagentStop` (`SubagentEnd`) inside the child session |
+| Model, effort, title | `$GROK_HOME/agent-host/sessions/<id>/` (`meta.json`, `grok-session-model`, `grok-session-effort`, `session.sqlite` `agentHost:turnModel`), and `[ui.status_line]` payload |
+| Live context fill | `[ui.status_line]` stdin JSON (`context_window.context_tokens`, `context_window_size`, `used_percentage`, `remaining_percentage`) |
+| Completed-turn usage and cost | `$GROK_HOME/agent-host/sessions/<id>/usage.json`, `grok usage <session-id> [turn]`, and `[ui.status_line]` `cost` and `context_window.session_usage` |
+| Transcript | `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` (exported as `transcriptPath` on hooks, PascalCase tool names) |
+| Active sessions | `$GROK_HOME/active_sessions.json` |
+| Supervised run result | `grok -p --output-format streaming-json` (`end`/`error`), `streaming-messages-json` (`result`), or `stream-json` (`result/success`) |
+| Account identity | `grok whoami --format json`, and `$GROK_HOME/auth.json` metadata (`cursor::session` or `https://auth.x.ai::...`) |
+| Billing quota windows | `grok usage --json`, ACP `x.ai/billing`, or the TUI's `/usage` |
+| Folder trust | `$GROK_HOME/trusted_folders.toml` |
 
-## Executable and launch modes
+## Executable, architecture, and launch modes
 
-Official installs expose `grok`. A source build produces `xai-grok-pager`. `grok --version` prints `grok <version> (<build hash>)`, and `grok version --json` prints the same as JSON.
+The official installer places symlinks in `$GROK_HOME/bin/` (default `~/.grok/bin/`). In 2.0.6, both `grok` and `agent` symlink to `agent-host`, which symlinks to `../downloads/agent-host-2.0.6-linux-x86_64` (2.0.6 probe). On startup, the binary extracts its bundled Node runtime (`node >= 22.13`), the JavaScript daemon bundle `xai-grok-agent-host.cjs`, the native hook service addon `grok-host-server.node`, and the 29-chapter user guide under `$GROK_HOME/runtime/<hash>/` and `$GROK_HOME/docs/user-guide/` (2.0.6 `grok agent-host run --help`).
 
-The npm package's `grok` entry is `bin/grok`, a `#!/usr/bin/env node` shim that loads `bin/grok-bootstrap.js` (read 2026-10-28 in [1.0.52](https://registry.npmjs.org/@xai-official/grok/-/grok-1.0.52.tgz) and [1.0.70](https://registry.npmjs.org/@xai-official/grok/-/grok-1.0.70.tgz), whose `bin/` files are identical). The bootstrap runs `$GROK_HOME/bin/grok` (default `~/.grok/bin/grok`, on Unix a symlink to `grok-<version>`) when it exists. Otherwise it extracts the platform package's binary into `$GROK_HOME/bin` as `grok-<version>`, points `grok` at it, and runs that; only when that fails does it run the platform package's `bin/grok` in place. It spawns that binary as a child with the shim's own arguments (`process.argv.slice(2)`) and `GROK_MANAGED_BY_NPM=1`, stays alive, and exits with the child's code or signal. On Unix, `bin/postinstall.js` replaces the entry with a symlink to an extracted `bin/grok-native`, so a launch is one process. It does so only when npm itself runs the script (`npm_config_user_agent` starts with `npm/`) and the binary extracts. The node shim stays on Windows, under another package manager (pnpm, Yarn, Bun) even when that manager runs the script, under `npm install --ignore-scripts`, and after a failed postinstall. There a session's process tree is `node …/bin/grok <args>` with the native child, usually `~/.grok/bin/grok <args>`, carrying the same arguments. The node argv names the path the shell invoked: on Unix npm, Yarn and Bun link the entry into a bin directory, so a `PATH` launch reads, for example, `node /usr/local/bin/grok <args>` for an npm global install, not the package path the link points at.
+Grok Build 2.0.x documentation distinguishes two runtime routes: the **daemon route** (the default on the 2.0.x unified channel, where the `grok` Rust TUI or headless frontend delegates turns and tool execution to the external Node `xai-grok-agent-host.cjs` daemon) and the **shell route** (the legacy Rust-in-process harness, called "shell route" or "native shell route" in the extracted user guide). Where the extracted guide describes shell-route-only behavior (such as `updates.jsonl` or `hashline_*` tools), this page marks it as shell-route behavior.
+
+On the daemon route, a running session executes through a supervised Node `agent-host` process tree (2.0.6 capture):
+
+```text
+grok -> sh grok-agent-host-supervisor -> node xai-grok-agent-host.cjs -> sh -c -> <hook command>
+```
+
+Launcher environment variables (including `RIMZ_*`) survive into hook commands, and the `grok` process remains an ancestor PID of spawned hooks (2.0.6 capture). Daemon socket paths depend on how the daemon starts (2.0.6 `grok agent-host run --help`, `grok agent-host status --help`, 2.0.6 capture):
+
+- Per-window TUI daemon: `$GROK_HOME/agent-host/daemon-<pid>.sock` (with `daemon-<pid>.sock.lock`).
+- Foreground `grok agent-host run`: `$GROK_HOME/agent-host/daemon.sock` (or `$GROK_HOME/daemon/run/<profile>/daemon.sock` under `strict` and custom sandbox profiles, or `daemon-<digest>.sock` in a private `grok-<uid>` directory when the path exceeds Unix socket length limits). On Windows, the configured socket path holds a file naming the daemon's named pipe.
+- Shared leader (`--leader-socket <PATH>`): listens beside the leader socket at `<PATH>.daemon`.
 
 | Mode | Invocation | Surface |
 | --- | --- | --- |
-| Interactive TUI | `grok [flags] [PROMPT]` | Native terminal UI plus file hooks |
-| Headless | `grok -p <prompt> --output-format streaming-json` | NDJSON result stream plus the same file hooks |
-| ACP stdio | `grok agent stdio` | JSON-RPC over stdio |
-| ACP WebSocket server | `grok agent serve [--bind <addr>] [--secret <secret>]` | JSON-RPC over WebSocket. `--bind` defaults to `127.0.0.1:2419`, and the secret is generated when omitted (`GROK_AGENT_SECRET`) |
-| ACP over the relay | `grok agent headless --grok-ws-url <url>` | Headless agent connected through the Grok WebSocket relay |
-| Shared leader | `grok agent --leader`, `grok agent leader` | Several clients share one backend over `~/.grok/leader.sock` |
+| Interactive TUI | `grok [flags] [PROMPT]` | Terminal UI backed by the unified daemon, plus file hooks and optional status line |
+| Headless | `grok -p <prompt> --output-format <fmt>` | Single-turn stdout stream (`plain`, `json`, `streaming-json`, `streaming-messages-json`, `stream-json`), plus file hooks. Each headless run starts its own daemon (`14-headless-mode.md`) |
+| ACP stdio | `grok agent [opts] stdio` | JSON-RPC 2.0 over stdin and stdout |
+| ACP WebSocket server | `grok agent [opts] serve [--bind <addr>] [--secret <token>]` | JSON-RPC 2.0 over WebSocket (`--bind` defaults to `127.0.0.1:2419`, secret auto-generated or `GROK_AGENT_SECRET`) |
+| ACP WebSocket relay | `grok agent [opts] headless --grok-ws-url <url>` | Headless agent connected through a WebSocket relay |
+| Shared leader | `grok agent --leader`, `grok agent leader` | Shared backend over `$GROK_HOME/leader.sock` (refused under any non-`off` sandbox profile) |
+| Foreground daemon | `grok agent-host run`, `grok agent-host status` | Run or probe the `agent-host` daemon directly (alias `grok ah`) |
 
-These flags apply to the interactive and headless surfaces (`grok --help`, 1.0.52):
+### Top-level CLI flags
+
+The flags below are verified against 2.0.6 `grok help` and isolated flag probes.
 
 | Flag | Effect |
 | --- | --- |
-| `-p`, `--single <PROMPT>`. `--prompt-file <PATH>`. `--prompt-json <JSON>` | Select headless mode with a single-turn prompt |
+| `-p`, `--single [<PROMPT>]` | Headless single-turn prompt. Reads stdin when no prompt words are given, or when `-` is passed as the prompt |
+| `--prompt-file <PATH>`, `--prompt-json <JSON>` | Headless prompt from a file or JSON content blocks |
+| `--output-format <FORMAT>` | `plain` (default, alias `text`), `json`, `streaming-json`, `streaming-messages-json`, or `stream-json` |
+| `--include-partial-messages` | Emit incremental text and thinking deltas in `streaming-messages-json` and `stream-json` (alias `--stream-partial-output`) |
+| `--json-schema <SCHEMA>` | Constrain structured output to a JSON Schema. Implies `--output-format json` |
 | `-m`, `--model <MODEL>` | Model ID |
-| `--reasoning-effort <EFFORT>` (alias `--effort`) | Reasoning effort |
+| `--reasoning-effort <EFFORT>` | Reasoning effort (alias `--effort`). Levels are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Ignored with a warning on models without effort levels such as `grok-4.7` (2.0.6 capture) |
 | `--permission-mode <MODE>` | `default`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`, or `plan` |
-| `--always-approve` (aliases `--yolo`, `--dangerously-skip-permissions`) | Auto-approve tool calls. same as `--permission-mode bypassPermissions` |
-| `--allow <RULE>`, `--deny <RULE>` | Permission rules (compat aliases `--allowedTools`, `--disallowedTools`) |
-| `--tools`, `--disallowed-tools` | Built-in tool allow and remove lists |
-| `--sandbox <PROFILE>` | Sandbox profile (`GROK_SANDBOX`) |
+| `--always-approve` | Auto-approve tool calls, equivalent to `--permission-mode bypassPermissions`. Hidden aliases `--yolo` and `--dangerously-skip-permissions` are accepted by the parser (2.0.6 probe) |
+| `--allow <RULE>`, `--deny <RULE>` | Repeatable permission rules. Compat aliases: `--allowedTools` and `--allowed-tools` for `--allow`, `--disallowedTools` for `--deny` |
+| `--tools <CSV>`, `--disallowed-tools <CSV>` | Built-in tool allowlist and removal list. `--disallowed-tools` removes offered tools and differs from `--disallowedTools` (which adds a deny rule). On the daemon route, a `--tools` entry naming a subagent type such as `Agent(explore)` stops with an error (`14-headless-mode.md`) |
+| `--no-plan` | Disable plan mode. Combining `--no-plan` with `--permission-mode plan` exits with `--permission-mode plan cannot be combined with --no-plan` (2.0.6 probe) |
+| `--no-subagents`, `--disable-web-search` | Disable subagent spawning, or disable web search and web fetch tools |
+| `--system-prompt <PROMPT_OR_PATH>` | Override the system prompt with a readable UTF-8 file (at most 512 KiB, non-blank) or the literal value |
+| `--system-prompt-file <PATH>` | Override the system prompt with the text of a file (at most 512 KiB) |
+| `--system-prompt-override <PROMPT>` | Override the system prompt with literal text (never read as a file) |
+| `--rules <RULES>` | Append extra rules to the system prompt (alias `--append-system-prompt`) |
 | `--cwd <CWD>` | Working directory |
-| `--max-turns <N>` | Maximum agent turns |
-| `--no-plan`, `--no-subagents`, `--disable-web-search` | Disable plan mode, subagent spawning, or web tools |
-| `-r`, `--resume [ID_OR_TITLE]`. `-c`, `--continue`. `--fork-session`. `-s`, `--session-id <UUID>` | Session selection (see [Sessions](#sessions)) |
-| `-w`, `--worktree [NAME]`, `--worktree-ref <REF>` | Run the session in a new git worktree |
-| `--json-schema <SCHEMA>` | Constrain the response to a JSON Schema. Implies `--output-format json` |
-| `--restore-code` | Restore the repository snapshot on resume. Remote sessions require `--worktree`. Without this flag, resume restores conversation only |
-| `--leader-socket <PATH>` | Override the default leader socket |
-| `--agent <NAME>`, `--agents <JSON>` | Select an agent name or definition file, or supply inline subagent definitions |
-| `--output-format <FORMAT>` | `plain` (default), `json`, `streaming-json`, or `streaming-messages-json` |
-| `--trust` | Grant folder trust for the project (accepted by the parser. not listed in `--help`) |
+| `--add-dir <DIR>` | Repeatable extra directory in `grok help`, rejected on the unified daemon route with `Invalid params: "additionalDirectories is not supported: a session works only in its cwd"` (2.0.6 capture) |
+| `--sandbox <PROFILE>` | Sandbox profile or `enabled` / `disabled` (env `GROK_SANDBOX`) |
+| `--max-turns <N>` | Maximum agent turns (headless-only, ignored with warning in TUI) |
+| `-r`, `--resume [<ID_OR_TITLE>]`, `-c`, `--continue` | Resume by ID or title (or latest in TUI), or continue the latest session for the cwd |
+| `--fork-session`, `-s`, `--session-id <UUID>` | Fork into a new session ID on resume, or set the UUID of a new or forked session |
+| `-w`, `--worktree [<NAME>]`, `--worktree-ref <REF>` | Run in a new git worktree (alias `--ref`), optionally based on `<REF>` |
+| `--restore-code` | Restore a remote session's repository snapshot on resume (requires `--worktree`) |
+| `--agent <NAME>`, `--agents <JSON>` | Select an agent name or definition path, or supply headless inline subagent JSON |
+| `--trust` | Grant folder trust for the project (hidden flag accepted by the parser, 2.0.6 probe) |
+| `--plugin-dir <DIR>` | Repeatable plugin directory (hidden on top-level, listed on `grok agent`). On the 2.0.6 daemon route (`grok_session_plugin_dir_hooks.v1`), binds only the plugin's hooks at `session/new` for local sessions. Ignored on `session/load` and ignored under a shared leader without `--no-leader` (`09-plugins.md`, 2.0.6 probe) |
+| `--fullscreen`, `--minimal`, `--no-alt-screen` | Session-scoped TUI rendering mode overrides |
+| `--memory-flush`, `--no-memory` | Wait for cross-session memory capture before headless exit, or disable memory for this process |
+| `--verbatim` | Send the prompt text literally without slash-command or skill parsing |
+| `--oauth` | Force browser loopback login on the welcome screen |
+| `--debug`, `--debug-file <FILE>` | Enable debug logging, or write debug logs to `<FILE>` |
+| `--leader-socket <PATH>` | Override the default `$GROK_HOME/leader.sock` socket path |
 
-Subcommands include `login`, `logout`, `sessions` (`list`, `search`, `delete`), `usage`, `export`, `inspect [--json]`, `models`, `mcp`, `plugin`, `update [--check] [--json]`, and `version`.
+### Subcommands
 
-## Sessions
+Top-level subcommands in 2.0.6 `grok help` are:
 
-Grok session IDs are UUIDs. Grok mints UUIDv7. `--session-id <uuid>` selects the ID of a **new** session and fails when the value is not a UUID or the ID already exists under the target session directory. With `--resume` or `--continue` it is valid only together with `--fork-session`, where it names the fork.
+- Session and usage: `sessions` (`list [-n <N>] [--all]`, `search [-n <N>] <QUERY>`, `delete <ID>`), `usage [SESSION_ID] [TURN] [--json]`, `export <SESSION_ID> [OUTPUT] [-c|--clipboard]`, `worktree`, `persist` (`list`, `attach`, `stop`), `memory`, `trace`.
+- Auth and account: `login [--oauth] [--device-auth|--device-code]`, `logout`, `whoami [--format text|json]`, `team`.
+- Configuration and extensions: `inspect [--json]`, `models`, `mcp` (`list [--json]`, `add`, `remove`, `enable`, `disable`, `list-tools`, `login`, `doctor [--json]`), `plugin` (`list`, `install`, `uninstall`, `update`, `enable`, `disable`, `details`, `validate`, `tag`, `marketplace`), `setup`, `automations`, `bedrock`.
+- Runtime and diagnostics: `agent` (`stdio`, `serve`, `headless`, `leader`), `agent-host` (`run`, `status`, alias `ah`), `leader` (`list`, `info`, `kill`, `worker`), `update [--check] [--json] [--force-reinstall] [--version <V>] [--alpha|--stable]`, `version [--json]` (alias `v`), `doctor`, `du` (alias `disk-usage`), `completions`, `dashboard`, `cloud`, `env`, `clone`, `worker`, `wrap`.
+
+## Unified session storage
+
+Grok mints UUIDv7 session IDs. `-s`/`--session-id <UUID>` names a new session and fails if the value is not a UUID or already exists. With `-r`/`--resume` or `-c`/`--continue`, `-s` is valid only alongside `--fork-session` to name the forked session (`17-sessions.md`, 2.0.6 `grok help`).
 
 | Operation | TUI | Headless | Identity effect |
 | --- | --- | --- | --- |
-| New | launch, or `/new` (`/clear` alias) | default `grok -p`, or `--session-id <uuid>` | New ID |
-| Resume | `/resume` | `--resume <id-or-title>`. bare `--resume` picks the most recent | Same ID |
-| Continue latest | resume flow | `--continue` | Same ID, most recent session for the cwd |
-| Fork | `/fork` | `--resume <id> --fork-session`, `--continue --fork-session` | New ID. `summary.json` records `parent_session_id` |
-| Rewind | `/rewind` (`/undo` alias) | none | Same ID. truncates conversation history and leaves files on disk as they are |
-| Compact | `/compact`, or the automatic threshold | automatic | Same ID |
+| New | launch, or `/new` (`/clear`) | default `grok -p`, or `-s <uuid>` | New ID |
+| Resume | `/resume [id-or-title]` | `-r <id-or-title>` (bare `-r` errors in headless, works in TUI) | Same ID |
+| Continue latest | `/resume` picker | `-c` / `--continue` | Same ID, most recent session for cwd |
+| Fork | `/fork [--worktree\|--no-worktree] [directive]` | `-r <id> --fork-session`, `-c --fork-session` | New ID |
+| Rewind | `/rewind` (`/undo`), or double-`Esc` on empty prompt | none | Same ID, truncates conversation history while leaving files on disk as-is |
+| Compact | `/compact`, or automatic at context threshold (default 85%) | automatic | Same ID |
 
-`--resume` matches a non-UUID value against session titles for the current directory, ignoring case. a UUID-shaped value always means an ID. Among duplicate titles a sole manually renamed match wins, and otherwise the resume fails as ambiguous (`grok --help`).
+`--resume` treats UUID-shaped values as session IDs and matches non-UUID values against session titles for the current directory, ignoring case and separator differences. Among duplicate titles, a single manually renamed session wins, and otherwise resume fails as ambiguous (in the interactive daemon TUI, no-match or ambiguity opens a filtered picker). On the daemon route, a session ID also resolves sessions in the repository's main checkout or any `grok -w` worktree, including sessions saved by earlier Grok or Cursor CLI builds (`17-sessions.md`). Under `strict` and custom sandbox profiles, the daemon isolates its socket and blob/session store under `$GROK_HOME/daemon/run/<profile>/`, while other built-in profiles share `$GROK_HOME/agent-host/` (`17-sessions.md`, 2.0.6 `grok agent-host run --help`).
 
-The session directory is:
+### Directory layout under `$GROK_HOME/agent-host/`
+
+On the unified 2.0.x channel, the `agent-host` daemon stores session metadata, usage, SQLite state, and transcripts under `${GROK_HOME:-~/.grok}/agent-host/` (2.0.6 capture):
 
 ```text
-${GROK_HOME:-~/.grok}/sessions/<URL-encoded-cwd>/<session-id>/
+${GROK_HOME:-~/.grok}/
+  active_sessions.json
+  agent-host/
+    daemon.sock
+    daemon-<pid>.sock
+    data.sqlite
+    sessions/
+      <session-id>/
+        meta.json
+        usage.json
+        session.sqlite
+        grok-session-model
+        grok-session-effort
+        grok-session-tally
+        grok-last-active-at
+        grok-last-turn-summary
+        grok-sandbox-profile
+        grok-system-prompt
+        grok-title-refresh
+    projects/
+      <workspace-slug>/
+        agent-transcripts/
+          <session-id>/
+            <session-id>.jsonl
 ```
 
-When the encoded cwd exceeds 255 bytes, Grok names the group with a slug plus a hash and records the original path in a `.cwd` file inside it (user guide: sessions, "Storage Layout"). A subagent's child session gets its own directory in the same tree. only its metadata nests under the parent (`subagents/<id>/meta.json`).
+`data.sqlite` is the daemon-wide SQLite store (tables `ItemTable` and `cursorDiskKV`). The `<workspace-slug>` directory under `projects/` encodes the workspace path with leading `/` removed and path separators replaced by `-` (for example, `home-user-workspace-project`).
 
-| File | Role |
+### `meta.json`
+
+`$GROK_HOME/agent-host/sessions/<session-id>/meta.json` stores per-session metadata (2.0.6 schema, synthetic IDs and paths):
+
+```json
+{
+  "schemaVersion": 1,
+  "sessionId": "019d0000-0000-7000-8000-000000000001",
+  "origin": "host-native",
+  "createdAtMs": 1796137800000,
+  "updatedAtMs": 1796137887269,
+  "title": "Simple ping connectivity check",
+  "isArchived": false,
+  "workspacePaths": ["/workspace/project"],
+  "latestRootBlobIdHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
+```
+
+| Field | Meaning |
 | --- | --- |
-| `summary.json` (+ `summary.json.lock`) | Index entry: identity, cwd, model, effort, title, timestamps, fork lineage ([below](#summaryjson)) |
-| `updates.jsonl` | Authoritative ACP and xAI update stream that drives resume. the path hooks export as `transcriptPath` ([below](#updatesjsonl)) |
-| `chat_history.jsonl` | Raw model-facing conversation |
-| `events.jsonl` | Append-only session event log ([below](#eventsjsonl)) |
-| `signals.json` | Session counters and context snapshot ([below](#signalsjson)) |
-| `usage.json` | Persisted session and per-turn usage ([below](#usagejson-and-grok-usage)) |
-| `plan.json`, `plan_mode.json` | TODO list and plan-mode state |
-| `rewind_points.jsonl` | Rewind points |
-| `feedback.jsonl`, `btw_history.jsonl` | Ratings, and `/btw` side questions |
-| `tool_definitions.json` | Tools sent on the latest model call. MCP tools appear through `search_tool` and `use_tool` |
-| `system_prompt.txt`, `prompt_context.json`, `prompts/` | Rendered system prompt and its inputs |
-| `compaction_checkpoints/`, `goal/`, `workflows/` | Compaction, goal-loop, and workflow state |
-| `subagents/<id>/meta.json` | Child-session metadata |
+| `schemaVersion` | Integer schema revision (observed `1`) |
+| `sessionId` | Session UUID |
+| `origin` | Session origin string (observed `"host-native"`) |
+| `createdAtMs`, `updatedAtMs` | Creation and last-update timestamps in Unix milliseconds |
+| `title` | Current session title |
+| `isArchived` | Boolean archive flag |
+| `workspacePaths` | Array of workspace directory paths associated with the session |
+| `latestRootBlobIdHex` | 64-character hex blob ID pointing to the latest state root in `session.sqlite` |
 
-## Native file hooks
+### `usage.json` and `grok usage <session-id>`
 
-A native hook is a command or HTTPS endpoint Grok calls at a lifecycle point with one JSON event. Five events read the hook's output: `PreToolUse` can deny or rewrite a tool call, `UserPromptSubmit` can block a prompt, `Stop` and `SubagentStop` can keep the agent working, and `PostToolUse` can send the model feedback or replace the tool output it sees. Every other event is passive and its stdout is ignored.
+`$GROK_HOME/agent-host/sessions/<session-id>/usage.json` (locked via `usage.json.lock`) stores persisted session and per-turn token totals (2.0.6 schema, synthetic IDs with observed token proportions). `grok usage <session-id> [turn]` always prints JSON without a flag and rejects `--json` (`error: the argument '--json' cannot be used with '[SESSION_ID]'`, 2.0.6 probe).
 
-### Discovery and trust
+```json
+{
+  "sessionId": "019d0000-0000-7000-8000-000000000001",
+  "updatedAt": "2026-12-01T15:11:27.269654735Z",
+  "session": {
+    "inputTokens": 20345,
+    "outputTokens": 30,
+    "cachedReadTokens": 2560,
+    "cacheCreationTokens": 0,
+    "reasoningTokens": 0,
+    "totalTokens": 20375,
+    "modelCalls": 1,
+    "turnCount": 1,
+    "primaryModelId": "grok-4.7",
+    "modelUsage": {
+      "grok-4.7": {
+        "inputTokens": 20345,
+        "outputTokens": 30,
+        "cachedReadTokens": 2560,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 0,
+        "totalTokens": 20375,
+        "modelCalls": 1
+      }
+    }
+  },
+  "turns": [
+    {
+      "turnNumber": 1,
+      "endedAt": "2026-12-01T15:11:27.269654735Z",
+      "turnId": "019d0000-0000-7000-8000-000000000002",
+      "inputTokens": 20345,
+      "outputTokens": 30,
+      "cachedReadTokens": 2560,
+      "cacheCreationTokens": 0,
+      "reasoningTokens": 0,
+      "totalTokens": 20375,
+      "modelCalls": 1,
+      "turnCount": 1,
+      "primaryModelId": "grok-4.7",
+      "modelUsage": {
+        "grok-4.7": {
+          "inputTokens": 20345,
+          "outputTokens": 30,
+          "cachedReadTokens": 2560,
+          "cacheCreationTokens": 0,
+          "reasoningTokens": 0,
+          "totalTokens": 20375,
+          "modelCalls": 1
+        }
+      }
+    }
+  ]
+}
+```
 
-Grok merges enabled sources. Managed-only policy can suppress dispatch from non-policy sources (`xai-grok-shell/src/util/hooks.rs`, `xai-grok-config/src/loader.rs` `hook_config_layers_at`):
+Token accounting in `usage.json` differs from headless JSON and status-line output:
 
-| Order | Source | Trust |
+- In `usage.json`, `inputTokens` **includes** `cachedReadTokens` and `cacheCreationTokens`, so `totalTokens = inputTokens + outputTokens` (verified in 2.0.6 `usage.json`: `20345 + 30 = 20375` with `cachedReadTokens = 2560`).
+- In `grok -p --output-format json`, `streaming-json` `end`, and `[ui.status_line]` `context_window.session_usage`, `input_tokens` is **uncached input only**, and total input is `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` (`14-headless-mode.md`, `25-status-line.md`).
+- `outputTokens` includes `reasoningTokens`.
+- When cost is reported, `costUsdTicks` uses 10,000,000,000 ticks per USD (`1e10`, `17-sessions.md`), and optional `costIsPartial` and `usageIsIncomplete` mark incomplete rows (2.0.6 `grok usage <session-id>` probe). Absence of cost means unreported, never free.
+- `grok usage <session-id>` prints `Error: Session '<id>' not found.` when the ID is missing (2.0.6 probe). Passing `[turn]` returns the same envelope containing only that turn row.
+
+### Sidecar files and `session.sqlite`
+
+Each `$GROK_HOME/agent-host/sessions/<session-id>/` directory also carries plain-text and JSON sidecars plus a SQLite database (2.0.6 capture):
+
+| File | Format and content |
+| --- | --- |
+| `grok-session-model` | Plain text holding the active model ID (for example `grok-4.7`) |
+| `grok-session-effort` | Two-line plain text: line 1 is the model ID, line 2 is the active effort level (empty when the model has no effort levels, such as `grok-4.7\n`) |
+| `grok-session-tally` | JSON `{"toolCalls": N, "compactions": M}` |
+| `grok-last-active-at` | Plain text RFC 3339 timestamp with nanosecond precision (locked via `grok-last-active-at.lock`) |
+| `grok-last-turn-summary` | Plain text short summary of the latest turn |
+| `grok-sandbox-profile` | Plain text effective sandbox profile (for example `off`) |
+| `grok-system-prompt` | Persisted system prompt text |
+| `grok-title-refresh` | JSON integer counter for title refresh state |
+| `session.sqlite` | SQLite database (WAL mode) with tables `ItemTable` and `cursorDiskKV` |
+
+Observed `ItemTable` keys in `session.sqlite` are `agentHost:sessionManifest`, `agentHost:owningClientInstanceId`, `agentHost:listingProjection`, and `agentHost:turnModel` (2.0.6 capture). `agentHost:turnModel` stores the daemon's turn-model parameter list, which can retain a default `reasoning_effort` parameter even on models without effort levels (read `grok-session-effort` or `[ui.status_line]` `effort.level` for the effective effort):
+
+```json
+{"modelId":"grok-4.7","parameters":[{"id":"context","value":"256k"},{"id":"reasoning_effort","value":"medium"},{"id":"fast","value":"false"}]}
+```
+
+`cursorDiskKV` stores content-addressed session state blobs referenced from `meta.json`'s `latestRootBlobIdHex`.
+
+### Transcripts (`agent-transcripts`)
+
+Session transcripts are append-only JSONL files at `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<session-id>/<session-id>.jsonl` (2.0.6 capture). Hooks export this exact path in `transcriptPath` (`transcript_path`).
+
+Each line is a JSON object with `role` (`"user"` or `"assistant"`) and `message.content` containing an array of content blocks (2.0.6 capture, synthetic prompt text):
+
+```json
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 1, 2026, 9:10 AM (UTC-6)</timestamp>\n<user_query>\nCheck the failing test\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"Reading the test file."},{"type":"tool_use","id":"call_1","name":"Read","input":{"path":"src/lib.rs"}}]}}
+```
+
+2.0.6 formats `<timestamp>` with `Intl.DateTimeFormat` local time and UTC offset (falling back to ISO-8601 only on formatter error). Transcript `tool_use` blocks use Cursor PascalCase tool names (`Read`, `StrReplace`, `Write`, `Shell`, `Grep`, `Glob`, `Task`, `AskQuestion`), whereas daemon-route hook payloads carry Grok snake_case wire tool names (`read_file`, `search_replace`, `write`, `run_terminal_command`, `grep`, `list_dir`). Whether daemon-route transcripts also emit `tool_result`, reasoning, compaction, or rewind records was not captured in 2.0.6.
+
+### Active sessions registry
+
+`$GROK_HOME/active_sessions.json` (locked via `active_sessions.lock`) holds a JSON array of currently open session rows (2.0.6 capture):
+
+| Field | Type | Meaning |
 | --- | --- | --- |
-| 1 | TOML config layers, in discovery order: `/etc/grok/requirements.toml`, `$GROK_HOME/requirements.toml`, `$GROK_HOME/config.toml`, `$GROK_HOME/managed_config.toml`, `/etc/grok/managed_config.toml` | Always |
-| 2 | `$GROK_HOME/hooks/*.json`, plus absolute paths listed in `$GROK_HOME/hooks-paths` | Always |
-| 3 | `~/.claude/settings.json` and `settings.local.json` (Claude compat) | Always |
-| 4 | `~/.cursor/hooks.json` (Cursor compat) | Always |
-| 5 | Project `.claude/settings.json` and `settings.local.json`, `<git-root>/.grok/hooks/*.json`, `.cursor/hooks.json` | Requires folder trust |
-| 6 | Plugin hooks, then agent-definition inline hooks, appended after deduplication | Per plugin |
+| `session_id` | string | Session UUID |
+| `pid` | integer | Process ID of the owning `grok` process |
+| `pid_start` | integer | OS process start time (kernel start ticks on Linux) |
+| `cwd` | string | Session working directory |
+| `opened_at` | string | RFC 3339 timestamp with nanosecond precision |
 
-`$GROK_HOME` defaults to `~/.grok`. `[compat.<vendor>] hooks = false` in `config.toml` turns off a compatibility source. Deduplication keys on `(event, command_raw, url_raw, matcher)` with the canonical event name, so alias spellings collapse. higher-authority config layers win even when discovered later (`discovery.rs` `registry_from_specs_deduped`). The registry is a snapshot: a new session sees disk edits, and the TUI's Hooks tab reload (`r`) refreshes the running session.
+If a new session finds malformed JSON in `active_sessions.json`, Grok backs up the original as `active_sessions.json.corrupt`, salvages valid rows, and disables age-based worktree GC while the corrupt backup exists (`17-sessions.md`).
 
-Project hooks run only in a trusted folder. Trust lives in `~/.grok/trusted_folders.toml`, is granted with `/hooks-trust` or `--trust`, and covers the folder's MCP and LSP servers, hooks, project instructions, project skills, and project permission rules together, including subdirectories of the same repository. a nested git checkout is a separate workspace. `GROK_FOLDER_TRUST=0` or `[folder_trust] enabled = false` ungates all of them (user guide: hooks, "Hook Locations". permissions).
+## Hooks
 
-Claude and Cursor hook files load unchanged. Cursor's camelCase events map onto Grok's (`beforeShellExecution`, `beforeMCPExecution`, and `beforeReadFile` to `PreToolUse`. `afterShellExecution`, `afterMCPExecution`, `afterFileEdit`, `afterAgentResponse`, and `afterAgentThought` to `PostToolUse`. `beforeSubmitPrompt` to `UserPromptSubmit`). A helper registered in several of these files receives Grok's envelope from each of them. the file it was registered in does not identify the caller.
+A native hook is a command or HTTP endpoint that Grok runs at a lifecycle event with one JSON object on stdin (`10-hooks.md`). Five events can gate or alter execution: `PreToolUse`, `UserPromptSubmit`, `Stop`, `SubagentStop`, and `PostToolUse` (plus `PostToolUseFailure` on the shell route for error replacement and stopping the turn). Every other event is passive, though most passive events still read a top-level `systemMessage` (except `StopFailure`, `PreCompact`, `PostCompact`, and `SessionEnd`).
 
-A native policy layer can set `allow_managed_hooks_only = true`. When enabled, dispatch skips user, project, plugin, agent-definition, and compatibility-file hooks. ACP client-registered hooks still run. The pin is read at startup, so Hooks reload does not refresh it ([hooks guide](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md#allow-only-managed-hooks)).
+### Discovery, compatibility, and folder trust
 
-Enforced hooks come from `/etc/grok/requirements.toml`, `/etc/grok/managed_config.toml`, or the signed `$GROK_HOME/requirements.toml` cache. Only these sources qualify as enforced hooks. Hooks in `$GROK_HOME/config.toml` and `$GROK_HOME/managed_config.toml` do not qualify. Enforced hooks ignore user disable entries. An edited cache or missing signature downgrades its hooks to user hooks ([dispatch rule](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-hooks/src/trust.rs), [provenance](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-config/src/loader.rs)).
+Grok merges enabled hook sources in discovery order (`10-hooks.md`):
+
+| Order | Source | Trust and scope |
+| --- | --- | --- |
+| 1 | TOML policy and config layers: `/etc/grok/requirements.toml`, signed `$GROK_HOME/requirements.toml`, `/etc/grok/managed_config.toml`, `$GROK_HOME/managed_config.toml`, `$GROK_HOME/config.toml` | Organization `managed_config.toml` and `requirements.toml` hooks run pre-trust. User `config.toml` and unsigned requirements wait for folder trust in interactive sessions |
+| 2 | `$GROK_HOME/hooks/*.json`, plus absolute paths listed in `$GROK_HOME/hooks-paths` | Waits for folder trust in interactive sessions. Runs in headless |
+| 3 | `~/.claude/settings.json` and `~/.claude/settings.local.json` (Claude compat) | On by default. Disable via `[compat.claude] hooks = false` or `GROK_CLAUDE_HOOKS_ENABLED=false`. Waits for folder trust in interactive sessions |
+| 4 | `~/.cursor/hooks.json` (Cursor compat) | On by default. Disable via `[compat.cursor] hooks = false` or `GROK_CURSOR_HOOKS_ENABLED=false`. Waits for folder trust in interactive sessions |
+| 5 | Project layers from repo root down to launch cwd: `<dir>/.grok/hooks/*.json`, `<dir>/.claude/settings.json`, `<dir>/.claude/settings.local.json`, `<dir>/.cursor/hooks.json` | Requires folder trust in both interactive and headless sessions |
+| 6 | Installed plugin hooks and agent-definition inline hooks | Does not deduplicate with other layers. Waits for folder trust in interactive sessions, and project plugins/agents require folder trust in headless |
+
+In interactive sessions, an untrusted folder holds back all user-scoped hooks alongside project hooks. Only organization `managed_config.toml` and `requirements.toml` hooks run before the folder is trusted (`10-hooks.md`). In headless mode (`grok -p`), user-scoped hooks run without a trust grant while project hooks and project-agent hooks still require folder trust. Home, filesystem root, and shared temp directories load no project hooks.
+
+Deduplication collapses identical `(resolved command + args + env)` or `(URL + env)` handlers across matching groups in config order. When copies differ in `timeout`, the first copy wins unless a later copy has higher authority. When copies differ in `failClosed`, the run fails closed if any copy sets it.
+
+Enforced hooks (`[policy]`, which user settings cannot disable) come only from `/etc/grok/requirements.toml`, `/etc/grok/managed_config.toml`, or a validly signed `$GROK_HOME/requirements.toml` cache. `$GROK_HOME/managed_config.toml` runs pre-trust but is distributable rather than enforced (`10-hooks.md`). Setting `allow_managed_hooks_only = true` (alias `allowManagedHooksOnly`) in a policy layer restricts dispatch to enforced hooks plus ACP client-registered hooks, skipping all other hook sources until restart.
 
 ### Configuration shape
 
-A JSON hook file carries a `hooks` object. Each event maps to ordered matcher groups, and each group holds ordered handlers:
+A JSON hook file contains a top-level `hooks` object mapping PascalCase event names to matcher groups (`10-hooks.md`):
 
 ```json
 {
@@ -175,547 +376,556 @@ A JSON hook file carries a `hooks` object. Each event maps to ordered matcher gr
 }
 ```
 
-The TOML layers use the same structure as `[[hooks.<Event>]]` tables with an inner `hooks` array.
+TOML config layers use `[[hooks.<Event>]]` tables with an inner `hooks = [...]` array (or nested `[[hooks.<Event>.hooks]]`).
 
 | Handler field | Meaning |
 | --- | --- |
-| `type` | `command` or `http` |
-| `command` | Executable path relative to the hook file, or an inline shell command |
-| `url` | HTTPS endpoint for `http` handlers |
-| `timeout` | Seconds. the default depends on the event ([Timeouts](#decisions-exit-codes-and-timeouts)) |
-| `env` | Extra environment for the handler. cannot override reserved variables |
+| `type` | `"command"` or `"http"`. Cursor `type: "prompt"` is reported not runnable |
+| `command` | Executable path (relative to the hook file, except relative paths with `/` in Claude settings resolve against workspace root) or inline shell command |
+| `args` | Optional string array. When present (including `[]`), runs `command` directly with no shell |
+| `url` | Endpoint URL for `http` handlers |
+| `timeout` | Seconds (non-negative float allowed, `0` keeps the event default) |
+| `failClosed` (alias `fail_closed`) | Boolean. On `PreToolUse` and `UserPromptSubmit`, stops the chain and blocks when the hook fails or times out |
+| `onFailure` | `"block"` applies the same fail-closed behavior on `PreToolUse` and `UserPromptSubmit` |
+| `env` | Extra environment variables for the handler (cannot override reserved runner variables) |
 
-Unrecognized event names are skipped, so a shared Claude or Cursor settings file still loads. `SubagentEnd` is accepted as an alias for `SubagentStop`.
+Cursor direct hook entries (without matcher groups) are disabled by default behind `[features] cursor_hook_entries`. When enabled, they run only for `preToolUse` on the shell tool from `~/.cursor/hooks.json` or project-root `.cursor/hooks.json` and use Cursor's flat reply shape (`permission`, `updated_input`, `user_message`, `agent_message`, `additional_context`). Matcher groups inside Cursor hook files still load when direct entries are disabled (`10-hooks.md`).
 
 ### Matchers and tool names
 
-A matcher is a regular expression over one field that depends on the event. an empty or omitted matcher matches everything (user guide: hooks, "Key Fields").
+A matcher tests one event-specific field. An omitted, empty, or `*` matcher matches every occurrence. A plain list of names separated by `|` or `,` compares exact names (and aliases). Any other pattern runs as a regular expression. `StopFailure` splits plain lists on `|` only. `Stop` and `UserPromptSubmit` ignore matchers with a warning (`10-hooks.md`).
 
-| Event | Matcher tests |
+| Event | Matcher target |
 | --- | --- |
 | `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied` | Tool name |
 | `Notification` | `notificationType` |
 | `SubagentStart`, `SubagentStop` | Subagent type |
-| `SessionStart` | `source` |
+| `SessionStart` | `source` (`new` or `load`) |
 | `SessionEnd` | `reason` |
-| `PreCompact`, `PostCompact` | `source` (`manual` or `auto`) |
+| `PreCompact`, `PostCompact` | Compaction trigger (`manual` or `auto`) |
 | `StopFailure` | `error` class |
 | `StopCancelled` | `reason` |
-| `Stop`, `UserPromptSubmit` | Nothing: a matcher is ignored with the warning `matcher on a {event} group is ignored (this event always fires)` |
+| `Stop`, `UserPromptSubmit` | Ignored (always fires) |
 
-MCP calls dispatched through `use_tool` appear as the qualified `server__tool` name. Claude-style names in a matcher also match their Grok tools, and the original spelling stays active (`xai-grok-tools/src/types/claude_alias.rs`):
+On the daemon route, hook payloads carry Grok snake_case tool names (`read_file`, `list_dir`, `grep`, `search_replace`, `write`, `run_terminal_command`), and shell-route `hashline_*` (line-hash edit) tools never fire (`10-hooks.md`, 2.0.6 capture). MCP calls match both `server__tool` and `mcp__server__tool`. Matchers expand common Claude and Cursor aliases (`10-hooks.md`):
 
-| Alias | Grok tool |
+| Matcher alias | Matched Grok wire tools |
 | --- | --- |
-| `Bash` | `run_terminal_command` |
-| `Read` | `read_file`, `hashline_read` |
-| `Edit`, `MultiEdit` | `search_replace`, `hashline_edit` |
-| `Write` | `write`, `search_replace`, `hashline_edit` |
-| `Grep` | `grep`, `hashline_grep` |
-| `Glob`, `ListDir` | `list_dir` |
+| `Bash`, `Shell` | `run_terminal_command` |
+| `Read` | `read_file` |
+| `Edit`, `Write`, `MultiEdit` | `search_replace` (and `write` / `hashline_edit` depending on route) |
+| `StrReplace`, `EditNotebook` | `search_replace`, `hashline_edit` |
+| `Grep` | `grep` |
+| `Glob`, `LS`, `List` | `list_dir` |
 | `WebSearch` | `web_search` |
-| `Task` | `spawn_subagent` |
-
-The user guide's shorter alias list (`Read` to `read_file`. `Edit`, `Write`, and `MultiEdit` to `search_replace`) omits the hashline tools and `write`. the source table above is what dispatch uses. Hook payloads carry the tool's actual wire name.
+| `Fetch` | `web_fetch` |
+| `Task`, `Agent` | `spawn_subagent` |
 
 ### Common input envelope
 
-Every event carries one camelCase envelope plus event-specific fields (`xai-grok-hooks/src/event.rs` `HookEventEnvelope`):
-
-The example omits most compatibility aliases.
+Every hook receives one JSON line terminated by a newline on stdin. On 2.0.6, the envelope emits both camelCase keys and snake_case compatibility duplicates on the wire (`10-hooks.md`, 2.0.6 capture, synthetic IDs and paths):
 
 ```json
 {
   "hookEventName": "pre_tool_use",
   "hook_event_name": "PreToolUse",
-  "sessionId": "019e0000-0000-7000-8000-000000000001",
+  "sessionId": "019d0000-0000-7000-8000-000000000001",
+  "session_id": "019d0000-0000-7000-8000-000000000001",
   "cwd": "/workspace/project",
   "workspaceRoot": "/workspace/project",
-  "timestamp": "2026-09-13T12:00:00Z",
-  "transcriptPath": "/home/user/.grok/sessions/%2Fworkspace%2Fproject/019e0000-0000-7000-8000-000000000001/updates.jsonl",
-  "promptId": "prompt-1",
+  "timestamp": "2026-12-01T15:11:20Z",
+  "transcriptPath": "/home/user/.grok/agent-host/projects/workspace-project/agent-transcripts/019d0000-0000-7000-8000-000000000001/019d0000-0000-7000-8000-000000000001.jsonl",
+  "transcript_path": "/home/user/.grok/agent-host/projects/workspace-project/agent-transcripts/019d0000-0000-7000-8000-000000000001/019d0000-0000-7000-8000-000000000001.jsonl",
   "permissionMode": "default",
-  "toolName": "run_terminal_command",
-  "toolUseId": "call-1",
-  "toolInput": { "command": "cargo check" },
+  "permission_mode": "default",
+  "toolName": "read_file",
+  "tool_name": "read_file",
+  "toolUseId": "call_1",
+  "tool_use_id": "call_1",
+  "toolInput": { "path": "src/lib.rs" },
+  "tool_input": { "path": "src/lib.rs" },
   "toolInputTruncated": false
 }
 ```
 
 | Field | Presence | Meaning |
 | --- | --- | --- |
-| `hookEventName` | always | Event name in snake_case (`pre_tool_use`, `stop_cancelled`) |
-| `sessionId` | always | Session UUID of the session that fired the event |
+| `hookEventName` / `hook_event_name` | always | `hookEventName` is snake_case (`pre_tool_use`, `stop_cancelled`). `hook_event_name` is PascalCase (`PreToolUse`, `StopCancelled`) |
+| `sessionId` / `session_id` | always | Session UUID |
 | `cwd`, `workspaceRoot` | always | Working directory and workspace root |
-| `timestamp` | always | RFC 3339 text, stamped at dispatch rather than when the turn ended |
-| `transcriptPath` | optional | The session's `updates.jsonl`, present once that file exists |
-| `promptId` | optional | The turn the event belongs to. absent for session-scoped events such as `SessionStart`, the `idle_prompt` notification, and the session-end `Stop` |
-| `permissionMode` | optional | `default`, `auto`, `plan`, or `bypassPermissions`. the CLI's `acceptEdits` and `dontAsk` use `default` unless plan, bypass, or auto mode takes precedence |
-| `clientIdentifier` | optional | Defined in the envelope. the stock shell leaves it unset |
+| `timestamp` | always | RFC 3339 dispatch timestamp |
+| `transcriptPath` / `transcript_path` | optional | Path to `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` |
+| `promptId` | optional | Turn identifier. Absent on session-scoped events (`SessionStart`, `idle_prompt` `Notification`, session-end `Stop`) and tool events |
+| `permissionMode` / `permission_mode` | optional | Emits `default`, `auto`, `plan`, or `bypassPermissions`. Never emits `acceptEdits` or `dontAsk` (`10-hooks.md`) |
 
-Grok also adds snake_case aliases for Claude compatibility. the camelCase keys are authoritative: `hook_event_name` (PascalCase value such as `"Stop"`), `session_id`, `transcript_path`, `permission_mode`, `tool_name`, `tool_input`, `tool_use_id`, `tool_response` (a copy of `toolResult`), `duration_ms`, and `is_interrupt` (`acp_session/hooks.rs` `make_hook_envelope`). Hook configuration keys are PascalCase, so one integration meets three conventions.
+Additional top-level snake_case duplicates emitted alongside camelCase fields are `tool_name`, `tool_input`, `tool_use_id`, `tool_response` (copy of `toolResult`), `duration_ms`, `is_interrupt`, `stop_hook_active`, `last_assistant_message`, `error_details`, and `notification_type`. Nested entries inside `backgroundTasks` and `sessionCrons` stay camelCase on the wire (`10-hooks.md`).
 
-`toolInput` and `toolResult` are each capped at 128 KiB of serialized JSON. an oversized value arrives as a truncated string with its `*Truncated` flag true. Free-text fields are clipped in place with a `… [+N chars]` marker: `lastAssistantMessage` at 32,768 characters, `errorDetails` and `reasonDetails` at 1,000.
+Truncation caps (`10-hooks.md`):
 
-File-backed MCP calls expose resolved execution arguments in post-tool hook input ([argument projection](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/session/acp_session_impl/mcp_file_input.rs)).
+- `toolInput` over 128 KiB keeps all keys and clips long strings at a shared threshold of at least 4 KiB with a ` [truncated]` marker, setting `toolInputTruncated: true`.
+- `toolResult` over 128 KiB becomes the model-facing text with `toolResultTruncated: true`.
+- `lastAssistantMessage` clips at 32,768 characters. `errorDetails`, `reasonDetails`, and free-text fields in `backgroundTasks` / `sessionCrons` clip at 1,000 characters. `cancelTrigger` clips at 64 characters.
 
 ### Event catalog
 
-| Event | Fires | Event-specific fields |
+Grok defines 15 canonical hook events plus `SubagentEnd` as an alias for `SubagentStop` (`10-hooks.md`). Where `10-hooks.md` does not enumerate every event-specific wire JSON key, the table names the documented fields and matcher targets only.
+
+| Event | Fires | Documented event-specific fields |
 | --- | --- | --- |
-| `SessionStart` | A root session starts. never for a subagent's own session | `source`: `new` for an empty history, `load` otherwise |
-| `UserPromptSubmit` | A prompt enters the turn | `prompt`, `subagentType` inside a child |
-| `PreToolUse` | Before a tool runs | `toolName`, `toolUseId`, `toolInput`, `toolInputTruncated`, `subagentType` inside a child |
-| `PostToolUse` | A tool ran, including a built-in logical error such as a non-zero shell exit | pre-tool fields plus `toolResult`, `toolResultTruncated`, `durationMs`, `isBackgrounded` |
-| `PostToolUseFailure` | A tool failed to dispatch, or an MCP tool returned an error result | tool fields plus `error`, `durationMs`, `isInterrupt` |
-| `PermissionDenied` | The permission system denied a tool call | tool name, ID, input, truncation flag |
-| `Notification` | A user-attention or agent-error notification | `notificationType`, `message`, `level`. `title` is defined and left unset ([Notifications](#notifications)) |
-| `Stop` | A turn completed, or the session is tearing down | `reason`, `stopHookActive`, `lastAssistantMessage`, `backgroundTasks`, `sessionCrons` |
-| `StopFailure` | A turn ended on an API error. replaces `Stop` | `error`, `errorDetails`, `lastAssistantMessage`, `subagentType` |
-| `StopCancelled` | A turn ended without completing. replaces `Stop` | `reason`, `cancelledBy`, `cancelTrigger`, `reasonDetails`, `lastAssistantMessage`, `subagentType` |
-| `SubagentStart` | The parent spawns a child | `subagentId`, `subagentType`, `description` |
-| `SubagentStop` | A child's turn ends, inside the child | `phase` (`"gate"`), `subagentId`, `subagentType`, `stopHookActive`, `lastAssistantMessage` |
-| `PreCompact`, `PostCompact` | Compaction begins, or succeeds | `source`: `manual` or `auto` |
-| `SessionEnd` | The session actor terminates | `reason`: `channel_closed` or `shutdown`. `turnCount`, `toolCallCount`. `subagentType` for a child session |
+| `SessionStart` | Root session starts (never for subagents or compaction) | `source`: `new` (includes `/new` and `/clear`) or `load` (`--resume`, `--continue`, `/resume`). Claude matchers `startup`, `resume`, `clear`, `compact` never match |
+| `UserPromptSubmit` | Prompt enters a turn | Prompt payload (wire key not named in `10-hooks.md`), optional `subagentType` in a child |
+| `PreToolUse` | Before a tool executes | `toolName`, `toolUseId`, `toolInput`, `toolInputTruncated`, optional `subagentType` |
+| `PostToolUse` | After a tool executes (including non-zero shell exits) | Pre-tool fields plus `toolResult` (`tool_response`), `toolResultTruncated`, `durationMs` (`duration_ms`), `isBackgrounded` |
+| `PostToolUseFailure` | Tool dispatch fails or MCP tool returns an error | Tool fields plus `error`, `durationMs`, `isInterrupt` (`is_interrupt`) |
+| `PermissionDenied` | Permission system denies a tool call | `toolName`, `toolUseId`, `toolInput`, `toolInputTruncated` |
+| `Notification` | User-attention or status notification | `notificationType` (`notification_type`), `message` (display text), optional `level` |
+| `Stop` | Turn completes, or session tears down | `reason`, `stopHookActive` (`stop_hook_active`), `lastAssistantMessage` (`last_assistant_message`), `backgroundTasks`, `sessionCrons` |
+| `StopFailure` | Turn ends on an API error (replaces `Stop`) | `error`, `errorDetails` (`error_details`), `lastAssistantMessage` (rendered error text), optional `subagentType` |
+| `StopCancelled` | Turn ends without completing (replaces `Stop`) | `reason`, `cancelledBy`, `cancelTrigger`, `reasonDetails`, `lastAssistantMessage`, optional `subagentType` |
+| `SubagentStart` | Parent spawns a child | Matches on `subagentType` (full 2.0.6 daemon payload keys not enumerated in `10-hooks.md`) |
+| `SubagentStop` | Child's turn ends (fires inside the child) | `phase` (`"gate"`), `subagentType`, `stopHookActive`, `lastAssistantMessage` |
+| `PreCompact`, `PostCompact` | Before or after compaction | Matches on compaction trigger (`manual` or `auto`) |
+| `SessionEnd` | Session terminates | Matches on end reason, carries `subagentType` in a child session |
 
-The user guide lists `startup` and `resume` as example `SessionStart` matcher values, but the fire site sends only `new` and `load` (`acp_session_impl/agent_ops.rs`, `run_loop.rs`). `load` covers both resume and fork. `SessionStart` carries no `modelId` or `agentType`. `summary.json` holds the model and agent name.
+Hooks that fire inside a subagent session include `subagentType` (absent in root sessions), so a root-session busy/idle observer exits early whenever `subagentType` is present (`10-hooks.md`).
 
-### Turn-end reports
+Cursor camelCase event names map onto Grok events when loaded from Cursor hook files: `sessionStart` -> `SessionStart`, `sessionEnd` -> `SessionEnd`, `preToolUse` / `beforeShellExecution` / `beforeMCPExecution` / `beforeReadFile` -> `PreToolUse`, `postToolUse` / `afterShellExecution` / `afterMCPExecution` / `afterFileEdit` / `afterAgentResponse` / `afterAgentThought` -> `PostToolUse`, `postToolUseFailure` -> `PostToolUseFailure`, `beforeSubmitPrompt` -> `UserPromptSubmit`, `subagentStart` -> `SubagentStart`, `subagentStop` -> `SubagentStop`, `preCompact` -> `PreCompact`, `stop` -> `Stop` (`10-hooks.md`).
 
-The normal terminal reports are: `Stop` with `reason: "end_turn"` for a completion, `StopFailure` for an API error, or `StopCancelled` for any other non-completion (`turn_end_hooks.rs`, `turn_end.rs`). No `Stop` with `reason` `cancelled` or `error` is sent.
+### Turn-end reports and notifications
+
+A completed turn reports at most one of `Stop` (`reason: "end_turn"`), `StopFailure`, or `StopCancelled` (except an interrupt while a `Stop` hook is already running can produce a completed `Stop` followed by `StopCancelled`). On session exit, Grok dispatches `SessionEnd` and a trailing observe-only `Stop` with `reason: "shutdown"` (or `"channel_closed"`) and no `lastAssistantMessage`, ignoring any block decision (`10-hooks.md`, 2.0.6 capture).
+
+`StopFailure.error` classifies API failures:
 
 | `StopFailure.error` | Cause |
 | --- | --- |
-| `rate_limit` | HTTP 429, and capacity errors 503 and 529 |
+| `rate_limit` | HTTP 429 and capacity errors (503, 529) |
 | `authentication_failed` | HTTP 401 |
 | `invalid_request` | Other 4xx |
 | `server_error` | Other 5xx |
 | `max_output_tokens` | Output limit reached |
-| `unknown` | Anything the runtime cannot classify |
+| `unknown` | Unclassified API error |
+
+`StopCancelled.reason` classifies non-completion turns:
 
 | `StopCancelled.reason` | `cancelledBy` | Cause |
 | --- | --- | --- |
-| `user_interrupt` | `user` | Ctrl+C, a client stop button, or ACP `session/cancel` |
-| `permission_rejected` | `user` | The user declined a tool call |
-| `permission_cancelled` | `user` | The user dismissed the permission prompt |
+| `user_interrupt` | `user` | `Ctrl+C`, client stop button, or ACP `session/cancel` |
+| `permission_rejected` | `user` | User declined a tool call |
+| `permission_cancelled` | `user` | User dismissed the permission prompt |
 | `max_turns` | `runtime` | `--max-turns` reached |
-| `no_progress` | `runtime` | The agent bailed out after repeated no-op rounds |
-| `unknown` | `unknown` | Unclassified. treat any unrecognized value the same way |
+| `no_progress` | `runtime` | Repeated no-op rounds |
+| `hook_blocked` | `runtime` | Blocked by a `UserPromptSubmit` hook |
+| `hook_stopped` | `runtime` | Stopped by a hook returning `continue: false` |
+| `unknown` | `unknown` | Unclassified non-completion |
 
-`cancelTrigger` names the client gesture when one was given (the bundled pager sends `ctrl_c`, `mouse`, or `dashboard_stop`), clipped at 64 characters. For a declined tool call `reasonDetails` is `<tool>: <why>`.
+Consumer caveats for turn-end reports (`10-hooks.md`):
 
-The reports have ordering and coverage limits a consumer must handle (user guide: hooks, "Stop Decision Control"):
+- A cancelled turn's report can arrive after the next turn's `UserPromptSubmit`. Correlate by `promptId`, not arrival order or `timestamp`.
+- When a `Stop` hook blocks, `Stop` fires again for each continuation with `stopHookActive: true`. After 8 continuations, Grok ends the turn without consulting hooks.
+- No turn-end report fires for successful bash-mode (`!`) or built-in slash commands, send-now (cancel-and-send), rewind, removed queued prompts, forced continuation cap, or reports still queued at teardown. An interrupted bash-mode command fires `StopCancelled` with no preceding `UserPromptSubmit`.
+- Inside a child session, a parent `user_interrupt` does not fire `StopCancelled`. The child's own `max_turns`, `no_progress`, or declined permission does.
+- `Stop.backgroundTasks` entries carry `id`, `type`, `status`, and optional `command`, `description`, or `agentType`. `Stop.sessionCrons` entries carry `id`, `schedule`, `recurring`, and `prompt`.
+- On the daemon route, `SessionEnd` hooks run sequentially with a 60-second overall ceiling (see timeouts below for per-hook bounds).
 
-- A cancelled turn's report is dispatched off the session command loop, so it can arrive after the next turn's `UserPromptSubmit`. correlate by `promptId`, not by arrival order or `timestamp`.
-- When a `Stop` gate blocks, `Stop` fires again for each continuation round with `stopHookActive: true`. a passive observer cannot tell a continuation fire from the final one. After 8 continuations Grok ends the turn without consulting hooks.
-- An interrupt while a `Stop` hook runs kills it, and the turn then reports `StopCancelled`, so one turn can show a `Stop` followed by `StopCancelled`.
-- Some turns report none of the three: bash-mode (`!`) and builtin slash commands that complete. cancel-and-send, rewind, or a queued prompt removed before it ran. a turn superseded while its report was being built. a turn whose stop hooks were all disabled, untrusted, or failed. and reports still queued at teardown.
-- An interrupted bash-mode command reports `StopCancelled(user_interrupt)` with no preceding `UserPromptSubmit`.
-- Inside a child session, `user_interrupt` does not fire `StopCancelled`. the child's own `max_turns`, `no_progress`, or declined permission does.
-
-The `idle_prompt` notification is the backstop for these gaps: it fires 60 seconds after a turn ends (any outcome), needs one completed turn, and a new turn cancels it.
-
-Session teardown runs in a fixed order (`run_loop.rs` `fire_session_end_hooks`, `stop_gate.rs`): `SessionEnd` dispatches first, then a `Stop` with the same `reason` (`channel_closed` or `shutdown`) and `stopHookActive: false` runs within a 5-second budget with any block ignored. The trailing `Stop` is skipped for subagent sessions. Teardown gives queued turn-end reports half a second, and each `SessionEnd` hook is bounded by `GROK_SESSION_END_HOOKS_TIMEOUT_MS` (default 1,500, maximum 60,000).
-
-`Stop.backgroundTasks` entries carry `id`, `type` (`shell`, `monitor`, or `subagent`), `status`, and `command`, `description`, or `agentType` by type. `sessionCrons` entries carry `id`, `schedule` (a human-readable interval), `recurring`, and `prompt`. Both arrays are empty when nothing is in flight.
-
-### Subagent events
-
-`SubagentStart` and `SubagentStop` fire from different sessions (`acp_session_impl/updates.rs`, `stop_gate.rs` `build_stop_payload`):
-
-| Event | Fired by | Envelope `sessionId` | `subagentId` |
-| --- | --- | --- | --- |
-| `SubagentStart` | Parent session | Parent's | The child |
-| `SubagentStop` | Child session, as its stop gate | Child's | The child's own ID |
-
-The parent fires no hook when a child finishes, and `SubagentStop` carries no exit code or duration. A child session fires its own `UserPromptSubmit`, tool, `StopFailure`, `StopCancelled`, and `SessionEnd` events, each with `subagentType` set. the same events omit `subagentType` in a root session. An agent definition's `Stop` hooks are remapped to `SubagentStop`.
-
-### Notifications
-
-`Notification` carries `notificationType`, `message`, and `level` (`hook_dispatch.rs` `notification_hook_for_update`, `extensions/idle_prompt.rs`, `tools/notification_bridge.rs`). The `message` strings below are the literals at the source commit. the user guide calls them display text that can change between releases.
-
-| `notificationType` | `message` | Fires |
-| --- | --- | --- |
-| `permission_prompt` | `Tool permission requested` | A tool permission prompt is about to be shown to the user |
-| `permission_prompt` | `Plan approval requested` | Plan approval is requested |
-| `permission_prompt` | `Diff review requested` | Diff review is requested |
-| `elicitation_dialog` | `User question requested` | The agent asks the user a question |
-| `agent_error` | the error text (`level: "error"`) | An agent error is raised |
-| `idle_prompt` | `Waiting for your next prompt` | 60 s after a turn ends. `GROK_IDLE_NOTIFICATION_DELAY_MS` overrides the delay |
-| `task_complete` | `Background task completed: {task_id}` | A background task finishes |
-
-`Tool permission requested` fires only when a real prompt will be shown (`xai-grok-workspace/src/permission/manager/mod.rs`). a call that always-approve, auto mode, or a saved grant approves raises none. `PermissionDenied` reports a completed denial and does not indicate a pending prompt.
+`Notification` hooks fire with `notificationType` (`permission_prompt`, `elicitation_dialog`, `agent_error`, `idle_prompt`, `task_complete`) and display `message` text that can vary across releases. `permission_prompt` fires only when a permission UI is actually waiting on the user. `idle_prompt` fires about 60 seconds after the session settles following at least one ended turn and is cancelled by a new user message (`10-hooks.md`).
 
 ### Decisions, exit codes, and timeouts
 
-The events that read output accept these stdout JSON shapes (`xai-grok-hooks/src/runner/mod.rs`. user guide: hooks):
+Events that inspect stdout accept these JSON shapes (`10-hooks.md`):
 
-| Event | Output |
+| Event | Output JSON contract |
 | --- | --- |
-| `PreToolUse` | `{"decision": "allow" \| "deny" \| "ask" \| "defer", "reason": "…"}`, or `hookSpecificOutput.permissionDecision` with `permissionDecisionReason`. The nested decision takes precedence. legacy `approve` and `block` are accepted. `hookSpecificOutput.updatedInput` rewrites the tool input. `hookSpecificOutput.additionalContext` adds a note for the model |
-| `UserPromptSubmit` | `{"decision": "block", "reason": "…"}` rejects the prompt |
-| `Stop`, `SubagentStop` | `{"decision": "block", "reason": "…"}` or `hookSpecificOutput.additionalContext` keeps the agent working. `{"continue": false, "stopReason": "…"}` forces the stop |
-| `PostToolUse` | `{"decision": "block", "reason": "…"}` and `hookSpecificOutput.additionalContext` reach the model beside the result. `hookSpecificOutput.updatedToolOutput` (or MCP-only `updatedMCPToolOutput`) replaces the model's copy of the result |
+| `PreToolUse` | `{"decision": "allow" \| "deny" \| "ask" \| "defer", "reason": "..."}` or canonical `hookSpecificOutput.permissionDecision` with `permissionDecisionReason` (nested overrides top-level, legacy `approve`/`block` accepted). `allow` means not blocked and does not skip permission prompts. `defer` neither blocks nor approves, drops `updatedInput` and `additionalContext`, logs a warning, and ranks below `ask`. `hookSpecificOutput.updatedInput` replaces the full tool input (schema failure denies, last rewrite wins). `hookSpecificOutput.additionalContext` adds model context (dropped on deny). `{"continue": false, "stopReason": "..."}` stops the turn (on the external `agent-host` daemon, denies the call while the turn continues) |
+| `UserPromptSubmit` | `{"decision": "block", "reason": "..."}` or `{"continue": false, "stopReason": "..."}` blocks typed prompts. Stdout of an allowing hook is discarded (no `additionalContext`). Auto-wake turns (task/subagent completions, scheduler fires) and subagent prompts are observe-only |
+| `PostToolUse` | `{"decision": "block", "reason": "..."}` feeds back to the model (does not cancel the already-run tool). `hookSpecificOutput.additionalContext` adds model context. `hookSpecificOutput.updatedToolOutput` (or MCP-only `updatedMCPToolOutput`) replaces the model's copy of the tool output while keeping the original in the transcript. `continue: false` stops the turn on the shell route |
+| `PostToolUseFailure` | Supports `hookSpecificOutput.additionalContext`, error output replacement (shell route only, ignored on daemon), and `continue: false` |
+| `Stop`, `SubagentStop` | `{"decision": "block", "reason": "..."}` or `hookSpecificOutput.additionalContext` keeps the agent working. `{"continue": false, "stopReason": "..."}` overrides blocks and ends the turn |
 
-An unknown `PreToolUse` decision token is a hook failure. `allow` means only "not blocked" and does not skip a permission prompt. `ask` forces the prompt. `defer` leaves the call to the normal permission flow.
+Exit code semantics (`10-hooks.md`):
 
-| Exit | Result |
+| Exit code | Effect |
 | --- | --- |
-| `0` | Parse stdout JSON when present. no output allows |
-| `2` | `PreToolUse`: deny, with the first stderr line as the reason when JSON gives none. `UserPromptSubmit`: block, with stderr as the message. `Stop`, `SubagentStop`: block, with the full stderr as feedback. `PostToolUse`: feed stderr to the model |
-| other | Record a failure and fail open. a `PreToolUse` `deny` in stdout JSON still applies, and a valid `Stop` decision JSON wins over the exit code |
+| `0` | Parse stdout JSON when present. Empty or plain stdout allows |
+| `2` | `PreToolUse`: deny (beats `allow`/`ask`/`defer`, first stderr line used if JSON gives no reason). `UserPromptSubmit`: block with stderr. `Stop`/`SubagentStop`: block with stderr only when no readable JSON reply is present. `PostToolUse`: feed stderr to the model |
+| Other non-zero | Fails open by default, except explicit `PreToolUse` `deny` / `continue: false` or valid `Stop` decision JSON still apply, and `failClosed: true` / `onFailure: "block"` blocks on `PreToolUse` and `UserPromptSubmit`. Non-zero exits drop `updatedInput`, `additionalContext`, and output replacements |
 
-Timeouts, crashes, malformed output, and unset required variables fail open. A hook that exits non-zero keeps its deny or block but loses `updatedInput`, `additionalContext`, and output replacements.
+Reply parsing caps at 8 MiB and 524,288 JSON values/keys, with `updatedInput` and output-replacement nesting capped at 124 levels. `Stop`/`PostToolUse` feedback and `PreToolUse` `additionalContext` clip at 10,000 characters, and output replacements may grow at most 64 KiB beyond the original text (`10-hooks.md`).
 
-| Events | Default `timeout` |
+Default per-event timeouts (`10-hooks.md`):
+
+| Event | Default timeout |
 | --- | --- |
-| `Stop`, `SubagentStop`, `PostToolUse` | 600 s |
+| `Stop`, `SubagentStop`, `PostToolUse`, `PostToolUseFailure` | 600 s |
 | `UserPromptSubmit` | 30 s |
-| All others, including `PreToolUse` | 5 s |
+| `SessionEnd` | 1.5 s (`GROK_SESSION_END_HOOKS_TIMEOUT_MS`, max 60,000 ms) |
+| All other events, including `PreToolUse` | 5 s (60 s for direct Cursor hook entries) |
 
-The defaults live in `xai-grok-hooks/src/config.rs`. a handler's `timeout` overrides them, and `SessionEnd` hooks are further bounded by `GROK_SESSION_END_HOOKS_TIMEOUT_MS`.
+### Command runner, environment, and HTTP hooks
 
-### Command runner and environment
+When `args` is present, Grok starts `command` directly without a shell. Without `args`, shell expressions run under `sh -c` on Unix (or PowerShell / Git Bash on Windows), and literal executable paths run directly. The working directory is the workspace root (`10-hooks.md`).
 
-A command containing a space, any of `|&;><$`, or a leading `~` runs through `sh -c`. other commands execute directly. The hook runs with the workspace root as its cwd, in its own process group, and captured stdout and stderr are each capped at 1 MiB with a ` [truncated]` suffix (`runner/command.rs`).
+Grok strips its own credentials (such as `XAI_API_KEY` and `GROK_AUTH_PATH`) from hook environments while preserving other launcher environment variables (such as `RIMZ_*`). Reserved variables set by the runner cannot be overridden by handler `env`:
 
 | Variable | Set for |
 | --- | --- |
-| `GROK_HOOK_EVENT` | Every hook: the snake_case event name |
-| `GROK_HOOK_NAME` | Every hook: the configured hook name, plugin-prefixed for plugin hooks |
+| `GROK_HOOK_EVENT` | Every hook (snake_case event name) |
+| `GROK_HOOK_NAME` | Every hook (the runner's label for that hook, plugin-prefixed for plugins) |
 | `GROK_SESSION_ID` | Every hook |
-| `GROK_WORKSPACE_ROOT` | Every hook |
-| `CLAUDE_PROJECT_DIR` | Every hook: alias for `GROK_WORKSPACE_ROOT` |
-| `GROK_PLUGIN_ROOT`, `GROK_PLUGIN_DATA` (plus Claude aliases) | Plugin hooks |
+| `GROK_WORKSPACE_ROOT`, `CLAUDE_PROJECT_DIR` | Every hook (workspace root) |
+| `GROK_PLUGIN_ROOT`, `GROK_PLUGIN_DATA` (plus `CLAUDE_PLUGIN_*`) | Plugin hooks |
+| `CURSOR_PROJECT_DIR`, `CURSOR_VERSION` | Direct Cursor hook entries only |
 
-These names are reserved: an `env` entry for one is stripped at load with a warning.
+`$VAR` and `${VAR}` expand in `command` and `url`. In `args`, only handler `env`, plugin, and reserved runner variables expand (`$HOME` and unset names remain literal).
 
-`command` and `url` fields expand `$VAR` and `${VAR}`. Before spawning a shell command, the runner rejects any plain reference it cannot resolve from the reserved variables, the handler `env`, Grok's process environment, or a variable assigned or `read` inside the command itself. The hook then fails before spawn with `hook not executed: required env var(s) not set: {list}` (`runner/command.rs` `find_unresolved_env_vars`). References with a shell modifier such as `${VAR:-default}` are exempt. Shell parameters that are not exported variables, such as `$PPID`, are therefore rejected.
+HTTP hooks POST the full JSON event envelope to an HTTPS URL or HTTP loopback (`127.0.0.0/8`, `::1`, `localhost`). Both schemes reject RFC 1918 private ranges, CGNAT (`100.64.0.0/10`), link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`), ULA (`fc00::/7`), multicast, and reserved addresses across all resolved IPs, follow no redirects, and do not support custom `headers`. On Linux under a restricted-network sandbox, non-managed HTTP loopback hooks are blocked (`10-hooks.md`).
 
-### HTTP hooks
+## Status line
 
-An `http` handler POSTs the same envelope as JSON and reads a decision from the JSON response body. The URL must be HTTPS. The runner rejects private, link-local, and cloud-metadata addresses, including targets reached through a redirect, and permits loopback (`runner/http.rs`). Transport failures and invalid responses fail open.
+Grok Build 2.0.x includes an optional status row at the bottom of the TUI, disabled by default (`25-status-line.md`). Configure it in `$GROK_HOME/config.toml` (or managed config) under `[ui.status_line]`. Repository `.grok/config.toml` files and remote config patches cannot set `[ui.status_line]`.
 
-## Session files
+```toml
+[ui.status_line]
+type = "command"
+command = "~/.grok/statusline.sh"
+padding = 0
+refresh_interval = 300
+```
 
-The files below are durable per-session state. `summary.json`, `signals.json`, and `usage.json` are replaced whole. `updates.jsonl` and `events.jsonl` are append-only, and a crash can leave a torn final line.
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `type` | string | `"disabled"` | `"builtin"`, `"command"`, or `"disabled"` (`"off"`, `"none"`, `"hidden"` accepted) |
+| `items` | array | `["cwd", "model", "context"]` | Built-in segments (`cwd`, `model`, `context`, `cost`, `turn-timer`, `session-name`) |
+| `command` | string | none | Command line or executable path (`~/` expands) for `type = "command"` |
+| `padding` | integer | `0` | Horizontal spacing per side (0 to 16) |
+| `refresh_interval` | integer | unset | Timer interval in seconds (1 to 86,400) for `command` rows. Timer runs set `"trigger": "refresh_interval"` and reuse the last state payload |
 
-Session cleanup requires a positive `[storage] cleanup_ttl_days`. Missing, zero, or invalid values disable sweeping. This replaces the older 30-day fallback in the refreshed source snapshot. The exact release introducing it is not published ([cleanup policy](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/session/persistence.rs)).
+### Execution and daemon-route behavior
 
-### `summary.json`
+A `command` status line runs as a fresh process on each update (`25-status-line.md`, 2.0.6 capture):
 
-`summary.json` is the snake_case `Summary` struct (`persistence.rs`). A writer takes an fs2 lock on `summary.json.lock`, applies a read-modify-write, and publishes atomically with temp file, fsync, rename, and directory fsync (`summary_write.rs` `apply_patch_locked`).
+- Output: up to 5 lines, each clipped at 1,024 characters (counting ANSI escapes), 64 KiB stdout cap, 10-second timeout. ANSI colors and `http`/`https`/`mailto` OSC 8 hyperlinks render. Printing nothing removes the status row with no fallback to built-in segments. Anything printed is shown even on a non-zero exit. Stderr is never painted.
+- Environment: inherits launcher environment variables (including `RIMZ_*`), strips Grok credentials (`XAI_API_KEY`, `GROK_AUTH_PATH`), clears `BASH_ENV` and `ENV`, sets `GIT_OPTIONAL_LOCKS=0`, neutralizes pagers/editors, and sets `COLUMNS` and `LINES` to the status row's dimensions. Background child processes are killed when the script exits.
+- Refresh cadence on the daemon route: fires on session open or client attach, turn start, turn end, model or effort switch, model-list refresh, and compaction summary arrival (debounced at 300 ms, or 100 ms for resize/agent switch). Unlike the shell route, the daemon route does not refresh on git HEAD moves or continuously during a running turn. A turn started outside the TUI client (such as a wake turn or another client's turn) carries `prompt_id` `remote-turn-<turn id>`.
+- Timer runs (`refresh_interval`): failures keep the last painted output for the first two consecutive failures and display an error on the third consecutive failure (logging failures to `$GROK_HOME/logs/unified.jsonl`).
 
-| Field | Meaning |
-| --- | --- |
-| `info.id`, `info.cwd` | Session ID and working directory |
-| `current_model_id` | Current model, including mid-session switches |
-| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`, when set |
-| `agent_name` | Agent definition active at the last save |
-| `agent_profile` | Inline agent definition JSON, when supplied. Named agents persist only `agent_name` |
-| `context_window` | Optional positive context-window override, preserved on resume |
-| `session_kind` | Session classification, including `subagent` |
-| `created_at`, `updated_at`, `last_active_at` | Creation, metadata-update, and activity clocks |
-| `generated_title`, `title_is_manual`, `session_summary` | Title and summary. a manual `/rename` sets `title_is_manual` |
-| `last_turn_summary`, `last_recap` | Short summary of the latest turn, and a bounded recap preview |
-| `parent_session_id` | Source session of a fork or restore |
-| `sandbox_profile` | Effective sandbox profile |
-| `num_messages`, `num_chat_messages` | Update and chat-message counts |
+### Stdin JSON payload
 
-### `updates.jsonl`
-
-Each line is one `SessionUpdateEnvelope` (`session/storage/mod.rs`):
+Grok writes one trailing-newline JSON object to stdin. Fields Grok cannot source are omitted rather than null-filled. On the daemon route, `transcript_path` is omitted (`25-status-line.md`, 2.0.6 capture, illustrative example with synthetic IDs):
 
 ```json
 {
-  "timestamp": 1789300000,
-  "method": "session/update",
-  "params": {
-    "sessionId": "019e0000-0000-7000-8000-000000000001",
-    "update": {
-      "sessionUpdate": "agent_message_chunk",
-      "content": { "type": "text", "text": "Done" }
+  "schema_version": 1,
+  "cwd": "/workspace/project",
+  "session_id": "019d0000-0000-7000-8000-000000000001",
+  "session_name": "Simple ping connectivity check",
+  "prompt_id": "prompt-1",
+  "model": { "id": "grok-4.7", "display_name": "Grok 4.7" },
+  "workspace": {
+    "current_dir": "/workspace/project",
+    "repo_root": "/workspace/project",
+    "branch": "main",
+    "repo": { "host": "github.com", "owner": "org", "name": "project" }
+  },
+  "version": "2.0.6",
+  "cost": { "total_duration_ms": 12450, "total_api_duration_ms": 4200, "total_cost_usd": 0.012 },
+  "context_window": {
+    "context_window_size": 256000,
+    "context_tokens": 20345,
+    "session_input_tokens": 20345,
+    "session_output_tokens": 30,
+    "session_usage": {
+      "input_tokens": 17785,
+      "output_tokens": 30,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 2560
     },
-    "_meta": {
-      "totalTokens": 42000,
-      "eventId": "019e0000-0000-7000-8000-000000000001-42",
-      "agentTimestampMs": 1789300000123,
-      "promptId": "prompt-1",
-      "streamStartMs": 1789299999000,
-      "turnStartMs": 1789299998500
-    }
-  }
+    "used_percentage": 8,
+    "remaining_percentage": 92,
+    "auto_compact_threshold_percent": 85
+  },
+  "turn": { "started_at_ms": 1796137800000 },
+  "trigger": "state"
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `timestamp` | Unix seconds (integer). nested `*Ms` clocks are Unix milliseconds |
-| `method` | `session/update` for standard ACP updates. `_x.ai/session/update` for Grok extensions |
-| `params.update.sessionUpdate` | Update variant: `user_message_chunk`, `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, and an open-ended extension set |
-| `_meta.totalTokens` | Estimated active-context size at that update. not cumulative usage |
-| `_meta.eventId`, `_meta.agentTimestampMs` | Monotonic event ID and agent clock |
-| `_meta.promptId`, `streamStartMs`, `turnStartMs`, `updateType`, `updateParams`, `chunkId`, `isReplay` | Conditional |
+| Field | Presence | Meaning |
+| --- | --- | --- |
+| `schema_version`, `version` | always | Payload schema integer (test with `>=`) and display Grok version |
+| `cwd`, `session_id` | always | Working directory and session UUID |
+| `session_name` | optional | Tab/session title |
+| `prompt_id` | in-turn only | Current prompt UUID for TUI-initiated turns, or `remote-turn-<turn id>` on the daemon route for turns started outside the TUI client |
+| `transcript_path` | omitted on daemon | Points to `updates.jsonl` on the shell route only, omitted on the daemon route |
+| `model.{id,display_name}` | optional | Current model ID and display name |
+| `workspace.{current_dir,repo_root,branch,git_worktree,repo}` | optional subfields | Workspace paths, branch (omitted on detached HEAD), worktree name, and `origin` remote `{host,owner,name}` |
+| `cost.{total_duration_ms,total_api_duration_ms,total_cost_usd}` | optional | Process-attached duration, API wait, and optional session cost (omitted when unknown or unreadable) |
+| `context_window.context_window_size`, `.context_tokens` | optional | Model context window and live active input tokens in the window (drops after compaction) |
+| `context_window.used_percentage`, `.remaining_percentage` | optional | Whole numbers `0` to `100` (omitted if size or tokens are unknown) |
+| `context_window.auto_compact_threshold_percent` | optional | Auto-compaction threshold percentage |
+| `context_window.session_input_tokens`, `.session_output_tokens` | optional | Cumulative session input and output tokens (can exceed `context_window_size`) |
+| `context_window.session_usage.{input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens}` | optional | Cumulative session buckets. `input_tokens` is uncached input, and `input_tokens + cache_creation_input_tokens + cache_read_input_tokens == session_input_tokens` |
+| `effort.level` | optional | Reasoning effort when supported by the active model (omitted for `grok-4.7`) |
+| `turn.started_at_ms` | in-turn only | Unix milliseconds when the active turn started |
+| `worktree.{name,path,branch,main_worktree_root}` | in linked worktree | Linked worktree metadata |
+| `trigger` | always on stdin | `"state"` or `"refresh_interval"` |
 
-Ordinary ACP updates carry `totalTokens`, `eventId`, and `agentTimestampMs`. extension updates carry an event ID but not necessarily `totalTokens`. `user_message_chunk` carries `params.update._meta.promptIndex`.
+## Authentication, account identity, and usage quota
 
-The extension update `rewind_marker` carries `target_prompt_index`. It rewinds the logical branch to that prompt boundary while the earlier lines stay in the file, so a reader that folds the stream must drop messages, token samples, and completed turns past that boundary before applying later lines.
+### `grok whoami --format json`
 
-The extension `memory_capture_activity` reports durable-memory capture with `activity`, `from_turn`, `through_turn`, `attempt`, and optional `detail`. Debug-enabled captures can add `memories` entries with `statement`, optional `body`, and `path` ([notification types](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/notification.rs)).
+`grok whoami` prints the active account following the Cursor CLI `agent status` format (2.0.6 `grok whoami --help`). The JSON flag is `--format json` (`--json` is rejected with exit 2, 2.0.6 probe).
 
-Other extension updates include `served_model` with `display_name`, and `model_changed` with optional `context_window_selection`. `served_model` describes backend routing and does not change the selected model. Memory adds `memory_dream_queued` and `memory_dream_started` with `observation_count`. Plan lifecycle updates include `plan_kept` (`plan_uri`, `content`), `plan_cleared`, and `plan_executing` ([notification types](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/notification.rs)).
-
-A completed turn writes an `_x.ai/session/update` whose update is `turn_completed` (`notification.rs`):
+Authenticated schema (2.0.6 capture, synthetic user info):
 
 ```json
 {
-  "timestamp": 1789300001,
-  "method": "_x.ai/session/update",
-  "params": {
-    "sessionId": "019e0000-0000-7000-8000-000000000001",
-    "update": {
-      "sessionUpdate": "turn_completed",
-      "prompt_id": "prompt-1",
-      "stop_reason": "end_turn",
-      "agent_result": "Done",
-      "usage": {
-        "inputTokens": 51000,
-        "cachedReadTokens": 41000,
-        "cacheCreationTokens": 0,
-        "outputTokens": 1893,
-        "reasoningTokens": 412,
-        "totalTokens": 52893,
-        "modelCalls": 7,
-        "apiDurationMs": 47000,
-        "costUsdTicks": 126890500,
-        "costIsPartial": false,
-        "usageIsIncomplete": false,
-        "numTurns": 7,
-        "modelUsage": {
-          "grok-4.5": {
-            "inputTokens": 51000,
-            "cachedReadTokens": 41000,
-            "outputTokens": 1893,
-            "reasoningTokens": 412,
-            "costUsdTicks": 126890500,
-            "costIsPartial": false
-          }
-        }
-      }
-    }
+  "status": "authenticated",
+  "isAuthenticated": true,
+  "hasAccessToken": true,
+  "hasRefreshToken": true,
+  "userInfo": {
+    "email": "user@example.com",
+    "userId": "user-id",
+    "firstName": "Example",
+    "createdAt": "2026-01-01T00:00:00Z"
   }
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `prompt_id`, `stop_reason` | Turn identity and stop reason |
-| `agent_result`, `error_kind`, `elapsed_ms` | Optional final text, error class, and wall time |
-| `usage.inputTokens` | Full prompt input, including `cachedReadTokens` |
-| `usage.cachedReadTokens`, `usage.cacheCreationTokens` | Cache-read and cache-creation input |
-| `usage.outputTokens` | Output, already including `reasoningTokens` |
-| `usage.costUsdTicks` | Optional cost at 10,000,000,000 ticks per USD |
-| `usage.costIsPartial`, `usage.usageIsIncomplete` | Some calls lacked cost, or subagent usage could not be fully applied |
-| `usage.modelUsage` | Per-model token and cost rows. rows can leave a residual against the aggregate |
-
-An absent `costUsdTicks` means unreported, not free.
-
-On load, Grok can close an unfinished turn with `turn_completed.stop_reason: "interrupted"` and no usage. It also appends `events.jsonl` `turn_ended` with `outcome: "interrupted"`. Detection checks the last 256 KiB of events against the saved request identity ([recovery](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/session/interrupted_turn.rs)).
-
-### `events.jsonl`
-
-`events.jsonl` is an append-only session event log written by `EventWriter` (`xai-grok-session-events/src/log.rs`, `types.rs` `Event`). Each line is `{"ts": "<RFC 3339 ms>", "type": "<event>", ...}` with snake_case fields. Its records include `turn_started` (with `session_id`, `turn_number`, `model_id`, and `schema_version`), `tool_completed`, and `turn_ended`. The permission pair brackets a prompt:
+Unauthenticated output (2.0.6 probe):
 
 ```json
-{"ts":"2026-09-13T04:21:38.748Z","type":"permission_requested","tool_name":"run_terminal_command"}
-{"ts":"2026-09-13T04:21:40.816Z","type":"permission_resolved","tool_name":"run_terminal_command","decision":"allow","wait_ms":2067}
+{
+  "status": "unauthenticated",
+  "isAuthenticated": false,
+  "hasAccessToken": false,
+  "hasRefreshToken": false,
+  "message": "Not logged in"
+}
 ```
 
-`decision` is `allow`, `deny`, `cancelled`, or `followup`. Neither record carries a request ID, so concurrent prompts for the same tool pair only by order.
+### `grok usage --json`
 
-### `signals.json`
+Without a session ID, `grok usage --json` queries the background `agent-host` daemon for the active account's plan usage limit (2.0.6 capture, 2.0.6 `grok usage --help`):
 
-`signals.json` serializes `SessionSignals` in camelCase (`session/signals.rs`). It is written at turn boundaries and lags a running turn.
+```json
+{
+  "status": "ok",
+  "plan": "Free",
+  "period": null,
+  "usedPercent": 2.5,
+  "resetsAt": "2026-12-03T14:53:24Z",
+  "payAsYouGo": { "mode": "disabled" },
+  "partialFailure": null
+}
+```
 
-| Field | Meaning |
-| --- | --- |
-| `turnCount`, `assistantMessageCount` | Turn and message counters |
-| `errorCount`, `toolFailureCount`, `cancellationCount` | Error and interruption counters |
-| `compactionCount`, `totalTokensBeforeCompaction` | Compaction history |
-| `contextTokensUsed`, `contextWindowTokens`, `contextWindowUsage` | Context snapshot and the model's context window |
-| `toolCallCount`, `toolsUsed` | Tool activity |
-| `modelsUsed`, `primaryModelId` | Model history |
-| `sessionDurationSeconds` | Session duration at the last write |
+Observed fields are `status`, `plan`, `period` (nullable, non-null shape not probed), `usedPercent`, `resetsAt` (RFC 3339), `payAsYouGo.mode`, and `partialFailure` (nullable, non-null shape not probed). Without a login, `grok usage --json` exits 1 with a multi-line stderr error starting `Error: Not signed in.` that points to `grok login --device-code` and `grok login` (2.0.6 probe). On a team-metered deployment, `grok usage` exits 0 with `Usage limits are managed by your team.` (`17-sessions.md`). Passing `<session-id> [turn]` prints the persisted `usage.json` token totals for that session without `--json` (see [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id)).
 
-The file carries no spend amount.
+### Credential store (`auth.json`) and precedence
 
-### `usage.json` and `grok usage`
+`grok login` authenticates via browser OAuth (`--oauth`, default, called SpaceXSI OAuth in `02-authentication.md`) or device code (`--device-auth` / `--device-code`). `grok logout` clears cached credentials. Grok also supports customer OIDC (`[grok_com_config.oidc]` or `GROK_OIDC_ISSUER` + `GROK_OIDC_CLIENT_ID`) and an external auth provider command (`[auth] auth_provider_command` or `GROK_AUTH_PROVIDER_COMMAND`, which receives `GROK_AUTH_EXPIRED=1` on headless refreshes and unset on interactive sign-ins, printing a bare token or JSON `{access_token, refresh_token?, expires_in?, issuer?}` on stdout) (`02-authentication.md`).
 
-`grok usage <session-id> [turn]` prints the persisted `SessionUsageFile` as JSON (`xai-grok-pager/src/usage_cmd.rs`, `session/usage_file.rs`). The user guide recommends it over reading session files.
+Credentials live in `GROK_AUTH_PATH` when set and non-empty, otherwise `$GROK_HOME/auth.json` (mode `0600`, hot-reloaded on the next API call). The file maps scope keys to credential objects (2.0.6 capture):
 
-| Field | Meaning |
-| --- | --- |
-| `sessionId`, `updatedAt` | Session and last write |
-| `session` | Whole-conversation totals, including history inherited by resume or fork |
-| `turns[]` | One row per recorded turn. with `[turn]`, only that row |
+- `cursor::session`: unified Cursor/Grok login (`auth_mode: "oidc"`, `oidc_issuer: "https://cursor.com"`). The unified daemon uses `cursor::session` when present. Observed fields: `auth_mode`, `coding_data_retention_opt_out`, `create_time`, `email`, `expires_at`, `key`, `oidc_issuer`, `refresh_token`, `user_id`.
+- `https://auth.x.ai::<id>`: xAI (SpaceXSI) OAuth login (`auth_mode: "oidc"`, `oidc_issuer: "https://auth.x.ai"`). Observed fields add `coding_data_team`, `oidc_client_id`, `principal_id`, `principal_type`, `profile_image_asset_id`, `team_id`, and `team_zero_data_retention`.
+- `xai::api_key`: stored API key record.
 
-`session` and each turn row carry `inputTokens`, `outputTokens`, `cachedReadTokens`, `cacheCreationTokens`, `reasoningTokens`, `totalTokens`, `modelCalls`, and optional `costUsdTicks`, `costIsPartial`, `usageIsIncomplete`, `turnCount`, `primaryModelId`, and `modelUsage`. a turn row adds `turnNumber` and optional `endedAt`. Errors print `Session '{id}' not found.`, `No usage recorded for session '{id}'.`, or `Turn {n} not found in session '{id}'.`
+Credentials without a server-provided expiry default to a 30-day lifetime, and Grok proactively refreshes 300 seconds before expiry (`GROK_AUTH_EARLY_INVALIDATION_SECS`).
+
+Per-request credential precedence, highest to lowest (`02-authentication.md`):
+
+1. Per-model `api_key` or `env_key` under `[model.<name>]` in `config.toml`.
+2. Active session token in `auth.json` (populated in order: external auth provider > enterprise OIDC > xAI OAuth2 / unified session).
+3. `XAI_API_KEY` environment variable (fallback when no session token is active, unless API-key auth is disabled by policy).
+
+## Folder trust, permissions, and sandbox
+
+### Folder trust (`trusted_folders.toml`)
+
+Folder trust is stored in `$GROK_HOME/trusted_folders.toml` (locked via `trusted_folders.toml.lock`) with one TOML table per trusted absolute directory (2.0.6 capture):
+
+```toml
+[folders."/abs/path"]
+trusted = true
+decided_at = 1796137754
+```
+
+`decided_at` is Unix seconds. Trusting a folder covers subdirectories of the same git repository, but a nested git checkout is a separate workspace and is not covered (`10-hooks.md`).
+
+One folder-trust grant gates all of these project surfaces together (`10-hooks.md`, `22-permissions-and-safety.md`, `05-configuration.md`):
+
+- Hooks (project hooks in both interactive and headless modes, plus user-scoped hooks in interactive sessions).
+- Project MCP servers and LSP servers.
+- Project instructions (`AGENTS.md`, `CLAUDE.md`, `.grok/rules/`, compat rules) and project skills/commands.
+- Project permission rules (`.grok/config.toml`, `.claude/settings.json`), project `[env]`, project `[mcp] max_output_bytes`, and project `.grok/workflows`.
+
+Grant trust via `--trust`, `/hooks-trust`, or the startup folder-trust prompt, and revoke it via `/hooks-untrust` (the `/hooks` modal does not grant project trust, `04-slash-commands.md`). Disable the folder-trust gate across all surfaces with `GROK_FOLDER_TRUST=0` or `[folder_trust] enabled = false` (`10-hooks.md`).
+
+### Permission modes and rules
+
+| Mode | `--permission-mode` value | Behavior |
+| --- | --- | --- |
+| Ask | `default` | Allows read-only tools and built-in read-only shell commands, prompts for everything else. Default for `grok -p` and `grok agent` |
+| Accept edits | `acceptEdits` | Allows file edits without prompting |
+| Auto-review | `auto` | Classifier allows safe calls and blocks or escalates others. Default for the interactive TUI when auto-review is enabled |
+| Do not ask | `dontAsk` | Runs only pre-approved tools and built-in read-only operations |
+| Always-approve | `bypassPermissions` | Skips interactive prompts (`--always-approve` / `--yolo`). `deny` rules, hooks, and matching shell `ask` rules still apply |
+| Plan | `plan` | Headless `--permission-mode plan` holds plan and refuses every edit except the plan file on both shell and daemon routes. Interactive plan mode on the daemon route permits markdown file edits and refuses workflows (`22-permissions-and-safety.md`) |
+
+Authorization runs in five steps: `PreToolUse` hooks -> permission rules (`deny` > `ask` > `allow`) -> remembered grants -> built-in auto-approvals -> prompt policy. `bypassPermissions` short-circuits after permission rules (skipping remembered grants and non-shell `ask` rules, while keeping `deny` rules, hooks, and shell `ask` rules). Project configs cannot set `always-approve` as the default, and `requirements.toml` can lock it off with `[ui] disable_bypass_permissions_mode = true` (or legacy `yolo = false`) (`22-permissions-and-safety.md`).
+
+Permission rules load once at session start from global `config.toml`, project `.grok/config.toml` (repo root to cwd), user/project `.claude/settings*.json`, `managed_config.toml`, and `/etc/grok/requirements.toml`. Rule strings use recognized tool names `Bash`, `Read` (also governs `grep`), `Edit` (and `Write`), `Grep` (and `Glob`), `MCPTool` (`MCPTool(server__tool)` or compat `mcp__server__tool`), `WebFetch` (`WebFetch(domain:example.com)`), `WebSearch`, or `*` (`22-permissions-and-safety.md`).
+
+### Sandbox profiles
+
+Profile selection for a new session resolves `--sandbox <PROFILE>` / `GROK_SANDBOX` > `[sandbox] profile` > `off`. Resumed sessions restore their saved profile and reject a different explicit profile (unless `requirements.toml` pins one). Custom profiles live in `~/.grok/sandbox.toml` and `.grok/sandbox.toml` (`extends`, `restrict_network`, `read_only`, `read_write`, `deny`, `workspace_write`). On the CLI only, `--sandbox enabled` aliases `workspace` and `--sandbox disabled` aliases `off` unless shadowed by a custom profile (`18-sandbox.md`).
+
+| Profile | Read | Write (per `18-sandbox.md`) | Child network (Linux) |
+| --- | --- | --- | --- |
+| `off` (default) | Unrestricted | Unrestricted | Allowed |
+| `workspace` | Everywhere | CWD + `~/.grok/` + `/tmp` + `/var/tmp` | Allowed |
+| `devbox` | Everywhere | All top-level dirs except `/data` and virtual filesystems | Allowed |
+| `read-only` | Everywhere | `~/.grok/` + `/tmp` + `/var/tmp` | Blocked (seccomp) |
+| `strict` | CWD + system paths + `~/.grok` | CWD + `~/.grok/sessions` + `~/.grok/daemon/run/strict` + `/tmp` + `/var/tmp` | Blocked (seccomp) |
+| `minimal` | CWD + `~/.grok` + minimal system paths | `~/.grok/sessions` + `~/.grok/daemon/run/minimal` | Blocked (seccomp) |
+
+Confinement mechanics and failure behavior (`18-sandbox.md`):
+
+- Linux uses Landlock (kernel 5.13+, truncation from 6.2 / ABI v3), bubblewrap (`bwrap`) for `deny` read/write bind-overs and read-only mounts, and seccomp for `restrict_network`. macOS uses Seatbelt (`restrict_network` is a no-op on macOS). Built-in in-process HTTP calls (LLM API, web search/fetch, HTTPS hooks) are unaffected by child-network blocking.
+- Fail-closed rules: explicitly requested custom profiles, Linux `deny` paths when `bubblewrap` is missing, malformed globs, and non-`devbox` global/project hook write-protections refuse to start if confinement cannot be applied. Built-in profiles without those requirements print `warning: sandbox could not be applied: <reason>` on stderr and continue without enforcement.
+- Requesting any non-`off` profile refuses the shared leader (each session runs its own backend instead of attaching to `leader.sock`) and disables auto-updates. `strict`, `read-only`, and `minimal` disable git worktree creation.
 
 ## Headless structured output
 
-`-p`, `--prompt-file`, or `--prompt-json` selects headless mode, and the same file hooks run inside it. `--output-format` chooses the stream:
+Headless mode activates with `-p`/`--single`, `--prompt-file`, `--prompt-json`, or a positional prompt when stdin is not a TTY and no controlling terminal is present. The same native hooks run in headless mode. A tool call needing approval is refused (exit code stays `0`) unless `--always-approve` or allow rules cover it (`14-headless-mode.md`).
 
-| Format | Output |
+| `--output-format` | Output shape |
 | --- | --- |
-| `plain` | Human text |
-| `json` | One object after the response: `text`, `stopReason`, `sessionId`, `requestId`, optional `thought`, and spend fields |
-| `streaming-json` | NDJSON, one `type`-tagged object per line, derived from ACP session updates |
-| `streaming-messages-json` | NDJSON in the Anthropic Messages API `stream-json` format (`system`/`init`, `assistant`, `user`, `result`). `--include-partial-messages` adds `stream_event` framing |
+| `plain` (alias `text`, default) | Human-readable text (omits `Task` subagent text, prints workflow agent text) |
+| `json` | Single JSON object: `text`, `stopReason`, `sessionId`, `requestId`, `cwd`, `num_turns`, `usage`, `modelUsage`, `total_cost_usd`, `total_cost_usd_ticks`, optional `thought` and hook `error`. Failure emits `{"type":"error","message":"..."}` |
+| `streaming-json` | NDJSON of `type`-tagged records derived from ACP updates: `thought`, `tool_call`, `tool_call_update`, `text`, `usage`, `plan`, `available_commands`, `end`, `error` (non-exhaustive, also `max_turns_reached`, `auto_compact_*`) |
+| `streaming-messages-json` | NDJSON in Anthropic Messages API format: `system`/`init` (includes `mcp_servers[].status`: `connected`, `failed`, `needs-auth`, `pending`, `disabled`), `assistant`, `user` (`tool_result`), `result` (`subtype`, `is_error`, `duration_ms`, `duration_api_ms`, `num_turns`, `result`, `stop_reason`, `total_cost_usd`, `usage`, `modelUsage`, `session_id`, `uuid`, `structured_output`, `errors[]`). `--include-partial-messages` adds `stream_event` frames |
+| `stream-json` | Cursor-unified NDJSON where every event carries `session_id`: `system/init`, `user`, `thinking/delta`, `thinking/completed`, `assistant`, `tool_call/started`, `tool_call/completed`, `retry/starting`, `result/success` (with `usage`: `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, optional `reasoningTokens`). `timestamp_ms` appears on `thinking/*`, pre-tool or partial `assistant`, `tool_call/*`, and `retry/starting`, and is omitted on `system/init`, `user`, the final `assistant` message, and `result/success` |
 
-`streaming-messages-json` initialization reports MCP status as `connected`, `failed`, `needs-auth`, `pending`, or `disabled`. An unavailable status lookup leaves configured servers `pending` ([initialization](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/src/headless/mcp_init.rs)).
+Spend and stop-reason policy (`14-headless-mode.md`):
 
-A `streaming-json` run looks like this:
+- In `json` and `streaming-json` `end`, `usage.input_tokens` and `modelUsage.*.inputTokens` are uncached input only, and `total_tokens = input_tokens + cache_read_input_tokens + cache_creation_input_tokens + output_tokens`. `end`'s spend already sums the entire run, so do not sum `usage` lines onto it.
+- `total_cost_usd` and `total_cost_usd_ticks` (`1e10` ticks/USD) appear only when cost is complete. Setting `cost_is_partial` or `usage_is_incomplete` omits all cost floats (including per-model `costUSD`). By contrast, `streaming-messages-json` zero-fills missing `usage` and `total_cost_usd` with a stderr warning.
+- `end.stopReason` values include `end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, `cancelled`, `hook_blocked`, and `hook_stopped` (non-exhaustive).
+- Exit codes: `0` success, `1` error (auth, network, runtime, background timeout, hook stop, or later-turn failure), `130` SIGINT, `143` SIGTERM. A `Stop` or `SubagentStop` hook returning `continue: false` still ends with `end_turn` and exit `0`.
+- Background wait flags: `--background-wait-timeout <secs>` (default 600 s after latest turn), `--no-wait-for-background`, and daemon-only `--background-shell-timeout <secs>` (mutually exclusive with `--background-wait-timeout`).
 
-```json
-{"type":"thought","data":"Checking the tests"}
-{"type":"tool_call","toolCallId":"call_1","title":"Read","kind":"read","status":"in_progress","toolName":"read_file","rawInput":{"path":"src/main.rs"},"content":[],"locations":[]}
-{"type":"tool_call_update","toolCallId":"call_1","status":"completed","content":[],"rawOutput":{"lines":42},"locations":[]}
-{"type":"text","data":"Fixed"}
-{"type":"usage","messageId":"resp_1","stopReason":"end_turn","usage":{"input_tokens":812,"output_tokens":45,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"reasoning_tokens":0},"signature":"..."}
-{"type":"end","stopReason":"end_turn","sessionId":"019e0000-0000-7000-8000-000000000001","requestId":"req-1","num_turns":7,"usage":{"input_tokens":10000,"cache_read_input_tokens":41000,"cache_creation_input_tokens":0,"output_tokens":1893,"reasoning_tokens":412,"total_tokens":52893},"modelUsage":{"grok-4.5":{"inputTokens":10000,"outputTokens":1893,"cacheReadInputTokens":41000,"modelCalls":7,"costUSD":0.01268905}},"total_cost_usd":0.01268905,"total_cost_usd_ticks":126890500}
-```
+## Agent Client Protocol (ACP)
 
-| `type` | Meaning |
+`grok agent` serves JSON-RPC 2.0 over `stdio`, WebSocket `serve`, relay `headless`, or shared `leader` (`15-agent-mode.md`, 2.0.6 `grok agent --help`). Agent-level flags (`-m`/`--model`, `--reasoning-effort`/`--effort`, `--always-approve`, `--agent-profile`, `--plugin-dir`, `--leader`/`--no-leader`, `--reauth`) go between `agent` and the transport subcommand.
+
+Standard ACP methods include `initialize`, `session/new`, `session/load`, `session/resume`, `session/prompt`, `session/update`, `session/cancel`, `session/list`, `session/close`, and `session/set_config_option`. `session/new` and `session/load` return typed `configOptions` for `model` and `reasoning_effort`. ACP `reasoning_effort` accepts `minimal`, `low`, `medium`, `high`, and `xhigh` (`15-agent-mode.md`, excluding the CLI's `none` and `max`).
+
+`session/new` accepts `_meta` fields (`yoloMode` and `autoMode` also work on `session/load` and `session/resume`): `rules`, `systemPromptOverride`, `agentProfile`, `yoloMode`, `autoMode`, `pluginDirs`, and `x.ai/hooks` (client-registered hooks). On the daemon route, `agentProfile` supports a user or bundled agent name for its prompt and hooks, does not apply its `mcpServers` or `model`, and does not pass the agent's hooks to `Task` subagents (`15-agent-mode.md`).
+
+Grok extension methods live under `x.ai/*` (discoverable from `initialize`, non-exhaustive):
+
+| Category | Methods and notifications |
 | --- | --- |
-| `text`, `thought` | Response and reasoning chunks (`data`) |
-| `tool_call`, `tool_call_update` | Tool start and progress, with ACP field names plus `toolName` |
-| `usage` | Per-response usage can carry `messageId`, `stopReason`, and `signature`. Turn-aggregate usage omits all three |
-| `plan`, `available_commands` | Current plan entries. tool and slash-command lists |
-| `end` | Always the last record on success: `stopReason`, `sessionId`, `requestId`, and spend fields |
-| `error` | Failure: `message`, plus spend fields when usage was recorded |
+| Workspace and terminal | `x.ai/fs/*`, `x.ai/git/*`, `x.ai/git/worktree/*`, `x.ai/search/*`, `x.ai/terminal/*` |
+| Session and conversation | `x.ai/session/fork`, `x.ai/session/resolve_local_for_worktree_resume`, `x.ai/prompt_history`, `x.ai/rewind/*`, `x.ai/compact_conversation`, `x.ai/btw` |
+| Auth and billing | `x.ai/auth/*`, `x.ai/billing` (account credit usage and billing period) |
+| Client-registered hooks | `x.ai/hooks/run` (awaited gate callback), `x.ai/hooks/event` (passive notification) |
+| Server-to-client notifications | `x.ai/session/update`, `x.ai/session_notification`, `x.ai/fs_notify`, `x.ai/fs/index`, `x.ai/fs/index/delta`, `x.ai/search/fuzzy/status`, `x.ai/git/worktree/status` |
 
-A `usage` row can describe a response or the whole turn. Do not sum every row: turn totals overlap response totals. The [ACP reducer](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/src/headless/reducer/acp.rs) emits both shapes.
+## MCP servers, skills, rules, and compatibility
 
-The catalog also includes `max_turns_reached` and `auto_compact_*` records and is non-exhaustive. `end.stopReason` is snake_case: `end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, or `cancelled` (`headless.rs` `stop_reason_wire`).
+### Configuration layers and harness compatibility
 
-Spend fields on `json`, `end`, and `error` follow one policy (`xai-grok-shell/src/extensions/notification.rs` `project_result_usage`):
+Config layers merge from lowest to highest priority as follows (`05-configuration.md`, `26-config-reference.md`):
 
-- `usage.input_tokens` and `modelUsage.*.inputTokens` are uncached input. `cache_read_input_tokens` and `cache_creation_input_tokens` are the cache buckets. This differs from `updates.jsonl`, where `inputTokens` includes cache reads.
-- `total_tokens = input_tokens + cache_read_input_tokens + cache_creation_input_tokens + output_tokens`. `reasoning_tokens` is part of output.
-- `usage` covers the prompt, including subagents that finished before turn end. compaction and other side-model calls are excluded.
-- `num_turns` counts main-agent model rounds. subagent calls count only in `modelUsage.*.modelCalls`.
-- `total_cost_usd` and `total_cost_usd_ticks` (10,000,000,000 ticks per USD) appear only for a complete cost. When `cost_is_partial` or `usage_is_incomplete` is true, every cost float is omitted, including `modelUsage.*.costUSD`.
-- A prompt that never reached the model omits the spend fields.
+1. Compiled defaults.
+2. `/etc/grok/managed_config.toml`, then `$GROK_HOME/managed_config.toml` (fleet defaults that user `config.toml` can override, except `/etc/grok/managed_config.toml` hooks remain enforced).
+3. `$GROK_HOME/config.toml` (user settings).
+4. Project `.grok/config.toml` (repo root down to cwd): only `[mcp_servers]`, `[plugins]`, `[permission]`, `[env]`, and `[mcp] max_output_bytes`.
+5. `GROK_CONFIG` (inline JSON) or `GROK_CONFIG_PATH` (JSON/TOML file) allowlisted overlay (`models`, `features`, narrowed `toolset`, `shell_environment_policy` filters).
+6. `$GROK_HOME/requirements.toml`, then `/etc/grok/requirements.toml`, then macOS MDM `ai.x.grok` (admin layer).
+7. `GROK_*` environment variables.
+8. CLI flags.
 
-The user guide documents exit codes 0 on success, 1 on error, 130 on SIGINT, and 143 on SIGTERM. In source, errors, max turns, and a closed connection return to `main`, which prints `Error: {e:#}` and exits 1 (`xai-grok-pager-bin/src/main.rs`). the [headless signal handler](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/src/headless/signals.rs) installs signal streams before starting the agent.
+Keys marked `pin` in `requirements.toml` or MDM override every layer above them, including environment variables and CLI flags (`26-config-reference.md`).
 
-## Agent Client Protocol
+Vendor compatibility cells under `[compat.claude]` and `[compat.cursor]` default to `true` (`05-configuration.md`, 2.0.6 `grok inspect --json`). Environment variables override `config.toml`:
 
-ACP is the structured embedding mode: JSON-RPC 2.0 with the standard `initialize`, `session/new`, `session/load`, `session/prompt`, `session/update`, and `session/cancel` cycle. Grok also serves the standard `session/list`, `session/resume`, `session/close`, and `session/set_config_option` methods, and `session/new` and `session/load` responses carry a typed `configOptions` list with `model` and `reasoning_effort` (user guide: agent mode, "Session config options").
+| Vendor | Cells | Environment overrides | Notes |
+| --- | --- | --- | --- |
+| `claude` | `skills`, `rules`, `agents`, `mcps`, `hooks`, `sessions` | `GROK_CLAUDE_{SKILLS,RULES,AGENTS,MCPS,HOOKS}_ENABLED` | Scans `~/.claude/`, `<dir>/.claude/`, `~/.claude.json`. `sessions` is staged with no scanner |
+| `cursor` | `skills`, `rules`, `agents`, `mcps`, `hooks`, `sessions` | `GROK_CURSOR_{SKILLS,RULES,AGENTS,MCPS,HOOKS}_ENABLED` | Scans `~/.cursor/`, `<dir>/.cursor/`, `.cursorrules`. `sessions` is staged with no scanner |
+| `codex` | `skills`, `rules`, `agents`, `mcps`, `hooks`, `sessions` | none documented | Reserved and inert in 2.0.6 (`05-configuration.md`). `grok inspect --json` emits only `codex.sessions` (`enabled: true`) |
 
-`session/set_model` accepts `_meta.contextWindow`, a positive integer supported by the selected model. Omission preserves the current selection. Invalid values return invalid params ([validation](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/agent/mvp_agent/acp_agent.rs)).
+### MCP servers
 
-`session/new` accepts these `_meta` options:
+MCP servers live under `[mcp_servers.<name>]` in `$GROK_HOME/config.toml` and project `.grok/config.toml`, with transports `stdio` (`command`, `args`, `env`), `http` (`url`, `headers`), and `sse` (`url`, `headers`). Compatibility sources merge in priority order: `config.toml` > `~/.claude.json` > `~/.cursor/mcp.json` and `<project>/.cursor/mcp.json` > project `.mcp.json` (`07-mcp-servers.md`). Same-named project definitions replace user definitions whole unless pinned by `requirements.toml`/MDM.
 
-| Field | Effect |
+- CLI management: `grok mcp list [--json]`, `add [-t stdio|http|sse] [-s user|project] [-e KEY=val] [-H 'Name: Val'] <NAME> [CMD_OR_URL] [-- ARGS...]`, `remove`, `enable`, `disable`, `list-tools`, `login`, `doctor [--json]`.
+- Tool naming: qualified as `server__tool` (max 256 chars, server starts with ASCII letter or `_` and cannot end with `_`, tool chars `[A-Za-z0-9_-]`), invoked by the model through `search_tool` and `use_tool`. On the daemon route, JavaScript workflow `Execute` cells can also call MCP tools through `host.mcp`.
+- Timeouts and caps: default startup timeout 30 s (`MCP_TIMEOUT` ms or `GROK_MCP_STARTUP_TIMEOUT_SECS` s), default tool timeout 6,000 s, inline result cap 20,000 bytes (`[mcp] max_output_bytes`, `GROK_MAX_MCP_OUTPUT_BYTES`, or `MAX_MCP_OUTPUT_BYTES`).
+- Auth: OAuth tokens save to `$GROK_HOME/mcp_credentials.json` (`0600`) with configurable loopback `oauth.{clientId,clientSecretEnvVar,scopes,callbackPort,redirectHost}`. Remote servers also support `bearer_token_file` (re-read per request, max 16 KiB) and `headers_helper` (10 s timeout, JSON object stdout, blocked under MCP org policy or Linux restricted-network sandboxes).
+- Runtime reload: on the daemon route, changes made via `grok mcp` or `/mcps` apply when a session restarts (`07-mcp-servers.md`).
+
+### Skills, commands, and project rules
+
+Grok discovers skills (`skills/**/SKILL.md`) and slash commands (`commands/*.md`, non-recursive) from `.grok/`, `.agents/`, `.claude/`, and `.cursor/` in priority order: launch cwd > parent directories up to repo root > home directory, plus `[skills] paths`, managed server skills, bundled skills (`$GROK_HOME/bundled/skills/`), and enabled plugins (`08-skills.md`). Skill discovery ignores `.gitignore`, and project roots require folder trust. Within one directory, `skills/` beats `commands/`. Collisions with built-in commands stay invocable under qualified names (`local:`, `repo:`, `user:`, `bundled:`, or `<plugin>:`). On the daemon route, `$ARGUMENTS` and `$N` skill placeholders work, while other shell-route placeholders (`${SKILL_DIR}`, `${SESSION_ID}`) are not guaranteed.
+
+Home rules (`$GROK_HOME/rules/*.md`, `~/.claude/rules/`, `~/.cursor/rules/`, `[paths] extra_rule_dirs`) load regardless of folder trust. Project instructions require folder trust at startup and load from repo root down to cwd (`Agents.md`, `Claude.md`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENT.md`, `AGENTS.md`, plus `<dir>/.grok/rules/*.md`, compat rules, and repo-root `.cursorrules`). Deeper files appear later and win on conflict (`12-project-rules.md`).
+
+## TUI keybindings and slash commands
+
+### Terminal control keys
+
+Keybindings verified against `03-keyboard-shortcuts.md` and `01-getting-started.md`:
+
+| Key | Context | Effect |
+| --- | --- | --- |
+| `Enter` | Prompt focused (idle) | Send prompt |
+| `Enter` | Prompt focused (turn running) | With draft: queue follow-up (or steer if `[ui] follow_up_behavior = "steer"`, or deliver immediately if agent is blocked waiting). On empty composer: send top queued item immediately |
+| `Ctrl+Enter` / `Ctrl+I` | Prompt focused (turn running) | Send-now (cancels current turn while keeping background tasks/subagents and sends draft, action `interject_prompt`, called cancel-and-send in `10-hooks.md`). On terminals that strip `Ctrl+Enter` and map `Ctrl+I` to `Tab`, use `Enter Enter`. Apple Terminal uses `Ctrl+O`, VS Code family uses `Ctrl+L` (`\x0c`) |
+| `Ctrl+C` | Turn running | First press with a non-empty draft clears the draft and keeps the turn. Second press (or press on an empty prompt) cancels the turn (shows a continue/stop panel when subagents are running). On an empty idle prompt, double-press quits |
+| `Esc` | Turn running | Never cancels a turn (shows a reminder to press `Ctrl+C`). Exception: cancels an in-flight `/btw` aside. Idle double-`Esc` within 800 ms clears a draft or opens rewind on an empty prompt |
+| `Shift+Tab` | Prompt focused | Cycle permission mode: Normal (ask) -> Plan -> Auto-review (when enabled) -> Always-approve |
+| `Shift+Enter`, `Alt+Enter`, `\` + `Enter` | Prompt focused | Insert newline (`Ctrl+M` toggles multiline mode where `Enter` inserts a newline) |
+| `Ctrl+Q` / `Ctrl+D` | Global | Double-press within 1,000 ms quits (3 s notice while workflows run, VS Code family uses `Ctrl+D` only) |
+
+On the daemon route, `[features] keybindings = true` enables custom bindings in `$GROK_HOME/keybindings.toml`, but `send_prompt`, `cancel_turn`, `quit`, `interject_prompt`, and `cycle_mode` cannot be rebound (`03-keyboard-shortcuts.md`).
+
+### Key slash commands
+
+Slash commands verified against `04-slash-commands.md`:
+
+| Command | Effect |
 | --- | --- |
-| `rules` | Extra rules appended to the system prompt |
-| `systemPromptOverride` | Replacement system prompt |
-| `agentProfile` | Agent profile name or JSON object |
-| `yoloMode` | Always-approve for the session |
-| `autoMode` | Auto permission mode. `yoloMode` takes precedence when both are set |
-| `x.ai/hooks` | Client-registered hooks ([below](#client-registered-hooks)) |
+| `/new` (alias `/clear`) | Start a fresh session and clear current context |
+| `/resume [id-or-title]` | Open session picker or resume a unique match directly |
+| `/fork [--worktree\|--no-worktree] [directive]` | Branch current session into a new peer session retaining history, model, and effort |
+| `/rewind` (alias `/undo`) | Roll back conversation history to an earlier prompt (files on disk stay as-is) |
+| `/compact` | Compress conversation history |
+| `/rename <title>` (alias `/title`) | Pin a manual title (`/rename --auto` re-enables auto-titling) |
+| `/quit` (alias `/exit`), `/delete`, `/home` | Quit TUI, permanently delete current session (with confirmation), or return to welcome screen |
+| `/model <name>` (alias `/m`), `/effort`, `/context-window` | Switch model, reasoning effort, or context window size |
+| `/always-approve`, `/auto-review`, `/plan [desc]` | Toggle permission modes or enter plan mode |
+| `/hooks`, `/hooks-trust`, `/hooks-untrust`, `/mcps` (`/connectors`), `/skills` | Manage extensions, folder trust, MCP servers, and skills |
+| `/usage` (alias `/cost`), `/login`, `/logout`, `/privacy`, `/btw` | Billing and session totals, re-authentication, data-retention settings, and side questions |
 
-Grok extension methods live under `x.ai/` and the set is non-exhaustive. a client discovers it from the `initialize` response.
+## Documentation drift and upstream scope
 
-| Category | Methods |
-| --- | --- |
-| Interaction reverse requests | `x.ai/ask_user_question`, `x.ai/exit_plan_mode`, plus standard permission requests |
-| Hooks | `x.ai/hooks/run`, `x.ai/hooks/event` |
-| Session | `x.ai/session/fork`, `x.ai/session/state`, `x.ai/session/import`, `x.ai/session/resolve_local_for_worktree_resume` |
-| Conversation | `x.ai/prompt_history`, `x.ai/rewind/*`, `x.ai/compact_conversation`, `x.ai/btw` (side question that does not interrupt the turn) |
-| Memory | `x.ai/memory/list`, `x.ai/memory/toggle`, `x.ai/memory/forget`, `x.ai/memory/flush`, `x.ai/memory/dream`, `x.ai/memory/rewrite` |
-| Account | `x.ai/auth/*`, `x.ai/auth/info`, `x.ai/billing` |
-| Workspace | `x.ai/fs/*`, `x.ai/git/*`, `x.ai/git/worktree/*`, `x.ai/search/*`, `x.ai/terminal/*` |
-| Notifications to the client | `x.ai/session/update`, `x.ai/session_notification` (diff review, retry state, auto-compact), `x.ai/fs_notify`, `x.ai/fs/index`, `x.ai/fs/index/delta`, `x.ai/search/fuzzy/status`, `x.ai/git/worktree/status` |
+Observed disagreements between the extracted 2.0.6 user guide and the 2.0.6 unified runtime:
 
-The [memory methods](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/memory.rs) use mixed field conventions. `flush` and `dream` take `session_id`. `list`, `toggle`, and `forget` take `sessionId`. `forget` also requires `path` and `expectedContentHash`, the BLAKE3 hash of the previewed bytes.
+| Topic | Extracted user guide | Observed 2.0.6 unified runtime |
+| --- | --- | --- |
+| Session storage | `17-sessions.md` documents the legacy 1.0.x `~/.grok/sessions/<encoded-cwd>/<id>/{summary.json,updates.jsonl,signals.json}` tree | The unified daemon writes `$GROK_HOME/agent-host/sessions/<id>/{meta.json,usage.json,session.sqlite,grok-*}` and transcripts at `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` |
+| Sandbox write paths | `18-sandbox.md` names `~/.grok/sessions` alongside `~/.grok/daemon/run/strict` and `minimal` | `grok agent-host run --help` pins the daemon socket and blob/session store to `$GROK_HOME/daemon/run/<profile>` for `strict` and custom profiles |
+| `--add-dir` | `grok help` and `14-headless-mode.md` list `--add-dir` as conditional | The unified daemon rejects `--add-dir` with `Invalid params: "additionalDirectories is not supported: a session works only in its cwd"` |
+| `/hooks` modal trust | `10-hooks.md` line 892 mentions a modal Trust action while `04-slash-commands.md` says the modal does not grant trust | No Trust action exists in the `/hooks` modal. Grant trust via `--trust`, `/hooks-trust`, or the startup prompt |
+| Hook default timeouts | `10-hooks.md` states both "Every other event keeps the 5-second default" and specific defaults of 30 s (`UserPromptSubmit`), 600 s (`PostToolUseFailure`), and 1.5 s (`SessionEnd`) | Specific per-event defaults apply |
+| Headless `streaming-json` SIGINT | `14-headless-mode.md` states both an `error` closing line and an `end` line with `stopReason: "cancelled"` on SIGINT/SIGTERM | Treat either terminal record as cancellation |
+| Project `.grok/config.toml` allowlist | `05-configuration.md` omits `[mcp] max_output_bytes` in one paragraph and includes it in another, and `12-project-rules.md` omits `[env]` and `[mcp] max_output_bytes` | `26-config-reference.md` lists the combined five sections: `[mcp_servers]`, `[plugins]`, `[permission]`, `[env]`, `[mcp] max_output_bytes` |
+| `[compat.codex]` | `26-config-reference.md` describes Codex hooks/skills as scanning when present | `05-configuration.md` states Codex cells are reserved and inert, and `grok inspect --json` emits only `codex.sessions` |
 
-### Client-registered hooks
-
-An ACP client registers callbacks in `session/new` metadata (`extensions/hooks.rs` `ClientHookGroup`):
-
-```json
-{
-  "_meta": {
-    "x.ai/hooks": {
-      "PreToolUse": [
-        { "matcher": "Bash", "hookCallbackIds": ["policy-pre-tool"], "timeout": 5 }
-      ],
-      "Stop": [
-        { "hookCallbackIds": ["turn-ended"] }
-      ]
-    }
-  }
-}
-```
-
-`PreToolUse`, `Stop`, `SubagentStop`, and `PostToolUse` send one awaited `x.ai/hooks/run` request per unique matching callback. every other event, `UserPromptSubmit` included, sends a fire-and-forget `x.ai/hooks/event` notification. The params are the flattened hook envelope plus `hookCallbackId`. `initialize` advertises `_meta["x.ai/hooks"] = {"blockingEvents": ["PreToolUse", "Stop", "SubagentStop"], "decisions": ["deny", "block"], "stopSignals": ["continue", "stopReason", "additionalContext"]}`. `PostToolUse` gating is not yet advertised.
-
-A blocking response looks like this:
-
-```json
-{ "decision": "deny", "systemMessage": "Policy blocked this call" }
-```
-
-| Response field | Meaning |
-| --- | --- |
-| `decision` | `continue` (default), `deny` (alias `block`), or `ask`. `ask`, unknown values, and malformed replies fail open |
-| `systemMessage` (alias `reason`) | Message shown with a deny or block |
-| `continue`, `stopReason` | Force a `Stop` gate to end the turn |
-| `additionalContext` | Note for the model |
-
-`timeout` is in seconds. Zero or a non-finite value falls back to the default of 30 seconds, or 600 seconds for `Stop`, `SubagentStop`, and `PostToolUse`, and values are capped at 600. Timeouts and transport errors fail open. Client hooks supplement file hooks. A reconnect updates registrations only when `x.ai/hooks` is present, and an empty object clears them.
-
-## Authentication and billing
-
-`grok login` signs in through xAI OAuth at `auth.x.ai` by default. `--device-auth` (alias `--device-code`) selects the device-code flow. `grok logout` clears cached credentials. Grok hot-reloads `auth.json`. Enterprise login uses an external auth-provider command (`auth_provider_command`) or OIDC (user guide: authentication).
-
-`auth.json` lives at `GROK_AUTH_PATH` when that is set and non-empty, otherwise `$GROK_HOME/auth.json`, and is written with mode `0600` (`xai-grok-login/src/storage.rs` `auth_json_path`). It is a map from scope to one `GrokAuth` record. a stored API key uses scope `xai::api_key` (`xai-grok-login/src/model.rs`).
-
-| Field | Meaning |
-| --- | --- |
-| `auth_mode` | `oidc`, `external`, or `api_key`. Deprecated `web_login` (alias `grok`) still deserializes, but credential lookup skips it |
-| `create_time`, `expires_at` | Record creation and token expiry. a token without a server expiry gets a 30-day lifetime |
-| `user_id`, `email`, `first_name`, `last_name`, `profile_image_asset_id` | User identity |
-| `principal_type`, `principal_id` | Principal |
-| `team_id`, `team_name`, `team_role`, `organization_id`, `organization_name`, `organization_role` | Team and organization |
-| `user_blocked_reason`, `team_blocked_reasons` | Blocked-account state |
-| `coding_data_retention_opt_out` | Account privacy preference |
-| `has_grok_code_access` | Deprecated compatibility field, retained for old files |
-| `can_administer_team` | Optional advisory permission scoped to `team_id`. Absent means unknown |
-| `oidc_issuer`, `oidc_client_id` | OIDC login origin |
-| `key`, `refresh_token` | Secrets |
-
-Credentials resolve per request in this order (`xai-grok-shell/src/agent/config.rs` `resolve_credentials`):
-
-1. A per-model `api_key` or `env_key` under `[model.<name>]` in `config.toml`.
-2. A cached auth-provider token.
-3. The session token from `auth.json`, only when the model's base URL may receive it.
-4. `XAI_API_KEY`, or the legacy `GROK_CODE_XAI_API_KEY` (`xai-grok-login/src/auth_method.rs`).
-
-API-key resolution is off under `disable_api_key_auth` or `GROK_DISABLE_API_KEY_AUTH`, and when `[auth] preferred_method = "oidc"`.
-
-`x.ai/auth/hydrate_team_capability` accepts optional `email` and `teamId`, and returns required, nullable `canAdministerTeam` ([auth extension](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/auth.rs)).
-
-In ACP mode `x.ai/auth/info` returns identity metadata, and `x.ai/billing` queries the Grok service for credit usage percent, the current billing period, the on-demand cap and usage, prepaid balance, unified-billing state, and subscription tier (`extensions/billing.rs`). The TUI shows credit and billing on `/usage`. No CLI subcommand prints billing windows. `grok usage` covers token and cost totals only.
-
-## Project skills
-
-Grok 1.0.92 (installed binary help text) reads project skills from `.grok/`, `.agents/`, `.claude/`, and `.cursor/` roots, under the folder trust that also covers project MCP servers, hooks, and instructions. Root extent and same-name precedence were not checked.
-
-## Upstream scope
-
-The GitHub mirror ships harness and TUI source without release tags. Its newest sync predates the stable binary by twelve days. npm also lists `alpha` 1.0.54 on 2026-10-12. This page excludes that prerelease channel. `grok update --alpha` or `--stable` switches channel.
-
-This page describes upstream interfaces. RimZ's installation, mappings, and unsupported surfaces belong to [adapter_grok.md](../../internals/agents/adapter_grok.md).
+This page describes upstream interfaces only. RimZ's installation, adapter mappings, and unsupported surfaces belong in [adapter_grok.md](../../internals/agents/adapter_grok.md).
