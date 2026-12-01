@@ -116,11 +116,14 @@ impl LaunchIdentityIndex {
     }
 
     fn replace(&mut self, key: &AgentKey, state: &AgentState) {
-        self.remove(key);
-        if state.launch_id.is_none() || state.is_provider_subagent() {
+        let next = (!state.is_provider_subagent())
+            .then(|| launch_instance_key(state))
+            .flatten();
+        if self.by_agent.get(key) == next.as_ref() {
             return;
         }
-        let Some(instance) = launch_instance_key(state) else {
+        self.remove(key);
+        let Some(instance) = next else {
             return;
         };
         self.by_instance
@@ -149,27 +152,31 @@ impl LaunchIdentityIndex {
         successor: &AgentState,
     ) -> Option<(&'a AgentState, &'a AgentState)> {
         let instance = launch_instance_key(successor)?;
-        self.by_instance
+        let (mut stamped, mut unstamped) = (None, None);
+        for candidate in self
+            .by_instance
             .get(&instance)?
             .iter()
+            .filter(|key| key.0 == successor.kind && key.1 != successor.agent_id)
             .filter_map(|key| {
                 #[cfg(test)]
                 launch_identity_testkit::record_candidate_inspection();
                 map.get(key)
             })
             .filter(|candidate| {
-                candidate.kind == successor.kind
-                    && candidate.agent_id != successor.agent_id
-                    && candidate.launch_id.is_some()
-                    && !candidate.is_provider_subagent()
+                !candidate.is_provider_subagent()
                     && crate::store::session_death::same_agent_instance(candidate, successor)
             })
             .map(Arc::as_ref)
-            .fold(None, |predecessors, candidate| {
-                let Some((first, latest)) = predecessors else {
-                    return Some((candidate, candidate));
-                };
-                Some((
+        {
+            let slot = if candidate.launch_id.is_some() {
+                &mut stamped
+            } else {
+                &mut unstamped
+            };
+            *slot = match *slot {
+                None => Some((candidate, candidate)),
+                Some((first, latest)) => Some((
                     std::cmp::min_by(first, candidate, |a, b| {
                         (a.registered_at.is_none(), a.registered_at, &a.agent_id).cmp(&(
                             b.registered_at.is_none(),
@@ -180,8 +187,10 @@ impl LaunchIdentityIndex {
                     std::cmp::max_by(latest, candidate, |a, b| {
                         (a.registered_at, &a.agent_id).cmp(&(b.registered_at, &b.agent_id))
                     }),
-                ))
-            })
+                )),
+            };
+        }
+        stamped.or(unstamped)
     }
 }
 
@@ -680,7 +689,7 @@ impl ReducerState {
                 });
         }
         inherit_compaction_registration(&self.map, &mut state);
-        inherit_launch_identity(&self.map, &self.launch_identity, &mut state);
+        inherit_launch_identity(&self.map, &self.launch_identity, &mut state, stamp);
         self.insert(key, state);
     }
 
@@ -1546,17 +1555,25 @@ fn inherit_compaction_registration(
 }
 
 /// Carry state across an in-place provider conversation change. Launch-scoped
-/// routing and ancestry copy from the chain's first predecessor: those fields
-/// are equal along the chain. Per-conversation state (`tune`) copies from the
-/// latest predecessor instead. Card naming stays session-scoped, and only an
-/// explicit compaction edge inherits registration primacy. A field that pins a
-/// row to its launch (team, loop task, workflow attempt, lane, channel) is copied here;
-/// a field missing from this list is lost when `/clear` gives the pane a new
-/// conversation row.
+/// routing and ancestry copy from the chain's first predecessor: the earliest
+/// same-instance root holding a launch id, or the earliest same-instance root
+/// when none holds one, taking its launch key (`AgentState::launch_key`, which
+/// is a hand-started root's own session id). That root's row is never written:
+/// its later events find only its own successors and take nothing from them. A
+/// successor whose lifecycle event carries a launch stamp naming another launch
+/// takes no session id, so roots registering before a resume wrapper's
+/// provider-owned attach wait for the real launch id instead of latching onto
+/// one another. Per-conversation state (`tune`) copies from the latest
+/// predecessor instead. Card naming stays session-scoped, and only an explicit
+/// compaction edge inherits registration primacy. A field that pins a row to
+/// its launch (team, loop task, workflow attempt, lane, channel) is copied
+/// here; a field missing from this list is lost when `/clear` gives the pane a
+/// new conversation row.
 fn inherit_launch_identity(
     map: &BTreeMap<AgentKey, Arc<AgentState>>,
     launch_identity: &LaunchIdentityIndex,
     successor: &mut AgentState,
+    stamp: Option<EventStamp<'_>>,
 ) {
     if successor.launch_id.is_some()
         || successor.pane.is_none()
@@ -1568,8 +1585,15 @@ fn inherit_launch_identity(
     let Some((predecessor, latest)) = launch_identity.predecessors(map, successor) else {
         return;
     };
+    let launch = predecessor.launch_key();
+    // A later event of a session-id launch's root finds its own successors here.
+    if *launch == successor.agent_id
+        || (predecessor.launch_id.is_none() && stamp.is_some_and(|stamp| stamp.launch != launch))
+    {
+        return;
+    }
 
-    successor.launch_id.clone_from(&predecessor.launch_id);
+    successor.launch_id = Some(launch.clone());
     successor
         .prior_launch_ids
         .clone_from(&predecessor.prior_launch_ids);

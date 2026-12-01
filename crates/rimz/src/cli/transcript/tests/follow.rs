@@ -45,6 +45,16 @@ fn seed_store_session(
     seed: SeedSession<'_>,
     signal: rimz::agents::LifecycleSignal,
 ) {
+    seed_store_session_with_pid(store, workspace, seed, std::process::id(), signal);
+}
+
+fn seed_store_session_with_pid(
+    store: &rimz::Store,
+    workspace: &rimz::ResolvedWorkspace,
+    seed: SeedSession<'_>,
+    agent_pid: u32,
+    signal: rimz::agents::LifecycleSignal,
+) {
     let mut observation =
         rimz::agents::AgentLifecycleObservation::new(Some(seed.session_id.into()), signal);
     observation.launch.role = seed.role.map(str::to_owned);
@@ -53,7 +63,7 @@ fn seed_store_session(
             .adopt(Some(seed.channel)),
     );
     observation.launch.epoch = seed.epoch;
-    observation.agent_pid = Some(std::process::id());
+    observation.agent_pid = Some(agent_pid);
     observation.pane_id = Some(rimz::ids::PaneId::from_parts(
         rimz::ids::MuxName::Zellij,
         seed.pane,
@@ -84,7 +94,7 @@ fn seed_store_session(
             runtime_owner: Some(rimz::pane::RuntimeOwner::new(
                 rimz::pane::RuntimeOwnerKind::Agent,
                 seed.session_id,
-                std::process::id(),
+                agent_pid,
                 None,
             )),
             worktree_path: None,
@@ -954,7 +964,7 @@ fn follow_stays_with_agent_across_picker_revive_restart_and_molt() {
 }
 
 #[test]
-fn follow_does_not_follow_unlinked_clear_successor() {
+fn follow_follows_hand_started_clear_successor() {
     use rimz::agents::LifecycleSignal::{Ended, Registered};
     let now = jiff::Timestamp::now();
     let dir = tempfile::TempDir::new().unwrap();
@@ -1029,7 +1039,118 @@ fn follow_does_not_follow_unlinked_clear_successor() {
         "hand-sess-2",
         None,
         "caller",
-        "skip-after-clear",
+        "after clear",
+        now + jiff::SignedDuration::from_secs(70),
+    );
+
+    let (_, second_texts) = poll_follow_texts(
+        &workspace,
+        &paths,
+        Some("@claude"),
+        &mut pinned,
+        &mut cursor,
+    )
+    .expect("pinned follow stays with the hand-started agent across /clear");
+    assert_eq!(second_texts, vec!["after clear"]);
+}
+
+#[test]
+fn follow_does_not_follow_different_process_later_in_same_pane() {
+    use rimz::agents::LifecycleSignal::{Ended, Registered};
+    let now = jiff::Timestamp::now();
+    let dir = tempfile::TempDir::new().unwrap();
+    let (workspace, paths, store) = temp_store_room(&dir, "caller");
+    let first_pid = std::process::id();
+    #[cfg(unix)]
+    let second_pid = std::os::unix::process::parent_id();
+    #[cfg(not(unix))]
+    let second_pid = first_pid.wrapping_add(1);
+    assert_ne!(first_pid, second_pid);
+
+    seed_store_session_with_pid(
+        &store,
+        &workspace,
+        SeedSession {
+            kind: "claude",
+            session_id: "hand-sess-1",
+            launch_id: None,
+            epoch: None,
+            role: None,
+            channel: "caller",
+            pane: "terminal_1",
+        },
+        first_pid,
+        Registered,
+    );
+    append_role_entry(
+        &paths,
+        "claude",
+        "hand-sess-1",
+        None,
+        "caller",
+        "before process exit",
+        now + jiff::SignedDuration::from_secs(60),
+    );
+
+    let mut pinned = None;
+    let mut cursor = None;
+    let (_, first_texts) = poll_follow_texts(
+        &workspace,
+        &paths,
+        Some("@claude"),
+        &mut pinned,
+        &mut cursor,
+    )
+    .expect("hand-started agent resolves");
+    assert_eq!(first_texts, vec!["before process exit"]);
+
+    seed_store_session_with_pid(
+        &store,
+        &workspace,
+        SeedSession {
+            kind: "claude",
+            session_id: "hand-sess-1",
+            launch_id: None,
+            epoch: None,
+            role: None,
+            channel: "caller",
+            pane: "terminal_1",
+        },
+        first_pid,
+        Ended,
+    );
+    seed_store_session_with_pid(
+        &store,
+        &workspace,
+        SeedSession {
+            kind: "claude",
+            session_id: "hand-sess-2",
+            launch_id: None,
+            epoch: None,
+            role: None,
+            channel: "caller",
+            pane: "terminal_1",
+        },
+        second_pid,
+        Registered,
+    );
+    let snap = store.snapshot_cached().expect("snapshot after new process");
+    let second = snap
+        .agents
+        .iter()
+        .find(|row| row.agent_id.as_str() == "hand-sess-2")
+        .expect("second process is visible in runtime snapshot");
+    assert_eq!(
+        second.launch_id, None,
+        "a different process in the same pane must stay unlinked"
+    );
+    append_role_entry(
+        &paths,
+        "claude",
+        "hand-sess-2",
+        None,
+        "caller",
+        "skip-other-process",
         now + jiff::SignedDuration::from_secs(70),
     );
 
@@ -1043,7 +1164,7 @@ fn follow_does_not_follow_unlinked_clear_successor() {
     .expect("pinned follow stays on hand-sess-1");
     assert!(
         second_texts.is_empty(),
-        "an unlinked /clear successor with no launch id must not join the pin: {second_texts:?}"
+        "a different process started later in the same pane must not join the pin: {second_texts:?}"
     );
 }
 

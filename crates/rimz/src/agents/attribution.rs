@@ -423,15 +423,17 @@ impl<'a> LaunchRoots<'a> {
                 *root = agent;
             }
         }
-        // A launch with no session at epoch 0 can be a swap of a session that had no launch
-        // id, whose session id it took. At epoch 0 an equal id is another kind's session. A
-        // row that never stood is no session: a resume raises a launch past epoch 0 too.
+        // A launch whose earliest row is above epoch 0 can be a swap of a session
+        // that had no launch id, whose session id it took. At epoch 0, a same-kind
+        // session with that id is the hand-started root of a linked `/clear`
+        // successor, while another kind's session is an unrelated collision. A row
+        // that never stood is no session: a resume raises a launch past epoch 0 too.
         for &agent in agents
             .iter()
             .filter(|agent| agent.launch_id.is_none() && agent.stands())
         {
             if let Some(root) = by_launch.get_mut(&agent.agent_id)
-                && root.epoch > 0
+                && (root.epoch > 0 || root.kind == agent.kind)
             {
                 *root = agent;
             }

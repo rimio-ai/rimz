@@ -1567,15 +1567,21 @@ fn sessions_of_one_launch_fold_into_one_seat() {
         record.team = Some("forge".to_owned());
         record.role = Some("coder".to_owned());
     }
-    // A hand-started agent has no launch id: its sessions fold by pane, and its first swap
-    // takes the replaced session's id as the launch id, on another provider included.
+    // A hand-started agent starts with no launch id: its /clear successor takes
+    // the root's session id at epoch 0, pre-link carryover sessions fold by pane,
+    // and its first swap takes the same launch id, on another provider included.
+    let mut linked_clear = session("linked-clear", "claude", 0, pane("%1"));
+    linked_clear.registered_at = Some(at(20));
     let mut hand_started = [
         session("cleared", "claude", 0, pane("%1")),
         session("launch", "claude", 0, pane("%1")),
+        linked_clear.clone(),
         session("two", "codex", 1, pane("%2")),
     ];
     hand_started[0].launch_id = None;
     hand_started[1].launch_id = None;
+    let mut hand_started_clear_only = [session("launch", "claude", 0, pane("%1")), linked_clear];
+    hand_started_clear_only[0].launch_id = None;
 
     for (case, records) in [
         ("moved", moved.to_vec()),
@@ -1587,6 +1593,7 @@ fn sessions_of_one_launch_fold_into_one_seat() {
             role_on_another_provider.to_vec(),
         ),
         ("hand started", hand_started.to_vec()),
+        ("hand started clear only", hand_started_clear_only.to_vec()),
     ] {
         for records in [
             records.clone(),
@@ -1638,6 +1645,14 @@ fn sessions_of_one_launch_fold_into_one_seat() {
     stray.channel = None;
     let refs = [&resumed, &stray];
     let groups = slot_groups(&refs, &unbounded_lifetimes([&resumed, &stray]));
+    assert_eq!(groups.len(), 2);
+
+    // At epoch 0, another kind's session whose id matches a launch id stays its own seat.
+    let mut other_kind_root = session("launch", "codex", 0, pane("%2"));
+    other_kind_root.launch_id = None;
+    let epoch_zero_clear = session("linked-clear", "claude", 0, pane("%1"));
+    let refs = [&other_kind_root, &epoch_zero_clear];
+    let groups = slot_groups(&refs, &unbounded_lifetimes(refs));
     assert_eq!(groups.len(), 2);
 
     let mut swapped_child = moved;
