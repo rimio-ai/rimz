@@ -18,6 +18,7 @@ use super::{Agent, DEV_BINARY_MISSING, HostSandbox, Panes, RoomRecord, Tab};
 #[derive(Deserialize)]
 struct Workspace {
     session_name: String,
+    workspace_id: String,
 }
 
 #[derive(Deserialize)]
@@ -202,7 +203,10 @@ fn start(workspace: &Path, binary: PathBuf, mux: &str, sandbox: &HostSandbox) ->
         .arg(&repo)
         .arg("--no-attach");
     output("room start", &mut start)?;
-    let session = room.session()?;
+    let Workspace {
+        session_name: session,
+        workspace_id,
+    } = room.workspace()?;
     // The outer tmux injects its identity after apply_env, so clear it inside the client too.
     let attach = format!(
         "unset TMUX TMUX_PANE; for key in $(env | sed -n 's/^\\(ZELLIJ[^=]*\\)=.*/\\1/p'); do unset \"$key\"; done; exec {} --{mux} attach {}",
@@ -247,6 +251,7 @@ fn start(workspace: &Path, binary: PathBuf, mux: &str, sandbox: &HostSandbox) ->
     let record = RoomRecord {
         mux: mux.into(),
         session,
+        workspace_id,
         worktree: room.cwd.clone(),
         repo,
         stub_dir,
@@ -313,17 +318,16 @@ impl Room<'_> {
             .with_context(|| format!("{step}: decoding JSON"))
     }
 
-    /// Resolve the room's name without waiting for client-dependent topology.
-    fn session(&self) -> Result<String> {
-        let workspace: Workspace = self.json(
-            "room session",
+    /// Resolve the room's identity without waiting for client-dependent topology.
+    fn workspace(&self) -> Result<Workspace> {
+        self.json(
+            "room workspace",
             &[
                 "workspace",
                 "resolve",
                 self.cwd.to_str().context("room path is not UTF-8")?,
             ],
-        )?;
-        Ok(workspace.session_name)
+        )
     }
 
     /// Bring one tab into the attached client's view, so its sidebar repaints and takes the

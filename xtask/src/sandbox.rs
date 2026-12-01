@@ -22,6 +22,8 @@ pub(crate) const ROOM_RECORD: &str = "room.json";
 pub(crate) struct RoomRecord {
     pub(crate) mux: String,
     pub(crate) session: String,
+    #[serde(default)]
+    pub(crate) workspace_id: String,
     pub(crate) worktree: PathBuf,
     pub(crate) repo: PathBuf,
     pub(crate) stub_dir: PathBuf,

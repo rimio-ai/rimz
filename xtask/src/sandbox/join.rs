@@ -531,6 +531,7 @@ mod tests {
         let record = RoomRecord {
             mux: "tmux".into(),
             session: "room".into(),
+            workspace_id: "ws_000000000000000000000000".into(),
             worktree: root.join("worktree"),
             repo: root.join("repo"),
             stub_dir: root.join("bin"),
@@ -591,6 +592,7 @@ mod tests {
         let record = RoomRecord {
             mux: "tmux".into(),
             session: "rimz-room-test".into(),
+            workspace_id: "ws_000000000000000000000000".into(),
             worktree: root.path().join("worktree"),
             repo: root.path().join("repo"),
             stub_dir: root.path().join("bin"),
@@ -610,6 +612,7 @@ mod tests {
         let record = RoomRecord {
             mux: "tmux".into(),
             session: "rimz-room-test".into(),
+            workspace_id: "ws_000000000000000000000000".into(),
             worktree: root.join("worktree"),
             repo: root.join("repo"),
             stub_dir: root.join("bin"),
