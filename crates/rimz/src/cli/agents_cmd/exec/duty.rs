@@ -369,6 +369,9 @@ pub(super) fn run_card_evidence(
     launch_id: &AgentSessionId,
     name: &str,
 ) -> Result<bool> {
+    if !launch_id.is_provisional() {
+        return Ok(false);
+    }
     let card = |agent: &AgentState| {
         agent.kind == *kind && agent.agent_id == *launch_id && agent.name.as_deref() == Some(name)
     };

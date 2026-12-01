@@ -1593,7 +1593,22 @@ fn exec_launch_identity(
         (None, Some(_)) => Ok(None),
         (Some(launch_id), Some(name)) => {
             validate_agent_name(name)?;
-            let row_key = request.identity.row_key.as_deref().unwrap_or(launch_id);
+            // A minted launch id keys the launch's provisional row; a session-id
+            // launch names the first session's real row, so resuming a successor
+            // without a swap reservation binds the resumed session's own row.
+            let row_key =
+                request
+                    .identity
+                    .row_key
+                    .as_deref()
+                    .unwrap_or_else(|| match &request.action {
+                        rimz::harness::launch::ExecAction::Resume { session_id, .. }
+                            if !AgentSessionId::from(launch_id).is_provisional() =>
+                        {
+                            session_id.as_str()
+                        }
+                        _ => launch_id,
+                    });
             Ok(Some(LaunchIdentity {
                 kind: request.kind.clone(),
                 agent_id: AgentSessionId::from(row_key),
@@ -2377,6 +2392,9 @@ fn launch_card_provisional(
     invocation: &ExecInvocationContext<'_>,
     identity: &LaunchIdentity,
 ) -> Option<bool> {
+    if !identity.agent_id.is_provisional() {
+        return Some(false);
+    }
     match invocation.store().and_then(|store| {
         duty::run_card_evidence(&store, &identity.kind, &identity.agent_id, &identity.name)
     }) {
