@@ -2721,6 +2721,17 @@ fn window_rendering_marks_ready_lifted_and_unknown_states() {
         block_window(&ready, now).as_deref(),
         Some("100% left · ready")
     );
+    let aged_ready = RateLimitWindow {
+        used_percentage: Some(1),
+        observed_at: Some(now - SignedDuration::from_mins(10)),
+        resets_at: Some(now - SignedDuration::from_mins(10) + SignedDuration::from_secs(5 * 3_600)),
+        duration_mins: Some(5 * 60),
+        ..Default::default()
+    };
+    assert_eq!(
+        block_window(&aged_ready, now).as_deref(),
+        Some("100% left · ready")
+    );
     let month = RateLimitWindow {
         fixed_period: true,
         ..window(43_200, 0, Some(31 * 86_400), now)

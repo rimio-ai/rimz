@@ -2404,6 +2404,33 @@ fn the_users_marker_lights_now_within_a_day_of_expiry_unless_the_window_is_unuse
             "{kind} on an unused window"
         );
     }
+    let observed = now - Duration::from_secs(10 * 60);
+    let aged_unstarted = ProviderCapacity::from_windows(vec![
+        RateLimitWindow {
+            used_percentage: Some(1),
+            resets_at: Some(observed + 5 * hour),
+            duration_mins: Some(300),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+        RateLimitWindow {
+            used_percentage: Some(1),
+            resets_at: Some(observed + 7 * 24 * hour),
+            duration_mins: Some(10_080),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+    ]);
+    for (kind, credits) in [
+        (CODEX_KIND, codex(12 * hour)),
+        ("claude", claude_credit(now, 12 * hour)),
+    ] {
+        assert_eq!(
+            marker(kind, &aged_unstarted, &credits),
+            RedeemForecast::Manual,
+            "{kind} on a cached unstarted window aged past the grace"
+        );
+    }
     assert_eq!(
         marker(CODEX_KIND, &week_at(now, 40), &codex(25 * hour)),
         RedeemForecast::Manual,
