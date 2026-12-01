@@ -179,7 +179,7 @@ Repeated outcomes for the same subject and assist kind fold within that subject'
 
 `-n` counts lines after folding, so each line's `×N` includes every matching record, even beyond the limit. `--all` includes held and undelivered attempts and steps that changed nothing. When more remain, the trailer says `… N older assists; rimz stats --assists -n 0 for all` (`1 older assist` in the singular), where `older` counts records outside the printed lines. The printed repeat counts plus `older` equal the filtered record count. Zero shows all retained records across both log generations, not unlimited history.
 
-The header counts each kind's held or failed attempts beside it, with or without `--all`. Delivery-based events count only when delivered, except stall notices and stall nudges, which count once queued and are held only on an error, and stall interrupts, which count when the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error and are held on `not_sent` or an error. A stall notice still counts if later withdrawn because its child run ended before delivery. Stops and relaunches use their recorded success flags. Hibernation counts freezes regardless of reclaimed bytes; a deepening step takes effect only when it reclaims more than 0 bytes and adds those bytes to the total. A 0-byte deepening step is neither counted nor held, and appears only with `--all`. Redemption counts require a window reset; GC, temp evictions, and port forwards require no error. Molts, model aliases, tier fallbacks, empty-dir grants, untrusted-cwd fallbacks, resident launches, judge declines, compact commands, room resumes, idle-stop withdrawals, workflow events, and spend rebuilds count as recorded.
+The header counts each kind's held or failed attempts beside it, with or without `--all`. Delivery-based events count only when delivered, except stall notices and stall nudges, which count once queued and are held only on an error, and stall interrupts, which count when the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error and are held on `not_sent` or an error. A stall notice still counts if later withdrawn because its child run ended before delivery. Stops and relaunches use their recorded success flags. Hibernation counts freezes and automatic unloads regardless of reclaimed bytes (including 0-byte unloads on platforms that do not report provider RSS); a deepening step takes effect only when it reclaims more than 0 bytes and adds those bytes to the total. A 0-byte deepening step is neither counted nor held, and appears only with `--all`. Redemption counts require a window reset; GC, temp evictions, and port forwards require no error. Molts, model aliases, tier fallbacks, empty-dir grants, untrusted-cwd fallbacks, resident launches, judge declines, compact commands, room resumes, idle-stop withdrawals, workflow events, and spend rebuilds count as recorded.
 
 The header categories, in the order they print:
 
@@ -263,7 +263,7 @@ Counts are of assists that took effect, in the order they print. The five `workf
 | `keepalives` | Delivered prompt-cache pings. |
 | `idle_stops` | `stop --when-idle` requests, rest stays' closes included, that stopped their agent. |
 | `idle_stop_withdrawals` | Requests withdrawn by a prompt from the user. |
-| `hibernations`, `hibernate_reclaimed_bytes` | Freezes, and the bytes reclaimed by freezes and deepening steps. |
+| `hibernations`, `hibernate_reclaimed_bytes` | Freezes and automatic unloads, and the bytes reclaimed by freezes, deepening steps, and unloads. |
 | `hibernate_holds` | Map from `kind/agent_id` to the newest hold reason recorded for that agent, held or not; `{}` when none. |
 | `launch_retries` | Relaunches of agents that died at startup. |
 | `restores`, `restored_sessions` | Room restores, and the agents they brought back in a tab confirmed open. |
@@ -306,7 +306,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 | `idle_compact` | Auto-compact | `kind`, `agent_id`, `label?`, `idle_secs`, `idle_after_secs?`, `occupied_tokens`, `message_id`, `delivered`, `error?` |
 | `idle_stop` | Idle stop | `kind`, `agent_id`, `label`, `idle_secs`, `idle_after_secs`, `requested_by?`, `stopped`, `error?` |
 | `idle_stop_withdrawn` | Idle stop withdrawn | `kind`, `agent_id`, `label?`, `idle_after_secs`, `requested_by?`, `requested_at` |
-| `hibernate` | Hibernate | `kind`, `agent_id`, `label`, `idle_secs`, `frozen`, `reclaimed_bytes?`, `hold?`, `error?` |
+| `hibernate` | Hibernate | `kind`, `agent_id`, `label`, `idle_secs`, `frozen`, `unloaded?`, `reclaimed_bytes?`, `hold?`, `error?` |
 | `launch_retry` | Launch retry | `kind`, `label`, `run_id?`, `attempt`, `exit_code?`, `startup_ms`, `relaunched`, `error?` |
 | `flip_compact` | Auto-compact | `kind`, `agent_id`, `role`, `threshold`, `from?`, `to`, `occupied_tokens?`, `message_id?`, `delivered`, `error?` |
 | `auto_resume` | Auto-resume | `workspace_id`, `session_name`, `cause?`, `recovered`, `labels` |

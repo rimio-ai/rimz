@@ -28,7 +28,7 @@ A room running Copilot gets one more file. RimZ points Copilot's own telemetry e
 
 `rimz uninstall` removes RimZ from the machine. It prints every root, room, hook, skill-link root, and binary it is about to touch, waits for a `y`, and then reports each removal; `--state` and `--config` add the durable stores and the per-machine config to that list. Your definition trees, skill library, installed `packs/`, and provider account homes under `~/.rimz/accounts/` survive every mode. Your credentials are in the account homes, so clearing them is yours to do by hand. The preview names each declared account home that exists and gives the removal command. The full table of what goes and what stays is in the [maintenance reference](../reference/cli/maintenance.md#uninstall-rimz).
 
-Default-on [agent hibernation](./configuration.md#agent-hibernation) freezes provider processes and reclaims memory through delegated Linux cgroup controls where available. These scopes manage resources, not access: another process running as your user can write their freeze and reclaim controls. Hibernation does not add a security boundary to host or scoped isolation.
+Default-on [agent hibernation](./configuration.md#agent-hibernation) freezes provider processes and reclaims memory through delegated Linux cgroup controls where swap hibernation is available, and unloads long-idle providers in place across platforms while the exec wrapper holds the pane. Linux scopes manage resources, not access: another process running as your user can write their freeze and reclaim controls. Hibernation does not add a security boundary to host or scoped isolation.
 
 ## What can run a command
 

@@ -1899,6 +1899,7 @@ fn parse_set_value(path: &[String], raw: &str) -> Value {
         || matches!(path, [root, leaf] if root == "gc" && leaf == "tmp_floor_min")
         || matches!(path, [root, leaf] if root == "remote" && leaf == "paste_max")
         || matches!(path, [root, table, leaf] if root == "agents" && table == "subagents" && matches!(leaf.as_str(), "timeout" | "grace" | "linger"))
+        || matches!(path, [root, table, leaf] if root == "agents" && table == "hibernate" && leaf == "unload_after")
         || is_sidebar_theme_scheme_edit(path)
         || is_sidebar_glyph_string_edit(path)
     {
@@ -2002,6 +2003,15 @@ fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
         };
         if let Err(err) = crate::utils::time::parse_compact_duration(raw) {
             invalid_value!("{} {err}; use a duration such as 30m or 5m", path.join("."));
+        }
+    }
+    if matches!(path, [root, table, leaf] if root == "agents" && table == "hibernate" && leaf == "unload_after")
+    {
+        let Some(raw) = value.as_str() else {
+            invalid_value!("agents.hibernate.unload_after must be \"off\" or a duration string");
+        };
+        if let Err(err) = super::HibernateConfig::parse_unload_after(raw) {
+            invalid_value!("{err}");
         }
     }
     if matches!(path, [root, leaf] if root == "gc" && leaf == "tmp_floor_percent")

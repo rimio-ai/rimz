@@ -180,6 +180,9 @@ fn hibernate_reports_active_or_skipped() {
         let report = rimz::harness::hibernate::PreflightReport {
             enabled: true,
             skipped: skipped.clone(),
+            unload_after: "6h".into(),
+            unload_active: false,
+            unload_skipped: Some("off".into()),
             checks: Vec::new(),
         };
         let text = strip(|w| render_hibernate(w, &report, &mut Tally::default()));
@@ -194,6 +197,9 @@ fn hibernate_reports_active_or_skipped() {
     let report = rimz::harness::hibernate::PreflightReport {
         enabled: true,
         skipped: Some("swap is absent; add a swapfile".into()),
+        unload_after: "6h".into(),
+        unload_active: true,
+        unload_skipped: None,
         checks: vec![rimz::harness::hibernate::Check {
             name: "swap",
             summary: None,
@@ -210,6 +216,79 @@ fn hibernate_reports_active_or_skipped() {
         closing.contains("fix: repair the reported hibernation configuration"),
         "{closing}"
     );
+}
+
+#[test]
+fn hibernate_reports_unload_setting_beside_swap_capability() {
+    let both = rimz::harness::hibernate::PreflightReport {
+        enabled: true,
+        skipped: None,
+        unload_after: "6h".into(),
+        unload_active: true,
+        unload_skipped: None,
+        checks: Vec::new(),
+    };
+    let text = strip(|w| render_hibernate(w, &both, &mut Tally::default()));
+    assert!(text.contains("active") && text.contains("yes"), "{text}");
+    assert!(
+        text.contains("unload") && text.contains("after 6h"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&both).unwrap();
+    assert_eq!(json["unload_after"], "6h");
+    assert_eq!(json["unload_active"], true);
+    assert!(json.get("unload_skipped").is_none());
+
+    let swap_only = rimz::harness::hibernate::PreflightReport {
+        enabled: true,
+        skipped: None,
+        unload_after: "off".into(),
+        unload_active: false,
+        unload_skipped: Some("off".into()),
+        checks: Vec::new(),
+    };
+    let text = strip(|w| render_hibernate(w, &swap_only, &mut Tally::default()));
+    assert!(text.contains("yes (swap only)"), "{text}");
+    assert!(text.contains("unload") && text.contains("off"), "{text}");
+
+    let unload_only = rimz::harness::hibernate::PreflightReport {
+        enabled: true,
+        skipped: Some("Linux cgroup freezing is unavailable".into()),
+        unload_after: "6h".into(),
+        unload_active: true,
+        unload_skipped: None,
+        checks: Vec::new(),
+    };
+    let text = strip(|w| render_hibernate(w, &unload_only, &mut Tally::default()));
+    assert!(
+        text.contains("unload only (swap skipped: Linux cgroup freezing is unavailable)"),
+        "{text}"
+    );
+    assert!(text.contains("after 6h"), "{text}");
+
+    let bad_unload = rimz::harness::hibernate::PreflightReport {
+        enabled: true,
+        skipped: None,
+        unload_after: "31d".into(),
+        unload_active: false,
+        unload_skipped: Some("invalid agents.hibernate.unload_after `31d`".into()),
+        checks: vec![rimz::harness::hibernate::Check {
+            name: "unload_after",
+            status: rimz::harness::hibernate::CheckStatus::Error,
+            detail: "invalid agents.hibernate.unload_after `31d`".into(),
+            summary: None,
+            fix: None,
+        }],
+    };
+    let mut tally = Tally::default();
+    let text = strip(|w| render_hibernate(w, &bad_unload, &mut tally));
+    assert!(text.contains("yes (swap only)"), "{text}");
+    assert!(text.contains("skipped: invalid unload_after"), "{text}");
+    assert!(
+        text.contains("invalid agents.hibernate.unload_after `31d`"),
+        "{text}"
+    );
+    assert_eq!(tally.alarms.len(), 1);
 }
 
 fn terminal_fixture() -> Terminal {
@@ -829,6 +908,9 @@ fn report_fixture() -> DoctorReport {
         hibernate: rimz::harness::hibernate::PreflightReport {
             enabled: false,
             skipped: Some("disabled".into()),
+            unload_after: "6h".into(),
+            unload_active: false,
+            unload_skipped: Some("disabled".into()),
             checks: Vec::new(),
         },
         folder_trust: None,
@@ -3580,6 +3662,9 @@ fn hibernate_uses_the_producers_structured_fix() {
     let report = rimz::harness::hibernate::PreflightReport {
         enabled: true,
         skipped: Some("cgroup.freeze is absent; enable delegation".into()),
+        unload_after: "6h".into(),
+        unload_active: true,
+        unload_skipped: None,
         checks: vec![rimz::harness::hibernate::Check {
             name: "cgroup.freeze",
             status: rimz::harness::hibernate::CheckStatus::Warning,
@@ -3756,6 +3841,9 @@ fn semicolons_in_probe_errors_are_not_remedies() {
     let report = rimz::harness::hibernate::PreflightReport {
         enabled: true,
         skipped: Some(error.into()),
+        unload_after: "6h".into(),
+        unload_active: false,
+        unload_skipped: Some("off".into()),
         checks: vec![rimz::harness::hibernate::Check {
             name: "swap",
             status: rimz::harness::hibernate::CheckStatus::Warning,

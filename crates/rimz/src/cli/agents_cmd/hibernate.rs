@@ -190,9 +190,14 @@ pub(super) fn run(request: HibernateHelperRequest) -> Result<()> {
     let snapshot = reader
         .read(ctx.store.paths())
         .context("reading hibernation snapshot")?;
-    hibernate::run_request(&ctx.store, &snapshot, &request, &config, || {
-        reader.read(ctx.store.paths())
-    })
+    hibernate::run_request(
+        &ctx.store,
+        &ctx.workspace.project_root,
+        &snapshot,
+        &request,
+        &config,
+        || reader.read(ctx.store.paths()),
+    )
     .context("hibernating idle agent")
 }
 

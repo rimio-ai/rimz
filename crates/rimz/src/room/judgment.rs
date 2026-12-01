@@ -149,13 +149,20 @@ fn judge_with_config_root(
     if let Err(error) = machine.agents.subagents.linger() {
         warn("agents.subagents.linger".into(), error.to_string());
     }
-    if let Err(error) = machine.agents.hibernate.schedule() {
+    let swap_schedule_err = machine.agents.hibernate.swap_schedule().err();
+    if let Some(error) = &swap_schedule_err {
         warn("agents.hibernate".into(), error.to_string());
-    } else if let Some(message) = hibernate_notice(
-        &machine.agents.hibernate,
-        hibernation,
-        cfg!(target_os = "linux"),
-    ) {
+    }
+    if let Err(error) = machine.agents.hibernate.unload_after() {
+        warn("agents.hibernate.unload_after".into(), error.to_string());
+    }
+    if swap_schedule_err.is_none()
+        && let Some(message) = hibernate_notice(
+            &machine.agents.hibernate,
+            hibernation,
+            cfg!(target_os = "linux"),
+        )
+    {
         warn("agents.hibernate".into(), message);
     }
     if let Err(error) = crate::sandbox::preflight(machine.agents.isolation) {
@@ -474,9 +481,21 @@ fn hibernate_notice(
     if !linux || !config.explicit() || admission.available {
         return None;
     }
-    admission.reason.as_ref().map(|reason| {
-        format!("agents.hibernate.enabled is set but hibernation is skipped: {reason}")
-    })
+    let reason = admission.reason.as_ref()?;
+    if admission.unload_available {
+        Some(format!(
+            "agents.hibernate.enabled is set, but swap hibernation is skipped ({reason}); automatic unloading still applies after {}",
+            config.unload_after.trim()
+        ))
+    } else if config.unload_after().ok() == Some(None) {
+        Some(format!(
+            "agents.hibernate.enabled is set, but swap hibernation is skipped ({reason}) and automatic unloading is off"
+        ))
+    } else {
+        Some(format!(
+            "agents.hibernate.enabled is set but hibernation is skipped: {reason}"
+        ))
+    }
 }
 
 #[cfg(test)]

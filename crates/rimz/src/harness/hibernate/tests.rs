@@ -2,10 +2,17 @@ use super::*;
 
 #[test]
 fn schedule_blockers_offer_the_built_in_defaults() {
-    for (after, deep_after) in [("invalid", "120m"), ("30m", "25h"), ("3h", "1h")] {
+    for (after, deep_after, unload_after) in [
+        ("invalid", "120m", "6h"),
+        ("30m", "25h", "6h"),
+        ("3h", "1h", "6h"),
+        ("30m", "120m", "31d"),
+        ("30m", "120m", "bad"),
+    ] {
         let config = HibernateConfig {
             after: after.into(),
             deep_after: deep_after.into(),
+            unload_after: unload_after.into(),
             ..Default::default()
         };
         let blocker = crate::blocker::Blocker::from(config.schedule().unwrap_err());
@@ -13,6 +20,7 @@ fn schedule_blockers_offer_the_built_in_defaults() {
         for (key, value) in [
             ("after", defaults.after),
             ("deep_after", defaults.deep_after),
+            ("unload_after", defaults.unload_after),
         ] {
             let command = format!("rimz config set agents.hibernate.{key} {value}");
             assert!(
@@ -716,7 +724,6 @@ fn open_runs_hold_only_until_terminal() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
     let (_dir, store, agent, _policy, _scope) = decision_fixture();
     let paths = store.paths();
@@ -779,6 +786,8 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
         &Admission {
             available: true,
             reason: None,
+            unload_available: true,
+            unload_reason: None,
         },
     )
     .unwrap();
@@ -917,7 +926,6 @@ fn decision_does_not_refreeze_a_recorded_session() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn producer_repairs_lost_focus_events_and_focus_during_freeze() {
     for raw in ["tmux:%3", "zellij:terminal_3"] {
         let (_dir, store, agent, _policy, scope) = decision_fixture();
@@ -1127,13 +1135,12 @@ fn hibernation_entry_joins_only_open_agents_of_the_same_kind_and_session() {
     );
 }
 
-#[cfg(target_os = "linux")]
 struct FakeHost {
     root: tempfile::TempDir,
     missing: Option<&'static str>,
+    linux: bool,
 }
 
-#[cfg(target_os = "linux")]
 impl FakeHost {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -1147,12 +1154,15 @@ impl FakeHost {
         Self {
             root,
             missing: None,
+            linux: true,
         }
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Host for FakeHost {
+    fn is_linux(&self) -> bool {
+        self.linux
+    }
     fn systemd_run(&self) -> bool {
         self.missing != Some("systemd-run")
     }
@@ -1182,7 +1192,6 @@ impl Host for FakeHost {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn preflight_checks_each_precondition_and_ends_errors_with_fixes() {
     let config = HibernateConfig {
         enabled: Some(true),
@@ -1290,7 +1299,6 @@ fn disabled_preflight_does_not_probe() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn admission_publishes_unavailable_for_a_bad_schedule() {
     let (_dir, store, _, _, _) = decision_fixture();
     let runtime = store.runtime_paths();
@@ -1702,6 +1710,853 @@ fn unload_eligibility_enforces_every_choice_8_hold_and_resumability_refusal() {
     assert_eq!(check(&other, &config, false, &pane), Hold::SupervisedRun);
 }
 
+#[test]
+fn admission_separates_swap_capability_from_unload_availability_across_host_classes() {
+    // Linux with swap: both swap and unload active by default.
+    let linux_swap = FakeHost::new();
+    let defaults = HibernateConfig::default();
+    let admitted = admit_with(&defaults, &linux_swap).unwrap();
+    assert!(admitted.available);
+    assert_eq!(admitted.reason, None);
+    assert!(admitted.unload_available);
+    assert_eq!(admitted.unload_reason, None);
+
+    // unload_after = "off" disables automatic unload without disabling swap.
+    let unload_off = HibernateConfig {
+        unload_after: "off".into(),
+        ..Default::default()
+    };
+    let admitted = admit_with(&unload_off, &linux_swap).unwrap();
+    assert!(admitted.available);
+    assert!(!admitted.unload_available);
+    assert_eq!(admitted.unload_reason.as_deref(), Some("off"));
+
+    // Invalid unload_after skips unloading with a doctor error check without disabling swap.
+    let bad_unload = HibernateConfig {
+        unload_after: "31d".into(),
+        ..Default::default()
+    };
+    let admitted = admit_with(&bad_unload, &linux_swap).unwrap();
+    assert!(admitted.available);
+    assert!(!admitted.unload_available);
+    assert!(
+        admitted
+            .unload_reason
+            .as_deref()
+            .unwrap()
+            .contains("agents.hibernate.unload_after")
+    );
+    let report = inspect_with(&bad_unload, &linux_swap);
+    assert_eq!(report.skipped, None);
+    assert!(!report.unload_active);
+    assert!(report.checks.iter().any(|check| {
+        check.name == "unload_after" && matches!(check.status, CheckStatus::Error)
+    }));
+
+    // enabled = false switches off both swap and unloading on every host.
+    let disabled = HibernateConfig {
+        enabled: Some(false),
+        ..Default::default()
+    };
+    let admitted = admit_with(&disabled, &linux_swap).unwrap();
+    assert!(!admitted.available);
+    assert!(!admitted.unload_available);
+    assert_eq!(admitted.reason.as_deref(), Some("disabled"));
+    assert_eq!(admitted.unload_reason.as_deref(), Some("disabled"));
+
+    // Swapless Linux: swap unavailable, unload available.
+    let mut swapless = FakeHost::new();
+    swapless.missing = Some("swap");
+    let admitted = admit_with(&defaults, &swapless).unwrap();
+    assert!(!admitted.available);
+    assert!(admitted.unload_available);
+    assert_eq!(admitted.unload_reason, None);
+    let admitted = admit_with(&unload_off, &swapless).unwrap();
+    assert!(!admitted.available);
+    assert!(!admitted.unload_available);
+
+    // Off Linux: swap unavailable without Linux probes, unload available.
+    let mut off_linux = FakeHost::new();
+    off_linux.linux = false;
+    let report = inspect_with(&defaults, &off_linux);
+    assert!(report.checks.is_empty());
+    assert_eq!(
+        report.skipped.as_deref(),
+        Some("Linux cgroup freezing is unavailable")
+    );
+    assert!(report.unload_active);
+    assert_eq!(report.unload_skipped, None);
+    let admitted = admit_with(&defaults, &off_linux).unwrap();
+    assert!(!admitted.available);
+    assert!(admitted.unload_available);
+    let admitted = admit_with(&unload_off, &off_linux).unwrap();
+    assert!(!admitted.available);
+    assert!(!admitted.unload_available);
+    let admitted = admit_with(&disabled, &off_linux).unwrap();
+    assert!(!admitted.available);
+    assert!(!admitted.unload_available);
+}
+
+#[test]
+fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
+    let (_dir, store, agent, _policy, _scope) = decision_fixture();
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    let pane: PaneId = "tmux:%3".parse().unwrap();
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.after = "30m".into();
+    config.agents.hibernate.deep_after = "120m".into();
+    config.agents.hibernate.unload_after = "6h".into();
+    let policy = Policy::new(&config, &SeatPolicy::default()).unwrap();
+
+    let t = |secs: i64| jiff::Timestamp::from_second(1_000 + secs).unwrap();
+    let swap_entry = |step: u32| crate::store::hibernate::Entry {
+        kind: agent.kind.clone(),
+        agent_id: agent.agent_id.clone(),
+        pane_id: pane.clone(),
+        scope: PathBuf::new(),
+        provider_pid: 42,
+        frozen_at: t(1_800),
+        anon_at_freeze: 600,
+        step,
+        wake_error: None,
+        reclaimed_bytes: 300,
+        stage: crate::store::hibernate::Stage::Swap,
+        unloaded_at: None,
+        wrapper_pid: None,
+        wrapper_start: None,
+    };
+
+    // 1. Linux with swap: freeze at 30m, deepen to 120m, thaw+unload at 6h.
+    let linux_swap = Admission {
+        available: true,
+        reason: None,
+        unload_available: true,
+        unload_reason: None,
+    };
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            None,
+            &pane,
+            false,
+            &policy,
+            &linux_swap,
+            runtime,
+            t(1_799)
+        ),
+        None
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            None,
+            &pane,
+            false,
+            &policy,
+            &linux_swap,
+            runtime,
+            t(1_800)
+        ),
+        Some(ProducerAction::Freeze)
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            Some(&swap_entry(0)),
+            &pane,
+            false,
+            &policy,
+            &linux_swap,
+            runtime,
+            t(3_600),
+        ),
+        Some(ProducerAction::Deepen { step: 1 })
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            Some(&swap_entry(3)),
+            &pane,
+            false,
+            &policy,
+            &linux_swap,
+            runtime,
+            t(21_599),
+        ),
+        None
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            Some(&swap_entry(3)),
+            &pane,
+            false,
+            &policy,
+            &linux_swap,
+            runtime,
+            t(21_600),
+        ),
+        Some(ProducerAction::Unload)
+    );
+    // Deepest due stage wins even without a prior swap entry.
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            None,
+            &pane,
+            false,
+            &policy,
+            &linux_swap,
+            runtime,
+            t(21_600)
+        ),
+        Some(ProducerAction::Unload)
+    );
+
+    // unload_after < after unloads directly without freezing first.
+    let mut unload_first = config.clone();
+    unload_first.agents.hibernate.unload_after = "10m".into();
+    let unload_first_policy = Policy::new(&unload_first, &SeatPolicy::default()).unwrap();
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            None,
+            &pane,
+            false,
+            &unload_first_policy,
+            &linux_swap,
+            runtime,
+            t(600),
+        ),
+        Some(ProducerAction::Unload)
+    );
+
+    // unload_after = "off" keeps swap freezing/deepening and never unloads.
+    let mut off_cfg = config.clone();
+    off_cfg.agents.hibernate.unload_after = "off".into();
+    let off_policy = Policy::new(&off_cfg, &SeatPolicy::default()).unwrap();
+    let swap_only = Admission {
+        available: true,
+        reason: None,
+        unload_available: false,
+        unload_reason: Some("off".into()),
+    };
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            None,
+            &pane,
+            false,
+            &off_policy,
+            &swap_only,
+            runtime,
+            t(21_600)
+        ),
+        Some(ProducerAction::Freeze)
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            Some(&swap_entry(3)),
+            &pane,
+            false,
+            &off_policy,
+            &swap_only,
+            runtime,
+            t(21_600),
+        ),
+        None
+    );
+
+    // 2 & 3. Swapless Linux and off-Linux: never freeze; unload at unload_after.
+    for reason in ["swap is absent", "Linux cgroup freezing is unavailable"] {
+        let unload_only = Admission {
+            available: false,
+            reason: Some(reason.into()),
+            unload_available: true,
+            unload_reason: None,
+        };
+        assert_eq!(
+            plan_agent_action(
+                &agent,
+                None,
+                &pane,
+                false,
+                &policy,
+                &unload_only,
+                runtime,
+                t(1_800)
+            ),
+            None,
+            "{reason}: must not freeze at after"
+        );
+        assert_eq!(
+            plan_agent_action(
+                &agent,
+                None,
+                &pane,
+                false,
+                &policy,
+                &unload_only,
+                runtime,
+                t(21_599)
+            ),
+            None,
+            "{reason}: must wait for unload_after"
+        );
+        assert_eq!(
+            plan_agent_action(
+                &agent,
+                None,
+                &pane,
+                false,
+                &policy,
+                &unload_only,
+                runtime,
+                t(21_600)
+            ),
+            Some(ProducerAction::Unload),
+            "{reason}: must unload at unload_after"
+        );
+    }
+
+    // Already-unloaded entry and active UnloadWakePending marker are skipped.
+    let mut unloaded_entry = swap_entry(0);
+    unloaded_entry.stage = crate::store::hibernate::Stage::Unloaded;
+    unloaded_entry.unloaded_at = Some(t(21_600));
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            Some(&unloaded_entry),
+            &pane,
+            false,
+            &policy,
+            &linux_swap,
+            runtime,
+            t(25_000),
+        ),
+        None
+    );
+    record_unload_wake_pending(
+        runtime,
+        &pane,
+        &agent.kind,
+        &agent.agent_id,
+        Some(std::process::id()),
+        crate::proc::process_start_token(std::process::id()),
+    );
+    assert_eq!(
+        plan_agent_action(
+            &agent,
+            None,
+            &pane,
+            false,
+            &policy,
+            &linux_swap,
+            runtime,
+            jiff::Timestamp::now(),
+        ),
+        None,
+        "resuming pane must not be treated as resting and due again"
+    );
+    clear_unload_wake_pending(runtime, &pane);
+
+    // End-to-end producer loop spawns and paces on swapless/off-Linux admission, and respects enabled = false.
+    let unload_only = Admission {
+        available: false,
+        reason: Some("Linux cgroup freezing is unavailable".into()),
+        unload_available: true,
+        unload_reason: None,
+    };
+    unload_only.publish(runtime).unwrap();
+    let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        paths.workspace_id.clone(),
+        vec![agent.clone()],
+        t(21_600),
+    );
+    std::sync::Arc::make_mut(&mut snapshot.agent_panes).push(crate::store::snapshot::PaneAgent {
+        checkout: None,
+        root_lane: false,
+        lane: None,
+        kind: agent.kind.clone(),
+        kind_ordinal: None,
+        name: None,
+        name_explicit: false,
+        profile: None,
+        role: None,
+        channel: None,
+        agent_id: Some(agent.agent_id.clone()),
+        pane_id: pane.clone(),
+        pane_pid: Some(42),
+        worktree_path: None,
+        worktree_branch: None,
+    });
+    let spawned = |snap: &crate::store::snapshot::SidebarSnapshot, cfg: &MachineConfig| {
+        let mut requests = Vec::new();
+        hibernate_idle_agents_with(
+            snap,
+            paths,
+            runtime,
+            cfg,
+            &SeatPolicy::default(),
+            |request| {
+                requests.push(request.clone());
+                true
+            },
+            |_| {},
+        );
+        requests
+    };
+    let mut disabled = config.clone();
+    disabled.agents.hibernate.enabled = Some(false);
+    assert!(spawned(&snapshot, &disabled).is_empty());
+    assert_eq!(spawned(&snapshot, &config).len(), 1);
+    assert!(
+        spawned(&snapshot, &config).is_empty(),
+        "automatic unload shares spawn pacing"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
+    use crate::harness::assist_log::Assist;
+    use crate::store::hibernate::{Entry, Stage};
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = WorkspaceId::from_project_root(&project);
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths.clone(), runtime.clone()).unwrap();
+    let pane: PaneId = "tmux:%7".parse().unwrap();
+    let transcript = dir.path().join("session.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let sock = UnixDatagram::bind(&sock_path).unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+
+    let admission = Admission {
+        available: false,
+        reason: Some("Linux cgroup freezing is unavailable".into()),
+        unload_available: true,
+        unload_reason: None,
+    };
+    admission.publish(&runtime).unwrap();
+
+    let now = jiff::Timestamp::now();
+    let rested_recent = now - std::time::Duration::from_secs(60);
+    let rested_long = now - std::time::Duration::from_secs(7 * 3600);
+
+    let make_agent = |rested: jiff::Timestamp| {
+        let mut agent = AgentState::seed(
+            AgentKind::new_unchecked("claude"),
+            "native-auto-unload".into(),
+            crate::agents::AgentStatus::Idle,
+            rested,
+        );
+        agent.turn_ended_at = Some(rested);
+        agent.worktree_path = Some(project.display().to_string());
+        agent.transcript_path = Some(transcript.display().to_string());
+        agent
+    };
+    let make_snapshot = |agent: &AgentState| {
+        let mut snap = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+            id.clone(),
+            vec![agent.clone()],
+            now,
+        );
+        snap.project_root = Some(project.clone());
+        std::sync::Arc::make_mut(&mut snap.agent_panes).push(crate::store::snapshot::PaneAgent {
+            checkout: None,
+            root_lane: false,
+            lane: None,
+            kind: agent.kind.clone(),
+            kind_ordinal: None,
+            name: None,
+            name_explicit: false,
+            profile: None,
+            role: None,
+            channel: None,
+            agent_id: Some(agent.agent_id.clone()),
+            pane_id: pane.clone(),
+            pane_pid: Some(std::process::id()),
+            worktree_path: None,
+            worktree_branch: None,
+        });
+        snap
+    };
+
+    let request = HibernateHelperRequest {
+        workspace_id: id.clone(),
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "native-auto-unload".into(),
+        pane_id: pane.clone(),
+        label: "@coder".into(),
+        root_pid: std::process::id(),
+        idle_secs: 7 * 3600,
+    };
+
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.after = "1m".into();
+    config.agents.hibernate.deep_after = "2m".into();
+    config.agents.hibernate.unload_after = "6h".into();
+
+    // Too recent for unload_after (even though past `after`): does not unload or append assist.
+    let recent_agent = make_agent(rested_recent);
+    let recent_snap = make_snapshot(&recent_agent);
+    let mut assists = Vec::new();
+    execute::run_request_with(
+        &store,
+        Some(&project),
+        &recent_snap,
+        &request,
+        &config,
+        || Ok(recent_snap.clone()),
+        |record| assists.push(record),
+    )
+    .unwrap();
+    assert!(assists.is_empty());
+    assert!(crate::store::hibernate::read(&paths).is_empty());
+
+    // unload_after = "off" blocks automatic unload, while manual --unload still runs.
+    let mut off_cfg = config.clone();
+    off_cfg.agents.hibernate.unload_after = "off".into();
+    let due_agent = make_agent(rested_long);
+    let due_snap = make_snapshot(&due_agent);
+    execute::run_request_with(
+        &store,
+        Some(&project),
+        &due_snap,
+        &request,
+        &off_cfg,
+        || Ok(due_snap.clone()),
+        |record| assists.push(record),
+    )
+    .unwrap();
+    assert!(assists.is_empty());
+    assert!(crate::store::hibernate::read(&paths).is_empty());
+
+    // Seed a prior swap entry with 4096 bytes reclaimed so we verify delta reporting on transition.
+    crate::store::hibernate::record(
+        &paths,
+        Entry {
+            kind: due_agent.kind.clone(),
+            agent_id: due_agent.agent_id.clone(),
+            pane_id: pane.clone(),
+            scope: PathBuf::new(),
+            provider_pid: std::process::id(),
+            frozen_at: rested_long,
+            anon_at_freeze: 8192,
+            step: 3,
+            wake_error: None,
+            reclaimed_bytes: 4096,
+            stage: Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+
+    let responder_paths = paths.clone();
+    let responder = std::thread::spawn(move || {
+        let mut buf = [0u8; 4];
+        let (len, _) = sock.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..len], b"u");
+        let mut entry = crate::store::hibernate::read(&responder_paths)
+            .into_iter()
+            .next()
+            .expect("unloading entry present");
+        assert_eq!(entry.stage(), Stage::Unloading);
+        entry.stage = Stage::Unloaded;
+        entry.unloaded_at = Some(jiff::Timestamp::now());
+        entry.reclaimed_bytes = entry.reclaimed_bytes.saturating_add(8192);
+        entry.wrapper_pid = Some(std::process::id());
+        crate::store::hibernate::record(&responder_paths, entry).unwrap();
+    });
+
+    execute::run_request_with(
+        &store,
+        Some(&project),
+        &due_snap,
+        &request,
+        &config,
+        || Ok(due_snap.clone()),
+        |record| assists.push(record),
+    )
+    .unwrap();
+    responder.join().unwrap();
+
+    let entries = crate::store::hibernate::read(&paths);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].stage(), Stage::Unloaded);
+    assert_eq!(entries[0].reclaimed_bytes, 4096 + 8192);
+
+    assert_eq!(assists.len(), 1, "{assists:?}");
+    match &assists[0].assist {
+        Assist::Hibernate {
+            frozen,
+            unloaded,
+            reclaimed_bytes,
+            hold,
+            error,
+            ..
+        } => {
+            assert!(!frozen);
+            assert!(*unloaded);
+            assert_eq!(*reclaimed_bytes, Some(8192));
+            assert_eq!(*hold, None);
+            assert_eq!(*error, None);
+        }
+        other => panic!("expected Assist::Hibernate, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuses_without_root() {
+    use crate::store::hibernate::Stage;
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    let linked_worktree = dir.path().join("linked-worktree");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::write(
+        home.join("agents/claude.md"),
+        "---\ndescription: claude base\ntools: [Read]\n---\nclaude house.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join(".rimz")).unwrap();
+    std::fs::create_dir_all(&linked_worktree).unwrap();
+    std::fs::write(
+        project.join(".rimz/config.toml"),
+        "[profiles.warm]\ndescription = \"Warm\"\nagent = \"claude\"\nkeep-warm = \"2h\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::trust::grant(&project)
+            .expect("grant trust on room project root")
+            .state,
+        crate::trust::TrustState::Trusted
+    );
+
+    let id = WorkspaceId::from_project_root(&project);
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths.clone(), runtime.clone()).unwrap();
+    let resolved = crate::workspace::ResolvedWorkspace {
+        workspace_id: id.clone(),
+        session_name: "rimz-linked-wt".into(),
+        project_root: project.clone(),
+        cwd_project_root: None,
+        worktree_root: project.clone(),
+        worktree_branch: None,
+        root_class: crate::workspace::RootClass::Repo,
+        mux_hint: None,
+    };
+    crate::workspace::record::write(
+        &paths,
+        &crate::workspace::record::WorkspaceRecord::from_resolved(&resolved),
+    )
+    .unwrap();
+
+    let pane: PaneId = "tmux:%9".parse().unwrap();
+    let transcript = dir.path().join("session.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let sock = UnixDatagram::bind(&sock_path).unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_millis(300)))
+        .unwrap();
+
+    Admission {
+        available: false,
+        reason: Some("no swap".into()),
+        unload_available: true,
+        unload_reason: None,
+    }
+    .publish(&runtime)
+    .unwrap();
+
+    let now = jiff::Timestamp::now();
+    // 3m idle: past unload_after (2m), yet within Claude's 5m prompt cache TTL so
+    // keep-warm ("2h") actively holds while the cache can stay warm.
+    let rested = now - std::time::Duration::from_secs(180);
+    let mut agent = AgentState::seed(
+        AgentKind::new_unchecked("claude"),
+        "native-warm-wt".into(),
+        crate::agents::AgentStatus::Idle,
+        rested,
+    );
+    agent.turn_started_at = Some(rested);
+    agent.turn_ended_at = Some(rested);
+    agent.profile = Some("warm".into());
+    agent.worktree_path = Some(linked_worktree.display().to_string());
+    agent.transcript_path = Some(transcript.display().to_string());
+
+    let mut snap = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        id.clone(),
+        vec![agent.clone()],
+        now,
+    );
+    // Deliberately leave snapshot.project_root absent so run_request_with must
+    // resolve the room's project root from the workspace record, never from
+    // agent.worktree_path (which is a linked worktree and reads as untrusted).
+    snap.project_root = None;
+    std::sync::Arc::make_mut(&mut snap.agent_panes).push(crate::store::snapshot::PaneAgent {
+        checkout: None,
+        root_lane: false,
+        lane: None,
+        kind: agent.kind.clone(),
+        kind_ordinal: None,
+        name: None,
+        name_explicit: false,
+        profile: agent.profile.clone(),
+        role: None,
+        channel: None,
+        agent_id: Some(agent.agent_id.clone()),
+        pane_id: pane.clone(),
+        pane_pid: Some(std::process::id()),
+        worktree_path: Some(linked_worktree.display().to_string()),
+        worktree_branch: None,
+    });
+
+    let request = HibernateHelperRequest {
+        workspace_id: id.clone(),
+        kind: agent.kind.clone(),
+        agent_id: agent.agent_id.clone(),
+        pane_id: pane.clone(),
+        label: "@warm".into(),
+        root_pid: std::process::id(),
+        idle_secs: 600,
+    };
+
+    let mut config =
+        MachineConfig::parse_text(&home.join("config.toml"), "", &home).expect("parse machine cfg");
+    config.agents.hibernate.after = "1m".into();
+    config.agents.hibernate.deep_after = "2m".into();
+    config.agents.hibernate.unload_after = "2m".into();
+
+    // Sanity check: the trusted room project root holds the agent via keep-warm,
+    // while the linked worktree path does not.
+    let loaded_err = crate::config::effective::load(&config, &project).err();
+    let room_seat = SeatPolicy::load(&config, Some(&project));
+    assert!(
+        room_seat.holding(&agent, &config.harness, now).is_some(),
+        "trusted room project root must load keep-warm for @warm (err={loaded_err:?}, horizon={:?}, ttl={:?}, cold={:?})",
+        room_seat.horizon(&agent, &config.harness),
+        config.harness.ping_lifetime(&agent),
+        config.harness.cache_cold_at(&agent),
+    );
+    assert!(
+        SeatPolicy::load(&config, Some(&linked_worktree))
+            .holding(&agent, &config.harness, now)
+            .is_none(),
+        "linked worktree must not carry the room's trusted keep-warm profile"
+    );
+
+    let responder_paths = paths.clone();
+    let responder = std::thread::spawn(move || {
+        let mut buf = [0u8; 4];
+        if let Ok((len, _)) = sock.recv_from(&mut buf)
+            && &buf[..len] == b"u"
+            && let Some(mut entry) = crate::store::hibernate::read(&responder_paths)
+                .into_iter()
+                .next()
+        {
+            entry.stage = Stage::Unloaded;
+            entry.unloaded_at = Some(jiff::Timestamp::now());
+            entry.wrapper_pid = Some(std::process::id());
+            let _ = crate::store::hibernate::record(&responder_paths, entry);
+        }
+    });
+
+    let mut assists = Vec::new();
+    execute::run_request_with(
+        &store,
+        None,
+        &snap,
+        &request,
+        &config,
+        || Ok(snap.clone()),
+        |record| assists.push(record),
+    )
+    .unwrap();
+    responder.join().unwrap();
+
+    assert!(
+        crate::store::hibernate::read(&paths).is_empty(),
+        "trusted room project root's keep-warm policy must hold automatic unload for a linked-worktree agent"
+    );
+    assert!(assists.is_empty());
+
+    // Without any workspace record (no room root), run_request_with refuses rather
+    // than falling back to agent.worktree_path or an empty path.
+    std::fs::remove_file(&paths.workspace_record).unwrap();
+    let mut no_warm_agent = agent.clone();
+    no_warm_agent.profile = None;
+    let mut no_warm_snap = snap.clone();
+    std::sync::Arc::make_mut(&mut no_warm_snap.agents)[0] = no_warm_agent;
+
+    let sock2 = UnixDatagram::bind(&sock_path).ok();
+    if let Some(sock2) = sock2 {
+        sock2
+            .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+            .unwrap();
+        let responder_paths = paths.clone();
+        let responder2 = std::thread::spawn(move || {
+            let mut buf = [0u8; 4];
+            if let Ok((len, _)) = sock2.recv_from(&mut buf)
+                && &buf[..len] == b"u"
+                && let Some(mut entry) = crate::store::hibernate::read(&responder_paths)
+                    .into_iter()
+                    .next()
+            {
+                entry.stage = Stage::Unloaded;
+                entry.unloaded_at = Some(jiff::Timestamp::now());
+                entry.wrapper_pid = Some(std::process::id());
+                let _ = crate::store::hibernate::record(&responder_paths, entry);
+            }
+        });
+        execute::run_request_with(
+            &store,
+            None,
+            &no_warm_snap,
+            &request,
+            &config,
+            || Ok(no_warm_snap.clone()),
+            |record| assists.push(record),
+        )
+        .unwrap();
+        responder2.join().unwrap();
+    } else {
+        execute::run_request_with(
+            &store,
+            None,
+            &no_warm_snap,
+            &request,
+            &config,
+            || Ok(no_warm_snap.clone()),
+            |record| assists.push(record),
+        )
+        .unwrap();
+    }
+    assert!(
+        crate::store::hibernate::read(&paths).is_empty(),
+        "run_request_with must refuse when no room project root is available"
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn unload_resume_preflight_uses_relaunch_login_remediation_text() {
     use std::os::unix::net::UnixDatagram;

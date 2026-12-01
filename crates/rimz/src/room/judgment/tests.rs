@@ -522,11 +522,30 @@ fn hibernate_notice_only_for_explicit_unavailable_capability() {
     let mut admission = crate::harness::hibernate::Admission {
         available: false,
         reason: Some("no swap".into()),
+        unload_available: true,
+        unload_reason: None,
     };
     assert_eq!(hibernate_notice(&config, &admission, true), None);
     config.enabled = Some(false);
     assert_eq!(hibernate_notice(&config, &admission, true), None);
     config.enabled = Some(true);
+    assert_eq!(
+        hibernate_notice(&config, &admission, true).as_deref(),
+        Some(
+            "agents.hibernate.enabled is set, but swap hibernation is skipped (no swap); automatic unloading still applies after 6h"
+        )
+    );
+    config.unload_after = "off".into();
+    admission.unload_available = false;
+    admission.unload_reason = Some("off".into());
+    assert_eq!(
+        hibernate_notice(&config, &admission, true).as_deref(),
+        Some(
+            "agents.hibernate.enabled is set, but swap hibernation is skipped (no swap) and automatic unloading is off"
+        )
+    );
+    config.unload_after = "6h".into();
+    admission.unload_reason = Some("admission unavailable".into());
     assert_eq!(
         hibernate_notice(&config, &admission, true).as_deref(),
         Some("agents.hibernate.enabled is set but hibernation is skipped: no swap")
@@ -536,6 +555,34 @@ fn hibernate_notice_only_for_explicit_unavailable_capability() {
     admission.available = true;
     admission.reason = None;
     assert_eq!(hibernate_notice(&config, &admission, true), None);
+}
+
+#[test]
+fn judgment_warns_on_invalid_unload_after_without_failing_room() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
+    let mut machine = MachineConfig::default();
+    machine.agents.hibernate.unload_after = "31d".to_owned();
+    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let warning = judgment
+        .skipped
+        .iter()
+        .find(|entry| entry.setting == "agents.hibernate.unload_after")
+        .expect("invalid unload_after must warn at room entry");
+    assert!(
+        warning.message.contains("agents.hibernate.unload_after"),
+        "{}",
+        warning.message
+    );
+    assert!(
+        !judgment
+            .skipped
+            .iter()
+            .any(|entry| entry.setting == "agents.hibernate"),
+        "invalid unload_after alone must not report a swap schedule error: {:?}",
+        judgment.skipped
+    );
 }
 
 #[test]

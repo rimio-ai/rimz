@@ -684,6 +684,7 @@ fn validates_config_key_read_and_write_surfaces() {
         "agents.subagents.timeout",
         "agents.subagents.grace",
         "agents.subagents.linger",
+        "agents.hibernate.unload_after",
     ] {
         validate_set_key(&test_files(), &parse_key(key).unwrap())
             .unwrap_or_else(|err| panic!("{key}: {err}"));
@@ -3000,6 +3001,52 @@ fn subagent_duration_keys_parse_bare_numbers_as_strings_and_validate() {
     );
     assert!(editor.set("agents.subagents.linger", "30s").is_err());
     assert!(editor.set("agents.subagents.linger", "10").is_err());
+}
+
+#[test]
+fn hibernate_unload_after_parses_bare_numbers_as_strings_and_validates() {
+    let key = parse_key("agents.hibernate.unload_after").unwrap();
+    assert_eq!(
+        parse_set_value(&key, "10").as_str(),
+        Some("10"),
+        "agents.hibernate.unload_after must keep bare numbers as strings"
+    );
+    for bad in ["10", "31d", "soon", ""] {
+        let err = validate_set_value(&key, &parse_set_value(&key, bad))
+            .expect_err(bad)
+            .to_string();
+        assert!(
+            err.contains("agents.hibernate.unload_after"),
+            "{bad}: {err}"
+        );
+    }
+    for good in ["off", "0s", "10m", "6h", "30d"] {
+        validate_set_value(&key, &parse_set_value(&key, good)).expect(good);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("definitions"),
+    ));
+    editor.set("agents.hibernate.unload_after", "12h").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.hibernate.unload_after"))
+            .unwrap()
+            .as_str(),
+        Some("12h")
+    );
+    editor.set("agents.hibernate.unload_after", "off").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.hibernate.unload_after"))
+            .unwrap()
+            .as_str(),
+        Some("off")
+    );
+    assert!(editor.set("agents.hibernate.unload_after", "31d").is_err());
+    assert!(editor.set("agents.hibernate.unload_after", "10").is_err());
 }
 
 #[test]

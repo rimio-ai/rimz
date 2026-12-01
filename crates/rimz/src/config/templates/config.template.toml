@@ -283,9 +283,10 @@ pane_border_status = "top"           # "top" (default), "bottom", "off", or "inh
 # linger = "10m"                       # idle grace after a finished child's report is queued before its pane closes; at least "1m"
 
 # [agents.hibernate]
-## enabled = true                      # default on; skips where systemd, Linux controls or swap are unavailable
-# after = "30m"                        # grace before freezing and reclaiming half the anonymous memory
-# deep_after = "120m"                  # zero resident target; >= after, at most 24h
+## enabled = true                      # default on; false disables swap freezing and unloading, manual and automatic
+# after = "30m"                        # Linux swap stage: grace before freezing and reclaiming half the anonymous memory
+# deep_after = "120m"                  # Linux swap stage: zero resident target; >= after, at most 24h
+# unload_after = "6h"                  # stop the provider and hold the pane until wake; "off" or 0s through 30d
 
 # [agents.commands]
 # Commands are shell-split raw command panes. They are not addressable agents.
