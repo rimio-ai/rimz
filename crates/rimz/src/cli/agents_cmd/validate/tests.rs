@@ -1348,8 +1348,8 @@ fn subagent_references_check_allowlists_catalog_commands_aliases_and_children() 
     assert_eq!(
         messages,
         [
-            "agents/narrow.md: profile narrow: subagent(lint) names `lint`, which this profile \
-             cannot reach: its subagents leave out lint",
+            "agents/narrow.md: profile narrow: subagent(lint) names `lint`, which is not a \
+             configured subagent profile",
             "agents/narrow.md: profile narrow: subagent(missing) names `missing`, which is not a \
              configured subagent profile",
             "agents/narrow.md: profile narrow: subagent(opencode-mini) names `opencode-mini`, \
@@ -1358,6 +1358,8 @@ fn subagent_references_check_allowlists_catalog_commands_aliases_and_children() 
              profile cannot reach: its subagents leave out reviewer",
             "agents/none.md: profile none: subagent(explorer) names `explorer`, which this profile \
              cannot reach: its subagents leave out explorer",
+            "agents/open.md: profile open: subagent(lint) names `lint`, which is not a configured \
+             subagent profile",
             "agents/open.md: profile open: subagent(missing) names `missing`, which is not a \
              configured subagent profile",
             "subagents/child.md: profile child: subagent(explorer) names `explorer`, which this \
@@ -1365,7 +1367,7 @@ fn subagent_references_check_allowlists_catalog_commands_aliases_and_children() 
         ]
     );
 
-    // A `[agents.commands]` key equal to a provider alias matches the catalog directly even when
+    // A `[agents.commands]` key equal to a provider alias does not enter the subagent catalog when
     // that provider has no home kind base.
     let cmd_root = tempfile::tempdir().unwrap();
     std::fs::create_dir(cmd_root.path().join("agents")).unwrap();
@@ -1404,8 +1406,12 @@ fn subagent_references_check_allowlists_catalog_commands_aliases_and_children() 
     assert_eq!(
         cmd_messages,
         [
-            "agents/narrow.md: profile narrow: subagent(agy) names `agy`, which this profile \
-             cannot reach: its subagents leave out agy",
+            "agents/allow-agy.md: profile allow-agy: subagent(agy) names `agy`, which is not a \
+             configured subagent profile",
+            "agents/narrow.md: profile narrow: subagent(agy) names `agy`, which is not a \
+             configured subagent profile",
+            "agents/open.md: profile open: subagent(agy) names `agy`, which is not a configured \
+             subagent profile",
         ]
     );
 }

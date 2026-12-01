@@ -195,7 +195,6 @@ fn muse_managed_hook_passthrough_covers_host_and_sandbox_launch_environment() {
                 state: &state,
                 effective: None,
                 machine: &machine,
-                commands: &machine.agents.commands,
                 accounts: &machine.accounts,
                 isolation,
                 bwrap: (isolation.is_scoped()).then_some(Path::new("/bin/bwrap")),
@@ -1248,14 +1247,11 @@ fn configured_lsp_denies_native_tool_on_every_launch_action() {
 
 #[test]
 fn native_delegation_matches_catalog_and_skills_on_every_action() {
-    use crate::harness::subagent_policy::{
-        SubagentCatalog, SubagentProfile, SubagentProfileSource,
-    };
+    use crate::harness::subagent_policy::{SubagentCatalog, SubagentProfile};
 
     let available = SubagentCatalog::Available(vec![SubagentProfile {
         name: "explorer".into(),
         key: "explorer".into(),
-        source: SubagentProfileSource::Profile,
         agent: Some("claude".into()),
         model: None,
         effort: None,
@@ -1976,7 +1972,6 @@ fn process_compiler_appends_available_catalog_only_to_peer_launches() {
         crate::harness::subagent_policy::SubagentProfile {
             name: "explorer".to_owned(),
             key: "explorer".to_owned(),
-            source: crate::harness::subagent_policy::SubagentProfileSource::Profile,
             agent: Some("claude".to_owned()),
             model: Some("sonnet".to_owned()),
             effort: None,
@@ -2135,7 +2130,6 @@ fn process_compiler_joins_catalog_and_team_context_in_one_occurrence() {
         crate::harness::subagent_policy::SubagentProfile {
             name: "explorer".to_owned(),
             key: "explorer".to_owned(),
-            source: crate::harness::subagent_policy::SubagentProfileSource::Profile,
             agent: Some("claude".to_owned()),
             model: None,
             effort: None,
@@ -3140,15 +3134,12 @@ fn opencode_prompt_and_delegation_merge_the_composed_config_over_inherited_confi
 
 #[test]
 fn opencode_delegation_uses_composed_config_over_inherited_config() {
-    use crate::harness::subagent_policy::{
-        SubagentCatalog, SubagentProfile, SubagentProfileSource,
-    };
+    use crate::harness::subagent_policy::{SubagentCatalog, SubagentProfile};
 
     let project = tempfile::tempdir().unwrap();
     let catalog = SubagentCatalog::Available(vec![SubagentProfile {
         name: "explorer".into(),
         key: "explorer".into(),
-        source: SubagentProfileSource::Profile,
         agent: Some("opencode".into()),
         model: None,
         effort: None,
@@ -5101,9 +5092,7 @@ fn a_scoped_preflight_refuses_a_listed_skill_its_view_lacks() {
 /// `rimz-ask`: both stay on every action. Pi, which has no `Agent` tool, yields neither.
 #[test]
 fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
-    use crate::harness::subagent_policy::{
-        SubagentCatalog, SubagentProfile, SubagentProfileSource,
-    };
+    use crate::harness::subagent_policy::{SubagentCatalog, SubagentProfile};
     use crate::mcp::catalog::Capability;
 
     let reminders = LaunchReminders {
@@ -5112,7 +5101,6 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
         subagent_catalog: Some(SubagentCatalog::Available(vec![SubagentProfile {
             name: "explorer".into(),
             key: "explorer".into(),
-            source: SubagentProfileSource::Profile,
             agent: Some("claude".into()),
             model: None,
             effort: None,

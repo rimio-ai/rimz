@@ -25,7 +25,7 @@ rimz subagents launch reviewer --prompt-file /tmp/review-brief.md
 rimz subagents codex "find the smallest safe fix" --wait
 ```
 
-The bare form and `launch` are the same command. `PROFILE` is a `subagents/<name>.md` profile (or trusted project child profile), an agent kind (`claude`, `codex`, ...), or an `[agents.commands]` command. The launch prints the child's petname on stdout and returns at once, with a receipt on stderr that names the coming fleet report, its response file, and the `wait` command that checks on it, so a parent can start several children in a row and keep working. The [fleet report](#the-fleet-report) delivers the result, and `rimz subagents wait <petname>` says where the child stands.
+The bare form and `launch` are the same command. `PROFILE` is a `subagents/<name>.md` profile (or trusted project child profile) or an agent kind (`claude`, `codex`, ...). The launch prints the child's petname on stdout and returns at once, with a receipt on stderr that names the coming fleet report, its response file, and the `wait` command that checks on it, so a parent can start several children in a row and keep working. The [fleet report](#the-fleet-report) delivers the result, and `rimz subagents wait <petname>` says where the child stands.
 
 If tier routing moves the child, one stderr warning names its profile, tier, chosen model and every passed entry with its reason, including full build errors. Inspect the recorded tier and passes with [`rimz agents show`](./agents.md#show--inspect). A follow-up that resumes the child prints no new routing warning.
 
@@ -111,7 +111,7 @@ JSON
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `profile` | yes | Profile, agent kind, or command, as for a single launch |
+| `profile` | yes | Profile or agent kind, as for a single launch |
 | `cwd` | no | Existing working directory, as for `--cwd` on a single launch |
 | `add_dirs` | no | Array of additional directory paths, as for repeated `--add-dir`; validated with the whole list before launching any child |
 | `empty_dir` | no | Boolean, as for `--empty-dir`; requires a private empty cwd, including beside `cwd` |
@@ -343,13 +343,13 @@ rimz subagents profiles --path
 rimz subagents profiles --json --path
 ```
 
-`profiles` lists what a child can launch from as compact cards: child definitions with their agent, model, effort, and description, and `[agents.commands]` commands. Each first line ends with the [origin label](../definitions.md#validation-and-failures) in brackets, including `[project]` for a trusted project's profile and `[mine → crew]` for a home definition inheriting from pack `crew`. It works from any shell. `--path` adds each entry's defining file.
+`profiles` lists what a child can launch from as compact cards: child definitions with their agent, model, effort, and description. Each first line ends with the [origin label](../definitions.md#validation-and-failures) in brackets, including `[project]` for a trusted project's profile and `[mine → crew]` for a home definition inheriting from pack `crew`. It works from any shell. `--path` adds each entry's defining file.
 
 A [kind base](../definitions.md#kind-bases) (`agents/<kind>.md`) is listed under its kind's name, since a child can launch from it. An agent kind with no home or pack kind base is launchable directly but is not listed. Direct profiles belong to `rimz agents` and are not listed either, and neither are teams, because a launch creates one agent.
 
-`--json` prints an array of objects with `name`, `source` (`profile` or `command`), and `origin` (`mine`, `pack`, `workflow`, or `project`), plus `agent`, `model`, `effort`, `description`, and `allowed_tools` (an array of permission rules) when set, `fast: true` only when the profile sets fast mode, and the absolute `path` only with `--path`. A card with a nonempty permission-rule list adds an `allowed-tools:` line after the description. `pack` is present only for a pack origin, `workflow` only for a workflow origin, and `inherits` only for a definition's own qualified `agent:` parent. Tiered profiles also carry `tier` and `tier_fallback`; cards show the tier beside the concrete model and mark a fallback.
+`--json` prints an array of objects with `name`, `source` (`profile`), and `origin` (`mine`, `pack`, `workflow`, or `project`), plus `agent`, `model`, `effort`, `description`, and `allowed_tools` (an array of permission rules) when set, `fast: true` only when the profile sets fast mode, and the absolute `path` only with `--path`. A card with a nonempty permission-rule list adds an `allowed-tools:` line after the description. `pack` is present only for a pack origin, `workflow` only for a workflow origin, and `inherits` only for a definition's own qualified `agent:` parent. Tiered profiles also carry `tier` and `tier_fallback`; cards show the tier beside the concrete model and mark a fallback.
 
-A direct definition can restrict what its agents launch with `subagents: [...]` ([configuration guide](../../guide/configuration.md)). Inside such an agent, `profiles` lists only the named entries (resolved in the caller's launch chain order under any recorded `--agent`), and a launch whose `PROFILE` is not in the list is refused before any run or pane exists; `--agent` on an allowed `PROFILE` is not checked against the list. `subagents: []` disables delegation for that agent. An empty catalog, including one disabled this way, prints `No profiles or commands configured.` and a configuration hint.
+A direct definition can restrict what its agents launch with `subagents: [...]` ([configuration guide](../../guide/configuration.md)). Inside such an agent, `profiles` lists only the named entries (resolved in the caller's launch chain order under any recorded `--agent`), and a launch whose `PROFILE` is not in the list is refused before any run or pane exists; `--agent` on an allowed `PROFILE` is not checked against the list. `subagents: []` disables delegation for that agent. An empty catalog, including one disabled this way, prints `No subagent profiles configured.` and a configuration hint.
 
 At launch, RimZ also gives each non-child launch this same filtered catalog in its appended system prompt, on providers that support one, when its [skill policy](../../guide/configuration.md#skills) makes `rimz-subagents` callable or the launch serves the `subagent` MCP tool. A profile with `subagents: []` is neither served the tool nor offered the skill, so it gets no catalog paragraph; when no entries are available, the paragraph says no subagent profile is configured for the agent and tells it to work directly. Without callable `rimz-subagents` or the served `subagent` MCP tool, there is no catalog paragraph.
 

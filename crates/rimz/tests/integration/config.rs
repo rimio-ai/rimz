@@ -1130,14 +1130,23 @@ fn agents_home_definitions_feed_both_profile_catalogues_without_kind_rows() {
             entries.iter().all(|entry| entry.get("path").is_none()),
             "{doorway} profiles must omit paths unless requested: {entries:?}"
         );
-        let command = entries
-            .iter()
-            .find(|entry| entry["name"] == "local")
-            .unwrap();
-        assert_eq!(
-            command,
-            &serde_json::json!({"name": "local", "source": "command", "origin": "mine"})
-        );
+        if doorway == "agents" {
+            let command = entries
+                .iter()
+                .find(|entry| entry["name"] == "local")
+                .unwrap();
+            assert_eq!(
+                command,
+                &serde_json::json!({"name": "local", "source": "command", "origin": "mine"})
+            );
+        } else {
+            assert!(
+                entries
+                    .iter()
+                    .all(|entry| entry["name"] != "local" && entry["source"] != "command"),
+                "{doorway} profiles must omit [agents.commands]: {entries:?}"
+            );
+        }
     }
 }
 

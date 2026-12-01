@@ -193,7 +193,6 @@ fn mini_catalog_and_allowlist_keep_literal_runtime_names() {
         ProfileScope::Agents,
         &profiles,
         &children,
-        &CommandsConfig::default(),
         |_| false,
     );
     assert!(matches!(listed, SubagentCatalog::Available(specs)
@@ -221,7 +220,6 @@ fn alias_allowlists_name_their_kinds_base() {
                 ProfileScope::Agents,
                 &profiles,
                 &children,
-                &CommandsConfig::default(),
                 |_| false,
             );
             assert!(
@@ -237,7 +235,6 @@ fn alias_allowlists_name_their_kinds_base() {
     }
 
     let (agent, profiles) = caller(Some(vec!["agy"]));
-    let commands = CommandsConfig(BTreeMap::from([("agy".to_owned(), "echo hi".to_owned())]));
     let listed = catalog(
         Some("planner"),
         None,
@@ -245,21 +242,14 @@ fn alias_allowlists_name_their_kinds_base() {
         ProfileScope::Agents,
         &profiles,
         &ProfilesConfig::default(),
-        &commands,
         |_| false,
     );
-    assert!(
-        matches!(&listed, SubagentCatalog::Available(specs)
-                if specs.len() == 1
-                    && specs[0].name == "agy"
-                    && specs[0].source == SubagentProfileSource::Command),
-        "command agy: {listed:?}"
-    );
+    assert_eq!(listed, SubagentCatalog::Disabled);
     assert!(check_allowed(&agent, &profiles, &ProfilesConfig::default(), "agy").is_ok());
 }
 
 #[test]
-fn catalog_combines_profiles_and_commands() {
+fn catalog_lists_subagent_profiles() {
     let (_, profiles) = caller(None);
     let subagent_profiles = ProfilesConfig::from(BTreeMap::from([(
         "explorer".to_owned(),
@@ -302,10 +292,6 @@ fn catalog_combines_profiles_and_commands() {
             args: None,
         },
     )]));
-    let commands = CommandsConfig(BTreeMap::from([(
-        "lint".to_owned(),
-        "cargo clippy".to_owned(),
-    )]));
 
     let SubagentCatalog::Available(specs) = catalog(
         None,
@@ -314,7 +300,6 @@ fn catalog_combines_profiles_and_commands() {
         ProfileScope::Agents,
         &profiles,
         &subagent_profiles,
-        &commands,
         |_| false,
     ) else {
         panic!("unrestricted catalog is available");
@@ -324,27 +309,22 @@ fn catalog_combines_profiles_and_commands() {
             .iter()
             .map(|spec| spec.name.as_str())
             .collect::<Vec<_>>(),
-        ["explorer", "lint"]
+        ["explorer"]
     );
-    assert_eq!(specs[0].source, SubagentProfileSource::Profile);
-    assert_eq!(specs[1].source, SubagentProfileSource::Command);
 }
 
 #[test]
 fn catalog_filters_by_literal_name_and_distinguishes_disabled() {
-    let (_, profiles) = caller(Some(vec!["lint"]));
-    let commands = CommandsConfig(BTreeMap::from([(
-        "lint".to_owned(),
-        "cargo clippy".to_owned(),
-    )]));
+    let (_, profiles) = caller(Some(vec!["explorer"]));
+    let subagent_profiles: ProfilesConfig =
+        toml::from_str("[explorer]\nagent = 'claude'\n[reviewer]\nagent = 'codex'").unwrap();
     let SubagentCatalog::Available(specs) = catalog(
         Some("planner"),
         None,
         None,
         ProfileScope::Agents,
         &profiles,
-        &ProfilesConfig::default(),
-        &commands,
+        &subagent_profiles,
         |_| false,
     ) else {
         panic!("non-empty allowlist is available");
@@ -354,11 +334,11 @@ fn catalog_filters_by_literal_name_and_distinguishes_disabled() {
             .iter()
             .map(|spec| spec.name.as_str())
             .collect::<Vec<_>>(),
-        ["lint"]
+        ["explorer"]
     );
 
     let (_, profiles) = caller(Some(Vec::new()));
-    for commands in [CommandsConfig::default(), commands] {
+    for subagent_profiles in [ProfilesConfig::default(), subagent_profiles] {
         assert_eq!(
             catalog(
                 Some("planner"),
@@ -366,8 +346,7 @@ fn catalog_filters_by_literal_name_and_distinguishes_disabled() {
                 None,
                 ProfileScope::Agents,
                 &profiles,
-                &ProfilesConfig::default(),
-                &commands,
+                &subagent_profiles,
                 |_| false,
             ),
             SubagentCatalog::NoneAllowed
@@ -376,7 +355,7 @@ fn catalog_filters_by_literal_name_and_distinguishes_disabled() {
 }
 
 #[test]
-fn catalog_without_profiles_or_commands_is_disabled() {
+fn catalog_without_profiles_is_disabled() {
     let (_, profiles) = caller(None);
     assert_eq!(
         catalog(
@@ -386,7 +365,6 @@ fn catalog_without_profiles_or_commands_is_disabled() {
             ProfileScope::Agents,
             &profiles,
             &ProfilesConfig::default(),
-            &CommandsConfig::default(),
             |_| false,
         ),
         SubagentCatalog::Disabled
@@ -396,10 +374,7 @@ fn catalog_without_profiles_or_commands_is_disabled() {
 #[test]
 fn catalog_with_no_matching_allowed_specs_is_disabled() {
     let (_, profiles) = caller(Some(vec!["missing"]));
-    let commands = CommandsConfig(BTreeMap::from([(
-        "lint".to_owned(),
-        "cargo clippy".to_owned(),
-    )]));
+    let subagent_profiles: ProfilesConfig = toml::from_str("[explorer]\nagent = 'claude'").unwrap();
     assert_eq!(
         catalog(
             Some("planner"),
@@ -407,8 +382,7 @@ fn catalog_with_no_matching_allowed_specs_is_disabled() {
             None,
             ProfileScope::Agents,
             &profiles,
-            &ProfilesConfig::default(),
-            &commands,
+            &subagent_profiles,
             |_| false,
         ),
         SubagentCatalog::Disabled
@@ -421,17 +395,15 @@ fn reminder_renders_available_specs_and_disabled_policy() {
         SubagentProfile {
             name: "explorer".to_owned(),
             key: "explorer".to_owned(),
-            source: SubagentProfileSource::Profile,
             agent: Some("claude".to_owned()),
             model: Some("sonnet".to_owned()),
             effort: Some("low".to_owned()),
             description: Some("Finds files and traces code paths".to_owned()),
         },
         SubagentProfile {
-            name: "lint".to_owned(),
-            key: "lint".to_owned(),
-            source: SubagentProfileSource::Command,
-            agent: None,
+            name: "coder".to_owned(),
+            key: "coder".to_owned(),
+            agent: Some("codex".to_owned()),
             model: None,
             effort: None,
             description: None,
@@ -444,7 +416,7 @@ fn reminder_renders_available_specs_and_disabled_policy() {
             "{AVAILABLE_PREAMBLE}Launch them through skill(rimz-subagents). `subagent(x)` in \
                  any text means the profile `x` in this list:\n\n\
                  - `explorer`: Finds files and traces code paths\n\
-                 - `lint`"
+                 - `coder`"
         )
     );
     assert_eq!(
@@ -453,7 +425,7 @@ fn reminder_renders_available_specs_and_disabled_policy() {
             "{AVAILABLE_PREAMBLE}Launch them through mcp(subagent). `subagent(x)` in any text \
                  means the profile `x` in this list:\n\n\
                  - `explorer`: Finds files and traces code paths\n\
-                 - `lint`"
+                 - `coder`"
         )
     );
     assert_eq!(
@@ -482,7 +454,7 @@ fn unchanged_profile_reads_subagents_directly_without_parent_or_kind_base_walk()
     let loaded = crate::config::definitions::load(
         home.path(),
         crate::config::definitions::SkillCheck::Skip,
-        &CommandsConfig::default(),
+        &crate::config::CommandsConfig::default(),
         &home.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
         Some(crate::config::AutoCompactDefault::BuiltIn),
@@ -565,13 +537,12 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
     let loaded = crate::config::definitions::load(
         home.path(),
         crate::config::definitions::SkillCheck::Skip,
-        &CommandsConfig::default(),
+        &crate::config::CommandsConfig::default(),
         &home.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
         Some(crate::config::AutoCompactDefault::BuiltIn),
     );
     assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-    let commands = CommandsConfig::default();
     let entries = |caller: Option<&str>| {
         let SubagentCatalog::Available(specs) = catalog(
             caller,
@@ -580,7 +551,6 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
             ProfileScope::Agents,
             &loaded.agent_profiles,
             &loaded.subagent_profiles,
-            &commands,
             |key| loaded.failed.contains_key(key),
         ) else {
             panic!("expected available catalog for {caller:?}");
@@ -643,7 +613,6 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
         ProfileScope::Agents,
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
-        &commands,
         |key| loaded.failed.contains_key(key),
     ) else {
         panic!("expected available catalog for claude with --agent land~triager");
@@ -697,13 +666,12 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
     let loaded = crate::config::definitions::load(
         home.path(),
         crate::config::definitions::SkillCheck::Skip,
-        &CommandsConfig::default(),
+        &crate::config::CommandsConfig::default(),
         &home.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
         Some(crate::config::AutoCompactDefault::BuiltIn),
     );
     assert!(loaded.failed.contains_key("land~helper"));
-    let commands = CommandsConfig::default();
 
     let SubagentCatalog::Available(land_specs) = catalog(
         Some("land~open_triager"),
@@ -712,7 +680,6 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
         ProfileScope::Agents,
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
-        &commands,
         |key| loaded.failed.contains_key(key),
     ) else {
         panic!("expected available catalog for land~open_triager");
@@ -727,7 +694,6 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
         ProfileScope::Agents,
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
-        &commands,
         |key| loaded.failed.contains_key(key),
     ) else {
         panic!("expected available catalog for outsider");

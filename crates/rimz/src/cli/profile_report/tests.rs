@@ -188,8 +188,8 @@ fn empty_catalog_names_the_configuration_section() {
 
     assert_eq!(
         String::from_utf8(output).expect("utf-8"),
-        "No profiles or commands configured.\n\
-         Add subagents/<name>.md in your agents home, or [agents.commands] in config.toml.\n"
+        "No subagent profiles configured.\n\
+         Add subagents/<name>.md in your agents home.\n"
     );
 }
 
@@ -255,7 +255,6 @@ fn allowed_tools_cards_and_json_follow_profile_and_subagent_catalogs() {
             ProfileScope::Agents,
             &Default::default(),
             &profiles,
-            &commands,
             |_| false,
         );
         for (reports, listing) in [
@@ -463,7 +462,6 @@ fn subagent_reports_read_embedded_path_origin_and_tuning_under_bare_name() {
         ProfileScope::Agents,
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
-        &commands,
         |key| loaded.failed.contains_key(key),
     );
     let reports = subagent_reports(catalog, &loaded.subagent_profiles, &loaded.sources);

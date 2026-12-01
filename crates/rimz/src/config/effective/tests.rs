@@ -3707,7 +3707,6 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
             ProfileScope::Agents,
             &launch.profiles,
             &launch.subagent_profiles,
-            &machine.agents.commands,
             |key| launch.definition_failure_for(key).is_some(),
         ),
         crate::harness::subagent_policy::SubagentCatalog::NoneAllowed
@@ -5935,6 +5934,53 @@ fn project_toml_refuses_written_tilde_references() {
                 && detail.contains(needle)
                 && detail.contains("cannot be referenced"),
             "{row}: {detail}"
+        );
+    }
+}
+
+#[test]
+fn project_profiles_reject_commands_in_subagent_allowlists() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let write = |path: PathBuf, content: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    write(
+        home.path().join("config.toml"),
+        "[agents.commands]\nvim = 'nvim'\n",
+    );
+    write(
+        home.path().join("agents/claude.md"),
+        "---\ndescription: Claude base\ntools: [Read]\n---\nClaude.\n",
+    );
+    write(
+        project.path().join(".rimz/config.toml"),
+        "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\nsubagents = ['vim']\n",
+    );
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+    let mut machine = crate::config::MachineConfig::parse_text_with_agents_home(
+        &home.path().join("config.toml"),
+        "[agents.commands]\nvim = 'nvim'\n",
+        home.path(),
+        false,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(machine.definition_contexts.is_some());
+
+    for (label, clear_contexts) in [("loaded contexts", false), ("fallback contexts", true)] {
+        if clear_contexts {
+            machine.definition_contexts = None;
+        }
+        let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+        let detail = launch
+            .definition_failure_for("worker")
+            .unwrap_or_else(|| panic!("{label}: project profile naming command `vim` must fail"));
+        assert!(
+            detail.contains("allows unknown subagent profile(s) `vim`"),
+            "{label}: {detail}"
         );
     }
 }

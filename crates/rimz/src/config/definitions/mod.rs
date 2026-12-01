@@ -1104,7 +1104,7 @@ fn load_embedded_workflows(
     }
 }
 
-/// `commands` are the `[agents.commands]` names a `subagents:` list may also allow.
+/// `commands` are the `[agents.commands]` names checked for collisions and team role references.
 pub fn load(
     agents_home: &Path,
     skills: SkillCheck<'_>,
@@ -1433,7 +1433,6 @@ fn load_resolved(
         let children: BTreeSet<String> = loadable
             .into_iter()
             .chain(pending.iter().map(|base| base.keys[0].clone()))
-            .chain(commands.0.keys().cloned())
             .collect();
         let subagent_check = SubagentCheck::from_namespace(&subagents, &children, agents_home);
         let mut refused = Vec::new();
@@ -1519,13 +1518,7 @@ fn load_resolved(
         agent::Resolver::new(subagents_scope, "subagents", [&subagents, &agents]),
         &mut loaded,
     );
-    let children: BTreeSet<String> = loaded
-        .subagent_profiles
-        .0
-        .keys()
-        .chain(commands.0.keys())
-        .cloned()
-        .collect();
+    let children: BTreeSet<String> = loaded.subagent_profiles.0.keys().cloned().collect();
     let agents_ctx = Arc::new(LoadContext {
         shared,
         subagents: Some(Arc::new(SubagentCheck::from_namespace(

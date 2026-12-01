@@ -630,7 +630,6 @@ fn a_subagent_is_told_its_result_file_in_its_launchers_unit_as_it_sees_it() {
                 state: store.paths(),
                 machine: &machine,
                 effective: None,
-                commands: &machine.agents.commands,
                 accounts: &machine.accounts,
                 isolation,
                 bwrap: Some(Path::new("/usr/bin/bwrap")),

@@ -1,15 +1,9 @@
 //! What a `rimz subagents` caller may launch.
 
 use crate::agents::AgentState;
+use crate::config::ProfilesConfig;
 use crate::config::effective::{ProfileScope, resolve_seat_setting};
-use crate::config::{CommandsConfig, ProfilesConfig};
 use crate::harness::spec::LayoutErr;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubagentProfileSource {
-    Profile,
-    Command,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubagentProfile {
@@ -17,7 +11,6 @@ pub struct SubagentProfile {
     /// Table key in `subagent_profiles` / `AgentSpecSources`: `<workflow>~<name>` for an embedded
     /// subagent, equal to `name` otherwise.
     pub key: String,
-    pub source: SubagentProfileSource,
     pub agent: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -36,11 +29,7 @@ pub enum SubagentCatalog {
 }
 
 /// Kind bases serve both namespaces. Their variants are listed beside them, or when explicitly
-/// allowed; a home with neither profiles nor commands otherwise lists nothing.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "caller identity, tables, and failure lookup come from separate config views"
-)]
+/// allowed; a home with no subagent profiles otherwise lists nothing.
 pub fn catalog(
     caller_profile: Option<&str>,
     caller_agent: Option<&str>,
@@ -48,7 +37,6 @@ pub fn catalog(
     scope: ProfileScope,
     profiles: &ProfilesConfig,
     subagent_profiles: &ProfilesConfig,
-    commands: &CommandsConfig,
     has_failed: impl Fn(&str) -> bool,
 ) -> SubagentCatalog {
     let allowed = allowed_specs(
@@ -81,7 +69,6 @@ pub fn catalog(
     let row = |name: &str, key: &str, profile: &crate::config::Profile| SubagentProfile {
         name: name.to_owned(),
         key: key.to_owned(),
-        source: SubagentProfileSource::Profile,
         agent: (!profile.agent.is_empty()).then(|| profile.agent.clone()),
         model: profile.model.clone().or_else(|| {
             profile
@@ -108,21 +95,6 @@ pub fn catalog(
         }
     }
     let mut specs: Vec<SubagentProfile> = visible.into_values().collect();
-    specs.extend(
-        commands
-            .0
-            .keys()
-            .filter(|name| !claimed(name))
-            .map(|name| SubagentProfile {
-                name: name.clone(),
-                key: name.clone(),
-                source: SubagentProfileSource::Command,
-                agent: None,
-                model: None,
-                effort: None,
-                description: None,
-            }),
-    );
     for runtime in crate::agents::runtime_names().filter_map(crate::agents::find_runtime) {
         if runtime.variant.is_none() || specs.iter().any(|spec| spec.name == runtime.name()) {
             continue;
@@ -138,7 +110,6 @@ pub fn catalog(
         specs.push(SubagentProfile {
             name: runtime.name().to_owned(),
             key: runtime.name().to_owned(),
-            source: SubagentProfileSource::Profile,
             agent: Some(runtime.kind().to_owned()),
             model: base.and_then(|base| base.model.clone()),
             effort: base.and_then(|_| {

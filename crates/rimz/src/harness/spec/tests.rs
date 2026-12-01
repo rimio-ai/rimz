@@ -172,27 +172,16 @@ fn mini_uses_the_canonical_base_and_project_cannot_shadow_its_name() {
 fn mini_allowlist_is_a_literal_runtime_not_its_whole_kind() {
     let profiles: ProfilesConfig =
         toml::from_str("[caller]\nagent = 'claude'\nsubagents = ['opencode-mini']").unwrap();
-    assert!(
-        validate_subagent_allowlists(
-            &profiles,
-            &ProfilesConfig::default(),
-            &CommandsConfig::default()
-        )
-        .is_ok()
-    );
+    assert!(validate_subagent_allowlists(&profiles, &ProfilesConfig::default()).is_ok());
 }
 
 #[test]
 fn a_toml_plus_subagent_entry_is_refused_as_markdown_only() {
     let profiles: ProfilesConfig =
         toml::from_str("[caller]\nagent = 'claude'\nsubagents = ['+general']").unwrap();
-    let error = validate_subagent_allowlists(
-        &profiles,
-        &ProfilesConfig::default(),
-        &CommandsConfig::default(),
-    )
-    .unwrap_err()
-    .to_string();
+    let error = validate_subagent_allowlists(&profiles, &ProfilesConfig::default())
+        .unwrap_err()
+        .to_string();
     assert_eq!(
         error,
         "profile `caller` allows subagent `+general`: `+` entries add to an inherited list in \

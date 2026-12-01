@@ -11,7 +11,7 @@ use crate::agents::capabilities::SystemTextChannel;
 use crate::agents::context::SignIn;
 use crate::agents::skill_links::{self, Desired, SkillLinkErr, SkillLinkOutcome, SkillLinkPlan};
 use crate::config::effective::{LaunchAgents, ProfileScope};
-use crate::config::{AccountsConfig, CommandsConfig, Isolation};
+use crate::config::{AccountsConfig, Isolation};
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::sandbox::{self, SandboxPlan};
 
@@ -33,7 +33,6 @@ pub struct LaunchPlanInputs<'a> {
     pub state: &'a StatePaths,
     pub machine: &'a crate::config::MachineConfig,
     pub effective: Option<&'a LaunchAgents>,
-    pub commands: &'a CommandsConfig,
     pub accounts: &'a AccountsConfig,
     pub isolation: Isolation,
     pub bwrap: Option<&'a Path>,
@@ -535,7 +534,6 @@ fn prepare_exec_in(
             state: &state,
             effective,
             machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation,
             bwrap: bwrap.as_deref(),
@@ -853,7 +851,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         }
         _ => None,
     };
-    let (mut reminders, mut warnings) = reminders(&request, inputs.effective, inputs.commands);
+    let (mut reminders, mut warnings) = reminders(&request, inputs.effective);
     reminders.long_cache = long_cache_requested(&request, inputs.machine, inputs.effective);
     reminders.disable_native_idle_compaction =
         idle_compact_covered(&request, inputs.machine, inputs.effective);
@@ -1500,7 +1498,6 @@ fn refresh_consensus_copy(plan: &LaunchPlan) {
 fn reminders(
     request: &ExecRequest,
     effective: Option<&LaunchAgents>,
-    commands: &CommandsConfig,
 ) -> (LaunchReminders, Vec<LaunchPlanWarning>) {
     let Some(effective) = effective else {
         return (
@@ -1560,7 +1557,6 @@ fn reminders(
         scope,
         &effective.profiles,
         &effective.subagent_profiles,
-        commands,
         |key| effective.definition_failure_for(key).is_some(),
     ));
     let mut warnings = Vec::new();
@@ -1778,7 +1774,6 @@ pub mod testkit {
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,

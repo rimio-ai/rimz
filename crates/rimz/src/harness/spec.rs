@@ -880,7 +880,7 @@ pub enum LayoutErr {
     )]
     SubagentAllowlistOnSubagentProfile { profile: String },
     #[error(
-        "profile `{profile}` allows subagent `{entry}`, which is not a subagent profile, a command, or an agent kind; valid: {valid}"
+        "profile `{profile}` allows subagent `{entry}`, which is not a subagent profile or an agent kind; valid: {valid}"
     )]
     UnknownSubagentAllowlistEntry {
         profile: String,
@@ -1114,15 +1114,15 @@ pub(crate) fn validate_subagent_profile_namespace(
 pub(crate) fn validate_subagent_allowlists(
     profiles: &ProfilesConfig,
     subagent_profiles: &ProfilesConfig,
-    commands: &CommandsConfig,
 ) -> Result<()> {
-    let valid = valid_cells(subagent_profiles, commands);
+    let no_commands = CommandsConfig::default();
+    let valid = valid_cells(subagent_profiles);
     for (profile_name, profile) in &profiles.0 {
         let Some(allowed) = profile.subagents.as_ref() else {
             continue;
         };
         for entry in allowed {
-            if is_cell_word(entry, subagent_profiles, commands) {
+            if is_cell_word(entry, subagent_profiles, &no_commands) {
                 continue;
             }
             if entry.trim_start().starts_with('+') {
@@ -3780,8 +3780,8 @@ fn invalid_role_name(name: &str) -> bool {
         })
 }
 
-fn valid_cells(profiles: &ProfilesConfig, commands: &CommandsConfig) -> String {
-    cell_names(profiles, commands)
+fn valid_cells(profiles: &ProfilesConfig) -> String {
+    cell_names(profiles, &CommandsConfig::default())
         .into_iter()
         .collect::<Vec<_>>()
         .join(", ")

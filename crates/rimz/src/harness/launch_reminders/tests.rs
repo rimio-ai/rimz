@@ -94,7 +94,6 @@ fn missing_skill_tool_omits_skill_sections_but_keeps_child_body() {
     let available = SubagentCatalog::Available(vec![subagent_policy::SubagentProfile {
         name: "explorer".into(),
         key: "explorer".into(),
-        source: subagent_policy::SubagentProfileSource::Profile,
         agent: Some("claude".into()),
         model: None,
         effort: None,
@@ -223,7 +222,6 @@ fn a_served_subagent_tool_keeps_the_subagents_policy_and_a_child_is_not_served_i
     let catalog = SubagentCatalog::Available(vec![subagent_policy::SubagentProfile {
         name: "explorer".into(),
         key: "explorer".into(),
-        source: subagent_policy::SubagentProfileSource::Profile,
         agent: None,
         model: None,
         effort: None,
@@ -405,7 +403,6 @@ fn sandbox_full_catalog_rendering() {
             subagent_policy::SubagentProfile {
                 name: "explorer".to_owned(),
                 key: "explorer".to_owned(),
-                source: subagent_policy::SubagentProfileSource::Profile,
                 agent: None,
                 model: None,
                 effort: None,

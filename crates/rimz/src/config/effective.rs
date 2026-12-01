@@ -374,7 +374,6 @@ pub fn load_with_roots(
             contexts: machine_config.definition_contexts.as_ref(),
             tiers: &machine_config.tiers,
             auto_compact_default,
-            commands: &machine.commands,
             machine_subagent_profiles,
             machine_agents: &machine.profiles,
             agents: agents_input,
