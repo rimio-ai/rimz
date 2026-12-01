@@ -493,7 +493,6 @@ impl Env {
         match source {
             "codex" => self.home_root.join(".codex").join("config.toml"),
             "claude" => self.home_root.join(".claude").join("settings.json"),
-            "cursor" => self.home_root.join(".cursor").join("hooks.json"),
             "copilot" => self.home_root.join(".copilot/hooks/rimz.json"),
             "pi" => self
                 .home_root
@@ -509,10 +508,6 @@ impl Env {
             "muse" => self.config_root().join("muse/rimz-hooks.json"),
             other => panic!("unknown agent `{other}`"),
         }
-    }
-
-    pub fn cursor_cli_config_path(&self) -> PathBuf {
-        self.config_root().join("cursor").join("cli-config.json")
     }
 
     pub fn copilot_settings_path(&self) -> PathBuf {
@@ -557,11 +552,6 @@ impl Env {
                     && std::fs::read_to_string(self.copilot_settings_path()).is_ok_and(|settings| {
                         settings.contains("rimz statusline feed --source copilot")
                     })
-            }
-            "cursor" => {
-                text.contains("rimz hooks feed --source cursor")
-                    && std::fs::read_to_string(self.cursor_cli_config_path())
-                        .is_ok_and(|config| config.contains("rimz statusline feed --source cursor"))
             }
             _ => false,
         }

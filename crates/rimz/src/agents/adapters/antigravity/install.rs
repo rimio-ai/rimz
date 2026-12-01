@@ -52,7 +52,6 @@ const STATUS_LINE: OwnedStatusLine = OwnedStatusLine {
     command: STATUS_LINE_COMMAND,
     marker: RIMZ_STATUS_LINE_MARKER,
     retained_keys: &[STACK_WITH_DEFAULT],
-    object_only: true,
 };
 
 pub(super) static MANAGED_INTEGRATION: AntigravityManagedIntegration =

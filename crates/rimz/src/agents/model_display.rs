@@ -400,7 +400,7 @@ pub fn display_model(id: &str) -> String {
 
 /// Choose the cleanest model string from provider observations: prefer the id
 /// (`context_id`, then `launch_model`) unless it parses without a version while
-/// `display_name` holds a digit (for example Cursor's `auto` beside
+/// `display_name` holds a digit (for example an `auto` selector beside
 /// `GPT-5.6 Sol` or `GPT-4o Mini`), falling back to `display_name` when no id
 /// is present.
 pub fn model_label_source<'a>(

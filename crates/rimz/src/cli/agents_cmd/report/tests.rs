@@ -304,7 +304,7 @@ fn card_projection_model_label_is_stable_across_a_turn() {
 #[test]
 fn card_projection_model_keeps_versioned_provider_display_names() {
     for (provider, id, display, expected) in [
-        ("cursor", "auto", "GPT-5.6 Sol", "GPT Sol 5.6@high"),
+        ("kiro", "auto", "GPT-5.6 Sol", "GPT Sol 5.6@high"),
         (
             "qwen",
             "[DeepSeek] deepseek-v4-pro",

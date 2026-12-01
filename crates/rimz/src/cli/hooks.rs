@@ -50,8 +50,8 @@ use proctree::sibling_agent_pins;
 pub(super) const FOCUSED_PANE_BIND_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(1_000);
 /// How long Antigravity and later prompt-context replies (for delivered stage notices)
-/// wait for the drainer before they return neutral on a miss. Cursor replies stay
-/// payload-only, and a first prompt's Environment block is built here in the frontend.
+/// wait for the drainer before they return neutral on a miss; a first prompt's
+/// Environment block is built here in the frontend.
 const REPLY_WAIT: std::time::Duration = std::time::Duration::from_millis(1_200);
 const APPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Frames one stream apply child applies before it is closed: it bounds how long a child keeps
@@ -1013,9 +1013,6 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         None => HookIngressAcceptance::agent(raw_agent_pid),
     };
     let mut ingress_owner = acceptance.owner;
-    let participant_start = acceptance
-        .participant_start
-        .unwrap_or_else(|| PathBuf::from("."));
     let scan = |cwd: &Path| sibling_agent_pins(&source, cwd);
     // A daemon's environment is unattributable: it can carry a valid workspace
     // pin for the unrelated room that launched the shared daemon. Daemon-owned
@@ -1035,18 +1032,14 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         root
     } else if ingress_owner.kind == rimz::RuntimeOwnerKind::Daemon {
         WorkspaceResolver::resolve_daemon_participant_with_pin_recovery(
-            &participant_start,
+            ".",
             globals.root.clone(),
             &scan,
         )?
         .project_root
     } else {
-        WorkspaceResolver::resolve_participant_with_pin_recovery(
-            &participant_start,
-            globals.root.clone(),
-            &scan,
-        )?
-        .project_root
+        WorkspaceResolver::resolve_participant_with_pin_recovery(".", globals.root.clone(), &scan)?
+            .project_root
     };
     let mut buf = String::new();
     io::stdin()
@@ -1110,22 +1103,17 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         source: agent.spec().kind_id(),
         event: Some(event_name.clone()),
         payload: queued.unwrap_or(buf),
-        cwd: match participant_start.canonicalize() {
+        cwd: match Path::new(".").canonicalize() {
             Ok(cwd) => cwd,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let lexical = if participant_start.is_absolute() {
-                    participant_start.clone()
-                } else {
-                    std::env::current_dir()
-                        .ok()
-                        .or_else(|| {
-                            std::env::var_os("PWD")
-                                .map(PathBuf::from)
-                                .filter(|cwd| cwd.is_absolute())
-                        })
-                        .unwrap_or_else(|| project_root.clone())
-                        .join(&participant_start)
-                };
+                let lexical = std::env::current_dir()
+                    .ok()
+                    .or_else(|| {
+                        std::env::var_os("PWD")
+                            .map(PathBuf::from)
+                            .filter(|cwd| cwd.is_absolute())
+                    })
+                    .unwrap_or_else(|| project_root.clone());
                 rimz::utils::path::normalize_path_lexical(&lexical)
             }
             Err(error) => return Err(error.into()),

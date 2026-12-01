@@ -1361,7 +1361,7 @@ fn reconcile_registration_deadline_is_card_aware() {
 
 #[test]
 fn reconcile_expires_a_live_resumed_follow_up_only_when_its_kind_reports_a_start_on_resume() {
-    for (kind, expires) in [("claude", true), ("cursor", false)] {
+    for (kind, expires) in [("claude", true), ("droid", false)] {
         let q = Queue::new();
         let now = Timestamp::now();
         let receiver = crate::testkit::agent_state(kind, "sess-1", now);

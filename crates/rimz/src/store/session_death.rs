@@ -434,8 +434,8 @@ mod tests {
     }
 
     #[test]
-    fn cursor_clear_without_session_start_follows_latest_conversation() {
-        let (older, newer) = conversation_pair("cursor", AgentStatus::Success, None);
+    fn follow_latest_clear_without_session_start_follows_latest_conversation() {
+        let (older, newer) = conversation_pair("opencode", AgentStatus::Success, None);
         assert!(same_process_conversation_supersedes(&older, &newer));
         assert!(supersedes(&older, &newer));
         assert!(!cleared_conversation_supersedes(&older, &newer));

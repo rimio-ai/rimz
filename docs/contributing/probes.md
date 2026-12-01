@@ -161,7 +161,7 @@ A hand-built isolated home sets or unsets each of these. An agent shell exports 
 | `XDG_RUNTIME_DIR` | Use a fresh, short one (`/tmp/<8 chars>`) | RimZ refuses a runtime root whose socket paths exceed 108 bytes |
 | `RIMZ_HOME` | Set it | The real one wins over `HOME`. The probe resolves the real account homes, and a `rimz trust grant` writes the user's real provider config |
 | `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Unset them, or point them inside the isolated home | The `default` login reads the agent's own account directory, and the probe writes that account's `.claude.json` |
-| `XDG_CONFIG_HOME` | Unset it, or point it inside the isolated home | Cursor and Muse hooks resolve their config there, not under `HOME` |
+| `XDG_CONFIG_HOME` | Unset it, or point it inside the isolated home | Muse hooks resolve their config there, not under `HOME` |
 | `XDG_DATA_HOME` | Unset it, or point it inside the isolated home | OpenCode's database and OMP resolve their data there, so a spend probe reads the real account's history |
 | Every other `RIMZ_*` variable | Unset it, as `common::ScrubSessionEnvExt` does, or run under `env -i` | The room identity pin (`RIMZ_PROJECT_ROOT`, `RIMZ_WORKSPACE_ID`, `RIMZ_CHANNEL`, `RIMZ_WORKTREE_PATH`) makes the probe resolve the agent's own project, and `rimz loop list --all` lists that project's tasks |
 | `RUSTUP_HOME`, `CARGO_HOME` | Pass them through, pointing at the real toolchain, for a probe that runs a Rust toolchain or rust-analyzer | An isolated `HOME` has no rustup default, so the server crashes with `rustup could not choose a version` |

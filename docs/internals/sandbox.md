@@ -58,7 +58,7 @@ Antigravity's `configure_launch_args` appends `--sandbox` under `sandbox` only (
 
 RimZ owns this flag mapping and nothing past it. It adds no dependency check and no `failIfUnavailable`, and warns about a permission mode only where an adapter reports that the mode's flags override its sandbox, so the provider's own behaviour applies when its sandbox cannot start. A provider with no sandbox switch gets a launch warning and no flag.
 
-Muse alone acts on `disable_native_sandbox` in `LaunchCapability::configure_launch_args`: it adds `--disable-sandbox` under scoped isolation, because its confinement check cannot reliably nest. Every other adapter leaves the native sandbox flag alone. Cursor's `--sandbox disabled` comes only from its Yolo mode.
+Muse alone acts on `disable_native_sandbox` in `LaunchCapability::configure_launch_args`: it adds `--disable-sandbox` under scoped isolation, because its confinement check cannot reliably nest. Every other adapter leaves the native sandbox flag alone.
 
 ## Preflight
 
@@ -336,7 +336,7 @@ Each scoped launch overlays at most one user skill root, declared by the adapter
 | Qoder | `QODER_CONFIG_DIR` (default `$HOME/.qoder`), plus `/skills` | `Frontmatter` |
 | OMP | `$HOME/.omp/agent/skills` | `Frontmatter` |
 | Codex | `$HOME/.agents/skills` | `OpenAiPolicy` |
-| Cursor, Copilot, Droid, Kimi, Pi | `$HOME/.agents/skills` | `Frontmatter` |
+| Copilot, Droid, Kimi, Pi | `$HOME/.agents/skills` | `Frontmatter` |
 | Kiro | `KIRO_HOME` (default `$HOME/.kiro`), plus `/skills` | `Unsupported` |
 | Hermes | `HERMES_HOME` (default `$HOME/.hermes`), plus `/skills` | `Unsupported` |
 | Muse | `$XDG_CONFIG_HOME/muse/skills` (default `$HOME/.config/muse/skills`) | `Unsupported` |

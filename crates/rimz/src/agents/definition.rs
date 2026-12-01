@@ -1152,8 +1152,8 @@ pub struct AgentSpec {
     /// `/proc` walk.
     pub process_names: &'static [&'static str],
     /// `$PATH` probe names in preference order. Most agents expose the bare
-    /// kind; Cursor claims only `cursor-agent`, since `cursor` is the IDE and
-    /// its installer's generic `agent` link collides with other providers'.
+    /// kind; some providers ship a distinct executable name (for example `agy`
+    /// for Antigravity or `kiro-cli` for Kiro).
     pub bin_names: &'static [&'static str],
     /// Identity check that keeps an ambiguous [`bin_names`](Self::bin_names)
     /// entry from resolving to a different provider's colliding install alias.
@@ -2056,7 +2056,7 @@ impl AgentSpec {
 
     /// Whether a command basename launches this agent. This is distinct from
     /// [`runs_as`](Self::runs_as): a resolved executable may expose one name
-    /// (`cursor-agent` for Cursor) while its kernel `comm` names the runtime
+    /// (`kiro-cli` for Kiro) while its kernel `comm` names the runtime
     /// instead. Target-triple suffix matching applies to each declared
     /// name rather than implicitly accepting the kind, so `antigravity` does
     /// not shadow the actual `agy` process. Only RimZ's `rimz agents exec

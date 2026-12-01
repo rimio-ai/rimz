@@ -41,7 +41,6 @@ fn reading_expectations_keep_static_windows_and_direct_metered_accounts() {
         ("qwen", true),
         ("antigravity", true),
         ("grok", false),
-        ("cursor", false),
         ("amp", false),
     ] {
         let kind = crate::ids::AgentKind::new_unchecked(kind);

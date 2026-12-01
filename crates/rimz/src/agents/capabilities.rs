@@ -641,13 +641,6 @@ pub trait InstallationCapability: CoreCapability {
             .and_then(|integration| integration.wrapped_status_line_command(login_env))
     }
 
-    /// Match the provider's invocation contract when forwarding a wrapped
-    /// statusline command. Claude and Qwen evaluate shell text; Cursor uses
-    /// direct argv.
-    fn status_line_invocation(&self) -> StatusLineInvocation {
-        StatusLineInvocation::Shell
-    }
-
     /// The user's original `subagentStatusLine` command this agent currently
     /// wraps, if any — the pass-through target for `rimz statusline feed
     /// --subagent`. `None` when the agent manages no subagent statusline (Codex)
@@ -1279,15 +1272,6 @@ pub trait SessionCapability: CoreCapability {
     ) {
     }
 
-    #[cfg(feature = "testkit")]
-    fn discover_local_sessions_under(
-        &self,
-        _home: &Path,
-        _workspaces: &[&Path],
-    ) -> Vec<LocalSessionObservation> {
-        Vec::new()
-    }
-
     /// Discover validated sessions for absolute workspaces from the provider's
     /// machine-local store. The result is pulled display truth; callers bind it
     /// only to currently live panes and never append it to the RimZ event log.
@@ -1451,19 +1435,6 @@ pub trait ContextCapability: CoreCapability {
     /// tag, stamped onto the record so downstream knows the provenance.
     /// Display-only enrichment — it never reaches the event log or a decision.
     fn observe_context(&self, _source: &str, _payload: &Value) -> Option<ContextObservation> {
-        None
-    }
-
-    /// Price one provider turn from a native lifecycle payload. The hook
-    /// handler owns accumulation and deduplication; adapters only normalize the
-    /// turn identity and token-price calculation. Request prices only after
-    /// the payload qualifies, so other adapters never load a book.
-    fn price_turn_locally(
-        &self,
-        _event_name: &str,
-        _payload: &Value,
-        _prices: &dyn Fn() -> std::sync::Arc<PriceBook>,
-    ) -> Option<LocallyPricedTurnCost> {
         None
     }
 

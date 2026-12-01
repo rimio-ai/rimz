@@ -363,10 +363,8 @@ fn command_agent_kind_combines_descriptors_with_process_policy() {
         ("claude", Some("claude")),
         ("agy", Some("antigravity")),
         ("antigravity", None),
-        // No adapter claims the generic `agent` name Cursor's installer
-        // also links; only `cursor-agent` classifies as Cursor.
+        // No adapter claims the generic `agent` name.
         ("agent", None),
-        ("cursor-agent", Some("cursor")),
         ("kiro-cli-chat", Some("kiro")),
         ("kiro-cli-term", None),
         ("node /usr/bin/codex", Some("codex")),
@@ -397,8 +395,6 @@ fn command_agent_kind_combines_descriptors_with_process_policy() {
         ),
         Some("qwen")
     );
-    assert!(!command_may_be_agent_kind("agent", "cursor"));
-    assert!(command_may_be_agent_kind("cursor-agent", "cursor"));
     assert!(!command_may_be_agent_kind("agent", "grok"));
     assert!(command_may_be_agent_kind("kiro-cli-chat", "kiro"));
     assert_eq!(command_agent_kind_candidate("kiro-cli-chat"), Some("kiro"));
@@ -452,7 +448,7 @@ fn ordinary_adapters_accept_default_hook_ingress_ownership() {
 #[test]
 fn adapters_without_a_manual_compaction_command_declare_compaction_unsupported() {
     // `--smart-compact` types this into the agent's composer; every wired
-    // agent exposes a slash command (`/compact`, Cursor's `/summarize`), so
+    // agent exposes a slash command (`/compact`, Qwen's `/compress`), so
     // a new adapter that forgets to opt in fails
     // here rather than silently never compacting.
     for adapter in BUILTINS {

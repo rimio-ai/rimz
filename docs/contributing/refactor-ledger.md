@@ -35,7 +35,6 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/adapters/kimi` | holds; landed pass-19c | `d3a951a73` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/qwen` | holds; landed pass-19c | `d3a951a73` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/copilot` | holds; landed pass-20c; pass-33g | `9e71cb50b` | 30 | registry adapter is the sole escaping item; payload types floored (caveat 13); ask signals built through one constructor, with `decode_hook` recorded inherent. |
-| `agents/adapters/cursor` | holds; landed pass-25 | `4a82d6b28` | 30 | registry adapter only; its statusline lossy reader swallows inner errors, unlike `transcript_fs`, so they stay apart. |
 | `agents/adapters/antigravity` | holds; landed pass-20c | `e55c49fd4` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/pi` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/opencode` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter only; tolerant payload decode (now the shared `decode_or_default`) and `sqlite_io` adapter hold. |
@@ -57,7 +56,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/settings_json` | holds; landed pass-24b | `6f49ccef0` | 30 | strict JSON primitives `pub(super)`; install path stays strict, tolerant read is `jsonc`. |
 | `agents/managed_source` | holds | `6f49ccef0` | 30 | inherent methods are the adapters' seam; forwarders pinned by `0022abeca`, `aa72ece02`. |
 | `agents/question` | holds; landed pass-24b | `6f49ccef0` | 30 | `NormalizedQuestion` floored by `decode` (caveat 13). |
-| `agents/transcript_fs` | holds; landed pass-25 | `4a82d6b28` | 30 | tail readers at `agents` reach; its lossy visitor propagates inner errors, unlike Cursor's. |
+| `agents/transcript_fs` | holds; landed pass-25 | `4a82d6b28` | 30 | tail readers at `agents` reach; its lossy visitor propagates inner errors. |
 | `agents/registry` | holds; landed pass-24b | `6f49ccef0` | 30 | catalog lookups stay `pub` for the binary. |
 | `agents/runtime_control` | holds; landed pass-24b | `6f49ccef0` | 30 | forwarders are the `agents` boundary; issue and error types floored by signature. |
 | `agents/login` | holds; landed pass-24b; pass-33h | `62bcf1c8c` | 30 | one precedence ladder yields a room account's name and source; history pools ask `ProviderLogin::pool`. |

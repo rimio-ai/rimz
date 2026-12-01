@@ -701,14 +701,14 @@ fn hook_bound_antigravity_question_does_not_need_workspace_latest_authorization(
 }
 
 #[test]
-fn cursor_open_ask_holds_despite_a_newer_local_session_write() {
-    let pane = pane("%1", "cursor-agent", "/repo/main");
-    let durable = agent("cursor", "cursor-session", AgentStatus::Running, 0)
+fn kiro_open_ask_holds_despite_a_newer_local_session_write() {
+    let pane = pane("%1", "kiro-cli", "/repo/main");
+    let durable = agent("kiro", "kiro-session", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1");
-    let mut local = observation("cursor-session", 30, Some(10), None);
-    local.kind = AgentKind::new_unchecked("cursor");
-    local.transcript_path = PathBuf::from("/cursor/public/cursor-session.jsonl");
+    let mut local = observation("kiro-session", 30, Some(10), None);
+    local.kind = AgentKind::new_unchecked("kiro");
+    local.transcript_path = PathBuf::from("/kiro/public/kiro-session.jsonl");
     let projected = lifecycle_state(&mut local);
     projected.status = AgentStatus::Waiting;
     projected.phase = TurnPhase::Idle;
@@ -720,8 +720,8 @@ fn cursor_open_ask_holds_despite_a_newer_local_session_write() {
         .with_live_panes(vec![pane], None);
     assert_eq!(
         (
-            rollup_agent(&snapshot, "cursor-session").effective_status(snapshot.now),
-            row(&snapshot, "cursor-session").status(),
+            rollup_agent(&snapshot, "kiro-session").effective_status(snapshot.now),
+            row(&snapshot, "kiro-session").status(),
         ),
         (AgentStatus::Waiting, Some(AgentStatus::Waiting)),
         "the provider still reports an open ask despite the newer session write"
@@ -729,16 +729,16 @@ fn cursor_open_ask_holds_despite_a_newer_local_session_write() {
 }
 
 #[test]
-fn cursor_ask_is_exact_hook_bound_pane_truth_and_clears_transiently() {
+fn kiro_ask_is_exact_hook_bound_pane_truth_and_clears_transiently() {
     let waiting_since = ago(10);
-    let pane = pane("%1", "cursor-agent", "/repo/main");
-    let mut durable = agent("cursor", "cursor-session", AgentStatus::Running, 0)
+    let pane = pane("%1", "kiro-cli", "/repo/main");
+    let mut durable = agent("kiro", "kiro-session", AgentStatus::Running, 0)
         .worktree("/repo/main")
         .in_pane("%1");
-    durable.transcript_path = Some("/cursor/public/cursor-session.jsonl".to_owned());
-    let mut local = observation("cursor-session", 20, Some(10), None);
-    local.kind = AgentKind::new_unchecked("cursor");
-    local.transcript_path = PathBuf::from("/cursor/public/cursor-session.jsonl");
+    durable.transcript_path = Some("/kiro/public/kiro-session.jsonl".to_owned());
+    let mut local = observation("kiro-session", 20, Some(10), None);
+    local.kind = AgentKind::new_unchecked("kiro");
+    local.transcript_path = PathBuf::from("/kiro/public/kiro-session.jsonl");
     let projected = lifecycle_state(&mut local);
     projected.status = AgentStatus::Waiting;
     projected.phase = TurnPhase::Idle;
@@ -748,14 +748,14 @@ fn cursor_ask_is_exact_hook_bound_pane_truth_and_clears_transiently() {
     let waiting = room(vec![durable.clone()])
         .with_local_sessions(std::slice::from_ref(&pane), vec![local.clone()])
         .with_live_panes(vec![pane.clone()], None);
-    let agent = rollup_agent(&waiting, "cursor-session");
+    let agent = rollup_agent(&waiting, "kiro-session");
     assert_eq!(agent.status, AgentStatus::Waiting);
     assert_eq!(agent.task.as_deref(), Some("Which color?"));
     assert_eq!(agent.waiting_since, Some(waiting_since));
     assert!(agent.open_ask.is_none());
     assert_eq!(
         agent.transcript_path.as_deref(),
-        Some("/cursor/public/cursor-session.jsonl")
+        Some("/kiro/public/kiro-session.jsonl")
     );
 
     let unbound = room(Vec::new())
@@ -770,7 +770,7 @@ fn cursor_ask_is_exact_hook_bound_pane_truth_and_clears_transiently() {
         .with_local_sessions(std::slice::from_ref(&pane), Vec::new())
         .with_live_panes(vec![pane], None);
     assert_eq!(
-        rollup_agent(&cleared, "cursor-session").status,
+        rollup_agent(&cleared, "kiro-session").status,
         AgentStatus::Running,
         "a disappeared pending call restores durable hook lifecycle"
     );

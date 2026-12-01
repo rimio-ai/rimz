@@ -794,7 +794,6 @@ fn hook_ingress_decision(
     };
     super::HookIngressDecision::Accept(super::HookIngressAcceptance {
         owner: super::HookIngressOwner { pid, kind },
-        participant_start: None,
     })
 }
 

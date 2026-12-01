@@ -193,9 +193,8 @@ fn complete_jsonl_prefix(bytes: &[u8]) -> (usize, bool) {
 }
 
 /// The bounded transcript tail plus whether an incomplete final record was
-/// excluded and whether the read began at byte zero. Cursor uses the
-/// torn-suffix bit to prove its transcript is resting at a terminal row;
-/// usage scans use the whole-file fact to distinguish zero from unknown.
+/// excluded and whether the read began at byte zero. Usage scans use the
+/// whole-file fact to distinguish zero from unknown.
 pub(super) fn read_transcript_tail_with_status(path: &Path) -> Option<TranscriptTail> {
     read_transcript_tail_with_budget(path, 64 * 1024)
 }

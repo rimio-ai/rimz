@@ -2122,7 +2122,7 @@ fn unsupported_preset_fields_fail_at_the_definition() {
 fn unsupported_tool_lists_load_for_launch_notices() {
     let root = fixture();
     definition(root.path(), "agents/opencode.md", "", "OpenCode base.");
-    for kind in ["opencode", "cursor"] {
+    for kind in ["opencode", "kiro"] {
         definition(
             root.path(),
             &format!("agents/{kind}-reader.md"),
@@ -2132,7 +2132,7 @@ fn unsupported_tool_lists_load_for_launch_notices() {
     }
     let loaded = load_checked(root.path());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-    for kind in ["opencode", "cursor"] {
+    for kind in ["opencode", "kiro"] {
         assert_eq!(
             loaded.agent_profiles.0[&format!("{kind}-reader")]
                 .tools
@@ -2151,15 +2151,10 @@ fn unsupported_tuning_fields_load_for_launch_time_normalization() {
     definition(
         root.path(),
         "agents/quick.md",
-        "agent: cursor\nfast: true",
+        "agent: kimi\nfast: true",
         "",
     );
-    definition(
-        root.path(),
-        "agents/off.md",
-        "agent: cursor\nfast: false",
-        "",
-    );
+    definition(root.path(), "agents/off.md", "agent: kimi\nfast: false", "");
     definition(root.path(), "agents/swift.md", "agent: amp\nfast: true", "");
     definition(
         root.path(),
@@ -3304,7 +3299,7 @@ fn names_and_kind_bases_are_validated() {
 fn non_prompt_kind_bases_are_refused_before_their_contents() {
     let mut actual = Vec::new();
     let mut expected = Vec::new();
-    for kind in ["amp", "cursor"] {
+    for kind in ["amp", "kiro"] {
         for contents in [
             "---\ndescription: Foundation.\n---\nBase.",
             "---\ndescription: Foundation.\n---\n",
@@ -3342,7 +3337,7 @@ fn non_prompt_kind_bases_are_refused_before_their_contents() {
 fn failed_kind_bases_refuse_dependents_in_both_namespaces() {
     let mut actual = Vec::new();
     let mut expected = Vec::new();
-    for kind in ["amp", "cursor", "claude"] {
+    for kind in ["amp", "kiro", "claude"] {
         for contents in [
             "---\ndescription: Base\n---\n",
             "---\ndescription: [\n---\nBase.",
@@ -8458,8 +8453,8 @@ fn toml_extras_prompt_files_refused_on_promptless_provider() {
         root.path(),
         vec![
             (
-                "cursor_base",
-                synthetic_fm("cursor", None),
+                "amp_base",
+                synthetic_fm("amp", None),
                 TomlExtras {
                     system_prompt_file: Some(PromptSource::File(root.path().join("base.md"))),
                     append_system_prompt_files: Vec::new(),
@@ -8467,8 +8462,8 @@ fn toml_extras_prompt_files_refused_on_promptless_provider() {
                 },
             ),
             (
-                "cursor_append",
-                synthetic_fm("cursor", None),
+                "amp_append",
+                synthetic_fm("amp", None),
                 TomlExtras {
                     system_prompt_file: None,
                     append_system_prompt_files: vec![PromptSource::File(
@@ -8489,12 +8484,12 @@ fn toml_extras_prompt_files_refused_on_promptless_provider() {
         ],
     );
     assert!(
-        loaded.failed.contains_key("cursor_base"),
+        loaded.failed.contains_key("amp_base"),
         "{:?}",
         loaded.errors
     );
     assert!(
-        loaded.failed.contains_key("cursor_append"),
+        loaded.failed.contains_key("amp_append"),
         "{:?}",
         loaded.errors
     );
@@ -8514,7 +8509,7 @@ fn toml_extras_prompt_files_refused_on_promptless_provider() {
         .definition
         .as_ref()
         .unwrap()
-        .build(None, "cursor", None)
+        .build(None, "amp", None)
         .unwrap_err();
     assert!(
         err.message.contains("takes no system prompt"),

@@ -2257,16 +2257,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "md-5"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
-dependencies = [
- "cfg-if",
- "digest 0.11.3",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3035,17 +3025,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b82eaa1d779e9a4bc1c3217db8ffbeabaae1dca241bf70183242128d48681cd"
 dependencies = [
  "bytes",
- "prost-derive 0.11.9",
-]
-
-[[package]]
-name = "prost"
-version = "0.14.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4"
-dependencies = [
- "bytes",
- "prost-derive 0.14.6",
+ "prost-derive",
 ]
 
 [[package]]
@@ -3059,19 +3039,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
-]
-
-[[package]]
-name = "prost-derive"
-version = "0.14.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
-dependencies = [
- "anyhow",
- "itertools 0.14.0",
- "proc-macro2",
- "quote",
- "syn 2.0.118",
 ]
 
 [[package]]
@@ -3475,14 +3442,12 @@ dependencies = [
  "jiff",
  "kdl",
  "log",
- "md-5",
  "nix 0.31.3",
  "notify 9.0.0",
  "png",
  "portable-pty",
  "predicates",
  "proptest",
- "prost 0.14.6",
  "pulldown-cmark",
  "ratatui",
  "resvg",
@@ -5716,7 +5681,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "117cdb1e488beee0a34aa11e108142b082b0c13a7fca165dc624a9ffb808db42"
 dependencies = [
  "clap 3.2.25",
- "prost 0.11.9",
+ "prost",
  "serde",
  "serde_json",
  "strum 0.27.2",
@@ -5755,7 +5720,7 @@ dependencies = [
  "nix 0.23.2",
  "notify 6.1.1",
  "percent-encoding",
- "prost 0.11.9",
+ "prost",
  "serde",
  "serde_json",
  "sha2 0.10.9",

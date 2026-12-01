@@ -26,8 +26,6 @@ pub(super) struct OwnedStatusLine {
     pub(super) command: &'static str,
     pub(super) marker: &'static str,
     pub(super) retained_keys: &'static [&'static str],
-    /// Refuse to displace a statusline that is not a JSON object.
-    pub(super) object_only: bool,
 }
 
 impl OwnedStatusLine {
@@ -47,9 +45,7 @@ impl OwnedStatusLine {
         mut root: Map<String, Value>,
     ) -> Result<(Map<String, Value>, Option<Value>)> {
         let existing = root.get(STATUS_LINE_KEY).cloned();
-        if self.object_only
-            && let Some(found) = existing.as_ref().filter(|value| !value.is_object())
-        {
+        if let Some(found) = existing.as_ref().filter(|value| !value.is_object()) {
             return Err(AgentErr::Install {
                 agent: self.agent,
                 reason: format!(

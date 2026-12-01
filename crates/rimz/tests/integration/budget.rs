@@ -597,7 +597,7 @@ fn unsupported_account_caps_leave_config_and_ledger_untouched() {
     let before = std::fs::read(&config_path).expect("read generated config");
 
     env.rimz()
-        .args(["config", "set", "accounts.budget.cursor", "100/day"])
+        .args(["config", "set", "accounts.budget.amp", "100/day"])
         .assert()
         .failure()
         .stderr(contains("no durable account-spend source"));
@@ -606,11 +606,11 @@ fn unsupported_account_caps_leave_config_and_ledger_untouched() {
         before
     );
 
-    let cursor = AgentKind::new_unchecked("cursor");
-    let ledger = rimz::harness::budget::DailyBudgetScope::Account(LoginKey::default_for(cursor))
+    let amp = AgentKind::new_unchecked("amp");
+    let ledger = rimz::harness::budget::DailyBudgetScope::Account(LoginKey::default_for(amp))
         .ledger_path(&env.runtime_paths(), env.store().paths());
     env.rimz()
-        .args(["budget", "--account", "cursor", "100/day", "--no-continue"])
+        .args(["budget", "--account", "amp", "100/day", "--no-continue"])
         .assert()
         .failure()
         .stderr(contains("no durable account-spend source"));

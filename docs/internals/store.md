@@ -432,10 +432,10 @@ The drainer's apply child stages a frame's events in its locked lifecycle phase 
 A frame can apply again after a process crash, so each effect declares how it replays:
 
 - Ingress lifecycle payloads keep the recorded transition and ping edge for redo. A short write can leave a leading part of a lifecycle batch, which redo then treats as applied.
-- Keyed native answers, conversation entries, root-session active-time updates, locally priced costs, and standing subscription arming replay.
+- Keyed native answers, conversation entries, root-session active-time updates, and standing subscription arming replay.
 - Lifecycle replay keeps signal fires and unkeyed effects at-most-once.
 - A frame with no lifecycle event re-runs its whole apply on redo.
-- Conversation entries and assistant responses use `(entry kind, ingress id)` as their transcript key. Duplicate scans run only on crash retries, never on a first attempt, through `crates/rimz/src/cli/hooks/lifecycle/transcript.rs::record_conversation` and `crates/rimz/src/cli/hooks/lifecycle/transcript.rs::record_assistant_response`.
+- Conversation entries use `(entry kind, ingress id)` as their transcript key. Duplicate scans run only on crash retries, never on a first attempt, through `crates/rimz/src/cli/hooks/lifecycle/transcript.rs::record_conversation`.
 
 Derived event timestamps, activity heartbeats, and root-session active-time records use ingress time. That time need not increase in log order, because another writer can commit between a frame's capture and its apply. The post-batch dead-session reaper runs as a plain transaction through `crates/rimz/src/store/writer/reap.rs::Store::reap_dead_sessions_if_due`: another session's `Ended` carries wall-clock reap time and no ingress id, so frame recovery excludes it.
 

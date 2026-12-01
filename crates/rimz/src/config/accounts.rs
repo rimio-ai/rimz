@@ -647,7 +647,7 @@ mod tests {
             assert_eq!(supported.validate_budgets(), Ok(()), "{kind}");
         }
 
-        for kind in ["antigravity", "amp", "cursor", "kimi"] {
+        for kind in ["antigravity", "amp", "kimi"] {
             let unsupported: AccountsConfig =
                 toml::from_str(&format!("[budget]\n{kind} = \"100/day\"")).unwrap();
             assert!(matches!(
@@ -771,10 +771,10 @@ mod tests {
     }
 
     #[test]
-    fn cursor_usage_limit_remains_display_only_and_valid() {
-        let config: AccountsConfig = toml::from_str("[usage_limit_usd]\ncursor = 20").unwrap();
+    fn amp_usage_limit_remains_display_only_and_valid() {
+        let config: AccountsConfig = toml::from_str("[usage_limit_usd]\namp = 20").unwrap();
         assert_eq!(config.validate_budgets(), Ok(()));
-        assert_eq!(config.usage_limit("cursor"), Some(20.0));
+        assert_eq!(config.usage_limit("amp"), Some(20.0));
     }
 
     #[test]

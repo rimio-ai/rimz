@@ -16604,7 +16604,6 @@ fn agents_compact_uses_native_commands_and_refuses_unsupported_instructions() {
         ("codex", Some("/compact")),
         ("antigravity", Some("/compact")),
         ("pi", Some("/compact")),
-        ("cursor", Some("/summarize")),
         ("qwen", Some("/compress")),
         ("amp", None),
     ] {

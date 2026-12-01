@@ -218,13 +218,13 @@ fn review_fits_eighty_columns_and_states_changes_without_colour() {
     let mut questions = questions(&config, true, setup(MuxName::Tmux, true));
     let (_, walked) = walk(&mut questions, b"\n2\nn\nn\nn\n1 2 3\n\n");
     assert_fits(&walked);
-    let six = "antigravity, claude, codex, cursor, opencode, pi need an install or refresh";
+    let six = "antigravity, claude, codex, hermes, opencode, pi need an install or refresh";
     let (_, rendered) = review(&mut questions, Some(six), b"\n");
     assert_fits(&rendered);
     assert!(!rendered.contains('\x1b'));
     assert!(
         rendered.contains(
-            "  1  hooks        antigravity, claude, codex, cursor, opencode, pi need an\n"
+            "  1  hooks        antigravity, claude, codex, hermes, opencode, pi need an\n"
         ),
         "{rendered}"
     );

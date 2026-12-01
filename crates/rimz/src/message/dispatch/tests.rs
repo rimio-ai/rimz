@@ -987,7 +987,7 @@ fn resume_start_follows_what_the_kind_reports_on_resume() {
     let start = |kind| ResumeStart::of(&AgentKind::new_unchecked(kind));
     assert_eq!(start("claude"), ResumeStart::Reported);
     assert_eq!(start("codex"), ResumeStart::Timed);
-    assert_eq!(start("cursor"), ResumeStart::Timed);
+    assert_eq!(start("droid"), ResumeStart::Timed);
 }
 
 #[test]

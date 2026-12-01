@@ -787,7 +787,7 @@ mod tests {
         for pair in [
             [brand("kimi"), brand("muse")],
             [brand("antigravity"), brand("kimi")],
-            [brand("cursor"), brand("amp")],
+            [BrandColor::Indexed(255), brand("amp")],
             [BrandColor::Rgb(128, 128, 128), BrandColor::Indexed(244)],
         ] {
             let tones = indexed.model_tones(&pair, |_, _| true);

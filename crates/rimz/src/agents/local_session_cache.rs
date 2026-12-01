@@ -69,24 +69,11 @@ impl ProviderPathStamp {
     fn is_stable(&self) -> bool {
         self.state != ProviderPathState::Unavailable
     }
-
-    fn kind_only(mut self) -> Self {
-        self.len = 0;
-        self.modified = None;
-        self
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StampComparison {
-    Exact,
-    KindOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StampedPath {
     path: PathBuf,
-    comparison: StampComparison,
     stamp: ProviderPathStamp,
 }
 
@@ -102,50 +89,18 @@ impl StampedPaths {
         stamped
     }
 
-    #[cfg(test)]
-    fn kind_only(paths: impl IntoIterator<Item = PathBuf>) -> Self {
-        let mut stamped = Self::default();
-        stamped.record_kind_only_many(paths);
-        stamped
-    }
-
     pub(super) fn record_exact(&mut self, path: impl Into<PathBuf>) {
-        self.record(path.into(), StampComparison::Exact);
+        let path = path.into();
+        if self.entries.iter().any(|entry| entry.path == path) {
+            return;
+        }
+        let stamp = ProviderPathStamp::read(&path);
+        self.entries.push(StampedPath { path, stamp });
     }
 
     pub(super) fn record_exact_many(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         for path in paths {
             self.record_exact(path);
-        }
-    }
-
-    pub(super) fn record_kind_only(&mut self, path: impl Into<PathBuf>) {
-        self.record(path.into(), StampComparison::KindOnly);
-    }
-
-    pub(super) fn record_kind_only_many(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
-        for path in paths {
-            self.record_kind_only(path);
-        }
-    }
-
-    fn record(&mut self, path: PathBuf, comparison: StampComparison) {
-        if self.entries.iter().any(|entry| entry.path == path) {
-            return;
-        }
-        let stamp = Self::read(&path, comparison);
-        self.entries.push(StampedPath {
-            path,
-            comparison,
-            stamp,
-        });
-    }
-
-    fn read(path: &Path, comparison: StampComparison) -> ProviderPathStamp {
-        let stamp = ProviderPathStamp::read(path);
-        match comparison {
-            StampComparison::Exact => stamp,
-            StampComparison::KindOnly => stamp.kind_only(),
         }
     }
 
@@ -161,7 +116,7 @@ impl StampedPaths {
 
     pub(super) fn unchanged(&self) -> bool {
         self.entries.iter().all(|entry| {
-            entry.stamp.is_stable() && Self::read(&entry.path, entry.comparison) == entry.stamp
+            entry.stamp.is_stable() && ProviderPathStamp::read(&entry.path) == entry.stamp
         })
     }
 
@@ -172,8 +127,7 @@ impl StampedPaths {
                 .iter()
                 .map(|entry| StampedPath {
                     path: entry.path.clone(),
-                    comparison: entry.comparison,
-                    stamp: Self::read(&entry.path, entry.comparison),
+                    stamp: ProviderPathStamp::read(&entry.path),
                 })
                 .collect(),
         }
@@ -452,20 +406,19 @@ mod tests {
     }
 
     #[test]
-    fn exact_and_kind_only_stamps_apply_their_own_stability_rules() {
+    fn exact_stamps_detect_content_and_type_changes() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("value");
         fs::write(&path, "one").unwrap();
         let exact = StampedPaths::exact([path.clone()]);
-        let kind = StampedPaths::kind_only([path.clone()]);
 
         fs::write(&path, "longer").unwrap();
         assert!(!exact.unchanged());
-        assert!(kind.unchanged());
 
+        let exact = StampedPaths::exact([path.clone()]);
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
-        assert!(!kind.unchanged());
+        assert!(!exact.unchanged());
     }
 
     #[test]

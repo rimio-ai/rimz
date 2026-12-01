@@ -220,8 +220,8 @@ fn apply_machine_config_stamps_sidebar_theme_keys_and_attention() {
 
 #[test]
 fn row_preserves_unknown_context_percentage() {
-    let cursor = agent("cursor", "sess-1", AgentStatus::Running, 0);
-    let row = row_from_agent(&cursor, epoch());
+    let kiro = agent("kiro", "sess-1", AgentStatus::Running, 0);
+    let row = row_from_agent(&kiro, epoch());
     let card = row.as_agent().expect("agent card");
     assert_eq!(card.usage.context_pct, None);
     assert_eq!(card.context_gauge_percent(), None);

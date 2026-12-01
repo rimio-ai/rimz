@@ -350,7 +350,6 @@ fn builtin_compact_command_instruction_and_steer_checked_facts_are_pinned() {
         ("pi", Some((CompactInstruction::Unsupported, false))),
         ("opencode", Some((CompactInstruction::Unsupported, false))),
         ("antigravity", Some((CompactInstruction::NextPrompt, true))),
-        ("cursor", Some((CompactInstruction::Unsupported, false))),
         ("droid", Some((CompactInstruction::Trailing, false))),
         ("kiro", Some((CompactInstruction::Unsupported, false))),
         ("qwen", Some((CompactInstruction::Unsupported, false))),
@@ -442,7 +441,6 @@ fn builtin_config_homes_resolve_only_the_explicit_launch_env() {
         ("pi", ".pi/agent"),
         ("opencode", ".config/opencode"),
         ("antigravity", ".gemini/antigravity-cli"),
-        ("cursor", ".cursor"),
         ("droid", ".factory"),
         ("kiro", ".kiro"),
         ("qwen", ".qwen"),
@@ -527,12 +525,6 @@ fn builtin_skills_homes_follow_config_homes() {
         (
             "antigravity",
             Some(".gemini/config/skills"),
-            ManualSkill::Frontmatter,
-            Native,
-        ),
-        (
-            "cursor",
-            Some(".agents/skills"),
             ManualSkill::Frontmatter,
             Native,
         ),
@@ -652,7 +644,6 @@ fn builtin_config_homes_honor_provider_overrides() {
             "/selected",
             "/selected/opencode",
         ),
-        ("cursor", "CURSOR_CONFIG_DIR", "/selected", "/selected"),
         ("kiro", "KIRO_HOME", "/selected", "/selected"),
         ("qwen", "QWEN_HOME", "/selected", "/selected"),
         ("qoder", "QODER_CONFIG_DIR", "/selected", "/selected"),
@@ -729,34 +720,6 @@ fn builtin_config_homes_do_not_follow_runtime_or_rimz_overrides() {
         env.insert(key.into(), "/not-provider-config".into());
         assert_eq!(adapter.config_home(&env), expected, "{kind}");
     }
-}
-
-#[test]
-#[cfg(any(
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-fn cursor_config_home_prefers_native_override_to_xdg() {
-    let adapter = BUILTINS
-        .iter()
-        .find(|adapter| adapter.spec().kind == "cursor")
-        .unwrap();
-    let mut env = std::collections::BTreeMap::from([
-        ("HOME".into(), "/fixture/home".into()),
-        ("XDG_CONFIG_HOME".into(), "/xdg".into()),
-    ]);
-    assert_eq!(
-        adapter.config_home(&env),
-        Some(PathBuf::from("/xdg/cursor"))
-    );
-    env.insert("CURSOR_CONFIG_DIR".into(), "/cursor-config".into());
-    assert_eq!(
-        adapter.config_home(&env),
-        Some(PathBuf::from("/cursor-config"))
-    );
 }
 
 #[test]
@@ -1031,13 +994,6 @@ system-prompt-file-flag = "--system-prompt-file"
     antigravity.empty-Effort=Ok([])
     antigravity.empty-AutoCompact=Ok([])
     antigravity.all=Ok(["--model", "model-x", "--effort", "high"])
-    cursor.Model=Ok(["--model", "model-x"])
-    cursor.Effort=Err(UnsupportedField { agent: "cursor", field: "effort" })
-    cursor.AutoCompact=Err(UnsupportedField { agent: "cursor", field: "auto-compact" })
-    cursor.empty-Model=Ok([])
-    cursor.empty-Effort=Ok([])
-    cursor.empty-AutoCompact=Ok([])
-    cursor.all=Err(UnsupportedField { agent: "cursor", field: "effort" })
     droid.Model=Err(UnsupportedField { agent: "droid", field: "model" })
     droid.Effort=Err(UnsupportedField { agent: "droid", field: "effort" })
     droid.AutoCompact=Err(UnsupportedField { agent: "droid", field: "auto-compact" })
@@ -1251,7 +1207,6 @@ fn fast_switch_characterization() {
     pi: on=[] off=Ok([])
     opencode: on=agent `opencode` has no fast-mode launch switch; launch without --fast off=Ok([])
     antigravity: on=agent `antigravity` has no fast-mode launch switch; launch without --fast off=Ok([])
-    cursor: on=agent `cursor` has no fast-mode launch switch; choose a fast model id with --model, e.g. claude-opus-5-5-fast off=Ok([])
     droid: on=agent `droid` has no fast-mode launch switch; toggle /fast inside the session off=Ok([])
     kiro: on=agent `kiro` has no fast-mode launch switch; launch without --fast off=Ok([])
     qwen: on=agent `qwen` has no fast-mode launch switch; launch without --fast off=Ok([])
@@ -1284,7 +1239,6 @@ fn code_mode_switch_characterization() {
     pi: Supported { tools: ["codemode"], without_tools: ["--tools", "+codemode"], env: Some(("RIMZ_PI_CODEMODE_ONLY", "1")), off_env: None, off_exclude: Some((["--exclude-tools", "-xt"], "codemode")) }
     opencode: Config { marker: "OPENCODE_CONFIG_CONTENT:experimental.full_codemode" }
     antigravity: Unsupported
-    cursor: Unsupported
     droid: Unsupported
     kiro: Unsupported
     qwen: Unsupported
@@ -1659,7 +1613,7 @@ fn wiring_inputs_cover_every_provider_file_used_for_admission() {
         let kind = adapter.spec().kind;
         let paths = adapter.wiring_input_paths(&login_env);
         match kind {
-            "claude" | "cursor" | "kiro" => assert!(
+            "claude" | "kiro" => assert!(
                 paths.is_empty(),
                 "{kind} local discovery needs no provider wiring input"
             ),
@@ -2109,7 +2063,6 @@ const CONTEXT_EFFORT_KINDS: &[&str] = &[
     "claude",
     "codex",
     "copilot",
-    "cursor",
     "droid",
     "grok",
     "kimi",
@@ -2126,7 +2079,6 @@ const HOOK_EFFORT_KINDS: &[&str] = &[
     "antigravity",
     "claude",
     "codex",
-    "cursor",
     "omp",
     "opencode",
     "pi",
@@ -2265,13 +2217,6 @@ fn realtime_cost_from_fixture(adapter: &AgentDefinition, conformance: &AdapterCo
             .context_cost(&fixture.payload, &|| std::sync::Arc::new(prices.clone()))
             .and_then(|cost| cost.total_cost_usd)
             .is_some_and(|cost| cost > 0.0);
-    }
-    if let Some(fixture) = conformance.hook_turn_cost.as_ref() {
-        return adapter
-            .price_turn_locally(fixture.event_name, &fixture.payload, &|| {
-                std::sync::Arc::new(prices.clone())
-            })
-            .is_some_and(|cost| cost.cost_usd > 0.0);
     }
     conformance.spend.as_ref().is_some_and(|fixture| {
         let dir = tempfile::TempDir::new().expect("spend fixture tempdir");
@@ -2441,7 +2386,7 @@ fn native_event_classifies(
 #[test]
 fn permission_mode_table_matches_the_declared_arguments() {
     const DOC: &str = "docs/reference/agent-support.md";
-    const AGENTS: [(&str, &str); 18] = [
+    const AGENTS: [(&str, &str); 17] = [
         ("Claude Code", "claude"),
         ("Codex", "codex"),
         ("Pi", "pi"),
@@ -2449,7 +2394,6 @@ fn permission_mode_table_matches_the_declared_arguments() {
         ("Antigravity", "antigravity"),
         ("Copilot", "copilot"),
         ("Droid", "droid"),
-        ("Cursor", "cursor"),
         ("Amp", "amp"),
         ("Kiro", "kiro"),
         ("Qwen", "qwen"),

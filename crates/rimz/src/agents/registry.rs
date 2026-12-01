@@ -11,7 +11,6 @@ use super::adapters::antigravity::AntigravityAdapter;
 use super::adapters::claude::ClaudeAdapter;
 use super::adapters::codex::CodexAdapter;
 use super::adapters::copilot::CopilotAdapter;
-use super::adapters::cursor::CursorAdapter;
 use super::adapters::droid::DroidAdapter;
 use super::adapters::grok::GrokAdapter;
 use super::adapters::hermes::HermesAdapter;
@@ -39,7 +38,6 @@ static KIMI: AgentDefinition = AgentDefinition::new(&KimiAdapter);
 static PI: AgentDefinition = AgentDefinition::new(&PiAdapter);
 static OPENCODE: AgentDefinition = AgentDefinition::new(&OpencodeAdapter);
 static ANTIGRAVITY: AgentDefinition = AgentDefinition::new(&AntigravityAdapter);
-static CURSOR: AgentDefinition = AgentDefinition::new(&CursorAdapter);
 static DROID: AgentDefinition = AgentDefinition::new(&DroidAdapter);
 static KIRO: AgentDefinition = AgentDefinition::new(&KiroAdapter);
 static QWEN: AgentDefinition = AgentDefinition::new(&QwenAdapter);
@@ -60,7 +58,6 @@ pub(super) static BUILTINS: &[&AgentDefinition] = &[
     &PI,
     &OPENCODE,
     &ANTIGRAVITY,
-    &CURSOR,
     &DROID,
     &KIRO,
     &QWEN,

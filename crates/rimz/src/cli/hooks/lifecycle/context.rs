@@ -12,7 +12,6 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
     let LifecycleEventContext {
         event_name,
         decoded,
-        payload,
         agent_id,
         parent_agent_id,
         parent_activity_id,
@@ -87,7 +86,6 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
             agent,
             event_name,
             decoded,
-            payload,
             context_agent_id: context_agent_id.as_str(),
             model_hint,
             transcript_path,
@@ -198,7 +196,6 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
         agent,
         event_name,
         decoded,
-        payload,
         context_agent_id,
         model_hint,
         transcript_path,
@@ -240,32 +237,6 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
     merge_observed_context(store, agent, decoded);
 
     let shared_pricing_cache_path = store.runtime_paths().shared_pricing_table_path();
-    let locally_priced_cost_updated = {
-        let prices = std::cell::LazyCell::new(|| {
-            rimz::agents::pricing::cached_book(&shared_pricing_cache_path)
-        });
-        agent
-            .price_turn_locally(event_name, payload, &|| std::sync::Arc::clone(&prices))
-            .is_some_and(|priced| {
-                match rimz::store::agent_context::merge_locally_priced_cost(
-                    store.runtime_paths(),
-                    agent.spec().kind,
-                    context_agent_id,
-                    &priced,
-                ) {
-                    Ok(changed) => changed,
-                    Err(err) => {
-                        warn!(
-                            agent = agent.spec().kind,
-                            event = %event_name,
-                            error = %err,
-                            "lifecycle: failed to merge locally priced turn cost",
-                        );
-                        false
-                    }
-                }
-            })
-    };
 
     let prior = rimz::store::agent_context::read_one(
         store.runtime_paths(),
@@ -323,9 +294,6 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
         &mut refresh,
     );
     let Some(refresh) = refresh else {
-        if locally_priced_cost_updated {
-            let _ = rimz::wakeup::wake_store_delta(store.runtime_paths(), None, None);
-        }
         return;
     };
     if let Err(err) = rimz::store::agent_context::merge_local_context(
@@ -581,7 +549,6 @@ mod tests {
             context: LifecycleEventContext {
                 event_name: &event_name,
                 decoded: &mut decoded,
-                payload: &payload,
                 agent_id: &agent_id,
                 parent_agent_id: None,
                 parent_activity_id: None,
@@ -641,7 +608,6 @@ mod tests {
             context: LifecycleEventContext {
                 event_name: "SubagentStop",
                 decoded: &mut decoded,
-                payload: &payload,
                 agent_id: "child-session",
                 parent_agent_id: Some("root-session"),
                 parent_activity_id: Some("root-session"),

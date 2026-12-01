@@ -41,8 +41,8 @@ use tracing::warn;
 use super::GlobalFlags;
 use rimz::agents::context::{ContextObservation, SubagentObservation};
 use rimz::agents::{
-    AgentContext, AgentCost, AgentDefinition, PriceBook, StatusLineInvocation, SubagentContext,
-    SubagentUsageCursor, definition_by_kind, pricing,
+    AgentContext, AgentCost, AgentDefinition, PriceBook, SubagentContext, SubagentUsageCursor,
+    definition_by_kind, pricing,
 };
 use rimz::store::subagent_context::SubagentReporter;
 use rimz::workspace::WorkspaceResolver;
@@ -61,7 +61,7 @@ enum StatuslineSubcmd {
     /// the payload's `tasks` array is harvested into one per-child sidecar.
     #[command(hide = true)]
     Feed {
-        /// Agent the statusline belongs to (`claude`, `cursor`, `qwen`, `antigravity`).
+        /// Agent the statusline belongs to (`claude`, `qwen`, `antigravity`).
         #[arg(long)]
         source: String,
         /// Treat the payload as a `subagentStatusLine` render (a `tasks` array)
@@ -154,17 +154,13 @@ fn run_feed(source: String, subagent: bool, globals: &GlobalFlags) -> Result<()>
     // Resolve the pass-through target before any fallible payload work, so a
     // parse error can't strand the user's statusline. The two render commands
     // wrap independently, so each mode reads its own wrapped target.
-    let (wrapped, invocation) = definition_by_kind(&source)
-        .ok()
-        .map(|agent| {
-            let wrapped = if subagent {
-                agent.wrapped_subagent_status_line_command(&login_env)
-            } else {
-                agent.wrapped_status_line_command(&login_env)
-            };
-            (wrapped, agent.status_line_invocation())
-        })
-        .unwrap_or((None, StatusLineInvocation::Shell));
+    let wrapped = definition_by_kind(&source).ok().and_then(|agent| {
+        if subagent {
+            agent.wrapped_subagent_status_line_command(&login_env)
+        } else {
+            agent.wrapped_status_line_command(&login_env)
+        }
+    });
 
     // Best-effort context capture. Never fatal, never takes the workspace lock.
     let persisted = if subagent {
@@ -180,7 +176,7 @@ fn run_feed(source: String, subagent: bool, globals: &GlobalFlags) -> Result<()>
     // no wrapped command we print nothing, so an agent configured to stack its
     // built-in line keeps that line (or, for `--subagent`, its own child rows).
     match wrapped {
-        Some(command) => forward_to_wrapped(&command, invocation, &buf),
+        Some(command) => forward_to_wrapped(&command, &buf),
         None => Ok(()),
     }
 }
@@ -401,23 +397,12 @@ fn write_subagent_sidecars(
     Ok(())
 }
 
-/// Spawn the wrapped command with the provider's invocation semantics, feed it
-/// the captured JSON on stdin, and forward its stdout plus exit code. Claude
-/// uses `sh -c`; Cursor splits direct argv. The command is the user's
+/// Spawn the wrapped command via `sh -c`, feed it the captured JSON on stdin,
+/// and forward its stdout plus exit code. The command is the user's
 /// pre-existing one, so this adds no new trust surface.
-fn forward_to_wrapped(
-    command: &str,
-    invocation: StatusLineInvocation,
-    payload: &[u8],
-) -> Result<()> {
-    let mut command_builder = match invocation {
-        StatusLineInvocation::Shell => {
-            let mut shell = Command::new("sh");
-            shell.arg("-c").arg(command);
-            shell
-        }
-        StatusLineInvocation::DirectArgv => direct_command(command)?,
-    };
+fn forward_to_wrapped(command: &str, payload: &[u8]) -> Result<()> {
+    let mut command_builder = Command::new("sh");
+    command_builder.arg("-c").arg(command);
     let mut child = command_builder
         // Fully piped — never `inherit`. The child's stdout is the only thing
         // Claude renders, so we capture and forward it deliberately; its stderr
@@ -459,32 +444,6 @@ fn forward_to_wrapped(
         std::process::exit(code);
     }
     Ok(())
-}
-
-fn direct_command(command: &str) -> Result<Command> {
-    let argv = direct_argv(command, std::env::var_os("HOME").as_deref())?;
-    let mut command = Command::new(&argv[0]);
-    command.args(&argv[1..]);
-    Ok(command)
-}
-
-fn direct_argv(command: &str, home: Option<&std::ffi::OsStr>) -> Result<Vec<String>> {
-    let mut argv = shlex::split(command)
-        .with_context(|| format!("parsing wrapped statusline command `{command}`"))?;
-    let Some(program) = argv.first_mut() else {
-        anyhow::bail!("wrapped statusline command is empty");
-    };
-    if program == "~" {
-        let home = home.context("HOME is not set; cannot expand wrapped statusline program `~`")?;
-        *program = home.to_string_lossy().into_owned();
-    } else if let Some(rest) = program.strip_prefix("~/") {
-        let home = home.context("HOME is not set; cannot expand wrapped statusline program")?;
-        *program = std::path::Path::new(home)
-            .join(rest)
-            .to_string_lossy()
-            .into_owned();
-    }
-    Ok(argv)
 }
 
 #[cfg(test)]
@@ -662,33 +621,6 @@ mod tests {
         let cost = context.cost.unwrap();
         assert_eq!(cost.total_cost_usd, None);
         assert_eq!(cost.total_lines_added, Some(7));
-    }
-
-    #[test]
-    fn direct_argv_preserves_quotes_spaces_and_shell_metacharacters() {
-        assert_eq!(
-            direct_argv(
-                r#""/tmp/status line" --label "a b" ';' '$HOME'"#,
-                Some(std::ffi::OsStr::new("/home/user")),
-            )
-            .unwrap(),
-            ["/tmp/status line", "--label", "a b", ";", "$HOME"]
-        );
-    }
-
-    #[test]
-    fn direct_argv_rejects_empty_and_malformed_commands() {
-        assert!(direct_argv("", None).is_err());
-        assert!(direct_argv("\"unterminated", None).is_err());
-    }
-
-    #[test]
-    fn direct_argv_expands_only_a_leading_program_tilde() {
-        let home = std::ffi::OsStr::new("/home/user space");
-        assert_eq!(
-            direct_argv("~/bin/statusline '~/literal arg'", Some(home)).unwrap(),
-            ["/home/user space/bin/statusline", "~/literal arg"]
-        );
     }
 
     #[test]

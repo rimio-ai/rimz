@@ -1,8 +1,6 @@
 //! Provider-neutral local-session and daemon evidence services.
 
 use std::collections::BTreeSet;
-#[cfg(feature = "testkit")]
-use std::path::Path;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -96,18 +94,6 @@ pub(crate) fn infer_turn_death_from_spent_window(
     if let Some(definition) = super::find_definition(kind) {
         definition.infer_turn_death_from_spent_window(error, capacity, now);
     }
-}
-
-#[cfg(feature = "testkit")]
-#[doc(hidden)]
-pub fn discover_local_sessions_under(
-    kind: &str,
-    home: &Path,
-    workspaces: &[&Path],
-) -> Vec<super::LocalSessionObservation> {
-    super::find_definition(kind).map_or_else(Vec::new, |definition| {
-        definition.discover_local_sessions_under(home, workspaces)
-    })
 }
 
 #[cfg(test)]
