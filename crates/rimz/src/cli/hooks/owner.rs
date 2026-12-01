@@ -4,14 +4,28 @@ use rimz::agents::HookIngressOwner;
 use rimz::pane::RuntimeOwnerKind;
 use rimz::store::runtime::process_owner;
 
-pub(super) fn hook_agent_pid(source: &str) -> Option<u32> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HookAgentPid {
+    Explicit(u32),
+    Ancestor(u32),
+}
+
+impl HookAgentPid {
+    pub(super) fn pid(self) -> u32 {
+        match self {
+            Self::Explicit(pid) | Self::Ancestor(pid) => pid,
+        }
+    }
+}
+
+pub(super) fn hook_agent_pid(source: &str) -> Option<HookAgentPid> {
     if let Some(pid) = rimz::harness::hook_drain::env_value("RIMZ_AGENT_PID")
         .and_then(|raw| raw.parse::<u32>().ok())
         .filter(|pid| *pid > 1)
     {
-        return Some(pid);
+        return Some(HookAgentPid::Explicit(pid));
     }
-    walk_to_agent_ancestor(source)
+    walk_to_agent_ancestor(source).map(HookAgentPid::Ancestor)
 }
 
 /// Stamp the normalized pane id of the multiplexer pane an agent-owned hook ran

@@ -1,9 +1,45 @@
 use super::*;
 
 pub(super) fn walk_to_agent_ancestor(source: &str) -> Option<u32> {
-    rimz::proc::ancestor_pids()
-        .into_iter()
-        .find(|pid| rimz::proc::comm(*pid).is_some_and(|name| matches_agent_kind(&name, source)))
+    let domain = rimz::mux::domain::ProcessDomain::current();
+    walk_to_agent_ancestor_in(
+        rimz::proc::ancestor_pids(),
+        rimz::proc::comm,
+        |pid| domain.same_world_as_process(pid),
+        source,
+    )
+}
+
+fn walk_to_agent_ancestor_in(
+    ancestors: impl IntoIterator<Item = u32>,
+    mut comm: impl FnMut(u32) -> Option<String>,
+    mut same_world: impl FnMut(u32) -> bool,
+    source: &str,
+) -> Option<u32> {
+    ancestors.into_iter().find(|pid| {
+        comm(*pid).is_some_and(|name| matches_agent_kind(&name, source)) && same_world(*pid)
+    })
+}
+
+/// Whether `pid` can belong to `target_workspace_id`: false when `pid` carries a
+/// verified room pin for another workspace, true when it matches or carries no
+/// verified pin (so standalone same-domain agents without a room pin still link).
+pub(super) fn ancestor_matches_workspace(pid: u32, target: &rimz::WorkspaceId) -> bool {
+    ancestor_matches_workspace_with(|key| rimz::proc::env_var(pid, key), target)
+}
+
+fn ancestor_matches_workspace_with(
+    env_var: impl Fn(&str) -> Option<String>,
+    target: &rimz::WorkspaceId,
+) -> bool {
+    let Some(id) = env_var(workspace::ENV_WORKSPACE_ID) else {
+        return true;
+    };
+    let Some(root) = env_var(workspace::ENV_PROJECT_ROOT) else {
+        return true;
+    };
+    workspace::verify_pin(&id, Path::new(&root))
+        .is_none_or(|verified_root| rimz::WorkspaceId::from_project_root(&verified_root) == *target)
 }
 
 /// Whether the kernel-reported `comm` is one of the agent's declared process
@@ -42,4 +78,74 @@ pub(super) fn sibling_agent_pins(source: &str, cwd: &Path) -> Vec<PathBuf> {
             workspace::verify_pin(&id, Path::new(&root))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_to_agent_ancestor_skips_foreign_domain_matches() {
+        let found = walk_to_agent_ancestor_in(
+            [10, 20, 30],
+            |pid| match pid {
+                10 => Some("bash".to_owned()),
+                20 | 30 => Some("claude".to_owned()),
+                _ => None,
+            },
+            |pid| pid == 30,
+            "claude",
+        );
+        assert_eq!(found, Some(30));
+
+        let none = walk_to_agent_ancestor_in(
+            [10, 20],
+            |pid| match pid {
+                10 => Some("bash".to_owned()),
+                20 => Some("claude".to_owned()),
+                _ => None,
+            },
+            |_| false,
+            "claude",
+        );
+        assert_eq!(none, None);
+    }
+
+    #[test]
+    fn ancestor_matches_workspace_rejects_only_verified_other_room_pin() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let root_a = dir_a.path().canonicalize().unwrap();
+        let root_b = dir_b.path().canonicalize().unwrap();
+        let id_a = rimz::WorkspaceId::from_project_root(&root_a);
+        let id_b = rimz::WorkspaceId::from_project_root(&root_b);
+
+        assert!(ancestor_matches_workspace_with(|_| None, &id_b));
+        assert!(ancestor_matches_workspace_with(
+            |key| (key == workspace::ENV_WORKSPACE_ID).then(|| id_a.to_string()),
+            &id_b,
+        ));
+        let same_room = [
+            (workspace::ENV_WORKSPACE_ID, id_b.to_string()),
+            (workspace::ENV_PROJECT_ROOT, root_b.display().to_string()),
+        ];
+        assert!(ancestor_matches_workspace_with(
+            |key| same_room
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone()),
+            &id_b,
+        ));
+        let other_room = [
+            (workspace::ENV_WORKSPACE_ID, id_a.to_string()),
+            (workspace::ENV_PROJECT_ROOT, root_a.display().to_string()),
+        ];
+        assert!(!ancestor_matches_workspace_with(
+            |key| other_room
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone()),
+            &id_b,
+        ));
+    }
 }

@@ -45,7 +45,7 @@ pub(in crate::cli) use hook_install::{
 pub(crate) use install::uninstall_managed_hooks;
 use install::{run_install, run_uninstall};
 pub(in crate::cli) use lifecycle::entry_lane_name;
-use owner::{attach_agent_owner, attach_agent_pane, hook_agent_pid};
+use owner::{HookAgentPid, attach_agent_owner, attach_agent_pane, hook_agent_pid};
 use proctree::sibling_agent_pins;
 pub(super) const FOCUSED_PANE_BIND_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(1_000);
@@ -978,7 +978,8 @@ fn run_feed(source: String, event: Option<String>, globals: &GlobalFlags) -> Res
 }
 
 fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) -> Result<()> {
-    let raw_agent_pid = hook_agent_pid(&source);
+    let resolved_agent_pid = hook_agent_pid(&source);
+    let raw_agent_pid = resolved_agent_pid.map(HookAgentPid::pid);
     let adapter = definition_by_kind(&source);
     let ingress = adapter
         .as_ref()
@@ -1011,7 +1012,7 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         Some(HookIngressDecision::Ignore(_)) => return Ok(()),
         None => HookIngressAcceptance::agent(raw_agent_pid),
     };
-    let ingress_owner = acceptance.owner;
+    let mut ingress_owner = acceptance.owner;
     let participant_start = acceptance
         .participant_start
         .unwrap_or_else(|| PathBuf::from("."));
@@ -1079,6 +1080,15 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         );
         return emit_reply(&reply);
     };
+    if matches!(resolved_agent_pid, Some(HookAgentPid::Ancestor(_)))
+        && ingress_owner.kind != rimz::RuntimeOwnerKind::Daemon
+        && ingress_owner.pid.is_some_and(|pid| {
+            !proctree::ancestor_matches_workspace(pid, &store.paths().workspace_id)
+        })
+    {
+        ingress_owner.pid = None;
+        env.remove("RIMZ_AGENT_PID");
+    }
     env.extend(workspace::pin_env(
         &store.paths().workspace_id,
         &project_root,
