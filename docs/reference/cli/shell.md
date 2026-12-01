@@ -127,9 +127,9 @@ The header is `<handle> · N shells` (`1 shell`), or `<handle> · no shells`. Ea
 
 | Row | Displayed state |
 | --- | --- |
-| Live watcher | `watching 12m`, adding `· check-in in 38m` when a check-in is ahead, or `· past check-in at 30m` once it has passed. |
+| Live watcher, or recorded exit awaiting recovery | `watching 12m`, adding `· check-in in 38m` when a check-in is ahead, or `· past check-in at 30m` once it has passed. |
 | Watcher not started | `starting`, for up to 30 seconds after the start. |
-| Missing watcher after that grace | `lost · armed 41m ago`. The age is from the start, not from when the watcher vanished. |
+| Missing watcher after that grace, with no recorded exit awaiting recovery | `lost · armed 41m ago`. The age is from the start, not from when the watcher vanished. |
 | Paused | `paused · resumes in 2h`, after [`rimz loop pause`](./loop.md#enable-disable-and-pause) on the shell's name. |
 | Disabled | `disabled`, after [`rimz loop disable`](./loop.md#enable-disable-and-pause) on the shell's name. |
 
@@ -243,7 +243,7 @@ An agent with a running shell still takes messages: a normal message starts a tu
 
 A shell is one row in `~/.rimz/ws/<workspace-dir>/records/loop-instances.json`. It never touches `loop.toml` or project config. Its optional `label` stores the trimmed description, and its `watch` is the command string. Every watcher runs in its own process group and holds `locks/loop-watch-<name>.lock` in the room state directory.
 
-The row retires when the command reaches its final outcome, the shell is canceled, or the agent ends, is lost, or is stopped. A restart or molt of the agent keeps the row, and the wake reaches the session that holds the agent when it fires. A check-in does not retire it. If a watcher dies without reporting, the room's sidebar host notices the missing lock after a 30-second grace and delivers the `watcher died` verdict. `rimz gc` removes rows left behind.
+The row retires when the command reaches its final outcome, the shell is canceled, or the agent ends, is lost, or is stopped. A restart or molt of the agent keeps the row, and the wake reaches the session that holds the agent when it fires. A check-in does not retire it. If the command finishes and the watcher fails to deliver its wake, the watcher has already saved the command's exit verdict beside its output file and the room's sidebar host delivers that real verdict on its next tick; retiring or consuming the row clears that saved verdict. If a watcher dies before the command finishes, the room's sidebar host notices the missing lock after a 30-second grace and delivers the `watcher died` verdict. `rimz gc` removes rows left behind.
 
 A row an older RimZ stored for a process, a polled check, or a file watch is retired the next time RimZ retires the rows of ended sessions, which it does before a signal fires, on an agent's hook, and when an agent's wrapper exits: RimZ stops its watcher, removes the row, and writes a `canceled` loop history record whose error reads `retired: RimZ no longer watches a pid, a check, or a file; run the wait as a command with \`rimz shell\``. The other rows of the file load as before.
 

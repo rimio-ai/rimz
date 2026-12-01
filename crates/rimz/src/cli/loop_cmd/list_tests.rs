@@ -91,7 +91,6 @@ fn held_starts_have_their_own_table_without_moving_the_task() {
 
 #[test]
 fn needs_a_fix_starts_use_the_oldest_reason_for_attention() {
-    let now = Timestamp::from_second(100_000).unwrap();
     let mut row = TaskRow::rowless("triage".into(), InProgress::Locked(None), None);
     row.capacity = vec![
         start(rimz::ids::HoldKind::Queue, 1, "queued: 1 start ahead"),
@@ -102,14 +101,14 @@ fn needs_a_fix_starts_use_the_oldest_reason_for_attention() {
             "cannot count open agents: broken",
         ),
     ];
-    let (kind, reason) = attention(&row, 0, now);
+    let (kind, reason) = attention(&row, 0);
     assert!(
         kind == Some(Attention::Held),
         "a needs-a-fix start must raise attention"
     );
     assert_eq!(reason, "cannot count open agents: broken");
     row.capacity.truncate(1);
-    let (kind, reason) = attention(&row, 0, now);
+    let (kind, reason) = attention(&row, 0);
     assert!(kind.is_none() && reason.is_empty());
 }
 

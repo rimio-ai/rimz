@@ -346,21 +346,31 @@ impl WakeRow {
             .as_ref()
             .and_then(|meta| meta.delay.as_deref());
         let (kind, state, timeout) = match parsed.as_ref().map(|parsed| &parsed.trigger) {
-            Ok(Trigger::Watch(spec)) => (
-                spec.kind(),
-                if watcher_pid.is_some() {
-                    WakeState::Watching
-                } else if schedule::watch_lost(entry, false, now) {
-                    WakeState::Lost
-                } else {
-                    WakeState::Starting
-                },
-                entry.timeout.as_deref().and_then(|raw| {
-                    parse_compact_duration(raw)
-                        .ok()
-                        .map(|value| (duration_label(value), value.as_secs()))
-                }),
-            ),
+            Ok(Trigger::Watch(spec)) => {
+                let state = (watcher_pid.is_none() && room.runtime.is_some())
+                    .then(|| StatePaths::for_project_root(&entry.resolved_root()).ok())
+                    .flatten();
+                let wake_state = match schedule::watch_liveness(
+                    state.as_ref(),
+                    name,
+                    entry,
+                    watcher_pid.is_some(),
+                    now,
+                ) {
+                    schedule::WatchLiveness::Watching => WakeState::Watching,
+                    schedule::WatchLiveness::Starting => WakeState::Starting,
+                    schedule::WatchLiveness::Lost => WakeState::Lost,
+                };
+                (
+                    spec.kind(),
+                    wake_state,
+                    entry.timeout.as_deref().and_then(|raw| {
+                        parse_compact_duration(raw)
+                            .ok()
+                            .map(|value| (duration_label(value), value.as_secs()))
+                    }),
+                )
+            }
             Ok(Trigger::Schedule(_)) if delay.is_some() => (
                 "timer",
                 WakeState::Pending,
@@ -1200,5 +1210,93 @@ mod tests {
             join.ended().map(|record| record.task),
             Some("shell-a".to_owned())
         );
+    }
+
+    #[test]
+    fn wake_row_reports_watching_when_shell_verdict_is_recorded() {
+        if super::super::test_homes::reexec_with_private_homes(
+            "harness::schedule::wait::tests::wake_row_reports_watching_when_shell_verdict_is_recorded",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let paths = StatePaths::for_project_root(root.path()).unwrap();
+        let runtime = RuntimePaths::for_state(&paths).unwrap();
+        let room = RoomSource {
+            runtime: Some(runtime),
+            room_open: false,
+            source: None,
+        };
+        let armed_at = Timestamp::from_second(1_700_000_000).unwrap();
+        let entry = TaskEntry {
+            root: root.path().to_path_buf(),
+            watch: Some(WatchSpec::Command("exit 3".to_owned())),
+            wait: Some(TaskTarget {
+                kind: AgentKind::new_unchecked("claude"),
+                session: "session".into(),
+                handle: "@coder".to_owned(),
+            }),
+            wait_meta: Some(crate::config::WaitMeta {
+                armed_at,
+                delay: None,
+                reader: Some("coder".to_owned()),
+                joined_until: None,
+            }),
+            ..TaskEntry::default()
+        };
+        let within_grace = armed_at + jiff::SignedDuration::from_secs(5);
+        let past_grace = armed_at + jiff::SignedDuration::from_secs(60);
+        let state_at = |now| {
+            WakeRow::new(
+                "shell-wake-state",
+                &entry,
+                ArmState::Live,
+                None,
+                None,
+                &[],
+                &room,
+                now,
+            )
+            .state
+        };
+
+        assert!(state_at(within_grace) == WakeState::Starting);
+        assert!(state_at(past_grace) == WakeState::Lost);
+
+        let output = super::super::signal::wait_output_path(&paths, "shell-wake-state", &entry);
+        for verdict in [
+            crate::harness::signal::WatchVerdict::Exited {
+                code: Some(3),
+                elapsed_ms: 400,
+            },
+            crate::harness::signal::WatchVerdict::TimedOut { elapsed_ms: 2_000 },
+        ] {
+            super::super::signal::publish_wait_verdict(&output, armed_at, &verdict).unwrap();
+            assert!(state_at(past_grace) == WakeState::Watching);
+            assert!(state_at(within_grace) == WakeState::Watching);
+        }
+
+        // A sidecar from an earlier arming is ignored by WatchLiveness.
+        super::super::signal::publish_wait_verdict(
+            &output,
+            armed_at - jiff::SignedDuration::from_secs(5),
+            &crate::harness::signal::WatchVerdict::Exited {
+                code: Some(0),
+                elapsed_ms: 100,
+            },
+        )
+        .unwrap();
+        assert!(state_at(within_grace) == WakeState::Starting);
+        assert!(state_at(past_grace) == WakeState::Lost);
+
+        super::super::signal::publish_wait_verdict(
+            &output,
+            armed_at,
+            &crate::harness::signal::WatchVerdict::Running { elapsed_ms: 100 },
+        )
+        .unwrap();
+        assert!(state_at(past_grace) == WakeState::Lost);
+        std::fs::write(super::super::signal::wait_verdict_path(&output), b"bad").unwrap();
+        assert!(state_at(past_grace) == WakeState::Lost);
     }
 }

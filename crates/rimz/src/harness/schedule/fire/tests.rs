@@ -2098,11 +2098,7 @@ impl Tick {
             now,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &if self.lost
-                || self
-                    .state
-                    .is_some_and(|stamp| watcher_lost(task, NAME, stamp, now.timestamp()))
-            {
+            &if self.lost || watcher_lost(task, NAME, self.state, None, now.timestamp()) {
                 BTreeSet::from([NAME.to_owned()])
             } else {
                 BTreeSet::new()
@@ -2588,6 +2584,475 @@ fn bound_watch_row_is_lost_only_when_its_watcher_lock_is_free() {
         pass(&key),
         (vec![WATCHED.to_owned()], now.timestamp()),
         "a free watch lock past the grace is a lost watcher"
+    );
+}
+
+#[test]
+fn watch_with_recorded_verdict_recovers_on_first_sight_and_within_grace_only_when_lock_is_free() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&paths).expect("watch runtime");
+    std::fs::create_dir_all(&runtime.locks_dir).expect("runtime root");
+    let now = zdt(2026, 6, 24, 9, 0, 0);
+    let recent = seconds_before(now.timestamp(), 5);
+    let watch = loaded(TaskEntry {
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        root: root.path().to_path_buf(),
+        watch: Some(crate::config::WatchSpec::Command("cargo test".to_owned())),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at: recent,
+            delay: None,
+            reader: Some("planner".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    });
+    let output = super::super::signal::wait_output_path(&paths, NAME, watch.entry());
+
+    // Without verdict.json, unstamped arms and within-grace carries.
+    assert_eq!(Tick::default().run(&watch, &now), arm(now.timestamp()));
+    assert_eq!(Tick::armed(recent).run(&watch, &now), carry(recent));
+
+    let recorded = WatchVerdict::Exited {
+        code: Some(3),
+        elapsed_ms: 420,
+    };
+    super::super::signal::publish_wait_verdict(&output, recent, &recorded).unwrap();
+
+    // While the watcher still holds its lock, a recorded verdict must not race wait_loop_run.
+    let guard = super::super::signal::acquire_watch_lock(&runtime, NAME)
+        .unwrap()
+        .expect("watch lock");
+    assert_eq!(Tick::default().run(&watch, &now), arm(now.timestamp()));
+    assert_eq!(Tick::armed(recent).run(&watch, &now), carry(recent));
+    drop(guard);
+
+    // Once the watcher lock is free, both unstamped first-sight and within-grace recover at once.
+    assert_eq!(
+        Tick::default().run(&watch, &now),
+        watch_lost(now.timestamp()),
+        "unstamped watch with recorded verdict recovers on first live sight"
+    );
+    assert_eq!(
+        Tick::armed(recent).run(&watch, &now),
+        watch_lost(now.timestamp()),
+        "stamped watch within grace recovers immediately when verdict.json is recorded"
+    );
+    // Paused rows stay held until live.
+    let paused = until(seconds_before(now.timestamp(), -60));
+    assert_eq!(
+        Tick::default().held(paused).run(&watch, &now),
+        arm(now.timestamp())
+    );
+    assert_eq!(
+        Tick::armed(recent).held(paused).run(&watch, &now),
+        carry(recent)
+    );
+
+    // A sidecar recorded for an earlier arming must not recover on first sight or within grace.
+    super::super::signal::publish_wait_verdict(&output, seconds_before(recent, 10), &recorded)
+        .unwrap();
+    assert_eq!(Tick::default().run(&watch, &now), arm(now.timestamp()));
+    assert_eq!(Tick::armed(recent).run(&watch, &now), carry(recent));
+
+    // Corrupt or non-shell-terminal sidecars fall back to normal grace waiting.
+    for non_terminal in [
+        WatchVerdict::Running { elapsed_ms: 100 },
+        WatchVerdict::Lost {
+            detail: "gone".to_owned(),
+            elapsed_ms: 100,
+        },
+    ] {
+        super::super::signal::publish_wait_verdict(&output, recent, &non_terminal).unwrap();
+        assert_eq!(Tick::default().run(&watch, &now), arm(now.timestamp()));
+        assert_eq!(Tick::armed(recent).run(&watch, &now), carry(recent));
+    }
+    std::fs::write(
+        super::super::signal::wait_verdict_path(&output),
+        b"{not json",
+    )
+    .unwrap();
+    assert_eq!(Tick::default().run(&watch, &now), arm(now.timestamp()));
+    assert_eq!(Tick::armed(recent).run(&watch, &now), carry(recent));
+}
+
+#[test]
+fn lost_watch_outcome_uses_recorded_verdict_or_falls_back_to_lost() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = StatePaths::for_project_root(root.path()).unwrap();
+    let now = zdt(2026, 6, 24, 9, 5, 0);
+    let armed_at = seconds_before(now.timestamp(), 300);
+    let watch = loaded(TaskEntry {
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        root: root.path().to_path_buf(),
+        watch: Some(crate::config::WatchSpec::Command("exit 7".to_owned())),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("armer".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    });
+    let output = super::super::signal::wait_output_path(&paths, NAME, watch.entry());
+    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+    std::fs::write(&output, "compiler failed\n").unwrap();
+
+    for expected in [
+        WatchVerdict::Exited {
+            code: Some(7),
+            elapsed_ms: 1_234,
+        },
+        WatchVerdict::Exited {
+            code: None,
+            elapsed_ms: 456,
+        },
+        WatchVerdict::TimedOut { elapsed_ms: 2_000 },
+    ] {
+        super::super::signal::publish_wait_verdict(&output, armed_at, &expected).unwrap();
+        let outcome = lost_watch_outcome(&watch, NAME, armed_at, now.timestamp()).unwrap();
+        assert_eq!(outcome.verdict, expected);
+        assert_eq!(outcome.output, "compiler failed\n");
+        assert_eq!(outcome.summary.bytes, 16);
+        assert_eq!(outcome.summary.lines, 1);
+    }
+
+    let expected_lost = WatchVerdict::Lost {
+        detail: "watcher process exited without reporting".to_owned(),
+        elapsed_ms: 300_000,
+    };
+
+    // A stale sidecar from an earlier arming falls back to WatchVerdict::Lost past grace.
+    super::super::signal::publish_wait_verdict(
+        &output,
+        seconds_before(armed_at, 10),
+        &WatchVerdict::Exited {
+            code: Some(0),
+            elapsed_ms: 50,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        lost_watch_outcome(&watch, NAME, armed_at, now.timestamp())
+            .unwrap()
+            .verdict,
+        expected_lost
+    );
+
+    super::super::signal::publish_wait_verdict(
+        &output,
+        armed_at,
+        &WatchVerdict::Running { elapsed_ms: 100 },
+    )
+    .unwrap();
+    assert_eq!(
+        lost_watch_outcome(&watch, NAME, armed_at, now.timestamp())
+            .unwrap()
+            .verdict,
+        expected_lost
+    );
+
+    std::fs::write(
+        super::super::signal::wait_verdict_path(&output),
+        b"not json",
+    )
+    .unwrap();
+    assert_eq!(
+        lost_watch_outcome(&watch, NAME, armed_at, now.timestamp())
+            .unwrap()
+            .verdict,
+        expected_lost
+    );
+
+    super::super::signal::clear_wait_verdict(&output).unwrap();
+    assert_eq!(
+        lost_watch_outcome(&watch, NAME, armed_at, now.timestamp())
+            .unwrap()
+            .verdict,
+        expected_lost
+    );
+}
+
+#[test]
+fn watch_recovery_paces_consecutive_ticks_and_retries_after_grace_or_rearm() {
+    const WATCHED: &str = "paced-watch";
+    let root = tempfile::tempdir().unwrap();
+    let paths = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&paths).expect("watch runtime");
+    std::fs::create_dir_all(&runtime.locks_dir).expect("runtime root");
+    let t0 = zdt(2026, 6, 24, 9, 0, 0);
+    let make_task = |armed_at| {
+        BTreeMap::from([(
+            WATCHED.to_owned(),
+            LoadedTask::new(
+                WATCHED,
+                TaskEntry {
+                    args: vec!["true".to_owned()],
+                    timeout: Some("1m".to_owned()),
+                    root: root.path().to_path_buf(),
+                    watch: Some(crate::config::WatchSpec::Command("exit 3".to_owned())),
+                    wait_meta: Some(crate::config::WaitMeta {
+                        armed_at,
+                        delay: None,
+                        reader: Some("planner".to_owned()),
+                        joined_until: None,
+                    }),
+                    ..TaskEntry::default()
+                },
+                TaskSource::Instance,
+            ),
+        )])
+    };
+    let first_armed_at = seconds_before(t0.timestamp(), 2);
+    let tasks = make_task(first_armed_at);
+    let output = super::super::signal::wait_output_path(&paths, WATCHED, tasks[WATCHED].entry());
+    let recorded = WatchVerdict::Exited {
+        code: Some(3),
+        elapsed_ms: 150,
+    };
+    super::super::signal::publish_wait_verdict(&output, first_armed_at, &recorded).unwrap();
+
+    let tick_at = |offset_secs: i64, tasks: BTreeMap<String, LoadedTask>| {
+        let now = (t0.timestamp() + jiff::SignedDuration::from_secs(offset_secs))
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks,
+            &now,
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+
+    assert_eq!(
+        tick_at(0, tasks.clone()),
+        vec![WATCHED],
+        "first unstamped tick recovers immediately"
+    );
+    assert_eq!(
+        tick_at(1, tasks.clone()),
+        Vec::<String>::new(),
+        "next tick 1s later is paced while recovery child runs"
+    );
+    assert_eq!(
+        tick_at(WATCH_LOST_GRACE_SECS, tasks.clone()),
+        Vec::<String>::new(),
+        "still paced at the grace boundary"
+    );
+    assert_eq!(
+        tick_at(WATCH_LOST_GRACE_SECS + 1, tasks.clone()),
+        vec![WATCHED],
+        "retries once past the grace if the row was never consumed"
+    );
+    let rearmed_at = t0.timestamp() + jiff::SignedDuration::from_secs(WATCH_LOST_GRACE_SECS + 2);
+    assert_eq!(
+        tick_at(WATCH_LOST_GRACE_SECS + 2, make_task(rearmed_at)),
+        Vec::<String>::new(),
+        "re-armed row must ignore the prior arming's verdict.json until its own verdict lands"
+    );
+    super::super::signal::publish_wait_verdict(&output, rearmed_at, &recorded).unwrap();
+    assert_eq!(
+        tick_at(WATCH_LOST_GRACE_SECS + 2, make_task(rearmed_at)),
+        vec![WATCHED],
+        "a newer arming with its own recorded verdict is not paced by the prior recovery"
+    );
+    assert_eq!(
+        tick_at(WATCH_LOST_GRACE_SECS + 3, BTreeMap::new()),
+        Vec::<String>::new()
+    );
+    let stored: BTreeMap<String, Timestamp> =
+        crate::disk::atomic::read_json_cache(&watch_recovery_path(&runtime));
+    assert!(
+        stored.is_empty(),
+        "recovery pace stamp is pruned once the row leaves the catalog"
+    );
+}
+
+#[test]
+fn consumed_watch_row_clears_verdict_and_skips_elder_recovery() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::consumed_watch_row_clears_verdict_and_skips_elder_recovery",
+    ) {
+        return;
+    }
+    const WATCHED: &str = "shell-consumed-race";
+    let root = tempfile::tempdir().unwrap();
+    let paths = StatePaths::for_project_root(root.path()).unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(root.path(), None).unwrap();
+    crate::workspace::record::write(
+        &paths,
+        &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
+    )
+    .unwrap();
+    let runtime = RuntimePaths::for_state(&paths).expect("watch runtime");
+    std::fs::create_dir_all(&runtime.locks_dir).expect("runtime root");
+    let now = zdt(2026, 6, 24, 9, 0, 0);
+    let armed_at = seconds_before(now.timestamp(), 2);
+    let entry = TaskEntry {
+        root: root.path().to_path_buf(),
+        watch: Some(crate::config::WatchSpec::Command("exit 0".to_owned())),
+        wait: Some(crate::config::TaskTarget {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            session: "session".into(),
+            handle: "@planner".to_owned(),
+        }),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("planner".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    };
+    super::super::instances::insert(&paths, WATCHED, &entry).unwrap();
+    let output = super::super::signal::wait_output_path(&paths, WATCHED, &entry);
+    super::super::signal::publish_wait_verdict(
+        &output,
+        armed_at,
+        &WatchVerdict::Exited {
+            code: Some(0),
+            elapsed_ms: 80,
+        },
+    )
+    .unwrap();
+    assert!(super::super::signal::wait_verdict_path(&output).is_file());
+
+    // Simulate an elder tick that loaded the catalog right before the watcher's own `loop run`
+    // consumed the row and released the watch lock.
+    let catalog = TaskCatalog::load_room_lenient(root.path(), &paths);
+    let tasks = catalog.runnable().clone();
+    assert!(tasks.contains_key(WATCHED));
+    assert!(catalog.consume_scheduled(WATCHED).unwrap().changed());
+    assert!(
+        !super::super::signal::wait_verdict_path(&output).exists(),
+        "consuming a watched row must clear its verdict.json"
+    );
+
+    let fired = fire_tasks(
+        &runtime,
+        Some(root.path()),
+        tasks,
+        &now,
+        LoopRunHost::Detached,
+        None,
+    );
+    assert!(
+        fired.is_empty(),
+        "consumed watch row must not draw a redundant elder recovery: {fired:?}"
+    );
+}
+
+#[test]
+fn watch_recovery_pace_write_failure_holds_recorded_verdict_without_blocking_lost_watch() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::watch_recovery_pace_write_failure_holds_recorded_verdict_without_blocking_lost_watch",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let paths = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&paths).expect("watch runtime");
+    std::fs::create_dir_all(&runtime.locks_dir).expect("runtime root");
+    let now = zdt(2026, 6, 24, 9, 0, 0);
+    let recent = seconds_before(now.timestamp(), 5);
+    let stale = seconds_before(now.timestamp(), WATCH_LOST_GRACE_SECS + 1);
+    let make_watch = |name: &str, armed_at: Timestamp| {
+        LoadedTask::new(
+            name,
+            TaskEntry {
+                args: vec!["true".to_owned()],
+                timeout: Some("1m".to_owned()),
+                root: root.path().to_path_buf(),
+                watch: Some(crate::config::WatchSpec::Command("exit 3".to_owned())),
+                wait_meta: Some(crate::config::WaitMeta {
+                    armed_at,
+                    delay: None,
+                    reader: Some("planner".to_owned()),
+                    joined_until: None,
+                }),
+                ..TaskEntry::default()
+            },
+            TaskSource::Instance,
+        )
+    };
+    let tasks = BTreeMap::from([
+        ("lost-plain".to_owned(), make_watch("lost-plain", stale)),
+        (
+            "recorded-unstamped".to_owned(),
+            make_watch("recorded-unstamped", recent),
+        ),
+        (
+            "recorded-stamped".to_owned(),
+            make_watch("recorded-stamped", recent),
+        ),
+    ]);
+    for name in ["recorded-unstamped", "recorded-stamped"] {
+        let output = super::super::signal::wait_output_path(&paths, name, tasks[name].entry());
+        super::super::signal::publish_wait_verdict(
+            &output,
+            recent,
+            &WatchVerdict::Exited {
+                code: Some(3),
+                elapsed_ms: 200,
+            },
+        )
+        .unwrap();
+    }
+    write_temp_then_rename_cache(
+        &state_path(&runtime),
+        &BTreeMap::from([
+            ("lost-plain".to_owned(), stale),
+            ("recorded-stamped".to_owned(), recent),
+        ]),
+    )
+    .unwrap();
+    let pace_path = watch_recovery_path(&runtime);
+    std::fs::create_dir_all(&pace_path).unwrap();
+
+    let fired = fire_tasks(
+        &runtime,
+        Some(root.path()),
+        tasks.clone(),
+        &now,
+        LoopRunHost::Detached,
+        None,
+    );
+    assert_eq!(
+        fired,
+        vec!["lost-plain"],
+        "ordinary past-grace lost watch must still fire when recovery pace write fails"
+    );
+    let stamps = last_stamps(&runtime);
+    assert_eq!(stamps.get("lost-plain"), Some(&now.timestamp()));
+    assert_eq!(
+        stamps.get("recorded-unstamped"),
+        None,
+        "held unstamped recorded-verdict watch must not advance loop-fire.json"
+    );
+    assert_eq!(
+        stamps.get("recorded-stamped"),
+        Some(&recent),
+        "held stamped recorded-verdict watch must keep its prior loop-fire.json stamp"
+    );
+
+    std::fs::remove_dir(&pace_path).unwrap();
+    let next = (now.timestamp() + jiff::SignedDuration::from_secs(1))
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let retried = fire_tasks(
+        &runtime,
+        Some(root.path()),
+        tasks,
+        &next,
+        LoopRunHost::Detached,
+        None,
+    );
+    assert_eq!(
+        retried,
+        vec!["recorded-stamped", "recorded-unstamped"],
+        "held recorded-verdict watches recover on the next tick once the pace cache is writable"
     );
 }
 

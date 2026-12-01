@@ -36,13 +36,20 @@ fn delivery_owners_follow_provenance_and_precedence() {
 
 #[test]
 fn lost_watch_uses_host_grace_and_live_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::disk::paths::StatePaths::for_project_root_under(
+        dir.path(),
+        &dir.path().join("home"),
+    )
+    .unwrap();
     let armed_at = Timestamp::UNIX_EPOCH;
     let mut entry = TaskEntry {
+        root: dir.path().to_path_buf(),
         watch: Some(WatchSpec::Command("false".into())),
         wait_meta: Some(crate::config::WaitMeta {
             armed_at,
             delay: None,
-            reader: None,
+            reader: Some("planner".into()),
             joined_until: None,
         }),
         ..TaskEntry::default()
@@ -55,15 +62,91 @@ fn lost_watch_uses_host_grace_and_live_lock() {
     ] {
         let now = armed_at + SignedDuration::from_secs(seconds);
         assert_eq!(
-            watch_lost(&entry, live, now),
+            watch_lost(Some(&paths), "shell-grace", &entry, live, now),
             lost,
             "{seconds}s live={live}"
         );
     }
+    let within_grace = armed_at + SignedDuration::from_secs(5);
+    let past_grace = armed_at + SignedDuration::from_secs(60);
+    let output = signal::wait_output_path(&paths, "shell-grace", &entry);
+    for verdict in [
+        crate::harness::signal::WatchVerdict::Exited {
+            code: Some(3),
+            elapsed_ms: 400,
+        },
+        crate::harness::signal::WatchVerdict::TimedOut { elapsed_ms: 1_000 },
+    ] {
+        signal::publish_wait_verdict(&output, armed_at, &verdict).unwrap();
+        assert_eq!(
+            watch_liveness(Some(&paths), "shell-grace", &entry, false, within_grace),
+            WatchLiveness::Watching
+        );
+        assert!(
+            !watch_lost(Some(&paths), "shell-grace", &entry, false, past_grace),
+            "recorded terminal verdict suppresses watch_lost: {verdict:?}"
+        );
+    }
+    // A sidecar recorded for an earlier arming does not suppress Starting/Lost.
+    signal::publish_wait_verdict(
+        &output,
+        armed_at - SignedDuration::from_secs(10),
+        &crate::harness::signal::WatchVerdict::Exited {
+            code: Some(0),
+            elapsed_ms: 100,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        watch_liveness(Some(&paths), "shell-grace", &entry, false, within_grace),
+        WatchLiveness::Starting
+    );
+    assert!(watch_lost(
+        Some(&paths),
+        "shell-grace",
+        &entry,
+        false,
+        past_grace
+    ));
+    signal::publish_wait_verdict(
+        &output,
+        armed_at,
+        &crate::harness::signal::WatchVerdict::Running { elapsed_ms: 100 },
+    )
+    .unwrap();
+    assert!(watch_lost(
+        Some(&paths),
+        "shell-grace",
+        &entry,
+        false,
+        past_grace
+    ));
+    std::fs::write(signal::wait_verdict_path(&output), b"corrupt").unwrap();
+    assert!(watch_lost(
+        Some(&paths),
+        "shell-grace",
+        &entry,
+        false,
+        past_grace
+    ));
+    signal::clear_wait_verdict(&output).unwrap();
+
     entry.wait_meta = None;
-    assert!(watch_lost(&entry, false, armed_at));
+    assert!(watch_lost(
+        Some(&paths),
+        "shell-grace",
+        &entry,
+        false,
+        armed_at
+    ));
     entry.watch = None;
-    assert!(!watch_lost(&entry, false, armed_at));
+    assert!(!watch_lost(
+        Some(&paths),
+        "shell-grace",
+        &entry,
+        false,
+        armed_at
+    ));
 }
 
 #[test]
