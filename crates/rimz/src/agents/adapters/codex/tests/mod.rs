@@ -237,6 +237,42 @@ fn named_login_scopes_spending_and_session_transcripts() {
 }
 
 #[test]
+fn spending_sources_follow_single_path_config_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let comma_home = tmp.path().join("acct,one");
+    let comma_file = comma_home.join("sessions/2026/01/01/rollout-2026-01-01T00-00-00-c.jsonl");
+    let fallback_home = tmp.path().join("home");
+    let fallback_file =
+        fallback_home.join(".codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-f.jsonl");
+    for path in [&comma_file, &fallback_file] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{}\n").unwrap();
+    }
+    let collect = |pairs: &[(&str, String)]| {
+        let env: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect();
+        CodexAdapter
+            .spending_sources(&env)
+            .into_iter()
+            .flat_map(|source| source.complete_files())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        collect(&[("CODEX_HOME", comma_home.to_string_lossy().into_owned())]),
+        vec![comma_file],
+    );
+    assert_eq!(
+        collect(&[
+            ("CODEX_HOME", String::new()),
+            ("HOME", fallback_home.to_string_lossy().into_owned()),
+        ]),
+        vec![fallback_file],
+    );
+}
+
+#[test]
 fn spending_discovery_skips_copied_content_and_keeps_relocated_rollouts() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();

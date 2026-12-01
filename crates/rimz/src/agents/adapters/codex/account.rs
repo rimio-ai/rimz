@@ -290,6 +290,13 @@ mod tests {
         }
     }
 
+    fn command_envs(command: &Command) -> Vec<(&str, Option<&str>)> {
+        command
+            .get_envs()
+            .map(|(k, v)| (k.to_str().unwrap(), v.and_then(|v| v.to_str())))
+            .collect()
+    }
+
     #[test]
     fn the_login_status_probe_runs_under_the_account_and_its_database_home() {
         let login_env = BTreeMap::from([
@@ -299,27 +306,30 @@ mod tests {
         ]);
         let command = login_status_command(Path::new("/opt/override/codex"), &login_env);
         assert_eq!(command.get_program(), "/opt/override/codex");
-        let envs: Vec<_> = command
-            .get_envs()
-            .map(|(key, value)| (key.to_str().unwrap(), value.and_then(|v| v.to_str())))
-            .collect();
         assert_eq!(
-            envs,
+            command_envs(&command),
             [
                 ("CODEX_HOME", Some("/srv/work")),
                 ("CODEX_SQLITE_HOME", Some("/home/u/.codex")),
+                ("HOME", Some("/home/u")),
             ]
         );
     }
 
     #[test]
     fn the_native_login_status_probe_does_not_inherit_an_exported_home() {
-        let command = login_status_command(Path::new("codex"), &BTreeMap::new());
-        assert!(
-            command
-                .get_envs()
-                .any(|(key, value)| key == "CODEX_HOME" && value.is_none()),
-            "the native child must remove the caller's CODEX_HOME"
+        let env = BTreeMap::from([
+            ("CODEX_HOME".to_owned(), String::new()),
+            ("HOME".to_owned(), "/home/u".to_owned()),
+        ]);
+        let command = login_status_command(Path::new("codex"), &env);
+        assert_eq!(
+            command_envs(&command),
+            [
+                ("CODEX_HOME", None),
+                ("CODEX_SQLITE_HOME", None),
+                ("HOME", Some("/home/u")),
+            ]
         );
     }
 
@@ -381,50 +391,25 @@ mod tests {
 
     #[test]
     fn parses_cli_login_status_for_keyring_credentials() {
-        // Strings mirror Codex `run_login_status` output verbatim (0.150.1).
-        let account = found(
-            parse_login_status("Logged in using ChatGPT\n"),
-            "keyring ChatGPT login",
-        );
-        assert_eq!(account.metered, Some(true));
-
-        let account = found(
-            parse_login_status("Logged in using an API key - sk-proj-***abcd\n"),
-            "keyring API login",
-        );
-        assert_eq!(account.metered, Some(false));
-
-        let account = found(
-            parse_login_status("Logged in using Amazon Bedrock API key\n"),
-            "keyring Bedrock API login",
-        );
-        assert_eq!(account.metered, Some(false));
-
-        let account = found(
-            parse_login_status("Logged in using Amazon Bedrock AWS access keys\n"),
-            "keyring Bedrock access-key login",
-        );
-        assert_eq!(account.metered, Some(false));
-
-        let account = found(
-            parse_login_status("Logged in using workload identity\n"),
-            "workload-identity login",
-        );
-        assert_eq!(account.metered, None);
-
+        // Strings mirror Codex `run_login_status` output verbatim (0.150.1);
         // `AuthMode::AgentIdentity` prints "access token", not "agent identity".
-        let account = found(
-            parse_login_status("Logged in using access token\n"),
-            "managed agent-identity login",
-        );
-        assert_eq!(account.metered, None);
-
-        let account = found(
-            parse_login_status("Logged in using personal access token\n"),
-            "personal access-token login",
-        );
-        assert_eq!(account.metered, None);
-
+        for (line, expected) in [
+            ("Logged in using ChatGPT\n", Some(true)),
+            (
+                "Logged in using an API key - sk-proj-***abcd\n",
+                Some(false),
+            ),
+            ("Logged in using Amazon Bedrock API key\n", Some(false)),
+            (
+                "Logged in using Amazon Bedrock AWS access keys\n",
+                Some(false),
+            ),
+            ("Logged in using workload identity\n", None),
+            ("Logged in using access token\n", None),
+            ("Logged in using personal access token\n", None),
+        ] {
+            assert_eq!(found(parse_login_status(line), line).metered, expected);
+        }
         assert!(matches!(
             parse_login_status("Not logged in\n"),
             AccountProbe::LoggedOut
