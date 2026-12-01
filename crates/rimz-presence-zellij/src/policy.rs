@@ -23,6 +23,11 @@ pub const SETTLE_POKE_MS: u64 = 250;
 /// whether the destination needs focus repair.
 pub const FOCUS_SETTLE_MS: u64 = 250;
 
+/// Settle window after a focus-moving `UserAction` before querying clients.
+/// Zellij delivers `UserInput` to plugins ahead of `route_action` updating
+/// `Screen`, so waiting briefly lets the screen thread finish the move.
+pub const ACTION_FOCUS_SETTLE_MS: u64 = 50;
+
 /// Keepalive cadence. One host fork per minute per session keeps an
 /// idle-but-healthy channel distinguishable from a dead one; the host's
 /// `PRESENCE_STAMP_FRESH` (150s) allows two missed keepalives of slack.
@@ -207,6 +212,59 @@ where
         tab.hash(&mut hasher);
         pane.hash(&mut hasher);
     }
+    hasher.finish()
+}
+
+/// Per-pane focus-relevant fields from a raw `PaneUpdate`, kept separate from
+/// [`RawStablePaneFields`] so focus-only manifests refresh attached-client
+/// truth without projecting or republishing unchanged topology.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RawPaneFocusFields {
+    pub tab_position: u64,
+    pub is_plugin: bool,
+    pub id: u32,
+    pub is_focused: bool,
+    pub is_floating: bool,
+    pub is_suppressed: bool,
+}
+
+/// Order-independent digest over per-pane focus fields from a `PaneUpdate`.
+pub fn pane_focus_signature<I>(panes: I) -> u64
+where
+    I: IntoIterator<Item = RawPaneFocusFields>,
+{
+    let mut ordered: Vec<RawPaneFocusFields> = panes.into_iter().collect();
+    ordered.sort_unstable();
+    let mut hasher = std::hash::DefaultHasher::new();
+    ordered.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Per-tab focus-relevant fields from a raw `TabUpdate`, capturing floating
+/// layer visibility toggles and other clients' tab views that `PaneUpdate`'s
+/// per-layer `is_focused` bit does not change.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RawTabFocusFields {
+    pub tab_id: u64,
+    pub are_floating_panes_visible: bool,
+    pub other_focused_clients: Vec<u16>,
+}
+
+/// Order-independent digest over per-tab focus fields from a `TabUpdate`.
+pub fn tab_focus_signature<I>(tabs: I) -> u64
+where
+    I: IntoIterator<Item = RawTabFocusFields>,
+{
+    let mut ordered: Vec<RawTabFocusFields> = tabs
+        .into_iter()
+        .map(|mut tab| {
+            tab.other_focused_clients.sort_unstable();
+            tab
+        })
+        .collect();
+    ordered.sort_unstable();
+    let mut hasher = std::hash::DefaultHasher::new();
+    ordered.hash(&mut hasher);
     hasher.finish()
 }
 
