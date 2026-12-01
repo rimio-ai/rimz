@@ -110,6 +110,30 @@ pub fn zellij_trace_shim() -> PathBuf {
     cargo_bin("zellij-trace", env!("CARGO_BIN_EXE_zellij-trace"))
 }
 
+/// The pane a traced resume layout starts its agent in, with that pane's argv: the first
+/// `pane` node whose `args` carry `--request-file`.
+#[cfg(unix)]
+pub fn resumed_pane(document: &kdl::KdlDocument) -> Option<(&kdl::KdlNode, Vec<String>)> {
+    for node in document.nodes() {
+        if node.name().value() == "pane"
+            && let Some(args) = node.children().and_then(|children| children.get("args"))
+        {
+            let argv: Vec<String> = args
+                .entries()
+                .iter()
+                .map(|entry| entry.value().as_string().unwrap().to_owned())
+                .collect();
+            if argv.iter().any(|arg| arg == "--request-file") {
+                return Some((node, argv));
+            }
+        }
+        if let Some(pane) = node.children().and_then(resumed_pane) {
+            return Some(pane);
+        }
+    }
+    None
+}
+
 fn archive_extracted_bin(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let debug_dir = exe.parent()?.parent()?;

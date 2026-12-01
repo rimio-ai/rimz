@@ -3344,6 +3344,319 @@ fn restart_keeps_the_agent_its_wait_and_its_child_fresh_or_resumed() {
     }
 }
 
+/// Guards a spawned `sleep` owner so a panic never leaves a live child holding test pipes.
+#[cfg(unix)]
+struct OwnerProcessGuard(Option<std::process::Child>);
+
+#[cfg(unix)]
+impl OwnerProcessGuard {
+    fn spawn() -> Self {
+        use crate::common::ScrubSessionEnvExt as _;
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30").scrub_session_env();
+        Self(Some(command.spawn().expect("spawn dummy agent process")))
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.as_ref().expect("owner still held").id()
+    }
+
+    fn wait_reaped(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OwnerProcessGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fresh_restart_stop_receipt_resumes_the_holder_session() {
+    let cases = [
+        (
+            "real_without_conversation",
+            false,
+            "old-session",
+            "no recorded conversation",
+        ),
+        (
+            "provisional",
+            true,
+            "launch_scout",
+            "no session recorded yet",
+        ),
+    ];
+    let mut results = Vec::new();
+    let mut expected = Vec::new();
+    for (label, provisional, old_id, fresh_reason) in cases {
+        let env = Env::new();
+        env.install_agent_hooks("claude");
+        env.record(&env.project_root);
+        std::fs::write(
+            env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n",
+        )
+        .unwrap();
+        crate::common::trust_claude_project(&env, &env.project_root);
+        let workspace = env.resolve_workspace(&env.project_root);
+        let store = env.store();
+
+        let launch_scope = rimz::store::writer::AgentLaunchScope {
+            session_name: workspace.session_name.clone(),
+            cwd: env.project_root.clone(),
+            branch: None,
+            description: None,
+        };
+        let initial = store
+            .begin_agent_launch_batch(
+                &[rimz::store::writer::AgentLaunchRequest {
+                    kind: AgentKind::new_unchecked("claude"),
+                    agent_id: "launch_scout".into(),
+                    name: rimz::store::writer::AgentLaunchName::Explicit("scout".into()),
+                    login: rimz::store::writer::LaunchLogin::RoomDefault,
+                    launch: LaunchParams::default(),
+                    run_id: None,
+                    prompt: None,
+                }],
+                launch_scope,
+            )
+            .unwrap()
+            .single_identity()
+            .unwrap()
+            .clone();
+        store
+            .bind_agent_launch(
+                &initial,
+                &workspace.session_name,
+                &env.project_root,
+                &rimz::ids::PaneId::parse("zellij:terminal_1").unwrap(),
+                None,
+            )
+            .unwrap();
+        if !provisional {
+            let mut observation =
+                AgentLifecycleObservation::new(Some(old_id.into()), LifecycleSignal::Registered);
+            observation.agent_name = Some("scout".to_owned());
+            observation.launch_id = Some("launch_scout".into());
+            observation.launch.epoch = Some(0);
+            observation.pane_id = Some(rimz::ids::PaneId::parse("zellij:terminal_1").unwrap());
+            observation.transcript_path = Some(
+                env.home_root
+                    .join("missing-old-transcript.jsonl")
+                    .display()
+                    .to_string(),
+            );
+            observation.runtime_owner = Some(rimz::store::runtime::current_process_owner(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                old_id,
+            ));
+            store
+                .append_event(&EventEnvelope::agent_lifecycle(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    "claude",
+                    "SessionStart",
+                    &observation,
+                ))
+                .unwrap();
+        }
+
+        let shim = write_env_dump_shim(&env, "claude");
+        let shell = write_fake_login_shell(&env, "swap-shell", &[]);
+        let restart_panes =
+            r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"claude","pane_command":"claude"}]"#;
+        crate::common::room::seed_live_zellij_room(
+            &env.runtime_paths(),
+            &workspace.session_name,
+            serde_json::from_str(restart_panes).unwrap(),
+        );
+        let restart = env
+            .rimz()
+            .args([
+                "--mux",
+                "zellij",
+                "agents",
+                "restart",
+                "@scout",
+                "--no-continue",
+            ])
+            .env("SHELL", &shell)
+            .env("PATH", path_with_front(&shim))
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env(
+                "RIMZ_TEST_ZELLIJ_LOG",
+                env.home_root.join("restart-mux.log"),
+            )
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", restart_panes)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
+            .bounded_output()
+            .unwrap();
+        let restart_stdout = String::from_utf8_lossy(&restart.stdout);
+        let restart_stderr = String::from_utf8_lossy(&restart.stderr);
+        assert!(
+            restart.status.success(),
+            "{label}: restart failed: stdout={restart_stdout} stderr={restart_stderr}"
+        );
+        assert!(
+            restart_stdout.contains(&format!("fresh — {fresh_reason}")),
+            "{label}: expected fresh restart ({fresh_reason}), got: {restart_stdout}"
+        );
+
+        let holder_transcript = env.home_root.join("holder-transcript.jsonl");
+        std::fs::write(&holder_transcript, "{}\n").unwrap();
+        let mut holder_owner = OwnerProcessGuard::spawn();
+        let mut reg = AgentLifecycleObservation::new(
+            Some("holder-session".into()),
+            LifecycleSignal::Registered,
+        );
+        reg.agent_name = Some("scout".to_owned());
+        reg.launch_id = Some("launch_scout".into());
+        reg.launch.epoch = Some(1);
+        reg.pane_id = Some(rimz::ids::PaneId::parse("zellij:terminal_2").unwrap());
+        reg.transcript_path = Some(holder_transcript.display().to_string());
+        reg.runtime_owner = Some(rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "holder-session",
+            holder_owner.pid(),
+        ));
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionStart",
+                &reg,
+            ))
+            .unwrap();
+
+        let stop_panes_path = env.home_root.join("stop-panes.json");
+        let stop_panes =
+            r#"[{"id":2,"is_plugin":false,"tab_id":1,"title":"sh","pane_command":"claude"}]"#;
+        std::fs::write(&stop_panes_path, stop_panes).unwrap();
+        let stop = env
+            .rimz()
+            .args(["--mux", "zellij", "agents", "stop", "@scout"])
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("stop-mux.log"))
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", &stop_panes_path)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "3000")
+            .bounded_output()
+            .unwrap();
+        holder_owner.wait_reaped();
+        let stop_stdout = String::from_utf8_lossy(&stop.stdout);
+        let stop_stderr = String::from_utf8_lossy(&stop.stderr);
+        assert!(
+            stop.status.success(),
+            "{label}: stop failed: stdout={stop_stdout} stderr={stop_stderr}"
+        );
+        let printed_command = stop_stdout
+            .lines()
+            .find_map(|line| line.split_once("; resume: ").map(|(_, cmd)| cmd.trim()))
+            .unwrap_or_else(|| panic!("{label}: stop receipt lacked resume hint: {stop_stdout}"));
+        assert_eq!(printed_command, "rimz agents resume @scout", "{label}");
+
+        // Prove the Audit projection holds both rows under the shared name before running the hint.
+        let audit = store.runtime_projection(rimz::RuntimeScope::Audit).unwrap();
+        let mut scout_rows = audit
+            .agents
+            .iter()
+            .filter(|row| row.name.as_deref() == Some("scout"))
+            .map(|row| (row.agent_id.to_string(), row.epoch, row.replaced))
+            .collect::<Vec<_>>();
+        scout_rows.sort_by_key(|(_, epoch, _)| *epoch);
+        assert_eq!(
+            scout_rows,
+            vec![
+                (old_id.to_owned(), 0, true),
+                ("holder-session".to_owned(), 1, false),
+            ],
+            "{label}: Audit must hold both the replaced row and the holder under @scout"
+        );
+
+        let args = shlex::split(printed_command).unwrap();
+        assert_eq!(args.first().map(String::as_str), Some("rimz"), "{label}");
+        let resume_log = env.home_root.join("resume-mux.log");
+        let resume = env
+            .rimz()
+            .arg("--mux")
+            .arg("zellij")
+            .args(&args[1..])
+            .env("SHELL", &shell)
+            .env("PATH", path_with_front(&shim))
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &resume_log)
+            .env("RIMZ_TEST_ZELLIJ_LOG_LAYOUTS", "1")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", "[]")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        let resume_stdout = String::from_utf8_lossy(&resume.stdout).trim().to_owned();
+        let resume_stderr = String::from_utf8_lossy(&resume.stderr).trim().to_owned();
+        let resumed_session = resume.status.success().then(|| {
+            let trace = std::fs::read_to_string(&resume_log).unwrap();
+            let layout: String = serde_json::from_str(
+                trace
+                    .lines()
+                    .find_map(|line| line.strip_prefix("layout-json\t"))
+                    .unwrap_or_else(|| panic!("{label}: missing layout-json in trace:\n{trace}")),
+            )
+            .unwrap();
+            let document: kdl::KdlDocument = layout.parse().unwrap();
+            let (_, argv) = crate::common::resumed_pane(&document)
+                .unwrap_or_else(|| panic!("{label}: missing resume pane in layout:\n{layout}"));
+            let path_index = argv
+                .iter()
+                .position(|arg| arg == "--request-file")
+                .unwrap_or_else(|| panic!("{label}: missing --request-file in argv: {argv:?}"));
+            let payload = std::fs::read_to_string(&argv[path_index + 1]).unwrap();
+            let request =
+                rimz::harness::launch::decode_exec_request("claude", None, &payload).unwrap();
+            match request.action {
+                ExecAction::Resume { session_id, .. } => session_id,
+                other => panic!("{label}: expected ExecAction::Resume, got {other:?}"),
+            }
+        });
+        results.push((
+            label,
+            resume.status.success(),
+            resume_stdout,
+            resume_stderr,
+            resumed_session,
+        ));
+        expected.push((
+            label,
+            true,
+            "resumed claude:scout (holder-session)".to_owned(),
+            String::new(),
+            Some("holder-session".to_owned()),
+        ));
+    }
+    assert_eq!(results, expected);
+}
+
 /// The message parked for `@planner` before its swap reaches the new session
 /// alone once that session is live. The test process stands in for the
 /// replacement's runtime owner by binding the reservation again, since the
