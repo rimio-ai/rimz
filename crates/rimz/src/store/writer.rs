@@ -373,7 +373,9 @@ impl Store {
             if let Some(path) = paths.rollup_cache() {
                 remove_file_if_exists(&path)?;
             }
-            if !matches!(rollup, RollupInvalidation::Forget { .. }) {
+            if !matches!(rollup, RollupInvalidation::Forget { .. })
+                && record::store_maintenance_allowed(&paths.workspace_record)
+            {
                 snapshot::rebuild(paths)?;
             }
         }
@@ -440,8 +442,28 @@ impl Store {
         rimz_bin: PathBuf,
         rimz_build: String,
     ) -> Result<()> {
+        self.record_room_bin_with_host_ns(
+            workspace,
+            rimz_bin,
+            rimz_build,
+            !crate::config::Isolation::process_in_mount_view(),
+        )
+    }
+
+    #[must_use = "durability barrier; check the result"]
+    pub(crate) fn record_room_bin_with_host_ns(
+        &self,
+        workspace: &ResolvedWorkspace,
+        rimz_bin: PathBuf,
+        rimz_build: String,
+        stamp_host_ns: bool,
+    ) -> Result<()> {
         self.commit(|txn| {
-            write_workspace_record(txn, workspace, Some((rimz_bin.clone(), rimz_build)))?;
+            write_workspace_record(
+                txn,
+                workspace,
+                Some((rimz_bin.clone(), rimz_build, stamp_host_ns)),
+            )?;
             crate::disk::atomic::link_executable_atomically(&rimz_bin, &txn.paths.room_bin)
                 .map_err(record::WorkspaceRecordErr::from)?;
             Ok(())
@@ -462,6 +484,16 @@ impl Store {
                 workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
             record.remote_control_off = off;
             record.agent_shell = agent_shell;
+            if !crate::config::Isolation::process_in_mount_view()
+                && let Some(current_ns) = crate::proc::pid_namespace_id()
+            {
+                record.host_pid_ns = Some(current_ns.to_owned());
+            }
+            if prior.as_ref().is_none_or(|prior| {
+                record.host_pid_ns.is_some() && prior.host_pid_ns != record.host_pid_ns
+            }) {
+                txn.force_publish();
+            }
             record::write(txn.paths, &record)?;
             Ok(())
         })
@@ -1225,6 +1257,16 @@ impl Store {
     where
         F: FnOnce(&Path, &Path, u64) -> event_log::Result<event_log::RotationOutcome>,
     {
+        if !record::store_maintenance_allowed(&self.inner.paths.workspace_record) {
+            let current_bytes = std::fs::metadata(&self.inner.paths.events_log)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            return Ok(EventLogRotationOutcome {
+                rotation: event_log::RotationOutcome::Skipped { current_bytes },
+                pruned: event_log::PruneOutcome::default(),
+                carryover_agents: 0,
+            });
+        }
         let (rotation, carryover_agents) = self.commit_boundary(|paths| {
             let carryover_agents = snapshot::stage_carryover_for_rotation(paths, min_bytes)?;
 
@@ -1247,6 +1289,9 @@ impl Store {
 
     #[must_use = "durability barrier; check the result"]
     pub fn prune_carryover(&self, older_than: Duration) -> Result<usize> {
+        if !record::store_maintenance_allowed(&self.inner.paths.workspace_record) {
+            return Ok(0);
+        }
         let removed = {
             let _guard = lock::WorkspaceLock::acquire(&self.inner.paths.workspace_lock)?;
             let _publish_guard = lock::WorkspaceLock::acquire(&self.inner.paths.publish_lock)?;
@@ -1286,7 +1331,7 @@ impl Store {
 fn write_workspace_record(
     txn: &mut Txn<'_>,
     workspace: &ResolvedWorkspace,
-    rimz_target: Option<(PathBuf, String)>,
+    rimz_target: Option<(PathBuf, String, bool)>,
 ) -> Result<()> {
     let prior = record::read_optional(&txn.paths.workspace_record)?;
     let record = workspace_record_preserving_room_state(prior.as_ref(), workspace, rimz_target);
@@ -1294,6 +1339,7 @@ fn write_workspace_record(
         prior.project_root != record.project_root
             || prior.session_name != record.session_name
             || prior.root_class != record.root_class
+            || (record.host_pid_ns.is_some() && prior.host_pid_ns != record.host_pid_ns)
     }) {
         txn.force_publish();
     }
@@ -1302,12 +1348,12 @@ fn write_workspace_record(
 }
 
 /// A re-record keeps the room state only the owner flows set: the room-owning
-/// binary, the account launch defaults, and the hosts the user ran without. Everything else is rebuilt from
-/// the resolved workspace.
+/// binary, its host PID namespace, the account launch defaults, and the hosts
+/// the user ran without. Everything else is rebuilt from the resolved workspace.
 fn workspace_record_preserving_room_state(
     prior: Option<&record::WorkspaceRecord>,
     workspace: &ResolvedWorkspace,
-    rimz_target: Option<(PathBuf, String)>,
+    rimz_target: Option<(PathBuf, String, bool)>,
 ) -> record::WorkspaceRecord {
     let mut record = record::WorkspaceRecord::from_resolved(workspace);
     if let Some(prior) = prior {
@@ -1320,14 +1366,20 @@ fn workspace_record_preserving_room_state(
             .clone_from(&prior.remote_control_off);
     }
     match rimz_target {
-        Some((rimz_bin, rimz_build)) => {
+        Some((rimz_bin, rimz_build, stamp_host_ns)) => {
             record.rimz_bin = Some(rimz_bin);
             record.rimz_build = Some(rimz_build);
+            if stamp_host_ns && !crate::config::Isolation::process_in_mount_view() {
+                record.host_pid_ns = crate::proc::pid_namespace_id().map(ToOwned::to_owned);
+            } else if let Some(prior) = prior {
+                record.host_pid_ns.clone_from(&prior.host_pid_ns);
+            }
         }
         None => {
             if let Some(prior) = prior {
                 record.rimz_bin.clone_from(&prior.rimz_bin);
                 record.rimz_build.clone_from(&prior.rimz_build);
+                record.host_pid_ns.clone_from(&prior.host_pid_ns);
             }
         }
     }

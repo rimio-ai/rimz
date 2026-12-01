@@ -111,6 +111,10 @@ impl Store {
     /// released and the wakeups went out. Serialized on its own advisory lock
     /// so concurrent publishers group-commit.
     fn publish_snapshot_now(&self) {
+        if !crate::workspace::record::store_maintenance_allowed(&self.inner.paths.workspace_record)
+        {
+            return;
+        }
         let publish = || -> Result<()> {
             let _guard = lock::WorkspaceLock::acquire(&self.inner.paths.publish_lock)?;
             let snapshot = snapshot::rebuild(&self.inner.paths)?;

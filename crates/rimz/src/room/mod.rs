@@ -310,14 +310,28 @@ impl RoomContext {
     }
 
     /// Claim this room for the running RimZ binary and durably record it.
-    fn claim_owner(&mut self) -> Result<()> {
+    fn claim_owner(&mut self, pre_existed: bool) -> Result<()> {
         let staged = crate::reload::stage_current_build().context("staging room binary")?;
         let paths = StatePaths::for_project_root(&self.workspace.project_root)
             .context("preparing store paths")?;
         let room_bin = paths.room_bin.clone();
         let store = Store::open(paths, self.runtime.clone()).context("opening store")?;
+        let stamp_host_ns = if pre_existed {
+            crate::mux::live_session_shares_pid_namespace(
+                self.backend.as_ref(),
+                &self.workspace.session_name,
+                &self.workspace.workspace_id,
+            )
+        } else {
+            !crate::config::Isolation::process_in_mount_view()
+        };
         store
-            .record_room_bin(&self.workspace, staged.path.clone(), staged.build.clone())
+            .record_room_bin_with_host_ns(
+                &self.workspace,
+                staged.path.clone(),
+                staged.build.clone(),
+                stamp_host_ns,
+            )
             .context("recording room binary")?;
         self.rimz_bin = room_bin;
         Ok(())
@@ -446,6 +460,14 @@ impl RoomContext {
         &self,
         disabled: bool,
     ) -> std::result::Result<RebirthPlan, crate::harness::rebirth::RebirthErr> {
+        if !crate::config::Isolation::process_in_mount_view()
+            && self
+                .birth_admission
+                .as_ref()
+                .is_none_or(|admission| !admission.pre_existed())
+        {
+            crate::proc::mark_current_ns_is_host();
+        }
         let logins = self
             .birth_logins
             .as_ref()
@@ -768,6 +790,7 @@ mod tests {
             root_class: RootClass::Marker,
             rimz_bin: None,
             rimz_build: None,
+            host_pid_ns: None,
             pins: Default::default(),
             remote_control_off: Default::default(),
             agent_shell: None,

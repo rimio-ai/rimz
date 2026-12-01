@@ -3987,3 +3987,62 @@ fn rebirth_withdraws_unloaded_entries_not_recovered_or_unconfirmed() {
         "unconfirmed tab's dead-wrapper unloaded entry must be withdrawn on confirm"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rebirth_recovers_rows_from_retired_host_pid_namespace_after_container_restart() {
+    let current_ns = crate::proc::pid_namespace_id().expect("Linux PID namespace");
+    let retired_ns = format!("{current_ns}9");
+    let root = tempfile::tempdir().unwrap();
+    let wt = root.path().join("retired-wt");
+    let fixture = Fixture::new(&[("retired", &wt, true)]);
+
+    // Stamp an unended owner from the previous container's PID namespace.
+    let mut observation = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("retired")),
+        LifecycleSignal::Registered,
+    );
+    observation.runtime_owner = Some(crate::pane::RuntimeOwner {
+        pid: 4242,
+        kind: crate::pane::RuntimeOwnerKind::Agent,
+        process_start: Some(format!("ns:{retired_ns}:100")),
+        ancestors: Vec::new(),
+        subject_id: "retired".to_owned(),
+    });
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).expect("store");
+    store
+        .append_event(&crate::EventEnvelope::agent_lifecycle(
+            fixture.paths.workspace_id.clone(),
+            "rimz-test",
+            "claude",
+            "SessionStart",
+            &observation,
+        ))
+        .expect("retired owner event");
+
+    // Host room birth stamps workspace.json with the new container's namespace.
+    let mut rec = crate::workspace::record::read(&fixture.paths.workspace_record).expect("record");
+    rec.host_pid_ns = Some(current_ns.to_owned());
+    crate::workspace::record::write(&fixture.paths, &rec).expect("write host record");
+
+    let plan = fixture.inspect(false);
+    let candidate_ids: Vec<&str> = plan
+        .candidates
+        .iter()
+        .map(|agent| agent.agent_id.as_str())
+        .collect();
+    assert_eq!(
+        candidate_ids,
+        vec!["retired"],
+        "host rebirth must recover unended rows whose PID namespace no longer exists"
+    );
+    assert_eq!(plan.preview().candidate_count, 1);
+
+    // Without host PID-namespace authority (e.g. a private sandbox), the same
+    // foreign-tagged owner must stay excluded from recovery candidates.
+    let foreign_plan = crate::proc::with_host_pid_ns_authority(false, || fixture.inspect(false));
+    assert!(
+        foreign_plan.candidates.is_empty(),
+        "non-host observer must not treat foreign-namespace rows as dead recovery candidates"
+    );
+}

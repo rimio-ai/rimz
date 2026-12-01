@@ -188,6 +188,7 @@ impl Store {
         paths.bind_runtime_checkpoint(&runtime);
         paths.ensure_dirs()?;
         runtime.ensure_dirs()?;
+        crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
         Ok(Self {
             inner: Arc::new(StoreInner { paths, runtime }),
             ingress: None,

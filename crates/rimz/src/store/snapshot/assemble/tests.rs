@@ -22,6 +22,7 @@ fn write_workspace_record(paths: &StatePaths, project_root: PathBuf, root_class:
             root_class,
             rimz_bin: None,
             rimz_build: None,
+            host_pid_ns: None,
             pins: Default::default(),
             remote_control_off: Default::default(),
             agent_shell: None,

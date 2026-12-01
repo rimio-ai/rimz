@@ -5198,3 +5198,227 @@ fn detached_team_follows_its_board_and_reports_to_nobody() {
     success(fixture.flip("Done", None, Some("Finished again.")));
     assert!(team_reports().is_empty(), "{:?}", team_reports());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pid_namespaced_commit_resolves_caller_without_reaping_or_overwriting_host_snapshot() {
+    let bwrap = match rimz::sandbox::preflight(rimz::config::Isolation::Scoped) {
+        Ok(Some(path)) => path,
+        Ok(None) => return,
+        Err(err) => {
+            crate::common::skip(&format!("bubblewrap unusable: {err}"));
+            return;
+        }
+    };
+    let probe = Command::new(&bwrap)
+        .args([
+            "--dev-bind",
+            "/",
+            "/",
+            "--unshare-pid",
+            "--proc",
+            "/proc",
+            "--",
+            "true",
+        ])
+        .output()
+        .expect("probe bubblewrap PID namespace");
+    if !probe.status.success() {
+        crate::common::skip(&format!(
+            "bubblewrap PID namespace unusable: {}",
+            String::from_utf8_lossy(&probe.stderr).trim()
+        ));
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let store = fixture.env.store();
+    let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+    std::fs::write(fixture.board(), BOARD).unwrap();
+
+    // Seed two unrostered launch-keyed host agents on distinct live host PIDs:
+    // - `coder` owns this test process's live host PID with a namespace-tagged token.
+    // - `bystander` owns a live host child PID with a legacy bare `<ticks>` token.
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let bystander_child = Guard(
+        Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn bystander host process"),
+    );
+    let tagged_owner = rimz::store::runtime::current_process_owner(
+        rimz::pane::RuntimeOwnerKind::Agent,
+        "launch_coder",
+    );
+    let bystander_pid = bystander_child.0.id();
+    let bystander_bare_start = rimz::proc::process_start_token(bystander_pid)
+        .and_then(|token| token.rsplit(':').next().map(ToOwned::to_owned));
+    let bare_owner = rimz::pane::RuntimeOwner::new(
+        rimz::pane::RuntimeOwnerKind::Agent,
+        "launch_bystander",
+        bystander_pid,
+        bystander_bare_start,
+    );
+    for (kind, name, team, role, owner) in [
+        (
+            "claude",
+            "coder",
+            Some("forge".to_owned()),
+            Some("coder".to_owned()),
+            tagged_owner,
+        ),
+        ("codex", "bystander", None, None, bare_owner),
+    ] {
+        let launch_id = AgentSessionId::from(format!("launch_{name}"));
+        let launched = EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked(kind),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: launch_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                agent_name: name.to_owned(),
+                agent_name_explicit: true,
+                launch: rimz::agents::LaunchParams {
+                    team,
+                    role,
+                    lane: Some(crate::common::wait::stamped_lane(
+                        &fixture.env,
+                        &fixture.env.project_root,
+                        "feature-team",
+                    )),
+                    ..Default::default()
+                },
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: Some(owner),
+                worktree_path: Some(fixture.env.project_root.display().to_string()),
+                worktree_branch: Some("feature-team".to_owned()),
+                prompt: None,
+                description: None,
+            },
+        );
+        store.append_event(&launched).expect("seed host launch");
+    }
+
+    // Stamp the host room binary (and host_pid_ns) on the host, ensuring latest.json is published
+    // with both unrostered agents and dead-reap.stamp is clear so the reap debounce window is open.
+    store
+        .record_room_bin(&workspace, fixture.env.rimz_bin(), "host-build".to_owned())
+        .expect("record room bin");
+    assert!(!store.paths().live_roster.exists());
+    let latest_path = store.paths().latest_snapshot().expect("latest path");
+    let before_latest = std::fs::read(&latest_path).expect("host latest.json");
+    let before_snapshot: rimz::store::snapshot::SidebarSnapshot =
+        serde_json::from_slice(&before_latest).expect("parse host snapshot");
+    let before_ids: Vec<&str> = before_snapshot
+        .agents
+        .iter()
+        .map(|agent| agent.agent_id.as_str())
+        .collect();
+    assert!(
+        before_ids.contains(&"launch_coder") && before_ids.contains(&"launch_bystander"),
+        "both host agents must be in host latest.json before private-ns command: {before_ids:?}"
+    );
+    let dead_reap_stamp = store.paths().cache_dir.join("dead-reap.stamp");
+    let _ = std::fs::remove_file(&dead_reap_stamp);
+
+    let run_in_private_pid_ns = |args: &[&str]| {
+        let mut cmd = Command::new(&bwrap);
+        cmd.current_dir(&fixture.env.project_root)
+            .scrub_session_env()
+            .env("HOME", &fixture.env.home_root)
+            .env("RIMZ_HOME", fixture.env.rimz_home())
+            .env("XDG_RUNTIME_DIR", &fixture.env.runtime_root)
+            .env(
+                "RIMZ_ZELLIJ_BIN",
+                crate::common::cargo_bin("zellij-trace", env!("CARGO_BIN_EXE_zellij-trace")),
+            )
+            .env("RIMZ_TEST_ZELLIJ_LOG", &fixture.trace)
+            .env("RIMZ_TEST_PANE_LIST", &fixture.panes)
+            .env("RIMZ_MESSAGE_SETTLE_MS", "0")
+            .env(
+                rimz::workspace::ENV_WORKTREE_PATH,
+                &fixture.env.project_root,
+            )
+            .env(rimz::workspace::ENV_CHANNEL, "feature-team")
+            .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+            .env(rimz::harness::launch::ENV_AGENT_ID, "launch_coder")
+            .args([
+                "--dev-bind",
+                "/",
+                "/",
+                "--unshare-pid",
+                "--proc",
+                "/proc",
+                "--",
+            ])
+            .arg(fixture.env.rimz_bin())
+            .args(["--mux", "zellij"])
+            .args(args);
+        cmd.output().expect("run rimz inside private PID namespace")
+    };
+
+    // 1. `teams record` resolves the tagged calling agent's launch identity inside `--unshare-pid`.
+    let record_out = success(run_in_private_pid_ns(&[
+        "teams",
+        "record",
+        "Decisions",
+        "keep host agents live",
+    ]));
+    assert!(
+        record_out.contains("recorded Decisions @coder"),
+        "teams record must resolve caller launch identity inside private PID ns: {record_out}"
+    );
+
+    // 2. `teams flip` resolves the caller and commits a durable Signal event through Store::commit.
+    let flip_out = success(run_in_private_pid_ns(&[
+        "teams",
+        "flip",
+        "Review",
+        "--team",
+        "forge",
+        "handoff from private ns",
+    ]));
+    assert!(
+        flip_out.contains("Flipped Build -> Review by @coder"),
+        "{flip_out}"
+    );
+
+    // Durable Signal event landed in the store without any ReapedDead event.
+    assert!(
+        !fixture.signals().is_empty(),
+        "durable team.stage Signal event must be appended"
+    );
+    let events = store.read_events().expect("read store events");
+    assert!(
+        !events.iter().any(|event| {
+            matches!(
+                event.kind(),
+                EventKind::AgentLifecycle(payload)
+                    if payload.event_name.as_deref() == Some("ReapedDead")
+            )
+        }),
+        "private-ns commit must never reap live unrostered host agents"
+    );
+    assert!(
+        !dead_reap_stamp.exists(),
+        "private-ns commit must not claim dead-reap.stamp"
+    );
+    assert_eq!(
+        std::fs::read(&latest_path).expect("read latest.json after private-ns commit"),
+        before_latest,
+        "private-ns commit must not overwrite snapshots/latest.json or expel host agents"
+    );
+}

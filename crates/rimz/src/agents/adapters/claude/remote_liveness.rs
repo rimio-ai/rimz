@@ -60,13 +60,19 @@ pub fn probe(
     project_root: &Path,
     login_env: &std::collections::BTreeMap<String, String>,
 ) -> RuntimeControlLiveness {
-    probe_with(project_root, login_env, crate::proc::process_liveness)
+    probe_with(
+        project_root,
+        login_env,
+        crate::proc::process_liveness,
+        crate::workspace::record::project_root_allows_host_maintenance(project_root),
+    )
 }
 
 fn probe_with(
     project_root: &Path,
     login_env: &std::collections::BTreeMap<String, String>,
     mut liveness: impl FnMut(u32, Option<&str>) -> ProcessLiveness,
+    host_maintenance_allowed: bool,
 ) -> RuntimeControlLiveness {
     for path in pointer_paths(project_root, login_env) {
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -79,7 +85,7 @@ fn probe_with(
             );
             return RuntimeControlLiveness::Down;
         };
-        return liveness_from(&pointer, &mut liveness);
+        return liveness_from(&pointer, &mut liveness, host_maintenance_allowed);
     }
     RuntimeControlLiveness::Unknown
 }
@@ -87,13 +93,20 @@ fn probe_with(
 fn liveness_from(
     pointer: &BridgePointer,
     liveness: &mut impl FnMut(u32, Option<&str>) -> ProcessLiveness,
+    host_maintenance_allowed: bool,
 ) -> RuntimeControlLiveness {
     let Some(pid) = pointer.pid else {
         return RuntimeControlLiveness::Down;
     };
     match liveness(pid, pointer.proc_start.as_deref()) {
         ProcessLiveness::Live => RuntimeControlLiveness::Up,
-        ProcessLiveness::Dead => RuntimeControlLiveness::Down,
+        ProcessLiveness::Dead => {
+            if cfg!(target_os = "linux") && !host_maintenance_allowed {
+                RuntimeControlLiveness::Unknown
+            } else {
+                RuntimeControlLiveness::Down
+            }
+        }
         ProcessLiveness::ForeignNamespace => RuntimeControlLiveness::Unknown,
     }
 }
@@ -115,7 +128,7 @@ mod tests {
             ProcessLiveness::Live
         };
         assert_eq!(
-            liveness_from(&recorded, &mut liveness),
+            liveness_from(&recorded, &mut liveness, true),
             RuntimeControlLiveness::Up
         );
     }
@@ -125,7 +138,7 @@ mod tests {
         let recorded = pointer(r#"{"pid": 42, "procStart": "440836208"}"#);
         let mut liveness = |_: u32, _: Option<&str>| ProcessLiveness::Dead;
         assert_eq!(
-            liveness_from(&recorded, &mut liveness),
+            liveness_from(&recorded, &mut liveness, true),
             RuntimeControlLiveness::Down
         );
     }
@@ -135,7 +148,7 @@ mod tests {
         let recorded = pointer(r#"{"procStart": "440836208"}"#);
         let mut liveness = |_: u32, _: Option<&str>| panic!("must not probe without a pid");
         assert_eq!(
-            liveness_from(&recorded, &mut liveness),
+            liveness_from(&recorded, &mut liveness, true),
             RuntimeControlLiveness::Down
         );
     }
@@ -148,7 +161,7 @@ mod tests {
             ProcessLiveness::Live
         };
         assert_eq!(
-            liveness_from(&recorded, &mut liveness),
+            liveness_from(&recorded, &mut liveness, true),
             RuntimeControlLiveness::Up
         );
     }
@@ -160,7 +173,7 @@ mod tests {
         );
         let mut liveness = |_: u32, _: Option<&str>| ProcessLiveness::Live;
         assert_eq!(
-            liveness_from(&recorded, &mut liveness),
+            liveness_from(&recorded, &mut liveness, true),
             RuntimeControlLiveness::Up
         );
     }
@@ -172,7 +185,8 @@ mod tests {
             probe_with(
                 dir.path(),
                 &std::collections::BTreeMap::new(),
-                |_: u32, _: Option<&str>| ProcessLiveness::Live
+                |_: u32, _: Option<&str>| ProcessLiveness::Live,
+                true,
             ),
             RuntimeControlLiveness::Unknown,
             "an unseen project root has no pointer to read",
@@ -207,12 +221,29 @@ mod tests {
         };
         let workspace = Path::new("/workspace/project");
         assert_eq!(
-            probe_with(workspace, &home_env, liveness),
+            probe_with(workspace, &home_env, liveness, true),
             RuntimeControlLiveness::Up
         );
         assert_eq!(
-            probe_with(workspace, &named_env, liveness),
+            probe_with(workspace, &named_env, liveness, true),
             RuntimeControlLiveness::Unknown
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dead_pid_reports_unknown_for_foreign_namespace_room_and_down_when_roomless() {
+        let recorded = pointer(r#"{"pid": 42, "procStart": "440836208"}"#);
+        let mut liveness = |_: u32, _: Option<&str>| ProcessLiveness::Dead;
+        assert_eq!(
+            liveness_from(&recorded, &mut liveness, false),
+            RuntimeControlLiveness::Unknown,
+            "foreign-namespace observer must not veto host serving on bare procStart"
+        );
+        assert_eq!(
+            liveness_from(&recorded, &mut liveness, true),
+            RuntimeControlLiveness::Down,
+            "host or roomless observer reports Down"
         );
     }
 

@@ -126,6 +126,12 @@ pub struct BirthAdmission {
     recovery_lock: Option<WorkspaceLock>,
 }
 
+impl BirthAdmission {
+    pub(super) fn pre_existed(&self) -> bool {
+        self.pre_existed
+    }
+}
+
 /// Admit before hook detection and every startup prompt but one, without constructing a room
 /// context. The exception is the multiplexer question a first attended `rimz start` asks: it
 /// runs before admission, since its answer picks the backend that admits the birth.
@@ -232,7 +238,7 @@ impl RoomContext {
         let renamed = session_name != self.workspace.session_name;
         self.workspace.session_name = session_name;
         if matches!(self.birth_owner, super::BirthOwner::Claim) {
-            self.claim_owner()?;
+            self.claim_owner(pre_existed)?;
             self.birth_owner = super::BirthOwner::Preserve;
         }
         if let Some(logins) = &self.birth_logins {

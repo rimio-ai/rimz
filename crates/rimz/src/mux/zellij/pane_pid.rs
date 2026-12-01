@@ -104,7 +104,7 @@ fn unique_candidate_roots(candidates: &[(u32, u32)]) -> Vec<u32> {
 /// is `zellij --server <socket>` with the socket's file name equal to the
 /// session name. The uid gate keeps a same-named session of another user from
 /// being walked.
-fn zellij_server_pid(
+pub(in crate::mux) fn zellij_server_pid(
     procs: &[crate::proc::ProcInfo],
     session_name: &str,
     own_uid: Option<u32>,

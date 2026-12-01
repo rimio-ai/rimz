@@ -17,6 +17,7 @@ pub(in crate::harness) struct FakeHost {
     owner: Mutex<Owner>,
     dead: Mutex<Vec<u32>>,
     foreign: Mutex<Vec<u32>>,
+    allows_maintenance: AtomicBool,
     pub(in crate::harness) pressure: Mutex<Result<Pressure, String>>,
     memory: Mutex<Result<u64, String>>,
     disk: Mutex<u64>,
@@ -42,6 +43,7 @@ impl FakeHost {
             }),
             dead: Mutex::new(Vec::new()),
             foreign: Mutex::new(Vec::new()),
+            allows_maintenance: AtomicBool::new(true),
             pressure: Mutex::new(Ok(Pressure {
                 avg10: 0.0,
                 avg60: 0.0,
@@ -116,6 +118,10 @@ impl FakeHost {
         self.foreign.lock().unwrap().push(pid);
     }
 
+    fn set_allows_maintenance(&self, allowed: bool) {
+        self.allows_maintenance.store(allowed, Ordering::SeqCst);
+    }
+
     pub(in crate::harness) fn set_agents(&self, workspace: &WorkspaceId, agents: Vec<AgentState>) {
         self.rooms
             .lock()
@@ -186,6 +192,10 @@ impl Host for FakeHost {
         } else {
             crate::proc::ProcessLiveness::Live
         }
+    }
+
+    fn is_foreign_pid_ns(&self, _workspace: &WorkspaceId) -> bool {
+        !self.allows_maintenance.load(Ordering::SeqCst)
     }
 
     fn pressure(&self, _resource: Resource) -> Result<Pressure, String> {
@@ -1311,4 +1321,50 @@ fn sweep_preserves_foreign_namespace_admitted_ticket() {
     assert!(matches!(attempt, Attempt::Held(_)));
     assert!(ticket.exists());
     assert_eq!(fake.tickets(), 1);
+}
+
+#[test]
+fn try_admit_refuses_writing_ticket_when_host_maintenance_is_disallowed() {
+    let fake = FakeHost::new();
+    fake.set_allows_maintenance(false);
+    let err = try_admit_in(&fake.host(), &config(""), &run("first"))
+        .expect_err("foreign namespace must refuse writing a loop throttle ticket");
+    assert!(matches!(err, ThrottleError::Unreadable(_)), "{err}");
+    assert_eq!(fake.tickets(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn system_host_ticket_gate_refuses_foreign_pid_ns_and_allows_unstamped_pre_upgrade_room() {
+    let current_ns = crate::proc::pid_namespace_id().expect("Linux PID namespace");
+    let dir = tempfile::tempdir().unwrap();
+
+    let seed_workspace = |name: &str, host_pid_ns: Option<String>| -> WorkspaceId {
+        let project = dir.path().join(name);
+        std::fs::create_dir_all(&project).unwrap();
+        let resolved = crate::workspace::WorkspaceResolver::resolve(&project, None).unwrap();
+        let paths = StatePaths::for_workspace(resolved.workspace_id.clone()).unwrap();
+        let mut rec = crate::workspace::record::WorkspaceRecord::from_resolved(&resolved);
+        rec.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
+        rec.host_pid_ns = host_pid_ns;
+        crate::workspace::record::write(&paths, &rec).unwrap();
+        resolved.workspace_id
+    };
+
+    let foreign_ws = seed_workspace("foreign", Some(format!("{current_ns}9")));
+    let pre_upgrade_ws = seed_workspace("pre-upgrade", None);
+    let host_ws = seed_workspace("host", Some(current_ns.to_owned()));
+
+    assert!(
+        SystemHost.is_foreign_pid_ns(&foreign_ws),
+        "stamped foreign PID namespace must refuse loop throttle ticket"
+    );
+    assert!(
+        !SystemHost.is_foreign_pid_ns(&pre_upgrade_ws),
+        "unstamped pre-upgrade host room must admit loop throttle ticket"
+    );
+    assert!(
+        !SystemHost.is_foreign_pid_ns(&host_ws),
+        "matching host PID namespace must admit loop throttle ticket"
+    );
 }

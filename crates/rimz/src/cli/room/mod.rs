@@ -137,7 +137,7 @@ enum RoomEntry<'a> {
         mode: AttachMode,
         no_resume: bool,
         refresh_ms: Option<u16>,
-        record: Result<Option<WorkspaceRecord>>,
+        record: Result<Option<Box<WorkspaceRecord>>>,
     },
 }
 
@@ -469,7 +469,7 @@ pub(crate) fn attach(args: AttachArgs, globals: &GlobalFlags) -> Result<()> {
     match args.workspace {
         Some(session) => enter_room(
             RoomEntry::AttachSession {
-                record: workspace_record_for_session(&session),
+                record: workspace_record_for_session(&session).map(|record| record.map(Box::new)),
                 session,
                 mode,
                 no_resume: args.no_resume,

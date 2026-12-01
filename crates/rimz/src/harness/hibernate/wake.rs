@@ -802,6 +802,7 @@ fn reconcile_in_keeping(
 ) -> Result<ReconcileReport, HibernateErr> {
     use crate::store::hibernate::Stage;
 
+    crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
     // An unborn room with neither scope nor hibernation record has no transaction to join.
     if !paths.hibernation.exists()
         && crate::proc::cgroup::workspace_scopes_in(root, workspace_id)?.is_empty()
