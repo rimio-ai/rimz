@@ -158,7 +158,7 @@ locks/*.lock                                  room, workspace, publish, subagent
                                               loop-run-<name>[-<checkout id>], loop-watch-<name>, loop-backlog,
                                               lease-gate, message-sweep, sidebar-launch, snapshot, recovery,
                                               hibernate, read-marks, room-settings, tab-owners, trunk-state,
-                                              topology-writer, authoritative-pane-probe, focus-anchor, typing,
+                                              topology-writer, authoritative-pane-probe, focus-anchor, focus-dispatch, typing,
                                               pr-state, diff-stats, budget.fleet, hook-drainer,
                                               hook-drainer-spawn, hook-ingress, lsp-usage, unread, sidecar locks,
                                               the per-session sidebar-host, sidebar-host-spawn,

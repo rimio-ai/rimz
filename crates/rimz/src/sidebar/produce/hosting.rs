@@ -1,10 +1,16 @@
-//! The point-of-use agent lookup: where an agent is hosted now, as the multiplexer answers.
+//! The point-of-use agent lookup: where an agent is hosted, as the multiplexer answers.
 //!
 //! [`read_hosting`] picks the backend hosting the room's session, lists its panes at
-//! `RequireAuthoritative` with no prior frame, and folds that listing over a fresh store
-//! rollup. It never answers from a cached topology, a carried pane, a held frame, the
-//! published snapshot, or a pane stored on a record: when the mux cannot answer, the read is
-//! a [`HostingErr`] naming the failure.
+//! `RequireAuthoritative` with no prior frame, and folds that listing over a single-pass Audit
+//! store rollup (`build_audit_with_cursor`). It never answers from a cached topology, a carried
+//! pane, a held frame, the published snapshot, or a pane stored on a record: when the mux cannot
+//! answer, the read is a [`HostingErr`] naming the failure.
+//!
+//! Non-destructive sidebar card focus instead vets through
+//! `read_card_focus_hosting_with_cursor` on the warm focus worker's `RollupCursor`: on Zellij
+//! it first folds a fresh pushed `pane-topology.json` repaired against live `/proc` and confirms
+//! once at `RequireAuthoritative` when topology is absent or stale or before refusing a
+//! runtime-visible agent.
 //!
 //! A read answers four questions. [`HostingRead::agent_hosting`] takes an agent, a kind and
 //! its launch key, and answers the session holding it, the row `address::launch_row` picks,
