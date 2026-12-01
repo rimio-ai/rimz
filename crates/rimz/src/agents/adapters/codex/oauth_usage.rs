@@ -156,20 +156,56 @@ pub(super) fn probe_usage(
     crate::agents::credits::map_account_usage_probe(result, identity, "codex")
 }
 
+fn load_oauth_credentials(login_env: &BTreeMap<String, String>) -> Option<CodexOauthCredentials> {
+    let home = CodexAdapter.config_home(login_env)?;
+    load_credentials_from(&home.join("auth.json")).ok()
+}
+
 /// The identity `probe_usage` reports for `login_env`'s credentials, from the
 /// local `auth.json` alone: the account id it names and its mtime.
 pub(super) fn credentials_identity(
     login_env: &BTreeMap<String, String>,
 ) -> crate::agents::AccountUsageIdentity {
     let credentials_stamp = credentials_stamp(login_env);
-    let account_key = CodexAdapter
-        .config_home(login_env)
-        .and_then(|home| load_credentials_from(&home.join("auth.json")).ok())
-        .and_then(|credentials| credentials.account_id);
+    let account_key = load_oauth_credentials(login_env).and_then(|c| c.account_id);
     crate::agents::AccountUsageIdentity {
         account_key,
         credentials_stamp,
         ..Default::default()
+    }
+}
+
+/// Whether `login_env`'s `auth.json` selects a ChatGPT OAuth login whose
+/// `account/rateLimits/read` is expected to succeed. Mirrors upstream
+/// `AuthDotJson::resolved_mode` / `parse_codex_auth` precedence so a file
+/// holding both an API key and tokens is not misread as OAuth when API-key mode
+/// is active.
+pub(super) fn has_oauth_credentials(login_env: &BTreeMap<String, String>) -> bool {
+    let Some(home) = CodexAdapter.config_home(login_env) else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(home.join("auth.json")) else {
+        return false;
+    };
+    let Ok(auth) = serde_json::from_slice::<super::account::CodexAuth>(&bytes) else {
+        return false;
+    };
+    let has_token = auth
+        .tokens
+        .as_ref()
+        .and_then(|tokens| tokens.access_token.as_deref())
+        .and_then(non_empty_trimmed)
+        .is_some();
+    match auth.auth_mode.as_deref() {
+        Some("chatgpt" | "chatgptAuthTokens") => has_token,
+        Some(_) => false,
+        None => {
+            let has_api_key = auth
+                .openai_api_key
+                .as_deref()
+                .is_some_and(|key| !key.is_empty());
+            !has_api_key && has_token
+        }
     }
 }
 

@@ -25,12 +25,12 @@
 //!
 //! A reading reaches a login's entry only from that login's Codex home. The
 //! broker reports the child that served each response and this client decides:
-//! every broker response must name the canonical home and auth stamp of the
-//! login ([`ServedBy`]), or the whole attempt is discarded and the ladder goes on.
-//! An older broker never names its child, so it is skipped after `initialize`.
-//! The daemon socket is the login's own and the cold spawn runs under the
-//! login's env, so neither needs the check. Enrichment and the model catalog
-//! share the one ladder.
+//! every broker response frame (result or error) must name the canonical home
+//! and auth stamp of the login ([`ServedBy`]), or the whole attempt is discarded
+//! and the ladder goes on. An older broker never names its child, so it is
+//! skipped after `initialize`. The daemon socket is the login's own and the cold
+//! spawn runs under the login's env, so neither needs the check. Enrichment and
+//! the model catalog share the one ladder.
 //!
 //! Why no token gauge here: as of the pinned Codex app-server, token /
 //! context-window usage is exposed only on the live `thread/tokenUsage/updated`
@@ -155,11 +155,34 @@ pub(crate) struct AppServerObservation {
     pub(crate) context: AgentContext,
     pub(crate) extra_credits: Option<ExtraCredits>,
     pub(crate) reset_credits: Option<ResetCredits>,
+    rate_limits_read: bool,
 }
 
 impl AppServerObservation {
-    pub(super) fn account_usage(&self) -> crate::AccountUsageSnapshot {
-        crate::AccountUsageSnapshot {
+    /// Carry forward established `rate_limits` and `account` from `prior` when
+    /// `account/rateLimits/read` was not authoritatively read (e.g. a keyring
+    /// login meeting a draining child's `-32600`), so merging this observation
+    /// updates model, thread, and version fields without wiping prior windows
+    /// or plan. Leaves `rate_limits_read == false` so [`Self::account_usage`]
+    /// still withholds stale realtime usage.
+    pub(super) fn preserve_prior_rate_limits(
+        &mut self,
+        prior: Option<&crate::agents::context::record::AgentContextRecord>,
+    ) {
+        if self.rate_limits_read {
+            return;
+        }
+        let Some(prior) = prior else {
+            return;
+        };
+        self.context
+            .rate_limits
+            .clone_from(&prior.context.rate_limits);
+        self.context.account.clone_from(&prior.context.account);
+    }
+
+    pub(super) fn account_usage(&self) -> Option<crate::AccountUsageSnapshot> {
+        self.rate_limits_read.then(|| crate::AccountUsageSnapshot {
             plan: self
                 .context
                 .account
@@ -168,7 +191,7 @@ impl AppServerObservation {
             rate_limits: self.context.rate_limits.clone(),
             extra_credits: self.extra_credits.clone(),
             reset_credits: self.reset_credits.clone(),
-        }
+        })
     }
 }
 
@@ -256,6 +279,7 @@ fn observe_from_attempts<T: JsonRpcTransport>(
     session_id: Option<&str>,
     model_hint: Option<&str>,
     observed_at: Timestamp,
+    expect_rate_limits: bool,
 ) -> Result<AppServerObservation, AppServerErr> {
     read_from_attempts(
         attempts,
@@ -266,7 +290,15 @@ fn observe_from_attempts<T: JsonRpcTransport>(
             })
         },
         open,
-        |client| client.observe(source, session_id, model_hint, observed_at),
+        |client| {
+            client.observe(
+                source,
+                session_id,
+                model_hint,
+                observed_at,
+                expect_rate_limits,
+            )
+        },
     )
 }
 
@@ -339,6 +371,7 @@ impl CodexAppServer<Transport> {
             session_id,
             model_hint,
             observed_at,
+            super::oauth_usage::has_oauth_credentials(login_env),
         )
         .ok()
     }
@@ -447,11 +480,13 @@ fn loaded_threads_timeout(login_env: &BTreeMap<String, String>) -> Duration {
     DAEMON_PROBE_DEADLINE
 }
 
-/// A failed read yields the type's default, except one the broker did not
-/// confirm, which discards the attempt.
+/// Tolerate server-side JSON-RPC and protocol/schema-drift errors on optional
+/// reads (model catalog lookup, thread summary) by yielding the type's default;
+/// transport, timeout, closed-stream, and unconfirmed-broker failures propagate
+/// so the connection ladder retries.
 fn best_effort<R: Default>(read: Result<R, AppServerErr>) -> Result<R, AppServerErr> {
     match read {
-        Err(error) if !error.is_unconfirmed() => Ok(R::default()),
+        Err(AppServerErr::JsonRpc { .. } | AppServerErr::Protocol(_)) => Ok(R::default()),
         other => other,
     }
 }
@@ -627,19 +662,29 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
     }
 
     /// Read every read-only field the app-server exposes and project it onto an
-    /// [`AgentContext`]. Each read is independent and best-effort: a failed
-    /// `account/rateLimits/read` (e.g. API-key account) still yields the model
-    /// and version. A response the broker did not confirm is the one failure that
-    /// is not tolerated: it fails the whole observation. Assumes
-    /// [`Self::handshake`] already ran.
+    /// [`AgentContext`]. Transport, timeout, closed-stream, and unconfirmed-broker
+    /// failures abort the attempt so the ladder retries. `account/rateLimits/read`
+    /// is also strict on protocol errors and aborts on JSON-RPC errors when
+    /// `expect_rate_limits` (active OAuth `auth.json`) is true; otherwise a
+    /// JSON-RPC error leaves `rate_limits_read == false` so the caller preserves
+    /// prior windows/plan and still gets model, thread, and version. Optional
+    /// model and thread reads tolerate both JSON-RPC and protocol errors via
+    /// [`best_effort`]. Assumes [`Self::handshake`] already ran.
     pub(crate) fn observe(
         &mut self,
         source: &str,
         session_id: Option<&str>,
         model_hint: Option<&str>,
         observed_at: Timestamp,
+        expect_rate_limits: bool,
     ) -> Result<AppServerObservation, AppServerErr> {
-        let (rate_limits, account, extra_credits, reset_credits) = best_effort(self.rate_limits())?;
+        let (rate_limits_read, (rate_limits, account, extra_credits, reset_credits)) = match self
+            .rate_limits()
+        {
+            Ok(read) => (true, read),
+            Err(AppServerErr::JsonRpc { .. }) if !expect_rate_limits => (false, Default::default()),
+            Err(err) => return Err(err),
+        };
         let model = match model_hint {
             Some(hint) => best_effort(self.matched_model(hint))?,
             None => None,
@@ -665,6 +710,7 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
             context,
             extra_credits,
             reset_credits,
+            rate_limits_read,
         })
     }
 
@@ -672,9 +718,9 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
     /// (`thread/loaded/list`). Read-only and non-interfering — it lists ids, never
     /// resumes or owns a thread. This is the daemon-mode liveness signal: a daemon-
     /// backed Codex session absent from this set is reapable even while the shared
-    /// daemon pid lives. A response with no recognized id field is an error, not an
-    /// empty set, so a wire-shape drift degrades to keep-all rather than mass-reap.
-    /// Assumes [`Self::handshake`] already ran.
+    /// daemon pid lives. A response with any unreadable entry or malformed cursor
+    /// is an error, not an empty or partial set, so a wire-shape drift degrades to
+    /// keep-all rather than mass-reap. Assumes [`Self::handshake`] already ran.
     pub(crate) fn loaded_threads(&mut self) -> Result<Vec<String>, AppServerErr> {
         let mut loaded = Vec::new();
         let mut cursor = None;

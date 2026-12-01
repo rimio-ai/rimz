@@ -218,6 +218,41 @@ fn credentials_distinguish_api_key_and_oauth_login() {
 }
 
 #[test]
+fn has_oauth_credentials_matches_only_valid_oauth_auth_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = BTreeMap::from([("CODEX_HOME".to_owned(), dir.path().display().to_string())]);
+    assert!(!has_oauth_credentials(&env));
+    for (body, expected) in [
+        (r#"{"OPENAI_API_KEY":"sk-123"}"#, false),
+        ("not json", false),
+        (r#"{"tokens":{"access_token":"tok"}}"#, true),
+        (
+            r#"{"OPENAI_API_KEY":"sk-123","tokens":{"access_token":"tok"}}"#,
+            false,
+        ),
+        (
+            r#"{"auth_mode":"apikey","tokens":{"access_token":"tok"}}"#,
+            false,
+        ),
+        (
+            r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-123","tokens":{"access_token":"tok"}}"#,
+            true,
+        ),
+        (
+            r#"{"auth_mode":"chatgptAuthTokens","OPENAI_API_KEY":"sk-123","tokens":{"access_token":"tok"}}"#,
+            true,
+        ),
+        (
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"  "}}"#,
+            false,
+        ),
+    ] {
+        std::fs::write(dir.path().join("auth.json"), body).unwrap();
+        assert_eq!(has_oauth_credentials(&env), expected, "{body}");
+    }
+}
+
+#[test]
 fn configured_base_url_accepts_only_official_or_loopback_hosts() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(configured_base_url(dir.path()).unwrap(), None);

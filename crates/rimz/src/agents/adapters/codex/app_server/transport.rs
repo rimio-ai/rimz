@@ -105,12 +105,9 @@ impl ServedBy {
     }
 }
 
-impl AppServerErr {
-    pub(in crate::agents::adapters::codex) fn is_unconfirmed(&self) -> bool {
-        matches!(self, Self::Unconfirmed)
-    }
-}
-
+/// One JSON-RPC round-trip surface. The production impl spawns `codex
+/// app-server`; tests feed canned responses so the mapping is exercised without
+/// a process.
 pub(crate) trait JsonRpcTransport {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, AppServerErr>;
     fn notify_frame(&mut self, frame: &Value) -> Result<(), AppServerErr>;
