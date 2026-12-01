@@ -1102,20 +1102,28 @@ const OVERLOAD_STATUSES: [&str; 6] = [
     "DEADLINE_EXCEEDED",
 ];
 
+/// The generic 404 body Google's backend returns on a transient Antigravity failure, naming no
+/// missing entity. Paired with `NotFound` / `NOT_FOUND` and code 404 in agy's status form, it
+/// classifies as a server overload so auto-continue retries it.
+const GENERIC_NOT_FOUND_MESSAGE: &str = "Requested entity was not found.";
+
 /// agy's verdict from the status form its stop templates print. A code
 /// (`transport error (<status>, HTTP <code>)`, `transport error (HTTP <code>)`, or
 /// `<STATUS> (code <code>)`, the last only right after an upper-snake status) decides alone: 429
-/// is a rate limit, a 5xx an overload, and any other code a failure. A code that is not three
-/// digits, or a `(code <code>)` after anything but such a status, is no code. Without a code, an
-/// `OVERLOAD_STATUSES` name as the whole `transport error (<status>)` is an overload. Any other
-/// text gives no verdict.
+/// is a rate limit, a 5xx or a transient 404 (`NotFound` / `NOT_FOUND` followed by
+/// `: Requested entity was not found.` or `unknown model key <KEY>: model not found`) is an
+/// overload, and any other code is a failure. A code that is not three digits, or a
+/// `(code <code>)` after anything but such a status, is no code. Without a code, an
+/// `OVERLOAD_STATUSES` name as the whole `transport error (<status>)`, or agy's transient
+/// `unknown model key <KEY>: model not found` wording, is an overload. Any other text gives no
+/// verdict.
 fn status_verdict(error: &str) -> Option<TurnErrorClass> {
     const TRANSPORT: &str = "transport error (";
     const GRPC_CODE: &str = " (code ";
     let enclosed = |marker: &'static str| {
         error.match_indices(marker).filter_map(move |(at, _)| {
-            let (inside, _) = error[at + marker.len()..].split_once(')')?;
-            Some((&error[..at], inside))
+            let (inside, after) = error[at + marker.len()..].split_once(')')?;
+            Some((&error[..at], inside, after))
         })
     };
     let code = |digits: &str| {
@@ -1123,33 +1131,68 @@ fn status_verdict(error: &str) -> Option<TurnErrorClass> {
             .then(|| digits.parse::<u16>().ok())
             .flatten()
     };
-    let after_status = |before: &str| {
+    fn status_before(before: &str) -> Option<&str> {
         let rest = before.trim_end_matches(|ch: char| ch.is_ascii_uppercase() || ch == '_');
-        before[rest.len()..]
-            .bytes()
-            .any(|byte| byte.is_ascii_uppercase())
-            && !rest.ends_with(|ch: char| ch.is_ascii_alphanumeric())
+        let status = &before[rest.len()..];
+        (status.bytes().any(|byte| byte.is_ascii_uppercase())
+            && !rest.ends_with(|ch: char| ch.is_ascii_alphanumeric()))
+        .then_some(status)
+    }
+    fn is_unknown_model_key(text: &str) -> bool {
+        const PREFIX: &str = "unknown model key";
+        const SUFFIX: &str = ": model not found";
+        text.match_indices(PREFIX).any(|(at, _)| {
+            let before = &text[..at];
+            if before.ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') {
+                return false;
+            }
+            let rest = &text[at + PREFIX.len()..];
+            if !rest.starts_with(|ch: char| ch.is_ascii_whitespace()) {
+                return false;
+            }
+            let Some((key, after_suffix)) = rest.split_once(SUFFIX) else {
+                return false;
+            };
+            let key = key.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+            !key.is_empty()
+                && !key.bytes().any(|b| b.is_ascii_whitespace() || b == b':')
+                && (after_suffix.trim().is_empty()
+                    || after_suffix.starts_with(": ")
+                    || after_suffix.starts_with('\n')
+                    || after_suffix.starts_with("\r\n"))
+        })
+    }
+    let is_transient_not_found = |name: Option<&str>, after: &str| {
+        matches!(name, Some("NotFound" | "NOT_FOUND"))
+            && after.strip_prefix(": ").is_some_and(|message| {
+                message
+                    .strip_prefix(GENERIC_NOT_FOUND_MESSAGE)
+                    .is_some_and(|rest| rest.trim().is_empty() || rest.starts_with(": "))
+                    || is_unknown_model_key(message)
+            })
     };
-    let http_codes = enclosed(TRANSPORT).filter_map(|(_, status)| {
-        status
+    let http_codes = enclosed(TRANSPORT).filter_map(|(_, status, after)| {
+        let (name, digits) = status
             .rsplit_once(", HTTP ")
-            .map(|(_, digits)| digits)
-            .or_else(|| status.strip_prefix("HTTP "))
-            .and_then(code)
+            .map(|(name, digits)| (Some(name), digits))
+            .or_else(|| status.strip_prefix("HTTP ").map(|digits| (None, digits)))?;
+        Some((name, code(digits)?, after))
     });
-    let grpc_codes = enclosed(GRPC_CODE)
-        .filter(|(before, _)| after_status(before))
-        .filter_map(|(_, digits)| code(digits));
-    if let Some(code) = http_codes.chain(grpc_codes).next() {
+    let grpc_codes = enclosed(GRPC_CODE).filter_map(|(before, digits, after)| {
+        let name = status_before(before)?;
+        Some((Some(name), code(digits)?, after))
+    });
+    if let Some((name, code, after)) = http_codes.chain(grpc_codes).next() {
         return Some(match code {
             429 => TurnErrorClass::PausedRateLimit,
             500..=599 => TurnErrorClass::PausedOverloaded,
+            404 if is_transient_not_found(name, after) => TurnErrorClass::PausedOverloaded,
             _ => TurnErrorClass::Failed,
         });
     }
-    enclosed(TRANSPORT)
-        .any(|(_, status)| OVERLOAD_STATUSES.contains(&status))
-        .then_some(TurnErrorClass::PausedOverloaded)
+    (enclosed(TRANSPORT).any(|(_, status, _)| OVERLOAD_STATUSES.contains(&status))
+        || is_unknown_model_key(error))
+    .then_some(TurnErrorClass::PausedOverloaded)
 }
 
 fn decode_lifecycle_fields(
@@ -1240,23 +1283,24 @@ fn decode_lifecycle_fields(
                     background_shells =
                         Some(BackgroundShellReport::Snapshot { shells: Vec::new() });
                 }
-                let quota = stop.quota_stop();
-                let signal = stop
-                    .fully_idle
-                    .map(|fully_idle| LifecycleSignal::TurnEnded {
-                        errored: failed,
-                        parked_on_background: !fully_idle && !failed,
-                        turn_id: None,
-                    });
-                if matches!(
-                    signal,
-                    Some(LifecycleSignal::TurnEnded { errored: true, .. })
-                ) {
+                if failed {
+                    let quota = stop.quota_stop();
                     turn_error = stop
                         .error_message()
                         .and_then(|message| antigravity_turn_error(message, quota.as_ref()));
+                    Some(LifecycleSignal::TurnEnded {
+                        errored: true,
+                        parked_on_background: false,
+                        turn_id: None,
+                    })
+                } else {
+                    stop.fully_idle
+                        .map(|fully_idle| LifecycleSignal::TurnEnded {
+                            errored: false,
+                            parked_on_background: !fully_idle,
+                            turn_id: None,
+                        })
                 }
-                signal
             };
             (stop.common, signal)
         }
