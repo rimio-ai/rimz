@@ -10,6 +10,7 @@ use crate::harness::launch::ExecAction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FreshReason {
+    SessionNotRecorded,
     NoResumeSupport,
     NoRecordedConversation,
 }
@@ -17,6 +18,7 @@ enum FreshReason {
 impl FreshReason {
     const fn as_str(self) -> &'static str {
         match self {
+            Self::SessionNotRecorded => "no session recorded yet",
             Self::NoResumeSupport => "no resume support",
             Self::NoRecordedConversation => "no recorded conversation",
         }
@@ -58,7 +60,11 @@ pub fn relaunch_plan(
         )
         .is_ok();
     let session_present = crate::harness::resume::resume_session_present(agent);
-    let fresh_reason = fresh_reason(resume_support, session_present);
+    let fresh_reason = fresh_reason(
+        crate::agents::registry::session_not_recorded(agent.kind.as_str(), &agent.agent_id),
+        resume_support,
+        session_present,
+    );
     let action = if fresh_reason.is_some() {
         ExecAction::Launch {
             prompt: None,
@@ -73,8 +79,16 @@ pub fn relaunch_plan(
     Ok((action, fresh_reason.map(FreshReason::as_str)))
 }
 
-fn fresh_reason(resume_support: bool, session_present: bool) -> Option<FreshReason> {
-    if !resume_support {
+/// A session not recorded yet comes first: a provisional id also fails the resume check,
+/// though its kind resumes.
+fn fresh_reason(
+    session_not_recorded: bool,
+    resume_support: bool,
+    session_present: bool,
+) -> Option<FreshReason> {
+    if session_not_recorded {
+        Some(FreshReason::SessionNotRecorded)
+    } else if !resume_support {
         Some(FreshReason::NoResumeSupport)
     } else if !session_present {
         Some(FreshReason::NoRecordedConversation)
@@ -90,13 +104,17 @@ mod tests {
     #[test]
     fn resume_classification_names_each_fresh_reason() {
         assert_eq!(
-            fresh_reason(false, true),
+            fresh_reason(true, false, false),
+            Some(FreshReason::SessionNotRecorded)
+        );
+        assert_eq!(
+            fresh_reason(false, false, true),
             Some(FreshReason::NoResumeSupport)
         );
         assert_eq!(
-            fresh_reason(true, false),
+            fresh_reason(false, true, false),
             Some(FreshReason::NoRecordedConversation)
         );
-        assert_eq!(fresh_reason(true, true), None);
+        assert_eq!(fresh_reason(false, true, true), None);
     }
 }

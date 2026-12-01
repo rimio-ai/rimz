@@ -8630,6 +8630,67 @@ fn explain_seat_replays_current_profile_without_writes_and_refuses_overrides() {
     }
 }
 
+/// A seat still on its provisional launch id has no session to resume yet, which explain says
+/// rather than blaming the provider's resume support.
+#[cfg(unix)]
+#[test]
+fn explain_seat_names_an_unrecorded_session_only_for_a_kind_that_resumes() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    std::fs::create_dir_all(env.rimz_home()).expect("mkdir config");
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = \"host\"\n",
+    )
+    .expect("write machine config");
+    // The scaffolded plugin manifest leaves `launch.resume` commented out.
+    env.rimz()
+        .args(["agents", "register", "plainbot"])
+        .assert()
+        .success();
+    let workspace = env.resolve_workspace(&env.project_root);
+    for (name, kind, note) in [
+        ("lazy", "claude", "no session recorded yet"),
+        ("plain", "plainbot", "no resume support"),
+    ] {
+        let launch_id = AgentSessionId::from(format!("launch_explain_{name}"));
+        env.store()
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked(kind),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: launch_id.clone(),
+                    launch_id: Some(launch_id),
+                    agent_name: name.to_owned(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams::default(),
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(env.project_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .expect("seed provisional seat");
+        let output = env
+            .rimz()
+            .args(["agents", "explain", &format!("@{name}"), "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["action"], "launch", "{report}");
+        assert_eq!(report["action_note"], note, "{report}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn explain_seat_credits_the_record_only_with_what_it_holds() {

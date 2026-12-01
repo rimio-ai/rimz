@@ -702,6 +702,11 @@ reason = "The sidebar fold, cohort and candidate resume, relaunch and CLI receip
 
 [[verdict]]
 kind = "item"
+key = "agents::registry::session_not_recorded"
+reason = "Relaunch and the resume planner share when a provisional id reads as a session not recorded yet rather than a kind with no resume, without importing private adapters."
+
+[[verdict]]
+kind = "item"
 key = "agents::capabilities::LaunchCapability::resumes_session"
 reason = "Answers whether resume_command would build for a session id without its binary probe, so the snapshot fold can ask it per row."
 
