@@ -1461,6 +1461,7 @@ fn accounts_add_creates_a_hooked_home_and_remove_forgets_only_the_entry() {
                 "spend_order": "credits_first"
             },
             "windows": [],
+            "quota_week": null,
             "metered": null,
             "spend_step": "subscription",
             "pool": "claude@default",
@@ -3486,5 +3487,617 @@ pro_200 = { units = 160, until = 2026-12-31T00:00:00Z }
         use_output.status.success(),
         "strict loader must not fail on invalid capacity override; stderr: {}",
         String::from_utf8_lossy(&use_output.stderr)
+    );
+}
+
+#[test]
+fn accounts_history_and_quota_week_read_the_shared_ledger() {
+    use std::collections::BTreeMap;
+
+    use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+    use rimz::agents::account::{AccountUsageKey, RateLimitCacheEntry, RateLimitsCache};
+    use rimz::agents::context::WindowSource;
+    use rimz::agents::spending::quota::{
+        self, QuotaIdentity, QuotaRedeem, QuotaWindowReset, RedeemTrigger, SnapshotInput,
+    };
+    use rimz::agents::{AgentRateLimits, ProviderAccountScope, ProviderLogin, RateLimitWindow};
+    use rimz::config::AccountCapacityOverrides;
+    use rimz::disk::paths::SpendingHistoryPaths;
+    use rimz::ids::{AgentKind, LoginKey, LoginName};
+
+    let env = Env::new();
+    let work_home = env.rimz_home().join("accounts/claude/work");
+    std::fs::create_dir_all(&work_home).unwrap();
+    std::fs::create_dir_all(env.home_root.join(".claude")).unwrap();
+    std::fs::create_dir_all(env.home_root.join(".codex")).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        format!("[accounts.claude.work]\nhome = '{}'\n", work_home.display()),
+    )
+    .unwrap();
+
+    let now = Timestamp::now()
+        .round(jiff::Unit::Second)
+        .expect("whole second");
+    let now_ms = now.as_millisecond().max(0) as u64;
+    let week_reset = now + SignedDuration::from_hours(5 * 24);
+    let week_start = week_reset - SignedDuration::from_hours(7 * 24);
+    let snap1_at = now - SignedDuration::from_hours(36);
+    let redeem_at = now - SignedDuration::from_hours(24);
+    let snap2_at = redeem_at + SignedDuration::from_mins(1);
+    let codex_at = now - SignedDuration::from_hours(3);
+    let codex_ready_reset = codex_at + SignedDuration::from_hours(7 * 24);
+
+    let history = SpendingHistoryPaths::under(&env.rimz_home().join("accounts"));
+    let ambient = BTreeMap::from([("HOME".to_owned(), env.home_root.display().to_string())]);
+    let claude_work_login = ProviderLogin::named(
+        AgentKind::new_unchecked("claude"),
+        "work".parse::<LoginName>().unwrap(),
+        work_home.clone(),
+    )
+    .unwrap();
+    let codex_default_login = ProviderLogin::default_for(AgentKind::new_unchecked("codex"));
+    let work_id = quota::identity_for_login(
+        &claude_work_login,
+        &ProviderAccountScope::KindWide,
+        &ambient,
+        &history,
+    )
+    .expect("work identity");
+    let codex_id = quota::identity_for_login(
+        &codex_default_login,
+        &ProviderAccountScope::KindWide,
+        &ambient,
+        &history,
+    )
+    .expect("codex identity");
+    let foreign_id = QuotaIdentity {
+        provider: AgentKind::new_unchecked("claude"),
+        home: std::path::PathBuf::from("claude/foreign-home"),
+        scope: None,
+    };
+
+    let win = |duration_mins: u32, used: u8, resets_at: Timestamp, observed_at: Timestamp| {
+        RateLimitWindow {
+            used_percentage: Some(used),
+            resets_at: Some(resets_at),
+            duration_mins: Some(duration_mins),
+            observed_at: Some(observed_at),
+            source: WindowSource::Authoritative,
+            ..Default::default()
+        }
+    };
+    let overrides = AccountCapacityOverrides::default();
+    let utc = TimeZone::UTC;
+
+    assert!(
+        quota::record_snapshot(
+            &history,
+            SnapshotInput {
+                identity: work_id.clone(),
+                account_id: Some("acct-work".to_owned()),
+                plan: Some("max_5x".to_owned()),
+                windows: vec![win(10_080, 80, week_reset, snap1_at)],
+                overrides: &overrides,
+                time_zone: &utc,
+            },
+        )
+        .unwrap()
+    );
+    quota::record_redeem(
+        &history,
+        QuotaRedeem {
+            at: redeem_at,
+            provider: work_id.provider.clone(),
+            home: work_id.home.clone(),
+            request_id: "req-week-refill".to_owned(),
+            trigger: RedeemTrigger::Manual,
+            reason: "manual".to_owned(),
+            credits: 1,
+            outcome: Some("reset".to_owned()),
+            windows_reset: true,
+            window_resets: vec![QuotaWindowReset {
+                duration_mins: Some(10_080),
+                resets_at: Some(week_reset),
+            }],
+            soonest_expiry: None,
+            natural_reset: Some(week_reset),
+            error: None,
+            before: Some(vec![win(10_080, 80, week_reset, snap1_at)]),
+            after: Some(vec![win(10_080, 10, week_reset, snap2_at)]),
+        },
+    )
+    .unwrap();
+    assert!(
+        quota::record_snapshot(
+            &history,
+            SnapshotInput {
+                identity: work_id.clone(),
+                account_id: Some("acct-work".to_owned()),
+                plan: Some("max_5x".to_owned()),
+                windows: vec![win(10_080, 10, week_reset, snap2_at)],
+                overrides: &overrides,
+                time_zone: &utc,
+            },
+        )
+        .unwrap()
+    );
+    assert!(
+        quota::record_snapshot(
+            &history,
+            SnapshotInput {
+                identity: codex_id.clone(),
+                account_id: Some("acct-codex".to_owned()),
+                plan: Some("plus".to_owned()),
+                windows: vec![win(10_080, 0, codex_ready_reset, codex_at)],
+                overrides: &overrides,
+                time_zone: &utc,
+            },
+        )
+        .unwrap()
+    );
+    assert!(
+        quota::record_snapshot(
+            &history,
+            SnapshotInput {
+                identity: foreign_id,
+                account_id: Some("acct-foreign".to_owned()),
+                plan: Some("pro".to_owned()),
+                windows: vec![win(10_080, 42, week_reset, codex_at)],
+                overrides: &overrides,
+                time_zone: &utc,
+            },
+        )
+        .unwrap()
+    );
+
+    // Inject an undecodable line into the newest segment to verify skipping.
+    let seg_path = history.quota(codex_at.to_zoned_datetime(utc).date());
+    let mut raw = std::fs::read(&seg_path).unwrap();
+    raw.extend_from_slice(b"{not valid json\n");
+    std::fs::write(&seg_path, raw).unwrap();
+
+    // 1. Refusal without --json (exit 2, names --json).
+    let no_json = accounts(&env, &["history"]);
+    assert_eq!(no_json.status.code(), Some(2), "{no_json:?}");
+    let no_json_err = String::from_utf8_lossy(&no_json.stderr);
+    assert!(
+        no_json_err.contains("JSON only") && no_json_err.contains("--json"),
+        "{no_json_err}"
+    );
+
+    // 2. Full envelope: oldest-first records, foreign excluded, corrupt skipped, derived event present.
+    let full: Value =
+        serde_json::from_str(&succeeded(&accounts(&env, &["history", "--json"]))).unwrap();
+    assert!(full["as_of"].is_string());
+    assert!(full["since"].is_string());
+    assert!(full["until"].is_string());
+    let records = full["records"].as_array().unwrap();
+    assert_eq!(records.len(), 4, "{full}");
+    assert_eq!(records[0]["account"], "claude@work");
+    assert_eq!(records[0]["kind"], "snapshot");
+    assert_eq!(records[0]["at"], snap1_at.to_string());
+    assert_eq!(records[1]["account"], "claude@work");
+    assert_eq!(records[1]["kind"], "redeem");
+    assert_eq!(records[1]["request_id"], "req-week-refill");
+    assert_eq!(records[2]["account"], "claude@work");
+    assert_eq!(records[2]["kind"], "snapshot");
+    assert_eq!(records[2]["at"], snap2_at.to_string());
+    assert_eq!(records[3]["account"], "codex@default");
+    assert_eq!(records[3]["kind"], "snapshot");
+    assert_eq!(records[3]["at"], codex_at.to_string());
+    assert!(
+        records
+            .iter()
+            .all(|record| record["home"] != "claude/foreign-home"),
+        "foreign identity must be excluded: {full}"
+    );
+    let expected_event = json!({
+        "kind": "refill",
+        "at": snap2_at.to_string(),
+        "after": snap1_at.to_string(),
+        "account": "claude@work",
+        "duration_mins": 10080,
+        "cause": "redeem",
+        "request_id": "req-week-refill",
+        "percentage": 70
+    });
+    assert_eq!(full["events"], json!([expected_event]), "{full}");
+
+    // 3. --kind filters records only, leaving derived events intact.
+    let snaps_only: Value = serde_json::from_str(&succeeded(&accounts(
+        &env,
+        &["history", "--json", "--kind", "snapshot"],
+    )))
+    .unwrap();
+    assert_eq!(snaps_only["records"].as_array().unwrap().len(), 3);
+    assert!(
+        snaps_only["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["kind"] == "snapshot")
+    );
+    assert_eq!(snaps_only["events"], json!([expected_event]));
+
+    let redeems_only: Value = serde_json::from_str(&succeeded(&accounts(
+        &env,
+        &["history", "--json", "--kind", "redeem"],
+    )))
+    .unwrap();
+    assert_eq!(redeems_only["records"].as_array().unwrap().len(), 1);
+    assert_eq!(redeems_only["records"][0]["kind"], "redeem");
+    assert_eq!(redeems_only["events"], json!([expected_event]));
+
+    // 4. Account filter: KIND@NAME and KIND.
+    let work_only: Value = serde_json::from_str(&succeeded(&accounts(
+        &env,
+        &["history", "--json", "claude@work"],
+    )))
+    .unwrap();
+    assert_eq!(work_only["records"].as_array().unwrap().len(), 3);
+    assert_eq!(work_only["events"], json!([expected_event]));
+
+    let codex_only: Value =
+        serde_json::from_str(&succeeded(&accounts(&env, &["history", "--json", "codex"]))).unwrap();
+    assert_eq!(codex_only["records"].as_array().unwrap().len(), 1);
+    assert_eq!(codex_only["records"][0]["account"], "codex@default");
+    assert_eq!(codex_only["events"], json!([]));
+
+    // 5. --since duration and explicit --since/--until timestamps, plus invalid range refusal.
+    let recent: Value = serde_json::from_str(&succeeded(&accounts(
+        &env,
+        &["history", "--json", "--since", "12h"],
+    )))
+    .unwrap();
+    assert_eq!(recent["records"].as_array().unwrap().len(), 1);
+    assert_eq!(recent["records"][0]["account"], "codex@default");
+
+    let bounded: Value = serde_json::from_str(&succeeded(&accounts(
+        &env,
+        &[
+            "history",
+            "--json",
+            "--since",
+            &snap1_at.to_string(),
+            "--until",
+            &snap2_at.to_string(),
+        ],
+    )))
+    .unwrap();
+    assert_eq!(bounded["records"].as_array().unwrap().len(), 3);
+    assert_eq!(bounded["events"], json!([expected_event]));
+
+    // `--since DUR` counts back from `--until`, not from `now`.
+    let past_until = snap2_at + SignedDuration::from_mins(30);
+    let expected_since = past_until - SignedDuration::from_hours(1);
+    let dur_before_past: Value = serde_json::from_str(&succeeded(&accounts(
+        &env,
+        &[
+            "history",
+            "--json",
+            "--since",
+            "1h",
+            "--until",
+            &past_until.to_string(),
+        ],
+    )))
+    .unwrap();
+    assert_eq!(dur_before_past["since"], expected_since.to_string());
+    assert_eq!(dur_before_past["until"], past_until.to_string());
+    let past_records = dur_before_past["records"].as_array().unwrap();
+    assert_eq!(past_records.len(), 2, "{dur_before_past}");
+    assert_eq!(past_records[0]["kind"], "redeem");
+    assert_eq!(past_records[1]["kind"], "snapshot");
+    assert_eq!(past_records[1]["at"], snap2_at.to_string());
+
+    let inverted = accounts(
+        &env,
+        &[
+            "history",
+            "--json",
+            "--since",
+            &snap2_at.to_string(),
+            "--until",
+            &snap1_at.to_string(),
+        ],
+    );
+    assert_eq!(inverted.status.code(), Some(2), "{inverted:?}");
+
+    // 6. `rimz accounts --json` populates `quota_week` on active 7d row and leaves it `null` on ready 7d row.
+    let accounts_cache_path = env.runtime_paths().shared_accounts_path();
+    std::fs::create_dir_all(accounts_cache_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &accounts_cache_path,
+        serde_json::to_vec(&json!({
+            "logins": {
+                "claude@work": {
+                    "probed_at_ms": now_ms,
+                    "ok": true,
+                    "login": "logged_in",
+                    "login_at_ms": now_ms,
+                    "account": { "plan": "max_5x", "metered": true, "account_id": "acct-work" }
+                },
+                "codex@default": {
+                    "probed_at_ms": now_ms,
+                    "ok": true,
+                    "login": "logged_in",
+                    "login_at_ms": now_ms,
+                    "account": { "plan": "plus", "metered": true, "account_id": "acct-codex" }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut rl_cache = RateLimitsCache {
+        refreshed_at_ms: now_ms,
+        ..Default::default()
+    };
+    let work_key: LoginKey = "claude@work".parse().unwrap();
+    let codex_key: LoginKey = "codex@default".parse().unwrap();
+    rl_cache.entries.insert(
+        AccountUsageKey::from(work_key),
+        RateLimitCacheEntry {
+            limits: AgentRateLimits {
+                windows: vec![win(10_080, 10, week_reset, now)],
+            },
+            ..Default::default()
+        },
+    );
+    rl_cache.entries.insert(
+        AccountUsageKey::from(codex_key),
+        RateLimitCacheEntry {
+            limits: AgentRateLimits {
+                windows: vec![win(10_080, 0, codex_ready_reset, codex_at)],
+            },
+            ..Default::default()
+        },
+    );
+    env.publish_rate_limits(&rl_cache);
+
+    let rows: Value = serde_json::from_str(&succeeded(&accounts(&env, &["--json"]))).unwrap();
+    let find_row = |account: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["account"] == account)
+            .unwrap_or_else(|| panic!("missing {account} in {rows}"))
+    };
+    let work_row = find_row("claude@work");
+    assert_eq!(
+        work_row["quota_week"],
+        json!({
+            "started_at": week_start.to_string(),
+            "resets_at": week_reset.to_string(),
+            "observed_from": snap1_at.to_string(),
+            "refilled_percentage": 70,
+            "events": [expected_event]
+        }),
+        "{work_row}"
+    );
+    let codex_row = find_row("codex@default");
+    let codex_week = codex_row["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["duration_mins"] == 10080)
+        .expect("codex weekly window");
+    assert_eq!(codex_week["state"], "ready", "{codex_row}");
+    assert_eq!(codex_row["quota_week"], Value::Null, "{codex_row}");
+}
+
+#[test]
+fn accounts_history_and_quota_week_keep_default_and_declared_homes_apart_when_exported() {
+    use std::collections::BTreeMap;
+
+    use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+    use rimz::agents::account::{AccountUsageKey, RateLimitCacheEntry, RateLimitsCache};
+    use rimz::agents::context::WindowSource;
+    use rimz::agents::spending::quota::{self, SnapshotInput};
+    use rimz::agents::{AgentRateLimits, ProviderAccountScope, ProviderLogin, RateLimitWindow};
+    use rimz::config::AccountCapacityOverrides;
+    use rimz::disk::paths::SpendingHistoryPaths;
+    use rimz::ids::{AgentKind, LoginKey, LoginName};
+
+    let env = Env::new();
+    let native_home = env.home_root.join(".codex");
+    let work_home = env.rimz_home().join("accounts/codex/work");
+    std::fs::create_dir_all(&native_home).unwrap();
+    std::fs::create_dir_all(&work_home).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        format!("[accounts.codex.work]\nhome = '{}'\n", work_home.display()),
+    )
+    .unwrap();
+
+    let now = Timestamp::now()
+        .round(jiff::Unit::Second)
+        .expect("whole second");
+    let now_ms = now.as_millisecond().max(0) as u64;
+    let week_reset = now + SignedDuration::from_hours(5 * 24);
+    let native_t1 = now - SignedDuration::from_hours(10);
+    let native_t2 = now - SignedDuration::from_hours(8);
+    let work_t1 = now - SignedDuration::from_hours(6);
+    let work_t2 = now - SignedDuration::from_hours(4);
+
+    let history = SpendingHistoryPaths::under(&env.rimz_home().join("accounts"));
+    let clean_ambient = BTreeMap::from([("HOME".to_owned(), env.home_root.display().to_string())]);
+    let default_login = ProviderLogin::default_for(AgentKind::new_unchecked("codex"));
+    let work_login = ProviderLogin::named(
+        AgentKind::new_unchecked("codex"),
+        "work".parse::<LoginName>().unwrap(),
+        work_home.clone(),
+    )
+    .unwrap();
+    let default_id = quota::identity_for_login(
+        &default_login,
+        &ProviderAccountScope::KindWide,
+        &clean_ambient,
+        &history,
+    )
+    .unwrap();
+    let work_id = quota::identity_for_login(
+        &work_login,
+        &ProviderAccountScope::KindWide,
+        &clean_ambient,
+        &history,
+    )
+    .unwrap();
+    assert_ne!(default_id, work_id);
+
+    let win = |used: u8, observed_at: Timestamp| RateLimitWindow {
+        used_percentage: Some(used),
+        resets_at: Some(week_reset),
+        duration_mins: Some(10_080),
+        observed_at: Some(observed_at),
+        source: WindowSource::Authoritative,
+        ..Default::default()
+    };
+    let overrides = AccountCapacityOverrides::default();
+    let utc = TimeZone::UTC;
+    // Default has a 20% refill; work has a 50% refill.
+    for (id, account_id, used, at) in [
+        (&default_id, "acct-native", 60, native_t1),
+        (&default_id, "acct-native", 40, native_t2),
+        (&work_id, "acct-work", 80, work_t1),
+        (&work_id, "acct-work", 30, work_t2),
+    ] {
+        assert!(
+            quota::record_snapshot(
+                &history,
+                SnapshotInput {
+                    identity: id.clone(),
+                    account_id: Some(account_id.to_owned()),
+                    plan: Some("plus".to_owned()),
+                    windows: vec![win(used, at)],
+                    overrides: &overrides,
+                    time_zone: &utc,
+                },
+            )
+            .unwrap()
+        );
+    }
+
+    let accounts_cache_path = env.runtime_paths().shared_accounts_path();
+    std::fs::create_dir_all(accounts_cache_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &accounts_cache_path,
+        serde_json::to_vec(&json!({
+            "logins": {
+                "codex@default": {
+                    "probed_at_ms": now_ms,
+                    "ok": true,
+                    "login": "logged_in",
+                    "login_at_ms": now_ms,
+                    "account": { "plan": "plus", "metered": true, "account_id": "acct-native" }
+                },
+                "codex@work": {
+                    "probed_at_ms": now_ms,
+                    "ok": true,
+                    "login": "logged_in",
+                    "login_at_ms": now_ms,
+                    "account": { "plan": "plus", "metered": true, "account_id": "acct-work" }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut rl_cache = RateLimitsCache {
+        refreshed_at_ms: now_ms,
+        ..Default::default()
+    };
+    let default_key: LoginKey = "codex@default".parse().unwrap();
+    let work_key: LoginKey = "codex@work".parse().unwrap();
+    rl_cache.entries.insert(
+        AccountUsageKey::from(default_key),
+        RateLimitCacheEntry {
+            limits: AgentRateLimits {
+                windows: vec![win(40, now)],
+            },
+            ..Default::default()
+        },
+    );
+    rl_cache.entries.insert(
+        AccountUsageKey::from(work_key),
+        RateLimitCacheEntry {
+            limits: AgentRateLimits {
+                windows: vec![win(30, now)],
+            },
+            ..Default::default()
+        },
+    );
+    env.publish_rate_limits(&rl_cache);
+
+    let run_with_exported_work = |args: &[&str]| {
+        let mut command = env.rimz();
+        command.arg("accounts").args(args);
+        hermetic(&env, &mut command);
+        command.env("CODEX_HOME", &work_home);
+        command
+            .output()
+            .expect("run rimz accounts with exported CODEX_HOME")
+    };
+
+    // With CODEX_HOME pointing to the declared `work` home, `history codex@default`
+    // must still read only the native account's records, and `codex@work` only work's.
+    let default_hist: Value = serde_json::from_str(&succeeded(&run_with_exported_work(&[
+        "history",
+        "--json",
+        "codex@default",
+    ])))
+    .unwrap();
+    let default_records = default_hist["records"].as_array().unwrap();
+    assert_eq!(default_records.len(), 2, "{default_hist}");
+    assert!(
+        default_records
+            .iter()
+            .all(|r| r["account"] == "codex@default" && r["account_id"] == "acct-native"),
+        "codex@default history must return only native records: {default_hist}"
+    );
+    assert_eq!(
+        default_hist["events"][0]["percentage"], 20,
+        "{default_hist}"
+    );
+
+    let work_hist: Value = serde_json::from_str(&succeeded(&run_with_exported_work(&[
+        "history",
+        "--json",
+        "codex@work",
+    ])))
+    .unwrap();
+    let work_records = work_hist["records"].as_array().unwrap();
+    assert_eq!(work_records.len(), 2, "{work_hist}");
+    assert!(
+        work_records
+            .iter()
+            .all(|r| r["account"] == "codex@work" && r["account_id"] == "acct-work"),
+        "codex@work history must return only work records: {work_hist}"
+    );
+    assert_eq!(work_hist["events"][0]["percentage"], 50, "{work_hist}");
+
+    // `rimz accounts show codex --json` with exported CODEX_HOME must populate each row's
+    // `quota_week` from its own identity.
+    let rows: Value = serde_json::from_str(&succeeded(&run_with_exported_work(&[
+        "show", "codex", "--json",
+    ])))
+    .unwrap();
+    let find_row = |account: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["account"] == account)
+            .unwrap_or_else(|| panic!("missing {account} in {rows}"))
+    };
+    assert_eq!(
+        find_row("codex@default")["quota_week"]["refilled_percentage"],
+        20,
+        "{rows}"
+    );
+    assert_eq!(
+        find_row("codex@work")["quota_week"]["refilled_percentage"],
+        50,
+        "{rows}"
     );
 }

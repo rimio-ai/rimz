@@ -40,11 +40,8 @@ const SPINNER_MIN_AGE: Duration = Duration::from_millis(150);
 pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) -> Result<()> {
     let (filter, name) = match target {
         Some(target) => {
-            let (kind, name) = target
-                .split_once('@')
-                .map_or((target, None), |(kind, name)| (kind, Some(name)));
-            validate_kind(kind)?;
-            (Some(kind), name.map(str::parse::<LoginName>).transpose()?)
+            let (kind, name) = parse_account_target(target)?;
+            (Some(kind), name)
         }
         None => (None, None),
     };
@@ -77,37 +74,13 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
     for error in errors.values() {
         writeln!(std::io::stderr().lock(), "rimz: warning: {error}")?;
     }
-    let logins: Vec<_> = rimz::agents::known_kinds()
-        .flat_map(|kind| {
-            let kind_id = AgentKind::new_unchecked(kind);
-            let default = catalog
-                .select(&kind_id, &LoginName::default_login())
-                .unwrap_or_else(|_| ProviderLogin::default_for(kind_id));
-            let mut logins = vec![default];
-            logins.extend(
-                catalog
-                    .all()
-                    .filter(|login| login.kind().as_str() == kind && !login.name().is_default())
-                    .cloned(),
-            );
-            logins
-        })
-        .collect();
-    if let (Some(kind), Some(name)) = (filter, name.as_ref())
-        && !logins
-            .iter()
-            .any(|login| login.kind().as_str() == kind && login.name() == name)
-    {
-        let configured = logins
-            .iter()
-            .filter(|login| login.kind().as_str() == kind)
-            .map(|login| login.name().as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        bail!("no {kind} account `{name}`; configured: {configured}");
+    let logins = declared_logins(&catalog);
+    if let (Some(kind), Some(name)) = (filter, name.as_ref()) {
+        ensure_login_exists(&logins, kind, name)?;
     }
     let started_ms = rimz::utils::time::unix_now_ms();
-    let probe_logins = RoomLoginSet::new(None, Some(catalog.clone()), rimz::agents::ambient_env());
+    let ambient = rimz::agents::ambient_env();
+    let probe_logins = RoomLoginSet::new(None, Some(catalog.clone()), ambient.clone());
     let mut accounts = query_provider_accounts(&runtime, &logins, &probe_logins, args.refresh);
     let stale: Vec<_> = logins
         .iter()
@@ -259,7 +232,7 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
         &config,
         &catalog,
         &standing,
-        &rimz::agents::ambient_env(),
+        &ambient,
         agents.as_ref(),
         &readings,
         &errors,
@@ -285,6 +258,7 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
             .unwrap_or(usize::MAX)
     });
     if args.json {
+        populate_quota_weeks(&mut rows, &logins, &probe_logins, &runtime.spending_history);
         return render::json_pretty(&rows);
     }
     let deciding = rows
@@ -327,6 +301,53 @@ fn provider_order(
         .get(kind.as_str())
         .map_or(0, |tally| tally.month.sessions);
     (configured, Reverse(sessions))
+}
+
+pub(super) fn parse_account_target(target: &str) -> Result<(&str, Option<LoginName>)> {
+    let (kind, name) = target
+        .split_once('@')
+        .map_or((target, None), |(kind, name)| (kind, Some(name)));
+    validate_kind(kind)?;
+    Ok((kind, name.map(str::parse::<LoginName>).transpose()?))
+}
+
+pub(super) fn declared_logins(catalog: &LoginCatalog) -> Vec<ProviderLogin> {
+    rimz::agents::known_kinds()
+        .flat_map(|kind| {
+            let kind_id = AgentKind::new_unchecked(kind);
+            let default = catalog
+                .select(&kind_id, &LoginName::default_login())
+                .unwrap_or_else(|_| ProviderLogin::default_for(kind_id));
+            let mut logins = vec![default];
+            logins.extend(
+                catalog
+                    .all()
+                    .filter(|login| login.kind().as_str() == kind && !login.name().is_default())
+                    .cloned(),
+            );
+            logins
+        })
+        .collect()
+}
+
+pub(super) fn ensure_login_exists(
+    logins: &[ProviderLogin],
+    kind: &str,
+    name: &LoginName,
+) -> Result<()> {
+    if logins
+        .iter()
+        .any(|login| login.kind().as_str() == kind && login.name() == name)
+    {
+        return Ok(());
+    }
+    let configured = logins
+        .iter()
+        .filter(|login| login.kind().as_str() == kind)
+        .map(|login| login.name().as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    bail!("no {kind} account `{name}`; configured: {configured}");
 }
 
 fn validate_kind(kind: &str) -> Result<()> {
@@ -613,6 +634,131 @@ impl std::ops::Deref for AccountWindowView {
     }
 }
 
+/// Current 7-day quota week summary derived from the shared quota ledger.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct QuotaWeekView {
+    started_at: Timestamp,
+    resets_at: Timestamp,
+    observed_from: Timestamp,
+    refilled_percentage: u32,
+    events: Vec<super::history::QuotaEventView>,
+}
+
+const WEEKLY_WINDOW_MINS: u32 = 10_080;
+const WEEKLY_WINDOW_SPAN: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
+
+fn populate_quota_weeks(
+    rows: &mut [AccountRow],
+    logins: &[ProviderLogin],
+    probe_logins: &RoomLoginSet,
+    history: &rimz::disk::paths::SpendingHistoryPaths,
+) {
+    struct Target {
+        row_idx: usize,
+        identity: rimz::agents::spending::quota::QuotaIdentity,
+        started_at: Timestamp,
+        resets_at: Timestamp,
+        until: Timestamp,
+    }
+
+    let mut targets = Vec::new();
+    for (row_idx, row) in rows.iter().enumerate() {
+        let Some(window) = row.windows.iter().rfind(|window| {
+            window.scope.is_none() && window.duration_mins == Some(WEEKLY_WINDOW_MINS)
+        }) else {
+            continue;
+        };
+        if !matches!(window.state, WindowState::Active | WindowState::Spent) {
+            continue;
+        }
+        let Some(resets_at) = window.resets_at else {
+            continue;
+        };
+        let Some(login) = logins.iter().find(|login| login.key() == row.account) else {
+            continue;
+        };
+        let scope = row.account_scope.clone().unwrap_or_default();
+        let login_env = probe_logins.env(login);
+        let Some(identity) =
+            rimz::agents::spending::quota::identity_for_login(login, &scope, &login_env, history)
+        else {
+            continue;
+        };
+        let started_at = resets_at - WEEKLY_WINDOW_SPAN;
+        if started_at > row.now {
+            continue;
+        }
+        targets.push(Target {
+            row_idx,
+            identity,
+            started_at,
+            resets_at,
+            until: row.now,
+        });
+    }
+    let (Some(min_since), Some(max_until)) = (
+        targets.iter().map(|target| target.started_at).min(),
+        targets.iter().map(|target| target.until).max(),
+    ) else {
+        return;
+    };
+    let records = match rimz::agents::spending::quota::read_records(history, min_since, max_until) {
+        Ok(records) => records,
+        Err(error) => {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "rimz: warning: cannot read quota history: {error}"
+            );
+            return;
+        }
+    };
+    for target in targets {
+        let row_records: Vec<_> = records
+            .iter()
+            .filter(|record| {
+                let at = record.at();
+                at >= target.started_at
+                    && at <= target.until
+                    && record.identity() == target.identity
+            })
+            .cloned()
+            .collect();
+        let Some(observed_from) = row_records
+            .iter()
+            .filter_map(|record| match &record.body {
+                rimz::agents::spending::quota::QuotaRecordBody::Snapshot(snapshot) => {
+                    Some(snapshot.at)
+                }
+                rimz::agents::spending::quota::QuotaRecordBody::Redeem(_) => None,
+            })
+            .min()
+        else {
+            continue;
+        };
+        let account = rows[target.row_idx].account.clone();
+        let events: Vec<super::history::QuotaEventView> =
+            rimz::agents::spending::quota::derive_events(&row_records)
+                .into_iter()
+                .filter(|event| {
+                    event.duration_mins == WEEKLY_WINDOW_MINS && event.at > target.started_at
+                })
+                .map(|event| super::history::QuotaEventView::from_event(event, account.clone()))
+                .collect();
+        let refilled_percentage = events
+            .iter()
+            .filter(|event| event.kind == rimz::agents::spending::quota::QuotaEventKind::Refill)
+            .filter_map(|event| event.percentage.map(u32::from))
+            .sum();
+        rows[target.row_idx].quota_week = Some(QuotaWeekView {
+            started_at: target.started_at,
+            resets_at: target.resets_at,
+            observed_from,
+            refilled_percentage,
+            events,
+        });
+    }
+}
+
 #[derive(Serialize)]
 struct AccountRow {
     kind: AgentKind,
@@ -649,6 +795,8 @@ struct AccountRow {
     auto_redeem: Option<AutoRedeemPolicyView>,
     /// Every reported provider window, including model-scoped limits.
     windows: Vec<AccountWindowView>,
+    /// Current 7-day quota week summary from the shared quota ledger (JSON only).
+    quota_week: Option<QuotaWeekView>,
     /// Paid usage beyond the subscription.
     #[serde(skip_serializing_if = "Option::is_none")]
     extra_credits: Option<ExtraCredits>,
@@ -889,6 +1037,7 @@ fn account_rows(
             }),
             auto_redeem: AutoRedeemPolicyView::for_kind(&config.harness.auto_redeem, kind),
             windows: Vec::new(),
+            quota_week: None,
             extra_credits: None,
             reset_credits: None,
             spend_step: None,

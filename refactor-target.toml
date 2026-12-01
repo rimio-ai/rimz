@@ -567,8 +567,10 @@ upward-dependencies = [
 # config validation, and the quota ledger writer (+5).
 # RateLimitWindow::clock_not_begun shares the clock-not-begun rule across remaining_percentage,
 # AccountWindowView, and the quota ledger (+1).
-# spending::quota shares the cross-home quota ledger identity, record types, and snapshot/redeem writers (+21).
-surface-budget = 1461
+# spending::quota shares the cross-home quota ledger identity, record types, and snapshot/redeem writers (+18).
+# spending::quota::{read_records, derive_events, QuotaEvent, QuotaEventKind, QuotaEventCause} share
+# quota ledger reads and pure event derivation with `accounts history` and `quota_week` (+5).
+surface-budget = 1463
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -1196,8 +1198,9 @@ path = "crates/rimz/src/agents/spending"
 # SubagentOwner, resolve_owner and AgentSeat::from_identity share recorded ownership (+3).
 # RebuildScope, RebuildReport, RebuiltDay, KeptDay, RebuildErr and
 # rebuild_spending_history share saved-day rebuilds with the CLI (+6).
-# The quota module, its identity helpers, record types, and snapshot/redeem writers cross the ledger boundary (+20).
-surface-budget = 141
+# The quota module, its identity helpers, record types, and snapshot/redeem writers cross the ledger boundary (+17).
+# quota::{read_records, derive_events, QuotaEvent, QuotaEventKind, QuotaEventCause} cross the reader/derivation seam (+5).
+surface-budget = 143
 
 [[module]]
 path = "crates/rimz/src/bin"

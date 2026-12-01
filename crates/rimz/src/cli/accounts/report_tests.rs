@@ -133,6 +133,7 @@ fn merged(reports: &[ProviderReport], now: Timestamp) -> Vec<AccountRow> {
                 .cloned()
                 .map(|window| AccountWindowView::new(window, now))
                 .collect(),
+            quota_week: None,
             extra_credits: report.extra_credits.clone(),
             reset_credits: report.reset_credits.clone(),
             spend_step: Some(report.spend_step),

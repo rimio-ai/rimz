@@ -1050,3 +1050,165 @@ fn account_flags_parse_kind_and_name_and_refuse_a_repeated_kind() {
     let err = requested_logins(&[work, personal]).unwrap_err();
     assert!(err.to_string().contains("names claude twice"), "{err}");
 }
+
+#[test]
+fn history_subcommand_parses_account_kinds_and_time_bounds() {
+    for argv in [
+        vec!["accounts", "history", "--json"],
+        vec!["accounts", "history", "claude@work", "--json"],
+        vec![
+            "accounts",
+            "history",
+            "claude",
+            "--json",
+            "--kind",
+            "snapshot",
+            "--kind",
+            "redeem",
+            "--since",
+            "24h",
+            "--until",
+            "2026-06-02T00:00:00Z",
+        ],
+    ] {
+        assert!(AccountsHarness::try_parse_from(&argv).is_ok(), "{argv:?}");
+    }
+    assert!(AccountsHarness::try_parse_from(["accounts", "history", "--kind", "other"]).is_err());
+}
+
+#[test]
+fn populate_quota_weeks_summarizes_active_and_spent_and_skips_ready_or_unobserved() {
+    use jiff::{SignedDuration, tz::TimeZone};
+    use rimz::agents::context::WindowSource;
+    use rimz::agents::spending::quota::{self, SnapshotInput};
+    use rimz::config::AccountCapacityOverrides;
+    use rimz::disk::paths::SpendingHistoryPaths;
+
+    let dir = tempfile::tempdir().unwrap();
+    let history = SpendingHistoryPaths::under(&dir.path().join("accounts"));
+    let work_home = dir.path().join("accounts/claude/work");
+    std::fs::create_dir_all(&work_home).unwrap();
+    let mut config = MachineConfig::default();
+    config.accounts.claude.insert(
+        "work".parse().unwrap(),
+        NamedAccount {
+            home: Some(work_home.clone()),
+            ..Default::default()
+        },
+    );
+    let (catalog, errors) = LoginCatalog::room_view(&config.accounts);
+    assert!(errors.is_empty());
+    let logins = declared_logins(&catalog);
+    let ambient = BTreeMap::from([("HOME".to_owned(), dir.path().display().to_string())]);
+    let now: Timestamp = "2026-06-05T12:00:00Z".parse().unwrap();
+    let resets_at = now + SignedDuration::from_hours(4 * 24);
+    let started_at = resets_at - SignedDuration::from_hours(7 * 24);
+    let pre_week = started_at - SignedDuration::from_hours(1);
+    let s1 = started_at + SignedDuration::from_hours(2);
+    let s2 = s1 + SignedDuration::from_hours(4);
+    let s3 = s2 + SignedDuration::from_hours(4);
+    let s4 = s3 + SignedDuration::from_hours(4);
+
+    let win = |used: u8, reset: Timestamp, at: Timestamp| RateLimitWindow {
+        used_percentage: Some(used),
+        resets_at: Some(reset),
+        duration_mins: Some(10_080),
+        observed_at: Some(at),
+        source: WindowSource::Authoritative,
+        ..Default::default()
+    };
+
+    let work_login = logins
+        .iter()
+        .find(|login| login.key() == key("claude", "work"))
+        .unwrap();
+    let work_id = quota::identity_for_login(
+        work_login,
+        &ProviderAccountScope::KindWide,
+        &ambient,
+        &history,
+    )
+    .unwrap();
+    let overrides = AccountCapacityOverrides::default();
+    let utc = TimeZone::UTC;
+    // Pre-week snapshot must not become observed_from or emit a week-boundary event.
+    assert!(
+        quota::record_snapshot(
+            &history,
+            SnapshotInput {
+                identity: work_id.clone(),
+                account_id: None,
+                plan: None,
+                windows: vec![win(95, started_at, pre_week)],
+                overrides: &overrides,
+                time_zone: &utc,
+            },
+        )
+        .unwrap()
+    );
+    // Two refills totaling 140% (> 100%, tests u32 sum) during this week.
+    for (used, at) in [(80, s1), (10, s2), (90, s3), (20, s4)] {
+        assert!(
+            quota::record_snapshot(
+                &history,
+                SnapshotInput {
+                    identity: work_id.clone(),
+                    account_id: None,
+                    plan: None,
+                    windows: vec![win(used, resets_at, at)],
+                    overrides: &overrides,
+                    time_zone: &utc,
+                },
+            )
+            .unwrap()
+        );
+    }
+
+    let standing = AccountStanding::unread(&config);
+    let mut rows = account_rows(
+        &config,
+        &catalog,
+        &standing,
+        &ambient,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        now,
+        &|| false,
+    );
+    // claude@work: Spent weekly window -> populated with refilled_percentage = 140.
+    let work_row = rows
+        .iter_mut()
+        .find(|row| row.account == key("claude", "work"))
+        .unwrap();
+    work_row.windows = vec![AccountWindowView::new(win(100, resets_at, now), now)];
+    // claude@default: Active weekly window with NO ledger snapshots -> stays None.
+    let default_row = rows
+        .iter_mut()
+        .find(|row| row.account == key("claude", "default"))
+        .unwrap();
+    default_row.windows = vec![AccountWindowView::new(win(25, resets_at, now), now)];
+
+    let probe_logins = rimz::agents::RoomLoginSet::new(None, Some(catalog), ambient);
+    populate_quota_weeks(&mut rows, &logins, &probe_logins, &history);
+
+    let work_row = rows
+        .iter()
+        .find(|row| row.account == key("claude", "work"))
+        .unwrap();
+    let week = work_row
+        .quota_week
+        .as_ref()
+        .expect("spent row has quota_week");
+    assert_eq!(week.started_at, started_at);
+    assert_eq!(week.resets_at, resets_at);
+    assert_eq!(week.observed_from, s1);
+    assert_eq!(week.refilled_percentage, 140);
+    assert_eq!(week.events.len(), 2);
+
+    let default_row = rows
+        .iter()
+        .find(|row| row.account == key("claude", "default"))
+        .unwrap();
+    assert_eq!(default_row.quota_week, None);
+}
