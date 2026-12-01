@@ -201,7 +201,7 @@ These rules hold for any change that stamps, compares, or waits on a time. The r
 - A change that moves a record's deadline lists every consumer that enforces it (`rimz lsp refs` on the field, plus any caller that keeps its own clock from a `--timeout` flag) and every input the new value is computed from: a message unpark once rearmed a run's `deadline_at` while the foreground waiter still timed the run out by its own clock.
 - A change that bounds a reader by a window relative to now finds the tests that write its records with fixed timestamps and makes each one now-relative, or gives the reader an explicit floor.
 - Work placed between a decision and the action it gates makes the decision stale, so read it again after the work.
-- A cached answer reused while a key is unchanged keys its reuse on every input the answer reads, configuration included.
+- A cached answer reused while a key is unchanged keys its reuse on every input the answer reads, configuration included. When an input can change and return to an earlier value within the TTL, key the map by the stable identity and store the input stamp in the cached entry, replacing the entry on mismatch so a revisited state never reuses an older reading.
 
 ## Atomic writes
 
