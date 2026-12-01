@@ -126,7 +126,9 @@ fn unfamiliar_pid_identity_falls_back_to_text() {
         serde_json::json!({"future": true}),
     ] {
         std::fs::write(&path, serde_json::json!({"pid": pid, "processStartTime": start_time(pid), "processIdentity": identity, "executableIdentity": {}}).to_string()).expect("write");
-        assert!(pid_record_matches(&read_pid_record(&path).expect("record")));
+        assert!(pid_record_matches(
+            &read_pid_record(&path).expect("readable").expect("record")
+        ));
     }
 }
 
@@ -473,80 +475,64 @@ fn stale_snapshot(home: &Path) -> ProcessSnapshot {
 #[test]
 fn recovery_requires_exact_owned_zombie_tree() {
     let home = Path::new("/home/u/.codex");
-    let app = pid_record(42);
-    let updater = pid_record(41);
-    let snapshot = stale_snapshot(home);
-    assert_eq!(stale_updater_pid(home, &app, &updater, &snapshot), Some(41));
-
-    let mut live_app = stale_snapshot(home);
-    live_app.app_state = 'S';
-    assert_eq!(stale_updater_pid(home, &app, &updater, &live_app), None);
-
-    let mut reused_app_pid = stale_snapshot(home);
-    reused_app_pid.app_identity_matches = false;
+    let (app, updater) = (pid_record(42), pid_record(41));
     assert_eq!(
-        stale_updater_pid(home, &app, &updater, &reused_app_pid),
-        None
+        stale_updater_pid(home, &app, &updater, &stale_snapshot(home)),
+        Some(41)
     );
-
-    let mut wrong_owner = stale_snapshot(home);
-    wrong_owner.updater_uid = wrong_owner.updater_uid.saturating_add(1);
-    assert_eq!(stale_updater_pid(home, &app, &updater, &wrong_owner), None);
-
-    let mut reused_updater_pid = stale_snapshot(home);
-    reused_updater_pid.updater_identity_matches = false;
-    assert_eq!(
-        stale_updater_pid(home, &app, &updater, &reused_updater_pid),
-        None
-    );
-
-    let mut unrelated_parent = stale_snapshot(home);
-    unrelated_parent.app_parent = 7;
-    assert_eq!(
-        stale_updater_pid(home, &app, &updater, &unrelated_parent),
-        None
-    );
-
-    let mut extra_child = stale_snapshot(home);
-    extra_child.updater_children.push(43);
-    assert_eq!(stale_updater_pid(home, &app, &updater, &extra_child), None);
-
-    let mut unrelated_executable = stale_snapshot(home);
-    unrelated_executable.updater_exe = PathBuf::from("/tmp/codex");
-    assert_eq!(
-        stale_updater_pid(home, &app, &updater, &unrelated_executable),
-        None
-    );
-
-    let mut unrelated_argv = stale_snapshot(home);
-    unrelated_argv.updater_argv[3] = OsString::from("something-else");
-    assert_eq!(
-        stale_updater_pid(home, &app, &updater, &unrelated_argv),
-        None
-    );
+    type SnapshotMutator = fn(&mut ProcessSnapshot);
+    let mutators: [(&str, SnapshotMutator); 8] = [
+        ("live app", |s| s.app_state = 'S'),
+        ("reused app pid", |s| s.app_identity_matches = false),
+        ("wrong owner", |s| {
+            s.updater_uid = s.updater_uid.saturating_add(1)
+        }),
+        ("reused updater pid", |s| s.updater_identity_matches = false),
+        ("unrelated parent", |s| s.app_parent = 7),
+        ("extra child", |s| s.updater_children.push(43)),
+        ("unrelated exe", |s| {
+            s.updater_exe = PathBuf::from("/tmp/codex")
+        }),
+        ("unrelated argv", |s| {
+            s.updater_argv[3] = OsString::from("something-else")
+        }),
+    ];
+    for (label, mutate) in mutators {
+        let mut snapshot = stale_snapshot(home);
+        mutate(&mut snapshot);
+        assert_eq!(
+            stale_updater_pid(home, &app, &updater, &snapshot),
+            None,
+            "{label}"
+        );
+    }
 }
 
 #[test]
 fn pid_record_requires_upstream_identity_fields() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("app-server.pid");
+    assert!(read_pid_record(&path).expect("missing").is_none());
+
     std::fs::write(
         &path,
         r#"{"pid":42,"processStartTime":"Mon Jul 13 02:08:48 2026"}"#,
     )
     .expect("write valid record");
-    let record = read_pid_record(&path).expect("valid record");
+    let record = read_pid_record(&path)
+        .expect("readable")
+        .expect("valid record");
     assert_eq!(record.pid, 42);
 
     std::fs::write(&path, r#"{"pid":42}"#).expect("write incomplete record");
-    assert!(read_pid_record(&path).is_none());
+    assert!(read_pid_record(&path).is_err());
 
     std::fs::write(
         &path,
         r#"{"pid":0,"processStartTime":"Mon Jul 13 02:08:48 2026"}"#,
     )
     .expect("write zero pid record");
-    assert!(read_pid_record(&path).is_none());
+    assert!(read_pid_record(&path).is_err());
 }
 
 fn write_app_record(home: &Path, body: &str) {
@@ -749,4 +735,46 @@ fn a_live_daemon_answers_with_the_threads_its_own_socket_lists() {
     process.wait().expect("wait");
     assert_eq!(sessions_under(home), DaemonSessions::Clear, "dead pid");
     assert_eq!(daemon.connections(), asked);
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_or_unreadable_pid_records_report_unknown_without_opening_socket() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path();
+    let daemon = StandInDaemon::serve(home, serde_json::json!({"data": []}));
+    let timeout = super::super::loaded_threads_timeout(&BTreeMap::new());
+    let path = home.join("app-server-daemon/app-server.pid");
+
+    assert_eq!(sessions_under(home, timeout), DaemonSessions::Clear);
+    for (label, body) in [
+        ("invalid json", "{not json"),
+        ("zero pid", r#"{"pid":0,"processStartTime":"x"}"#),
+        ("blank start time", r#"{"pid":1,"processStartTime":"   "}"#),
+    ] {
+        write_app_record(home, body);
+        assert!(!app_server_runs_under(home), "{label}");
+        assert_eq!(
+            sessions_under(home, timeout),
+            DaemonSessions::Unknown,
+            "{label}"
+        );
+    }
+
+    write_app_record(home, r#"{"pid":42,"processStartTime":"x"}"#);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    if std::fs::read(&path).is_err() {
+        assert!(!app_server_runs_under(home), "unreadable");
+        assert_eq!(
+            sessions_under(home, timeout),
+            DaemonSessions::Unknown,
+            "unreadable"
+        );
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
+    std::fs::remove_file(&path).expect("remove");
+    assert_eq!(sessions_under(home, timeout), DaemonSessions::Clear);
+    assert_eq!(daemon.connections(), 0);
 }

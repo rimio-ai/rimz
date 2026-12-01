@@ -155,9 +155,10 @@ pub fn updater_skew(login_env: &BTreeMap<String, String>) -> Option<UpdaterSkew>
 }
 
 /// The threads the app-server Codex recorded under this login's home holds
-/// loaded: the sessions whose history it appends by path. Read-only. A record
-/// whose process cannot be confirmed is clear unless a pending restore handoff
-/// is present; neither case opens a socket.
+/// loaded: the sessions whose history it appends by path. Read-only. An absent
+/// record or one whose process is confirmed dead is clear unless a pending
+/// restore handoff is present; an unreadable or malformed PID record fails
+/// closed as unknown without opening a socket.
 pub fn writes_history(login_env: &BTreeMap<String, String>) -> DaemonSessions {
     CodexAdapter
         .config_home(login_env)
@@ -172,8 +173,10 @@ fn sessions_under(home: &Path, timeout: Duration) -> DaemonSessions {
     if home.join("app-server-daemon/loaded-threads.json").exists() {
         return DaemonSessions::Unknown;
     }
-    if !app_server_runs_under(home) {
-        return DaemonSessions::Clear;
+    match app_server_state(home) {
+        AppServerState::NotRunning => return DaemonSessions::Clear,
+        AppServerState::Unknown => return DaemonSessions::Unknown,
+        AppServerState::Running => {}
     }
     let loaded = super::CodexAppServer::connect_daemon_at(&control_socket(home), timeout)
         .and_then(|mut client| client.loaded_threads().ok());
@@ -185,16 +188,38 @@ fn sessions_under(home: &Path, timeout: Duration) -> DaemonSessions {
     }
 }
 
-fn app_server_runs_under(home: &Path) -> bool {
-    NAMESPACES.iter().any(|namespace| {
-        read_pid_record(&home.join("app-server-daemon").join(namespace.app_record)).is_some_and(
-            |app| {
-                pid_record_matches(&app)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppServerState {
+    Running,
+    NotRunning,
+    Unknown,
+}
+
+fn app_server_state(home: &Path) -> AppServerState {
+    let mut unknown = false;
+    for namespace in &NAMESPACES {
+        match read_pid_record(&home.join("app-server-daemon").join(namespace.app_record)) {
+            Ok(Some(app))
+                if pid_record_matches(&app)
                     && crate::proc::stat_metrics(app.pid)
-                        .is_some_and(|metrics| metrics.state != 'Z')
-            },
-        )
-    })
+                        .is_some_and(|metrics| metrics.state != 'Z') =>
+            {
+                return AppServerState::Running;
+            }
+            Ok(_) => {}
+            Err(()) => unknown = true,
+        }
+    }
+    if unknown {
+        AppServerState::Unknown
+    } else {
+        AppServerState::NotRunning
+    }
+}
+
+#[cfg(test)]
+fn app_server_runs_under(home: &Path) -> bool {
+    app_server_state(home) == AppServerState::Running
 }
 
 /// The daemon's control socket under a Codex home.
@@ -217,7 +242,9 @@ fn updater_skew_in(home: &Path, namespace: &Namespace) -> Option<UpdaterSkew> {
         &home
             .join("app-server-daemon")
             .join(namespace.updater_record),
-    )?;
+    )
+    .ok()
+    .flatten()?;
     if !pid_record_matches(&updater) {
         return None;
     }
@@ -523,10 +550,10 @@ fn recover_stale(home: &Path) -> bool {
 
 fn recover_stale_in(home: &Path, namespace: &Namespace) -> bool {
     let state_dir = home.join("app-server-daemon");
-    let Some(app) = read_pid_record(&state_dir.join(namespace.app_record)) else {
+    let Ok(Some(app)) = read_pid_record(&state_dir.join(namespace.app_record)) else {
         return false;
     };
-    let Some(updater) = read_pid_record(&state_dir.join(namespace.updater_record)) else {
+    let Ok(Some(updater)) = read_pid_record(&state_dir.join(namespace.updater_record)) else {
         return false;
     };
     let Some(snapshot) = process_snapshot(&app, &updater) else {
@@ -556,10 +583,18 @@ fn recover_stale_in(home: &Path, namespace: &Namespace) -> bool {
     }
 }
 
-fn read_pid_record(path: &Path) -> Option<PidRecord> {
-    let bytes = std::fs::read(path).ok()?;
-    let record = serde_json::from_slice::<PidRecord>(&bytes).ok()?;
-    (record.pid > 0 && !record.process_start_time.trim().is_empty()).then_some(record)
+fn read_pid_record(path: &Path) -> Result<Option<PidRecord>, ()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let record = serde_json::from_slice::<PidRecord>(&bytes).map_err(|_| ())?;
+    if record.pid > 0 && !record.process_start_time.trim().is_empty() {
+        Ok(Some(record))
+    } else {
+        Err(())
+    }
 }
 
 fn process_snapshot(app: &PidRecord, updater: &PidRecord) -> Option<ProcessSnapshot> {
