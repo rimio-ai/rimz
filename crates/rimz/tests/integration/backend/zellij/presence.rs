@@ -1615,7 +1615,7 @@ fn presence_plugin_keepalive_survives_deleted_launch_cwd() {
     let stamp_path = rimz::sidebar::cache::presence_stamp_path(&runtime);
     let plugin_url = format!("file:{}", wasm.display());
     let configuration = format!(
-        "workspace_id=ws_0123456789abcdef01234567,session_name={name},rimz_bin={},opt_auto_layout=false,opt_stacked_resize=true,opt_stacked_pane_list=false,opt_mouse_click_through=true,opt_focus_follows_mouse=false,opt_session_serialization=false,opt_disable_session_metadata=true",
+        "workspace_id=ws_0123456789abcdef01234567,session_name={name},rimz_bin={},opt_auto_layout=false,opt_stacked_resize=true,opt_stacked_pane_list=false,opt_serialize_pane_viewport=false,opt_mouse_click_through=true,opt_focus_follows_mouse=false,opt_session_serialization=false,opt_disable_session_metadata=true",
         real_rimz.display(),
     );
 

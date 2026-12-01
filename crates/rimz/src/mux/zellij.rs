@@ -305,6 +305,12 @@ pub fn zellij_session_options(config: &ZellijConfig) -> Vec<ZellijSessionOption>
             key: "stacked_pane_list",
             value: Bool(false),
         },
+        // Disables scrollback viewport serialization during Screen::get_layout_metadata
+        // (including list-clients), which Zellij only applies at session birth.
+        ZellijSessionOption {
+            key: "serialize_pane_viewport",
+            value: Bool(false),
+        },
         ZellijSessionOption {
             key: "mouse_click_through",
             value: Bool(config.mouse_click_through),

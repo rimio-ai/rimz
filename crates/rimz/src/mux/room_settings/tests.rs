@@ -132,7 +132,12 @@ fn birth_replaces_session_and_clears_prior_client() {
     assert_eq!(session["mux.status_bar"], json!("on"));
     assert_eq!(session["zellij.scroll_buffer_size"], json!(10000));
     assert_eq!(session["zellij.pane_frames"], json!(true));
-    for fixed in ["auto_layout", "stacked_resize", "stacked_pane_list"] {
+    for fixed in [
+        "auto_layout",
+        "stacked_resize",
+        "stacked_pane_list",
+        "serialize_pane_viewport",
+    ] {
         assert!(!session.contains_key(&format!("zellij.{fixed}")));
     }
     config.status_bar = MuxStatusBar::Off;
