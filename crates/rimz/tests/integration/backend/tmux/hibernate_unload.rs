@@ -20,6 +20,9 @@ struct UnloadFixture {
     provider_pid_file: PathBuf,
     starts_log: PathBuf,
     fail_once_file: PathBuf,
+    skip_start_hook_file: PathBuf,
+    inbox_log: PathBuf,
+    early_input_log: PathBuf,
     worktree: PathBuf,
     session_id: String,
     handle: String,
@@ -42,6 +45,8 @@ struct ShimOptions {
     fire_end_hook_on_term: bool,
     complete_turn: bool,
     busy_after_start: bool,
+    resume_start_delay_ms: u64,
+    read_inbox: bool,
 }
 
 fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
@@ -86,6 +91,9 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     let provider_pid_file = env.home_root.join("provider.pid");
     let starts_log = env.home_root.join("provider-starts.log");
     let fail_once_file = env.home_root.join("fail-once");
+    let skip_start_hook_file = env.home_root.join("skip-start-hook");
+    let inbox_log = env.home_root.join("provider-inbox.log");
+    let early_input_log = env.home_root.join("provider-early-input.log");
     let ready = env.home_root.join("provider-ready");
 
     let agent_bin = env.home_root.join("agent-bin");
@@ -166,6 +174,42 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     } else {
         String::new()
     };
+    let resume_delay_cmd = if opts.resume_start_delay_ms > 0 {
+        let secs = format!("{:.3}", opts.resume_start_delay_ms as f64 / 1000.0);
+        format!(
+            "if printf '%s ' \"$@\" | grep -q -- '--resume'; then\n\
+               if IFS= read -r -N 1 -t {secs} early_ch; then\n\
+                 printf '%s' \"$early_ch\" >> \"{}\"\n\
+                 sleep {secs}\n\
+               fi\n\
+             fi\n",
+            early_input_log.display(),
+        )
+    } else {
+        String::new()
+    };
+    let main_loop = if opts.read_inbox {
+        format!(
+            "while IFS= read -r line; do\n\
+               clean=$(printf '%s' \"$line\" | tr -d '\\r')\n\
+               [ -z \"$clean\" ] && continue\n\
+               printf '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
+               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+               printf '{{\"hook_event_name\":\"Stop\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
+               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+               printf '%s\\n' \"$clean\" >> \"{}\"\n\
+             done\n",
+            transcript.display(),
+            worktree.display(),
+            rimz_bin.display(),
+            transcript.display(),
+            worktree.display(),
+            rimz_bin.display(),
+            inbox_log.display(),
+        )
+    } else {
+        "while true; do sleep 60 & wait $!; done\n".to_owned()
+    };
     let script = format!(
         "#!/bin/bash\n\
          case \"${{1:-}}\" in\n\
@@ -180,14 +224,23 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
          fi\n\
          printf '%s' \"$$\" > \"{}\"\n\
          {term_trap}\
+         {resume_delay_cmd}\
+         if [ -f \"{}\" ]; then\n\
+           while IFS= read -r -N 1 -t 5 early_ch; do\n\
+             printf '%s' \"$early_ch\" >> \"{}\"\n\
+           done\n\
+           while true; do sleep 60 & wait $!; done\n\
+         fi\n\
          {start_hook_cmd}\
          {complete_turn_cmd}\
          printf ready > \"{}\"\n\
-         while true; do sleep 60 & wait $!; done\n",
+         {main_loop}",
         starts_log.display(),
         fail_once_file.display(),
         fail_once_file.display(),
         provider_pid_file.display(),
+        skip_start_hook_file.display(),
+        early_input_log.display(),
         ready.display(),
     );
     std::fs::write(&shim, script).unwrap();
@@ -367,6 +420,9 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         provider_pid_file,
         starts_log,
         fail_once_file,
+        skip_start_hook_file,
+        inbox_log,
+        early_input_log,
         worktree,
         session_id,
         handle: "@otter".into(),
@@ -769,7 +825,10 @@ fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
     std::fs::write(&fx.fail_once_file, "1").unwrap();
 
     // First wake triggers a resume that exits 1 before registering.
-    rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap();
+    assert!(matches!(
+        rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap(),
+        rimz::harness::hibernate::Woken::Resuming { .. }
+    ));
     let deadline = Instant::now() + Duration::from_secs(15);
     let failed_entry = loop {
         let entries = rimz::store::hibernate::read(store.paths());
@@ -805,7 +864,10 @@ fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
 
     // Second wake retries and succeeds.
     let before = start_count(&fx.starts_log);
-    rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap();
+    assert!(matches!(
+        rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap(),
+        rimz::harness::hibernate::Woken::Resuming { .. }
+    ));
     let deadline = Instant::now() + Duration::from_secs(15);
     while start_count(&fx.starts_log) <= before
         || !rimz::store::hibernate::read(store.paths()).is_empty()
@@ -1021,6 +1083,325 @@ fn unloaded_wrapper_holds_under_4_mib() {
     let memory =
         crate::common::measure_wrapper_memory("unloaded wrapper hold", fx.wrapper_pid, budget_kib);
     memory.assert_within(budget_kib);
+}
+
+#[test]
+fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        resume_start_delay_ms: 800,
+        read_inbox: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let store = fx.env.store();
+
+    for (case, args, token) in [
+        (
+            "boundary",
+            vec!["--mux", "tmux", "message", "@otter", "hello-boundary"],
+            "hello-boundary",
+        ),
+        (
+            "steer",
+            vec![
+                "--mux",
+                "tmux",
+                "message",
+                "--steer",
+                "@otter",
+                "hello-steer",
+            ],
+            "hello-steer",
+        ),
+        (
+            "interrupt",
+            vec![
+                "--mux",
+                "tmux",
+                "message",
+                "--interrupt",
+                "--force",
+                "@otter",
+                "hello-interrupt",
+            ],
+            "hello-interrupt",
+        ),
+    ] {
+        // Wait until the agent is resting before unloading.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ =
+                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            let snap = store.snapshot_cached().unwrap();
+            let resting = snap
+                .agents
+                .iter()
+                .find(|a| a.agent_id.as_str() == fx.session_id)
+                .is_some_and(|a| matches!(a.status, AgentStatus::Idle | AgentStatus::Success));
+            if resting && store.list_messages().unwrap().is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{case}: agent never returned to resting state"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        fx.rimz()
+            .args([
+                "--mux",
+                "tmux",
+                "agents",
+                "hibernate",
+                &fx.handle,
+                "--unload",
+            ])
+            .assert_success_within_timeout(&format!("{case}: unload"));
+        assert!(
+            rimz::store::hibernate::read(store.paths())
+                .iter()
+                .any(|e| e.agent_id.as_str() == fx.session_id && e.stage() == Stage::Unloaded),
+            "{case}: agent must be unloaded before sending"
+        );
+
+        let before_starts = start_count(&fx.starts_log);
+        let out = fx
+            .rimz()
+            .args(&args)
+            .bounded_output()
+            .expect("send message to unloaded agent");
+        assert!(
+            out.status.success(),
+            "{case}: message command failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let inbox = std::fs::read_to_string(&fx.inbox_log).unwrap_or_default();
+            if inbox.contains(token) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{case}: resumed provider never received `{token}` (starts={}, early={:?}, inbox={:?}, pane={})",
+                start_count(&fx.starts_log),
+                std::fs::read_to_string(&fx.early_input_log).unwrap_or_default(),
+                inbox,
+                fx.server
+                    .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()])
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        // Allow any stray duplicate delivery attempt to settle, then verify exact-once delivery
+        // and zero premature bytes before SessionStart.
+        thread::sleep(Duration::from_millis(400));
+        let early = std::fs::read_to_string(&fx.early_input_log).unwrap_or_default();
+        assert!(
+            early.is_empty(),
+            "{case}: bytes were typed before the resumed provider emitted SessionStart: {early:?}"
+        );
+        let inbox = std::fs::read_to_string(&fx.inbox_log).unwrap_or_default();
+        assert_eq!(
+            inbox.matches(token).count(),
+            1,
+            "{case}: `{token}` must be delivered exactly once: {inbox:?}"
+        );
+        assert!(
+            start_count(&fx.starts_log) > before_starts,
+            "{case}: message must wake and resume the unloaded provider"
+        );
+        assert!(
+            rimz::proc::process_is_live(fx.wrapper_pid, None),
+            "{case}: wrapper PID must stay identical across resume"
+        );
+
+        // Drain acknowledgment so the delivered message clears the live queue before the next case.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !store.list_messages().unwrap().is_empty() {
+            let _ =
+                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            assert!(
+                Instant::now() < deadline,
+                "{case}: delivered message never acknowledged: {:?}",
+                store.list_messages().unwrap()
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+#[test]
+fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_timeout() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        resume_start_delay_ms: 800,
+        read_inbox: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let store = fx.env.store();
+
+    // 1. Both `@handle` and raw `<pane_id>` wait until the resumed provider emits SessionStart.
+    for (case, target, token) in [
+        ("handle", fx.handle.clone(), "raw-handle-ping"),
+        ("pane-id", fx.agent_pane.to_string(), "raw-paneid-ping"),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ =
+                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            let snap = store.snapshot_cached().unwrap();
+            let resting = snap
+                .agents
+                .iter()
+                .find(|a| a.agent_id.as_str() == fx.session_id)
+                .is_some_and(|a| matches!(a.status, AgentStatus::Idle | AgentStatus::Success));
+            if resting {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{case}: agent never returned to resting state before unload"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        fx.rimz()
+            .args([
+                "--mux",
+                "tmux",
+                "agents",
+                "hibernate",
+                &fx.handle,
+                "--unload",
+            ])
+            .assert_success_within_timeout(&format!("{case}: unload"));
+        let out = fx
+            .rimz()
+            .args(["--mux", "tmux", "pane", "send", &target, "--enter", token])
+            .bounded_output()
+            .expect("pane send to unloaded pane");
+        assert!(
+            out.status.success(),
+            "{case}: pane send failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&fx.inbox_log)
+            .unwrap_or_default()
+            .contains(token)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "{case}: resumed provider never received `{token}`"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        let early = std::fs::read_to_string(&fx.early_input_log).unwrap_or_default();
+        assert!(
+            early.is_empty(),
+            "{case}: pane send wrote bytes before provider was ready: {early:?}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ =
+                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            let snap = store.snapshot_cached().unwrap();
+            if snap
+                .agents
+                .iter()
+                .find(|a| a.agent_id.as_str() == fx.session_id)
+                .is_some_and(|a| matches!(a.status, AgentStatus::Idle | AgentStatus::Success))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{case}: agent never returned to resting"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    // 2. Resume failure refuses with the wake error and writes nothing.
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload before failure pane send");
+    std::fs::write(&fx.fail_once_file, "1").unwrap();
+    let failed = fx
+        .rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "pane",
+            "send",
+            &fx.handle,
+            "--enter",
+            "must-not-write-fail",
+        ])
+        .bounded_output()
+        .expect("pane send on failing resume");
+    assert!(
+        !failed.status.success(),
+        "pane send must refuse when unloaded resume fails: stdout={} stderr={}",
+        String::from_utf8_lossy(&failed.stdout),
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains("exited with code 1") || stderr.contains("not ready"),
+        "failure must explain why resumed provider was not ready: {stderr}"
+    );
+    assert!(
+        !std::fs::read_to_string(&fx.inbox_log)
+            .unwrap_or_default()
+            .contains("must-not-write-fail"),
+        "failed pane send must write nothing"
+    );
+
+    // 3. Resume timeout refuses with timeout reason and writes nothing before readiness.
+    std::fs::write(&fx.skip_start_hook_file, "1").unwrap();
+    let timed_out = fx
+        .rimz()
+        .env("RIMZ_TEST_HIBERNATE_WAKE_TIMEOUT_MS", "900")
+        .args([
+            "--mux",
+            "tmux",
+            "pane",
+            "send",
+            &fx.agent_pane.to_string(),
+            "--enter",
+            "must-not-write-timeout",
+        ])
+        .bounded_output()
+        .expect("pane send on slow resume timeout");
+    assert!(
+        !timed_out.status.success(),
+        "pane send must refuse on wake readiness timeout"
+    );
+    let timeout_stderr = String::from_utf8_lossy(&timed_out.stderr).to_ascii_lowercase();
+    assert!(
+        timeout_stderr.contains("timed out") || timeout_stderr.contains("not ready"),
+        "timeout must name the timeout reason: {timeout_stderr}"
+    );
+    let early = std::fs::read_to_string(&fx.early_input_log).unwrap_or_default();
+    assert!(
+        early.is_empty(),
+        "timed-out pane send must not write bytes into the unready pane: {early:?}"
+    );
 }
 
 #[test]

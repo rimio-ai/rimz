@@ -68,6 +68,7 @@ fn fire_point(
 fn eligible_seat(agent: &AgentState, floor: u64, now: Timestamp) -> bool {
     !agent.is_provider_subagent()
         && !agent.agent_id.is_empty()
+        && !agent.is_unloaded()
         && agent.compacting_since.is_none()
         && !agent.compacted_since_prompt()
         && agent.budget_park.is_none()

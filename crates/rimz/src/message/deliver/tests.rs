@@ -611,6 +611,66 @@ fn resumed_provider_refuses_delivery_before_resume_recovery() {
     );
 }
 
+#[test]
+fn stage_wake_and_all_urgencies_hold_for_unloaded_agent_at_delivery_verdict() {
+    let now = Timestamp::from_second(10_000).unwrap();
+    let mut unloaded = agent("session", AgentStatus::Success);
+    unloaded.hibernation = Some(crate::agents::state::Hibernation {
+        frozen_at: now - jiff::SignedDuration::from_secs(600),
+        step: 0,
+        reclaimed_bytes: 4096,
+        wake_error: None,
+        unloaded_at: Some(now - jiff::SignedDuration::from_secs(300)),
+    });
+    let live = snapshot(unloaded.clone(), true, now);
+    let stage_wake = message(&unloaded, 1, "stage review").with_sender(
+        crate::store::message::MessageSender::Harness {
+            notice: crate::store::message::HarnessNotice::Stage,
+        },
+    );
+    assert_eq!(
+        explain(&stage_wake, std::slice::from_ref(&stage_wake), &live, now).verdict(),
+        DeliveryVerdict::ProviderStarting,
+        "unloaded receiver must hold queued stage wakes at ProviderStarting"
+    );
+    for policy in [
+        DeliveryPolicy::Boundary,
+        DeliveryPolicy::Steer { force: false },
+        DeliveryPolicy::Steer { force: true },
+        DeliveryPolicy::Interrupt { force: false },
+        DeliveryPolicy::Interrupt { force: true },
+    ] {
+        assert!(
+            matches!(
+                delivery_candidate(
+                    std::slice::from_ref(&stage_wake),
+                    &live,
+                    &stage_wake.message_id,
+                    policy,
+                    now,
+                ),
+                Candidacy::Refused(DeliveryVerdict::ProviderStarting)
+            ),
+            "every delivery urgency must hold an unloaded receiver at ProviderStarting: {policy:?}"
+        );
+    }
+
+    // Swap-frozen hibernation (unloaded_at: None) remains Ready to thaw and deliver immediately.
+    let mut swap_frozen = unloaded;
+    swap_frozen.hibernation.as_mut().unwrap().unloaded_at = None;
+    let swap_live = snapshot(swap_frozen, true, now);
+    assert!(matches!(
+        delivery_candidate(
+            std::slice::from_ref(&stage_wake),
+            &swap_live,
+            &stage_wake.message_id,
+            DeliveryPolicy::Boundary,
+            now,
+        ),
+        Candidacy::Ready(_)
+    ));
+}
+
 use crate::agents::AgentState;
 use crate::ids::WorkspaceId;
 use crate::store::snapshot::PaneAgent;
@@ -1589,4 +1649,111 @@ fn execute_attempt_unprompted_compaction_fails_only_command_and_releases_tail() 
         .expect("tail returned to Queued rather than failing with the command");
     assert_eq!(released_tail.status, MessageStatus::Queued);
     assert_eq!(released_tail.attempts, 0);
+}
+
+#[test]
+fn explain_and_explain_before_claim_agree_on_unloading_and_resuming_panes() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id: WorkspaceId::from_project_root(dir.path()),
+        session_name: "rimz-explain-unload".into(),
+        project_root: dir.path().to_path_buf(),
+        cwd_project_root: None,
+        worktree_root: dir.path().to_path_buf(),
+        worktree_branch: None,
+        root_class: crate::workspace::RootClass::Repo,
+        mux_hint: None,
+    };
+    let paths = crate::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state"))
+        .unwrap();
+    let runtime =
+        crate::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths.clone(), runtime).unwrap();
+    let now = Timestamp::now();
+    let receiver = agent("session-unloading", AgentStatus::Idle);
+    let candidate = message(&receiver, 1, "hello");
+    let mut live = snapshot(receiver.clone(), true, now);
+    let pane_id = live.agent_panes[0].pane_id.clone();
+
+    crate::store::hibernate::record(
+        &paths,
+        crate::store::hibernate::Entry {
+            kind: receiver.kind.clone(),
+            agent_id: receiver.agent_id.clone(),
+            pane_id: pane_id.clone(),
+            scope: PathBuf::new(),
+            provider_pid: 0,
+            frozen_at: now,
+            anon_at_freeze: 0,
+            step: 0,
+            wake_error: None,
+            reclaimed_bytes: 0,
+            stage: crate::store::hibernate::Stage::Unloading,
+            unloaded_at: None,
+            wrapper_pid: Some(std::process::id()),
+            wrapper_start: crate::proc::process_start_token(std::process::id()),
+        },
+    )
+    .unwrap();
+    crate::harness::hibernate::project_hibernation(&mut live, store.paths(), store.runtime_paths());
+
+    let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
+    let plain = super::explain(
+        &candidate,
+        std::slice::from_ref(&candidate),
+        &live,
+        now,
+        &card_status,
+    );
+    let (before_claim, before_claim_verdict) = super::explain_before_claim(
+        &workspace,
+        &store,
+        &candidate,
+        std::slice::from_ref(&candidate),
+        &live,
+        now,
+        &card_status,
+    );
+    assert_eq!(plain.verdict(), DeliveryVerdict::ProviderStarting);
+    assert!(plain.gate.provider_start_pending);
+    assert_eq!(before_claim_verdict, DeliveryVerdict::ProviderStarting);
+    assert!(before_claim.gate.provider_start_pending);
+    assert_eq!(plain.verdict(), before_claim_verdict);
+
+    // Withdraw Stage::Unloading and record an active UnloadWakePending marker: both must
+    // still agree on ProviderStarting through the projected snapshot.
+    crate::store::hibernate::withdraw(&paths, &receiver.kind, &receiver.agent_id).unwrap();
+    crate::harness::hibernate::record_unload_wake_pending(
+        store.runtime_paths(),
+        &pane_id,
+        &receiver.kind,
+        &receiver.agent_id,
+        Some(std::process::id()),
+        crate::proc::process_start_token(std::process::id()),
+    );
+    crate::harness::hibernate::project_hibernation(&mut live, store.paths(), store.runtime_paths());
+    let plain_resuming = super::explain(
+        &candidate,
+        std::slice::from_ref(&candidate),
+        &live,
+        now,
+        &card_status,
+    );
+    let (before_claim_resuming, before_claim_resuming_verdict) = super::explain_before_claim(
+        &workspace,
+        &store,
+        &candidate,
+        std::slice::from_ref(&candidate),
+        &live,
+        now,
+        &card_status,
+    );
+    assert_eq!(plain_resuming.verdict(), DeliveryVerdict::ProviderStarting);
+    assert!(plain_resuming.gate.provider_start_pending);
+    assert_eq!(
+        before_claim_resuming_verdict,
+        DeliveryVerdict::ProviderStarting
+    );
+    assert!(before_claim_resuming.gate.provider_start_pending);
+    assert_eq!(plain_resuming.verdict(), before_claim_resuming_verdict);
 }

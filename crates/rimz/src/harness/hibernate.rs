@@ -21,11 +21,11 @@ pub use execute::{
 };
 mod wake;
 pub use crate::proc::cgroup::scope_prefix;
-pub(crate) use wake::thaw_pane_in;
 pub use wake::{
     ReconcileReport, RefaultHelperRequest, Thawed, Woken, reconcile, reconcile_at,
     sample_wake_refault, thaw_pane, thaw_pane_at, wake_pane, wake_pane_at, wake_request,
 };
+pub(crate) use wake::{thaw_pane_in, wake_swap_pane};
 
 pub struct Policy {
     schedule: crate::config::Schedule,
@@ -780,10 +780,15 @@ pub(crate) fn hibernation_entry<'a>(
 pub(crate) fn project_hibernation(
     snapshot: &mut crate::store::snapshot::SidebarSnapshot,
     paths: &crate::StatePaths,
+    runtime: &crate::RuntimePaths,
 ) {
     let entries = crate::store::hibernate::read_cached(paths);
+    let check_wake = unload_wake_pending_dir(runtime).is_dir();
+    let now = jiff::Timestamp::now();
+    let agent_panes = &snapshot.agent_panes;
     let projected = |agent: &crate::agents::state::AgentState| {
-        hibernation_entry(agent, &entries).map(|entry| crate::agents::state::Hibernation {
+        let entry = hibernation_entry(agent, &entries);
+        let hibernation = entry.map(|entry| crate::agents::state::Hibernation {
             frozen_at: entry.frozen_at,
             step: entry.step,
             reclaimed_bytes: entry.reclaimed_bytes,
@@ -791,17 +796,48 @@ pub(crate) fn project_hibernation(
             unloaded_at: (entry.stage() == crate::store::hibernate::Stage::Unloaded)
                 .then_some(entry.unloaded_at)
                 .flatten(),
-        })
+        });
+        let unloading =
+            entry.is_some_and(|entry| entry.stage() == crate::store::hibernate::Stage::Unloading);
+        let resuming = check_wake
+            && agent.ended_at.is_none()
+            && !unloading
+            && !hibernation
+                .as_ref()
+                .is_some_and(crate::agents::state::Hibernation::is_unloaded)
+            && agent
+                .pane
+                .as_ref()
+                .map(|pane| &pane.pane_id)
+                .or_else(|| {
+                    agent_panes
+                        .iter()
+                        .find(|pane| {
+                            pane.kind == agent.kind
+                                && pane.agent_id.as_ref() == Some(&agent.agent_id)
+                        })
+                        .map(|pane| &pane.pane_id)
+                })
+                .is_some_and(|pane| {
+                    active_unload_wake_pending(runtime, pane, Some(agent), now).is_some_and(
+                        |pending| pending.kind == agent.kind && pending.agent_id == agent.agent_id,
+                    )
+                });
+        (hibernation, unloading || resuming)
     };
-    if snapshot
-        .agents
-        .iter()
-        .all(|agent| agent.hibernation == projected(agent))
-    {
+    if snapshot.agents.iter().all(|agent| {
+        let (hibernation, unload_transition) = projected(agent);
+        agent.hibernation == hibernation && agent.unload_transition == unload_transition
+    }) {
         return;
     }
-    for agent in std::sync::Arc::make_mut(&mut snapshot.agents) {
-        agent.hibernation = projected(agent);
+    let updates: Vec<_> = snapshot.agents.iter().map(projected).collect();
+    for (agent, (hibernation, unload_transition)) in std::sync::Arc::make_mut(&mut snapshot.agents)
+        .iter_mut()
+        .zip(updates)
+    {
+        agent.hibernation = hibernation;
+        agent.unload_transition = unload_transition;
     }
 }
 
@@ -827,6 +863,210 @@ pub fn clear_pane_closing(paths: &crate::StatePaths, pane: &PaneId) {
 /// Whether `thaw_pane` marked `pane` as closing so withdrawal must not resume a provider.
 pub fn is_pane_marked_closing(paths: &crate::StatePaths, pane: &PaneId) -> bool {
     closing_marker_path(paths, pane).is_file()
+}
+
+/// Upper bound on an ephemeral unload-wake hold before a stale marker is discarded.
+const UNLOAD_WAKE_HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Ephemeral wake-in-progress marker bridging withdrawal of `Stage::Unloaded` and provider readiness.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct UnloadWakePending {
+    pub(crate) kind: AgentKind,
+    pub(crate) agent_id: AgentSessionId,
+    pub(crate) pane_id: PaneId,
+    pub(crate) requested_at: jiff::Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stamped_at: Option<jiff::Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wrapper_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wrapper_start: Option<String>,
+}
+
+fn unload_wake_pending_dir(runtime: &crate::RuntimePaths) -> PathBuf {
+    runtime.live_path("hibernate-resuming")
+}
+
+fn unload_wake_pending_path(runtime: &crate::RuntimePaths, pane: &PaneId) -> PathBuf {
+    unload_wake_pending_dir(runtime).join(format!(
+        "{}.json",
+        crate::store::sidecar::digest("pane", &pane.to_string())
+    ))
+}
+
+/// Record that an unloaded pane has been woken and its provider is not ready yet.
+pub fn record_unload_wake_pending(
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    wrapper_pid: Option<u32>,
+    wrapper_start: Option<String>,
+) {
+    let pending = UnloadWakePending {
+        kind: kind.clone(),
+        agent_id: agent_id.clone(),
+        pane_id: pane.clone(),
+        requested_at: jiff::Timestamp::now(),
+        stamped_at: None,
+        wrapper_pid,
+        wrapper_start,
+    };
+    let path = unload_wake_pending_path(runtime, pane);
+    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
+        tracing::debug!(%error, %pane, "failed to record unload wake pending marker");
+    }
+}
+
+/// Stamp `stamped_at` onto `pane`'s wake-in-progress marker once `rimz.agent-resumed` commits.
+pub fn stamp_unload_wake_resumed(
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    stamped_at: jiff::Timestamp,
+) {
+    let existing = read_unload_wake_pending(runtime, pane);
+    let pid = std::process::id();
+    let pending = UnloadWakePending {
+        kind: kind.clone(),
+        agent_id: agent_id.clone(),
+        pane_id: pane.clone(),
+        requested_at: existing
+            .as_ref()
+            .filter(|prev| prev.kind == *kind && prev.agent_id == *agent_id)
+            .map_or(stamped_at, |prev| prev.requested_at),
+        stamped_at: Some(stamped_at),
+        wrapper_pid: Some(pid),
+        wrapper_start: crate::proc::process_start_token(pid),
+    };
+    let path = unload_wake_pending_path(runtime, pane);
+    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
+        tracing::debug!(%error, %pane, "failed to stamp unload wake resumed marker");
+    }
+}
+
+/// Remove any wake-in-progress marker for `pane`.
+pub fn clear_unload_wake_pending(runtime: &crate::RuntimePaths, pane: &PaneId) {
+    let _ = std::fs::remove_file(unload_wake_pending_path(runtime, pane));
+}
+
+/// Clear any stamped wake-in-progress marker for `(kind, agent_id)` once a lifecycle event at `at`
+/// reaches or follows its `stamped_at`.
+pub fn clear_unload_wake_pending_for_agent(
+    runtime: &crate::RuntimePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    at: jiff::Timestamp,
+) {
+    let dir = unload_wake_pending_dir(runtime);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(pending) = serde_json::from_slice::<UnloadWakePending>(&bytes) else {
+            continue;
+        };
+        if pending.kind == *kind
+            && pending.agent_id == *agent_id
+            && pending.stamped_at.is_some_and(|stamped| at >= stamped)
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Read the wake-in-progress marker for `pane`, if present.
+pub(crate) fn read_unload_wake_pending(
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+) -> Option<UnloadWakePending> {
+    std::fs::read(unload_wake_pending_path(runtime, pane))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// Return `pane`'s active wake-in-progress marker, pruning expired, dead-wrapper, or already-ready
+/// markers on read.
+pub(crate) fn active_unload_wake_pending(
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+    agent: Option<&AgentState>,
+    now: jiff::Timestamp,
+) -> Option<UnloadWakePending> {
+    let pending = read_unload_wake_pending(runtime, pane)?;
+    if now.duration_since(pending.requested_at).as_nanos()
+        >= UNLOAD_WAKE_HOLD_LIMIT.as_nanos() as i128
+    {
+        clear_unload_wake_pending(runtime, pane);
+        return None;
+    }
+    if let Some(pid) = pending.wrapper_pid
+        && !crate::proc::process_is_live(pid, pending.wrapper_start.as_deref())
+    {
+        clear_unload_wake_pending(runtime, pane);
+        return None;
+    }
+    if let Some(stamped_at) = pending.stamped_at {
+        let reports_start = crate::agents::spec_by_kind(pending.kind.as_str())
+            .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
+        if let Some(agent) = agent {
+            if agent.ended_at.is_some() {
+                clear_unload_wake_pending(runtime, pane);
+                return None;
+            }
+            if agent.resumed_at.is_none() && agent.last_seen >= stamped_at {
+                clear_unload_wake_pending(runtime, pane);
+                return None;
+            }
+        }
+        if !reports_start
+            && now >= stamped_at + crate::store::message::MessageBody::Prompt.delivery_window()
+        {
+            clear_unload_wake_pending(runtime, pane);
+            return None;
+        }
+    }
+    Some(pending)
+}
+
+/// Whether `pane` is currently in or waking from the unloaded hibernation stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneUnloadState {
+    None,
+    Unloading,
+    Unloaded,
+    Resuming,
+}
+
+/// Inspect `pane`'s current unload/resume state without acquiring locks or waking anything.
+pub(crate) fn pane_unload_state(
+    paths: &crate::StatePaths,
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+    agent: Option<&AgentState>,
+    now: jiff::Timestamp,
+) -> PaneUnloadState {
+    use crate::store::hibernate::Stage;
+
+    for entry in crate::store::hibernate::read_cached(paths).iter() {
+        if &entry.pane_id != pane {
+            continue;
+        }
+        match entry.stage() {
+            Stage::Unloading => return PaneUnloadState::Unloading,
+            Stage::Unloaded => return PaneUnloadState::Unloaded,
+            Stage::Swap => {}
+        }
+    }
+    if active_unload_wake_pending(runtime, pane, agent, now).is_some() {
+        return PaneUnloadState::Resuming;
+    }
+    PaneUnloadState::None
 }
 
 /// Bind the per-pane wrapper control datagram socket using RimZ's AF_UNIX path budget.

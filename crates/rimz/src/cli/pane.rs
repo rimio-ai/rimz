@@ -714,7 +714,11 @@ fn focus(
         .map(|record| record.workspace_id)
         .ok_or_else(|| anyhow::anyhow!("pane focus requires a managed RimZ room session"))?;
     let paths = rimz::StatePaths::for_workspace(workspace_id.clone())?;
-    rimz::harness::hibernate::wake_pane_at(&paths, pane)?;
+    match rimz::harness::hibernate::wake_pane_at(&paths, pane)? {
+        rimz::harness::hibernate::Woken::NotHibernating
+        | rimz::harness::hibernate::Woken::Thawed { .. }
+        | rimz::harness::hibernate::Woken::Resuming { .. } => {}
+    }
     let runtime = rimz::RuntimePaths::for_workspace(workspace_id)?;
     rimz::mux::focus_anchor::execute_action(backend, &runtime, session_name, pane.clone())?;
     Ok(())
@@ -955,10 +959,22 @@ fn send(
     let paths = rimz::room::session::workspace_record_for_session(session_name)?
         .map(|room| rimz::StatePaths::for_workspace(room.workspace_id))
         .transpose()?;
-    if let Some(paths) = &paths {
-        rimz::harness::hibernate::wake_pane_at(paths, pane)?;
-    }
     let runtime = paths.as_ref().map(RuntimePaths::for_state).transpose()?;
+    if let Some(paths) = &paths {
+        match rimz::harness::hibernate::wake_pane_at(paths, pane)? {
+            rimz::harness::hibernate::Woken::NotHibernating
+            | rimz::harness::hibernate::Woken::Thawed { .. } => {}
+            rimz::harness::hibernate::Woken::Resuming { kind, agent_id } => {
+                let runtime = runtime
+                    .as_ref()
+                    .context("runtime paths unavailable while waiting for resumed provider")?;
+                rimz::launcher::agent_pane::wait_for_resumed_provider_at(
+                    paths, runtime, pane, &kind, &agent_id,
+                )
+                .map_err(|err| anyhow::anyhow!("{err}; nothing was sent"))?;
+            }
+        }
+    }
     type_keys(
         &PaneWriter::open(runtime.as_ref(), pane, session_name)?,
         text,

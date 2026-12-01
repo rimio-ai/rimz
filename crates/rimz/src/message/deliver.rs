@@ -421,6 +421,13 @@ fn attempt_delivery(
         match delivery_candidate(pending, snapshot, message_id, policy, now, card_status) {
             Candidacy::Ready(candidate) => candidate,
             Candidacy::Refused(verdict) => {
+                if verdict == DeliveryVerdict::ProviderStarting
+                    && let Some((target, bound)) =
+                        wake_target_for_provider_start(pending, snapshot, message_id)
+                    && let Some(wait) = wake_before_claim(workspace, store, target, bound)?
+                {
+                    return Ok(DeliveryReport::Refused(wait));
+                }
                 let replay = match (&verdict, policy) {
                     (DeliveryVerdict::TypingHeld { .. }, DeliveryPolicy::Steer { force }) => {
                         Some((TypingHoldReplay::Steer, force))
@@ -442,9 +449,9 @@ fn attempt_delivery(
             }
             Candidacy::Gone => return Ok(DeliveryReport::Stopped),
         };
-    // Read before the claim, which a wait would only release again: a record waits here, with
-    // no claim and no commit, until the lookup answers the pane it is bound to.
-    if let Some(wait) = hosting_wait(workspace, store, candidate.target, candidate.bound) {
+    // Check pane hosting and wake any hibernating pane before claiming so an unhosted,
+    // unloaded, or resuming pane refuses without taking or holding a claim across startup.
+    if let Some(wait) = wake_before_claim(workspace, store, candidate.target, candidate.bound)? {
         return Ok(DeliveryReport::Refused(wait));
     }
     #[cfg(feature = "testkit")]
@@ -518,6 +525,9 @@ fn attempt_delivery(
         }
         AttemptOutcome::TypingHeld { until } => {
             DeliveryReport::Refused(DeliveryVerdict::TypingHeld { until })
+        }
+        AttemptOutcome::Deferred(send::Deferral::ProviderStarting) => {
+            DeliveryReport::Refused(DeliveryVerdict::ProviderStarting)
         }
         _ if live_send.key_pressed => DeliveryReport::StoppedAfterKey,
         _ => DeliveryReport::Stopped,
@@ -1348,6 +1358,7 @@ pub(super) struct WhenEvaluation {
 struct DeliveryEvaluation<'a> {
     check: DeliveryCheck,
     binding: Option<crate::address::PaneBinding<'a, 'a>>,
+    agent: Option<&'a AgentState>,
     after_stamps: Vec<usize>,
     when_stamps: Vec<usize>,
     retry_at: Option<Timestamp>,
@@ -1516,7 +1527,12 @@ fn evaluate_delivery<'a>(
         },
         gate: GateCheck {
             provider_start_pending: agent.is_some_and(|agent| {
-                super::provider_start_pending(agent, message.awaits_resumed_provider(), now)
+                super::provider_start_pending(
+                    agent,
+                    DeliveryKind::Boundary,
+                    message.awaits_resumed_provider(),
+                    now,
+                )
             }),
             gate: message.gate,
             status,
@@ -1542,6 +1558,7 @@ fn evaluate_delivery<'a>(
     DeliveryEvaluation {
         check,
         binding,
+        agent,
         after_stamps,
         when_stamps,
         retry_at,
@@ -1646,6 +1663,42 @@ pub(super) fn evaluate_after_condition(
     }
 }
 
+fn wake_before_claim(
+    workspace: &ResolvedWorkspace,
+    store: &Store,
+    target: &PaneAgent,
+    bound: Option<&AgentState>,
+) -> Result<Option<DeliveryVerdict>> {
+    if let Some(wait) = hosting_wait(workspace, store, target, bound) {
+        return Ok(Some(wait));
+    }
+    match crate::harness::hibernate::wake_pane(store, &target.pane_id)
+        .map_err(send::SendErr::from)?
+    {
+        crate::harness::hibernate::Woken::Resuming { .. } => {
+            Ok(Some(DeliveryVerdict::ProviderStarting))
+        }
+        crate::harness::hibernate::Woken::NotHibernating
+        | crate::harness::hibernate::Woken::Thawed { .. } => Ok(None),
+    }
+}
+
+fn wake_target_for_provider_start<'a>(
+    pending: &[MessageRecord],
+    snapshot: &'a SidebarSnapshot,
+    message_id: &MessageId,
+) -> Option<(&'a PaneAgent, Option<&'a AgentState>)> {
+    let message = pending
+        .iter()
+        .find(|message| message.message_id == *message_id)?;
+    let agent = snapshot
+        .agents
+        .iter()
+        .find(|agent| message.same_agent_card(agent))?;
+    let binding = crate::address::bind_agent(snapshot, agent)?;
+    Some((binding.pane, binding.exact_agent))
+}
+
 enum Candidacy<'a> {
     Ready(Box<DeliveryCandidate<'a>>),
     Refused(DeliveryVerdict),
@@ -1680,6 +1733,14 @@ fn delivery_candidate<'a>(
             && (!message.is_deliverable(now) || !check.passes()))
     {
         return Candidacy::Refused(check.verdict());
+    }
+    if !matches!(policy, DeliveryPolicy::Boundary)
+        && !check.agent.ended
+        && evaluation
+            .agent
+            .is_some_and(|agent| super::provider_start_pending(agent, policy.kind(), false, now))
+    {
+        return Candidacy::Refused(DeliveryVerdict::ProviderStarting);
     }
     if (check.ask.waiting || check.register_by.is_some())
         && !matches!(

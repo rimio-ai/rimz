@@ -424,13 +424,15 @@ pub fn resolution_snapshot(
     let result = panes::read_pane_frame(&runtime, mux, &workspace.session_name, None, &diag)
         .and_then(|frame| {
             let snapshot = rollup_snapshot(&state, &mut RollupCursor::new())?;
-            Ok(fold_resolution_frame(
+            let mut snapshot = fold_resolution_frame(
                 snapshot,
                 frame,
                 None,
                 crate::sidebar::agent_projection::probe_current(),
                 &runtime,
-            ))
+            );
+            crate::harness::hibernate::project_hibernation(&mut snapshot, &state, &runtime);
+            Ok(snapshot)
         });
     match result {
         Ok(snapshot) => Ok(snapshot),
@@ -483,6 +485,11 @@ fn rollup_resolution_snapshot(store: &Store) -> Result<SidebarSnapshot> {
         })
         .collect::<Vec<_>>()
         .into();
+    crate::harness::hibernate::project_hibernation(
+        &mut snapshot,
+        store.paths(),
+        store.runtime_paths(),
+    );
     Ok(snapshot)
 }
 

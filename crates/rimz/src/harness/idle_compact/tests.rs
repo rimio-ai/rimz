@@ -406,6 +406,34 @@ fn frozen_seats_remain_eligible_for_idle_compaction() {
 }
 
 #[test]
+fn unloaded_seat_is_skipped_while_swap_frozen_seat_remains_eligible() {
+    let mut swap = agent(AgentStatus::Idle, 6_000, 50_000);
+    swap.hibernation = Some(crate::agents::state::Hibernation {
+        frozen_at: ts(9_000),
+        step: 0,
+        reclaimed_bytes: 200,
+        wake_error: None,
+        unloaded_at: None,
+    });
+    assert!(due(&swap), "swap-frozen seat stays eligible");
+
+    let mut unloaded = swap.clone();
+    unloaded.hibernation.as_mut().unwrap().unloaded_at = Some(ts(9_100));
+    assert!(
+        !due(&unloaded),
+        "idle compaction must skip an unloaded seat without waking it"
+    );
+
+    let mut harness = HarnessConfig::default();
+    harness.idle_compact = crate::config::IdleCompact::Tokens(50_000);
+    let policy = SeatPolicy::default();
+    assert!(
+        due_compaction(&unloaded, &policy, &harness, ts(NOW), || false).is_none(),
+        "shared helper recheck must also skip an unloaded seat"
+    );
+}
+
+#[test]
 fn predicate_skips_busy_parked_compacting_and_child_agents() {
     let mut sleeping = agent(AgentStatus::Idle, 6_000, 50_000);
     sleeping.pending_waits.push(PendingWait {

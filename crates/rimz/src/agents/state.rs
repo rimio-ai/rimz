@@ -422,6 +422,13 @@ pub struct Hibernation {
     pub unloaded_at: Option<Timestamp>,
 }
 
+impl Hibernation {
+    /// Whether this agent is held in the unloaded hibernation stage (provider stopped).
+    pub(crate) fn is_unloaded(&self) -> bool {
+        self.unloaded_at.is_some()
+    }
+}
+
 /// Agent status as the sidebar reads it. The first five are the lifecycle
 /// rollup the agent owns and RimZ observes; `Paused` and `Sleeping` are
 /// RimZ-derived projections, never emitted by a hook. They live in the one
@@ -1843,6 +1850,11 @@ pub struct AgentState {
     pub alert: Option<CardAlert>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernation: Option<Hibernation>,
+    /// Projected from `records/hibernation.json` (`Stage::Unloading`) or an active
+    /// `UnloadWakePending` marker so delivery holds every urgency across the unload
+    /// and wake transitions without re-reading disk at every check site.
+    #[serde(skip)]
+    pub unload_transition: bool,
     /// Background shells this session is running, folded from adapter hook
     /// reports and carried forward; cleared when the session ends or
     /// re-registers. Independent of the `Parked` phase.
@@ -2527,6 +2539,7 @@ impl AgentState {
             pending_waits: Vec::new(),
             due_messages: 0,
             hibernation: None,
+            unload_transition: false,
             idle_stop: None,
             raised_ask: None,
             alert: None,
@@ -2656,6 +2669,16 @@ impl AgentState {
             && self.resumed_at.is_some()
             && crate::agents::spec_by_kind(self.kind.as_str())
                 .is_some_and(|definition| definition.capabilities.reports_start_on_resume)
+    }
+
+    /// Whether this row is projected in or transitioning through the unloaded
+    /// hibernation stage (unloading, unloaded, or waking before registration).
+    pub(crate) fn is_unloaded(&self) -> bool {
+        self.unload_transition
+            || self
+                .hibernation
+                .as_ref()
+                .is_some_and(Hibernation::is_unloaded)
     }
 
     /// A provider-native, paneless child rather than a full agent session.
