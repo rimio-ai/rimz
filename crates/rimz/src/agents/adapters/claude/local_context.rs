@@ -114,7 +114,8 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
             ..LocalContextPatch::default()
         },
         transcript_path: Some(path.to_string_lossy().into_owned()),
-        // A failed read leaves the stat unread and the stored fold intact, so the next tick retries.
+        // A failed read leaves the stat unread and the stored fold intact,
+        // so the next tick retries.
         transcript_stat: read_ok.then_some(stat),
         spend_fold: if read_ok {
             FieldPatch::Set(fold)
