@@ -354,8 +354,9 @@ fn keep_warm_warnings(
     loaded: &LoadedDefinitions,
     harness: &rimz::config::HarnessConfig,
 ) -> Vec<Warning> {
-    use rimz::agents::context::SignIn;
+    use rimz::agents::context::{PromptCacheLifetime, SignIn};
     use rimz::config::{KeepWarm, KeepWarmFields, LifetimeSource};
+    const LONG_CACHE_WRITE: std::time::Duration = std::time::Duration::from_secs(3600);
     let mut warnings = Vec::new();
     for row in &loaded.rows {
         let setting = if let Some(team) = &row.team {
@@ -413,6 +414,8 @@ fn keep_warm_warnings(
             )
         });
         let differs = lifetimes.iter().any(|(_, value)| *value != lifetimes[0].1);
+        let requests_long_cache = rimz::agents::find_definition(&row.kind)
+            .is_some_and(|adapter| adapter.spec().launch.long_cache_env.is_some());
         let mut admits_hold = false;
         for (label, lifetime) in &lifetimes[..if differs { 3 } else { 1 }] {
             let kind = if differs {
@@ -420,16 +423,30 @@ fn keep_warm_warnings(
             } else {
                 kind.to_string()
             };
-            let message = match lifetime.ttl {
-                None if lifetime.source == LifetimeSource::Fallback => format!(
-                    "keep-warm is ignored: no prompt-cache lifetime is known for {kind}; set `[harness.prompt_cache_ttl] {}`",
-                    row.kind,
-                ),
-                None => format!(
+            let ttl = match lifetime.ttl {
+                // A keep-warm seat of this kind launches asking for the one-hour cache. On a
+                // route that reports each write's retention that observed hour wins over an
+                // unset fallback, so the seat holds and is floored and capped like any other.
+                PromptCacheLifetime::Off
+                    if lifetime.source == LifetimeSource::Fallback && requests_long_cache =>
+                {
+                    PromptCacheLifetime::For(LONG_CACHE_WRITE)
+                }
+                ttl => ttl,
+            };
+            let message = match ttl {
+                PromptCacheLifetime::Off if lifetime.source == LifetimeSource::Fallback => {
+                    format!(
+                        "keep-warm is ignored: no prompt-cache lifetime is known for {kind}; set `[harness.prompt_cache_ttl] {}`",
+                        row.kind,
+                    )
+                }
+                PromptCacheLifetime::Off => format!(
                     "keep-warm is ignored: {kind}'s prompt-cache lifetime is off; set `[harness.prompt_cache_ttl] {}`",
                     row.kind,
                 ),
-                Some(ttl) => {
+                PromptCacheLifetime::Infinite => continue,
+                PromptCacheLifetime::For(ttl) => {
                     let Some(floor) = harness.keep_warm_min_ttl.filter(|floor| ttl < *floor) else {
                         admits_hold |= ttl > harness.prompt_cache_margin;
                         continue;

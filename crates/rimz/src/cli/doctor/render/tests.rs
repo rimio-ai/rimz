@@ -883,7 +883,7 @@ fn report_fixture() -> DoctorReport {
         },
         hooks: Vec::new(),
         prompt_cache_fallback: super::super::model::PromptCacheFallback {
-            ttl: "1h".into(),
+            ttl: "off".into(),
             kinds: Vec::new(),
         },
         soft_compact_skips: Vec::new(),
@@ -1482,7 +1482,7 @@ fn packs_section_counts_modified_and_unreadable_checkouts_but_not_clean_ones() {
 #[test]
 fn prompt_cache_fallback_is_always_json_and_uncounted_context_when_nonempty() {
     let mut actual = Vec::new();
-    for ttl in ["1h", "off"] {
+    for ttl in ["1h", "off", "infinite"] {
         for kinds in [Vec::<String>::new(), vec!["amp".into(), "pi".into()]] {
             let mut report = report_fixture();
             report.prompt_cache_fallback = super::super::model::PromptCacheFallback {
@@ -1504,7 +1504,7 @@ fn prompt_cache_fallback_is_always_json_and_uncounted_context_when_nonempty() {
             ));
         }
     }
-    assert_eq!(actual, [(true, true, true, true, true); 4]);
+    assert_eq!(actual, [(true, true, true, true, true); 6]);
 }
 
 #[test]

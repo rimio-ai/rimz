@@ -1820,12 +1820,14 @@ impl crate::agents::capabilities::ContextCapability for CodexAdapter {
     fn prompt_cache_ttl(
         &self,
         sign_in: Option<crate::agents::context::SignIn>,
-    ) -> Option<Option<std::time::Duration>> {
+    ) -> Option<crate::agents::context::PromptCacheLifetime> {
         let seconds = match sign_in {
             Some(crate::agents::context::SignIn::Subscription) => 12 * 3600,
             _ => 30 * 60,
         };
-        Some(Some(std::time::Duration::from_secs(seconds)))
+        Some(crate::agents::context::PromptCacheLifetime::For(
+            std::time::Duration::from_secs(seconds),
+        ))
     }
 
     /// Codex has no statusline, so app-server-owned metadata (rate-limit

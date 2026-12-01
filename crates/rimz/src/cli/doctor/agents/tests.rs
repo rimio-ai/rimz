@@ -474,16 +474,21 @@ fn prompt_cache_fallback_lists_detected_kinds_using_any_sign_in_mode() {
         })
         .into();
     let actual: Vec<_> = [
-        ("", "1h", vec!["amp", "custom"]),
-        ("[prompt_cache_ttl]\namp = 'off'", "1h", vec!["custom"]),
+        ("", "off", vec!["amp", "custom"]),
+        ("[prompt_cache_ttl]\namp = 'off'", "off", vec!["custom"]),
         (
             "[prompt_cache_ttl]\namp = {subscription = '2h', api-key = '3h'}",
-            "1h",
+            "off",
             vec!["amp", "custom"],
         ),
         (
             "[prompt_cache_ttl]\nfallback = 'off'",
             "off",
+            vec!["amp", "custom"],
+        ),
+        (
+            "[prompt_cache_ttl]\nfallback = 'infinite'",
+            "infinite",
             vec!["amp", "custom"],
         ),
         (
@@ -503,7 +508,7 @@ fn prompt_cache_fallback_lists_detected_kinds_using_any_sign_in_mode() {
         )
     })
     .into();
-    assert_eq!(actual, [(true, true); 5]);
+    assert_eq!(actual, [(true, true); 6]);
 }
 
 #[test]

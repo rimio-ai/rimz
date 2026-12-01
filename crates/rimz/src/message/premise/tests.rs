@@ -455,6 +455,16 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
             ),
         ),
         (
+            "amp-past-an-hour",
+            run(
+                "amp",
+                cold_start,
+                Some(cold_start + Duration::from_secs(4 * 60)),
+                cold_start + Duration::from_secs(4 * 60 + 10),
+                None,
+            ),
+        ),
+        (
             "codex-sub-warm-45m",
             run("codex", rest_45m, None, rest_45m, Some(true)),
         ),
@@ -473,6 +483,7 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
             ("claude-warm", (false, None)),
             ("claude-cold", (true, Some(cold_reason.to_owned()))),
             ("antigravity-past-an-hour", (false, None)),
+            ("amp-past-an-hour", (false, None)),
             ("codex-sub-warm-45m", (false, None)),
             ("codex-sub-cold-12h5m", (true, Some(cold_reason.to_owned()))),
             ("codex-api-cold-45m", (true, Some(cold_reason.to_owned()))),
@@ -609,7 +620,8 @@ fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() 
         .push(Premise::OverHandOffLimit { threshold: 100_000 });
     store.queue_message(&compact, "room").unwrap();
 
-    // Confirm the sidebar's own row withdraws the cold hand-off compaction.
+    // Confirm the sidebar's own row withdraws the cold hand-off compaction, while an infinite
+    // lifetime holds it past expiry.
     assert_eq!(
         compact
             .lapsed_hand_off(
@@ -622,6 +634,17 @@ fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() 
             .as_deref(),
         Some(cold_reason),
         "sidebar fold row must withdraw the cold hand-off compaction"
+    );
+    let infinite: crate::config::HarnessConfig =
+        toml::from_str("[prompt_cache_ttl]\nclaude = 'infinite'").unwrap();
+    assert_eq!(
+        compact.lapsed_hand_off(
+            &sidebar_snapshot.agents[0],
+            |row| infinite.prompt_cache_lifetime(row),
+            now,
+        ),
+        None,
+        "an infinite lifetime must hold a hand-off compaction past expiry"
     );
 
     let withdrawn = withdraw_before_candidacy(&workspace, &store, &compact).unwrap();

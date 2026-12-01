@@ -933,8 +933,8 @@ impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
     fn prompt_cache_ttl(
         &self,
         _sign_in: Option<crate::agents::context::SignIn>,
-    ) -> Option<Option<std::time::Duration>> {
-        Some(None)
+    ) -> Option<crate::agents::context::PromptCacheLifetime> {
+        Some(crate::agents::context::PromptCacheLifetime::Off)
     }
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {

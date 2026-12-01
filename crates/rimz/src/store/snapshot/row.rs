@@ -618,7 +618,7 @@ pub struct AgentCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_last_activity: Option<Timestamp>,
     /// The resolved per-agent cache clock the card's age pin reads, including
-    /// the fallback. Enrichment omits it only when no lifetime resolves.
+    /// the fallback. Enrichment omits it only when no finite lifetime resolves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheClock>,
     /// Current children and prior-turn finished children, nested under the parent.

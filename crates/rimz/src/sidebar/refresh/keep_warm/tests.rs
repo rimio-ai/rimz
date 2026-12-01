@@ -110,13 +110,15 @@ fn rewarm_uses_the_hour_tier_only_for_an_observed_hour_write() {
     runtime.ensure_dirs().unwrap();
     crate::agents::PriceBook::write_fixture_cache(&runtime.shared_pricing_table_path());
     let actual: Vec<_> = [
-        ("claude", Some(CacheWriteRetention::OneHour)),
-        ("claude", None),
-        ("codex", None),
-        ("amp", None),
+        ("claude", Some(CacheWriteRetention::OneHour), ""),
+        ("claude", None, ""),
+        ("codex", None, ""),
+        ("amp", None, ""),
+        ("amp", None, "[prompt_cache_ttl]\nfallback = '1h'"),
+        ("amp", None, "[prompt_cache_ttl]\nfallback = 'infinite'"),
     ]
     .into_iter()
-    .map(|(kind, observed)| {
+    .map(|(kind, observed, harness)| {
         let mut agent = agent(kind, kind, None, Some(10));
         agent.sign_in = Some(SignIn::Subscription);
         let context = crate::agents::AgentContext {
@@ -140,7 +142,7 @@ fn rewarm_uses_the_hour_tier_only_for_an_observed_hour_write() {
         project_cache_clocks(
             &mut snapshot,
             &KeepWarmCache::default(),
-            &HarnessConfig::default(),
+            &toml::from_str(harness).unwrap(),
             &runtime,
         );
         snapshot
@@ -149,7 +151,10 @@ fn rewarm_uses_the_hour_tier_only_for_an_observed_hour_write() {
             .and_then(|clock| clock.rewarm_cost_usd)
     })
     .collect();
-    assert_eq!(actual, [Some(0.6), Some(0.375), Some(0.375), Some(0.375)]);
+    assert_eq!(
+        actual,
+        [Some(0.6), Some(0.375), Some(0.375), None, Some(0.375), None,]
+    );
 }
 
 #[test]
@@ -391,6 +396,25 @@ fn cache_clock_reads_the_provider_ttl_and_the_published_hold() {
     );
     assert_eq!(
         clock("unknown-1"),
+        None,
+        "a kind without a provider default has no clock when fallback is off"
+    );
+    project_cache_clocks(
+        &mut snapshot,
+        &cache,
+        &toml::from_str("[prompt_cache_ttl]\nfallback = '1h'").unwrap(),
+        &runtime,
+    );
+    let clock = |id: &str| {
+        snapshot
+            .rows()
+            .find(|row| row.id == id)
+            .and_then(|row| row.as_agent())
+            .unwrap_or_else(|| panic!("{id} has a card"))
+            .cache
+    };
+    assert_eq!(
+        clock("unknown-1"),
         Some(CacheClock {
             ceiling_secs: 3600,
             last_request_at: Some(ended),
@@ -398,7 +422,27 @@ fn cache_clock_reads_the_provider_ttl_and_the_published_hold() {
             rewarm_cost_usd: None,
             recorded: false,
         }),
-        "a kind without a provider default uses the fallback"
+        "an explicit fallback supplies a clock for a kind without a provider default"
+    );
+    project_cache_clocks(
+        &mut snapshot,
+        &cache,
+        &toml::from_str("[prompt_cache_ttl]\nclaude = 'infinite'\nfallback = 'infinite'").unwrap(),
+        &runtime,
+    );
+    let clock = |id: &str| {
+        snapshot
+            .rows()
+            .find(|row| row.id == id)
+            .and_then(|row| row.as_agent())
+            .unwrap_or_else(|| panic!("{id} has a card"))
+            .cache
+    };
+    assert_eq!(clock("held-1"), None, "infinite stamps no card clock");
+    assert_eq!(
+        clock("unknown-1"),
+        None,
+        "infinite fallback stamps no card clock"
     );
 }
 
@@ -587,5 +631,10 @@ fn a_published_horizon_holds_only_an_agent_the_pings_can_maintain() {
         clocks("[prompt_cache_ttl]\nclaude = \"5m\"")[2],
         unheld(300),
         "a horizon published under an older floor stops holding"
+    );
+    assert_eq!(
+        clocks("[prompt_cache_ttl]\nclaude = \"infinite\"")[2],
+        None,
+        "an infinite lifetime stamps no card clock or hold"
     );
 }

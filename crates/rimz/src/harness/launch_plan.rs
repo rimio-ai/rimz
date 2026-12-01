@@ -820,6 +820,7 @@ fn idle_compact_covered(
                     .harness
                     .configured_lifetime(&request.kind, sign_in)
                     .ttl
+                    .span()
                     .is_some_and(|ttl| ttl > machine.harness.prompt_cache_margin)
             })
 }

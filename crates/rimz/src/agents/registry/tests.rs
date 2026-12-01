@@ -260,7 +260,7 @@ fn a_rimz_enforced_ceiling_under_the_window_is_the_compaction_point() {
 
 #[test]
 fn prompt_cache_lifetimes_are_provider_defaults() {
-    use crate::agents::context::SignIn;
+    use crate::agents::context::{PromptCacheLifetime, SignIn};
     use std::time::Duration;
     let sign_ins = [Some(SignIn::Subscription), Some(SignIn::ApiKey), None];
     let actual: Vec<_> = ["claude", "codex", "antigravity", "amp"]
@@ -272,21 +272,22 @@ fn prompt_cache_lifetimes_are_provider_defaults() {
     assert_eq!(
         actual,
         [
-            [Some(Some(Duration::from_secs(3600))); 3],
+            [Some(PromptCacheLifetime::For(Duration::from_secs(3600))); 3],
             [
-                Some(Some(Duration::from_secs(43200))),
-                Some(Some(Duration::from_secs(1800))),
-                Some(Some(Duration::from_secs(1800)))
+                Some(PromptCacheLifetime::For(Duration::from_secs(43200))),
+                Some(PromptCacheLifetime::For(Duration::from_secs(1800))),
+                Some(PromptCacheLifetime::For(Duration::from_secs(1800)))
             ],
-            [Some(None); 3],
+            [Some(PromptCacheLifetime::Off); 3],
             [None; 3],
         ]
     );
     for definition in all_definitions() {
-        for ttl in sign_ins
-            .into_iter()
-            .filter_map(|sign_in| definition.prompt_cache_ttl(sign_in).flatten())
-        {
+        for ttl in sign_ins.into_iter().filter_map(|sign_in| {
+            definition
+                .prompt_cache_ttl(sign_in)
+                .and_then(PromptCacheLifetime::span)
+        }) {
             assert!(
                 crate::config::HarnessConfig::default().prompt_cache_margin < ttl,
                 "{}: idle compaction needs a TTL above the cache margin",

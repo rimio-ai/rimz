@@ -8,8 +8,14 @@ fn keep_warm_lifetime_warnings_name_sign_in_and_static_scope() {
         ("codex", ""),
         ("warm", "agent: codex\nkeep-warm: 2h\ntools: []\n"),
         ("unknown", "agent: amp\nkeep-warm: 2h\n"),
+        ("pi", ""),
+        ("pi_warm", "agent: pi\nkeep-warm: 2h\n"),
     ] {
-        let body = if name == "unknown" { "" } else { "Base." };
+        let body = if matches!(name, "unknown" | "pi_warm") {
+            ""
+        } else {
+            "Base."
+        };
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
             format!("---\ndescription: Test\n{fields}---\n{body}"),
@@ -19,15 +25,29 @@ fn keep_warm_lifetime_warnings_name_sign_in_and_static_scope() {
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let actual: Vec<_> = [
-        ("", 0, "", false),
+        ("", 1, "no prompt-cache lifetime is known for amp", true),
+        ("[prompt_cache_ttl]\nfallback = '1h'", 0, "", false),
+        ("[prompt_cache_ttl]\nfallback = 'infinite'", 0, "", false),
         (
-            "[prompt_cache_ttl]\ncodex = { api-key = '5m' }",
+            "cache_keepalive_max = '30m'\n[prompt_cache_ttl]\ncodex = 'infinite'\nfallback = 'infinite'",
+            0,
+            "",
+            false,
+        ),
+        (
+            "[prompt_cache_ttl]\npi = 'off'\nfallback = '1h'",
+            1,
+            "pi's prompt-cache lifetime is off",
+            true,
+        ),
+        (
+            "[prompt_cache_ttl]\ncodex = { api-key = '5m' }\nfallback = '1h'",
             1,
             "codex api-key",
             true,
         ),
         (
-            "[prompt_cache_ttl]\ncodex = 'off'",
+            "[prompt_cache_ttl]\ncodex = 'off'\nfallback = '1h'",
             1,
             "prompt-cache lifetime is off",
             true,
@@ -38,8 +58,13 @@ fn keep_warm_lifetime_warnings_name_sign_in_and_static_scope() {
             "no prompt-cache lifetime is known for amp",
             true,
         ),
-        ("cache_keepalive = false", 2, "cache_keepalive", false),
-        ("cache_keepalive_max = '30m'", 2, "is capped", false),
+        ("cache_keepalive = false", 3, "cache_keepalive", false),
+        (
+            "cache_keepalive_max = '30m'\n[prompt_cache_ttl]\nfallback = '1h'",
+            3,
+            "is capped",
+            false,
+        ),
     ]
     .map(|(config, count, detail, judges_lifetime)| {
         let warnings = keep_warm_warnings(&loaded, &toml::from_str(config).unwrap());
@@ -54,7 +79,35 @@ fn keep_warm_lifetime_warnings_name_sign_in_and_static_scope() {
     })
     .into_iter()
     .collect();
-    assert_eq!(actual, [(true, true); 6]);
+    assert_eq!(actual, [(true, true); 10]);
+
+    // With no fallback set, a Pi keep-warm seat is judged as the one-hour cache its launch
+    // requests, while a kind that requests none is told its lifetime is unknown.
+    let messages = |config: &str, name: &str| -> Vec<String> {
+        keep_warm_warnings(&loaded, &toml::from_str(config).unwrap())
+            .into_iter()
+            .filter(|warning| warning.path.ends_with(format!("agents/{name}.md")))
+            .map(|warning| warning.message)
+            .collect()
+    };
+    for (config, pi_detail) in [
+        ("cache_keepalive_max = '30m'", "keep-warm 2h is capped"),
+        (
+            "keep_warm_min_ttl = '2h'",
+            "pi's prompt-cache lifetime 1h is below `harness.keep_warm_min_ttl` (2h)",
+        ),
+    ] {
+        let pi = messages(config, "pi_warm");
+        assert!(
+            pi.len() == 1 && pi[0].contains(pi_detail),
+            "{config}: {pi:?}"
+        );
+        let amp = messages(config, "unknown");
+        assert!(
+            amp.len() == 1 && amp[0].contains("no prompt-cache lifetime is known for amp"),
+            "{config}: {amp:?}"
+        );
+    }
 }
 
 #[test]
