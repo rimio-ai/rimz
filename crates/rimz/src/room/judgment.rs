@@ -193,6 +193,9 @@ fn judge_with_config_root(
     for (setting, message) in machine.accounts.label_warnings() {
         warn(setting, message);
     }
+    for (setting, message) in machine.accounts.capacity_warnings() {
+        warn(setting, message);
+    }
     for (setting, message) in machine.harness.auto_redeem.provider_warnings() {
         warn(setting, message);
     }

@@ -54,6 +54,9 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
     for (_, warning) in config.accounts.label_warnings() {
         writeln!(std::io::stderr().lock(), "rimz: warning: {warning}")?;
     }
+    for (_, warning) in config.accounts.capacity_warnings() {
+        writeln!(std::io::stderr().lock(), "rimz: warning: {warning}")?;
+    }
     let (standing, _) = match super::super::position_standing(globals, &config) {
         Ok(standing) => standing,
         Err(error) => {
@@ -211,6 +214,7 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
         &provider_spending,
         filter,
         &ReportContext {
+            now,
             day_cutoff_secs: now
                 .to_zoned_datetime(config.time_zone())
                 .start_of_day()
@@ -367,6 +371,7 @@ struct ProviderSpend {
 }
 
 struct ReportContext<'a> {
+    now: Timestamp,
     day_cutoff_secs: Option<u64>,
     config: &'a MachineConfig,
     installed: &'a BTreeSet<String>,
@@ -425,14 +430,20 @@ fn build_report(
             })
         })
     };
+    let time_zone = context.config.time_zone();
     let sized = reading.as_ref().and_then(|reading| {
-        let capacities = definition.plan_capacities.as_ref()?;
-        let plan = capacities.resolve(&reading.tier)?;
+        let resolved = rimz::agents::resolve_plan_capacity(
+            kind,
+            &reading.tier,
+            &context.config.accounts.capacity,
+            context.now,
+            &time_zone,
+        )?;
         Some((
-            plan.key,
+            resolved.key,
             PlanCapacityView {
-                units: plan.units,
-                unit: capacities.unit,
+                units: resolved.units,
+                unit: resolved.unit,
             },
         ))
     });

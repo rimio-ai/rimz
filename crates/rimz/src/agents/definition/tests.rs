@@ -169,11 +169,14 @@ fn plan_capacities_resolve_exact_raw_tiers_to_keys_and_units() {
         ("codex", "prolite", "pro_100", 1000),
         ("codex", "pro", "pro_200", 2000),
         ("codex", "promax", "pro_500", 5000),
+        ("antigravity", "Google AI Pro", "pro", 100),
+        ("antigravity", "Google AI Ultra", "ultra", 2000),
     ] {
-        let unit = if kind == "claude" {
-            "claude_pro_week_percent"
-        } else {
-            "chatgpt_plus_week_percent"
+        let unit = match kind {
+            "claude" => "claude_pro_week_percent",
+            "codex" => "chatgpt_plus_week_percent",
+            "antigravity" => "google_ai_pro_week_percent",
+            other => panic!("unexpected kind {other}"),
         };
         assert_eq!(
             resolve(kind, tier),
@@ -188,11 +191,106 @@ fn plan_capacities_resolve_exact_raw_tiers_to_keys_and_units() {
         ("claude", "Pro"),
         ("codex", "free"),
         ("codex", "business"),
+        ("antigravity", "ultra"),
+        ("antigravity", "google ai pro"),
+        ("antigravity", "Google AI Ultra (5x)"),
         ("copilot", "pro"),
         ("unregistered", "pro"),
     ] {
         assert_eq!(resolve(kind, tier), None, "{kind}: {tier}");
     }
+}
+
+#[test]
+fn resolve_plan_capacity_applies_active_override_and_expires_in_configured_timezone() {
+    use crate::agents::{PlanCapacitySource, ResolvedPlanCapacity, resolve_plan_capacity};
+
+    let accounts: crate::config::AccountsConfig = toml::from_str(
+        r#"
+        [capacity.codex]
+        team_standard = { units = 160, until = "2026-12-31" }
+        [capacity.antigravity]
+        ultra = { units = 500 }
+        "#,
+    )
+    .unwrap();
+    let la = jiff::tz::TimeZone::get("America/Los_Angeles").unwrap();
+    let tokyo = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
+    let date = "2026-12-31".parse::<jiff::civil::Date>().unwrap();
+
+    let la_end: jiff::Timestamp = "2027-01-01T07:59:59Z".parse().unwrap();
+    let la_past: jiff::Timestamp = "2027-01-01T08:00:00Z".parse().unwrap();
+    let tokyo_end: jiff::Timestamp = "2026-12-31T14:59:59Z".parse().unwrap();
+    let tokyo_past: jiff::Timestamp = "2026-12-31T15:00:00Z".parse().unwrap();
+
+    assert_eq!(
+        [
+            resolve_plan_capacity("codex", "team", &accounts.capacity, la_end, &la),
+            resolve_plan_capacity("codex", "team", &accounts.capacity, la_past, &la),
+            resolve_plan_capacity("codex", "team", &accounts.capacity, tokyo_end, &tokyo),
+            resolve_plan_capacity("codex", "team", &accounts.capacity, tokyo_past, &tokyo),
+            resolve_plan_capacity(
+                "antigravity",
+                "Google AI Ultra",
+                &accounts.capacity,
+                la_past,
+                &la
+            ),
+            resolve_plan_capacity(
+                "antigravity",
+                "Google AI Pro",
+                &accounts.capacity,
+                la_past,
+                &la
+            ),
+            resolve_plan_capacity("antigravity", "ultra", &accounts.capacity, la_past, &la),
+        ],
+        [
+            Some(ResolvedPlanCapacity {
+                key: "team_standard",
+                units: 160,
+                unit: "chatgpt_plus_week_percent",
+                source: PlanCapacitySource::Override,
+                until: Some(date),
+            }),
+            Some(ResolvedPlanCapacity {
+                key: "team_standard",
+                units: 100,
+                unit: "chatgpt_plus_week_percent",
+                source: PlanCapacitySource::Builtin,
+                until: None,
+            }),
+            Some(ResolvedPlanCapacity {
+                key: "team_standard",
+                units: 160,
+                unit: "chatgpt_plus_week_percent",
+                source: PlanCapacitySource::Override,
+                until: Some(date),
+            }),
+            Some(ResolvedPlanCapacity {
+                key: "team_standard",
+                units: 100,
+                unit: "chatgpt_plus_week_percent",
+                source: PlanCapacitySource::Builtin,
+                until: None,
+            }),
+            Some(ResolvedPlanCapacity {
+                key: "ultra",
+                units: 500,
+                unit: "google_ai_pro_week_percent",
+                source: PlanCapacitySource::Override,
+                until: None,
+            }),
+            Some(ResolvedPlanCapacity {
+                key: "pro",
+                units: 100,
+                unit: "google_ai_pro_week_percent",
+                source: PlanCapacitySource::Builtin,
+                until: None,
+            }),
+            None,
+        ]
+    );
 }
 
 #[test]

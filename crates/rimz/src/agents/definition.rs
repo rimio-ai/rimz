@@ -1460,9 +1460,64 @@ pub struct PlanCapacity {
 
 impl PlanCapacities {
     /// The plan an exact raw tier names; `None` for a tier no plan lists.
-    pub fn resolve(&self, tier: &str) -> Option<&PlanCapacity> {
+    pub(crate) fn resolve(&self, tier: &str) -> Option<&PlanCapacity> {
         self.plans.iter().find(|plan| plan.tiers.contains(&tier))
     }
+
+    /// Whether `key` is a plan key declared in this provider's capacity table.
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.plans.iter().any(|plan| plan.key == key)
+    }
+}
+
+/// Whether a resolved weekly capacity came from the adapter's built-in table
+/// or an active `[accounts.capacity.<kind>]` machine-config override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanCapacitySource {
+    Builtin,
+    Override,
+}
+
+/// Effective weekly plan capacity resolved from the adapter table and any
+/// active machine-config override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedPlanCapacity {
+    pub key: &'static str,
+    pub units: u32,
+    pub unit: &'static str,
+    pub source: PlanCapacitySource,
+    pub until: Option<jiff::civil::Date>,
+}
+
+/// Resolve `tier` for provider `kind` against its built-in capacity table and
+/// any active machine-config override in `overrides` at `now` in `time_zone`.
+///
+/// An override stays active through the end of its `until` calendar day in
+/// `time_zone`. Returns `None` when `kind` has no capacity table or does not
+/// list `tier`.
+pub fn resolve_plan_capacity(
+    kind: &str,
+    tier: &str,
+    overrides: &crate::config::AccountCapacityOverrides,
+    now: jiff::Timestamp,
+    time_zone: &jiff::tz::TimeZone,
+) -> Option<ResolvedPlanCapacity> {
+    let capacities = crate::agents::spec_by_kind(kind)?
+        .plan_capacities
+        .as_ref()?;
+    let builtin = capacities.resolve(tier)?;
+    let (units, source, until) = match overrides.active_for(kind, builtin.key, now, time_zone) {
+        Some(entry) => (entry.units, PlanCapacitySource::Override, entry.until),
+        None => (builtin.units, PlanCapacitySource::Builtin, None),
+    };
+    Some(ResolvedPlanCapacity {
+        key: builtin.key,
+        units,
+        unit: capacities.unit,
+        source,
+        until,
+    })
 }
 
 /// The agent's tool vocabulary, classified for lifecycle and native blocking prompts.

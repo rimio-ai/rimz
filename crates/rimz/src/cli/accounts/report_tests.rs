@@ -23,6 +23,7 @@ fn account_label_titles_use_the_theme_with_or_without_a_panel() {
             panel,
             &ProviderSpendingCache::default(),
             &ReportContext {
+                now: Timestamp::UNIX_EPOCH,
                 day_cutoff_secs: None,
                 config: &config,
                 installed: &BTreeSet::new(),
@@ -189,6 +190,7 @@ fn assemble_reports(
         spending,
         filter,
         &ReportContext {
+            now: Timestamp::UNIX_EPOCH,
             day_cutoff_secs: None,
             config: &MachineConfig::default(),
             installed: &rimz::agents::known_kinds().map(str::to_owned).collect(),
@@ -279,6 +281,7 @@ fn unlimited_credits_render_in_overview_and_detail() {
 fn plan_label_key_and_capacity_come_from_one_reading() {
     let config = MachineConfig::default();
     let context = ReportContext {
+        now: Timestamp::UNIX_EPOCH,
         day_cutoff_secs: None,
         config: &config,
         installed: &BTreeSet::new(),
@@ -453,6 +456,7 @@ fn undecided_report_keeps_unknown_metering_with_or_without_a_panel() {
     panel.plan = None;
     let config = MachineConfig::default();
     let context = ReportContext {
+        now: Timestamp::UNIX_EPOCH,
         day_cutoff_secs: None,
         config: &config,
         installed: &BTreeSet::new(),
@@ -556,6 +560,7 @@ fn lapsed_provider_report_does_not_restore_the_cached_plan() {
         Some(&provider),
         &ProviderSpendingCache::default(),
         &ReportContext {
+            now: Timestamp::UNIX_EPOCH,
             day_cutoff_secs: None,
             config: &config,
             installed: &BTreeSet::new(),
@@ -2150,6 +2155,7 @@ fn local_day_spend_uses_the_configured_timezone_and_agents_use_login_not_pool() 
     };
     let agents = BTreeMap::from([(key, idle(3)), ("claude@work".parse().unwrap(), idle(7))]);
     let context = ReportContext {
+        now,
         day_cutoff_secs: now
             .to_zoned_datetime(config.time_zone())
             .start_of_day()
@@ -2215,6 +2221,7 @@ fn absent_binary_is_hidden_unless_all_lists_its_login_state() {
     let installed = BTreeSet::new();
     let config = MachineConfig::default();
     let context = ReportContext {
+        now,
         day_cutoff_secs: None,
         config: &config,
         installed: &installed,
@@ -2871,6 +2878,7 @@ fn report_rows_show_the_panel_plan_and_windows_for_every_adapter() {
             panels.iter().find(|panel| panel.kind == kind),
             &ProviderSpendingCache::default(),
             &ReportContext {
+                now: Timestamp::UNIX_EPOCH,
                 day_cutoff_secs: None,
                 config: &config,
                 installed: &BTreeSet::new(),

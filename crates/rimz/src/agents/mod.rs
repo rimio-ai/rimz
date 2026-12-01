@@ -103,8 +103,8 @@ pub use credits::{
 };
 pub use definition::{
     AgentDefinition, AgentSpec, CapabilityLevel, ConcernCoverage, HookCoverage, IntegrationConcern,
-    LocalSessionDiscovery, MessageKeys, PermissionMode, SamePaneSessionPolicy, Toggle,
-    UserCapability, Variant,
+    LocalSessionDiscovery, MessageKeys, PermissionMode, PlanCapacitySource, ResolvedPlanCapacity,
+    SamePaneSessionPolicy, Toggle, UserCapability, Variant, resolve_plan_capacity,
 };
 use definition::{
     CodeModeSwitch, CompactCommand, CompactInstruction, FastSwitch, LaunchPermissionArgs,

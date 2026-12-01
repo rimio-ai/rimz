@@ -238,6 +238,35 @@ impl ConfigEditor {
             _ => &doc_key[..doc_key.len() - 1],
         };
         convert_inline_tables(&mut doc, containers)?;
+        if let [root, capacity, kind, plan_key, field] = path.as_slice()
+            && root == "accounts"
+            && capacity == "capacity"
+            && field == "units"
+            && let Some(entry) = item_at(&doc, &doc_key[..4]).and_then(Item::as_table_like)
+        {
+            if entry.len() == 1 && entry.contains_key("units") {
+                let parent_doc_key = doc_key[..4].to_vec();
+                convert_inline_tables(&mut doc, &parent_doc_key)?;
+                remove_keeping_comments(&mut doc, &parent_doc_key)?;
+                let edited = doc.to_string();
+                MachineConfig::parse_text_for_edit(file.path(), &edited, self.files.agents_home())
+                    .map_err(|source| ConfigEditErr::UnsetInvalid {
+                        key: key.clone(),
+                        message: source.validation_message(),
+                    })?;
+                write(file.path(), edited.as_bytes())?;
+                return Ok(format!(
+                    "unset {key}  (was {}; no default)",
+                    receipt_value(previous)
+                ));
+            }
+            return Err(ConfigEditErr::UnsetInvalid {
+                key,
+                message: format!(
+                    "`accounts.capacity.{kind}.{plan_key}` requires `units`; unset `accounts.capacity.{kind}.{plan_key}` to remove the override"
+                ),
+            });
+        }
         let mut whole_entries = Vec::new();
         if let Some(item) = item_at(&doc, &doc_key) {
             collect_whole_entries(item, &path, &doc_key, &mut whole_entries);
@@ -561,7 +590,12 @@ fn apply_logical_key(
     set_document_value(doc, &document_key_for_set(logical), value)?;
     reject_if_ignored(path, logical, &document_key_for_set(logical), doc)?;
     match MachineConfig::parse_text_for_edit(path, &doc.to_string(), agents_home) {
-        Ok(_) => Ok(()),
+        Ok(parsed) => {
+            if let Some(message) = matching_capacity_error(&parsed.accounts.capacity, logical) {
+                return Err(ConfigEditErr::InvalidValue(message.to_owned()));
+            }
+            Ok(())
+        }
         Err(source) => match MachineConfig::parse_text_for_edit(path, &pre_image, agents_home) {
             Ok(_) => Err(ConfigEditErr::Validate {
                 key: logical.join("."),
@@ -574,6 +608,29 @@ fn apply_logical_key(
             }),
         },
     }
+}
+
+fn matching_capacity_error<'a>(
+    capacity: &'a super::AccountCapacityOverrides,
+    logical: &[String],
+) -> Option<&'a str> {
+    let target = match logical {
+        [root, cap, kind, plan_key, ..] if root == "accounts" && cap == "capacity" => {
+            format!("accounts.capacity.{kind}.{plan_key}")
+        }
+        _ => logical.join("."),
+    };
+    capacity
+        .invalid()
+        .iter()
+        .find(|(warn_key, _)| dotted_prefix_overlaps(warn_key, &target))
+        .map(|(_, message)| message.as_str())
+}
+
+fn dotted_prefix_overlaps(a: &str, b: &str) -> bool {
+    a == b
+        || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('.'))
+        || b.strip_prefix(a).is_some_and(|rest| rest.starts_with('.'))
 }
 
 fn read_existing(path: &Path) -> Result<Option<String>> {
@@ -903,7 +960,8 @@ fn to_logical(kind: MachineConfigFileKind, doc_path: &[String]) -> Vec<String> {
     }
 }
 
-/// Context-meter bands and LSP servers have several required fields, so no individual leaf validates alone.
+/// Context-meter bands, LSP servers, and account capacity overrides have
+/// required fields that validate together.
 fn is_whole_struct_table(path: &[String]) -> bool {
     matches!(
         path,
@@ -913,6 +971,7 @@ fn is_whole_struct_table(path: &[String]) -> bool {
                 && meter == "context_meter"
                 && CONTEXT_METER_BANDS.contains(&band.as_str())
     ) || matches!(path, [root, servers, _] if root == "lsp" && servers == "servers")
+        || matches!(path, [root, capacity, _, _] if root == "accounts" && capacity == "capacity")
 }
 
 /// An empty `[accounts.<kind>.<name>]` declares the account at its default home, so the table itself is the setting.
@@ -1613,6 +1672,20 @@ fn reject_reserved_set_key(path: &[String], core_path: &Path) -> Result<()> {
             core_path.display()
         )));
     }
+    if let [root, capacity, kind, plan_key, rest @ ..] = path
+        && root == "accounts"
+        && capacity == "capacity"
+    {
+        super::AccountCapacityOverrides::validate_entry_path(kind, plan_key)
+            .map_err(ConfigEditErr::InvalidKey)?;
+        if rest.len() > 1
+            || rest
+                .first()
+                .is_some_and(|field| !matches!(field.as_str(), "units" | "until"))
+        {
+            return Err(ConfigEditErr::UnknownKey { key: joined });
+        }
+    }
     if is_context_meter_subfield(path) || is_disallowed_set_container(path) {
         return Err(ConfigEditErr::UnknownKey { key: joined });
     }
@@ -1689,6 +1762,7 @@ fn is_unknown_get_shape(path: &[String]) -> bool {
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "usage_limit_usd" && path.len() > 3)
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "budget" && path.len() > 3)
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "use" && path.len() > 3)
+        || is_invalid_capacity_get_shape(path)
         || matches!(path, [root, child, _, field] if root == "accounts" && is_named_account_kind(child) && !matches!(field.as_str(), "home" | "history" | "label" | "budget"))
         || matches!(path, [root, child, _, _, _, ..] if root == "accounts" && is_named_account_kind(child))
         || matches!(path, [root, child, _, ..] if root == "agents" && child == "commands" && path.len() > 3)
@@ -1755,6 +1829,7 @@ fn is_disallowed_set_container(path: &[String]) -> bool {
         || matches!(path, [root, child] if root == "accounts" && child == "use")
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "use" && path.len() > 3)
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "budget" && path.len() > 3)
+        || matches!(path, [root, child] | [root, child, _] if root == "accounts" && child == "capacity")
         || matches!(path, [root, child] if root == "agents" && matches!(child.as_str(), "profiles" | "teams" | "commands"))
         || matches!(path, [root, child, _, ..] if root == "agents" && child == "commands" && path.len() > 3)
         || matches!(path, [root, child, _] if root == "agents" && matches!(child.as_str(), "profiles" | "teams"))
@@ -1804,6 +1879,7 @@ fn parse_set_value(path: &[String], raw: &str) -> Value {
     if matches!(path, [root, profiles, _, field] if matches!(root.as_str(), "agents" | "subagents") && profiles == "profiles" && field == "auto-compact")
         || matches!(path, [root, child, _] if root == "accounts" && child == "use")
         || matches!(path, [root, kind, _, field] if root == "accounts" && is_named_account_kind(kind) && field == "label")
+        || matches!(path, [root, capacity, _, _, field] if root == "accounts" && capacity == "capacity" && field == "until")
         || matches!(path, [root, _, _] if root == "models")
         || is_harness_smart_compact_edit(path)
         || is_harness_auto_compact_edit(path)
@@ -2106,6 +2182,27 @@ fn is_daily_budget_edit(path: &[String]) -> bool {
 fn is_account_budget_edit(path: &[String]) -> bool {
     matches!(path, [root, child, _] if root == "accounts" && child == "budget")
         || matches!(path, [root, kind, _, field] if root == "accounts" && is_named_account_kind(kind) && field == "budget")
+}
+
+fn is_invalid_capacity_get_shape(path: &[String]) -> bool {
+    let [root, capacity, rest @ ..] = path else {
+        return false;
+    };
+    if root != "accounts" || capacity != "capacity" {
+        return false;
+    }
+    match rest {
+        [] => false,
+        [kind] => super::AccountCapacityOverrides::capacities_for_kind(kind).is_err(),
+        [kind, plan_key] => {
+            super::AccountCapacityOverrides::validate_entry_path(kind, plan_key).is_err()
+        }
+        [kind, plan_key, field] => {
+            super::AccountCapacityOverrides::validate_entry_path(kind, plan_key).is_err()
+                || !matches!(field.as_str(), "units" | "until")
+        }
+        _ => true,
+    }
 }
 
 fn is_turn_budget_edit(path: &[String]) -> bool {

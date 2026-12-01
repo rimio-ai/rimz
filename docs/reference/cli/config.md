@@ -56,7 +56,7 @@ $ rimz config path
 
 ## Read a value
 
-`rimz config get` loads the effective config (the three files layered over built-in defaults, plus profiles and teams from `~/.rimz/`) and prints it. It reads strictly: a TOML error or an invalid value in `config.toml`, `theme.toml`, or `loop.toml` fails the command with that error instead of falling back to defaults. An unknown `scheme` or a malformed inline `[colors]` palette in `theme.toml` does not fail it: the value loads as written, and `rimz start` and `rimz doctor` report it. A broken Markdown definition does not fail it either; `rimz agents validate` names it.
+`rimz config get` loads the effective config (the three files layered over built-in defaults, plus profiles and teams from `~/.rimz/`) and prints it. It reads strictly: a TOML error or an invalid value in `config.toml`, `theme.toml`, or `loop.toml` fails the command with that error instead of falling back to defaults. An unknown `scheme` or a malformed inline `[colors]` palette in `theme.toml` does not fail it: the value loads as written, and `rimz start` and `rimz doctor` report it. An invalid `[accounts.capacity.<kind>]` entry does not fail it either: the entry is ignored as if absent, and room entry and `rimz accounts` warn. A broken Markdown definition does not fail it either; `rimz agents validate` names it.
 
 | Form | Prints |
 | --- | --- |
@@ -128,6 +128,7 @@ These keys always take a string: a value that parses as another TOML type is wri
 | `accounts.<kind>.<name>.budget` | an amount ending in `/day` or `/month`, overriding the kind cap; requires `history = "standalone"` |
 | `accounts.use.<kind>` | an account name or `default`; declaration is checked when a room resolves that provider's account for start or launch, not by `set`. Prefer [`rimz accounts use --global`](./accounts.md#use), which preflights a named account before selecting it. `accounts.use` itself and deeper paths are not settable. |
 | `accounts.<kind>.<name>.label` | a display-only string following the [account label rules](./accounts.md#kinds-names-and-homes). `set` validates it and declares the account when `<name>` is not yet declared, so check the name; clear with `rimz accounts add <kind> <name> --label ''`. |
+| `accounts.capacity.<kind>.<plan_key>.until` | an optional inclusive calendar date `YYYY-MM-DD` evaluated in the configured `timezone`; requires `units` on the same entry; see [accounts](../../guide/configuration.md#accounts) |
 | `harness.auto_redeem.min_gain`, `harness.auto_redeem.<kind>.min_gain` | a duration (`s`, `m`, `h`, `d`); default `72h`; see [auto-redeem](../../guide/configuration.md#auto-redeem) |
 | `gc.older_than` | a duration such as `8h` or `3d` (default `7d`) |
 | `gc.tmp_grace` | a positive duration (`s`, `m`, `h`, `d`); default `1d`, separate from owned-state retention |
@@ -147,6 +148,7 @@ These keys follow the general rule, and `set` checks their format:
 | `harness.cache_keepalive` | a boolean, default `true`; `false` disables all cache pings |
 | `harness.stall_nudge` | a boolean, default `true`; `false` disables automated stall interrupts (once per stalled turn at `agents.attention.stalled_after_secs`), silent-subagent parent notices (once per run, 60 seconds past `agents.attention.stalled_after_secs` for mid-turn silence and at the window for never-started or stopped-on-error children), and the [stalled-team nudge](../../guide/configuration.md#stalled-team-nudge) (one per stage visit once an unfinished stage stalls at `agents.attention.stage_stalled_after_secs`). |
 | `accounts.<kind>.<name>.history` | `shared` or `standalone`; `set` only declares the mode. For Claude, Codex, and Pi, or switching Antigravity to `shared`, `rimz accounts add <kind> <name>` or the next launch on the account reconciles the account home (linking or unlinking entries for Claude, Codex, and Pi, or setting non-login entries aside for shared Antigravity). Switching an Antigravity account from `shared` to `standalone` leaves the account home without `settings.json`, so launches refuse with `hooks missing` until `rimz accounts add antigravity <name>` installs hooks there. `get` reports `shared` as unset, since absent means shared. |
+| `accounts.capacity.<kind>.<plan_key>`, `accounts.capacity.<kind>.<plan_key>.units` | a weekly capacity override entry (`{ units = N }` with optional `until = "YYYY-MM-DD"`) or its positive integer `units` field, keyed by a provider with a built-in table and one of its declared `plan_key` values; `accounts.capacity` and `accounts.capacity.<kind>` are not settable; see [accounts](../../guide/configuration.md#accounts) |
 | `harness.auto_redeem.level`, `harness.auto_redeem.<kind>.level` | `rescue` (default), `gain`, or `paced`; `paced` runs as `gain` for `claude`, and `harness.auto_redeem.claude.level = "paced"` warns; see [auto-redeem](../../guide/configuration.md#auto-redeem) |
 | `harness.auto_redeem.spend_order`, `harness.auto_redeem.<kind>.spend_order` | `credits_first` (default) or `resets_first`; paid credit before useful banked resets, or the reverse. Expiry rescue is independent of this order. |
 | `gc.tmp_floor_percent` | an integer from `0` to `100`; default `10` |
@@ -199,7 +201,7 @@ $ rimz config unset theme.selection_bg
 unset theme.selection_bg  (was "#2f3b63"; now the scheme default)
 ```
 
-A table key, such as `theme.display.highlight_steps`, clears every key under it, including those in its sub-tables, and keeps each `[table]` header and every comment. A table whose fields only validate together, a `theme.display.context_meter.<band>` or an `lsp.servers.<name>` entry, is removed whole, header included; comments above its header move to the next one. The receipt prints the old and default tables inline. The shorthands `theme` and `theme.glyphs` unset `theme.scheme` and `theme.glyphs.set`.
+A table key, such as `theme.display.highlight_steps`, clears every key under it, including those in its sub-tables, and keeps each `[table]` header and every comment. A table whose fields only validate together, a `theme.display.context_meter.<band>`, an `lsp.servers.<name>`, or an `accounts.capacity.<kind>.<plan_key>` entry, is removed whole, header included; comments above its header move to the next one. The receipt prints the old and default tables inline. The shorthands `theme` and `theme.glyphs` unset `theme.scheme` and `theme.glyphs.set`.
 
 It runs these steps, and stops without writing at the first one that fails:
 

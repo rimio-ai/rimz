@@ -4028,3 +4028,247 @@ fn setting_a_removed_trigger_on_a_task_is_refused_with_its_replacement() {
     }
     assert!(!dir.path().join("loop.toml").exists(), "nothing is written");
 }
+
+#[test]
+fn capacity_override_set_refuses_invalid_entries_and_round_trips_get_and_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    let files =
+        MachineConfigFiles::from_paths(dir.path().join("config.toml"), dir.path().join("agents"));
+    let editor = ConfigEditor::new(files);
+
+    for (key, value) in [
+        ("accounts.capacity", "{}"),
+        ("accounts.capacity.codex", "{}"),
+        ("accounts.capacity.nope.pro.units", "100"),
+        ("accounts.capacity.agy.ultra.units", "500"),
+        ("accounts.capacity.agy.ultra", "{ units = 500 }"),
+        ("accounts.capacity.copilot.pro.units", "100"),
+        (
+            "accounts",
+            "{ capacity = { codex = { plus = { units = 0 } } } }",
+        ),
+        (
+            "accounts",
+            "{ capacity = { agy = { ultra = { units = 500 } } } }",
+        ),
+        ("accounts.capacity.codex.bogus.units", "100"),
+        ("accounts.capacity.codex.team_standard", "160"),
+        (
+            "accounts.capacity.codex.team_standard",
+            "{ until = \"2026-12-31\" }",
+        ),
+        ("accounts.capacity.codex.team_standard", "{ units = 0 }"),
+        (
+            "accounts.capacity.codex.team_standard",
+            "{ units = 160, extra = true }",
+        ),
+        (
+            "accounts.capacity.codex.team_standard",
+            "{ units = 160, until = 2026-12-31T00:00:00Z }",
+        ),
+        ("accounts.capacity.codex.team_standard.units", "0"),
+        ("accounts.capacity.codex.team_standard.units", "-5"),
+        ("accounts.capacity.codex.team_standard.units", "\"160\""),
+        ("accounts.capacity.codex.team_standard.until", "2026-12-31"),
+        (
+            "accounts.capacity.codex.team_standard.until",
+            "2026-12-31T00:00:00Z",
+        ),
+        ("accounts.capacity.codex.team_standard.extra", "1"),
+    ] {
+        let refusal = editor
+            .set(key, value)
+            .expect_err(&format!("expected refusal for {key} = {value}"))
+            .to_string();
+        assert!(
+            !refusal.contains("entry ignored"),
+            "a refused write is not an ignored entry: {refusal}"
+        );
+    }
+
+    editor
+        .set("accounts.capacity.codex.team_standard.units", "160")
+        .unwrap();
+    assert!(
+        editor
+            .set("accounts.capacity.codex.team_standard.until", "2026-02-30")
+            .is_err()
+    );
+    assert!(
+        editor
+            .set(
+                "accounts.capacity.codex.team_standard.until",
+                "2026-12-31T00:00:00Z"
+            )
+            .is_err()
+    );
+    editor
+        .set("accounts.capacity.codex.team_standard.until", "2026-12-31")
+        .unwrap();
+
+    assert_eq!(
+        editor
+            .get(Some("accounts.capacity.codex.team_standard.units"))
+            .unwrap()
+            .as_integer(),
+        Some(160)
+    );
+    assert_eq!(
+        editor
+            .get(Some("accounts.capacity.codex.team_standard.until"))
+            .unwrap()
+            .as_str(),
+        Some("2026-12-31")
+    );
+    let entry = editor
+        .get(Some("accounts.capacity.codex.team_standard"))
+        .unwrap();
+    assert_eq!(entry["units"].as_integer(), Some(160));
+    assert_eq!(entry["until"].as_str(), Some("2026-12-31"));
+
+    // Unsetting `units` while `until` stands refuses rather than leaving a broken entry.
+    assert!(
+        editor
+            .unset("accounts.capacity.codex.team_standard.units")
+            .is_err()
+    );
+    editor
+        .unset("accounts.capacity.codex.team_standard.until")
+        .unwrap();
+    assert!(matches!(
+        editor.get(Some("accounts.capacity.codex.team_standard.until")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+    assert_eq!(
+        editor
+            .get(Some("accounts.capacity.codex.team_standard.units"))
+            .unwrap()
+            .as_integer(),
+        Some(160)
+    );
+
+    // Unsetting `units` when it is the sole field removes the whole entry cleanly.
+    editor
+        .unset("accounts.capacity.codex.team_standard.units")
+        .unwrap();
+    assert!(matches!(
+        editor.get(Some("accounts.capacity.codex.team_standard")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+    let loaded =
+        MachineConfig::load_from(editor.files().core_path(), editor.files().agents_home()).unwrap();
+    assert!(loaded.accounts.capacity_warnings().is_empty());
+
+    // Setting a whole inline table (with bare TOML date) and unsetting whole entries
+    // and parent sections work cleanly.
+    editor
+        .set(
+            "accounts.capacity.antigravity.ultra",
+            "{ units = 500, until = 2026-12-31 }",
+        )
+        .unwrap();
+    assert_eq!(
+        editor
+            .get(Some("accounts.capacity.antigravity.ultra.units"))
+            .unwrap()
+            .as_integer(),
+        Some(500)
+    );
+    assert_eq!(
+        editor
+            .get(Some("accounts.capacity.antigravity.ultra.until"))
+            .unwrap()
+            .as_str(),
+        Some("2026-12-31")
+    );
+    editor.unset("accounts.capacity.antigravity.ultra").unwrap();
+    assert!(matches!(
+        editor.get(Some("accounts.capacity.antigravity.ultra")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+
+    editor
+        .set("accounts.capacity.antigravity.ultra.units", "500")
+        .unwrap();
+    editor
+        .set("accounts.capacity.codex.plus.units", "200")
+        .unwrap();
+    editor.unset("accounts.capacity.antigravity").unwrap();
+    assert!(matches!(
+        editor.get(Some("accounts.capacity.antigravity.ultra")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+    assert_eq!(
+        editor
+            .get(Some("accounts.capacity.codex.plus.units"))
+            .unwrap()
+            .as_integer(),
+        Some(200)
+    );
+    editor.unset("accounts.capacity").unwrap();
+    assert!(matches!(
+        editor.get(Some("accounts.capacity.codex.plus")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+
+    // Alias kind refusals name the canonical provider kind and `get` treats the alias as unknown.
+    let alias_err = editor
+        .set("accounts.capacity.agy.ultra.units", "500")
+        .expect_err("alias kind must be refused")
+        .to_string();
+    assert!(
+        alias_err.contains("antigravity"),
+        "expected alias refusal to name canonical `antigravity`: {alias_err}"
+    );
+    assert!(matches!(
+        editor.get(Some("accounts.capacity.agy.ultra.units")),
+        Err(ConfigEditErr::UnknownKey { .. })
+    ));
+
+    // `rimz setup` merge skips invalid capacity entries uniformly, whether the fault
+    // sits at the 3-segment kind path (unknown/alias) or the 4/5-segment entry/leaf path.
+    std::fs::write(
+        editor.files().core_path(),
+        r#"[accounts.capacity.bogus.plus]
+units = 100
+
+[accounts.capacity.agy.ultra]
+units = 500
+
+[accounts.capacity.codex.plus]
+units = 0
+
+[accounts.capacity.antigravity.ultra]
+units = 500
+"#,
+    )
+    .unwrap();
+    let report = editor.merge_defaults().unwrap();
+    let core = report
+        .files
+        .iter()
+        .find(|outcome| outcome.path == editor.files().core_path())
+        .expect("core merge outcome");
+    let skipped_keys: Vec<_> = core.skipped.iter().map(|s| s.key.as_str()).collect();
+    for expected in [
+        "accounts.capacity.bogus.plus",
+        "accounts.capacity.agy.ultra",
+        "accounts.capacity.codex.plus",
+    ] {
+        assert!(
+            skipped_keys.contains(&expected),
+            "expected `{expected}` to be skipped in merge: {skipped_keys:?}"
+        );
+    }
+    let merged_text = std::fs::read_to_string(editor.files().core_path()).unwrap();
+    assert!(!merged_text.contains("bogus"), "{merged_text}");
+    assert!(!merged_text.contains("agy"), "{merged_text}");
+    assert!(merged_text.contains("500"), "{merged_text}");
+    assert_eq!(
+        editor
+            .get(Some("accounts.capacity.antigravity.ultra.units"))
+            .unwrap()
+            .as_integer(),
+        Some(500)
+    );
+}

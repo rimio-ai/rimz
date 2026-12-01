@@ -176,6 +176,47 @@ fn template_lists_optional_sidebar_theme_slots() {
 }
 
 #[test]
+fn template_lists_capacity_override_examples() {
+    let template = Kind::Core.template();
+    for line in [
+        "## [accounts.capacity.codex]",
+        "## team_standard = { units = 160, until = \"2026-12-31\" }",
+        "## [accounts.capacity.antigravity]",
+        "## ultra = { units = 500 }",
+    ] {
+        assert!(template.contains(line), "template must list {line}");
+    }
+    let snippet: String = template
+        .lines()
+        .skip_while(|line| *line != "## [accounts.capacity.codex]")
+        .take(4)
+        .map(|line| line.strip_prefix("## ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, snippet).unwrap();
+    let loaded = MachineConfig::load_from(&path, &dir.path().join("agents")).unwrap();
+    assert!(loaded.accounts.capacity_warnings().is_empty());
+    let utc = jiff::tz::TimeZone::UTC;
+    let now: jiff::Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
+    assert!(
+        loaded
+            .accounts
+            .capacity
+            .active_for("codex", "team_standard", now, &utc)
+            .is_some()
+    );
+    assert!(
+        loaded
+            .accounts
+            .capacity
+            .active_for("antigravity", "ultra", now, &utc)
+            .is_some()
+    );
+}
+
+#[test]
 fn template_lists_every_animation_role() {
     let sections = template_optional_sections(Kind::Theme.template());
     let listed: Vec<&str> = sections

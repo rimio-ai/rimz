@@ -89,6 +89,15 @@
 ## [accounts.use]
 ## codex = "personal"
 
+# Observational weekly plan capacity overrides for `rimz accounts --json`.
+# Each key names a plan key from that provider's built-in table; `units` is a
+# positive integer replacing the built-in while active, and optional `until` is
+# an inclusive `YYYY-MM-DD` date in the configured timezone.
+## [accounts.capacity.codex]
+## team_standard = { units = 160, until = "2026-12-31" }
+## [accounts.capacity.antigravity]
+## ultra = { units = 500 }
+
 [notifications]
 # enabled = true
 # triggers = ["waiting", "failed"]

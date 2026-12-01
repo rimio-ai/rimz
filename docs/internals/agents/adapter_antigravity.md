@@ -310,7 +310,7 @@ The wrapper runs `RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source antigr
 | `model.effort`, else the display-name qualifier, else the `model.id` qualifier when the display name carries none | `effort`, trimmed and lowercased |
 | `(Thinking)` qualifier, from the display name, else from `model.id` when the display name carries no qualifier | `thinking_enabled` |
 | `version` | `agent_version` |
-| `plan_tier`, `email` | `account` plan and id, `metered: true` |
+| `plan_tier`, `email` | `account` plan and id, `metered: true`. Attested raw `plan_tier` values: `Google AI Ultra` (agy 1.5.x statusline capture), `ultra` (agy 1.1.2 fixture), and `Google AI Pro` (user-reported, not captured); the `agy` binary holds no tier vocabulary |
 | `context_window` size, percentages, `current_usage` (`null` before the first model turn) | `tokens`. `current_context_tokens` stays empty, so the gauge comes from the percentages and window size alone |
 | `quota`, its `gemini-` buckets only | `rate_limits`: `BestEffort` 5h and weekly windows stamped at `observed_at` ([Quota windows](#quota-windows)) |
 | `tool_confirmation_pending: true` | a `NativeWait` settle stamped at observation time |
