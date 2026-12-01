@@ -3,7 +3,7 @@
 pub mod admission;
 pub mod attach;
 pub mod broker;
-pub mod check;
+mod check;
 pub mod history;
 mod installed;
 pub mod invoke;

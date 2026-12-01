@@ -11,9 +11,9 @@ const LINE_SLACK: u32 = 3;
 
 mod fix;
 mod show;
-pub use show::show;
+pub(super) use show::show;
 
-pub fn run(
+pub(super) fn run(
     notes: &[PathBuf],
     dir: &Path,
     root: &Path,
@@ -439,7 +439,7 @@ enum Status {
 }
 
 #[derive(Debug, Serialize)]
-pub struct Report {
+pub(super) struct Report {
     notes: PathBuf,
     checkout: PathBuf,
     anchors: Vec<Verdict>,
@@ -485,11 +485,11 @@ impl Report {
         }
     }
 
-    pub fn exit_code(&self) -> i32 {
+    pub(super) fn exit_code(&self) -> i32 {
         if self.summary.failed == 0 { 0 } else { 7 }
     }
 
-    pub fn render(&self, json: bool) -> super::Result<String> {
+    pub(super) fn render(&self, json: bool) -> super::Result<String> {
         if json {
             return Ok(format!("{}\n", serde_json::to_string_pretty(self)?));
         }

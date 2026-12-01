@@ -137,7 +137,6 @@ reason = "One constructor selects the narrow Linux watcher without changing noti
 
 [[module]]
 path = "crates/rimz/src/lsp"
-# Anchor checks expose run, Report, and its exit-code and rendering methods;
 # Output::exit_code distinguishes not-found and ambiguous lookup outcomes;
 # the registry exposes attached editors, their open documents, and enclosing_checkout.
 # query::outcome_json (multi-target JSON) and query::ListOptions (list caps)
@@ -163,7 +162,7 @@ path = "crates/rimz/src/lsp"
 # so the MCP server can run them in-process.
 # invoke::Shown tells the MCP server which one-anchor show failed (+1).
 # QueryContext::revive_lost lets `rimz lsp status` take the query's revive step (+1).
-surface-budget = 121
+surface-budget = 115
 
 [[module]]
 path = "crates/rimz/src/agent_activity.rs"
@@ -12312,11 +12311,6 @@ reason = "Product outcome text and inline snapshots stay together in the domain 
 kind = "item"
 key = "lsp::query::outcome_json"
 reason = "Product JSON contract and its tests stay in the domain (pass 26a)."
-
-[[verdict]]
-kind = "item"
-key = "lsp::check::Report::render"
-reason = "Anchor report text and inline snapshots stay together in the domain (pass 26a)."
 
 [[verdict]]
 kind = "item"
