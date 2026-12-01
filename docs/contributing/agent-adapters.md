@@ -203,6 +203,8 @@ What a change to a shipped adapter also runs, pins, and checks. The [module cont
 
 A new file in an adapter directory gets a row in its adapter page's `## Files` table when the page has one.
 
+A change to an adapter's prompt-cache default (`ContextCapability::prompt_cache_ttl`) greps the kind as a quoted literal across `crates/rimz/tests` (`rg -n '"<kind>"' crates/rimz/tests`) and runs each integration test that names it: keepalive and idle-compaction fixtures such as `message::typing_hold` assume a lifetime per kind.
+
 A capture added to a protocol reference that contradicts a shape the adapter's internals page states as live-verified lands with the parser fix, or with a gap entry on that internals page naming the contradicted shape.
 
 ### Launch surface and routine verbs
