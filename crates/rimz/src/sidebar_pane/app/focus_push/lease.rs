@@ -54,6 +54,23 @@ struct ActiveJump {
     cancel: Option<Weak<std::sync::mpsc::Sender<PushPeer>>>,
     source: SidebarInstanceId,
     nonce: Option<crate::ids::FocusNonce>,
+    push_layout: bool,
+    owners: HashSet<SidebarInstanceId>,
+}
+
+impl ActiveJump {
+    fn holds_paint(
+        &self,
+        instance: &SidebarInstanceId,
+        nonce: Option<crate::ids::FocusNonce>,
+        now: Instant,
+    ) -> bool {
+        self.push_layout
+            && now < self.until
+            && &self.source != instance
+            && self.owners.contains(instance)
+            && (self.nonce.is_none() || self.nonce != nonce)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +155,8 @@ impl JumpHost {
         source: SidebarInstanceId,
         target: PaneId,
         clicked: Instant,
+        push_layout: bool,
+        owners: HashSet<SidebarInstanceId>,
     ) -> Arc<JumpLease> {
         let mut state = self.lock();
         // A host cannot process 2^64 clicks in its lifetime.
@@ -150,10 +169,21 @@ impl JumpHost {
             current: self.current.clone(),
         };
         self.current.store(stamp.sequence, Ordering::SeqCst);
-        if let Some(previous) = state.active.take() {
+        let displaced_owners = if let Some(mut previous) = state.active.take() {
             state.revoke_landing(previous.stamp.sequence);
+            let mut displaced = if previous.push_layout {
+                std::mem::take(&mut previous.owners)
+            } else {
+                HashSet::new()
+            };
+            if push_layout {
+                displaced.retain(|id| !owners.contains(id));
+            }
             Self::cancel(previous);
-        }
+            displaced
+        } else {
+            HashSet::new()
+        };
         for (_, push) in state.pushes.drain() {
             push.finish(PushVerdict::Superseded, Instant::now());
         }
@@ -164,8 +194,21 @@ impl JumpHost {
             cancel: None,
             source,
             nonce: None,
+            push_layout,
+            owners,
         });
         drop(state);
+        if !displaced_owners.is_empty() {
+            for peer in subscribers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .values()
+            {
+                if displaced_owners.contains(&peer.instance_id) {
+                    let _ = peer.wake.try_send(Wakeup::Tick);
+                }
+            }
+        }
         Arc::new(JumpLease {
             host: self.clone(),
             subscribers,
@@ -244,11 +287,23 @@ impl JumpHost {
         stamp.is_current().then(request)
     }
 
+    pub(super) fn record_nonce(&self, stamp: &LeaseStamp, nonce: crate::ids::FocusNonce) {
+        let mut state = self.lock();
+        if let Some(active) = state
+            .active
+            .as_mut()
+            .filter(|active| active.stamp == *stamp)
+        {
+            active.nonce = Some(nonce);
+        }
+    }
+
     pub(super) fn register_wait(
         &self,
         stamp: &LeaseStamp,
         ack: &super::PushAck,
         nonce: crate::ids::FocusNonce,
+        owners: HashSet<SidebarInstanceId>,
     ) {
         let mut state = self.lock();
         if let Some(active) = state
@@ -258,6 +313,7 @@ impl JumpHost {
         {
             active.cancel = Some(Arc::downgrade(&ack.0));
             active.nonce = Some(nonce);
+            active.owners = owners;
         }
     }
 
@@ -283,12 +339,34 @@ impl JumpHost {
         self.lock().pushes.remove(instance.as_str());
     }
 
-    pub(super) fn accepts(&self, nonce: Option<crate::ids::FocusNonce>, now: Instant) -> bool {
+    pub(super) fn paint_hold_until(
+        &self,
+        instance: &SidebarInstanceId,
+        nonce: Option<crate::ids::FocusNonce>,
+        now: Instant,
+    ) -> Option<Instant> {
+        self.lock()
+            .active
+            .as_ref()
+            .filter(|active| active.holds_paint(instance, nonce, now))
+            .map(|active| active.until)
+    }
+
+    pub(super) fn accepts(
+        &self,
+        instance: &SidebarInstanceId,
+        nonce: Option<crate::ids::FocusNonce>,
+        now: Instant,
+    ) -> bool {
+        self.paint_hold_until(instance, nonce, now).is_none()
+    }
+
+    pub(super) fn accepts_intent(&self, nonce: crate::ids::FocusNonce, now: Instant) -> bool {
         self.lock()
             .active
             .as_ref()
             .filter(|active| now < active.until)
-            .is_none_or(|active| active.nonce.is_some() && active.nonce == nonce)
+            .is_none_or(|active| active.nonce == Some(nonce))
     }
 
     /// Name `pane` the jump's landing from its send instant `sent`, while the jump is
@@ -322,14 +400,7 @@ impl JumpHost {
         if state
             .active
             .as_ref()
-            .filter(|active| now < active.until)
-            .is_some_and(|active| {
-                if active.nonce.is_none() {
-                    &active.source != source
-                } else {
-                    active.nonce != nonce
-                }
-            })
+            .is_some_and(|active| active.holds_paint(source, nonce, now))
         {
             return None;
         }
