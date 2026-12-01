@@ -38,7 +38,7 @@ A new gate task is documented in two places: the row of each composite that runs
 
 ### `externals`
 
-Both gates run, so one pass reports every signal. A vet exemption in `supply-chain/config.toml` names one exact version. A lockfile bump of an exempted crate therefore fails `vet` as an unvetted dependency until its `[[exemptions.<crate>]]` version moves to the new locked one.
+Both gates run, so one pass reports every signal. A vet exemption in `supply-chain/config.toml` names one exact version. A lockfile bump of an exempted crate therefore fails `vet` as an unvetted dependency until a delta audit in `supply-chain/audits.toml` certifies the step from the exempted version to the new locked one, or its `[[exemptions.<crate>]]` version moves to it.
 
 ### Past `gate`
 
