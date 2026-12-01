@@ -130,10 +130,18 @@ pub struct AgentsConfig {
     pub hibernate: HibernateConfig,
     #[serde(default)]
     pub subagents: SubagentsConfig,
+    /// Materialized agent profiles populated from Markdown definitions by
+    /// [`super::definitions::load`]. `#[serde(skip_deserializing)]` makes
+    /// [`super::MachineConfig`] TOML deserialization silently drop `[agents.profiles.*]` tables,
+    /// so in-memory unit tests should deserialize [`ProfilesConfig`] directly instead.
     #[serde(default, skip_deserializing)]
     pub profiles: ProfilesConfig,
     #[serde(default)]
     pub commands: CommandsConfig,
+    /// Materialized machine teams, seeded with the built-in teams and extended from Markdown
+    /// definitions by [`super::definitions::load`]. `#[serde(skip_deserializing)]` makes
+    /// [`super::MachineConfig`] TOML deserialization silently drop `[agents.teams.*]` tables, so
+    /// in-memory unit tests should construct or deserialize [`TeamsConfig`] directly instead.
     #[serde(default = "default_machine_teams", skip_deserializing)]
     pub teams: TeamsConfig,
 }
@@ -419,10 +427,15 @@ pub struct SubagentLingerErr {
     reason: String,
 }
 
-/// Top-level `[subagents]` profile configuration for child launch and reentry.
+/// Materialized machine subagent profiles for child launch and reentry, populated from Markdown
+/// definitions by [`super::definitions::load`] rather than `config.toml`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct SubagentProfilesConfig {
+    /// Materialized subagent profiles populated from Markdown definitions by
+    /// [`super::definitions::load`]. `#[serde(skip_deserializing)]` makes
+    /// [`super::MachineConfig`] TOML deserialization silently drop `[subagents.profiles.*]`
+    /// tables, so in-memory unit tests should deserialize [`ProfilesConfig`] directly instead.
     #[serde(default, skip_deserializing)]
     pub profiles: ProfilesConfig,
 }
