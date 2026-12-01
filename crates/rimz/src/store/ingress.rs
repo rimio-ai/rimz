@@ -262,7 +262,8 @@ fn read_valid_cursor(paths: &StatePaths) -> Result<Option<HookDrainCursor>, Even
     Ok(Some(cursor))
 }
 
-/// The frames past the applied cursor, read with no lock for a reader in another room's process.
+/// The frames past the applied cursor, read without taking the ingress lock (used by
+/// `harness::run::settle_stranded_park` so polling checks do not contend with feed appends).
 /// An append in flight is missed and a truncation racing the read can fail it, so a caller reads
 /// an error as frames pending.
 pub fn peek_pending(paths: &StatePaths) -> Result<Vec<HookIngress>, EventLogErr> {

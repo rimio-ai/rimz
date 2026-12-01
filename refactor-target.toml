@@ -4967,7 +4967,7 @@ path = "crates/rimz/src/store"
 # The open-runs listing serves harness::run's open team and peer run lookups (+1).
 # ingress::drain_lag and HookDrainLag carry the oldest unapplied hook frame to the sidebar fold (+2).
 # The hand-off compaction premise is judged by message::premise through the record.
-# ingress::peek_pending and Wait::answered_by_check let the limit census read rest lock-free (+2).
+# ingress::peek_pending lets harness::run::settle_stranded_park read pending hook frames lock-free.
 # Store::set_terminal_path saves the terminal PATH a user's room entry ran on, for hosted workflow children (+1).
 # AgentCard carries background scripts as CardScript labels, admitted at the view clock by shown_scripts (+1).
 # message::RetiredEnter keeps the retired "enter": true key that binaries through 0.4.3

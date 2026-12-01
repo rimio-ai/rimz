@@ -1739,6 +1739,311 @@ fn overdue_sent_wake_releases_a_clean_park_without_reconciliation_once_compactio
     assert_eq!(settled.parked_at, None);
 }
 
+fn parked_run_fixture(
+    with_overdue_sent_wake: bool,
+) -> (tempfile::TempDir, Store, RunRecord, Timestamp, Timestamp) {
+    use crate::store::message::{
+        DeliveryGate, HarnessNotice, MessageRecord, MessageSender, MessageStatus,
+    };
+
+    let (dir, paths, mut record) = setup();
+    let runtime =
+        crate::RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    record.status = RunStatus::Running;
+    record.agent_id = Some("session".into());
+    create(store.paths(), &record).unwrap();
+    let mut registered =
+        AgentLifecycleObservation::new(record.agent_id.clone(), LifecycleSignal::Registered);
+    registered.pane_id = Some(crate::ids::PaneId::from_parts(MuxName::Tmux, "%1"));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "park-test",
+            agent_kind: record.kind.clone(),
+            event_name: "test",
+            observation: &registered,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let agent = store
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|agent| Some(&agent.agent_id) == record.agent_id.as_ref())
+        .cloned()
+        .unwrap();
+    if !with_overdue_sent_wake {
+        let at = Timestamp::now();
+        record.parked_at = Some(at);
+        record.last_message = Some("answer".to_owned());
+        create(store.paths(), &record).unwrap();
+        return (dir, store, record, at, at);
+    }
+    let mut wake = MessageRecord::new(
+        record.workspace_id.clone(),
+        &agent,
+        "wake".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_sender(MessageSender::Harness {
+        notice: HarnessNotice::Wait,
+    });
+    wake.status = MessageStatus::Sent;
+    wake.last_sent_at = Some(wake.updated_at);
+    store.queue_message(&wake, "park-test").unwrap();
+    let ended = AgentLifecycleObservation::new(
+        record.agent_id.clone(),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    assert!(
+        settle_lifecycle(
+            &store,
+            &record.run_id,
+            crate::agents::definition_by_kind("claude").unwrap(),
+            &ended,
+            Some("answer".into()),
+            None,
+        )
+        .unwrap()
+        .is_none()
+    );
+    let parked = load(store.paths(), &record.run_id).unwrap();
+    let at = parked.parked_at.unwrap();
+    let sent_at = Timestamp::now() - wake.body.delivery_window() - Duration::from_secs(60);
+    wake.updated_at = sent_at;
+    wake.last_sent_at = Some(sent_at);
+    store.queue_message(&wake, "park-test").unwrap();
+    (dir, store, parked, at, sent_at)
+}
+
+#[test]
+fn pending_ingress_holds_stranded_park_for_same_kind_or_read_error_until_drained() {
+    use crate::disk::lock::SharedAppendLock;
+    use crate::store::ingress::{self, HookDrainCursor, HookIngress};
+
+    enum IngressCase {
+        Frame {
+            kind: &'static str,
+            event: &'static str,
+            before_wake: bool,
+            with_overdue_wake: bool,
+        },
+        UnreadableCursor,
+        UnreadableIngress,
+    }
+
+    let make_frame = |dir: &Path, kind: &str, event: &str, ts: Timestamp| HookIngress {
+        soft_compact_claim: None,
+        boot_id: None,
+        schema_version: "1".into(),
+        event_id: crate::ids::EventId::new(),
+        ts,
+        source: AgentKind::new_unchecked(kind),
+        event: Some(event.to_owned()),
+        payload: "{}".into(),
+        cwd: dir.to_path_buf(),
+        hook_pid: std::process::id(),
+        env: Default::default(),
+    };
+
+    let cases = [
+        (
+            "same_kind_compaction_start_before_wake",
+            IngressCase::Frame {
+                kind: "claude",
+                event: "PreCompact",
+                before_wake: true,
+                with_overdue_wake: true,
+            },
+            true,
+        ),
+        (
+            "same_kind_turn_start",
+            IngressCase::Frame {
+                kind: "claude",
+                event: "UserPromptSubmit",
+                before_wake: false,
+                with_overdue_wake: true,
+            },
+            true,
+        ),
+        (
+            "same_kind_tool_use",
+            IngressCase::Frame {
+                kind: "claude",
+                event: "PreToolUse",
+                before_wake: false,
+                with_overdue_wake: true,
+            },
+            true,
+        ),
+        (
+            "same_kind_without_wake",
+            IngressCase::Frame {
+                kind: "claude",
+                event: "UserPromptSubmit",
+                before_wake: false,
+                with_overdue_wake: false,
+            },
+            true,
+        ),
+        (
+            "other_kind_frame",
+            IngressCase::Frame {
+                kind: "codex",
+                event: "UserPromptSubmit",
+                before_wake: false,
+                with_overdue_wake: true,
+            },
+            false,
+        ),
+        ("unreadable_cursor", IngressCase::UnreadableCursor, true),
+        ("unreadable_ingress", IngressCase::UnreadableIngress, true),
+    ];
+
+    let mut actual_pending = Vec::new();
+    let mut expected_pending = Vec::new();
+    let mut actual_drained = Vec::new();
+    let mut expected_drained = Vec::new();
+
+    for (name, case, should_hold) in cases {
+        let with_overdue_wake = match &case {
+            IngressCase::Frame {
+                with_overdue_wake, ..
+            } => *with_overdue_wake,
+            IngressCase::UnreadableCursor | IngressCase::UnreadableIngress => true,
+        };
+        let (dir, store, parked, at, sent_at) = parked_run_fixture(with_overdue_wake);
+        let appended = match case {
+            IngressCase::Frame {
+                kind,
+                event,
+                before_wake,
+                ..
+            } => {
+                let ts = if before_wake {
+                    sent_at - Duration::from_secs(1)
+                } else {
+                    Timestamp::now()
+                };
+                let frame = make_frame(dir.path(), kind, event, ts);
+                let lock = SharedAppendLock::acquire(&store.paths().hook_ingress_lock).unwrap();
+                let end = ingress::append(store.paths(), &frame, &lock).unwrap();
+                drop(lock);
+                Some((end, frame.event_id))
+            }
+            IngressCase::UnreadableCursor => {
+                std::fs::create_dir_all(store.paths().hook_drain_cursor.parent().unwrap()).unwrap();
+                std::fs::write(&store.paths().hook_drain_cursor, b"not json").unwrap();
+                assert!(
+                    ingress::peek_pending(store.paths()).is_err(),
+                    "{name}: fixture must make peek_pending fail"
+                );
+                None
+            }
+            IngressCase::UnreadableIngress => {
+                std::fs::create_dir_all(store.paths().hook_ingress_log.parent().unwrap()).unwrap();
+                crate::disk::atomic::append_record_bytes(
+                    &store.paths().hook_ingress_log,
+                    b"2 deadbeef {}\n",
+                )
+                .unwrap();
+                // Follow the corrupt row with another provider's frame so only a read error holds.
+                let trailing =
+                    make_frame(dir.path(), "codex", "UserPromptSubmit", Timestamp::now());
+                let lock = SharedAppendLock::acquire(&store.paths().hook_ingress_lock).unwrap();
+                let _ = ingress::append(store.paths(), &trailing, &lock).unwrap();
+                drop(lock);
+                assert!(
+                    ingress::peek_pending(store.paths()).is_err(),
+                    "{name}: fixture must make peek_pending fail"
+                );
+                None
+            }
+        };
+
+        let first = settle_stranded_park(&store, &parked, None).unwrap();
+        let second = settle_stranded_park(&store, &parked, Some(at)).unwrap();
+        let after_pending = load(store.paths(), &parked.run_id).unwrap();
+        actual_pending.push((
+            name,
+            first,
+            second,
+            after_pending.status,
+            after_pending.parked_at,
+            after_pending.failure_tail,
+            after_pending.last_message,
+        ));
+        expected_pending.push(if should_hold {
+            (
+                name,
+                ParkCheck::Live,
+                ParkCheck::Live,
+                RunStatus::Running,
+                Some(at),
+                None,
+                Some("answer".to_owned()),
+            )
+        } else {
+            (
+                name,
+                ParkCheck::Stranded(at),
+                ParkCheck::Settled,
+                RunStatus::Failed,
+                None,
+                Some(STRANDED_PARK_REASON.to_owned()),
+                Some("answer".to_owned()),
+            )
+        });
+
+        if should_hold && let Some((end, event_id)) = appended {
+            let lock = WorkspaceLock::acquire(&store.paths().workspace_lock).unwrap();
+            ingress::write_cursor(
+                store.paths(),
+                &HookDrainCursor {
+                    applied: end,
+                    claimed: end,
+                    applied_event_id: Some(event_id.clone()),
+                    claimed_event_id: Some(event_id),
+                    ..Default::default()
+                },
+                &lock,
+            )
+            .unwrap();
+            drop(lock);
+            let after_first = settle_stranded_park(&store, &parked, None).unwrap();
+            let after_second = settle_stranded_park(&store, &parked, Some(at)).unwrap();
+            let settled = load(store.paths(), &parked.run_id).unwrap();
+            actual_drained.push((
+                name,
+                after_first,
+                after_second,
+                settled.status,
+                settled.parked_at,
+                settled.failure_tail,
+                settled.last_message,
+            ));
+            expected_drained.push((
+                name,
+                ParkCheck::Stranded(at),
+                ParkCheck::Settled,
+                RunStatus::Failed,
+                None,
+                Some(STRANDED_PARK_REASON.to_owned()),
+                Some("answer".to_owned()),
+            ));
+        }
+    }
+
+    assert_eq!(actual_pending, expected_pending);
+    assert_eq!(actual_drained, expected_drained);
+}
+
 #[test]
 fn compaction_without_a_wake_does_not_hold_a_stranded_park() {
     let (dir, paths, mut record) = setup();
