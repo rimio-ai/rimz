@@ -46,6 +46,7 @@ mod state;
 mod timing;
 mod tmux_watch;
 mod transcript_watch;
+mod view_effects;
 mod view_state;
 mod views;
 mod width_control;

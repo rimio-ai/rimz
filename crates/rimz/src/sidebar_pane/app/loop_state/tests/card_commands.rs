@@ -462,7 +462,7 @@ fn card_focus_confirmation_rejects_observations_before_request() {
     anchor.applied_at_ms = Some(requested_at_ms);
     crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
     let anchor = crate::mux::focus_anchor::load(&rig.runtime).unwrap();
-    let mut observed = FocusObservation::from_snapshot(&snapshot);
+    let mut observed = FocusObservation::from_snapshot(&snapshot, None);
     let confirmed = [input_at_ms + 10, requested_at_ms, requested_at_ms + 1].map(|stamp| {
         observed.panes_observed_at_ms = Some(stamp);
         let sample = focus_intent_confirmed_from(&observed, &EventStore::default(), &anchor, stamp);

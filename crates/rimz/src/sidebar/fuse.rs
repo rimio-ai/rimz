@@ -158,7 +158,7 @@ fn focus_intent_confirmed(
     now_ms: u64,
 ) -> bool {
     focus_intent_confirmed_from(
-        &FocusObservation::from_snapshot(pulled),
+        &FocusObservation::from_snapshot(pulled, None),
         events,
         intent,
         now_ms,

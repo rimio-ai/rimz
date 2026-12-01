@@ -96,6 +96,7 @@ pub(super) struct ViewContext {
     /// hold can outlive its source. The steady overlay-free path moves the pull
     /// directly into `current` and keeps only the compact projections below.
     pub(super) overlay_baseline: Option<SidebarSnapshot>,
+    pub(super) own_view_pane: Option<PaneId>,
     pub(super) last_focus_observation: FocusObservation,
     pub(super) observation: Option<Arc<observe::FrameSig>>,
     pub(super) fold_inputs: Option<Arc<FoldInputs>>,
@@ -126,10 +127,11 @@ pub(super) struct ViewContext {
 impl ViewContext {
     pub(super) fn new(current: SidebarSnapshot, now: Instant) -> Self {
         Self {
-            last_focus_observation: FocusObservation::from_snapshot(&current),
+            last_focus_observation: FocusObservation::from_snapshot(&current, None),
             current,
             anim_start: now,
             overlay_baseline: None,
+            own_view_pane: None,
             observation: None,
             fold_inputs: None,
             observed_anchor: None,
@@ -173,11 +175,23 @@ impl ViewContext {
         }
     }
 
-    pub(super) fn set_own_view(&mut self, own_view: Option<SidebarOwnView>) {
+    pub(super) fn set_own_view(&mut self, own_pane: &PaneId, own_view: Option<SidebarOwnView>) {
+        if self.current.own_view == own_view
+            && self.own_view_pane.as_ref() == Some(own_pane)
+            && self
+                .overlay_baseline
+                .as_ref()
+                .is_none_or(|baseline| baseline.own_view == own_view)
+        {
+            return;
+        }
+        self.own_view_pane = Some(own_pane.clone());
         if let Some(baseline) = &mut self.overlay_baseline {
             baseline.own_view = own_view.clone();
         }
         self.current.own_view = own_view;
+        let baseline = self.overlay_baseline.as_ref().unwrap_or(&self.current);
+        self.last_focus_observation = FocusObservation::from_snapshot(baseline, Some(own_pane));
     }
 
     pub(super) fn observe_focus_anchor(
@@ -228,6 +242,7 @@ impl ViewContext {
         &mut self,
         ui: &mut ViewState,
         anchor: Option<&FocusAnchor>,
+        frame: Option<&crate::sidebar::frame::PaneFrame>,
         events: &EventStore,
         now_ms: u64,
     ) -> (Option<FocusPresentation>, Option<FocusObservationOutcome>) {
@@ -284,9 +299,16 @@ impl ViewContext {
             if focus_intent_confirmed_from(&self.last_focus_observation, events, anchor, now_ms) {
                 FocusObservationOutcome::Confirmed
             } else {
+                let in_frame = frame.is_some_and(|frame| {
+                    frame
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.panes.iter().any(|pane| pane.pane_id == anchor.pane_id))
+                });
                 crate::mux::focus_anchor::observation_outcome_from(
                     anchor,
                     &self.last_focus_observation,
+                    in_frame,
                     now_ms,
                 )
             };
@@ -363,10 +385,23 @@ impl ViewContext {
     }
 
     pub(super) fn retire_anchor(&mut self, anchor: &FocusAnchor, retired: Instant) {
-        self.observed_anchor = Some((retired, None));
-        self.retired_anchor = Some((retired, anchor.issued_at_ms));
         if self.confirmed_focus_intent_ms == anchor.issued_at_ms {
             self.confirmed_focus_intent_ms = 0;
+        }
+        match &self.observed_anchor {
+            Some((_, Some(current))) if current.nonce != anchor.nonce => return,
+            Some((_, Some(_))) | None => {
+                self.observed_anchor = Some((retired, None));
+            }
+            // Already observed absent by a newer cut; avoid advancing the stamp
+            // past any newer `fold_inputs` sample not yet folded into this view.
+            Some((_, None)) => {}
+        }
+        if self
+            .retired_anchor
+            .is_none_or(|(_, previous)| anchor.issued_at_ms >= previous)
+        {
+            self.retired_anchor = Some((retired, anchor.issued_at_ms));
         }
     }
 

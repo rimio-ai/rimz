@@ -1828,6 +1828,11 @@ impl FetchHandle {
         }
     }
 
+    /// Clone the underlying request channel for off-loop post-write convergence wakes.
+    pub(super) fn sender(&self) -> Sender<FetchRequest> {
+        self.tx.clone()
+    }
+
     /// Send now; the worker merges it into its next cycle.
     pub(super) fn request(&mut self, request: FetchRequest) {
         if self.tx.send(request).is_ok() {

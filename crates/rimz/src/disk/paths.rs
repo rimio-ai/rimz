@@ -1393,6 +1393,12 @@ impl RuntimePaths {
         self.lock_path("focus-anchor.lock")
     }
 
+    /// Serializes cross-process mux `focus_pane` subprocess dispatches without
+    /// blocking `focus-anchor.lock` readers or clearers.
+    pub(crate) fn focus_dispatch_lock(&self) -> PathBuf {
+        self.lock_path("focus-dispatch.lock")
+    }
+
     /// Per-pane terminal-input observations and non-typing exclusions.
     pub(crate) fn typing_path(&self) -> PathBuf {
         self.lane_path("typing.json")

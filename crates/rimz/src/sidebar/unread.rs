@@ -142,8 +142,12 @@ impl UnreadEpisodes {
         update_episodes(runtime, |_| ((), true))
     }
 
-    pub(crate) fn was_absent_on_load(&self) -> bool {
+    fn was_absent_on_load(&self) -> bool {
         self.absent_on_load
+    }
+
+    pub(crate) fn episode_ms(&self, row_id: &str) -> Option<i64> {
+        self.episodes.get(row_id).copied()
     }
 
     fn persist(&mut self, runtime: &RuntimePaths) -> atomic::Result<()> {
@@ -352,6 +356,23 @@ pub fn mark_rows_unread(
 ) -> atomic::Result<Vec<OpenedUnread>> {
     update_episodes(runtime, |episodes| {
         let opened = open_manual(episodes, &ReadMarks::load(runtime), rows, now_ms);
+        let write = !opened.is_empty();
+        (opened, write)
+    })
+}
+
+pub(crate) fn mark_rows_unread_with_marks(
+    runtime: &RuntimePaths,
+    marks: &ReadMarks,
+    rows: &[SidebarRow],
+    now_ms: i64,
+) -> atomic::Result<Vec<OpenedUnread>> {
+    update_episodes(runtime, |episodes| {
+        let overlay = rows
+            .iter()
+            .filter_map(|row| Some((row.id.clone(), marks.cleared_at_ms(&row.id)?)));
+        let merged = ReadMarks::load(runtime).with_overlay(overlay);
+        let opened = open_manual(episodes, &merged, rows, now_ms);
         let write = !opened.is_empty();
         (opened, write)
     })

@@ -287,6 +287,7 @@ impl Column {
     }
 
     fn send(&mut self, scenario: &Scenario) {
+        self.state.pane.effects.flush();
         let mut snapshot = scenario.at(self.at);
         if matches!(self.surface, Surface::Text) {
             snapshot.theme.display.pixel = crate::config::PixelMode::Off;
@@ -309,9 +310,11 @@ impl Column {
         let frozen = self.state.inspect_view(|ui, _| ui.freeze.is_some());
         let (mut painted, mut deadline) =
             self.state.advance(&mut self.inbox, &mut self.terminal)?;
+        self.state.pane.effects.flush();
         if self.requests.try_iter().count() > 0 {
             self.send(scenario);
             let result = self.state.advance(&mut self.inbox, &mut self.terminal)?;
+            self.state.pane.effects.flush();
             painted |= result.0;
             deadline = result.1;
         }

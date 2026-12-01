@@ -1742,6 +1742,7 @@ fn a_hidden_fold_retires_its_anchor_in_scratch_after_a_shared_read() {
                 .is_none()
         );
     });
+    rig.flush_effects();
     assert!(crate::mux::focus_anchor::load(&rig.runtime).is_none());
     assert_eq!(
         rig.state
@@ -1751,6 +1752,51 @@ fn a_hidden_fold_retires_its_anchor_in_scratch_after_a_shared_read() {
     assert_eq!(
         rig.views.lock().retained(shared).unwrap().retired_anchor,
         None
+    );
+}
+
+#[test]
+fn focusing_sidebar_pane_survives_owner_and_hidden_tab_folds() {
+    let mut pair = super::scroll::SharedPanes::new(MuxName::Tmux);
+    pair.snapshot.pane_session_name = Some("rimz-test".to_owned());
+    pair.clock.advance(Duration::from_secs(10));
+    let runtime = pair.panes[0].runtime.clone();
+    pair.panes[1].runtime = runtime.clone();
+    pair.panes[1].state.pane.runtime = runtime.clone();
+    pair.sample(&[(1, 0)]);
+    for index in [0, 1] {
+        pair.panes[index].state.drain_snapshot(false);
+        pair.panes[index].flush_effects();
+    }
+
+    let target_sidebar = pair.panes[0].state.pane.config.own_pane.clone();
+    let now_ms = pair.clock.now_ms();
+    let anchor = requested_focus_anchor(target_sidebar.clone(), 42, now_ms, None);
+    crate::mux::focus_anchor::store(&runtime, &anchor).expect("store sidebar focus anchor");
+
+    // Both the watched tab-0 sidebar and the hidden Scratch tab-1 sidebar receive
+    // the FocusIntent broadcast and fold a snapshot while the anchor is `Requested`.
+    for index in [0, 1] {
+        pair.panes[index].event(SidebarEvent::FocusIntent {
+            pane_id: target_sidebar.clone(),
+            nonce: anchor.nonce,
+        });
+    }
+    pair.sample(&[(1, 0)]);
+    for index in [0, 1] {
+        pair.panes[index].state.drain_snapshot(false);
+        pair.panes[index].flush_effects();
+    }
+
+    assert_eq!(
+        crate::mux::focus_anchor::load(&runtime)
+            .as_ref()
+            .map(|loaded| (loaded.nonce, loaded.state)),
+        Some((
+            anchor.nonce,
+            crate::mux::focus_anchor::FocusIntentState::Requested
+        )),
+        "neither the owner sidebar nor a hidden Scratch sibling may invalidate an in-flight sidebar focus anchor"
     );
 }
 
@@ -1786,6 +1832,7 @@ fn a_shared_fold_retires_its_anchor_in_that_view() {
                 .is_none()
         );
     });
+    rig.flush_effects();
     assert!(crate::mux::focus_anchor::load(&rig.runtime).is_none());
     assert_eq!(
         rig.state
@@ -1830,6 +1877,7 @@ fn retiring_focus_intent_fences_a_sample_taken_after_the_fold_started() {
             })
             .is_none()
     );
+    rig.flush_effects();
     assert!(crate::mux::focus_anchor::load(&rig.runtime).is_none());
     rig.view().ctx().fold_inputs = Some(Arc::new(super::super::super::fetch::FoldInputs {
         sampled_at,
@@ -3222,5 +3270,412 @@ fn a_refused_card_focus_rolls_the_selection_back_with_the_refusal_notice() {
             "focus failed: {label}: no pane hosts the agent now"
         )),
         "{alert:?}"
+    );
+}
+
+#[test]
+fn finish_view_effects_never_blocks_on_focus_anchor_lock() {
+    let mut rig = Rig::new();
+    let first = zellij("terminal_1");
+    let target = zellij("terminal_2");
+    let snapshot = snapshot_with_focused_pane(&rig.ws, first);
+    rig.fold(snapshot.clone(), SnapshotSource::Produced);
+
+    let stamp = rig.state.pane.clock.now_ms();
+    let mut anchor = requested_focus_anchor(target.clone(), 0, stamp, None);
+    anchor.state = crate::mux::focus_anchor::FocusIntentState::Applied;
+    anchor.applied_at_ms = Some(stamp);
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+
+    let mut confirmed = snapshot;
+    confirmed.panes_observed_at_ms = Some(stamp);
+    confirmed.focused_pane = Some(target.clone());
+    confirmed.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: target,
+    }];
+    rig.send(FetchUpdate::Snapshot {
+        snapshot: Box::new(confirmed),
+        phase: FetchPhase::Final,
+        source: SnapshotSource::Produced,
+    });
+
+    let lock_path = rig.runtime.focus_anchor_lock();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel();
+    let lock_held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lock_held_bg = std::sync::Arc::clone(&lock_held);
+    let holder = std::thread::spawn(move || {
+        let _guard = crate::disk::lock::WorkspaceLock::acquire(&lock_path).unwrap();
+        lock_held_bg.store(true, std::sync::atomic::Ordering::Release);
+        locked_tx.send(()).unwrap();
+        let _ = unlock_rx.recv_timeout(Duration::from_millis(500));
+        lock_held_bg.store(false, std::sync::atomic::Ordering::Release);
+    });
+    locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let started = std::time::Instant::now();
+    rig.state.on_snapshot();
+    let elapsed = started.elapsed();
+    let still_locked = lock_held.load(std::sync::atomic::Ordering::Acquire);
+
+    let _ = unlock_tx.send(());
+    holder.join().unwrap();
+    rig.flush_effects();
+
+    assert!(
+        still_locked && elapsed < Duration::from_millis(200),
+        "finish_view_effects blocked on focus-anchor.lock for {elapsed:?} (still_locked={still_locked})"
+    );
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "background worker must clear the confirmed anchor once the lock releases"
+    );
+    assert_eq!(
+        rig.state
+            .inspect_view(|_, view| view.retired_anchor.map(|(_, at)| at)),
+        Some(anchor.issued_at_ms),
+        "retire_anchor must run on the render thread once clear_matching wins"
+    );
+}
+
+#[test]
+fn pending_read_mark_overlay_prevents_unread_flash_while_read_marks_lock_is_held() {
+    let mut rig = Rig::new();
+    let mut snapshot = agent_snapshot(&rig.ws);
+    {
+        let row = &mut std::sync::Arc::make_mut(
+            &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+        )[0];
+        row.unread = true;
+    }
+    rig.fold(snapshot.clone(), SnapshotSource::Produced);
+    assert!(rig.state.views.mirror().rows().next().unwrap().unread);
+
+    let lock_path = rig.runtime.read_marks_lock_path();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel();
+    let lock_held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lock_held_bg = std::sync::Arc::clone(&lock_held);
+    let holder = std::thread::spawn(move || {
+        let _guard = crate::disk::lock::WorkspaceLock::acquire(&lock_path).unwrap();
+        lock_held_bg.store(true, std::sync::atomic::Ordering::Release);
+        locked_tx.send(()).unwrap();
+        let _ = unlock_rx.recv_timeout(Duration::from_millis(500));
+        lock_held_bg.store(false, std::sync::atomic::Ordering::Release);
+    });
+    locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let started = std::time::Instant::now();
+    rig.state
+        .on_input(Wakeup::Key(KeyAction::MarkAllRead), &mut rig.terminal)
+        .unwrap();
+    let elapsed = started.elapsed();
+    let still_locked = lock_held.load(std::sync::atomic::Ordering::Acquire);
+
+    // While read-marks.lock is still held (disk marks.json not yet updated), an
+    // intervening fold with the pre-clear snapshot must not flash the row unread.
+    rig.send(FetchUpdate::Snapshot {
+        snapshot: Box::new(snapshot),
+        phase: FetchPhase::Final,
+        source: SnapshotSource::Produced,
+    });
+    rig.state.on_snapshot();
+    let unread_during_inflight = rig.state.views.mirror().rows().next().unwrap().unread;
+
+    let _ = unlock_tx.send(());
+    holder.join().unwrap();
+    rig.flush_effects();
+
+    assert!(
+        still_locked && elapsed < Duration::from_millis(200),
+        "apply_read_clear blocked on read-marks.lock for {elapsed:?} (still_locked={still_locked})"
+    );
+    assert!(
+        !unread_during_inflight,
+        "in-flight pending read-mark overlay must prevent an intervening fold from flashing unread"
+    );
+    assert!(
+        crate::sidebar::read_marks::ReadMarks::load(&rig.runtime)
+            .cleared_at_ms("agent-1")
+            .is_some(),
+        "background worker must persist the read mark once read-marks.lock releases"
+    );
+}
+
+#[test]
+fn late_focus_anchor_cleared_wakeup_does_not_hide_newer_folded_anchor() {
+    let mut rig = Rig::new();
+    let first = zellij("terminal_1");
+    let target_a = zellij("terminal_2");
+    let target_b = zellij("terminal_3");
+    let mut baseline = snapshot_with_panes(
+        &rig.ws,
+        vec![
+            pane("terminal_1", "tab_0"),
+            pane("terminal_2", "tab_0"),
+            pane("terminal_3", "tab_0"),
+        ],
+    );
+    baseline.pane_session_name = Some("rimz-test".to_owned());
+    baseline.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    baseline.focused_pane = Some(first.clone());
+    baseline.viewed_panes = vec![first.clone()];
+    baseline.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: first.clone(),
+    }];
+    rig.fold(baseline.clone(), SnapshotSource::Produced);
+
+    // 1. Anchor A confirms and queues its background clear, producing `Wakeup::FocusAnchorCleared`
+    //    in `rig.wake_rx` without delivering it to the loop yet.
+    let stamp = rig.state.pane.clock.now_ms();
+    let mut anchor_a = requested_focus_anchor(target_a.clone(), 0, stamp, None);
+    anchor_a.state = crate::mux::focus_anchor::FocusIntentState::Applied;
+    anchor_a.applied_at_ms = Some(stamp);
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor_a).unwrap();
+
+    let mut confirmed_a = baseline.clone();
+    confirmed_a.panes_observed_at_ms = Some(stamp);
+    confirmed_a.focused_pane = Some(target_a.clone());
+    confirmed_a.viewed_panes = vec![target_a.clone()];
+    confirmed_a.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: target_a,
+    }];
+    rig.send(FetchUpdate::Snapshot {
+        snapshot: Box::new(confirmed_a),
+        phase: FetchPhase::Final,
+        source: SnapshotSource::Produced,
+    });
+    rig.state.on_snapshot();
+    rig.state.pane.effects.flush();
+    let late_clear_a = rig
+        .wake_rx
+        .try_recv()
+        .expect("worker must emit FocusAnchorCleared for anchor A");
+    assert!(matches!(late_clear_a, Wakeup::FocusAnchorCleared { .. }));
+
+    // 2. Before A's FocusAnchorCleared wakeup runs, jump B is stored and folded into the same view.
+    let anchor_b = requested_focus_anchor(target_b.clone(), 0, stamp + 10, None);
+    let nonce_b = anchor_b.nonce;
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor_b).unwrap();
+    let inputs_b = Arc::new(super::super::super::fetch::FoldInputs {
+        sampled_at: rig.state.pane.clock.now(),
+        anchor: Some(anchor_b),
+        ..Default::default()
+    });
+    rig.send(FetchUpdate::Shared {
+        update: Box::new(FetchUpdate::Snapshot {
+            snapshot: Box::new(baseline.clone()),
+            phase: FetchPhase::Final,
+            source: SnapshotSource::Produced,
+        }),
+        context: Arc::new(super::super::super::fetch::FoldShared {
+            inputs: inputs_b.clone(),
+            ..Default::default()
+        }),
+    });
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.view().ctx().current.focused_pane,
+        Some(target_b.clone()),
+        "anchor B must be presented before A's late wakeup arrives"
+    );
+
+    // 3. A's late FocusAnchorCleared arrives now. A subsequent fold whose inputs were sampled
+    //    at or before the wakeup instant must still present B rather than fencing/hiding it.
+    rig.state
+        .on_wakeup(&mut rig.terminal, late_clear_a)
+        .unwrap();
+    assert_eq!(
+        rig.view()
+            .ctx()
+            .observed_anchor
+            .as_ref()
+            .and_then(|(_, anchor)| anchor.as_ref())
+            .map(|anchor| anchor.nonce),
+        Some(nonce_b),
+        "late FocusAnchorCleared for A must not overwrite newer observed_anchor B"
+    );
+    rig.send(FetchUpdate::Shared {
+        update: Box::new(FetchUpdate::Snapshot {
+            snapshot: Box::new(baseline),
+            phase: FetchPhase::Final,
+            source: SnapshotSource::Produced,
+        }),
+        context: Arc::new(super::super::super::fetch::FoldShared {
+            inputs: inputs_b,
+            ..Default::default()
+        }),
+    });
+    rig.state.on_snapshot();
+    assert_eq!(
+        rig.view().ctx().current.focused_pane,
+        Some(target_b.clone()),
+        "late FocusAnchorCleared for A must not fence or hide newer folded anchor B"
+    );
+    assert_eq!(
+        rig.view().ui().selected_pane,
+        Some(target_b),
+        "selection must remain on target B"
+    );
+}
+
+#[test]
+fn same_ms_read_then_unread_while_write_inflight_preserves_unread_episode() {
+    let clock = LoopClock::play(Timestamp::from_millisecond(5_000).unwrap());
+    let mut rig = Rig::with_clock(None, BodyLens::default(), None, clock);
+    let mut snapshot = agent_snapshot(&rig.ws);
+    {
+        let row = &mut std::sync::Arc::make_mut(
+            &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+        )[0];
+        row.last_activity = Timestamp::from_millisecond(4_000).unwrap();
+        row.unread = true;
+    }
+    let pane = snapshot.worktree_groups[0].rows[0]
+        .pane
+        .as_ref()
+        .unwrap()
+        .pane_id
+        .clone();
+    rig.fold(snapshot.clone(), SnapshotSource::Produced);
+    rig.view().ui().selected_pane = Some(pane);
+    rig.view().ui().selected_index = Some(0);
+    rig.paint(true);
+
+    // Hold read-marks.lock so the MarkRead write stays in-flight (pending overlay only).
+    let lock_path = rig.runtime.read_marks_lock_path();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guard = crate::disk::lock::WorkspaceLock::acquire(&lock_path).unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = unlock_rx.recv_timeout(Duration::from_secs(5));
+    });
+    locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // Mark read and immediately mark unread again at the exact same millisecond (5_000).
+    rig.state
+        .on_input(Wakeup::Key(KeyAction::MarkToggle), &mut rig.terminal)
+        .unwrap();
+    assert!(
+        !rig.state.views.mirror().rows().next().unwrap().unread,
+        "first toggle marks the row read locally"
+    );
+    rig.state
+        .on_input(Wakeup::Key(KeyAction::MarkToggle), &mut rig.terminal)
+        .unwrap();
+    assert!(
+        rig.state.views.mirror().rows().next().unwrap().unread,
+        "second toggle marks the row unread locally"
+    );
+
+    let _ = unlock_tx.send(());
+    holder.join().unwrap();
+    rig.flush_effects();
+
+    let marks = crate::sidebar::read_marks::ReadMarks::load(&rig.runtime);
+    let mut episodes = crate::sidebar::unread::UnreadEpisodes::load(&rig.runtime);
+    assert_eq!(marks.cleared_at_ms("agent-1"), Some(5_000));
+    let row = &snapshot.worktree_groups[0].rows[0];
+    assert!(
+        !episodes.remove_reached_for_row(row, 5_000),
+        "same-ms read then unread must open above the pending receipt at 5_000 so the unread episode survives"
+    );
+    assert!(
+        episodes.remove_reached_for_row(row, 5_001),
+        "episode must have opened at pending_receipt + 1 (5_001)"
+    );
+}
+
+#[test]
+fn pending_read_mark_does_not_suppress_newer_manual_unread_and_failed_write_skips_trace() {
+    let clock = LoopClock::play(Timestamp::from_millisecond(5_000).unwrap());
+    let mut rig = Rig::with_clock(None, BodyLens::default(), None, clock);
+    rig.state.pane.diag = crate::diag::DiagSink::under(
+        rig._dir.path().to_path_buf(),
+        rig.ws.clone(),
+        "rimz-test",
+        None,
+    );
+    let notify_trace = crate::StatePaths::class_path(
+        rig._dir.path(),
+        crate::disk::paths::Class::Audit,
+        "notify.log.jsonl",
+    );
+
+    let mut snapshot = agent_snapshot(&rig.ws);
+    {
+        let row = &mut std::sync::Arc::make_mut(
+            &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+        )[0];
+        row.last_activity = Timestamp::from_millisecond(4_000).unwrap();
+        row.unread = true;
+    }
+    let row_clone = snapshot.worktree_groups[0].rows[0].clone();
+    rig.fold(snapshot.clone(), SnapshotSource::Produced);
+
+    // Part 1: hold read-marks.lock, mark read at 5_000, then let another caller/CLI open
+    // a newer manual unread episode at 5_001 while the write is still pending.
+    let lock_path = rig.runtime.read_marks_lock_path();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (unlock_tx, unlock_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _guard = crate::disk::lock::WorkspaceLock::acquire(&lock_path).unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = unlock_rx.recv_timeout(Duration::from_secs(5));
+    });
+    locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    rig.state
+        .on_input(Wakeup::Key(KeyAction::MarkAllRead), &mut rig.terminal)
+        .unwrap();
+    crate::sidebar::unread::mark_rows_unread(&rig.runtime, std::slice::from_ref(&row_clone), 5_001)
+        .expect("external manual unread");
+
+    rig.send(FetchUpdate::Snapshot {
+        snapshot: Box::new(snapshot.clone()),
+        phase: FetchPhase::Final,
+        source: SnapshotSource::Produced,
+    });
+    rig.state.on_snapshot();
+    let unread_with_newer_episode = rig.state.views.mirror().rows().next().unwrap().unread;
+
+    let _ = unlock_tx.send(());
+    holder.join().unwrap();
+    rig.flush_effects();
+
+    assert!(
+        unread_with_newer_episode,
+        "pending read mark at 5_000 must not suppress a newer manual unread episode at 5_001"
+    );
+
+    // Part 2: when `write_read_marks` fails, no `unread_cleared` trace may be emitted,
+    // while the convergence refetch still fires so the row restores on the next fold.
+    let _ = std::fs::remove_file(&notify_trace);
+    while rig.next_request().is_some() {}
+    let lock_path = rig.runtime.read_marks_lock_path();
+    let _ = std::fs::remove_file(&lock_path);
+    std::fs::create_dir_all(&lock_path).expect("poison lock path with directory");
+
+    let mut fresh_unread = snapshot;
+    std::sync::Arc::make_mut(
+        &mut std::sync::Arc::make_mut(&mut fresh_unread.worktree_groups)[0].rows,
+    )[0]
+    .last_activity = Timestamp::from_millisecond(6_000).unwrap();
+    rig.state.pane.clock.advance(Duration::from_secs(2));
+    rig.fold(fresh_unread, SnapshotSource::Produced);
+    while rig.next_request().is_some() {}
+
+    rig.input(KeyAction::MarkAllRead);
+    assert!(
+        !notify_trace.exists(),
+        "a failed read-mark write must not emit an unread_cleared trace"
+    );
+    assert!(
+        rig.next_request().is_some(),
+        "a failed read-mark write must still request a convergence fold"
     );
 }

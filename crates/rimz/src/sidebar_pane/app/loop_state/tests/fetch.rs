@@ -1034,7 +1034,7 @@ fn seed_commits_before_delivery_and_keeps_the_final_correction() {
     );
     assert_eq!(
         rig.view().ctx().last_focus_observation.pane_ids,
-        vec![agent_pane]
+        std::collections::HashSet::from([agent_pane])
     );
     assert!(rig.view().ctx().last_focus_observation.presence_known);
     assert!(
