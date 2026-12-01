@@ -63,10 +63,12 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
         }
         Err(err) => return Err(err).context("checking idle-compaction eligibility"),
     }
-    // A freeze can race the snapshot; waking may also outlast the cache window. The decision is
-    // the session's, so a pane holding another session of its launch is no target either.
+    // A freeze or unload can race the snapshot; waking may also outlast the cache window.
+    // An unloaded seat stays untouched (skip without waking), while a swap-frozen seat thaws.
+    // The decision is the session's, so a pane holding another session of its launch is no
+    // target either.
     let mut notices = Vec::new();
-    let found = rimz::launcher::agent_pane::find(
+    let found = rimz::launcher::agent_pane::find_loaded(
         workspace,
         store,
         ctx.mux(),
@@ -75,10 +77,11 @@ pub fn run_idle_compact(request: IdleCompactRequest) -> Result<()> {
         &mut notices,
     );
     crate::cli::render::room::print_notices(notices)?;
-    let pane = found
-        .ok()
-        .filter(|pane| rimz::launcher::swap::held_by(pane, agent))
-        .context("idle-compaction target pane is no longer bound to the agent")?;
+    let pane = match found {
+        Ok(Some(pane)) if rimz::launcher::swap::held_by(&pane, agent) => pane,
+        Ok(None) => return Ok(()),
+        _ => bail!("idle-compaction target pane is no longer bound to the agent"),
+    };
     let snapshot = ctx
         .published_snapshot()
         .context("rereading idle-compaction delivery snapshot after wake")?;

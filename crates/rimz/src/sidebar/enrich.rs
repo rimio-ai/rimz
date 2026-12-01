@@ -800,7 +800,7 @@ fn enrich_core(
     // and the stall window all see the truer per-tool value rather than
     // the turn-grained event timestamp.
     if !snapshot.agents.is_empty() {
-        crate::harness::hibernate::project_hibernation(&mut snapshot, state);
+        crate::harness::hibernate::project_hibernation(&mut snapshot, state, runtime);
     }
     snapshot = enrich_agent_sidecars(snapshot, runtime, &Instant::now);
     if !snapshot.agents.is_empty() {

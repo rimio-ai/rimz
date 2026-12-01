@@ -132,6 +132,9 @@ pub(super) fn push_queued_message(
         deliver::DeliveryReport::Refused(deliver::DeliveryVerdict::TypingHeld { until }) => {
             Some(rimz::message::dispatch::ParkReason::TypingHeld { until: *until })
         }
+        deliver::DeliveryReport::Refused(deliver::DeliveryVerdict::ProviderStarting) => {
+            Some(rimz::message::dispatch::ParkReason::ProviderStarting)
+        }
         deliver::DeliveryReport::InterruptWithheld { cause, pressed } => {
             Some(rimz::message::dispatch::ParkReason::InterruptWithheld {
                 cause,

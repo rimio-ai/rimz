@@ -458,6 +458,75 @@ fn resumed_provider_parks_until_registration_or_the_window() {
 }
 
 #[test]
+fn dispatch_decision_holds_every_urgency_for_unloaded_agent() {
+    let mut unloaded = resident("session", "terminal_1");
+    unloaded.status = AgentStatus::Success;
+    unloaded.hibernation = Some(crate::agents::state::Hibernation {
+        frozen_at: now(),
+        step: 0,
+        reclaimed_bytes: 4096,
+        wake_error: None,
+        unloaded_at: Some(now()),
+    });
+    let pane = owner_pane("session", None);
+    let mut mode = PreparedMode {
+        resuming: false,
+        kind: DeliveryKind::Boundary,
+        draft: MessageDraft {
+            about_run: None,
+            premises: crate::store::message::Premise::NONE,
+            body: MessageBody::Prompt,
+            gate: DeliveryGate::Done,
+            sender: MessageSender::Human,
+            automated: false,
+            force: false,
+            auto_compact: None,
+            not_before: None,
+            after: Vec::new(),
+            when: Vec::new(),
+            reply_wanted: false,
+        },
+    };
+    let snapshot = snapshot_with_panes(vec![unloaded.clone()], vec![pane.clone()]);
+    let target = ResolvedTarget {
+        pane: Some(pane.clone()),
+        agent: Some(unloaded.clone()),
+    };
+    for kind in [
+        DeliveryKind::Boundary,
+        DeliveryKind::Steer,
+        DeliveryKind::Interrupt,
+    ] {
+        for force in [false, true] {
+            mode.kind = kind;
+            mode.draft.force = force;
+            assert_eq!(
+                dispatch_decision(&snapshot, &[], &target, &mode, now()),
+                DispatchDecision::Parked {
+                    reason: Some(ParkReason::ProviderStarting),
+                },
+                "unloaded receiver must park {kind:?} (force={force}) at ProviderStarting"
+            );
+        }
+    }
+
+    // Swap-frozen receiver stays Live so dispatch thaws and delivers without parking.
+    let mut swap = unloaded;
+    swap.hibernation.as_mut().unwrap().unloaded_at = None;
+    let swap_snapshot = snapshot_with_panes(vec![swap.clone()], vec![pane.clone()]);
+    let swap_target = ResolvedTarget {
+        pane: Some(pane),
+        agent: Some(swap),
+    };
+    mode.kind = DeliveryKind::Boundary;
+    mode.draft.force = false;
+    assert_eq!(
+        dispatch_decision(&swap_snapshot, &[], &swap_target, &mode, now()),
+        DispatchDecision::Live
+    );
+}
+
+#[test]
 fn queue_preflight_checks_the_target_account_home() {
     let temp = tempfile::tempdir().unwrap();
     let ambient = std::collections::BTreeMap::from([(
@@ -1026,5 +1095,47 @@ fn bare_kind_with_recorded_agent_loads_seat_smart_compact() {
     assert_eq!(
         line,
         Some(crate::store::message::AutoCompact::Tokens(80_000))
+    );
+}
+
+#[test]
+fn fallback_delivery_policy_preserves_original_urgency_and_force() {
+    let make = |kind: DeliveryKind, force: bool| PreparedMode {
+        kind,
+        resuming: false,
+        draft: MessageDraft {
+            about_run: None,
+            premises: crate::store::message::Premise::NONE,
+            body: MessageBody::Prompt,
+            gate: DeliveryGate::Done,
+            sender: MessageSender::Human,
+            automated: false,
+            force,
+            auto_compact: None,
+            not_before: None,
+            after: Vec::new(),
+            when: Vec::new(),
+            reply_wanted: false,
+        },
+    };
+    assert_eq!(
+        fallback_delivery_policy(&make(DeliveryKind::Boundary, false)),
+        deliver::DeliveryPolicy::Boundary
+    );
+    assert_eq!(
+        fallback_delivery_policy(&make(DeliveryKind::Steer, false)),
+        deliver::DeliveryPolicy::Steer { force: false }
+    );
+    assert_eq!(
+        fallback_delivery_policy(&make(DeliveryKind::Steer, true)),
+        deliver::DeliveryPolicy::Steer { force: true }
+    );
+    assert_eq!(
+        fallback_delivery_policy(&make(DeliveryKind::Interrupt, false)),
+        deliver::DeliveryPolicy::Interrupt { force: false }
+    );
+    assert_eq!(
+        fallback_delivery_policy(&make(DeliveryKind::Interrupt, true)),
+        deliver::DeliveryPolicy::Interrupt { force: true }
     );
 }

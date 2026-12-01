@@ -222,7 +222,13 @@ pub(super) fn send_batch_to_live_pane(
     batch: &[MessageRecord],
     send: &mut LiveSend,
 ) -> Result<Receipt> {
-    crate::harness::hibernate::wake_pane(store, &target.pane_id)?;
+    match crate::harness::hibernate::wake_pane(store, &target.pane_id)? {
+        crate::harness::hibernate::Woken::NotHibernating
+        | crate::harness::hibernate::Woken::Thawed { .. } => {}
+        crate::harness::hibernate::Woken::Resuming { .. } => {
+            return Ok(Receipt::Deferred(Deferral::ProviderStarting));
+        }
+    }
     let writer = PaneWriter::open(
         Some(store.runtime_paths()),
         &target.pane_id,
@@ -892,6 +898,18 @@ fn decide_now(
     if let Some(hold) = card_status.held_now(snapshot, agent, now) {
         return Ok(Decided::Stop(Receipt::Deferred(Deferral::ModelHeld(hold))));
     }
+    // No urgency, forced or unforced, types into an unloaded or resuming pane. `fresh` carries
+    // no hibernation projection, so check the pane's live unload state here under the pane lock.
+    if crate::harness::hibernate::pane_unload_state(
+        store.paths(),
+        store.runtime_paths(),
+        pane,
+        Some(agent),
+        now,
+    ) != crate::harness::hibernate::PaneUnloadState::None
+    {
+        return Ok(Decided::Stop(Receipt::Deferred(Deferral::ProviderStarting)));
+    }
     if !send.force && agent.is_awaiting_input() {
         return Ok(Decided::Stop(Receipt::SkippedWaiting(
             super::InputWait::for_agent(agent, now),
@@ -907,11 +925,9 @@ fn decide_now(
     // every unforced kind: typing into a provider that has not started one is what kills the
     // resume, and a command outranks the follow-up in FIFO. Only a kind whose resume reports that
     // start is held here; another keeps the boundary's timed hold.
-    let awaits_resume = head.awaits_resumed_provider();
-    let follow_up_held = awaits_resume && !send.force && agent.resumed_provider_unreported();
-    if (send.kind == DeliveryKind::Boundary || follow_up_held)
-        && super::provider_start_pending(agent, awaits_resume, now)
-    {
+    let awaits_resume =
+        head.awaits_resumed_provider() && (send.kind == DeliveryKind::Boundary || !send.force);
+    if super::provider_start_pending(agent, send.kind, awaits_resume, now) {
         return Ok(Decided::Stop(Receipt::Deferred(Deferral::ProviderStarting)));
     }
     Ok(Decided::Write {

@@ -59,6 +59,12 @@ fn queued_delivery(ctx: &ReactorCtx<'_>, event: &rimz::agents::LifecycleEvent) {
     if ctx.replaced {
         return;
     }
+    rimz::harness::hibernate::clear_unload_wake_pending_for_agent(
+        ctx.store.runtime_paths(),
+        &event.kind,
+        &event.agent_id,
+        event.at,
+    );
     spawn_queue_delivery_if_checkpoint(ctx.workspace, ctx.store, event, ctx.launch);
 }
 

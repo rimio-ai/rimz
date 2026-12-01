@@ -1998,7 +1998,7 @@ pub(super) enum HoldExit {
 )]
 pub(super) fn hold_loop_with(
     paths: &rimz::StatePaths,
-    _runtime: &rimz::RuntimePaths,
+    runtime: &rimz::RuntimePaths,
     pane: &rimz::ids::PaneId,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
@@ -2066,6 +2066,15 @@ pub(super) fn hold_loop_with(
             }
             if got_bytes {
                 rimz::harness::hibernate::clear_pane_closing(paths, pane);
+                let pid = std::process::id();
+                rimz::harness::hibernate::record_unload_wake_pending(
+                    runtime,
+                    pane,
+                    kind,
+                    agent_id,
+                    Some(pid),
+                    rimz::proc::process_start_token(pid),
+                );
                 let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
                 return Ok(HoldExit::Resume);
             }

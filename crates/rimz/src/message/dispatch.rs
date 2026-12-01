@@ -330,7 +330,18 @@ pub fn dispatch(
         Vec::new()
     };
     let selecting = !request.selected.is_empty();
-    let cached_snapshot = boundary.then(|| store.snapshot_cached()).transpose()?;
+    let cached_snapshot = boundary
+        .then(|| {
+            store.snapshot_cached().map(|mut snapshot| {
+                crate::harness::hibernate::project_hibernation(
+                    &mut snapshot,
+                    store.paths(),
+                    store.runtime_paths(),
+                );
+                snapshot
+            })
+        })
+        .transpose()?;
     // A selection resolves each address on its own, over the live read.
     let rollup_only = resuming
         || !selecting
@@ -1113,21 +1124,45 @@ fn dispatch_targets(
     let mut outcomes = Vec::with_capacity(targets.len());
     let mut compacted = Vec::new();
     for (target, decision) in targets.iter().zip(decisions) {
-        let decision = match (&decision, &target.pane) {
+        let bound = target.bound(state.snapshot);
+        let mut wake_after_park: Option<crate::ids::PaneId> = None;
+        let decision = match (decision, &target.pane) {
             (DispatchDecision::Live, Some(pane)) => {
                 // Read before the enqueue-and-claim: a receiver the lookup does not answer in
                 // its bound pane parks, as one with no pane does.
-                deliver::hosting_wait(
-                    state.workspace,
-                    state.store,
-                    pane,
-                    target.bound(state.snapshot),
-                )
-                .map_or(decision, |wait| DispatchDecision::Parked {
-                    reason: Some(ParkReason::from_verdict(wait)),
-                })
+                if let Some(wait) = deliver::hosting_wait(state.workspace, state.store, pane, bound)
+                {
+                    DispatchDecision::Parked {
+                        reason: Some(ParkReason::from_verdict(wait)),
+                    }
+                } else {
+                    DispatchDecision::Live
+                }
             }
-            _ => decision,
+            (
+                DispatchDecision::Parked {
+                    reason: Some(ParkReason::ProviderStarting),
+                },
+                Some(pane),
+            ) => {
+                if let Some(wait) = deliver::hosting_wait(state.workspace, state.store, pane, bound)
+                {
+                    DispatchDecision::Parked {
+                        reason: Some(ParkReason::from_verdict(wait)),
+                    }
+                } else {
+                    if bound
+                        .or(target.agent.as_ref())
+                        .is_some_and(AgentState::is_unloaded)
+                    {
+                        wake_after_park = Some(pane.pane_id.clone());
+                    }
+                    DispatchDecision::Parked {
+                        reason: Some(ParkReason::ProviderStarting),
+                    }
+                }
+            }
+            (decision, _) => decision,
         };
         if matches!(decision, DispatchDecision::Parked { .. }) {
             let agent = target
@@ -1152,8 +1187,53 @@ fn dispatch_targets(
             mode,
             decision,
         )?);
+        if let Some(pane_id) = wake_after_park {
+            match crate::harness::hibernate::wake_pane(state.store, &pane_id)
+                .map_err(|err| deliver::DeliverErr::from(send::SendErr::from(err)))?
+            {
+                crate::harness::hibernate::Woken::Resuming { .. } => {}
+                crate::harness::hibernate::Woken::NotHibernating
+                | crate::harness::hibernate::Woken::Thawed { .. } => {
+                    if let Some(DispatchOutcome::Queued {
+                        label,
+                        name,
+                        message_id,
+                        ..
+                    }) = outcomes.last()
+                        && let deliver::DeliveryReport::Sent { interrupt } =
+                            deliver::deliver_one_report(
+                                state.workspace,
+                                state.store,
+                                message_id,
+                                Some(pane_id.mux()),
+                                fallback_delivery_policy(mode),
+                            )?
+                    {
+                        *outcomes.last_mut().expect("outcome just pushed") =
+                            DispatchOutcome::Sent {
+                                label: label.clone(),
+                                name: name.clone(),
+                                message_id: message_id.clone(),
+                                interrupt,
+                            };
+                    }
+                }
+            }
+        }
     }
     Ok((outcomes, compacted))
+}
+
+fn fallback_delivery_policy(mode: &PreparedMode) -> deliver::DeliveryPolicy {
+    match mode.kind {
+        DeliveryKind::Boundary => deliver::DeliveryPolicy::Boundary,
+        DeliveryKind::Steer => deliver::DeliveryPolicy::Steer {
+            force: mode.draft.force,
+        },
+        DeliveryKind::Interrupt => deliver::DeliveryPolicy::Interrupt {
+            force: mode.draft.force,
+        },
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1174,13 +1254,21 @@ fn dispatch_decision(
         return DispatchDecision::Parked { reason: None };
     }
     if mode.kind != DeliveryKind::Boundary {
-        return if target.pane.is_some() {
-            DispatchDecision::Live
-        } else {
-            DispatchDecision::Parked {
+        if target.pane.is_none() {
+            return DispatchDecision::Parked {
                 reason: Some(ParkReason::NoPane),
-            }
-        };
+            };
+        }
+        if target
+            .bound(snapshot)
+            .or(target.agent.as_ref())
+            .is_some_and(|agent| super::provider_start_pending(agent, mode.kind, false, now))
+        {
+            return DispatchDecision::Parked {
+                reason: Some(ParkReason::ProviderStarting),
+            };
+        }
+        return DispatchDecision::Live;
     }
     if let Some(not_before) = mode.draft.not_before {
         return DispatchDecision::Parked {
@@ -1239,7 +1327,7 @@ fn dispatch_decision(
                 reason: Some(reason),
             };
         }
-        if super::provider_start_pending(agent, false, now) {
+        if super::provider_start_pending(agent, DeliveryKind::Boundary, false, now) {
             return DispatchDecision::Parked {
                 reason: Some(ParkReason::ProviderStarting),
             };

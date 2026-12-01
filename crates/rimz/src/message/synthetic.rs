@@ -127,11 +127,10 @@ pub(super) fn attempt_now_report(
                 interrupt: *interrupt,
             });
         }
-        Ok(DeliveryReport::Refused(deliver::DeliveryVerdict::TypingHeld { .. }))
-            if on_miss == DeliveryFailureDisposition::Retry =>
-        {
-            None
-        }
+        Ok(DeliveryReport::Refused(
+            deliver::DeliveryVerdict::TypingHeld { .. }
+            | deliver::DeliveryVerdict::ProviderStarting,
+        )) if on_miss == DeliveryFailureDisposition::Retry => None,
         Ok(DeliveryReport::Refused(verdict)) => Some(verdict.reason()),
         Ok(
             DeliveryReport::Stopped

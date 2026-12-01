@@ -162,6 +162,11 @@ fn frozen_agents_never_receive_cache_pings() {
         unloaded_at: None,
     });
     assert!(!should_keepalive(&agent, &config, None, ts(3540)));
+    agent.hibernation.as_mut().unwrap().unloaded_at = Some(ts(200));
+    assert!(
+        !should_keepalive(&agent, &config, None, ts(3540)),
+        "unloaded agents must also never receive cache keepalive pings"
+    );
     agent.hibernation = None;
     assert!(should_keepalive(&agent, &config, None, ts(3540)));
 }

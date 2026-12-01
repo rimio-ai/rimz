@@ -38,13 +38,19 @@ pub(super) struct HibernateArgs {
 pub(super) fn wake(request: hibernate::WakeHelperRequest) -> Result<()> {
     let ctx = super::Ctx::for_workspace(request.workspace_id.clone(), Some(request.pane_id.mux()))?;
     let backend = rimz::mux::backend_for(request.pane_id.mux());
-    hibernate::wake_request(
+    // Focus-triggered wake returns immediately once the wake request is dispatched.
+    match hibernate::wake_request(
         &ctx.store,
         &request,
         backend.as_ref(),
         &ctx.workspace.session_name,
     )
-    .context("waking hibernating agent")?;
+    .context("waking hibernating agent")?
+    {
+        hibernate::Woken::NotHibernating
+        | hibernate::Woken::Thawed { .. }
+        | hibernate::Woken::Resuming { .. } => {}
+    }
     Ok(())
 }
 

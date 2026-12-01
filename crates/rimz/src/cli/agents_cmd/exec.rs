@@ -547,6 +547,18 @@ fn launch_and_supervise(
             AGENT_RESUMED_EVENT,
             "agent resume start stamp",
         );
+        if request.unload_wake.is_some()
+            && let Some(pane) = rimz::mux::ambient_pane_id()
+            && let Ok(store) = invocation.store()
+        {
+            rimz::harness::hibernate::stamp_unload_wake_resumed(
+                store.runtime_paths(),
+                &pane,
+                &target.0,
+                &target.1,
+                jiff::Timestamp::now(),
+            );
+        }
     }
     // Settled before the provider starts, after the stamp revived the card: a continue handed to
     // the provider on its command line is in flight before the provider can submit it.
@@ -2922,6 +2934,7 @@ fn run_hold_unloaded(
                         "rimz: wake resume failed: {reason}"
                     );
                     request.wake_error = Some(reason);
+                    rimz::harness::hibernate::clear_unload_wake_pending(&runtime, &own_pane);
                     if let Err(record_err) = record_unloaded_entry(&paths, &own_pane, &request) {
                         tracing::debug!(%record_err, "could not re-record unloaded hold after wake error");
                     }
@@ -3000,6 +3013,7 @@ fn attach_and_record_unloaded(
             tracing::debug!(%error, "could not attach wrapper ownership on unloaded hold start");
         }
     }
+    rimz::harness::hibernate::clear_unload_wake_pending(runtime, own_pane);
     record_unloaded_entry(paths, own_pane, request)
 }
 
@@ -3092,6 +3106,7 @@ fn settle_closed_unloaded_hold(
     let Ok(store) = invocation.store() else {
         return;
     };
+    rimz::harness::hibernate::clear_unload_wake_pending(store.runtime_paths(), own_pane);
     let Ok(audit) = store.runtime_projection(rimz::RuntimeScope::Audit) else {
         return;
     };

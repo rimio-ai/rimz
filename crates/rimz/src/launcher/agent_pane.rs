@@ -43,8 +43,178 @@ pub enum FindErr {
         pane: PaneId,
         source: crate::harness::hibernate::HibernateErr,
     },
+    #[error("resumed provider in pane {pane} is not ready: {reason}")]
+    WakeNotReady { pane: PaneId, reason: String },
     #[error("locking pane {pane} for writing: {source}")]
     Lock { pane: PaneId, source: MuxErr },
+}
+
+const DEFAULT_WAKE_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const WAKE_READY_TIMEOUT_ENV: &str = "RIMZ_TEST_HIBERNATE_WAKE_TIMEOUT_MS";
+const WAKE_READY_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn wake_ready_timeout() -> std::time::Duration {
+    std::env::var(WAKE_READY_TIMEOUT_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(DEFAULT_WAKE_READY_TIMEOUT)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WakeReadiness {
+    Ready,
+    Waiting,
+    Failed(String),
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure readiness evaluator taking observed hibernation, pending marker, and agent state"
+)]
+fn evaluate_wake_readiness(
+    entries: &[crate::store::hibernate::Entry],
+    pending: Option<&crate::harness::hibernate::UnloadWakePending>,
+    agent: Option<&crate::agents::AgentState>,
+    pane: &PaneId,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    now: jiff::Timestamp,
+    wrapper_live: impl Fn(u32, Option<&str>) -> bool,
+) -> WakeReadiness {
+    use crate::store::hibernate::Stage;
+
+    for entry in entries {
+        if &entry.pane_id != pane || &entry.kind != kind || &entry.agent_id != agent_id {
+            continue;
+        }
+        match entry.stage() {
+            Stage::Unloaded => {
+                return WakeReadiness::Failed(
+                    entry
+                        .wake_error
+                        .clone()
+                        .unwrap_or_else(|| "pane returned to unloaded hold".to_owned()),
+                );
+            }
+            Stage::Unloading => return WakeReadiness::Waiting,
+            Stage::Swap => {}
+        }
+    }
+    if agent.is_some_and(|agent| agent.ended_at.is_some()) {
+        return WakeReadiness::Failed("agent session ended before resuming".to_owned());
+    }
+    let reports_start = crate::agents::spec_by_kind(kind.as_str())
+        .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
+    let delivery_window = crate::store::message::MessageBody::Prompt.delivery_window();
+    if let Some(pending) = pending {
+        if pending.stamped_at.is_some_and(|stamped_at| {
+            agent.is_some_and(|agent| agent.resumed_at.is_none() && agent.last_seen >= stamped_at)
+        }) {
+            return WakeReadiness::Ready;
+        }
+        if pending
+            .wrapper_pid
+            .is_some_and(|pid| !wrapper_live(pid, pending.wrapper_start.as_deref()))
+        {
+            return WakeReadiness::Failed(
+                "exec wrapper exited before provider became ready".to_owned(),
+            );
+        }
+        return match pending.stamped_at {
+            None => WakeReadiness::Waiting,
+            Some(stamped_at) if !reports_start && now >= stamped_at + delivery_window => {
+                WakeReadiness::Ready
+            }
+            Some(_) => WakeReadiness::Waiting,
+        };
+    }
+    if let Some(agent) = agent
+        && let Some(resumed_at) = agent.resumed_at
+        && (reports_start || now < resumed_at + delivery_window)
+    {
+        return WakeReadiness::Waiting;
+    }
+    WakeReadiness::Ready
+}
+
+/// Wait, holding no store, hibernate, board, or pane locks, until an unloaded pane's
+/// resumed provider reports ready, or fail with the reason on error or timeout.
+pub fn wait_for_resumed_provider(
+    store: &Store,
+    pane: &PaneId,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+) -> Result<(), FindErr> {
+    let timeout = wake_ready_timeout();
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let _ = crate::harness::hook_drain::drain_through(
+            store,
+            0,
+            None,
+            std::time::Duration::from_millis(200),
+        );
+        let entries = crate::store::hibernate::read(store.paths());
+        let pending =
+            crate::harness::hibernate::read_unload_wake_pending(store.runtime_paths(), pane);
+        let agent = store
+            .audit_rows()
+            .ok()
+            .and_then(|rows| rows.find(kind.as_str(), agent_id).cloned());
+        match evaluate_wake_readiness(
+            &entries,
+            pending.as_ref(),
+            agent.as_ref(),
+            pane,
+            kind,
+            agent_id,
+            jiff::Timestamp::now(),
+            crate::proc::process_is_live,
+        ) {
+            WakeReadiness::Ready => {
+                crate::harness::hibernate::clear_unload_wake_pending(store.runtime_paths(), pane);
+                return Ok(());
+            }
+            WakeReadiness::Failed(reason) => {
+                return Err(FindErr::WakeNotReady {
+                    pane: pane.clone(),
+                    reason,
+                });
+            }
+            WakeReadiness::Waiting => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(FindErr::WakeNotReady {
+                        pane: pane.clone(),
+                        reason: format!(
+                            "timed out after {} ms waiting for resumed provider to report ready",
+                            timeout.as_millis()
+                        ),
+                    });
+                }
+                std::thread::sleep(remaining.min(WAKE_READY_POLL));
+            }
+        }
+    }
+}
+
+/// [`wait_for_resumed_provider`] for a caller holding workspace paths rather than an open
+/// [`Store`], such as raw `rimz pane send <pane_id>`.
+pub fn wait_for_resumed_provider_at(
+    paths: &crate::StatePaths,
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+) -> Result<(), FindErr> {
+    let Some(store) = Store::open_existing(paths.clone(), runtime.clone()) else {
+        return Err(FindErr::WakeNotReady {
+            pane: pane.clone(),
+            reason: "workspace store is unavailable while waiting for resumed provider".to_owned(),
+        });
+    };
+    wait_for_resumed_provider(&store, pane, kind, agent_id)
 }
 
 /// The pane hosting the agent `(kind, launch)`, `None` when no listed pane hosts it, by
@@ -65,6 +235,7 @@ pub fn locate(
 
 /// The pane hosting the agent `(kind, launch)`, read, woken, and read again; the
 /// notices of both reads are pushed to `notices` for the caller to print once.
+/// Focus callers use this entry point and do not block on an unloaded provider's startup.
 pub fn find(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -78,10 +249,62 @@ pub fn find(
     find_with(
         mux,
         |mux| read_answer(workspace, store, mux, kind, launch, notices),
-        |pane| crate::harness::hibernate::wake_pane(store, pane).map(drop),
+        |pane| match crate::harness::hibernate::wake_pane(store, pane) {
+            Ok(
+                crate::harness::hibernate::Woken::NotHibernating
+                | crate::harness::hibernate::Woken::Thawed { .. }
+                | crate::harness::hibernate::Woken::Resuming { .. },
+            ) => Ok(()),
+            Err(source) => Err(FindErr::Wake {
+                pane: pane.clone(),
+                source,
+            }),
+        },
         |_| Ok(()),
     )
     .map(|(pane, ())| pane)
+}
+
+/// The pane hosting the agent `(kind, launch)` when it is not unloaded: thaws
+/// a swap-frozen pane, declines an unloaded or resuming pane without waking it,
+/// and reads again on the first read's backend.
+pub fn find_loaded(
+    workspace: &ResolvedWorkspace,
+    store: &Store,
+    mux: Option<MuxName>,
+    kind: &AgentKind,
+    launch: &AgentSessionId,
+    notices: &mut Vec<String>,
+) -> Result<Option<AgentPane>, FindErr> {
+    #[cfg(feature = "testkit")]
+    crate::testkit::rendezvous("RIMZ_TEST_AGENT_PANE_BEFORE_READ");
+    let (mux, first) =
+        read_answer(workspace, store, mux, kind, launch, notices).map_err(FindErr::Read)?;
+    let first = first.ok_or(FindErr::Nowhere)?;
+    let loaded =
+        crate::harness::hibernate::wake_swap_pane(store, &first.pane_id).map_err(|source| {
+            FindErr::Wake {
+                pane: first.pane_id.clone(),
+                source,
+            }
+        })?;
+    if !loaded {
+        return Ok(None);
+    }
+    #[cfg(feature = "testkit")]
+    crate::testkit::rendezvous("RIMZ_TEST_AGENT_PANE_AFTER_WAKE");
+    let (_, second) =
+        read_answer(workspace, store, Some(mux), kind, launch, notices).map_err(FindErr::Read)?;
+    match second {
+        Some(second)
+            if second.pane_id == first.pane_id && second.session_name == first.session_name =>
+        {
+            Ok(Some(second))
+        }
+        _ => Err(FindErr::Moved {
+            pane: first.pane_id,
+        }),
+    }
 }
 
 /// The pane hosting the agent `(kind, launch)` for a closing or replacing act:
@@ -100,16 +323,24 @@ pub fn find_for_close(
     find_with(
         mux,
         |mux| read_answer(workspace, store, mux, kind, launch, notices),
-        |pane| crate::harness::hibernate::thaw_pane(store, pane).map(drop),
+        |pane| {
+            crate::harness::hibernate::thaw_pane(store, pane)
+                .map(drop)
+                .map_err(|source| FindErr::Wake {
+                    pane: pane.clone(),
+                    source,
+                })
+        },
         |_| Ok(()),
     )
     .map(|(pane, ())| pane)
 }
 
-/// The pane hosting the agent `(kind, launch)`, read, woken, locked for writing, and read
-/// again; the writer comes back only when the second read answers the pane it locks, and is
-/// dropped, releasing the lock, otherwise. The notices of both reads are pushed to `notices`
-/// for the caller to print once.
+/// The pane hosting the agent `(kind, launch)`, read, woken (waiting for a resumed
+/// provider to report ready when the wake resumes an unloaded pane), locked for writing,
+/// and read again; the writer comes back only when the second read answers the pane it
+/// locks, and is dropped, releasing the lock, otherwise. The notices of both reads are
+/// pushed to `notices` for the caller to print once.
 pub fn open_writer(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -123,7 +354,19 @@ pub fn open_writer(
     find_with(
         mux,
         |mux| read_answer(workspace, store, mux, kind, launch, notices),
-        |pane| crate::harness::hibernate::wake_pane(store, pane).map(drop),
+        |pane| match crate::harness::hibernate::wake_pane(store, pane) {
+            Ok(
+                crate::harness::hibernate::Woken::NotHibernating
+                | crate::harness::hibernate::Woken::Thawed { .. },
+            ) => Ok(()),
+            Ok(crate::harness::hibernate::Woken::Resuming { kind, agent_id }) => {
+                wait_for_resumed_provider(store, pane, &kind, &agent_id)
+            }
+            Err(source) => Err(FindErr::Wake {
+                pane: pane.clone(),
+                source,
+            }),
+        },
         |pane| {
             PaneWriter::open(
                 Some(store.runtime_paths()),
@@ -175,15 +418,12 @@ fn read_answer(
 fn find_with<H>(
     mux: Option<MuxName>,
     mut read: impl FnMut(Option<MuxName>) -> Result<(MuxName, Option<AgentPane>), HostingErr>,
-    wake: impl FnOnce(&PaneId) -> Result<(), crate::harness::hibernate::HibernateErr>,
+    wake: impl FnOnce(&PaneId) -> Result<(), FindErr>,
     hold: impl FnOnce(&AgentPane) -> Result<H, MuxErr>,
 ) -> Result<(AgentPane, H), FindErr> {
     let (mux, first) = read(mux).map_err(FindErr::Read)?;
     let first = first.ok_or(FindErr::Nowhere)?;
-    wake(&first.pane_id).map_err(|source| FindErr::Wake {
-        pane: first.pane_id.clone(),
-        source,
-    })?;
+    wake(&first.pane_id)?;
     let held = hold(&first).map_err(|source| FindErr::Lock {
         pane: first.pane_id.clone(),
         source,
@@ -299,12 +539,15 @@ mod tests {
                     .expect("no read past the answers")
                     .map(|pane| (MuxName::Tmux, pane))
             },
-            |_| {
+            |pane| {
                 steps.borrow_mut().woken += 1;
                 if wake_fails {
-                    return Err(crate::harness::hibernate::HibernateErr::Store(
-                        crate::store::StoreErr::AgentTune("thaw failed".to_owned()),
-                    ));
+                    return Err(FindErr::Wake {
+                        pane: pane.clone(),
+                        source: crate::harness::hibernate::HibernateErr::Store(
+                            crate::store::StoreErr::AgentTune("thaw failed".to_owned()),
+                        ),
+                    });
                 }
                 Ok(())
             },
@@ -464,6 +707,208 @@ mod tests {
             crate::disk::lock::WorkspaceLock::try_acquire(&lock)
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
+        let pane_id = PaneId::from_parts(MuxName::Tmux, "%5");
+        let kind = AgentKind::new_unchecked("claude");
+        let agent_id = AgentSessionId::from("sess-1");
+        let t0 = jiff::Timestamp::from_second(1_000).unwrap();
+        let t1 = jiff::Timestamp::from_second(1_001).unwrap();
+        let t2 = jiff::Timestamp::from_second(1_002).unwrap();
+        let t3 = jiff::Timestamp::from_second(1_005).unwrap();
+
+        let mut agent = crate::testkit::agent_state("claude", "sess-1", t0);
+        agent.last_seen = t0;
+
+        let mut pending = crate::harness::hibernate::UnloadWakePending {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            pane_id: pane_id.clone(),
+            requested_at: t1,
+            stamped_at: None,
+            wrapper_pid: Some(4242),
+            wrapper_start: Some("tok".to_owned()),
+        };
+
+        // Between withdrawal (t1) and resume stamp (t2), agent.resumed_at is still None,
+        // so readiness MUST keep Waiting while the wrapper is live.
+        assert_eq!(
+            evaluate_wake_readiness(
+                &[],
+                Some(&pending),
+                Some(&agent),
+                &pane_id,
+                &kind,
+                &agent_id,
+                t1,
+                |_, _| true,
+            ),
+            WakeReadiness::Waiting,
+            "unstamped wake must wait even while resumed_at is None"
+        );
+
+        // Once the wrapper stamps rimz.agent-resumed (t2), a reporting provider keeps waiting
+        // past the 3s delivery window until SessionStart clears resumed_at.
+        pending.stamped_at = Some(t2);
+        agent.resumed_at = Some(t2);
+        agent.last_seen = t2;
+        assert_eq!(
+            evaluate_wake_readiness(
+                &[],
+                Some(&pending),
+                Some(&agent),
+                &pane_id,
+                &kind,
+                &agent_id,
+                t2 + std::time::Duration::from_secs(10),
+                |_, _| true,
+            ),
+            WakeReadiness::Waiting,
+            "reporting provider must wait for SessionStart even past delivery_window"
+        );
+
+        // Stale snapshot (resumed_at == None, last_seen < stamped_at) must still wait.
+        let mut stale = agent.clone();
+        stale.resumed_at = None;
+        stale.last_seen = t0;
+        assert_eq!(
+            evaluate_wake_readiness(
+                &[],
+                Some(&pending),
+                Some(&stale),
+                &pane_id,
+                &kind,
+                &agent_id,
+                t2,
+                |_, _| true,
+            ),
+            WakeReadiness::Waiting,
+            "stale snapshot predating stamped_at must not report ready"
+        );
+
+        // Provider SessionStart clears resumed_at and advances last_seen >= stamped_at -> Ready.
+        agent.resumed_at = None;
+        agent.last_seen = t3;
+        assert_eq!(
+            evaluate_wake_readiness(
+                &[],
+                Some(&pending),
+                Some(&agent),
+                &pane_id,
+                &kind,
+                &agent_id,
+                t3,
+                |_, _| true,
+            ),
+            WakeReadiness::Ready
+        );
+
+        // Failed resume returning to Stage::Unloaded with wake_error fails fast with the reason.
+        let failed_entry = crate::store::hibernate::Entry {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            pane_id: pane_id.clone(),
+            scope: std::path::PathBuf::new(),
+            provider_pid: 0,
+            frozen_at: t0,
+            reclaimed_bytes: 0,
+            anon_at_freeze: 0,
+            step: 0,
+            wake_error: Some("provider exited with code 1 before resuming".to_owned()),
+            stage: crate::store::hibernate::Stage::Unloaded,
+            unloaded_at: Some(t0),
+            wrapper_pid: Some(4242),
+            wrapper_start: Some("tok".to_owned()),
+        };
+        assert!(matches!(
+            evaluate_wake_readiness(
+                &[failed_entry],
+                None,
+                Some(&agent),
+                &pane_id,
+                &kind,
+                &agent_id,
+                t3,
+                |_, _| true,
+            ),
+            WakeReadiness::Failed(reason) if reason.contains("exited with code 1")
+        ));
+
+        // Dead wrapper while still waiting fails fast.
+        pending.stamped_at = None;
+        assert!(matches!(
+            evaluate_wake_readiness(
+                &[],
+                Some(&pending),
+                Some(&stale),
+                &pane_id,
+                &kind,
+                &agent_id,
+                t2,
+                |_, _| false,
+            ),
+            WakeReadiness::Failed(reason) if reason.contains("wrapper")
+        ));
+
+        // Ended agent fails fast.
+        let mut ended = stale;
+        ended.ended_at = Some(t2);
+        assert!(matches!(
+            evaluate_wake_readiness(
+                &[],
+                Some(&pending),
+                Some(&ended),
+                &pane_id,
+                &kind,
+                &agent_id,
+                t2,
+                |_, _| true,
+            ),
+            WakeReadiness::Failed(reason) if reason.contains("ended")
+        ));
+
+        // Lazy provider (codex, reports_start_on_resume == false) waits one delivery_window after stamped_at.
+        let lazy_kind = AgentKind::new_unchecked("codex");
+        let mut lazy_agent = crate::testkit::agent_state("codex", "sess-lazy", t0);
+        lazy_agent.resumed_at = Some(t2);
+        lazy_agent.last_seen = t2;
+        let lazy_pending = crate::harness::hibernate::UnloadWakePending {
+            kind: lazy_kind.clone(),
+            agent_id: lazy_agent.agent_id.clone(),
+            pane_id: pane_id.clone(),
+            requested_at: t1,
+            stamped_at: Some(t2),
+            wrapper_pid: Some(4242),
+            wrapper_start: Some("tok".to_owned()),
+        };
+        assert_eq!(
+            evaluate_wake_readiness(
+                &[],
+                Some(&lazy_pending),
+                Some(&lazy_agent),
+                &pane_id,
+                &lazy_kind,
+                &lazy_agent.agent_id,
+                t2,
+                |_, _| true,
+            ),
+            WakeReadiness::Waiting
+        );
+        assert_eq!(
+            evaluate_wake_readiness(
+                &[],
+                Some(&lazy_pending),
+                Some(&lazy_agent),
+                &pane_id,
+                &lazy_kind,
+                &lazy_agent.agent_id,
+                t2 + crate::store::message::MessageBody::Prompt.delivery_window(),
+                |_, _| true,
+            ),
+            WakeReadiness::Ready
         );
     }
 }

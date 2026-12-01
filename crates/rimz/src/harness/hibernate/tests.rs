@@ -179,7 +179,7 @@ fn sync_waking_restarts_grace_for_a_queued_helper_and_recorded_pane() {
             .unwrap();
         }
         let now = jiff::Timestamp::now().as_second();
-        super::wake::wake_pane_with_timeout(
+        let woken = super::wake::wake_pane_with_timeout(
             store.paths(),
             store.runtime_paths(),
             &pane,
@@ -187,6 +187,11 @@ fn sync_waking_restarts_grace_for_a_queued_helper_and_recorded_pane() {
             std::time::Duration::ZERO,
         )
         .unwrap();
+        assert_eq!(
+            matches!(woken, super::Woken::Thawed { .. }),
+            recorded,
+            "recorded={recorded}"
+        );
         assert_eq!(
             decision(&store, &agent, &config, &scope, now),
             Verdict::Hold(Hold::WakeClock),
@@ -1066,7 +1071,7 @@ fn record_projection_clears_stale_state_and_preserves_real_status() {
         },
     )
     .unwrap();
-    project_hibernation(&mut snapshot, store.paths());
+    project_hibernation(&mut snapshot, store.paths(), store.runtime_paths());
     assert_eq!(
         snapshot.agents[0].effective_status(snapshot.now),
         crate::agents::AgentStatus::Idle
@@ -1080,13 +1085,13 @@ fn record_projection_clears_stale_state_and_preserves_real_status() {
         200
     );
     std::sync::Arc::make_mut(&mut snapshot.agents)[0].status = crate::agents::AgentStatus::Running;
-    project_hibernation(&mut snapshot, store.paths());
+    project_hibernation(&mut snapshot, store.paths(), store.runtime_paths());
     assert_eq!(
         snapshot.agents[0].effective_status(snapshot.now),
         crate::agents::AgentStatus::Running
     );
     crate::store::hibernate::withdraw(store.paths(), &agent.kind, &agent.agent_id).unwrap();
-    project_hibernation(&mut snapshot, store.paths());
+    project_hibernation(&mut snapshot, store.paths(), store.runtime_paths());
     assert!(snapshot.agents[0].hibernation.is_none());
 }
 
@@ -1375,6 +1380,7 @@ fn project_hibernation_projects_unloaded_at_only_when_unloaded() {
     let dir = tempfile::tempdir().unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
     let frozen_at = jiff::Timestamp::from_second(1_000).unwrap();
     let unloaded_at = jiff::Timestamp::from_second(2_000).unwrap();
     let make_agent = |sess: &str| {
@@ -1424,7 +1430,7 @@ fn project_hibernation_projects_unloaded_at_only_when_unloaded() {
         )
         .unwrap();
     }
-    project_hibernation(&mut snapshot, &paths);
+    project_hibernation(&mut snapshot, &paths, &runtime);
     let by_id = |sess: &str| {
         snapshot
             .agents
@@ -1440,6 +1446,16 @@ fn project_hibernation_projects_unloaded_at_only_when_unloaded() {
     assert_eq!(by_id("unloaded").unloaded_at, Some(unloaded_at));
     assert_eq!(by_id("unloaded").frozen_at, frozen_at);
     assert_eq!(by_id("unloaded").reclaimed_bytes, 4096);
+    let agent_by_id = |sess: &str| {
+        snapshot
+            .agents
+            .iter()
+            .find(|a| a.agent_id.as_str() == sess)
+            .unwrap()
+    };
+    assert!(!agent_by_id("swap").is_unloaded());
+    assert!(agent_by_id("unloading").is_unloaded());
+    assert!(agent_by_id("unloaded").is_unloaded());
 }
 
 #[cfg(unix)]

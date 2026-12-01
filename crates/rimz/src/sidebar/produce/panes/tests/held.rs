@@ -504,3 +504,39 @@ fn the_pid_walk_runs_only_for_a_pidless_pane() {
         assert_eq!(walks.get(), expected);
     }
 }
+
+#[test]
+fn unloaded_pane_stays_on_hibernated_slow_cadence_when_command_changes_to_rimz() {
+    // An unloaded pane re-execs the wrapper at the same PID, so the foreground command can flip
+    // from `claude` to `rimz` while the mux `pane_pid` and `spawn_command` stay identical.
+    let mut before = pane("terminal_9", Some("claude"), Some("/repo"));
+    before.pane_pid = Some(4242);
+    before.spawn_command = Some("rimz agents exec --kind claude".to_owned());
+    let pane_id = before.pane_id.clone();
+    let prior = frame(vec![before]);
+
+    let mut after = pane("terminal_9", Some("rimz"), Some("/repo"));
+    after.pane_pid = Some(4242);
+    after.spawn_command = Some("rimz agents exec --kind claude".to_owned());
+    let next = frame(vec![after]);
+
+    let hibernated = HashSet::from([pane_id.clone()]);
+    let tenants = HashMap::from([(
+        pane_id.clone(),
+        (
+            4242,
+            prior
+                .pane_states()
+                .next()
+                .unwrap()
+                .current
+                .spawn_command
+                .clone(),
+        ),
+    )]);
+    assert_eq!(
+        hibernated_panes_for(&next, &tenants, &hibernated),
+        HashSet::from([pane_id]),
+        "same wrapper PID and spawn command must keep an unloaded pane on the hibernated slow cadence"
+    );
+}
