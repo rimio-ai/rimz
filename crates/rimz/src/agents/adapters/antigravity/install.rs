@@ -5,8 +5,8 @@
 //! (observed on agy 1.5.12). The hook file holds only events with a documented
 //! observer-neutral response; `PreToolUse` stays out because an empty or failed
 //! reply denies the tool (agy 1.5.14; a late reply is uncaptured). Earlier releases merged
-//! the same hook into the global `hooks.json`, which install and uninstall now
-//! only strip: a hook name loaded from both files runs twice. agy rewrites
+//! the same hook into the global `hooks.json`, which install and uninstall only
+//! strip: a hook name loaded from both files runs twice. agy rewrites
 //! `settings.json` and drops unknown `statusLine` keys, so the statusline is
 //! owned by its command and the displaced original lives in a RimZ-home record.
 //! Enablement lives in agy's `config.json`, which RimZ reads and never writes.
@@ -43,6 +43,7 @@ const PLUGIN_AUTHOR: &str = "RimZ";
 const MANIFEST: &str = "plugin.json";
 const PLUGIN_HOOKS: &str = "hooks.json";
 const PLUGIN_MCP: &str = "mcp_config.json";
+const PLUGIN_FILE_NAMES: [&str; 3] = [PLUGIN_HOOKS, PLUGIN_MCP, MANIFEST];
 const ENABLE_FIX: &str = "agy plugin enable rimz";
 const INSTALL_FIX: &str = "rimz hooks install antigravity";
 const STACK_WITH_DEFAULT: &str = "stack_with_default";
@@ -55,7 +56,10 @@ const STATUS_LINE: OwnedStatusLine = OwnedStatusLine {
 };
 
 pub(super) static MANAGED_INTEGRATION: AntigravityManagedIntegration =
-    AntigravityManagedIntegration { paths: None };
+    AntigravityManagedIntegration {
+        #[cfg(test)]
+        paths: None,
+    };
 
 /// The files the installer resolves from the process home. The plugin
 /// directory and agy's `config.json` sit beside the global hooks file, so
@@ -78,6 +82,7 @@ impl Paths {
 }
 
 pub(super) struct AntigravityManagedIntegration {
+    #[cfg(test)]
     paths: Option<Paths>,
 }
 
@@ -90,6 +95,7 @@ impl AntigravityManagedIntegration {
     /// The plugin and agy's `config.json` are one copy under `HOME` for every account. A standalone
     /// account keeps its own `settings.json`, and so its own displaced statusline.
     fn paths(&self, login_env: &BTreeMap<String, String>) -> Result<Paths> {
+        #[cfg(test)]
         if let Some(paths) = &self.paths {
             return Ok(paths.clone());
         }
@@ -171,9 +177,9 @@ impl ManagedIntegration for AntigravityManagedIntegration {
             return Vec::new();
         };
         let plugin = paths.plugin();
-        plugin_files()
+        PLUGIN_FILE_NAMES
             .iter()
-            .map(|(name, _)| plugin.join(name))
+            .map(|name| plugin.join(name))
             .chain([
                 paths.hooks.clone(),
                 paths.config(),
@@ -186,12 +192,10 @@ impl ManagedIntegration for AntigravityManagedIntegration {
     fn shipped_mcp_server(&self, login_env: &BTreeMap<String, String>) -> Option<ShippedMcpServer> {
         let paths = self.paths(login_env).ok()?;
         let config = paths.plugin().join(PLUGIN_MCP);
-        let expected = plugin_files()
-            .into_iter()
-            .find_map(|(name, bytes)| (name == PLUGIN_MCP).then_some(bytes));
+        let expected = plugin_mcp_bytes();
         let state = match std::fs::read(&config) {
             Err(_) => ShippedMcpState::Missing,
-            Ok(bytes) if expected.as_ref() != Some(&bytes) => ShippedMcpState::Drifted,
+            Ok(bytes) if bytes != expected => ShippedMcpState::Drifted,
             Ok(_) => match disabled_reason(&paths.config()) {
                 Some(reason) => ShippedMcpState::Disabled {
                     reason,
@@ -259,14 +263,15 @@ pub(super) fn launch_plugin_dir(
     Ok(plugin)
 }
 
+fn manifest_is_owned(bytes: &[u8]) -> bool {
+    jsonc::from_slice::<Value>(bytes).is_ok_and(|manifest| {
+        manifest["name"] == PLUGIN_NAME && manifest["author"] == PLUGIN_AUTHOR
+    })
+}
+
 /// Whether `dir` holds a manifest RimZ wrote.
 fn manifest_owned(dir: &Path) -> bool {
-    std::fs::read(dir.join(MANIFEST))
-        .ok()
-        .and_then(|bytes| jsonc::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|manifest| {
-            manifest["name"] == PLUGIN_NAME && manifest["author"] == PLUGIN_AUTHOR
-        })
+    std::fs::read(dir.join(MANIFEST)).is_ok_and(|bytes| manifest_is_owned(&bytes))
 }
 
 pub(super) fn hooks_path() -> Result<PathBuf> {
@@ -291,18 +296,22 @@ pub(super) fn settings_path(login_env: &BTreeMap<String, String>) -> Result<Path
     )
 }
 
-/// The plugin's files, the manifest last so agy never discovers a manifest whose
-/// hooks and server are not yet on disk. The manifest's version moves only with
-/// the plugin's content. The server entry is the same for every session of the
-/// account: `--launch-env` takes each launch's selection from its env, and a
-/// session RimZ did not launch gets a server that exits at once.
-fn plugin_files() -> [(&'static str, Vec<u8>); 3] {
-    let mut hooks = Map::new();
-    hooks.insert(PLUGIN_NAME.to_owned(), Value::Object(rimz_hook()));
+fn plugin_mcp_bytes() -> Vec<u8> {
     let server = json!({"mcpServers": {"tools": {
         "command": "rimz",
         "args": ["mcp", "serve", "--launch-env"],
     }}});
+    // Holds only string keys and serializable primitives.
+    serde_json::to_vec_pretty(&server).expect("embedded server entry serializes")
+}
+
+/// The plugin's files, the manifest last so agy never discovers a manifest whose
+/// hooks and server are not yet on disk. The server entry is the same for every
+/// session of the account: `--launch-env` takes each launch's selection from its
+/// env, and a session RimZ did not launch gets a server that exits at once.
+fn plugin_files() -> [(&'static str, Vec<u8>); 3] {
+    let mut hooks = Map::new();
+    hooks.insert(PLUGIN_NAME.to_owned(), Value::Object(rimz_hook()));
     let manifest = json!({
         "name": PLUGIN_NAME,
         "version": "1.0.0",
@@ -315,10 +324,7 @@ fn plugin_files() -> [(&'static str, Vec<u8>); 3] {
             PLUGIN_HOOKS,
             serde_json::to_vec_pretty(&hooks).expect("embedded hooks serialize"),
         ),
-        (
-            PLUGIN_MCP,
-            serde_json::to_vec_pretty(&server).expect("embedded server entry serializes"),
-        ),
+        (PLUGIN_MCP, plugin_mcp_bytes()),
         (
             MANIFEST,
             serde_json::to_vec_pretty(&manifest).expect("embedded manifest serializes"),
@@ -366,8 +372,7 @@ fn check_plugin(dir: &Path) -> Result<()> {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return Err(not_owned(dir)),
     }
-    let files = plugin_files().map(|(name, _)| name);
-    for name in files {
+    for name in PLUGIN_FILE_NAMES {
         let file = dir.join(name);
         if std::fs::symlink_metadata(&file).is_ok_and(|metadata| !metadata.is_file()) {
             return Err(AgentErr::Install {
@@ -382,21 +387,18 @@ fn check_plugin(dir: &Path) -> Result<()> {
     let hooks = dir.join(PLUGIN_HOOKS);
     let server = dir.join(PLUGIN_MCP);
     let owned = match settings_json::read_optional_bytes(AGENT, &dir.join(MANIFEST))? {
-        Some(bytes) => jsonc::from_slice::<Value>(&bytes).is_ok_and(|manifest| {
-            manifest["name"] == PLUGIN_NAME && manifest["author"] == PLUGIN_AUTHOR
-        }),
+        Some(bytes) => manifest_is_owned(&bytes),
         None => {
             std::fs::read_dir(dir).map_err(io_err)?.all(|entry| {
                 entry.is_ok_and(|entry| {
-                    files
+                    PLUGIN_FILE_NAMES
                         .iter()
                         .any(|name| *name != MANIFEST && entry.file_name() == *name)
                         && entry.file_type().is_ok_and(|kind| kind.is_file())
                 })
             }) && (!hooks.exists() || holds_owned_hook(&hooks))
                 && (!server.exists()
-                    || std::fs::read(&server)
-                        .is_ok_and(|bytes| plugin_files().contains(&(PLUGIN_MCP, bytes))))
+                    || std::fs::read(&server).is_ok_and(|bytes| bytes == plugin_mcp_bytes()))
         }
     };
     if owned { Ok(()) } else { Err(not_owned(dir)) }
@@ -412,17 +414,22 @@ fn not_owned(dir: &Path) -> AgentErr {
     }
 }
 
+fn regular_file_bytes(path: &Path) -> Option<Vec<u8>> {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_file())
+        .then(|| std::fs::read(path).ok())
+        .flatten()
+}
+
 fn owned_plugin_present(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok() && check_plugin(dir).is_ok()
 }
 
 fn plugin_installed(dir: &Path) -> bool {
     owned_plugin_present(dir)
-        && plugin_files().iter().all(|(name, bytes)| {
-            let file = dir.join(name);
-            std::fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file())
-                && std::fs::read(file).is_ok_and(|content| content == *bytes)
-        })
+        && plugin_files()
+            .iter()
+            .all(|(name, bytes)| regular_file_bytes(&dir.join(name)).as_ref() == Some(bytes))
 }
 
 fn outdated_files(paths: &Paths) -> Vec<PathBuf> {
@@ -431,10 +438,7 @@ fn outdated_files(paths: &Paths) -> Vec<PathBuf> {
     if check_plugin(&plugin).is_ok() {
         let entries = plugin_files().map(|(name, bytes)| {
             let file = plugin.join(name);
-            let current = std::fs::symlink_metadata(&file)
-                .is_ok_and(|metadata| metadata.is_file())
-                .then(|| std::fs::read(&file).ok())
-                .flatten();
+            let current = regular_file_bytes(&file);
             (
                 file,
                 current.as_deref() == Some(bytes.as_slice()),
@@ -689,28 +693,21 @@ fn stripped_global(path: &Path) -> Result<Option<Map<String, Value>>> {
 }
 
 fn holds_owned_hook(path: &Path) -> bool {
-    settings_json::read_json_object(AGENT, path)
-        .is_ok_and(|root| value_has_owned_hook(&Value::Object(root)))
+    settings_json::read_json_object(AGENT, path).is_ok_and(|mut root| strip_owned_hooks(&mut root))
 }
 
-fn value_has_owned_hook(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => object.iter().any(|(key, value)| {
-            (key == "command"
-                && value
-                    .as_str()
-                    .is_some_and(|command| command.contains(RIMZ_HOOK_MARKER)))
-                || value_has_owned_hook(value)
-        }),
-        Value::Array(values) => values.iter().any(value_has_owned_hook),
-        _ => false,
-    }
+fn is_owned_handler(value: &Value) -> bool {
+    value
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|command| command.contains(RIMZ_HOOK_MARKER))
 }
 
 /// Removes RimZ-owned handlers, and each entry, event, or hook they leave
-/// empty; a container the user left empty stays.
+/// empty; a container the user left empty stays. Returns whether any handler
+/// was removed.
 fn strip_owned_hooks(root: &mut Map<String, Value>) -> bool {
-    let before = value_has_owned_hook(&Value::Object(root.clone()));
+    let mut removed = false;
     root.retain(|_, hook| {
         let Some(events) = hook.as_object_mut() else {
             return true;
@@ -722,26 +719,22 @@ fn strip_owned_hooks(root: &mut Map<String, Value>) -> bool {
             };
             let entry_count = entries.len();
             entries.retain_mut(|entry| {
-                let Some(object) = entry.as_object_mut() else {
-                    return true;
-                };
-                if object
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|command| command.contains(RIMZ_HOOK_MARKER))
-                {
+                if is_owned_handler(entry) {
+                    removed = true;
                     return false;
                 }
-                if let Some(hooks) = object.get_mut("hooks").and_then(Value::as_array_mut) {
+                if let Some(hooks) = entry
+                    .as_object_mut()
+                    .and_then(|object| object.get_mut("hooks"))
+                    .and_then(Value::as_array_mut)
+                {
                     let handler_count = hooks.len();
-                    hooks.retain(|handler| {
-                        !handler
-                            .get("command")
-                            .and_then(Value::as_str)
-                            .is_some_and(|command| command.contains(RIMZ_HOOK_MARKER))
-                    });
-                    if hooks.is_empty() && hooks.len() != handler_count {
-                        return false;
+                    hooks.retain(|handler| !is_owned_handler(handler));
+                    if hooks.len() != handler_count {
+                        removed = true;
+                        if hooks.is_empty() {
+                            return false;
+                        }
                     }
                 }
                 true
@@ -750,5 +743,5 @@ fn strip_owned_hooks(root: &mut Map<String, Value>) -> bool {
         });
         !events.is_empty() || events.len() == event_count
     });
-    before
+    removed
 }

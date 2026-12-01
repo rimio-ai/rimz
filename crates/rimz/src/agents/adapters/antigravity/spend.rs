@@ -34,15 +34,17 @@ use crate::agents::{
     LocalSpendFold, PriceBook, TokenSplit, TranscriptStat, pricing,
 };
 
+use super::session::{
+    BRAIN_DIR, FULL_TRANSCRIPT, GENERATED_DIR, LOGS_DIR, SOURCE_MODEL, SOURCE_SYSTEM,
+    TYPE_CHECKPOINT, TYPE_GENERIC, TYPE_PLANNER_RESPONSE,
+};
+
 pub(super) fn sources(provider_home: &Path) -> Vec<SpendingSource> {
     SpendingSource::tree(
-        provider_home.join("brain"),
-        "*/.system_generated/logs/transcript_full.jsonl",
+        provider_home.join(BRAIN_DIR),
+        format!("*/{GENERATED_DIR}/{LOGS_DIR}/{FULL_TRANSCRIPT}"),
     )
 }
-
-/// The one transcript spend reads: `transcript.jsonl` repeats its rows.
-pub(super) const SOURCE_TRANSCRIPT: &str = "transcript_full.jsonl";
 
 /// The card's live cost: the conversation's cumulative list-price total, folded from the
 /// bytes written since the last refresh. It patches cost only, since the statusline owns
@@ -126,13 +128,13 @@ struct TokenRow {
 
 impl TokenRow {
     fn is_model_response(&self) -> bool {
-        self.source.as_deref() == Some("MODEL")
-            && self.record_type.as_deref() == Some("PLANNER_RESPONSE")
+        self.source.as_deref() == Some(SOURCE_MODEL)
+            && self.record_type.as_deref() == Some(TYPE_PLANNER_RESPONSE)
     }
 
     fn is_checkpoint(&self) -> bool {
-        self.source.as_deref() == Some("SYSTEM")
-            && self.record_type.as_deref() == Some("CHECKPOINT")
+        self.source.as_deref() == Some(SOURCE_SYSTEM)
+            && self.record_type.as_deref() == Some(TYPE_CHECKPOINT)
     }
 
     fn model(&self) -> Option<&str> {
@@ -144,6 +146,12 @@ impl TokenRow {
 
     fn token_split(&self) -> TokenSplit {
         TokenSplit::new(self.input_tokens, self.output_tokens).cached(0, self.cache_read_tokens)
+    }
+
+    fn pending_ts(&self) -> Option<u64> {
+        (self.is_model_response() && self.token_split() != TokenSplit::default())
+            .then(|| iso_to_unix_secs(&self.created_at))
+            .flatten()
     }
 }
 
@@ -159,10 +167,11 @@ struct FollowerRow {
 
 impl FollowerRow {
     fn end_secs(&self) -> Option<u64> {
-        (self.source.as_deref() == Some("MODEL") && self.record_type.as_deref() == Some("GENERIC"))
-            .then_some(self.created_at.as_deref())
-            .flatten()
-            .and_then(iso_to_unix_secs)
+        (self.source.as_deref() == Some(SOURCE_MODEL)
+            && self.record_type.as_deref() == Some(TYPE_GENERIC))
+        .then_some(self.created_at.as_deref())
+        .flatten()
+        .and_then(iso_to_unix_secs)
     }
 }
 
@@ -249,9 +258,7 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
             if carried_start == Some(line_start)
                 && (line_end == from || content_end == from)
                 && let Some(row) = parse_token_row(&line)
-                && row.is_model_response()
-                && let Some(ts_secs) = iso_to_unix_secs(&row.created_at)
-                && row.token_split() != TokenSplit::default()
+                && let Some(ts_secs) = row.pending_ts()
             {
                 pending = Some(PendingModel {
                     row,
@@ -286,10 +293,7 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         } else if row.is_checkpoint() && row.model().is_none() {
             row.model.clone_from(&last_model);
         }
-        if row.is_model_response()
-            && let Some(ts_secs) = iso_to_unix_secs(&row.created_at)
-            && row.token_split() != TokenSplit::default()
-        {
+        if let Some(ts_secs) = row.pending_ts() {
             pending = Some(PendingModel {
                 row,
                 ts_secs,
