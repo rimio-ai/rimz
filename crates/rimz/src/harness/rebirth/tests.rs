@@ -2023,6 +2023,43 @@ fn rebirth_cancels_the_step_runs_of_dead_providers_it_did_not_resume() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn foreign_namespace_step_run_is_never_canceled_as_dead() {
+    use crate::agents::PermissionMode;
+    use crate::store::run::{RunRecord, RunStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let worktree = dir.path().join("foreign-step");
+    let fixture = Fixture::new(&[("foreign", &worktree, true)]);
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+    let current_ns = crate::proc::pid_namespace_id().unwrap();
+    let mut record = RunRecord::new(
+        fixture.paths.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        PermissionMode::Auto,
+        "task".into(),
+        fixture.project.clone(),
+    );
+    record.agent_id = Some(AgentSessionId::from("foreign"));
+    record.workflow_step = Some(crate::store::workflow_run::Pin {
+        run: crate::ids::WorkflowRunId::new(),
+        step: 1,
+        attempt: 0,
+    });
+    record.provider_pid = Some(999_999);
+    record.provider_process_start = Some(format!("ns:{current_ns}9:42"));
+    crate::harness::run::create(&fixture.paths, &record).unwrap();
+
+    for boundary in [false, true] {
+        cancel_unresumed_step_runs(&store, &fixture.paths, &BTreeSet::new(), boundary);
+        let status = crate::harness::run::load(&fixture.paths, &record.run_id)
+            .unwrap()
+            .status;
+        assert_eq!(status, RunStatus::Pending, "boundary {boundary}");
+    }
+}
+
 #[test]
 fn a_restored_team_leader_resumes_with_its_held_step_run() {
     use crate::store::workflow_run::{Pin, Record, Work};

@@ -131,7 +131,7 @@ pub(super) trait Host: Send + Sync {
         timeout: Duration,
     ) -> std::result::Result<crate::harness::check_run::CheckOutcome, String>;
     fn owner(&self) -> Owner;
-    fn owner_is_live(&self, owner: &Owner) -> bool;
+    fn owner_liveness(&self, owner: &Owner) -> crate::proc::ProcessLiveness;
     /// `Err` is the missing source, for the fail-fast message.
     fn pressure(&self, resource: Resource) -> Result<Pressure, String>;
     fn memory_available(&self) -> Result<u64, String>;
@@ -222,8 +222,8 @@ impl Host for SystemHost {
         }
     }
 
-    fn owner_is_live(&self, owner: &Owner) -> bool {
-        crate::proc::process_is_live(owner.pid, owner.start.as_deref())
+    fn owner_liveness(&self, owner: &Owner) -> crate::proc::ProcessLiveness {
+        crate::proc::process_liveness(owner.pid, owner.start.as_deref())
     }
 
     fn pressure(&self, resource: Resource) -> Result<Pressure, String> {
@@ -920,7 +920,9 @@ fn sweep(host: &dyn Host, ceiling: Option<Duration>, now: u64) -> Result<Vec<(Pa
         };
         let gated = ticket.machine_gated;
         let over = match &ticket.state {
-            TicketState::Admitted => !host.owner_is_live(&ticket.owner),
+            TicketState::Admitted => {
+                host.owner_liveness(&ticket.owner) == crate::proc::ProcessLiveness::Dead
+            }
             TicketState::Launched {
                 at_ms,
                 workspace,

@@ -76,7 +76,11 @@ esac
         .trim()
         .parse()
         .unwrap();
-    assert!(!rimz::proc::process_is_live(pid, None), "producer is gone");
+    assert_eq!(
+        rimz::proc::process_liveness(pid, None),
+        rimz::proc::ProcessLiveness::Dead,
+        "producer is gone"
+    );
     // Rebirth reads this persisted roster, not the reset command's report.
     let recovered: serde_json::Value =
         serde_json::from_slice(&fs::read(&paths.live_roster).unwrap()).unwrap();

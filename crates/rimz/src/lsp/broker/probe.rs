@@ -313,7 +313,10 @@ mod tests {
                     .trim()
                     .parse()
                     .unwrap();
-            assert!(!crate::proc::process_is_live(pid, None));
+            assert_eq!(
+                crate::proc::process_liveness(pid, None),
+                crate::proc::ProcessLiveness::Dead
+            );
         }
     }
 }

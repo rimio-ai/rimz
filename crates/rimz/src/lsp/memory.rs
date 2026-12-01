@@ -22,7 +22,10 @@ pub fn for_entry(entry: &super::registry::Entry) -> Reading {
     }
     entry
         .server_pid
-        .filter(|pid| crate::proc::process_is_live(*pid, entry.server_start_token.as_deref()))
+        .filter(|pid| {
+            crate::proc::process_liveness(*pid, entry.server_start_token.as_deref())
+                == crate::proc::ProcessLiveness::Live
+        })
         .map_or_else(Reading::default, tree)
 }
 

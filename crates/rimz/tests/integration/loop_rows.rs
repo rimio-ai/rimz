@@ -1018,7 +1018,7 @@ fn loop_stop_ends_a_running_command_fire_and_records_it_canceled() {
         LoopRunResult::Canceled
     );
     let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
-    while rimz::proc::process_is_live(pid, None) {
+    while rimz::proc::process_liveness(pid, None) == rimz::proc::ProcessLiveness::Live {
         assert!(
             Instant::now() < deadline,
             "the fire's command outlived the stop"

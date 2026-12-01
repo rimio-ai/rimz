@@ -746,8 +746,9 @@ fn sandbox_wrapper_holds_the_same_drainer_across_the_park_handoff() {
     let before = probe();
     // The probe is closed before this window: only the wrapper may keep the lease alive.
     std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        rimz::proc::process_is_live(before, None),
+    assert_eq!(
+        rimz::proc::process_liveness(before, None),
+        rimz::proc::ProcessLiveness::Live,
         "the inherited lease must keep the same drainer alive while the parked image is held"
     );
     assert_eq!(
@@ -3126,8 +3127,9 @@ fn sandbox_guard_bounds_view_lookup_and_reaps_timed_out_helpers() {
         .map(|pid| pid.parse().unwrap())
         .collect();
     assert_eq!(pids.len(), 1, "one helper per repair batch: {pids:?}");
-    assert!(
-        !rimz::proc::process_is_live(pids[0], None),
+    assert_eq!(
+        rimz::proc::process_liveness(pids[0], None),
+        rimz::proc::ProcessLiveness::Dead,
         "timed-out helper must be killed and reaped"
     );
     let missing = env.home_root.join("missing-helper");
@@ -6357,10 +6359,13 @@ fn sandboxed_run_timeout_stops_provider() {
         ))
         .assert_success_within_timeout("sandbox provider timeout");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while rimz::proc::process_is_live(provider, Some(&start)) && Instant::now() < deadline {
+    while rimz::proc::process_liveness(provider, Some(&start)) == rimz::proc::ProcessLiveness::Live
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(20));
     }
-    let live = rimz::proc::process_is_live(provider, Some(&start));
+    let live =
+        rimz::proc::process_liveness(provider, Some(&start)) == rimz::proc::ProcessLiveness::Live;
     let _ = child.kill();
     let _ = child.wait();
     assert!(!live, "provider survived timeout of its bubblewrap parent");
@@ -6457,7 +6462,7 @@ impl ViewWriter {
         wrapper.kill().unwrap();
         wrapper.wait().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while rimz::proc::process_is_live(agent, None) {
+        while rimz::proc::process_liveness(agent, None) == rimz::proc::ProcessLiveness::Live {
             assert!(Instant::now() < deadline, "agent outlived its wrapper");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -6472,7 +6477,8 @@ impl ViewWriter {
     }
 
     fn is_live(&self) -> bool {
-        rimz::proc::process_is_live(self.pid, Some(&self.start))
+        rimz::proc::process_liveness(self.pid, Some(&self.start))
+            == rimz::proc::ProcessLiveness::Live
     }
 
     fn reset(&self, hard: bool) -> std::process::Output {

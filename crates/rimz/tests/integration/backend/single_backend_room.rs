@@ -755,10 +755,10 @@ fn reset_refuses_a_listed_unheld_room_when_another_room_holds() {
         pid,
         rimz::proc::process_start_token(pid),
     );
-    assert!(rimz::proc::process_is_live(
-        pid,
-        owner.process_start.as_deref()
-    ));
+    assert_eq!(
+        rimz::proc::process_liveness(pid, owner.process_start.as_deref()),
+        rimz::proc::ProcessLiveness::Live
+    );
     let mut observation =
         AgentLifecycleObservation::new(Some("survivor".into()), LifecycleSignal::Registered);
     observation.agent_name = Some("survivor".to_owned());
@@ -805,10 +805,10 @@ fn reset_refuses_a_listed_unheld_room_when_another_room_holds() {
     );
     assert!(room.zellij_sessions().contains(&room.session_name));
     assert!(room.tmux_sessions().contains(&room.session_name));
-    assert!(rimz::proc::process_is_live(
-        pid,
-        owner.process_start.as_deref()
-    ));
+    assert_eq!(
+        rimz::proc::process_liveness(pid, owner.process_start.as_deref()),
+        rimz::proc::ProcessLiveness::Live
+    );
     assert_eq!(
         store
             .runtime_projection(rimz::RuntimeScope::Runtime)

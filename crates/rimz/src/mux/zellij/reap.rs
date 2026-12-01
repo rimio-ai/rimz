@@ -245,7 +245,9 @@ fn pid_matches(pid: u32, session_name: &str, lineage: &str) -> bool {
 }
 
 fn same_process_is_alive(pid: u32, start_token: &str) -> bool {
-    proc::process_start_token(pid).as_deref() == Some(start_token)
+    proc::process_start_token(pid)
+        .as_deref()
+        .is_some_and(|actual| proc::start_tokens_compatible(actual, start_token))
 }
 
 #[derive(Clone, Copy)]

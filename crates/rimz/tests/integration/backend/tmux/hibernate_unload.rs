@@ -478,7 +478,10 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
             return;
         };
         let initial_provider = provider_pid(&fx.provider_pid_file);
-        assert!(rimz::proc::process_is_live(initial_provider, None));
+        assert_eq!(
+            rimz::proc::process_liveness(initial_provider, None),
+            rimz::proc::ProcessLiveness::Live
+        );
 
         let out = fx
             .rimz()
@@ -503,12 +506,14 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
             "command must report unloaded stage: {stdout}"
         );
 
-        assert!(
-            !rimz::proc::process_is_live(initial_provider, None),
+        assert_eq!(
+            rimz::proc::process_liveness(initial_provider, None),
+            rimz::proc::ProcessLiveness::Dead,
             "provider must be gone after unload (ignore_sigterm={ignore_sigterm})"
         );
-        assert!(
-            rimz::proc::process_is_live(fx.wrapper_pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(fx.wrapper_pid, None),
+            rimz::proc::ProcessLiveness::Live,
             "wrapper must remain alive at the same PID while holding the unloaded pane"
         );
         assert!(
@@ -632,8 +637,9 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
             last_args.contains("--resume") && last_args.contains(&fx.session_id),
             "wake must resume by exact session ID: {last_args}"
         );
-        assert!(
-            rimz::proc::process_is_live(fx.wrapper_pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(fx.wrapper_pid, None),
+            rimz::proc::ProcessLiveness::Live,
             "wake must replace the wrapper image at the same PID"
         );
         assert!(rimz::store::hibernate::read(store.paths()).is_empty());
@@ -1254,8 +1260,9 @@ fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
             start_count(&fx.starts_log) > before_starts,
             "{case}: message must wake and resume the unloaded provider"
         );
-        assert!(
-            rimz::proc::process_is_live(fx.wrapper_pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(fx.wrapper_pid, None),
+            rimz::proc::ProcessLiveness::Live,
             "{case}: wrapper PID must stay identical across resume"
         );
 
@@ -1499,7 +1506,9 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
     // Simulate a mux crash: kill the tmux server and wait for the old wrapper to exit.
     fx.server.tmux(&["kill-server"]);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while rimz::proc::process_is_live(fx.wrapper_pid, before_entry.wrapper_start.as_deref()) {
+    while rimz::proc::process_liveness(fx.wrapper_pid, before_entry.wrapper_start.as_deref())
+        == rimz::proc::ProcessLiveness::Live
+    {
         assert!(
             Instant::now() < deadline,
             "old unloaded wrapper pid {} did not exit after tmux kill-server",
@@ -1535,7 +1544,8 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
                 && e.stage() == Stage::Unloaded
                 && e.wrapper_pid.is_some_and(|pid| {
                     pid != fx.wrapper_pid
-                        && rimz::proc::process_is_live(pid, e.wrapper_start.as_deref())
+                        && rimz::proc::process_liveness(pid, e.wrapper_start.as_deref())
+                            == rimz::proc::ProcessLiveness::Live
                 })
         }) {
             let snap = store.snapshot_cached().unwrap();
@@ -1646,8 +1656,9 @@ fn unload_refuses_pi_launched_with_cli_no_session_flag_and_leaves_provider_runni
         stderr.contains("--no-session"),
         "refusal must name --no-session: {stderr}"
     );
-    assert!(
-        rimz::proc::process_is_live(provider_pid, provider_start.as_deref()),
+    assert_eq!(
+        rimz::proc::process_liveness(provider_pid, provider_start.as_deref()),
+        rimz::proc::ProcessLiveness::Live,
         "refused unload must leave the provider process running"
     );
     let state_paths = fx.env.state_path_for(&fx.env.project_root);
@@ -1748,8 +1759,9 @@ fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
         "unload timeout must never drop the hook fence and end the row: ended_at={:?}",
         row.ended_at
     );
-    assert!(
-        rimz::proc::process_is_live(fx.wrapper_pid, wrapper_start.as_deref()),
+    assert_eq!(
+        rimz::proc::process_liveness(fx.wrapper_pid, wrapper_start.as_deref()),
+        rimz::proc::ProcessLiveness::Live,
         "wrapper must stay alive in --hold-unloaded at the same PID"
     );
 }

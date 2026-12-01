@@ -517,7 +517,7 @@ fn wait_for_run_lock_release_path(
 
 fn wait_for_process_exit(pid: u32, grace: Duration) -> bool {
     let deadline = Instant::now() + grace;
-    while crate::proc::process_is_live(pid, None) {
+    while crate::proc::process_liveness(pid, None) == crate::proc::ProcessLiveness::Live {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return false;

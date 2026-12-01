@@ -751,3 +751,19 @@ fn tenant_rows_between_shell_and_card_follow_the_verdict() {
         "proven: another kind in the foreground unbinds the card"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn owner_proof_is_unknown_for_foreign_namespace_owner_even_on_pid_collision() {
+    let current_ns = crate::proc::pid_namespace_id().unwrap();
+    let foreign_token = format!("ns:{current_ns}9:42");
+    let live = rooted("%4", Some(84), "claude");
+    let mut row = agent("claude", "sess", AgentStatus::Idle, 1)
+        .worktree("/repo/main")
+        .active_ago(5)
+        .in_pane("%4");
+    let mut foreign_owner = owner("sess", 84, &[84, 1]);
+    foreign_owner.process_start = Some(foreign_token);
+    row.runtime_owner = Some(foreign_owner);
+    assert_eq!(super::owner_proof(&row, &live), super::OwnerProof::Unknown);
+}

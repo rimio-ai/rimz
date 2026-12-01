@@ -153,9 +153,10 @@ impl ProcessMark {
     /// Whether the process still runs; without a start token it reads as gone, since a reused
     /// pid cannot be ruled out.
     pub fn is_live(&self) -> bool {
-        self.start
-            .as_deref()
-            .is_some_and(|start| crate::proc::process_is_live(self.pid, Some(start)))
+        self.start.as_deref().is_some_and(|start| {
+            crate::proc::process_liveness(self.pid, Some(start))
+                != crate::proc::ProcessLiveness::Dead
+        })
     }
 }
 

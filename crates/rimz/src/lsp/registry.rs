@@ -176,14 +176,19 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub(super) fn broker_liveness(&self) -> crate::proc::ProcessLiveness {
+        crate::proc::process_liveness(self.broker_pid, Some(&self.broker_start_token))
+    }
+
     pub(super) fn broker_is_alive(&self) -> bool {
-        crate::proc::process_is_live(self.broker_pid, Some(&self.broker_start_token))
+        self.broker_liveness() != crate::proc::ProcessLiveness::Dead
     }
 
     pub(super) fn has_live_lease_holder(&self) -> bool {
-        self.leases
-            .iter()
-            .any(|lease| crate::proc::process_is_live(lease.pid, Some(&lease.start_token)))
+        self.leases.iter().any(|lease| {
+            crate::proc::process_liveness(lease.pid, Some(&lease.start_token))
+                != crate::proc::ProcessLiveness::Dead
+        })
     }
 }
 
@@ -850,5 +855,31 @@ mod tests {
             );
             assert_eq!(serde_json::to_value(state.unwrap()).unwrap(), value);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sweep_preserves_foreign_namespace_broker_directory() {
+        let base = tempfile::tempdir().unwrap();
+        let current_ns = crate::proc::pid_namespace_id().unwrap();
+        let foreign_token = format!("ns:{current_ns}9:42");
+        let mut entry = sample_entry();
+        entry.broker_pid = 999_999;
+        entry.broker_start_token = foreign_token.clone();
+        entry.leases[0].pid = 999_998;
+        entry.leases[0].start_token = foreign_token;
+        let row = directory_at(base.path(), &entry.root, &entry.server).unwrap();
+        publish_at(&row, &entry).unwrap();
+
+        assert_eq!(
+            entry.broker_liveness(),
+            crate::proc::ProcessLiveness::ForeignNamespace
+        );
+        assert!(entry.broker_is_alive());
+        assert!(entry.has_live_lease_holder());
+
+        let live = sweep_at(base.path()).unwrap();
+        assert_eq!(live, [entry]);
+        assert!(row.join("entry.json").exists());
     }
 }

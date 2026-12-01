@@ -258,7 +258,9 @@ fn watch(
         {
             continue;
         }
-        if !live_point(&target.pid, |pid| crate::proc::process_is_live(pid, None)) {
+        if !live_point(&target.pid, |pid| {
+            crate::proc::process_liveness(pid, None) == crate::proc::ProcessLiveness::Live
+        }) {
             continue;
         }
         let paths = match read_batch(source, entries) {
@@ -359,7 +361,9 @@ fn restore(
     let view = loop {
         let view = assembled_view(root, own_namespace);
         // /proc reads can outlast the provider, including on the timeout path.
-        if pid.load(Ordering::Acquire) != root || !crate::proc::process_is_live(root, None) {
+        if pid.load(Ordering::Acquire) != root
+            || crate::proc::process_liveness(root, None) != crate::proc::ProcessLiveness::Live
+        {
             return None;
         }
         if let Some(view) = view {

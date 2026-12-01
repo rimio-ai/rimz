@@ -8694,11 +8694,14 @@ mod usage_probe {
             .parse()
             .unwrap();
         let gone_by = Instant::now() + Duration::from_secs(5);
-        while crate::proc::process_is_live(pid, None) && Instant::now() < gone_by {
+        while crate::proc::process_liveness(pid, None) == crate::proc::ProcessLiveness::Live
+            && Instant::now() < gone_by
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(
-            !crate::proc::process_is_live(pid, None),
+        assert_eq!(
+            crate::proc::process_liveness(pid, None),
+            crate::proc::ProcessLiveness::Dead,
             "sleep {pid} survived the deadline"
         );
     }

@@ -175,6 +175,31 @@ fn caller_identity_matches_live_agent_owner_and_start_token() {
 }
 
 #[test]
+fn caller_identity_matches_compatible_start_tokens_and_rejects_cross_ns() {
+    let bare = owned_agent("claude", "bare-session", 42, Some("12345"));
+    assert!(
+        from_ancestors(&[bare], &[42], None, |_| {
+            Some("ns:4026531836:12345".to_owned())
+        })
+        .is_some()
+    );
+
+    let tagged = owned_agent("claude", "tagged-session", 42, Some("ns:4026531836:12345"));
+    assert!(
+        from_ancestors(std::slice::from_ref(&tagged), &[42], None, |_| {
+            Some("12345".to_owned())
+        })
+        .is_some()
+    );
+    assert!(
+        from_ancestors(&[tagged], &[42], None, |_| {
+            Some("ns:4026539999:12345".to_owned())
+        })
+        .is_none()
+    );
+}
+
+#[test]
 fn launch_id_resolves_to_the_live_row_and_stamps_the_launch() {
     let mut old = crate::agents::AgentState::stub("codex", "a-old", AgentStatus::Idle);
     old.launch_id = Some(AgentSessionId::from("launch-parent"));

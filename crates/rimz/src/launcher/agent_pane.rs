@@ -198,7 +198,9 @@ pub fn wait_for_resumed_provider(
             kind,
             agent_id,
             jiff::Timestamp::now(),
-            crate::proc::process_is_live,
+            |pid, start| {
+                crate::proc::process_liveness(pid, start) != crate::proc::ProcessLiveness::Dead
+            },
         ) {
             WakeReadiness::Ready => {
                 crate::harness::hibernate::clear_unload_wake_pending(store.runtime_paths(), pane);

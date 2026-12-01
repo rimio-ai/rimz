@@ -1822,7 +1822,10 @@ fn drainer_lease_rejects_an_exiting_drainers_backlog() {
         drainer.id(),
         "a successor must answer the lease"
     );
-    assert!(rimz::proc::process_is_live(pid as u32, None));
+    assert_eq!(
+        rimz::proc::process_liveness(pid as u32, None),
+        rimz::proc::ProcessLiveness::Live
+    );
 }
 
 #[test]
@@ -1937,8 +1940,9 @@ fn hung_apply_is_killed_and_the_next_frame_is_applied() {
         0,
         "hung child must close its socket"
     );
-    assert!(
-        !rimz::proc::process_is_live(child_pid, None),
+    assert_eq!(
+        rimz::proc::process_liveness(child_pid, None),
+        rimz::proc::ProcessLiveness::Dead,
         "hung child must be reaped"
     );
     let log = std::fs::read_to_string(store.paths().hook_drainer_log()).unwrap();
@@ -4558,8 +4562,9 @@ fn a_hung_second_frame_of_a_run_is_killed_and_the_next_frame_applied() {
     signal(child[0], nix::sys::signal::Signal::SIGSTOP);
     release.write_all(&[1]).unwrap();
     release_until_exit(&env, &mut drainer, &listener);
-    assert!(
-        !rimz::proc::process_is_live(child[0], None),
+    assert_eq!(
+        rimz::proc::process_liveness(child[0], None),
+        rimz::proc::ProcessLiveness::Dead,
         "hung child must be reaped"
     );
     let log = std::fs::read_to_string(store.paths().hook_drainer_log()).unwrap();
@@ -4772,9 +4777,9 @@ fn idle_pooled_children_exit_and_free_the_election_after_drainer_death() {
         WorkspaceLock::try_acquire(&store.runtime_paths().hook_drainer_lock())
             .unwrap()
             .filter(|_| {
-                children
-                    .iter()
-                    .all(|&child| !rimz::proc::process_is_live(child, None))
+                children.iter().all(|&child| {
+                    rimz::proc::process_liveness(child, None) == rimz::proc::ProcessLiveness::Dead
+                })
             })
     });
 }

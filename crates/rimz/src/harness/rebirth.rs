@@ -488,7 +488,8 @@ impl RebirthPlan {
         }
         for (key, entry) in &self.unloaded {
             if !entry.wrapper_pid.is_some_and(|pid| {
-                crate::proc::process_is_live(pid, entry.wrapper_start.as_deref())
+                crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
+                    != crate::proc::ProcessLiveness::Dead
             }) {
                 crate::harness::hibernate::clear_unload_wake_pending(&self.runtime, &entry.pane_id);
                 crate::harness::hibernate::clear_unload_wake_pending_for_session(
@@ -731,7 +732,10 @@ fn cancel_unresumed_step_runs(
         }
     };
     let gone = |run: &crate::store::run::RunRecord| match run.provider_pid {
-        Some(pid) => !crate::proc::process_is_live(pid, run.provider_process_start.as_deref()),
+        Some(pid) => {
+            crate::proc::process_liveness(pid, run.provider_process_start.as_deref())
+                == crate::proc::ProcessLiveness::Dead
+        }
         None => {
             boundary
                 && !agents.iter().any(|agent| {
@@ -739,6 +743,7 @@ fn cancel_unresumed_step_runs(
                         && matches!(
                             crate::store::runtime::agent_liveness(agent),
                             crate::store::runtime::AgentLiveness::Live { .. }
+                                | crate::store::runtime::AgentLiveness::ForeignNamespace
                         )
                 })
         }
@@ -996,6 +1001,10 @@ fn plan_settlement(
         .filter(|agent| match agent_liveness(agent) {
             AgentLiveness::Live { pid } => {
                 tracing::debug!(kind = %agent.kind, session = %agent.agent_id, pid, ended = agent.ended_at.is_some(), "rebirth: not a candidate: owner live");
+                false
+            }
+            AgentLiveness::ForeignNamespace => {
+                tracing::debug!(kind = %agent.kind, session = %agent.agent_id, ended = agent.ended_at.is_some(), "rebirth: not a candidate: owner in foreign pid namespace");
                 false
             }
             AgentLiveness::Dead | AgentLiveness::Unknown => true,

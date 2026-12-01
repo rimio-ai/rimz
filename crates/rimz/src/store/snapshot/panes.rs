@@ -422,6 +422,10 @@ fn owner_proof(agent: &AgentState, pane: &PaneRef) -> OwnerProof {
         agent.ended_at.is_none()
             && owner.kind == RuntimeOwnerKind::Agent
             && owner.subject_id == agent.agent_id.as_str()
+            && owner
+                .process_start
+                .as_deref()
+                .is_none_or(crate::proc::token_in_current_namespace)
     }) else {
         return OwnerProof::Unknown;
     };

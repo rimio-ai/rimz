@@ -1850,7 +1850,7 @@ fn wait_for_scope(pid: u32, name: &str) -> ScopeHandoff {
         match scope_handoff(
             parent.as_deref(),
             child.as_deref(),
-            crate::proc::process_is_live(pid, None),
+            crate::proc::process_liveness(pid, None) == crate::proc::ProcessLiveness::Live,
         ) {
             ScopeHandoff::HandedOff => return ScopeHandoff::HandedOff,
             ScopeHandoff::ChildGone => {

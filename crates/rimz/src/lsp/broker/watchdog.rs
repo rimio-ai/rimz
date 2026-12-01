@@ -30,9 +30,7 @@ pub(super) fn check(policy: &crate::config::LspConfig) -> Result<()> {
         if !pressured(before, floor) {
             break;
         }
-        let reading = entry
-            .server_pid
-            .map_or_else(memory::Reading::default, memory::tree);
+        let reading = memory::for_entry(&entry);
         entry.peak_rss_kb = entry.peak_rss_kb.max(reading.peak_kb);
         if !crate::lsp::installed::may_stop() {
             return Ok(());
@@ -71,12 +69,14 @@ pub(in crate::lsp) fn stop_victim(
         } else {
             Duration::from_secs(3)
         };
-        while started.elapsed() < grace && crate::proc::process_is_live(pid, Some(token)) {
+        while started.elapsed() < grace
+            && crate::proc::process_liveness(pid, Some(token)) == crate::proc::ProcessLiveness::Live
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
     if kill_fallback
-        && crate::proc::process_is_live(pid, Some(token))
+        && crate::proc::process_liveness(pid, Some(token)) == crate::proc::ProcessLiveness::Live
         && crate::lsp::installed::may_stop()
     {
         match nix::sys::signal::killpg(
@@ -87,12 +87,16 @@ pub(in crate::lsp) fn stop_victim(
             Err(error) => return Err(std::io::Error::from(error).into()),
         }
         while started.elapsed() < Duration::from_secs(3)
-            && crate::proc::process_is_live(pid, Some(token))
+            && crate::proc::process_liveness(pid, Some(token)) == crate::proc::ProcessLiveness::Live
         {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    Ok(!crate::proc::process_is_live(pid, Some(token)))
+    Ok(match crate::proc::process_liveness(pid, Some(token)) {
+        crate::proc::ProcessLiveness::Dead => true,
+        crate::proc::ProcessLiveness::Live => false,
+        crate::proc::ProcessLiveness::ForeignNamespace => acknowledged,
+    })
 }
 
 fn kill_record(

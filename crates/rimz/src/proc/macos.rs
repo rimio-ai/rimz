@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
-use super::{ProcInfo, StatMetrics};
+use super::{ProcInfo, ProcessLiveness, StatMetrics};
 
 pub fn list_processes() -> Vec<ProcInfo> {
     let Some(system) = refreshed_system(ProcessesToUpdate::All, process_refresh_list()) else {
@@ -88,16 +88,27 @@ pub fn process_start_token(pid: u32) -> Option<String> {
     })
 }
 
-pub fn process_is_live(pid: u32, expected_start: Option<&str>) -> bool {
+pub fn process_liveness(pid: u32, expected_start: Option<&str>) -> ProcessLiveness {
     let Some(metrics) = stat_metrics(pid) else {
-        return super::unix_kill_probe(pid);
+        return if super::unix_kill_probe(pid) {
+            ProcessLiveness::Live
+        } else {
+            ProcessLiveness::Dead
+        };
     };
     if metrics.state == 'Z' {
-        return false;
+        return ProcessLiveness::Dead;
     }
-    match expected_start {
-        Some(expected) => process_start_token(pid).as_deref() == Some(expected),
+    let live = match expected_start {
+        Some(expected) => process_start_token(pid)
+            .as_deref()
+            .is_some_and(|actual| super::start_tokens_compatible(actual, expected)),
         None => true,
+    };
+    if live {
+        ProcessLiveness::Live
+    } else {
+        ProcessLiveness::Dead
     }
 }
 

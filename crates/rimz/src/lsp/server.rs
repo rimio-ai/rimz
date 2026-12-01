@@ -176,7 +176,9 @@ mod tests {
         }
         impl Drop for EscapedChild {
             fn drop(&mut self) {
-                if crate::proc::process_is_live(self.pid, Some(&self.token)) {
+                if crate::proc::process_liveness(self.pid, Some(&self.token))
+                    == crate::proc::ProcessLiveness::Live
+                {
                     let pid = Pid::from_raw(self.pid as i32);
                     let _ = nix::sys::signal::kill(pid, Signal::SIGKILL);
                 }
@@ -206,7 +208,8 @@ mod tests {
             token: crate::proc::process_start_token(pid).unwrap(),
         };
         let cause = server.crash(None);
-        let held_open = crate::proc::process_is_live(pid, Some(&escaped.token));
+        let held_open = crate::proc::process_liveness(pid, Some(&escaped.token))
+            == crate::proc::ProcessLiveness::Live;
         drop(escaped);
         assert!(held_open, "crash waited for the escaped stderr holder");
         assert_eq!(cause.exit_code, Some(1));

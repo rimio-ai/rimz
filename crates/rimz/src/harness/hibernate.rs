@@ -1087,9 +1087,10 @@ pub(super) fn clear_dead_unload_wake_pending(runtime: &crate::RuntimePaths) {
         let Ok(pending) = serde_json::from_slice::<UnloadWakePending>(&bytes) else {
             continue;
         };
-        let live = pending
-            .wrapper_pid
-            .is_some_and(|pid| crate::proc::process_is_live(pid, pending.wrapper_start.as_deref()));
+        let live = pending.wrapper_pid.is_some_and(|pid| {
+            crate::proc::process_liveness(pid, pending.wrapper_start.as_deref())
+                != crate::proc::ProcessLiveness::Dead
+        });
         if !live {
             let _ = std::fs::remove_file(&path);
         }
@@ -1151,7 +1152,8 @@ pub(crate) fn active_unload_wake_pending(
         return None;
     }
     if let Some(pid) = pending.wrapper_pid
-        && !crate::proc::process_is_live(pid, pending.wrapper_start.as_deref())
+        && crate::proc::process_liveness(pid, pending.wrapper_start.as_deref())
+            == crate::proc::ProcessLiveness::Dead
     {
         clear_unload_wake_pending(runtime, pane);
         return None;
@@ -1306,7 +1308,10 @@ impl ProviderTree {
     pub fn exited_bytes(&self) -> u64 {
         self.0
             .iter()
-            .filter(|(pid, start, _)| !crate::proc::process_is_live(*pid, start.as_deref()))
+            .filter(|(pid, start, _)| {
+                crate::proc::process_liveness(*pid, start.as_deref())
+                    == crate::proc::ProcessLiveness::Dead
+            })
             .map(|&(.., bytes)| bytes)
             .sum()
     }

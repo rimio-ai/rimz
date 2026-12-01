@@ -506,11 +506,13 @@ fn hidden_timeout_helper_signals_pre_hook_provider_without_killing_wrapper() {
         .expect("run timeout helper");
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline
-        && rimz::proc::process_is_live(provider.id(), Some(&provider_start))
+        && rimz::proc::process_liveness(provider.id(), Some(&provider_start))
+            == rimz::proc::ProcessLiveness::Live
     {
         std::thread::sleep(Duration::from_millis(20));
     }
-    let provider_live = rimz::proc::process_is_live(provider.id(), Some(&provider_start));
+    let provider_live = rimz::proc::process_liveness(provider.id(), Some(&provider_start))
+        == rimz::proc::ProcessLiveness::Live;
     let wrapper_live = wrapper.try_wait().expect("probe wrapper").is_none();
     let _ = provider.kill();
     let _ = wrapper.kill();

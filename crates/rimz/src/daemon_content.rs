@@ -370,8 +370,10 @@ fn remember_children(parent: u32, tree: &mut Vec<(u32, String)>) {
 
 fn remembered_process_is_live(pid: u32, start: &str) -> bool {
     // macOS's liveness fallback can succeed without checking the start token.
-    crate::proc::process_start_token(pid).as_deref() == Some(start)
-        && crate::proc::process_is_live(pid, Some(start))
+    crate::proc::process_start_token(pid)
+        .as_deref()
+        .is_some_and(|actual| crate::proc::start_tokens_compatible(actual, start))
+        && crate::proc::process_liveness(pid, Some(start)) == crate::proc::ProcessLiveness::Live
 }
 
 fn signal_host(pid: u32, signal: i32) {

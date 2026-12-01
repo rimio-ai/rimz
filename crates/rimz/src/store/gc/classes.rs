@@ -326,11 +326,9 @@ fn owned_expired(
     let Some(agent) = agent else {
         return true;
     };
-    if agent
-        .runtime_owner
-        .as_ref()
-        .is_some_and(crate::store::runtime::owner_is_live)
-    {
+    if agent.runtime_owner.as_ref().is_some_and(|owner| {
+        crate::store::runtime::owner_liveness(owner) != crate::proc::ProcessLiveness::Dead
+    }) {
         return false;
     }
     agent

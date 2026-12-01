@@ -1037,8 +1037,9 @@ fn tmux_sidebar_self_closes_without_full_width_flash() {
 
     tmux(&socket, &["kill-pane", "-t", &codex_pane]);
     let codex_pid = codex_pid.parse::<u32>().expect("codex pid");
-    assert!(
-        rimz::proc::process_is_live(codex_pid, None),
+    assert_eq!(
+        rimz::proc::process_liveness(codex_pid, None),
+        rimz::proc::ProcessLiveness::Live,
         "closed pane root must linger"
     );
     let killed_at = Instant::now();
@@ -1078,8 +1079,9 @@ fn tmux_sidebar_self_closes_without_full_width_flash() {
         "the sidebar self-closed after {closed_after:?}; an authoritative omission must not \
          wait for the living root or the 30s carry window"
     );
-    assert!(
-        rimz::proc::process_is_live(codex_pid, None),
+    assert_eq!(
+        rimz::proc::process_liveness(codex_pid, None),
+        rimz::proc::ProcessLiveness::Live,
         "root must outlive self-close"
     );
     let _ = nix::sys::signal::kill(
@@ -3949,7 +3951,9 @@ fn assert_history_switch_follows_the_run(
     // Wait on the liveness the account count reads, which a zombie awaiting
     // its reaper already fails.
     let deadline = Instant::now() + CAPTURE_BUDGET;
-    while rimz::proc::process_is_live(provider, owner.process_start.as_deref()) {
+    while rimz::proc::process_liveness(provider, owner.process_start.as_deref())
+        == rimz::proc::ProcessLiveness::Live
+    {
         assert!(Instant::now() < deadline, "provider did not exit");
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -136,8 +136,9 @@ fn check_sidebar_self_close(lingering_root: bool) {
         ZellijBackend::with_runtime_dir(xdg)
             .close_pane(&name, &sibling)
             .expect("close sibling pane");
-        assert!(
-            rimz::proc::process_is_live(root_pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(root_pid, None),
+            rimz::proc::ProcessLiveness::Live,
             "closed pane root must linger"
         );
         wait_for_no_serve_processes(&name, Duration::from_secs(15));
@@ -146,8 +147,9 @@ fn check_sidebar_self_close(lingering_root: bool) {
             closed_at.elapsed() < Duration::from_secs(15),
             "self-close must not wait for the 30s carry TTL"
         );
-        assert!(
-            rimz::proc::process_is_live(root_pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(root_pid, None),
+            rimz::proc::ProcessLiveness::Live,
             "root must outlive self-close"
         );
         let _ = nix::sys::signal::kill(

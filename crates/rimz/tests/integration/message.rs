@@ -6649,8 +6649,9 @@ fn stop_waits_only_for_the_closed_pane_of_a_shared_launch() {
     );
     assert!(elapsed < Duration::from_secs(5), "stop took {elapsed:?}");
     assert_eq!(closed_stop_panes(&env), [TRACE_PANE]);
-    assert!(
-        rimz::proc::process_is_live(pid, None),
+    assert_eq!(
+        rimz::proc::process_liveness(pid, None),
+        rimz::proc::ProcessLiveness::Live,
         "the other row's process is untouched"
     );
 }
@@ -6879,7 +6880,11 @@ fn stop_counts_a_failed_close_of_an_agent_that_ends_with_its_owner_as_stopped() 
         ),
         "{text}"
     );
-    assert!(rimz::proc::process_is_live(lingering, None), "no SIGTERM");
+    assert_eq!(
+        rimz::proc::process_liveness(lingering, None),
+        rimz::proc::ProcessLiveness::Live,
+        "no SIGTERM"
+    );
     assert_eq!(armed(), 0);
 }
 

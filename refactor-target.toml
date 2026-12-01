@@ -4182,7 +4182,12 @@ upward-dependencies = [
 # `running_exe_paths` lets staged-build sweeps spare builds running processes use (+1).
 # `ProcessSnapshot`, `ProcessSubtreeSample`, and `sample_subtrees` let host shell status read
 # live process trees in one pass per tick (+3).
-surface-budget = 162
+# Tri-state cross-namespace liveness replaces `process_is_live` with `ProcessLiveness`,
+# `process_liveness`, `pid_namespace_id`, `start_tokens_compatible`, and `token_in_current_namespace` (+4).
+# Host PID-namespace authority and namespace sharing checks (`mark_current_ns_is_host`,
+# `has_host_pid_ns_authority`, `pid_shares_current_namespace`, plus test helper) let the host
+# distinguish retired namespaces from live child namespaces and verify live mux sessions (+4).
+surface-budget = 170
 
 [[verdict]]
 kind = "item"
@@ -5073,6 +5078,7 @@ path = "crates/rimz/src/store"
 # `store::hibernate::{Stage, Stage::is_unload, Entry::stage}` distinguish swap-frozen, unloading, and unloaded entries (+3).
 # `store::hibernate::Entry::is_stripped_unload` reads an unload entry an older binary's rewrite stripped as withdrawn, for the producer, wakes, reconciliation, and the hold (+1).
 # snapshot::build_audit_with_cursor shares single-pass Audit snapshot assembly with hosting lookups and the warm focus worker (+1).
+# `store::runtime::owner_liveness` exposes tri-state owner liveness to binary, harness, and test callers (+1).
 surface-budget = 689
 
 [[verdict]]
@@ -5920,6 +5926,8 @@ allowed-dependencies = [
     "config",
     "disk",
     "ids",
+    # Tri-state owner liveness returns proc::ProcessLiveness so GC preserves foreign-namespace rows.
+    "proc",
     # A call record outlives the owned grace while its deadline has still to stop its launch.
     "store::call",
     "store::notes",
@@ -8892,6 +8900,11 @@ reason = "Returned by pub agent_liveness, which the harness and the tmux backend
 
 [[verdict]]
 kind = "item"
+key = "store::runtime::owner_liveness"
+reason = "Tri-state runtime-owner liveness shared with binary straggler/resume callers and tests."
+
+[[verdict]]
+kind = "item"
 key = "store::runtime::OWNER_EXIT_BOUND"
 reason = "Stops in the binary and rebirth share the bound for departing runtime owners."
 
@@ -9577,8 +9590,28 @@ reason = "Return type of pub resolve_provider_brand and field of ResolvedProvide
 
 [[verdict]]
 kind = "item"
-key = "proc::process_is_live"
-reason = "Integration wait, run, sandbox and backend lifecycle tests call this process-liveness seam; pub(crate) would break the separate test crate. (pass 19b)."
+key = "proc::ProcessLiveness"
+reason = "Tri-state process liveness enum returned by pub proc::process_liveness and store::runtime::owner_liveness across library, binary, bench, and integration test callers."
+
+[[verdict]]
+kind = "item"
+key = "proc::process_liveness"
+reason = "Integration wait, run, sandbox and backend lifecycle tests call this process-liveness seam; pub(crate) would break the separate test crate."
+
+[[verdict]]
+kind = "item"
+key = "proc::pid_namespace_id"
+reason = "Linux PID namespace inode reader shared with workspace host-namespace records and integration tests."
+
+[[verdict]]
+kind = "item"
+key = "proc::start_tokens_compatible"
+reason = "Centralized start-token equivalence helper matching bare and ns-tagged tokens across library and binary callers."
+
+[[verdict]]
+kind = "item"
+key = "proc::token_in_current_namespace"
+reason = "Checks whether a start token belongs to the observer's PID namespace across library and binary callers."
 
 [[verdict]]
 kind = "item"

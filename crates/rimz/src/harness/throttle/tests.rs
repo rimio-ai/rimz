@@ -16,6 +16,7 @@ pub(in crate::harness) struct FakeHost {
     clock: AtomicU64,
     owner: Mutex<Owner>,
     dead: Mutex<Vec<u32>>,
+    foreign: Mutex<Vec<u32>>,
     pub(in crate::harness) pressure: Mutex<Result<Pressure, String>>,
     memory: Mutex<Result<u64, String>>,
     disk: Mutex<u64>,
@@ -40,6 +41,7 @@ impl FakeHost {
                 start: None,
             }),
             dead: Mutex::new(Vec::new()),
+            foreign: Mutex::new(Vec::new()),
             pressure: Mutex::new(Ok(Pressure {
                 avg10: 0.0,
                 avg60: 0.0,
@@ -110,6 +112,10 @@ impl FakeHost {
         self.dead.lock().unwrap().push(pid);
     }
 
+    fn mark_foreign(&self, pid: u32) {
+        self.foreign.lock().unwrap().push(pid);
+    }
+
     pub(in crate::harness) fn set_agents(&self, workspace: &WorkspaceId, agents: Vec<AgentState>) {
         self.rooms
             .lock()
@@ -172,8 +178,14 @@ impl Host for FakeHost {
         self.owner.lock().unwrap().clone()
     }
 
-    fn owner_is_live(&self, owner: &Owner) -> bool {
-        !self.dead.lock().unwrap().contains(&owner.pid)
+    fn owner_liveness(&self, owner: &Owner) -> crate::proc::ProcessLiveness {
+        if self.dead.lock().unwrap().contains(&owner.pid) {
+            crate::proc::ProcessLiveness::Dead
+        } else if self.foreign.lock().unwrap().contains(&owner.pid) {
+            crate::proc::ProcessLiveness::ForeignNamespace
+        } else {
+            crate::proc::ProcessLiveness::Live
+        }
     }
 
     fn pressure(&self, _resource: Resource) -> Result<Pressure, String> {
@@ -1287,4 +1299,16 @@ fn an_existing_ticket_that_cannot_be_read_fails_admission() {
         .expect_err("an unreadable ticket may be a held turn");
     assert!(matches!(error, ThrottleError::Io { path, .. } if path == unreadable));
     assert_eq!(fake.tickets(), 1, "only the unreadable ticket is left");
+}
+
+#[test]
+fn sweep_preserves_foreign_namespace_admitted_ticket() {
+    let fake = FakeHost::new();
+    let ticket = enqueue_as(&fake, 1, &run("first"));
+    fake.mark_foreign(1);
+    fake.become_owner(2);
+    let attempt = try_admit_in(&fake.host(), &config(""), &run("second")).unwrap();
+    assert!(matches!(attempt, Attempt::Held(_)));
+    assert!(ticket.exists());
+    assert_eq!(fake.tickets(), 1);
 }

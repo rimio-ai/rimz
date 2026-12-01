@@ -781,8 +781,9 @@ fn a_launch_ended_before_its_deadline_is_sent_nothing() {
     hook_as(&env, &record, pid, "UserPromptSubmit", json!({}));
     let _ = process.kill();
     let _ = process.wait();
-    assert!(
-        !rimz::proc::process_is_live(pid, None),
+    assert_eq!(
+        rimz::proc::process_liveness(pid, None),
+        rimz::proc::ProcessLiveness::Dead,
         "reaped stand-in pid {pid} still reads live"
     );
     let cached = env.store().snapshot_cached().unwrap();

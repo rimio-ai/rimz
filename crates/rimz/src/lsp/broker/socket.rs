@@ -328,7 +328,9 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
             pid,
             start_token,
         } => {
-            if !crate::proc::process_is_live(pid, Some(&start_token)) {
+            if crate::proc::process_liveness(pid, Some(&start_token))
+                != crate::proc::ProcessLiveness::Live
+            {
                 return Err(LspErr::Protocol("lease process is not live".into()));
             }
             model.lifecycle.register(

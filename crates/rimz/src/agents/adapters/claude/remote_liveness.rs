@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::agents::runtime_control::RuntimeControlLiveness;
+use crate::proc::ProcessLiveness;
 
 use super::local_sessions::project_directory_names;
 use super::spend::claude_config_dirs_from;
@@ -59,13 +60,13 @@ pub fn probe(
     project_root: &Path,
     login_env: &std::collections::BTreeMap<String, String>,
 ) -> RuntimeControlLiveness {
-    probe_with(project_root, login_env, crate::proc::process_is_live)
+    probe_with(project_root, login_env, crate::proc::process_liveness)
 }
 
 fn probe_with(
     project_root: &Path,
     login_env: &std::collections::BTreeMap<String, String>,
-    mut is_live: impl FnMut(u32, Option<&str>) -> bool,
+    mut liveness: impl FnMut(u32, Option<&str>) -> ProcessLiveness,
 ) -> RuntimeControlLiveness {
     for path in pointer_paths(project_root, login_env) {
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -78,22 +79,22 @@ fn probe_with(
             );
             return RuntimeControlLiveness::Down;
         };
-        return liveness_from(&pointer, &mut is_live);
+        return liveness_from(&pointer, &mut liveness);
     }
     RuntimeControlLiveness::Unknown
 }
 
 fn liveness_from(
     pointer: &BridgePointer,
-    is_live: &mut impl FnMut(u32, Option<&str>) -> bool,
+    liveness: &mut impl FnMut(u32, Option<&str>) -> ProcessLiveness,
 ) -> RuntimeControlLiveness {
     let Some(pid) = pointer.pid else {
         return RuntimeControlLiveness::Down;
     };
-    if is_live(pid, pointer.proc_start.as_deref()) {
-        RuntimeControlLiveness::Up
-    } else {
-        RuntimeControlLiveness::Down
+    match liveness(pid, pointer.proc_start.as_deref()) {
+        ProcessLiveness::Live => RuntimeControlLiveness::Up,
+        ProcessLiveness::Dead => RuntimeControlLiveness::Down,
+        ProcessLiveness::ForeignNamespace => RuntimeControlLiveness::Unknown,
     }
 }
 
@@ -108,13 +109,13 @@ mod tests {
     #[test]
     fn a_live_pid_with_a_matching_start_token_is_up() {
         let recorded = pointer(r#"{"pid": 42, "procStart": "440836208"}"#);
-        let mut is_live = |pid: u32, start: Option<&str>| {
+        let mut liveness = |pid: u32, start: Option<&str>| {
             assert_eq!(pid, 42);
             assert_eq!(start, Some("440836208"));
-            true
+            ProcessLiveness::Live
         };
         assert_eq!(
-            liveness_from(&recorded, &mut is_live),
+            liveness_from(&recorded, &mut liveness),
             RuntimeControlLiveness::Up
         );
     }
@@ -122,9 +123,9 @@ mod tests {
     #[test]
     fn a_dead_or_recycled_pid_is_down() {
         let recorded = pointer(r#"{"pid": 42, "procStart": "440836208"}"#);
-        let mut is_live = |_: u32, _: Option<&str>| false;
+        let mut liveness = |_: u32, _: Option<&str>| ProcessLiveness::Dead;
         assert_eq!(
-            liveness_from(&recorded, &mut is_live),
+            liveness_from(&recorded, &mut liveness),
             RuntimeControlLiveness::Down
         );
     }
@@ -132,9 +133,9 @@ mod tests {
     #[test]
     fn a_pointer_without_a_pid_is_down() {
         let recorded = pointer(r#"{"procStart": "440836208"}"#);
-        let mut is_live = |_: u32, _: Option<&str>| panic!("must not probe without a pid");
+        let mut liveness = |_: u32, _: Option<&str>| panic!("must not probe without a pid");
         assert_eq!(
-            liveness_from(&recorded, &mut is_live),
+            liveness_from(&recorded, &mut liveness),
             RuntimeControlLiveness::Down
         );
     }
@@ -142,12 +143,12 @@ mod tests {
     #[test]
     fn a_pointer_without_a_start_token_still_probes_the_pid() {
         let recorded = pointer(r#"{"pid": 42}"#);
-        let mut is_live = |_: u32, start: Option<&str>| {
+        let mut liveness = |_: u32, start: Option<&str>| {
             assert_eq!(start, None);
-            true
+            ProcessLiveness::Live
         };
         assert_eq!(
-            liveness_from(&recorded, &mut is_live),
+            liveness_from(&recorded, &mut liveness),
             RuntimeControlLiveness::Up
         );
     }
@@ -157,9 +158,9 @@ mod tests {
         let recorded = pointer(
             r#"{"pid": 42, "procStart": "1", "sessionId": "s", "environmentId": "e", "source": "standalone"}"#,
         );
-        let mut is_live = |_: u32, _: Option<&str>| true;
+        let mut liveness = |_: u32, _: Option<&str>| ProcessLiveness::Live;
         assert_eq!(
-            liveness_from(&recorded, &mut is_live),
+            liveness_from(&recorded, &mut liveness),
             RuntimeControlLiveness::Up
         );
     }
@@ -171,7 +172,7 @@ mod tests {
             probe_with(
                 dir.path(),
                 &std::collections::BTreeMap::new(),
-                |_: u32, _: Option<&str>| true
+                |_: u32, _: Option<&str>| ProcessLiveness::Live
             ),
             RuntimeControlLiveness::Unknown,
             "an unseen project root has no pointer to read",
@@ -197,14 +198,20 @@ mod tests {
         let project = temp.path().join(".claude/projects/-workspace-project");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join(POINTER_FILE), r#"{"pid":42,"procStart":"1"}"#).unwrap();
-        let is_live = |pid, start: Option<&str>| pid == 42 && start == Some("1");
+        let liveness = |pid, start: Option<&str>| {
+            if pid == 42 && start == Some("1") {
+                ProcessLiveness::Live
+            } else {
+                ProcessLiveness::Dead
+            }
+        };
         let workspace = Path::new("/workspace/project");
         assert_eq!(
-            probe_with(workspace, &home_env, is_live),
+            probe_with(workspace, &home_env, liveness),
             RuntimeControlLiveness::Up
         );
         assert_eq!(
-            probe_with(workspace, &named_env, is_live),
+            probe_with(workspace, &named_env, liveness),
             RuntimeControlLiveness::Unknown
         );
     }

@@ -39,7 +39,8 @@ struct Proc {
 
 impl Proc {
     fn live(&self) -> bool {
-        rimz::proc::process_is_live(self.pid, Some(&self.start_token))
+        rimz::proc::process_liveness(self.pid, Some(&self.start_token))
+            == rimz::proc::ProcessLiveness::Live
     }
 
     fn same_process(&self, other: &Self) -> bool {

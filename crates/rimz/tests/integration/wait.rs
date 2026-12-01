@@ -125,6 +125,28 @@ fn register_owned_calling_agent(env: &Env) {
     );
 }
 
+/// Seeds a calling agent with an untagged pre-namespace start token so a child in
+/// a private PID namespace still exercises `UnresolvedCaller` at the `wait` boundary.
+fn register_legacy_bare_token_calling_agent(env: &Env) {
+    let mut owner = rimz::store::runtime::current_process_owner(
+        rimz::pane::RuntimeOwnerKind::Agent,
+        "launch-session",
+    );
+    if let Some(token) = owner.process_start.as_deref()
+        && let Some(ticks) = token.rsplit(':').next()
+    {
+        owner.process_start = Some(ticks.to_owned());
+    }
+    register_agent_with_owner(
+        env,
+        "provider-session",
+        "launch-session",
+        "planner",
+        LaunchParams::default(),
+        Some(owner),
+    );
+}
+
 /// `wait list --json` rows without their clock columns. A refused command between
 /// two reads can cross a second boundary, so `elapsed` and `check_in` may move by
 /// one while every other column stays put.
@@ -164,7 +186,7 @@ fn pid_namespaced_arm_refuses_unresolved_caller_and_leaves_no_wait() {
     };
     let env = Env::new();
     env.record(&env.project_root);
-    register_owned_calling_agent(&env);
+    register_legacy_bare_token_calling_agent(&env);
     let output = read_only_home_wait(&env, &bwrap, true)
         .args(["shell", "--", "true"])
         .output()
@@ -183,7 +205,7 @@ fn pid_namespaced_list_refuses_unresolved_caller_and_keeps_wait_pending() {
     };
     let env = Env::new();
     env.record(&env.project_root);
-    register_owned_calling_agent(&env);
+    register_legacy_bare_token_calling_agent(&env);
     wait_ok(&env, &["watch", "--json", "pr=merged"]);
     let before = wait_instances(&env);
     let pending = wait_ok(&env, &["watch", "list", "--json"]);
@@ -207,7 +229,7 @@ fn pid_namespaced_cancel_refuses_unresolved_caller_and_keeps_wait_pending() {
     };
     let env = Env::new();
     env.record(&env.project_root);
-    register_owned_calling_agent(&env);
+    register_legacy_bare_token_calling_agent(&env);
     let receipt: serde_json::Value =
         serde_json::from_str(&wait_ok(&env, &["watch", "--json", "pr=merged"])).unwrap();
     let name = receipt["name"].as_str().unwrap();
@@ -2439,7 +2461,10 @@ fn watch_checkin_parks_at_an_open_prompt_without_consuming_or_killing_command() 
     assert_eq!(listed[0]["name"], name);
     assert_eq!(listed[0]["state"], "watching");
     assert!(wait_instances(&env).0.contains_key(name));
-    assert!(rimz::proc::process_is_live(pid.unwrap(), None));
+    assert_eq!(
+        rimz::proc::process_liveness(pid.unwrap(), None),
+        rimz::proc::ProcessLiveness::Live
+    );
 
     std::fs::write(&release, "").unwrap();
     let records = wait_for_wait_records(&env, 2);
@@ -2960,8 +2985,9 @@ fn shell_status_repeats_at_boundaries_without_consuming_or_killing_command() {
             MessageStatus::Canceled,
             "newer repeating shell status must supersede the earlier parked status"
         );
-        assert!(
-            rimz::proc::process_is_live(pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(pid, None),
+            rimz::proc::ProcessLiveness::Live,
             "repeating status killed the command"
         );
         assert!(
@@ -3349,7 +3375,10 @@ fn wait_cancel_all_stops_command_groups_and_prints_pending() {
         let command_pids = std::fs::read_to_string(&path).unwrap();
         for pid in command_pids.split_whitespace() {
             let pid = pid.parse::<u32>().unwrap();
-            assert!(rimz::proc::process_is_live(pid, None));
+            assert_eq!(
+                rimz::proc::process_liveness(pid, None),
+                rimz::proc::ProcessLiveness::Live
+            );
             pids.push(pid);
         }
     }
@@ -3365,8 +3394,9 @@ fn wait_cancel_all_stops_command_groups_and_prints_pending() {
         "{canceled}"
     );
     wait_until(&env, "cancel left watched descendants alive", || {
-        pids.iter()
-            .all(|pid| !rimz::proc::process_is_live(*pid, None))
+        pids.iter().all(|pid| {
+            rimz::proc::process_liveness(*pid, None) == rimz::proc::ProcessLiveness::Dead
+        })
     });
     wait_until(&env, "cancel left watcher lock held", || {
         names.iter().all(|name| {
@@ -4333,17 +4363,20 @@ fn cancel_frees_stopped_shell_with_and_without_timeout() {
 
         let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < exit_deadline
-            && (rimz::proc::process_is_live(watcher_pid, None)
-                || rimz::proc::process_is_live(cmd_pid, None))
+            && (rimz::proc::process_liveness(watcher_pid, None)
+                == rimz::proc::ProcessLiveness::Live
+                || rimz::proc::process_liveness(cmd_pid, None) == rimz::proc::ProcessLiveness::Live)
         {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        assert!(
-            !rimz::proc::process_is_live(watcher_pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(watcher_pid, None),
+            rimz::proc::ProcessLiveness::Dead,
             "timeout={timeout:?}: watcher {watcher_pid} still alive after cancel"
         );
-        assert!(
-            !rimz::proc::process_is_live(cmd_pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(cmd_pid, None),
+            rimz::proc::ProcessLiveness::Dead,
             "timeout={timeout:?}: stopped command {cmd_pid} still alive after cancel"
         );
     }

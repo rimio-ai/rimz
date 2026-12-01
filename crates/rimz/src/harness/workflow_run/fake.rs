@@ -494,7 +494,8 @@ impl Room for Fake {
 
     fn alive(&self, process: &Process) -> bool {
         if process.pid < FAKE_PID {
-            return crate::proc::process_is_live(process.pid, process.start.as_deref());
+            return crate::proc::process_liveness(process.pid, process.start.as_deref())
+                != crate::proc::ProcessLiveness::Dead;
         }
         !self.inner.borrow().dead.contains(&process.pid)
     }
@@ -728,7 +729,8 @@ impl Room for Fake {
             }
         } else if group {
             crate::proc::kill_owned_group(process.pid, process.start.as_deref(), ("", ""));
-        } else if crate::proc::process_is_live(process.pid, process.start.as_deref())
+        } else if crate::proc::process_liveness(process.pid, process.start.as_deref())
+            == crate::proc::ProcessLiveness::Live
             && let Ok(pid) = i32::try_from(process.pid)
         {
             let _ = nix::sys::signal::kill(

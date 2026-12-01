@@ -201,9 +201,9 @@ pub(in crate::store) fn same_instance_placement(
             if older_owner.kind == RuntimeOwnerKind::Agent
                 && newer_owner.kind == RuntimeOwnerKind::Agent
                 && older_owner.pid == newer_owner.pid
-                && compatible_tokens(
-                    older_owner.process_start.as_ref(),
-                    newer_owner.process_start.as_ref(),
+                && compatible_start_tokens(
+                    older_owner.process_start.as_deref(),
+                    newer_owner.process_start.as_deref(),
                 )
     )
 }
@@ -211,6 +211,13 @@ pub(in crate::store) fn same_instance_placement(
 fn compatible_tokens<T: PartialEq>(older: Option<&T>, newer: Option<&T>) -> bool {
     match (older, newer) {
         (Some(older), Some(newer)) => older == newer,
+        _ => true,
+    }
+}
+
+fn compatible_start_tokens(older: Option<&str>, newer: Option<&str>) -> bool {
+    match (older, newer) {
+        (Some(older), Some(newer)) => crate::proc::start_tokens_compatible(older, newer),
         _ => true,
     }
 }
@@ -574,6 +581,21 @@ mod tests {
             settle: Some(TurnSettle::new(at, TurnSettleOutcome::Interrupted)),
             ..AgentContext::new("codex", at)
         });
+        assert!(!supersedes(&older, &newer));
+    }
+
+    #[test]
+    fn rested_follow_latest_owner_matches_bare_vs_tagged_and_rejects_cross_ns() {
+        let (mut older, mut newer) = conversation_pair("antigravity", AgentStatus::Success, None);
+        older.runtime_owner.as_mut().unwrap().process_start = Some("12345".to_owned());
+        newer.runtime_owner.as_mut().unwrap().process_start =
+            Some("ns:4026531836:12345".to_owned());
+        assert!(supersedes(&older, &newer));
+
+        older.runtime_owner.as_mut().unwrap().process_start =
+            Some("ns:4026531836:12345".to_owned());
+        newer.runtime_owner.as_mut().unwrap().process_start =
+            Some("ns:4026539999:12345".to_owned());
         assert!(!supersedes(&older, &newer));
     }
 }

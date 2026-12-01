@@ -37,14 +37,22 @@ fn validate_recorded_resume(
             agent.profile.as_deref().unwrap_or("none")
         );
     }
-    if matches!(
-        rimz::store::runtime::agent_liveness(agent),
-        rimz::store::runtime::AgentLiveness::Live { .. }
-    ) {
-        bail!(
-            "agent `{}:{name}` is still live; `rimz agents focus @{name}` reaches it",
-            agent.kind
-        );
+    match rimz::store::runtime::agent_liveness(agent) {
+        rimz::store::runtime::AgentLiveness::Live { .. } => {
+            bail!(
+                "agent `{}:{name}` is still live; `rimz agents focus @{name}` reaches it",
+                agent.kind
+            );
+        }
+        rimz::store::runtime::AgentLiveness::ForeignNamespace => {
+            bail!(
+                "cannot verify whether `{}:{name}` is stopped from a private PID namespace; \
+                 run `rimz agents resume @{name}` from the host room",
+                agent.kind
+            );
+        }
+        rimz::store::runtime::AgentLiveness::Dead
+        | rimz::store::runtime::AgentLiveness::Unknown => {}
     }
     if let (Some(team), Some(role)) = (&agent.team, &agent.role) {
         bail!(
@@ -230,11 +238,16 @@ fn resume_launched_child(
     }
     let caller = resolve_caller(&snapshot.agents);
     let focus = LaunchFocus::resolve(bg, caller.as_ref());
-    let live_child = (is_live_in_snapshot && agent.ended_at.is_none() && agent.pane.is_some())
-        || matches!(
-            rimz::store::runtime::agent_liveness(agent),
-            rimz::store::runtime::AgentLiveness::Live { .. }
+    let liveness = rimz::store::runtime::agent_liveness(agent);
+    if liveness == rimz::store::runtime::AgentLiveness::ForeignNamespace {
+        bail!(
+            "cannot verify whether `{}:{name}` is stopped from a private PID namespace; \
+             run `rimz agents resume @{name}` from the host room",
+            agent.kind
         );
+    }
+    let live_child = (is_live_in_snapshot && agent.ended_at.is_none() && agent.pane.is_some())
+        || matches!(liveness, rimz::store::runtime::AgentLiveness::Live { .. });
     if live_child {
         if let Some(account) = account {
             bail!(

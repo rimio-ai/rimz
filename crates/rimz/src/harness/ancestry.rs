@@ -154,7 +154,9 @@ fn from_ancestors(
                     owner.kind == crate::pane::RuntimeOwnerKind::Agent
                         && owner.pid == pid
                         && owner.process_start.as_ref().is_none_or(|expected| {
-                            actual_start.as_deref() == Some(expected.as_str())
+                            actual_start.as_deref().is_some_and(|actual| {
+                                crate::proc::start_tokens_compatible(actual, expected)
+                            })
                         })
                 })
             })
