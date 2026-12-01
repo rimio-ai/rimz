@@ -184,13 +184,24 @@ pub(super) const PR_STATE_HOT_TTL: Duration = Duration::from_secs(20);
 /// long enough to avoid a per-frame failing network fork.
 pub(super) const PR_STATE_RETRY_TTL: Duration = Duration::from_secs(30);
 
-/// Cadence for the authoritative OAuth account-usage probe, independent of the
-/// realtime/app-server credits freshness.
-pub(super) const OAUTH_USAGE_TTL: Duration = Duration::from_secs(5 * 60);
+/// Ordinary cadence and automatic per-account request floor for the
+/// authoritative OAuth account-usage probe, independent of realtime/app-server
+/// credits freshness. Same-owner automatic triggers wait at least this long
+/// after the previous completed direct read; only a proven owner switch, a
+/// different scope, or an explicit `rimz accounts --refresh` runs sooner.
+pub(super) const OAUTH_USAGE_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// Retry cadence once an OAuth probe settled as an auth failure (missing or
-/// provider-rejected credentials). The credential-file stamp fast-path retries
-/// sooner when the user re-logs-in.
+/// Maximum retry delay after consecutive non-auth direct account-usage
+/// failures (`Failed` / `Unsupported`); failures back off by multiples of
+/// [`OAUTH_USAGE_TTL`] (10m, 20m, 30m cap) until a `Found` read resets the
+/// count or a settled auth/entitlement read takes [`OAUTH_USAGE_SETTLED_TTL`].
+pub(super) const OAUTH_USAGE_FAILURE_MAX_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Retry cadence once an OAuth probe settled as an auth or entitlement failure
+/// (missing or provider-rejected credentials, or lapsed subscription access).
+/// A same-owner credential-stamp move or automatic pull-forward shortens this
+/// wait down to the [`OAUTH_USAGE_TTL`] floor; a proven owner switch or
+/// `rimz accounts --refresh` re-probes immediately.
 pub(super) const OAUTH_USAGE_SETTLED_TTL: Duration = Duration::from_secs(60 * 60);
 
 /// Floor between OAuth account-usage probes of an idle account, one the

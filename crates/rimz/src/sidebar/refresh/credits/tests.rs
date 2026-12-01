@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use uuid::Uuid;
 
 use super::*;
@@ -5,6 +7,8 @@ use crate::SpendWindow;
 use crate::agents::SpendTally;
 use crate::ids::WorkspaceId;
 use crate::store::snapshot::{ProviderPlan, SidebarProviderPanel};
+
+mod cadence;
 
 fn runtime() -> (tempfile::TempDir, RuntimePaths) {
     let dir = tempfile::tempdir().unwrap();
@@ -46,8 +50,10 @@ fn cache_with_reading(key: LoginKey, entry: ProviderCreditsEntry) -> CreditsCach
         ProviderCreditsEntry {
             scope: hint.scope.clone(),
             oauth_read_at_ms: entry.oauth_read_at_ms,
+            oauth_floor_at_ms: entry.oauth_floor_at_ms,
             oauth_read_hint: Some(hint.clone()),
             auth_settled: entry.auth_settled,
+            consecutive_failures: entry.consecutive_failures,
             ..Default::default()
         };
     let usage_key = AccountUsageKey::new(key, entry.scope.clone());
@@ -163,13 +169,36 @@ fn scoped_claims_leases_and_published_hints_do_not_interfere() {
             None
         );
     }
-    let moved = AccountUsageIdentity {
+    let same_owner_moved = AccountUsageIdentity {
+        credentials_stamp: Some(8),
+        ..anthropic.clone()
+    };
+    assert_eq!(
+        claim_provider_account_usage_with_hint_at(
+            &runtime,
+            &key,
+            Some(same_owner_moved),
+            now + 2,
+            nonce(4)
+        )
+        .saved(),
+        None,
+        "same-owner stamp rewrite waits out the 10m floor"
+    );
+    let moved_owner = AccountUsageIdentity {
+        account_key: Some("a2".to_owned()),
         credentials_stamp: Some(8),
         ..anthropic
     };
     assert_eq!(
-        claim_provider_account_usage_with_hint_at(&runtime, &key, Some(moved), now + 2, nonce(4))
-            .saved(),
+        claim_provider_account_usage_with_hint_at(
+            &runtime,
+            &key,
+            Some(moved_owner),
+            now + 2,
+            nonce(4)
+        )
+        .saved(),
         Some(nonce(4))
     );
     assert_eq!(
@@ -482,25 +511,34 @@ fn unchanged_published_hint_brakes_reads_despite_a_different_probe_identity() {
             &cache_with_reading(key.clone(), entry),
         )
         .unwrap();
+        let floor = OAUTH_USAGE_TTL.as_millis() as u64;
+        let sub_is_fresh = probe_identity.scope == sub;
         for (at, current_hint, due) in [
             (now + 1, Some(hint.clone()), false),
+            (now + floor, Some(hint.clone()), false),
+            (now + floor + 1, Some(hint.clone()), true),
             (
-                now + OAUTH_USAGE_TTL.as_millis() as u64,
-                Some(hint.clone()),
+                now + 1,
+                Some(identity(Some(8), None, hint.scope.clone())),
                 false,
             ),
             (
-                now + OAUTH_USAGE_TTL.as_millis() as u64 + 1,
-                Some(hint.clone()),
+                now + floor,
+                Some(identity(Some(8), None, hint.scope.clone())),
                 true,
             ),
             (
                 now + 1,
-                Some(identity(Some(8), None, hint.scope.clone())),
+                Some(identity(Some(7), None, sub.clone())),
+                !sub_is_fresh,
+            ),
+            (
+                now + floor,
+                Some(identity(Some(7), None, sub.clone())),
                 true,
             ),
-            (now + 1, Some(identity(Some(7), None, sub.clone())), true),
-            (now + 1, None, true),
+            (now + 1, None, false),
+            (now + floor, None, true),
         ] {
             let claim = claim_provider_account_usage_with_hint_at(
                 &runtime,
@@ -526,15 +564,18 @@ fn unchanged_published_hint_brakes_reads_despite_a_different_probe_identity() {
 #[test]
 fn absent_recorded_hint_preserves_the_prechange_read_cadence() {
     let hint = identity(Some(7), None, ProviderAccountScope::KindWide);
-    for (case, reading, due) in [
+    let floor = OAUTH_USAGE_TTL.as_millis() as u64;
+    for (case, reading, due_at_1, due_at_floor) in [
         (
             "agreeing reading",
             identity(Some(7), Some("owner"), ProviderAccountScope::KindWide),
+            false,
             false,
         ),
         (
             "stamp lag",
             identity(Some(8), Some("owner"), ProviderAccountScope::KindWide),
+            false,
             true,
         ),
         (
@@ -544,6 +585,7 @@ fn absent_recorded_hint_preserves_the_prechange_read_cadence() {
                 Some("owner"),
                 ProviderAccountScope::sub_provider("openai", "oauth"),
             ),
+            true,
             true,
         ),
     ] {
@@ -586,23 +628,35 @@ fn absent_recorded_hint_preserves_the_prechange_read_cadence() {
             nonce(2),
         )
         .saved();
-        assert_eq!(claim.is_some(), due, "{case}, elapsed=1");
-        let at = if due {
-            now + 1
+        assert_eq!(claim.is_some(), due_at_1, "{case}, elapsed=1");
+        let (at, claim) = if let Some(claim) = claim {
+            (now + 1, claim)
         } else {
-            now + OAUTH_USAGE_TTL.as_millis() as u64 + 1
-        };
-        let claim = claim.unwrap_or_else(|| {
-            claim_provider_account_usage_with_hint_at(
+            let at_floor = claim_provider_account_usage_with_hint_at(
                 &runtime,
                 &key,
                 Some(hint.clone()),
-                at,
+                now + floor,
                 nonce(2),
             )
-            .saved()
-            .unwrap()
-        });
+            .saved();
+            assert_eq!(at_floor.is_some(), due_at_floor, "{case}, elapsed=floor");
+            if let Some(claim) = at_floor {
+                (now + floor, claim)
+            } else {
+                let at = now + floor + 1;
+                let claim = claim_provider_account_usage_with_hint_at(
+                    &runtime,
+                    &key,
+                    Some(hint.clone()),
+                    at,
+                    nonce(2),
+                )
+                .saved()
+                .unwrap();
+                (at, claim)
+            }
+        };
         let mut cache = read_credits_cache(&runtime.shared_credits_path());
         let (entry, _) = cache
             .logins
@@ -686,7 +740,12 @@ fn unchanged_published_hint_brakes_settled_reads_with_a_newer_probe_stamp() {
                 hint.clone(),
                 true,
             ),
-            (now + 1, newer.clone(), true),
+            (now + 1, newer.clone(), false),
+            (
+                now + OAUTH_USAGE_TTL.as_millis() as u64,
+                newer.clone(),
+                true,
+            ),
         ] {
             let claim = claim_provider_account_usage_with_hint_at(
                 &runtime,
@@ -709,8 +768,8 @@ fn unfinished_claim_does_not_absorb_a_published_hint_move() {
     for cancel in [true, false] {
         let (_dir, runtime) = runtime();
         let key: LoginKey = "claude@default".parse().unwrap();
-        let hint = identity(Some(7), None, ProviderAccountScope::KindWide);
-        let moved = identity(Some(8), None, ProviderAccountScope::KindWide);
+        let hint = identity(Some(7), Some("old"), ProviderAccountScope::KindWide);
+        let moved = identity(Some(8), Some("new"), ProviderAccountScope::KindWide);
         let now = 1_000_000;
         let claim = claim_provider_account_usage_with_hint_at(
             &runtime,
@@ -1025,12 +1084,13 @@ fn realtime_invalidation_and_claim_writers_preserve_lapse() {
     check();
     assert_eq!(read_credits_cache(&path).logins[&key].oauth_read_hint, None);
     let claim_nonce = nonce(204);
+    let claim_at = 1 + OAUTH_USAGE_TTL.as_millis() as u64;
     assert_eq!(
         claim_provider_account_usage_at(
             &runtime,
             &key,
             AccountUsageIdentity::default(),
-            500,
+            claim_at,
             claim_nonce
         )
         .saved(),
@@ -1041,7 +1101,7 @@ fn realtime_invalidation_and_claim_writers_preserve_lapse() {
         &runtime,
         &key,
         claim_nonce,
-        600
+        claim_at + 100
     ));
     check();
     assert!(cancel_provider_account_usage_claim(
@@ -1696,14 +1756,21 @@ fn account_usage_fresh_attempt_blocks_claim_but_hint_changes_are_due() {
         .saved(),
         None
     );
-    for (index, (stamp, key, scope)) in [
-        (Some(8), Some("owner"), ProviderAccountScope::KindWide),
-        (Some(7), Some("other"), ProviderAccountScope::KindWide),
-        (None, None, ProviderAccountScope::KindWide),
+    let floor = OAUTH_USAGE_TTL.as_millis() as u64;
+    for (index, (stamp, key, scope, immediate)) in [
+        (
+            Some(8),
+            Some("owner"),
+            ProviderAccountScope::KindWide,
+            false,
+        ),
+        (Some(7), Some("other"), ProviderAccountScope::KindWide, true),
+        (None, None, ProviderAccountScope::KindWide, false),
         (
             Some(7),
             Some("owner"),
             ProviderAccountScope::sub_provider("openai", "oauth"),
+            true,
         ),
     ]
     .into_iter()
@@ -1735,22 +1802,38 @@ fn account_usage_fresh_attempt_blocks_claim_but_hint_changes_are_due() {
         )
         .unwrap();
         let claim_id = nonce(index as u128 + 2);
-        assert!(
-            claim_provider_account_usage_at(
-                &runtime,
-                &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
-                identity(stamp, key, scope),
-                now + 2,
-                claim_id,
-            )
-            .saved()
-            .is_some()
-        );
-        cancel_provider_account_usage_claim(
+        let hint = identity(stamp, key, scope);
+        let at_2 = claim_provider_account_usage_at(
             &runtime,
             &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
+            hint.clone(),
+            now + 2,
             claim_id,
-        );
+        )
+        .saved();
+        assert_eq!(at_2.is_some(), immediate, "case {index} inside floor");
+        if let Some(claim_id) = at_2 {
+            cancel_provider_account_usage_claim(
+                &runtime,
+                &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
+                claim_id,
+            );
+        } else {
+            let at_floor = claim_provider_account_usage_at(
+                &runtime,
+                &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
+                hint,
+                now + floor,
+                claim_id,
+            )
+            .saved();
+            assert!(at_floor.is_some(), "case {index} at floor");
+            cancel_provider_account_usage_claim(
+                &runtime,
+                &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
+                claim_id,
+            );
+        }
     }
 
     write_credits_cache(
@@ -1769,12 +1852,24 @@ fn account_usage_fresh_attempt_blocks_claim_but_hint_changes_are_due() {
         },
     )
     .unwrap();
-    assert!(
+    assert_eq!(
         claim_provider_account_usage_at(
             &runtime,
             &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
             identity(Some(7), Some("owner"), ProviderAccountScope::KindWide),
             now + 2,
+            nonce(9),
+        )
+        .saved(),
+        None,
+        "an unknown prior owner cannot prove an owner switch inside the 10m floor"
+    );
+    assert!(
+        claim_provider_account_usage_at(
+            &runtime,
+            &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
+            identity(Some(7), Some("owner"), ProviderAccountScope::KindWide),
+            now + floor,
             nonce(9),
         )
         .saved()
@@ -1785,27 +1880,30 @@ fn account_usage_fresh_attempt_blocks_claim_but_hint_changes_are_due() {
 #[test]
 fn account_usage_cache_derived_claim_suppresses_fresh_reads_and_reopens_on_published_changes() {
     let now = 1_000_000;
+    let floor = OAUTH_USAGE_TTL.as_millis() as u64;
     let prior_scope = ProviderAccountScope::sub_provider("openai", "oauth");
     let prior_hint = Some(identity(Some(7), None, prior_scope.clone()));
     let unstamped = Some(identity(None, None, prior_scope.clone()));
     let lagging = Some(identity(Some(6), None, ProviderAccountScope::KindWide));
-    for (recorded_hint, hint, expected_claim) in [
-        (None, None, false),
-        (unstamped.clone(), unstamped, false),
-        (prior_hint.clone(), prior_hint.clone(), false),
+    for (recorded_hint, hint, expected_at_1, expected_at_floor) in [
+        (None, None, false, false),
+        (unstamped.clone(), unstamped, false, false),
+        (prior_hint.clone(), prior_hint.clone(), false, false),
         (
             prior_hint.clone(),
             Some(identity(Some(8), None, prior_scope.clone())),
+            false,
             true,
         ),
         (
             prior_hint.clone(),
             Some(identity(Some(7), None, ProviderAccountScope::KindWide)),
             true,
+            true,
         ),
-        (lagging.clone(), lagging, false),
-        (None, prior_hint.clone(), false),
-        (prior_hint, None, true),
+        (lagging.clone(), lagging, false, false),
+        (None, prior_hint.clone(), false, false),
+        (prior_hint, None, false, true),
     ] {
         let (_dir, runtime) = runtime();
         write_credits_cache(
@@ -1824,17 +1922,34 @@ fn account_usage_cache_derived_claim_suppresses_fresh_reads_and_reopens_on_publi
             ),
         )
         .unwrap();
+        let at_1 = claim_provider_account_usage_with_hint_at(
+            &runtime,
+            &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
+            hint.clone(),
+            now + 1,
+            nonce(11),
+        )
+        .saved();
+        assert_eq!(at_1.is_some(), expected_at_1, "inside floor, hint={hint:?}");
+        if let Some(claim) = at_1 {
+            assert!(cancel_provider_account_usage_claim(
+                &runtime,
+                &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
+                claim,
+            ));
+        }
         assert_eq!(
             claim_provider_account_usage_with_hint_at(
                 &runtime,
                 &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
-                hint,
-                now + 1,
-                nonce(11),
+                hint.clone(),
+                now + floor,
+                nonce(12),
             )
             .saved()
             .is_some(),
-            expected_claim
+            expected_at_floor,
+            "at floor, hint={hint:?}"
         );
     }
 }
@@ -1843,6 +1958,7 @@ fn account_usage_cache_derived_claim_suppresses_fresh_reads_and_reopens_on_publi
 fn settled_attempt_waits_for_long_ttl_unless_credentials_change() {
     let (_dir, runtime) = runtime();
     let now = 1_000_000;
+    let floor = OAUTH_USAGE_TTL.as_millis() as u64;
     write_credits_cache(
         &runtime.shared_credits_path(),
         &CreditsCache {
@@ -1865,7 +1981,7 @@ fn settled_attempt_waits_for_long_ttl_unless_credentials_change() {
             &runtime,
             &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("claude")),
             identity(Some(7), None, ProviderAccountScope::KindWide),
-            now + OAUTH_USAGE_TTL.as_millis() as u64 + 1,
+            now + floor + 1,
             nonce(1),
         )
         .saved(),
@@ -1877,6 +1993,18 @@ fn settled_attempt_waits_for_long_ttl_unless_credentials_change() {
             &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("claude")),
             identity(Some(8), None, ProviderAccountScope::KindWide),
             now + 1,
+            nonce(2),
+        )
+        .saved(),
+        None,
+        "a credential-stamp move without a proven owner switch waits out the 10m floor"
+    );
+    assert_eq!(
+        claim_provider_account_usage_at(
+            &runtime,
+            &crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("claude")),
+            identity(Some(8), None, ProviderAccountScope::KindWide),
+            now + floor,
             nonce(2),
         )
         .saved(),
@@ -2294,7 +2422,7 @@ fn failed_read_preserves_display_data_and_advances_attempt() {
         &runtime,
         &key,
         identity(None, Some("owner"), prior.scope.clone()),
-        100,
+        1 + OAUTH_USAGE_TTL.as_millis() as u64,
         nonce(1),
     )
     .saved()
@@ -2318,6 +2446,8 @@ fn failed_read_preserves_display_data_and_advances_attempt() {
     assert_eq!(entry.credentials_stamp, prior.credentials_stamp);
     assert_eq!(entry.account_key, prior.account_key);
     assert!(entry.oauth_read_at_ms > 1);
+    assert_eq!(entry.oauth_floor_at_ms, entry.oauth_read_at_ms);
+    assert_eq!(entry.consecutive_failures, 1);
     assert_eq!(entry.direct_query_claim, None);
 }
 
@@ -2443,8 +2573,10 @@ fn realtime_write_preserves_attempt_and_claim() {
                 crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")),
                 ProviderCreditsEntry {
                     oauth_read_at_ms: 55,
+                    oauth_floor_at_ms: 55,
                     oauth_read_hint: hint.clone(),
                     auth_settled: true,
+                    consecutive_failures: 2,
                     credentials_stamp: Some(7),
                     account_key: Some("owner".to_owned()),
                     extra_credits: Some(ExtraCredits::known(None, Some(9.0), None)),
@@ -2475,8 +2607,10 @@ fn realtime_write_preserves_attempt_and_claim() {
     let entry = &read_credits_cache(&runtime.shared_credits_path()).logins
         [&crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex"))];
     assert_eq!(entry.oauth_read_at_ms, 55);
+    assert_eq!(entry.oauth_floor_at_ms, 55);
     assert_eq!(entry.oauth_read_hint, hint);
     assert!(entry.auth_settled);
+    assert_eq!(entry.consecutive_failures, 2);
     assert_eq!(entry.direct_query_claim.as_ref(), Some(&claim));
     assert_eq!(entry.account_key.as_deref(), Some("owner"));
     assert_eq!(entry.credentials_stamp, Some(7));
@@ -2553,7 +2687,9 @@ fn prior_with_state(
     let mut prior = with_lapse(claimed_entry(nonce(301), scope), 100);
     prior.account_key = account_key.map(ToOwned::to_owned);
     prior.oauth_read_at_ms = 55;
+    prior.oauth_floor_at_ms = 55;
     prior.auth_settled = true;
+    prior.consecutive_failures = 2;
     prior
 }
 
@@ -2574,8 +2710,10 @@ fn realtime_merge_same_scope_and_account_carries_oauth_state_and_fills_display()
         AccountUsageSnapshot::default(),
     );
     assert_eq!(merged.oauth_read_at_ms, 55);
+    assert_eq!(merged.oauth_floor_at_ms, 55);
     assert_eq!(merged.oauth_read_hint, hint);
     assert!(merged.auth_settled);
+    assert_eq!(merged.consecutive_failures, 2);
     assert_eq!(
         entitlement(&merged),
         serde_json::json!({"lapsed":{"since_ms":100}})
@@ -2596,8 +2734,10 @@ fn realtime_merge_same_account_with_new_credentials_resets_only_the_oauth_read()
     );
     assert_eq!(merged.credentials_stamp, Some(9));
     assert_eq!(merged.oauth_read_at_ms, 0);
+    assert_eq!(merged.oauth_floor_at_ms, 55);
     assert_eq!(merged.oauth_read_hint, None);
     assert!(!merged.auth_settled);
+    assert_eq!(merged.consecutive_failures, 2);
     assert_eq!(
         entitlement(&merged),
         serde_json::json!({"lapsed":{"since_ms":100}})
@@ -2613,6 +2753,7 @@ fn realtime_write_after_a_credentials_rewrite_leaves_the_direct_read_due() {
     let mut settled = prior_with_state(Some("owner"), ProviderAccountScope::KindWide);
     settled.direct_query_claim = None;
     settled.oauth_read_at_ms = 1_000;
+    settled.oauth_floor_at_ms = 1_000;
     write_credits_cache(
         &runtime.shared_credits_path(),
         &CreditsCache {
@@ -2624,10 +2765,28 @@ fn realtime_write_after_a_credentials_rewrite_leaves_the_direct_read_due() {
     .unwrap();
     let rewritten = identity(Some(9), Some("owner"), ProviderAccountScope::KindWide);
     merge_provider_realtime_usage(&runtime, &key, rewritten.clone(), plan_reading("pro"));
+    assert_eq!(
+        claim_provider_account_usage_with_hint_at(
+            &runtime,
+            &key,
+            Some(rewritten.clone()),
+            2_000,
+            nonce(9),
+        )
+        .saved(),
+        None,
+        "a same-owner credential rewrite still waits out the 10m floor"
+    );
     assert!(
-        claim_provider_account_usage_with_hint_at(&runtime, &key, Some(rewritten), 2_000, nonce(9))
-            .saved()
-            .is_some()
+        claim_provider_account_usage_with_hint_at(
+            &runtime,
+            &key,
+            Some(rewritten),
+            1_000 + OAUTH_USAGE_TTL.as_millis() as u64,
+            nonce(9),
+        )
+        .saved()
+        .is_some()
     );
 }
 
@@ -2641,7 +2800,9 @@ fn realtime_merge_same_scope_both_unbound_counts_as_the_same_account() {
         AccountUsageSnapshot::default(),
     );
     assert_eq!(merged.oauth_read_at_ms, 55);
+    assert_eq!(merged.oauth_floor_at_ms, 55);
     assert!(merged.auth_settled);
+    assert_eq!(merged.consecutive_failures, 2);
     assert_eq!(merged.plan.as_deref(), Some("pro"));
     assert_eq!(merged.account_key, None);
 }
@@ -2657,7 +2818,9 @@ fn realtime_merge_other_account_resets_oauth_state_and_display_but_keeps_the_cla
     assert_eq!(merged.account_key.as_deref(), Some("other"));
     assert_eq!(merged.credentials_stamp, Some(8));
     assert_eq!(merged.oauth_read_at_ms, 0);
+    assert_eq!(merged.oauth_floor_at_ms, 0);
     assert!(!merged.auth_settled);
+    assert_eq!(merged.consecutive_failures, 0);
     assert_eq!(entitlement(&merged), serde_json::json!("ok"));
     assert_eq!(merged.plan.as_deref(), Some("plus"));
     assert_eq!(merged.extra_credits, None);
@@ -2676,7 +2839,9 @@ fn realtime_merge_other_scope_resets_everything_including_the_claim() {
     );
     assert_eq!(merged.scope, scope);
     assert_eq!(merged.oauth_read_at_ms, 0);
+    assert_eq!(merged.oauth_floor_at_ms, 0);
     assert!(!merged.auth_settled);
+    assert_eq!(merged.consecutive_failures, 0);
     assert_eq!(entitlement(&merged), serde_json::json!("ok"));
     assert_eq!(merged.direct_query_claim, None);
     assert_eq!(merged.extra_credits, None);

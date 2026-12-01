@@ -131,19 +131,33 @@ pub(crate) struct ProviderCreditsEntry {
     pub entitlement: Entitlement,
     pub observed_at_ms: u64,
     /// Last OAuth account-usage attempt. Same-identity app-server/realtime
-    /// writes preserve this stamp, its published hint and its settled-auth
-    /// state; they never advance the OAuth cadence.
+    /// writes preserve this stamp, its published hint, its settled-auth
+    /// state, `oauth_floor_at_ms`, and `consecutive_failures`; they never
+    /// advance the OAuth cadence.
     #[serde(default)]
     pub oauth_read_at_ms: u64,
+    /// Completion time of the last direct account-usage attempt for this
+    /// owner. Retained across automatic invalidations and same-owner
+    /// credential rewrites so automatic triggers never probe faster than the
+    /// per-account request floor; cleared only by an explicit forced refresh
+    /// or a switch to a different owner.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub oauth_floor_at_ms: u64,
     /// Published account hint under which the last direct read was claimed.
     /// When absent (no published hint, an old cache, or an older build's write),
     /// freshness compares the current hint with the reading's own identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_read_hint: Option<AccountUsageIdentity>,
     /// Last OAuth attempt settled as an auth or entitlement rejection: retried on the long TTL
-    /// until the published account hint changes.
+    /// until the published account hint changes (subject to the automatic request floor unless
+    /// the owner changed).
     #[serde(default)]
     pub auth_settled: bool,
+    /// Consecutive non-auth direct-read failures (`Failed` / `Unsupported`)
+    /// driving retry backoff up to the failure cap. Reset on `Found`, a
+    /// settled auth/entitlement read, or an owner switch.
+    #[serde(default, skip_serializing_if = "super::is_zero_u32")]
+    pub consecutive_failures: u32,
     /// Credential-source stamp of the reading cached here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials_stamp: Option<u64>,
@@ -177,6 +191,10 @@ pub(crate) struct DirectQueryClaim {
     /// authoritative account identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight_account_key: Option<String>,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 pub(crate) fn read_credits_cache(path: &Path) -> CreditsCache {

@@ -168,8 +168,15 @@ fn entitlement_marker_creates_an_entry_and_keeps_first_seen() {
     assert_eq!(cache.logins[&key].plan.as_deref(), Some("max"));
     assert!(cache.logins[&key].ok);
     assert_eq!(cache.logins[&key].oauth_read_at_ms, 0);
+    assert_eq!(cache.logins[&key].oauth_floor_at_ms, 50);
     assert!(!cache.logins[&key].auth_settled);
-    assert_eq!(cache.logins[&key].direct_query_claim, None);
+    assert_eq!(
+        cache.logins[&key]
+            .direct_query_claim
+            .as_ref()
+            .map(|claim| claim.nonce),
+        Some(Uuid::from_u128(1))
+    );
     assert_eq!(
         serde_json::to_value(&cache.logins[&key]).unwrap()["entitlement"],
         serde_json::json!({"lapsed":{"since_ms":100}})
@@ -474,6 +481,7 @@ fn forced_account_usage_refresh_invalidates_throttle_before_direct_claim() {
                 crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("claude")),
                 ProviderCreditsEntry {
                     oauth_read_at_ms: 123,
+                    oauth_floor_at_ms: 123,
                     auth_settled: true,
                     ..Default::default()
                 },
@@ -494,6 +502,7 @@ fn forced_account_usage_refresh_invalidates_throttle_before_direct_claim() {
             let cache = super::super::credits::read_credits_cache(&runtime.shared_credits_path());
             let entry = &cache.logins[&kind.key()];
             assert_eq!(entry.oauth_read_at_ms, 0);
+            assert_eq!(entry.oauth_floor_at_ms, 0);
             assert!(!entry.auth_settled);
             assert_eq!(entry.direct_query_claim, None);
             true
@@ -1084,13 +1093,10 @@ fn lagging_published_hint_spawns_once_until_it_moves() {
         None,
         &set,
         |_, _, _| None,
-        |_, _, _| crate::agents::AccountUsageProbe::Found {
-            identity: AccountUsageIdentity {
-                credentials_stamp: Some(8),
-                ..Default::default()
-            },
-            snapshot: AccountUsageSnapshot::default(),
-        },
+        |_, _, _| crate::agents::AccountUsageProbe::NoCredentials(AccountUsageIdentity {
+            credentials_stamp: Some(8),
+            ..Default::default()
+        }),
     ));
 
     claims.clear();
@@ -1117,7 +1123,31 @@ fn lagging_published_hint_spawns_once_until_it_moves() {
         claims.push(claim);
         true
     });
-    assert_eq!(claims.len(), 1, "pass 3: moved published hint: {claims:?}");
+    assert_eq!(
+        claims.len(),
+        0,
+        "pass 3: moved published stamp stays behind the 10m floor: {claims:?}"
+    );
+
+    // Age past the 10m floor while still well inside the 1h settled TTL:
+    // the moved hint now opens a claim while the unchanged hint would wait.
+    let mut credits = super::super::credits::read_credits_cache(&runtime.shared_credits_path());
+    let past_floor = crate::utils::time::unix_now_ms()
+        - crate::sidebar::timing::OAUTH_USAGE_TTL.as_millis() as u64
+        - 1_000;
+    let entry = credits.logins.get_mut(&key).unwrap();
+    entry.oauth_read_at_ms = past_floor;
+    entry.oauth_floor_at_ms = past_floor;
+    super::super::credits::write_credits_cache(&runtime.shared_credits_path(), &credits).unwrap();
+    refresh_account_usage_with(&snapshot, &runtime, &set, |_, _, claim, _| {
+        claims.push(claim);
+        true
+    });
+    assert_eq!(
+        claims.len(),
+        1,
+        "pass 4: moved published hint past the 10m floor: {claims:?}"
+    );
 }
 
 #[test]
@@ -1152,13 +1182,15 @@ fn fresh_cached_account_usage_gates_helper_and_synchronous_refresh() {
             )]),
         },
     );
+    let now = crate::utils::time::unix_now_ms();
     super::super::credits::write_credits_cache(
         &runtime.shared_credits_path(),
         &CreditsCache {
             logins: BTreeMap::from([(
                 crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("claude")),
                 ProviderCreditsEntry {
-                    oauth_read_at_ms: crate::utils::time::unix_now_ms(),
+                    oauth_read_at_ms: now,
+                    oauth_floor_at_ms: now,
                     oauth_read_hint: Some(AccountUsageIdentity {
                         credentials_stamp: Some(7),
                         ..Default::default()
@@ -1232,17 +1264,22 @@ fn account_usage_changed_cached_credentials_claim_once_without_rereading_owner()
             )]),
         },
     );
+    let past_floor = crate::utils::time::unix_now_ms()
+        - crate::sidebar::timing::OAUTH_USAGE_TTL.as_millis() as u64
+        - 1_000;
     super::super::credits::write_credits_cache(
         &runtime.shared_credits_path(),
         &CreditsCache {
             logins: BTreeMap::from([(
                 crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("claude")),
                 ProviderCreditsEntry {
-                    oauth_read_at_ms: crate::utils::time::unix_now_ms(),
+                    oauth_read_at_ms: past_floor,
+                    oauth_floor_at_ms: past_floor,
                     oauth_read_hint: Some(AccountUsageIdentity {
                         credentials_stamp: Some(7),
                         ..Default::default()
                     }),
+                    auth_settled: true,
                     credentials_stamp: Some(7),
                     account_key: Some("owner".to_owned()),
                     ok: true,
@@ -1756,4 +1793,387 @@ fn published_usage_plan_merges_into_the_record_and_a_delegated_plan_only_fills()
         actual,
         [some("pro"), some("pro"), some("OpenAI OAuth"), some("pro")]
     );
+}
+
+#[test]
+fn entitlement_marker_and_forced_refresh_honor_or_bypass_the_ten_minute_floor() {
+    let key: LoginKey = "claude@default".parse().unwrap();
+    let ten_min = 10 * 60 * 1_000_u64;
+    let mut results = Vec::new();
+
+    // 1. mark_entitlement_lapsed right after a completed read latches the 10m floor
+    // so both sidebar producer and synchronous merge stay blocked inside 10m.
+    {
+        let (_dir, runtime, snapshot) = metered_claude_room();
+        let now = crate::utils::time::unix_now_ms();
+        super::super::credits::write_credits_cache(
+            &runtime.shared_credits_path(),
+            &CreditsCache {
+                logins: BTreeMap::from([(
+                    key.clone(),
+                    ProviderCreditsEntry {
+                        oauth_read_at_ms: now,
+                        oauth_floor_at_ms: now,
+                        auth_settled: true,
+                        ok: true,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        mark_entitlement_lapsed(&runtime, &key, now);
+        let entry = super::super::credits::read_credits_cache(&runtime.shared_credits_path())
+            .logins[&key]
+            .clone();
+        let mut spawned = 0;
+        refresh_account_usage_with(
+            &snapshot,
+            &runtime,
+            &RoomLoginSet::native(),
+            |_, _, _, _| {
+                spawned += 1;
+                true
+            },
+        );
+        let sync_ran = merge_account_usage_if_due(
+            &runtime,
+            &ProviderLogin::default_for(key.kind.clone()),
+            &RoomLoginSet::native(),
+        );
+        results.push((
+            "lapse-inside-floor",
+            entry.oauth_read_at_ms == 0
+                && entry.oauth_floor_at_ms == now
+                && spawned == 0
+                && !sync_ran,
+        ));
+    }
+
+    // 2. mark_entitlement_lapsed past the 10m floor shortens a 1h settled wait so the
+    // next pass claims immediately.
+    {
+        let (_dir, runtime, snapshot) = metered_claude_room();
+        let past = crate::utils::time::unix_now_ms() - ten_min - 5_000;
+        super::super::credits::write_credits_cache(
+            &runtime.shared_credits_path(),
+            &CreditsCache {
+                logins: BTreeMap::from([(
+                    key.clone(),
+                    ProviderCreditsEntry {
+                        oauth_read_at_ms: past,
+                        oauth_floor_at_ms: past,
+                        auth_settled: true,
+                        ok: true,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        mark_entitlement_lapsed(&runtime, &key, past + 1);
+        let mut spawned = 0;
+        refresh_account_usage_with(
+            &snapshot,
+            &runtime,
+            &RoomLoginSet::native(),
+            |_, _, _, _| {
+                spawned += 1;
+                true
+            },
+        );
+        results.push(("lapse-past-floor", spawned == 1));
+    }
+
+    // 3. Forced CLI refresh (force == true) clears oauth_floor_at_ms and claims inside 10m.
+    {
+        let (_dir, runtime, _snapshot) = metered_claude_room();
+        let now = crate::utils::time::unix_now_ms();
+        super::super::credits::write_credits_cache(
+            &runtime.shared_credits_path(),
+            &CreditsCache {
+                logins: BTreeMap::from([(
+                    key.clone(),
+                    ProviderCreditsEntry {
+                        oauth_read_at_ms: now,
+                        oauth_floor_at_ms: now,
+                        auth_settled: true,
+                        ok: true,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let claimed = refresh_provider_usage_with(
+            &runtime,
+            &ProviderLogin::default_for(key.kind.clone()),
+            true,
+            |runtime, login| {
+                let entry =
+                    super::super::credits::read_credits_cache(&runtime.shared_credits_path())
+                        .logins[&login.key()]
+                        .clone();
+                entry.oauth_floor_at_ms == 0
+                    && claim_provider_account_usage(runtime, &login.key(), None)
+                        .saved()
+                        .is_some()
+            },
+        );
+        results.push(("forced-bypasses-floor", claimed));
+    }
+
+    let expected: Vec<_> = results.iter().map(|(case, _)| (*case, true)).collect();
+    assert_eq!(results, expected);
+}
+
+#[test]
+fn published_owner_switch_in_accounts_cache_bypasses_ten_minute_floor_end_to_end() {
+    let claude_key: LoginKey = "claude@default".parse().unwrap();
+    let ten_min = crate::sidebar::timing::OAUTH_USAGE_TTL.as_millis() as u64;
+    let now = crate::utils::time::unix_now_ms();
+    let mut results = Vec::new();
+
+    let account_record = |stamp: Option<u64>, owner: Option<&str>| ProviderRecord {
+        consecutive_failures: 0,
+        version_probed_at_ms: None,
+        inputs_stamp: None,
+        profile: None,
+        probe_error: None,
+        login: None,
+        probed_at_ms: 1,
+        ok: true,
+        account: Some(AgentAccount {
+            metered: Some(true),
+            credentials_updated_at_ms: stamp,
+            account_key: owner.map(ToOwned::to_owned),
+            ..Default::default()
+        }),
+        login_at_ms: None,
+        stamps: Default::default(),
+        live_credentials: Default::default(),
+    };
+
+    // 1. Published owner switch in accounts.json bypasses the 10m floor through
+    // refresh_account_usage_with both when credentials_stamp moves and when it is None.
+    for (case, prior_stamp, new_stamp) in [
+        ("refresh-owner-switch-moved-stamp", Some(7), Some(8)),
+        ("refresh-owner-switch-no-stamp", None, None),
+    ] {
+        let (_dir, runtime, snapshot) = metered_claude_room();
+        super::super::accounts::write_accounts_cache(
+            &runtime.shared_accounts_path(),
+            &AccountsCache {
+                logins: BTreeMap::from([(
+                    claude_key.clone(),
+                    account_record(new_stamp, Some("owner-b")),
+                )]),
+            },
+        );
+        super::super::credits::write_credits_cache(
+            &runtime.shared_credits_path(),
+            &CreditsCache {
+                logins: BTreeMap::from([(
+                    claude_key.clone(),
+                    ProviderCreditsEntry {
+                        oauth_read_at_ms: now,
+                        oauth_floor_at_ms: now,
+                        oauth_read_hint: Some(AccountUsageIdentity {
+                            credentials_stamp: prior_stamp,
+                            account_key: Some("owner-a".to_owned()),
+                            ..Default::default()
+                        }),
+                        credentials_stamp: prior_stamp,
+                        account_key: Some("owner-a".to_owned()),
+                        ok: true,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut spawned = 0;
+        refresh_account_usage_with(
+            &snapshot,
+            &runtime,
+            &RoomLoginSet::native(),
+            |_, _, _, _| {
+                spawned += 1;
+                true
+            },
+        );
+        let claim = super::super::credits::read_credits_cache(&runtime.shared_credits_path())
+            .logins[&claude_key]
+            .direct_query_claim
+            .clone();
+        let claim_ok = claim.as_ref().is_some_and(|claim| {
+            claim.preflight_account_key.as_deref() == Some("owner-b")
+                && claim
+                    .hint
+                    .as_ref()
+                    .and_then(|hint| hint.account_key.as_deref())
+                    == Some("owner-b")
+        });
+        results.push((case, spawned == 1 && claim_ok));
+    }
+
+    // 2. Synchronous merge_account_usage_if_due also bypasses the 10m floor on a
+    // published owner switch (using an isolated empty CODEX_HOME for a local NoCredentials probe).
+    {
+        let (dir, runtime) = account_usage_runtime();
+        let codex_home = dir.path().join("empty-codex");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let config_toml = format!("[codex.work]\nhome = {:?}\n", codex_home);
+        let accounts_cfg: crate::config::AccountsConfig = toml::from_str(&config_toml).unwrap();
+        let catalog = crate::agents::LoginCatalog::from_config(&accounts_cfg).unwrap();
+        let logins = RoomLoginSet::new(Some(Default::default()), Some(catalog), BTreeMap::new());
+        let login = ProviderLogin::named(
+            crate::ids::AgentKind::new_unchecked("codex"),
+            "work".parse().unwrap(),
+            codex_home,
+        )
+        .unwrap();
+        let key = login.key();
+        super::super::accounts::write_accounts_cache(
+            &runtime.shared_accounts_path(),
+            &AccountsCache {
+                logins: BTreeMap::from([(key.clone(), account_record(None, Some("owner-b")))]),
+            },
+        );
+        super::super::credits::write_credits_cache(
+            &runtime.shared_credits_path(),
+            &CreditsCache {
+                logins: BTreeMap::from([(
+                    key.clone(),
+                    ProviderCreditsEntry {
+                        oauth_read_at_ms: now,
+                        oauth_floor_at_ms: now,
+                        oauth_read_hint: Some(AccountUsageIdentity {
+                            account_key: Some("owner-a".to_owned()),
+                            ..Default::default()
+                        }),
+                        account_key: Some("owner-a".to_owned()),
+                        ok: true,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ran = merge_account_usage_if_due(&runtime, &login, &logins);
+        let entry = super::super::credits::read_credits_cache(&runtime.shared_credits_path())
+            .logins[&key]
+            .clone();
+        results.push((
+            "sync-merge-owner-switch",
+            ran && entry.account_key.as_deref() == Some("owner-b"),
+        ));
+    }
+
+    // 3. Same-owner credential stamp move stays behind the 10m floor.
+    {
+        let (_dir, runtime, snapshot) = metered_claude_room();
+        super::super::accounts::write_accounts_cache(
+            &runtime.shared_accounts_path(),
+            &AccountsCache {
+                logins: BTreeMap::from([(
+                    claude_key.clone(),
+                    account_record(Some(8), Some("owner-a")),
+                )]),
+            },
+        );
+        super::super::credits::write_credits_cache(
+            &runtime.shared_credits_path(),
+            &CreditsCache {
+                logins: BTreeMap::from([(
+                    claude_key.clone(),
+                    ProviderCreditsEntry {
+                        oauth_read_at_ms: now,
+                        oauth_floor_at_ms: now,
+                        oauth_read_hint: Some(AccountUsageIdentity {
+                            credentials_stamp: Some(7),
+                            account_key: Some("owner-a".to_owned()),
+                            ..Default::default()
+                        }),
+                        credentials_stamp: Some(7),
+                        account_key: Some("owner-a".to_owned()),
+                        ok: true,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut spawned = 0;
+        refresh_account_usage_with(
+            &snapshot,
+            &runtime,
+            &RoomLoginSet::native(),
+            |_, _, _, _| {
+                spawned += 1;
+                true
+            },
+        );
+        results.push(("same-owner-stamp-holds-floor", spawned == 0));
+    }
+
+    // 4. An older/pre-probe oauth_read_hint with account_key: None stays fresh
+    // past the 10m floor when accounts.json publishes the same entry.account_key.
+    {
+        let (_dir, runtime, snapshot) = metered_claude_room();
+        let past_floor = now - ten_min - 5_000;
+        super::super::accounts::write_accounts_cache(
+            &runtime.shared_accounts_path(),
+            &AccountsCache {
+                logins: BTreeMap::from([(
+                    claude_key.clone(),
+                    account_record(Some(7), Some("owner-a")),
+                )]),
+            },
+        );
+        super::super::credits::write_credits_cache(
+            &runtime.shared_credits_path(),
+            &CreditsCache {
+                logins: BTreeMap::from([(
+                    claude_key.clone(),
+                    ProviderCreditsEntry {
+                        oauth_read_at_ms: past_floor,
+                        oauth_floor_at_ms: past_floor,
+                        oauth_read_hint: Some(AccountUsageIdentity {
+                            credentials_stamp: Some(7),
+                            account_key: None,
+                            ..Default::default()
+                        }),
+                        auth_settled: true,
+                        credentials_stamp: Some(7),
+                        account_key: Some("owner-a".to_owned()),
+                        ok: true,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut spawned = 0;
+        refresh_account_usage_with(
+            &snapshot,
+            &runtime,
+            &RoomLoginSet::native(),
+            |_, _, _, _| {
+                spawned += 1;
+                true
+            },
+        );
+        results.push(("ownerless-hint-matches-entry-owner", spawned == 0));
+    }
+
+    let expected: Vec<_> = results.iter().map(|(case, _)| (*case, true)).collect();
+    assert_eq!(results, expected);
 }

@@ -1043,6 +1043,7 @@ fn reset_epoch_invalidates_oauth_usage_throttle() {
                         credentials_stamp: None,
                         preflight_account_key: None,
                     }),
+                    ..Default::default()
                 },
             )]),
         },
@@ -1056,8 +1057,10 @@ fn reset_epoch_invalidates_oauth_usage_throttle() {
 
     let credits =
         crate::sidebar::refresh::credits::read_credits_cache(&runtime.shared_credits_path());
-    assert_eq!(credits.logins[&login_key("codex")].oauth_read_at_ms, 0);
-    assert_eq!(credits.logins[&login_key("codex")].direct_query_claim, None);
+    let entry = &credits.logins[&login_key("codex")];
+    assert_eq!(entry.oauth_read_at_ms, 0);
+    assert_eq!(entry.oauth_floor_at_ms, 1234);
+    assert!(entry.direct_query_claim.is_some());
 }
 
 /// A settled OAuth read inside its one-hour ceiling — the state that holds the
@@ -1084,6 +1087,7 @@ fn seed_settled_credits(runtime: &RuntimePaths, kind: &str, oauth_read_at_ms: u6
                     extra_credits: None,
                     reset_credits: None,
                     direct_query_claim: None,
+                    ..Default::default()
                 },
             )]),
         },
@@ -1197,6 +1201,70 @@ fn cold_start_without_cached_windows_forces_refresh() {
     assert!(frame.providers[0].windows.is_empty());
     assert_eq!(oauth_read_at_ms(&runtime, "claude"), 0);
     assert!(unknown_since_ms(&runtime, "claude").is_some());
+}
+
+#[test]
+fn fusion_pull_forwards_latch_the_ten_minute_floor() {
+    let mut results = Vec::new();
+
+    // 1. Reset epoch pull-forward latches oauth_floor_at_ms while clearing oauth_read_at_ms.
+    {
+        let (_dir, workspace, runtime) = runtime();
+        let old_reset = Timestamp::from_second(2_000_000_000).unwrap();
+        let new_reset = old_reset + SignedDuration::from_secs(7_200);
+        write_rate_limits_cache(
+            &RateLimitsCache::shared_path(&runtime),
+            &kind_wide_cache(
+                1,
+                BTreeMap::from([(
+                    "codex".to_owned(),
+                    AgentRateLimits {
+                        windows: vec![rl_window(80, Some(old_reset))],
+                    },
+                )]),
+                BTreeMap::new(),
+            ),
+        )
+        .unwrap();
+        seed_settled_credits(&runtime, "codex", 1_700_000_000_000);
+        let mut frame = snapshot_with_panels(
+            workspace,
+            vec![provider_panel("codex", vec![rl_window(1, Some(new_reset))])],
+        );
+        refresh_rate_limits(&mut frame, &runtime, &RoomLoginSet::native());
+        let entry =
+            crate::sidebar::refresh::credits::read_credits_cache(&runtime.shared_credits_path())
+                .logins[&login_key("codex")]
+                .clone();
+        results.push((
+            "reset-epoch",
+            entry.oauth_read_at_ms == 0
+                && !entry.auth_settled
+                && entry.oauth_floor_at_ms == 1_700_000_000_000,
+        ));
+    }
+
+    // 2. Unknown display pull-forward latches oauth_floor_at_ms while clearing oauth_read_at_ms.
+    {
+        let (_dir, workspace, runtime) = runtime();
+        let past = Timestamp::from_second(1_000_000_000).unwrap();
+        write_claude_windows(&runtime, vec![rl_window_mins(90, Some(past), 300)]);
+        seed_settled_credits(&runtime, "claude", 1_700_000_000_000);
+        let mut frame = snapshot_with_panels(workspace, vec![provider_panel("claude", Vec::new())]);
+        refresh_rate_limits(&mut frame, &runtime, &RoomLoginSet::native());
+        let entry =
+            crate::sidebar::refresh::credits::read_credits_cache(&runtime.shared_credits_path())
+                .logins[&login_key("claude")]
+                .clone();
+        results.push((
+            "unknown-display",
+            entry.oauth_read_at_ms == 0
+                && !entry.auth_settled
+                && entry.oauth_floor_at_ms == 1_700_000_000_000,
+        ));
+    }
+
+    assert_eq!(results, [("reset-epoch", true), ("unknown-display", true)]);
 }
 
 #[test]

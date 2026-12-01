@@ -618,7 +618,7 @@ pub(super) fn cached_account_usage_hint(
     Some(crate::agents::AccountUsageIdentity {
         scope: account.scope.clone(),
         credentials_stamp: account.credentials_updated_at_ms,
-        account_key: None,
+        account_key: account.account_key.clone(),
     })
 }
 

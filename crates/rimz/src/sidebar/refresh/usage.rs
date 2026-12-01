@@ -33,7 +33,8 @@ use super::trace;
 use super::trace::{TraceEvent, duration_ms};
 use crate::utils::time::unix_now_ms;
 
-/// Record subscription-access rejection for a login and make its next direct read due.
+/// Record subscription-access rejection for a login and clear direct-read
+/// freshness so the next direct read runs once its per-account floor allows.
 pub fn mark_entitlement_lapsed(runtime: &RuntimePaths, key: &LoginKey, at_ms: u64) {
     let _guard = match crate::disk::lock::WorkspaceLock::acquire(&runtime.shared_credits_lock()) {
         Ok(guard) => guard,
@@ -430,7 +431,7 @@ fn refresh_provider_usage_with(
         let scope = cached_account_usage_hint(runtime, &key, None)
             .map(|hint| hint.scope)
             .unwrap_or_default();
-        super::credits::invalidate_oauth_read(runtime, &AccountUsageKey::new(key, scope));
+        super::credits::force_invalidate_oauth_read(runtime, &AccountUsageKey::new(key, scope));
     }
     refresh(runtime, login)
 }
