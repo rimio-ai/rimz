@@ -512,6 +512,8 @@ Fan-out delivers to every match, prefixes each delivery with the addressed handl
 
 Resolution has two sources and one matcher set over both: rollup sessions (`&AgentState`, used by management commands and parked message records) and the live agent panes the producer bound (`&PaneAgent`, used by `--steer` and send-now messages). Each command chooses its source. Pane binding then joins a match to exact lifecycle state, a same-channel provisional launch card, or a sessionless lazy target, so an agent is addressable before its first turn registers.
 
+In Audit-scope resolution (`crates/rimz/src/address.rs::select_with_launch_candidates` and `crates/rimz/src/address.rs::select_at_tier`), the `ExplicitName` and `Name` tiers skip rows whose `replaced` flag is set by a `restart` or `molt` swap, so `@name` resolves to the launch's holder and the closed-list address of that holder is its short `@name`. Co-resident non-replaced conversations of one launch (such as a fork beside its primary) keep their names, and a replaced session remains reachable by its exact session id or session-id prefix.
+
 ### Petnames and the canonical handle
 
 The petname is the stable per-instance fallback name. The store mints an adjective-noun pair at registration through [`agents::petname`](../../../crates/rimz/src/agents/petname.rs). It refuses reserved command words and kind-shaped names, so a petname can never shadow `@all` or `@claude-2`. It is collision-checked against every name in the rollup (retained ended rows keep their names reserved) and against existing session-id prefixes. A session with no stored name re-derives one deterministically from its session id, with the same generator and reserved names.
