@@ -1196,6 +1196,39 @@ fn launch_identity_and_decode_hook_read_passed_login_env() {
     assert_eq!(child_obs.agent_name.as_deref(), Some("Named"));
     assert_eq!(child_obs.launch.model.as_deref(), Some("gpt-named"));
     assert_eq!(child_obs.launch.effort.as_deref(), Some("xhigh"));
+
+    // A login env carrying only CODEX_HOME (no RIMZ_CODEX_CONFIG) resolves
+    // config.toml and rollouts from that home, while bare ambient HOME stays
+    // ignored in unit tests.
+    let codex_home_only = BTreeMap::from([(
+        "CODEX_HOME".to_owned(),
+        homes.named_env["CODEX_HOME"].clone(),
+    )]);
+    assert_eq!(
+        CodexAdapter
+            .default_launch_model(&codex_home_only)
+            .as_deref(),
+        Some("gpt-named")
+    );
+    assert_eq!(
+        CodexAdapter.configured_identity(&codex_home_only),
+        (Some("gpt-named".to_owned()), Some("xhigh".to_owned()))
+    );
+    let child_only = CodexAdapter
+        .decode_hook(
+            "SubagentStart",
+            &json!({ "session_id": "sess-1", "agent_id": "child-1" }),
+            &codex_home_only,
+        )
+        .unwrap();
+    let child_only_obs = child_only.lifecycle().unwrap();
+    assert_eq!(child_only_obs.launch.model.as_deref(), Some("gpt-named"));
+    assert_eq!(child_only_obs.launch.effort.as_deref(), Some("xhigh"));
+    let nested = std::path::PathBuf::from(&homes.named_env["CODEX_HOME"]).join(".codex");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("config.toml"), "model = \"gpt-home-only\"\n").unwrap();
+    let home_only = BTreeMap::from([("HOME".to_owned(), homes.named_env["CODEX_HOME"].clone())]);
+    assert_eq!(CodexAdapter.default_launch_model(&home_only), None);
 }
 
 #[test]

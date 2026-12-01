@@ -695,6 +695,23 @@ mod tests {
             [
                 ("CODEX_HOME", Some("/srv/work")),
                 ("CODEX_SQLITE_HOME", Some("/home/u/.codex")),
+                ("HOME", Some("/home/u")),
+            ]
+        );
+        let cleared = app_server_command(
+            Path::new("codex"),
+            &BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]),
+        );
+        let cleared_envs: Vec<_> = cleared
+            .get_envs()
+            .map(|(key, value)| (key.to_str().unwrap(), value.and_then(|v| v.to_str())))
+            .collect();
+        assert_eq!(
+            cleared_envs,
+            [
+                ("CODEX_HOME", None),
+                ("CODEX_SQLITE_HOME", None),
+                ("HOME", Some("/home/u")),
             ]
         );
     }

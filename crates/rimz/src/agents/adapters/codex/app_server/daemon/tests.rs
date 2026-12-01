@@ -385,6 +385,7 @@ fn commands_anchor_descendants_to_codex_home() {
                     OsStr::new("CODEX_SQLITE_HOME"),
                     Some(OsStr::new("/home/u/base"))
                 ),
+                (OsStr::new("HOME"), Some(OsStr::new("/home/u"))),
             ]
         );
         assert_eq!(command.get_program(), argv[0].as_str());
@@ -393,6 +394,20 @@ fn commands_anchor_descendants_to_codex_home() {
             argv[1..].iter().map(OsStr::new).collect::<Vec<_>>()
         );
     }
+    let cleared = control_command(
+        &command(bin, true),
+        home,
+        &BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]),
+    )
+    .expect("non-empty Codex command");
+    assert_eq!(
+        cleared.get_envs().collect::<Vec<_>>(),
+        vec![
+            (OsStr::new("CODEX_HOME"), None),
+            (OsStr::new("CODEX_SQLITE_HOME"), None),
+            (OsStr::new("HOME"), Some(OsStr::new("/home/u"))),
+        ]
+    );
 }
 
 #[cfg(unix)]

@@ -7627,11 +7627,6 @@ reason = "Residual cx is the per-event selection table over the one-of CodexHook
 
 [[verdict]]
 kind = "item"
-key = "agents::adapters::codex::spend::codex_homes"
-reason = "Splits CODEX_HOME on commas, and a present-but-empty value yields no roots instead of falling back to HOME; folding it into CodexAdapter::config_home changes spend discovery, and the intent is not recoverable from history (pass 31c)."
-
-[[verdict]]
-kind = "item"
 key = "agents::adapters::codex::spend::parse::CodexLogEntry"
 reason = "serde(flatten) over CodexResultFields would accept duplicate top-level keys that error today; the explicit fields keep the wire behaviour (pass 31c)."
 

@@ -360,8 +360,10 @@ pub(super) fn configured_config_path(
     {
         return Some(path);
     }
-    login_env.get("RIMZ_CODEX_CONFIG")?;
-    codex_config_path(login_env).ok()
+    let has_override = ["RIMZ_CODEX_CONFIG", "CODEX_HOME"]
+        .into_iter()
+        .any(|key| login_env.get(key).is_some_and(|value| !value.is_empty()));
+    has_override.then(|| codex_config_path(login_env).ok())?
 }
 
 #[cfg(test)]

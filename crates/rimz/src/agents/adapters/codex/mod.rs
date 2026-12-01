@@ -1104,14 +1104,16 @@ impl crate::agents::capabilities::InstallationCapability for CodexAdapter {
 
 const SQLITE_HOME_ENV: &str = "CODEX_SQLITE_HOME";
 
-/// Give a Codex child the account it runs for: its home, and for a shared
-/// account the home its databases live in.
+/// Give a Codex child the account it runs for: its home, its shared database
+/// home when configured, and `HOME` when supplied in `login_env`, scrubbing any
+/// inherited `CODEX_HOME` or `CODEX_SQLITE_HOME` first.
 fn forward_login_env(command: &mut std::process::Command, login_env: &BTreeMap<String, String>) {
-    command.env_remove("CODEX_HOME").envs(
-        login_env
-            .iter()
-            .filter(|(key, _)| ["CODEX_HOME", SQLITE_HOME_ENV].contains(&key.as_str())),
-    );
+    command
+        .env_remove("CODEX_HOME")
+        .env_remove(SQLITE_HOME_ENV)
+        .envs(login_env.iter().filter(|(key, value)| {
+            !value.is_empty() && matches!(key.as_str(), "CODEX_HOME" | SQLITE_HOME_ENV | "HOME")
+        }));
 }
 
 const MIN_MANAGED_LAUNCH: super::version::CliVersion = super::version::CliVersion::new(0, 163, 0);
@@ -2136,7 +2138,7 @@ impl crate::agents::capabilities::SpendingCapability for CodexAdapter {
         &self,
         login_env: &BTreeMap<String, String>,
     ) -> Vec<crate::agents::spending::SpendingSource> {
-        spend::codex_homes(login_env)
+        self.config_home(login_env)
             .into_iter()
             .filter_map(|home| {
                 let active = crate::agents::spending::SpendingSourceTree::new(

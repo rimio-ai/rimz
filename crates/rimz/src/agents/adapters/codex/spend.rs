@@ -33,7 +33,7 @@
 //! `cache_write_tokens`/`cache_write_input_tokens` (cache write).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::agents::LocalSpendFold;
 use crate::agents::pricing::{PriceBook, Pricing, PricingRates, TokenSplit};
@@ -82,25 +82,6 @@ impl CodexPricingBasis {
                 fast_multiplier: PURCHASED_CREDITS_FAST_MULTIPLIER,
             },
         }
-    }
-}
-
-// ── Path discovery ────────────────────────────────────────────────────────────
-
-pub(super) fn codex_homes(login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
-    if let Some(env_val) = login_env.get("CODEX_HOME") {
-        env_val
-            .split(',')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .collect()
-    } else {
-        login_env
-            .get("HOME")
-            .map(|home| PathBuf::from(home).join(".codex"))
-            .into_iter()
-            .collect()
     }
 }
 
