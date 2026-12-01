@@ -17,7 +17,7 @@ Write for the reader of the tree you are in. A page that serves two of these ser
 
 ## One home per fact
 
-Each fact has one owning page; every other page links to it with a half-line of orientation. When a section accumulates detail another page owns, move the detail and retarget every inbound link.
+Each fact has one owning page. Every other page links to it with a half-line of orientation. When a section accumulates detail another page owns, move the detail and retarget every inbound link.
 
 ## Mechanics
 
@@ -61,7 +61,7 @@ How to find the sentences a change made false.
 
 **Reference**: `docs/reference/`. [Its README](./reference/README.md) indexes the pages by topic, and [cli.md](./reference/cli.md) is the command map over a page per scene under `docs/reference/cli/`.
 
-**Internals**: `docs/internals/`. [Its README](./internals/README.md) indexes the pages by area and by source tree. The three multi-doc subsystems (`agents/`, `harness/`, `sidebar/`) keep a folder; every other subsystem is one flat file.
+**Internals**: `docs/internals/`. [Its README](./internals/README.md) indexes the pages by area and by source tree. The three multi-doc subsystems (`agents/`, `harness/`, `sidebar/`) keep a folder, and every other subsystem is one flat file.
 
 **Externals**: `docs/externals/`, indexed by [its README](./externals/README.md): one page per agent adapter under `agent-adapter/` and per mux backend under `mux-adapter/`.
 
@@ -78,7 +78,7 @@ How to find the sentences a change made false.
 - [model-upgrades.md](./contributing/model-upgrades.md): what a new provider model needs.
 - [dependabot-loop.md](./contributing/dependabot-loop.md): the worktree-isolated dependency repair loop.
 - [atlas.md](./contributing/atlas.md): operating `cargo xtask atlas`, and the `refactor-target.toml` schema.
-- [refactor-program.md](./contributing/refactor-program.md): the whole-repository refactor as rounds of passes; [refactor-ledger.md](./contributing/refactor-ledger.md) is its memory between passes and its current status.
+- [refactor-program.md](./contributing/refactor-program.md): the whole-repository refactor as rounds of passes, with [refactor-ledger.md](./contributing/refactor-ledger.md) as its memory between passes and its current status.
 - [sidebar-screenshots.md](./contributing/sidebar-screenshots.md): scenario playback, PNG capture, contact sheets, and MP4 motion exports for sidebar frames.
 - [sandbox-rooms.md](./contributing/sandbox-rooms.md): holding a disposable room, its card, running commands as an agent, and host rooms for real provider turns.
 - [sidebar-live-check.md](./contributing/sidebar-live-check.md): the live sidebar check before hand-off, card states, and kitty-graphics captures, with the scripts in `scripts/live-check/` it runs.
