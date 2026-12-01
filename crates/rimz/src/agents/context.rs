@@ -1588,24 +1588,30 @@ impl RateLimitWindow {
         reset.duration_since(reference) >= full - NOT_STARTED_GRACE
     }
 
+    /// Whether a known-usage window's clock has not begun: either
+    /// [`not_started`](Self::not_started) or an unscoped reset-less unspent
+    /// placeholder (a known duration with no reset and usage below 100%).
+    /// `lifted` is the caller's to check first.
+    pub fn clock_not_begun(&self, now: Timestamp) -> bool {
+        self.used_percentage.is_some()
+            && (self.not_started(now)
+                || (self.scope.is_none()
+                    && self.resets_at.is_none()
+                    && self.duration_mins.is_some()
+                    && !self.is_spent()))
+    }
+
     /// The budget left in this window as every surface displays it, in
     /// percent; `None` when usage is unknown. A window whose clock has not
-    /// begun reads full: one that is [`not_started`](Self::not_started), and
-    /// Codex's placeholder before the first token, an unscoped window that
-    /// reports ≈99% used with a known duration and no reset. A scoped window
-    /// of that shape is a sub-cap and reads its own remainder. `lifted` is
-    /// the caller's to check first.
+    /// begun reads full: one that satisfies
+    /// [`clock_not_begun`](Self::clock_not_begun), including Codex's
+    /// placeholder before the first token (an unscoped window that reports
+    /// ≈99% used with a known duration and no reset). A scoped window of that
+    /// shape is a sub-cap and reads its own remainder. `lifted` is the caller's
+    /// to check first.
     pub fn remaining_percentage(&self, now: Timestamp) -> Option<u8> {
         let raw = 100u8.saturating_sub(self.used_percentage?);
-        let placeholder = self.scope.is_none()
-            && self.resets_at.is_none()
-            && self.duration_mins.is_some()
-            && raw > 0;
-        Some(if self.not_started(now) || placeholder {
-            100
-        } else {
-            raw
-        })
+        Some(if self.clock_not_begun(now) { 100 } else { raw })
     }
 }
 

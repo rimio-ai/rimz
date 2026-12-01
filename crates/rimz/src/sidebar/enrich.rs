@@ -1262,15 +1262,15 @@ fn fold_machine_config(
 }
 
 /// Build the provider-dashboard projection from user-scoped published caches
-/// without reading a room snapshot or starting a spending walk.
+/// at `now`, without reading a room snapshot or starting a spending walk.
 pub fn provider_panels_from_caches(
     runtime: &RuntimePaths,
     logins: &crate::agents::RoomLoginSet,
     config: &crate::config::MachineConfig,
     accounts: BTreeMap<crate::ids::LoginKey, crate::agents::AgentAccount>,
     provider_spending: &crate::agents::spending::ProviderSpendingCache,
+    now: Timestamp,
 ) -> Vec<SidebarProviderPanel> {
-    let now = Timestamp::now();
     let mut snapshot =
         SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), Vec::new(), now);
     let mut config = config.clone();
@@ -1307,8 +1307,8 @@ pub fn provider_panels_from_caches(
     snapshot.providers
 }
 
-/// One login's panel from the published caches: its kind's panel under the
-/// native selection for `default`, under a selection naming it otherwise.
+/// One login's panel from the published caches at `now`: its kind's panel under
+/// the native selection for `default`, under a selection naming it otherwise.
 pub fn provider_panel_for_login(
     runtime: &RuntimePaths,
     login: &crate::agents::ProviderLogin,
@@ -1316,6 +1316,7 @@ pub fn provider_panel_for_login(
     config: &crate::config::MachineConfig,
     account: Option<crate::agents::AgentAccount>,
     provider_spending: &crate::agents::spending::ProviderSpendingCache,
+    now: Timestamp,
 ) -> Option<SidebarProviderPanel> {
     let logins = if login.name().is_default() {
         crate::agents::RoomLoginSet::native()
@@ -1332,7 +1333,7 @@ pub fn provider_panel_for_login(
         .map(|account| (login.key(), account))
         .into_iter()
         .collect();
-    provider_panels_from_caches(runtime, &logins, config, accounts, provider_spending)
+    provider_panels_from_caches(runtime, &logins, config, accounts, provider_spending, now)
         .into_iter()
         .find(|panel| panel.kind == login.kind().as_str())
 }

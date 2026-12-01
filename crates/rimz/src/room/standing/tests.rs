@@ -284,13 +284,16 @@ fn the_agents_column_is_the_refusal_count_with_nothing_launching() {
     let other_room = [agent(Some("team"))];
 
     let mut counts = BTreeMap::new();
-    count_live_logins(&mut counts, &room, &[]);
-    count_live_logins(&mut counts, &other_room, &[]);
+    let ws1 = crate::ids::WorkspaceId::parse("ws_000000000000000000000001").unwrap();
+    let ws2 = crate::ids::WorkspaceId::parse("ws_000000000000000000000002").unwrap();
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    count_live_logins(&mut counts, &ws1, &room, &[], now);
+    count_live_logins(&mut counts, &ws2, &other_room, &[], now);
     let team = LoginKey::new(kind("codex"), name("team"));
     let native = LoginKey::new(kind("codex"), LoginName::default_login());
     let totals: BTreeMap<_, _> = counts
         .iter()
-        .map(|(account, states)| (account.clone(), states.total()))
+        .map(|(account, live)| (account.clone(), live.counts.total()))
         .collect();
     assert_eq!(
         totals,
@@ -355,8 +358,15 @@ fn the_agents_column_splits_into_disjoint_states() {
     other.agent_id = "running".into();
 
     let mut counts = BTreeMap::new();
-    count_live_logins(&mut counts, &room, &[frozen, other]);
-    let states = counts[&LoginKey::new(kind("claude"), name("team"))];
+    let ws = crate::ids::WorkspaceId::parse("ws_000000000000000000000001").unwrap();
+    count_live_logins(
+        &mut counts,
+        &ws,
+        &room,
+        &[frozen, other],
+        jiff::Timestamp::UNIX_EPOCH,
+    );
+    let states = counts[&LoginKey::new(kind("claude"), name("team"))].counts;
     assert_eq!(
         states,
         AgentStateCounts {
@@ -438,4 +448,101 @@ fn an_account_stops_counting_a_row_whose_owner_process_is_dead() {
     let live = crate::store::runtime::current_process_owner(RuntimeOwnerKind::Agent, "peer");
     assert_eq!(count(Some(live)), 1);
     assert_eq!(count(None), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn awake_agents_match_non_hibernated_counts_sorted_newest_first() {
+    let make = |id: &str, label: Option<&str>, status: AgentStatus, secs: i64| {
+        let mut agent = AgentState::seed(
+            kind("claude"),
+            id.into(),
+            status,
+            jiff::Timestamp::from_second(secs).unwrap(),
+        );
+        agent.name = label.map(str::to_owned);
+        agent.login = Some(name("team"));
+        agent.pane = Some(crate::pane::PaneRef::from_id(
+            crate::ids::PaneId::from_parts(crate::MuxName::Tmux, "%1"),
+        ));
+        agent
+    };
+    let room_a = [
+        make("older-idle", None, AgentStatus::Idle, 100),
+        make("paused-mid", Some("fixer"), AgentStatus::Paused, 200),
+        make("frozen-newest", Some("sleeper"), AgentStatus::Idle, 999),
+    ];
+    let room_b = [
+        make(
+            "newest-waiting",
+            Some("reviewer"),
+            AgentStatus::Waiting,
+            300,
+        ),
+        make("running-early", Some("coder"), AgentStatus::Running, 150),
+    ];
+    let frozen = crate::store::hibernate::Entry {
+        kind: kind("claude"),
+        agent_id: "frozen-newest".into(),
+        ..serde_json::from_value(serde_json::json!({
+            "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "/s",
+            "provider_pid": 1, "frozen_at": "1970-01-01T00:00:00Z", "reclaimed_bytes": 0
+        }))
+        .unwrap()
+    };
+    let ws_a = crate::ids::WorkspaceId::parse("ws_00000000000000000000000a").unwrap();
+    let ws_b = crate::ids::WorkspaceId::parse("ws_00000000000000000000000b").unwrap();
+    let now = jiff::Timestamp::from_second(500).unwrap();
+    let mut by_login = BTreeMap::new();
+    count_live_logins(&mut by_login, &ws_a, &room_a, &[frozen], now);
+    count_live_logins(&mut by_login, &ws_b, &room_b, &[], now);
+    sort_awake_agents(&mut by_login);
+
+    let team = &by_login[&LoginKey::new(kind("claude"), name("team"))];
+    assert_eq!(
+        team.counts,
+        AgentStateCounts {
+            running: 2,
+            waiting: 1,
+            idle: 1,
+            hibernated: 1,
+        }
+    );
+    assert_eq!(
+        team.awake.len(),
+        team.counts.running + team.counts.waiting + team.counts.idle
+    );
+    assert_eq!(
+        team.awake,
+        vec![
+            AwakeAgent {
+                id: "newest-waiting".into(),
+                name: Some("reviewer".to_owned()),
+                workspace_id: ws_b.clone(),
+                state: AwakeAgentState::Waiting,
+                last_activity: jiff::Timestamp::from_second(300).unwrap(),
+            },
+            AwakeAgent {
+                id: "paused-mid".into(),
+                name: Some("fixer".to_owned()),
+                workspace_id: ws_a.clone(),
+                state: AwakeAgentState::Running,
+                last_activity: jiff::Timestamp::from_second(200).unwrap(),
+            },
+            AwakeAgent {
+                id: "running-early".into(),
+                name: Some("coder".to_owned()),
+                workspace_id: ws_b,
+                state: AwakeAgentState::Running,
+                last_activity: jiff::Timestamp::from_second(150).unwrap(),
+            },
+            AwakeAgent {
+                id: "older-idle".into(),
+                name: None,
+                workspace_id: ws_a,
+                state: AwakeAgentState::Idle,
+                last_activity: jiff::Timestamp::from_second(100).unwrap(),
+            },
+        ]
+    );
 }

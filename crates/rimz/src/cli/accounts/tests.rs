@@ -493,19 +493,20 @@ fn machine(accounts: &str) -> MachineConfig {
 fn rows_at(
     machine: &MachineConfig,
     standing: &AccountStanding,
-    agents: Option<&BTreeMap<LoginKey, AgentStateCounts>>,
+    agents: Option<&BTreeMap<LoginKey, LoginLiveAgents>>,
     readings: &BTreeMap<LoginKey, LoginReading>,
 ) -> Vec<AccountRow> {
     let catalog = LoginCatalog::from_config(&machine.accounts).unwrap();
     let ambient = BTreeMap::from([("HOME".to_owned(), "/nonexistent/u".to_owned())]);
     account_rows(
-        &machine.accounts,
+        machine,
         &catalog,
         standing,
         &ambient,
         agents,
         readings,
         &BTreeMap::new(),
+        now(),
         &|| false,
     )
     .into_iter()
@@ -542,7 +543,7 @@ fn text(rows: &[AccountRow], deciding: &[(&str, Deciding)], _width: Option<usize
 /// decides every kind.
 fn listed(
     accounts: &str,
-    agents: Option<&BTreeMap<LoginKey, AgentStateCounts>>,
+    agents: Option<&BTreeMap<LoginKey, LoginLiveAgents>>,
     readings: &BTreeMap<LoginKey, LoginReading>,
 ) -> (Vec<AccountRow>, String) {
     let machine = machine(accounts);
@@ -682,10 +683,13 @@ fn list_has_provider_tables_with_bare_names_and_agent_counts() {
         ACCOUNTS,
         Some(&BTreeMap::from([(
             key("codex", "team"),
-            AgentStateCounts {
-                running: 1,
-                hibernated: 1,
-                ..Default::default()
+            LoginLiveAgents {
+                counts: AgentStateCounts {
+                    running: 1,
+                    hibernated: 1,
+                    ..Default::default()
+                },
+                awake: Vec::new(),
             },
         )])),
         &BTreeMap::new(),
@@ -867,7 +871,12 @@ fn list_keeps_every_reported_window() {
         None,
         &BTreeMap::from([(key("claude", "alpha"), logged_in(windows.clone()))]),
     );
-    assert_eq!(rows[1].windows, windows);
+    let raw: Vec<_> = rows[1]
+        .windows
+        .iter()
+        .map(|window| window.window.clone())
+        .collect();
+    assert_eq!(raw, windows);
     assert!(text.contains("Fable LEFT"), "{text}");
 }
 #[test]

@@ -10,6 +10,12 @@ expression: json
     "active": true,
     "agent_states": null,
     "agents": null,
+    "auto_redeem": {
+      "level": "rescue",
+      "min_gain_secs": 259200,
+      "spend_order": "credits_first"
+    },
+    "awake_agents": null,
     "capacity": null,
     "day_budget": null,
     "default_for": [
@@ -46,6 +52,12 @@ expression: json
     "active": false,
     "agent_states": null,
     "agents": null,
+    "auto_redeem": {
+      "level": "rescue",
+      "min_gain_secs": 259200,
+      "spend_order": "credits_first"
+    },
+    "awake_agents": null,
     "capacity": null,
     "day_budget": null,
     "default_for": [],

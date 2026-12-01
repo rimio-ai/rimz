@@ -212,46 +212,56 @@ impl AgentStateCounts {
     pub fn total(&self) -> usize {
         self.running + self.waiting + self.idle + self.hibernated
     }
+}
 
-    fn count(
-        &mut self,
-        agent: &crate::agents::AgentState,
-        hibernated: &[HibernatedEntry],
-        now: jiff::Timestamp,
-    ) {
-        let bucket = if hibernated
-            .iter()
-            .any(|entry| entry.kind == agent.kind && entry.agent_id == agent.agent_id)
-        {
-            &mut self.hibernated
-        } else {
-            match agent.effective_status(now) {
-                AgentStatus::Running | AgentStatus::Paused => &mut self.running,
-                AgentStatus::Waiting => &mut self.waiting,
-                AgentStatus::Idle
-                | AgentStatus::Success
-                | AgentStatus::Failed
-                | AgentStatus::Sleeping => &mut self.idle,
-            }
-        };
-        *bucket += 1;
-    }
+/// Non-hibernated live state of an awake agent counted on an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AwakeAgentState {
+    /// Mid-turn, including a turn parked on a provider limit.
+    Running,
+    /// Blocked on the user.
+    Waiting,
+    /// At rest: idle, finished, failed, or sleeping on a wait.
+    Idle,
+}
+
+/// One awake (non-hibernated) live agent counted on an account.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AwakeAgent {
+    pub id: crate::ids::AgentSessionId,
+    pub name: Option<String>,
+    pub workspace_id: crate::ids::WorkspaceId,
+    pub state: AwakeAgentState,
+    pub last_activity: jiff::Timestamp,
+}
+
+/// Live agent counts and awake-agent inventory for one account, collected in
+/// one walk so `awake.len() == counts.running + counts.waiting + counts.idle`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoginLiveAgents {
+    pub counts: AgentStateCounts,
+    pub awake: Vec<AwakeAgent>,
 }
 
 /// Agents per account whose provider can be writing, across every live room,
-/// each room read without creating its store, split by state: for every
-/// account, the total is the number [`other_live_agents_on`] answers with
-/// nothing launching.
-pub fn live_agents_by_login() -> Result<BTreeMap<LoginKey, AgentStateCounts>, super::LiveRoomErr> {
-    let mut counts = BTreeMap::new();
+/// each room read without creating its store, split by state and awake-agent
+/// inventory: for every account, `counts.total()` is the number
+/// [`other_live_agents_on`] answers with nothing launching.
+pub fn live_agents_by_login() -> Result<BTreeMap<LoginKey, LoginLiveAgents>, super::LiveRoomErr> {
+    let now = jiff::Timestamp::now();
+    let mut by_login = BTreeMap::new();
     for (paths, agents) in live_room_agents(None)? {
         count_live_logins(
-            &mut counts,
+            &mut by_login,
+            &paths.workspace_id,
             &agents,
             &crate::store::hibernate::read_cached(&paths),
+            now,
         );
     }
-    Ok(counts)
+    sort_awake_agents(&mut by_login);
+    Ok(by_login)
 }
 
 /// Running agents on an account in rooms that follow its machine default.
@@ -319,16 +329,56 @@ fn live_room_agents(
 }
 
 fn count_live_logins(
-    counts: &mut BTreeMap<LoginKey, AgentStateCounts>,
+    by_login: &mut BTreeMap<LoginKey, LoginLiveAgents>,
+    workspace_id: &crate::ids::WorkspaceId,
     agents: &[crate::agents::AgentState],
     hibernated: &[HibernatedEntry],
+    now: jiff::Timestamp,
 ) {
-    let now = jiff::Timestamp::now();
     for agent in agents.iter().filter(|agent| can_write(agent)) {
-        counts
-            .entry(agent.login_key())
-            .or_default()
-            .count(agent, hibernated, now);
+        let entry = by_login.entry(agent.login_key()).or_default();
+        if hibernated
+            .iter()
+            .any(|frozen| frozen.kind == agent.kind && frozen.agent_id == agent.agent_id)
+        {
+            entry.counts.hibernated += 1;
+        } else {
+            let state = match agent.effective_status(now) {
+                AgentStatus::Running | AgentStatus::Paused => {
+                    entry.counts.running += 1;
+                    AwakeAgentState::Running
+                }
+                AgentStatus::Waiting => {
+                    entry.counts.waiting += 1;
+                    AwakeAgentState::Waiting
+                }
+                AgentStatus::Idle
+                | AgentStatus::Success
+                | AgentStatus::Failed
+                | AgentStatus::Sleeping => {
+                    entry.counts.idle += 1;
+                    AwakeAgentState::Idle
+                }
+            };
+            entry.awake.push(AwakeAgent {
+                id: agent.agent_id.clone(),
+                name: agent.name.clone(),
+                workspace_id: workspace_id.clone(),
+                state,
+                last_activity: agent.last_activity,
+            });
+        }
+    }
+}
+
+fn sort_awake_agents(by_login: &mut BTreeMap<LoginKey, LoginLiveAgents>) {
+    for entry in by_login.values_mut() {
+        entry.awake.sort_by(|a, b| {
+            b.last_activity
+                .cmp(&a.last_activity)
+                .then_with(|| a.workspace_id.cmp(&b.workspace_id))
+                .then_with(|| a.id.cmp(&b.id))
+        });
     }
 }
 

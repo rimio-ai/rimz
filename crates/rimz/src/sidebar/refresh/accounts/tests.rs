@@ -2225,6 +2225,7 @@ fn a_plan_read_more_than_a_day_ago_still_shows_on_the_panel() {
         &crate::config::MachineConfig::default(),
         accounts,
         &Default::default(),
+        Timestamp::now(),
     );
     let panel = panels
         .iter()
@@ -2783,6 +2784,7 @@ fn a_pi_login_shows_the_same_alternates_on_the_sidebar_and_the_accounts_row() {
             .into_iter()
             .collect(),
         &Default::default(),
+        Timestamp::now(),
     );
     let pi = |panels: &[SidebarProviderPanel]| {
         blocks(panels.iter().find(|panel| panel.kind == "pi").unwrap())

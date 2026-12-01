@@ -288,12 +288,14 @@ Every key below is present, with `null` when unknown, except `problem`, `probe_e
 | `default_for` | Array containing any of `this_room` (a pin only), `this_project`, `new_rooms`, or empty. |
 | `agents` | Cross-room count, `0` for none, `null` when inventory fails. |
 | `agent_states` | `{"running":N,"waiting":N,"idle":N,"hibernated":N}` across the same live rooms and agents as `agents`, or `null` exactly when `agents` is `null`. The disjoint buckets sum to `agents`; a known empty account has four zeros. Hibernated takes precedence, then running or paused counts as `running`, waiting on input as `waiting`, and idle, success, failed, or sleeping as `idle`. RimZ-launched children count; provider-native subagents, ended or paneless rows, and dead owners do not. Hibernated does not mean zero spend: [idle compaction and keep-warm can wake it](../../guide/configuration.md#idle-compaction). |
+| `awake_agents` | Array of `{"id":S,"name":S|null,"workspace_id":S,"state":S,"last_activity":TS}` for every non-hibernated agent counted in `agent_states` (`running`, `waiting`, or `idle`), ordered newest `last_activity` first; `[]` when none are awake, or `null` exactly when `agents` is `null`. `id` and `name` match `rimz agents list --json`, and `workspace_id` matches `rimz list --json`. |
+| `auto_redeem` | `{"level":S,"min_gain_secs":N,"spend_order":S}`, the effective automatic-redemption policy for this row's provider kind with defaults applied (`paced` reads `gain` for providers that cannot pace), or `null` for a kind automatic redemption does not serve. |
 | `pool` | History pool as `kind@name`; deduplicate spend by this key. |
 | `product_name` | Dashboard title: the theme-resolved product for `default`, else `<Product> · <label>` when valid, or `<Product> · <name>`. |
 | `probed_at`, `probe_error` | Latest check's RFC 3339 timestamp; failure cause only when that check failed. A `probe_error` beside a `logged_in` or `logged_out` `login` means the latest check failed and the earlier answer stands. |
 | `plan`, `plan_label` | Machine plan tier and display label from the login's [account record](../../internals/agents/providers.md#the-account-record), the plan the sidebar shows: the newest of the probe's, a live session's, and an account-usage reading's wins. A sub-provider-scoped panel shows its credential's plan, which a usage reading of that credential fills when it has none. Both fields are `null` while lapsed or undecided. Claude prefers a bound live profile's display name (`max_20x` / `Claude Ultra`), falling back to its tier vocabulary without a usable name (`max_20x` / `Claude Max 20x`). The name follows the current login and unchanged saved-plan binding, even for an unrecognised tier, and never creates a missing plan. A matching cached tier preserves that name; a changed tier replaces tier and name together. The machine tier uses a recognised bound profile answer (`pro`, `max_5x`, `max_20x`), then, for a `claude_team` organization, a non-empty single-line `organization.seat_tier`, otherwise auth status with credential refinement of `max`; these are not untouched `subscriptionType` values. A Team profile answer therefore changes `plan` from `team` to `team_standard` or `team_premium`. Codex keeps the usage reading's raw tier, including `prolite`, `pro`, and `promax`, labeled `ChatGPT Pro 100`, `ChatGPT Pro 200`, and `ChatGPT Pro 500`. |
-| `plan_key` | Stable adapter key from that same chosen tier, or `null` for an unknown, unmatched, lapsed, or undecided plan. Claude: `pro`, `team_standard`, `team_premium`, `max`, `ultra`. Codex: `plus`, `team_standard`, `team_premium`, `pro_100`, `pro_200`, `pro_500`. A display name does not change the key; Claude `max_20x` always maps to `ultra`. |
-| `capacity` | `{"units":N,"unit":S}`, fixed weekly capacity from that same plan key, or `null` exactly when `plan_key` is `null`. A unit is 1% of the provider's base plan's week: `claude_pro_week_percent` or `chatgpt_plus_week_percent`. Different unit names are never comparable. See the [capacity tables](../../internals/agents/plans.md#capacity-tables). No remaining-units value is derived. |
+| `plan_key` | Stable adapter key from that same chosen tier, or `null` for an unknown, unmatched, lapsed, or undecided plan. Claude: `pro`, `team_standard`, `team_premium`, `max`, `ultra`. Codex: `plus`, `team_standard`, `team_premium`, `pro_100`, `pro_200`, `pro_500`. Antigravity: `pro`, `ultra`. A display name does not change the key; Claude `max_20x` always maps to `ultra`. |
+| `capacity` | `{"units":N,"unit":S,"source":S}` (plus optional `"until":"YYYY-MM-DD"`), effective weekly capacity from that same plan key, or `null` exactly when `plan_key` is `null`. A unit is 1% of the provider's base plan's week: `claude_pro_week_percent`, `chatgpt_plus_week_percent`, or `google_ai_pro_week_percent`. `source` is `"builtin"` or `"override"`, and `until` is present only on an active `[accounts.capacity.<kind>]` override with an expiry. Different unit names are never comparable. See the [capacity tables](../../internals/agents/plans.md#capacity-tables). No remaining-units value is derived. |
 | `account_id`, `sub_provider` | Non-secret provider account id and backing provider name. |
 | `account_scope` | `{"kind":"kind_wide"}` or `{"kind":"sub_provider","provider":…,"variant":…}`. |
 | `version`, `metered` | CLI version; whether the account has subscription windows (`null` when unknown). |
@@ -305,7 +307,7 @@ Every key below is present, with `null` when unknown, except `problem`, `probe_e
 | `day_budget` | `{"cap_usd":…,"spend_usd":…,"parked":…}`; spend since local midnight and daily cap state; `null` without a day cap. |
 | `month_budget` | The same shape for a counting monthly cap, with spend since 00:00 UTC on the 1st; `null` otherwise, including subscription-exempt pools. |
 
-Window fields are omitted when unknown:
+Window fields are omitted when unknown, except `state`, which is always present:
 
 | Window field | Meaning |
 | --- | --- |
@@ -318,10 +320,12 @@ Window fields are omitted when unknown:
 | `source` | `"authoritative"` for provider API readings; absent for agent-reported readings. |
 | `lifted` | `true` when the provider is not enforcing this window; absent otherwise. |
 | `fixed_period` | `true` when the clock runs on a fixed schedule regardless of usage; absent otherwise. Its countdown runs even at zero usage. |
+| `state` | Always present: the first that holds of `lifted`, `unknown` (no `used_percentage`, or `resets_at` at or before the row's clock), `ready` (clock not begun: not started or an unspent reset-less duration placeholder), `spent` (`used_percentage` at or above 100), or `active`. |
+| `remaining_percentage` | Displayed percent remaining at the row's clock (matching text surfaces); present for `ready`, `active`, and `spent`, omitted for `lifted` and `unknown`. |
 
 `spending.today` is spend since local midnight in the configured `timezone`, or `null` when publication was for another local day. `headline` follows the sidebar setting; sibling `window` names `session`, `24h`, or `today`. `week`, `month`, and `year` cover the last 7, 30, and 364 local calendar days, including today. Each holds `usd`, `tokens`, `input`, `output`, `cache_write`, `cache_read`, and `sessions`, plus `tool_calls` and a `tools` name-to-count map when recorded.
 
-`plan_key`, `capacity`, and `agent_states` appear only in JSON.
+`plan_key`, `capacity`, `agent_states`, `awake_agents`, and `auto_redeem` appear only in JSON.
 
 ## `redeem`
 

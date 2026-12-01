@@ -505,8 +505,10 @@ fn window_remaining_reads_full_before_the_clock_starts() {
         reading(Some(1), Some(300 * 60)).remaining_percentage(now),
         Some(100)
     );
+    assert!(reading(Some(1), Some(300 * 60)).clock_not_begun(now));
     // Codex's placeholder before the first token: no reset, a known duration.
     assert_eq!(reading(Some(99), None).remaining_percentage(now), Some(100));
+    assert!(reading(Some(99), None).clock_not_begun(now));
     // A scoped window of that shape is a sub-cap with a real reading.
     let sub_cap = RateLimitWindow {
         scope: Some(RateLimitWindowScope {
@@ -516,15 +518,20 @@ fn window_remaining_reads_full_before_the_clock_starts() {
         ..reading(Some(31), None)
     };
     assert_eq!(sub_cap.remaining_percentage(now), Some(69));
+    assert!(!sub_cap.clock_not_begun(now));
     // A spent window stays spent, placeholder shape or not.
     assert_eq!(reading(Some(100), None).remaining_percentage(now), Some(0));
+    assert!(!reading(Some(100), None).clock_not_begun(now));
     assert_eq!(reading(None, Some(3_600)).remaining_percentage(now), None);
+    assert!(!reading(None, Some(300 * 60)).clock_not_begun(now));
+    assert!(!reading(None, None).clock_not_begun(now));
     // Without a duration the absent reset says nothing about the clock.
     let undated = RateLimitWindow {
         used_percentage: Some(99),
         ..Default::default()
     };
     assert_eq!(undated.remaining_percentage(now), Some(1));
+    assert!(!undated.clock_not_begun(now));
 }
 
 #[test]

@@ -42,13 +42,14 @@ fn account_labels_have_a_conditional_column_detail_row_and_nullable_json() {
     config.accounts.codex.get_mut("team-2").unwrap().label = Some(" bad".to_owned());
     let catalog = LoginCatalog::from_config(&config.accounts).unwrap();
     let mut rows = account_rows(
-        &config.accounts,
+        &config,
         &catalog,
         &AccountStanding::machine_only(&config),
         &BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]),
         None,
         &BTreeMap::new(),
         &BTreeMap::new(),
+        Timestamp::UNIX_EPOCH,
         &|| false,
     );
     rows.retain(|row| matches!(row.kind.as_str(), "claude" | "codex"));
@@ -101,7 +102,7 @@ fn account_labels_have_a_conditional_column_detail_row_and_nullable_json() {
     }
 }
 
-fn merged(reports: &[ProviderReport]) -> Vec<AccountRow> {
+fn merged(reports: &[ProviderReport], now: Timestamp) -> Vec<AccountRow> {
     reports
         .iter()
         .map(|report| AccountRow {
@@ -124,7 +125,14 @@ fn merged(reports: &[ProviderReport]) -> Vec<AccountRow> {
             default_for: Scopes::default(),
             agents: None,
             agent_states: None,
-            windows: report.windows.clone(),
+            awake_agents: None,
+            auto_redeem: None,
+            windows: report
+                .windows
+                .iter()
+                .cloned()
+                .map(|window| AccountWindowView::new(window, now))
+                .collect(),
             extra_credits: report.extra_credits.clone(),
             reset_credits: report.reset_credits.clone(),
             spend_step: Some(report.spend_step),
@@ -148,6 +156,7 @@ fn merged(reports: &[ProviderReport]) -> Vec<AccountRow> {
             day_budget: report.day_budget,
             month_budget: report.month_budget,
             installed: report.installed,
+            now,
         })
         .collect()
 }
@@ -183,20 +192,23 @@ fn assemble_reports(
     spending: &ProviderSpendingCache,
     filter: Option<&str>,
 ) -> Vec<AccountRow> {
-    merged(&super::assemble_reports(
-        logins,
-        accounts,
-        panels,
-        spending,
-        filter,
-        &ReportContext {
-            now: Timestamp::UNIX_EPOCH,
-            day_cutoff_secs: None,
-            config: &MachineConfig::default(),
-            installed: &rimz::agents::known_kinds().map(str::to_owned).collect(),
-            spend_step: &|_| SpendStep::Subscription,
-        },
-    ))
+    merged(
+        &super::assemble_reports(
+            logins,
+            accounts,
+            panels,
+            spending,
+            filter,
+            &ReportContext {
+                now: Timestamp::UNIX_EPOCH,
+                day_cutoff_secs: None,
+                config: &MachineConfig::default(),
+                installed: &rimz::agents::known_kinds().map(str::to_owned).collect(),
+                spend_step: &|_| SpendStep::Subscription,
+            },
+        ),
+        Timestamp::UNIX_EPOCH,
+    )
 }
 
 fn record(probed_at_ms: u64, ok: bool, account: Option<AgentAccount>) -> ProviderRecord {
@@ -393,18 +405,25 @@ fn plan_label_key_and_capacity_come_from_one_reading() {
             (some("free"), some("ChatGPT Free"), None, None),
         ]
     );
-    let row = &merged(&[build_report(
-        &ProviderLogin::default_for(AgentKind::new_unchecked("claude")),
-        Some(&record(1, true, Some(named("max_20x", None)))),
-        None,
-        &ProviderSpendingCache::default(),
-        &context,
-    )])[0];
+    let row = &merged(
+        &[build_report(
+            &ProviderLogin::default_for(AgentKind::new_unchecked("claude")),
+            Some(&record(1, true, Some(named("max_20x", None)))),
+            None,
+            &ProviderSpendingCache::default(),
+            &context,
+        )],
+        context.now,
+    )[0];
     let json = serde_json::to_value(row).unwrap();
     assert_eq!(json["plan_key"], "ultra");
     assert_eq!(
         json["capacity"],
-        serde_json::json!({"units": 1000, "unit": "claude_pro_week_percent"})
+        serde_json::json!({
+            "units": 1000,
+            "unit": "claude_pro_week_percent",
+            "source": "builtin"
+        })
     );
 }
 
@@ -433,7 +452,12 @@ fn a_plan_without_a_five_hour_limit_reports_the_lifted_window() {
     assert_eq!(json["plan_key"], "ultra");
     assert_eq!(
         json["windows"][0],
-        serde_json::json!({"duration_mins": 300, "source": "authoritative", "lifted": true})
+        serde_json::json!({
+            "duration_mins": 300,
+            "source": "authoritative",
+            "lifted": true,
+            "state": "lifted"
+        })
     );
 }
 
@@ -500,13 +524,14 @@ fn detail_includes_the_account_home_without_a_pace_legend() {
         ("CLAUDE_CONFIG_DIR".to_owned(), "/accounts/work".to_owned()),
     ]);
     let reports = account_rows(
-        &config.accounts,
+        &config,
         &catalog,
         &AccountStanding::machine_only(&config),
         &ambient,
         None,
         &BTreeMap::new(),
         &BTreeMap::new(),
+        Timestamp::UNIX_EPOCH,
         &|| false,
     );
     let reports: Vec<_> = reports
@@ -1303,7 +1328,10 @@ fn only_multiple_accounts_contribute_markers_and_the_legend() {
     reports[0].active = true;
     let mut single = group("copilot", vec![("default", panel("copilot"))]);
     single[0].active = true;
-    single[0].windows = vec![window(60, 30, Some(1_800), now)];
+    single[0].windows = vec![AccountWindowView::new(
+        window(60, 30, Some(1_800), now),
+        now,
+    )];
     reports.extend(single);
     let deciding = BTreeMap::from([
         ("codex".to_owned(), Deciding::Room),
@@ -1998,10 +2026,13 @@ fn missing_readings_follow_the_accounts_quota_surface() {
             assert!(!text.contains("never read"), "{text}");
         }
 
-        reports[0].windows.push(RateLimitWindow {
-            observed_at: Some(now),
-            ..Default::default()
-        });
+        reports[0].windows.push(AccountWindowView::new(
+            RateLimitWindow {
+                observed_at: Some(now),
+                ..Default::default()
+            },
+            now,
+        ));
         let text = overview(&reports, now, &BTreeMap::new(), false);
         assert_eq!(
             text.contains("no reading since 2023-11-14"),
@@ -2149,9 +2180,12 @@ fn local_day_spend_uses_the_configured_timezone_and_agents_use_login_not_pool() 
     );
     let cutoff: Timestamp = "2026-10-14T04:00:00Z".parse().unwrap();
     spending.day_cutoff_secs = cutoff.as_second() as u64;
-    let idle = |idle| AgentStateCounts {
-        idle,
-        ..Default::default()
+    let idle = |idle| LoginLiveAgents {
+        counts: AgentStateCounts {
+            idle,
+            ..Default::default()
+        },
+        awake: Vec::new(),
     };
     let agents = BTreeMap::from([(key, idle(3)), ("claude@work".parse().unwrap(), idle(7))]);
     let context = ReportContext {
@@ -2227,14 +2261,17 @@ fn absent_binary_is_hidden_unless_all_lists_its_login_state() {
         installed: &installed,
         spend_step: &|_| SpendStep::Subscription,
     };
-    let reports = merged(&super::assemble_reports(
-        &logins,
-        &accounts,
-        BTreeMap::new(),
-        &ProviderSpendingCache::default(),
-        None,
-        &context,
-    ));
+    let reports = merged(
+        &super::assemble_reports(
+            &logins,
+            &accounts,
+            BTreeMap::new(),
+            &ProviderSpendingCache::default(),
+            None,
+            &context,
+        ),
+        now,
+    );
     let text = overview(&reports, now, &BTreeMap::new(), false);
     assert!(text.contains("No provider is set up here"), "{text}");
     assert!(!text.contains("kiro"), "{text}");
@@ -2867,6 +2904,7 @@ fn report_rows_show_the_panel_plan_and_windows_for_every_adapter() {
             .map(|login| (login.key(), account("record-plan", true)))
             .collect(),
         &ProviderSpendingCache::default(),
+        Timestamp::now(),
     );
     let mut actual = Vec::new();
     let mut expected = Vec::new();
@@ -2916,4 +2954,461 @@ fn a_probe_result_the_query_could_not_publish_survives_the_re_read() {
         shown.logins[&key].account.as_ref().unwrap().plan.as_deref(),
         Some("pro")
     );
+}
+
+#[test]
+fn capacity_json_reports_override_source_and_expires_in_configured_timezone() {
+    let config: MachineConfig = toml::from_str(
+        r#"
+timezone = "America/New_York"
+
+[accounts.capacity.codex]
+team_standard = { units = 160, until = "2026-12-31" }
+
+[accounts.capacity.antigravity]
+ultra = { units = 500 }
+"#,
+    )
+    .unwrap();
+    let render = |kind: &str, tier: &str, now: &str| {
+        let now: Timestamp = now.parse().unwrap();
+        let context = ReportContext {
+            now,
+            day_cutoff_secs: None,
+            config: &config,
+            installed: &BTreeSet::new(),
+            spend_step: &|_| SpendStep::Subscription,
+        };
+        let report = build_report(
+            &ProviderLogin::default_for(AgentKind::new_unchecked(kind)),
+            Some(&record(1, true, Some(account(tier, true)))),
+            None,
+            &ProviderSpendingCache::default(),
+            &context,
+        );
+        serde_json::to_value(&merged(&[report], now)[0]).unwrap()["capacity"].clone()
+    };
+    // 2027-01-01T04:59:59Z is 2026-12-31 23:59:59 EST: still active.
+    assert_eq!(
+        render("codex", "team", "2027-01-01T04:59:59Z"),
+        serde_json::json!({
+            "units": 160,
+            "unit": "chatgpt_plus_week_percent",
+            "source": "override",
+            "until": "2026-12-31"
+        })
+    );
+    // One second later is 2027-01-01 00:00:00 EST: expired, falls back to built-in without `until`.
+    assert_eq!(
+        render("codex", "team", "2027-01-01T05:00:00Z"),
+        serde_json::json!({
+            "units": 100,
+            "unit": "chatgpt_plus_week_percent",
+            "source": "builtin"
+        })
+    );
+    // Undated override emits `source: "override"` with no `until`.
+    assert_eq!(
+        render("antigravity", "Google AI Ultra", "2027-01-01T05:00:00Z"),
+        serde_json::json!({
+            "units": 500,
+            "unit": "google_ai_pro_week_percent",
+            "source": "override"
+        })
+    );
+}
+
+#[test]
+fn window_json_reports_state_and_remaining_percentage_for_every_state() {
+    let now: Timestamp = "2026-06-15T12:00:00Z".parse().unwrap();
+    let observed = now - jiff::SignedDuration::from_mins(20);
+    let mut provider = panel("codex");
+    provider.windows = vec![
+        // Lifted window: no remaining_percentage.
+        RateLimitWindow {
+            duration_mins: Some(300),
+            source: rimz::agents::context::WindowSource::Authoritative,
+            lifted: true,
+            ..Default::default()
+        },
+        // Unknown usage even with a far future reset: `unknown`, not `ready`, no remaining_percentage.
+        RateLimitWindow {
+            duration_mins: Some(10_080),
+            used_percentage: None,
+            resets_at: Some(observed + jiff::SignedDuration::from_hours(24 * 7)),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+        // Stamped not-started window aged past NOT_STARTED_GRACE: `ready`, 100 remaining.
+        RateLimitWindow {
+            duration_mins: Some(300),
+            used_percentage: Some(1),
+            resets_at: Some(observed + jiff::SignedDuration::from_hours(5)),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+        // Reset-less unscoped placeholder: `ready`, 100 remaining.
+        RateLimitWindow {
+            duration_mins: Some(300),
+            used_percentage: Some(0),
+            resets_at: None,
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+        // Spent window: `spent`, 0 remaining.
+        RateLimitWindow {
+            duration_mins: Some(300),
+            used_percentage: Some(100),
+            resets_at: Some(now + jiff::SignedDuration::from_hours(2)),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+        // Active mid-window: `active`, 60 remaining.
+        RateLimitWindow {
+            duration_mins: Some(10_080),
+            used_percentage: Some(40),
+            resets_at: Some(now + jiff::SignedDuration::from_hours(48)),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+        // Started window at 0% used: `active` (clock has begun), 100 remaining.
+        RateLimitWindow {
+            duration_mins: Some(300),
+            used_percentage: Some(0),
+            resets_at: Some(now + jiff::SignedDuration::from_hours(1)),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+        // Elapsed window without a duration (projection could not roll): `unknown`, no remaining_percentage.
+        RateLimitWindow {
+            duration_mins: None,
+            used_percentage: Some(100),
+            resets_at: Some(now - jiff::SignedDuration::from_mins(5)),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+        // Window resetting exactly at `now` without a duration: `unknown`, no remaining_percentage.
+        RateLimitWindow {
+            duration_mins: None,
+            used_percentage: Some(40),
+            resets_at: Some(now),
+            observed_at: Some(observed),
+            ..Default::default()
+        },
+    ];
+    let config = MachineConfig::default();
+    let context = ReportContext {
+        now,
+        day_cutoff_secs: None,
+        config: &config,
+        installed: &BTreeSet::new(),
+        spend_step: &|_| SpendStep::Subscription,
+    };
+    let report = build_report(
+        &ProviderLogin::default_for(AgentKind::new_unchecked("codex")),
+        None,
+        Some(&provider),
+        &ProviderSpendingCache::default(),
+        &context,
+    );
+    let json = serde_json::to_value(&merged(&[report], now)[0]).unwrap();
+    let states: Vec<_> = json["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|window| {
+            (
+                window["state"].as_str().map(str::to_owned),
+                window
+                    .get("remaining_percentage")
+                    .and_then(serde_json::Value::as_u64),
+            )
+        })
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            (Some("lifted".to_owned()), None),
+            (Some("unknown".to_owned()), None),
+            (Some("ready".to_owned()), Some(100)),
+            (Some("ready".to_owned()), Some(100)),
+            (Some("spent".to_owned()), Some(0)),
+            (Some("active".to_owned()), Some(60)),
+            (Some("active".to_owned()), Some(100)),
+            (Some("unknown".to_owned()), None),
+            (Some("unknown".to_owned()), None),
+        ]
+    );
+}
+
+#[test]
+fn cached_panel_projection_and_window_state_share_one_clock() {
+    use rimz::agents::account::{AccountUsageKey, RateLimitCacheEntry, RateLimitsCache};
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = rimz::ids::WorkspaceId::from_project_root(dir.path());
+    let runtime = rimz::RuntimePaths::under(workspace, dir.path()).unwrap();
+    let config = MachineConfig::default();
+    let login = ProviderLogin::default_for(AgentKind::new_unchecked("codex"));
+    // Place the shared clock far ahead of wall time so an elapsed reset is
+    // rolled only if `provider_panels_from_caches` actually uses `now`.
+    let now = Timestamp::now() + jiff::SignedDuration::from_hours(48);
+    let reset = now - jiff::SignedDuration::from_mins(5);
+    let observed = now - jiff::SignedDuration::from_hours(1);
+    let weekly_reset = now + jiff::SignedDuration::from_hours(100);
+    let mut limits = RateLimitsCache::default();
+    limits.entries.insert(
+        AccountUsageKey::new(login.key(), Default::default()),
+        RateLimitCacheEntry {
+            limits: rimz::agents::AgentRateLimits {
+                windows: vec![
+                    RateLimitWindow {
+                        duration_mins: Some(300),
+                        used_percentage: Some(100),
+                        resets_at: Some(reset),
+                        observed_at: Some(observed),
+                        source: rimz::agents::context::WindowSource::Authoritative,
+                        ..Default::default()
+                    },
+                    RateLimitWindow {
+                        duration_mins: Some(10_080),
+                        used_percentage: Some(25),
+                        resets_at: Some(weekly_reset),
+                        observed_at: Some(observed),
+                        source: rimz::agents::context::WindowSource::Authoritative,
+                        ..Default::default()
+                    },
+                ],
+            },
+            ..Default::default()
+        },
+    );
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &RateLimitsCache::shared_path(&runtime),
+        &limits,
+    )
+    .unwrap();
+    let panels = rimz::sidebar::enrich::provider_panels_from_caches(
+        &runtime,
+        &rimz::agents::RoomLoginSet::native(),
+        &config,
+        BTreeMap::from([(login.key(), account("plus", true))]),
+        &ProviderSpendingCache::default(),
+        now,
+    );
+    let report = build_report(
+        &login,
+        None,
+        panels.iter().find(|panel| panel.kind == "codex"),
+        &ProviderSpendingCache::default(),
+        &ReportContext {
+            now,
+            day_cutoff_secs: None,
+            config: &config,
+            installed: &BTreeSet::new(),
+            spend_step: &|_| SpendStep::Subscription,
+        },
+    );
+    let json = serde_json::to_value(&merged(&[report], now)[0]).unwrap();
+    let five_hour = json["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|window| window["duration_mins"] == 300)
+        .expect("5h window");
+    // Projected at `now`, the elapsed 5h window rolled forward past `now` and reads `ready`, 100%.
+    let projected_reset: Timestamp = five_hour["resets_at"].as_str().unwrap().parse().unwrap();
+    assert!(
+        projected_reset > now,
+        "reset must be ahead of now: {five_hour}"
+    );
+    assert_eq!(five_hour["state"], "ready");
+    assert_eq!(five_hour["remaining_percentage"], 100);
+}
+
+#[test]
+fn row_json_reports_awake_agents_and_auto_redeem_policy() {
+    let config: MachineConfig = toml::from_str(
+        r#"
+[accounts.codex.work]
+home = "/srv/codex-work"
+
+[harness.auto_redeem]
+level = "paced"
+min_gain = "48h"
+
+[harness.auto_redeem.codex]
+min_gain = "24h"
+spend_order = "resets_first"
+"#,
+    )
+    .unwrap();
+    let catalog = LoginCatalog::from_config(&config.accounts).unwrap();
+    let standing = AccountStanding::machine_only(&config);
+    let ambient = BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]);
+    let now: Timestamp = "2026-06-15T12:00:00Z".parse().unwrap();
+    let codex_work: LoginKey = "codex@work".parse().unwrap();
+    let awake = vec![
+        rimz::room::AwakeAgent {
+            id: "a-new".into(),
+            name: Some("coder".to_owned()),
+            workspace_id: rimz::ids::WorkspaceId::parse("ws_000000000000000000000001").unwrap(),
+            state: rimz::room::AwakeAgentState::Running,
+            last_activity: now,
+        },
+        rimz::room::AwakeAgent {
+            id: "a-old".into(),
+            name: None,
+            workspace_id: rimz::ids::WorkspaceId::parse("ws_000000000000000000000002").unwrap(),
+            state: rimz::room::AwakeAgentState::Idle,
+            last_activity: now - jiff::SignedDuration::from_mins(5),
+        },
+    ];
+    let live = BTreeMap::from([(
+        codex_work.clone(),
+        LoginLiveAgents {
+            counts: AgentStateCounts {
+                running: 1,
+                waiting: 0,
+                idle: 1,
+                hibernated: 2,
+            },
+            awake: awake.clone(),
+        },
+    )]);
+    let with_inventory = account_rows(
+        &config,
+        &catalog,
+        &standing,
+        &ambient,
+        Some(&live),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        now,
+        &|| false,
+    );
+    let find = |rows: &[AccountRow], account: &str| {
+        serde_json::to_value(
+            rows.iter()
+                .find(|row| row.account.to_string() == account)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let work_json = find(&with_inventory, "codex@work");
+    assert_eq!(work_json["agents"], 4);
+    assert_eq!(
+        work_json["awake_agents"],
+        serde_json::json!([
+            {
+                "id": "a-new",
+                "name": "coder",
+                "workspace_id": "ws_000000000000000000000001",
+                "state": "running",
+                "last_activity": "2026-06-15T12:00:00Z"
+            },
+            {
+                "id": "a-old",
+                "name": null,
+                "workspace_id": "ws_000000000000000000000002",
+                "state": "idle",
+                "last_activity": "2026-06-15T11:55:00Z"
+            }
+        ])
+    );
+    assert_eq!(
+        work_json["auto_redeem"],
+        serde_json::json!({
+            "level": "paced",
+            "min_gain_secs": 86_400,
+            "spend_order": "resets_first"
+        })
+    );
+    // Claude cannot pace, so inherited `paced` reads `gain`.
+    let claude_json = find(&with_inventory, "claude@default");
+    assert_eq!(claude_json["agents"], 0);
+    assert_eq!(claude_json["awake_agents"], serde_json::json!([]));
+    assert_eq!(
+        claude_json["auto_redeem"],
+        serde_json::json!({
+            "level": "gain",
+            "min_gain_secs": 172_800,
+            "spend_order": "credits_first"
+        })
+    );
+    // Unserved kind reports `auto_redeem: null`.
+    let agy_json = find(&with_inventory, "antigravity@default");
+    assert_eq!(agy_json["auto_redeem"], serde_json::Value::Null);
+
+    // Default config reports built-in defaults for supported kinds and `null` for unserved ones.
+    let defaults = MachineConfig::default();
+    let default_catalog = LoginCatalog::from_config(&defaults.accounts).unwrap();
+    let default_rows = account_rows(
+        &defaults,
+        &default_catalog,
+        &AccountStanding::machine_only(&defaults),
+        &ambient,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        now,
+        &|| false,
+    );
+    let expected_default = serde_json::json!({
+        "level": "rescue",
+        "min_gain_secs": 259_200,
+        "spend_order": "credits_first"
+    });
+    assert_eq!(
+        find(&default_rows, "codex@default")["auto_redeem"],
+        expected_default
+    );
+    assert_eq!(
+        find(&default_rows, "claude@default")["auto_redeem"],
+        expected_default
+    );
+    assert_eq!(
+        find(&default_rows, "antigravity@default")["auto_redeem"],
+        serde_json::Value::Null
+    );
+
+    // Explicit `level = "paced"` on Claude also reads `gain`.
+    let claude_paced: MachineConfig =
+        toml::from_str("[harness.auto_redeem.claude]\nlevel = \"paced\"\n").unwrap();
+    let claude_paced_catalog = LoginCatalog::from_config(&claude_paced.accounts).unwrap();
+    let claude_paced_rows = account_rows(
+        &claude_paced,
+        &claude_paced_catalog,
+        &AccountStanding::machine_only(&claude_paced),
+        &ambient,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        now,
+        &|| false,
+    );
+    assert_eq!(
+        find(&claude_paced_rows, "claude@default")["auto_redeem"],
+        serde_json::json!({
+            "level": "gain",
+            "min_gain_secs": 259_200,
+            "spend_order": "credits_first"
+        })
+    );
+
+    // Without inventory, `agents`, `agent_states`, and `awake_agents` are all `null`.
+    let without_inventory = account_rows(
+        &config,
+        &catalog,
+        &standing,
+        &ambient,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        now,
+        &|| false,
+    );
+    let claude_no_inv = find(&without_inventory, "claude@default");
+    assert_eq!(claude_no_inv["agents"], serde_json::Value::Null);
+    assert_eq!(claude_no_inv["agent_states"], serde_json::Value::Null);
+    assert_eq!(claude_no_inv["awake_agents"], serde_json::Value::Null);
 }

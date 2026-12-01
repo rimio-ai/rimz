@@ -565,7 +565,9 @@ upward-dependencies = [
 # PlanCapacitySource, ResolvedPlanCapacity, resolve_plan_capacity, their facade re-exports, and
 # PlanCapacities::contains_key share override-aware plan capacity resolution with `rimz accounts`,
 # config validation, and the quota ledger writer (+5).
-surface-budget = 1439
+# RateLimitWindow::clock_not_begun shares the clock-not-begun rule across remaining_percentage,
+# AccountWindowView, and the quota ledger (+1).
+surface-budget = 1440
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -4445,7 +4447,9 @@ upward-dependencies = [
 # BirthAdmission and standalone admit_birth replace context admission across startup prompts (+1 net).
 # RoomContext::with_agent_shell_persistence carries typed birth intent (+1).
 # RoomContext::record_attach stamps client assertions only at managed launch (+1).
-surface-budget = 71
+# LoginLiveAgents, AwakeAgent, and AwakeAgentState carry non-hibernated live agents beside
+# AgentStateCounts from one room walk to `rimz accounts --json` (+3).
+surface-budget = 74
 
 [[verdict]]
 kind = "item"
