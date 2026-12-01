@@ -932,6 +932,18 @@ fn known_unused_counts_lifted_windows_but_requires_unused_enforced_windows() {
         unused.known_unused(now),
         "a lifted window has no clock to start"
     );
+    let observed = now - SignedDuration::from_mins(10);
+    let aged_unstarted = ProviderCapacity::from_windows(vec![RateLimitWindow {
+        used_percentage: Some(1),
+        observed_at: Some(observed),
+        resets_at: Some(observed + SignedDuration::from_secs(300 * 60)),
+        duration_mins: Some(300),
+        ..Default::default()
+    }]);
+    assert!(
+        aged_unstarted.known_unused(now),
+        "a cached unstarted window stays unused past the grace period"
+    );
     for used in [Some(40), None] {
         let capacity = ProviderCapacity::from_windows(vec![
             lifted.clone(),

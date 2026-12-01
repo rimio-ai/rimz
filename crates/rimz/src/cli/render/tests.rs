@@ -992,6 +992,22 @@ fn window_column_aligns_percent_countdown_and_pace_independently() {
             "no limit"
         ]
     );
+
+    let observed = now - SignedDuration::from_mins(10);
+    let aged_ready = RateLimitWindow {
+        used_percentage: Some(1),
+        duration_mins: Some(300),
+        resets_at: Some(observed + SignedDuration::from_secs(18_000)),
+        observed_at: Some(observed),
+        ..Default::default()
+    };
+    let aged_text = strip(|w| {
+        window_cells(std::iter::once(Some(&aged_ready)), now)[0]
+            .as_ref()
+            .unwrap()
+            .write_styled(w)
+    });
+    assert_eq!(aged_text, "100% · ready");
 }
 
 #[test]

@@ -8349,11 +8349,87 @@ mod usage_probe {
             {"id": "gemini-month", "window": "monthly", "remaining_fraction": 0.5, "reset_time": FIVE_HOUR_RESET}
         ]);
         assert_eq!(fold(unknown), Quota::Invalid);
-        // A bucket that has just reset drops alone; the read stays valid.
+        // An authoritative bucket that has just reset reads inactive (0%, no reset); the read stays valid.
         let just_reset = json!([
             {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5, "reset_time": OBSERVED_AT}
         ]);
-        assert!(matches!(fold(just_reset), Quota::Windows(_)));
+        let limits = windows(just_reset);
+        assert_eq!(limits.windows.len(), 1);
+        assert_eq!(limits.windows[0].used_percentage, Some(0));
+        assert_eq!(limits.windows[0].resets_at, None);
+    }
+    #[test]
+    fn authoritative_just_reset_buckets_read_ready_while_disabled_and_fractionless_stay_unknown() {
+        let earlier = "2026-06-15T07:59:00Z";
+        let cases = [
+            (
+                "one just-reset bucket",
+                json!([
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5, "reset_time": OBSERVED_AT}
+                ]),
+                vec![(Some(300), Some(0), None)],
+            ),
+            (
+                "several past-reset buckets",
+                json!([
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.0, "reset_time": earlier},
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.7, "reset_time": OBSERVED_AT}
+                ]),
+                vec![(Some(300), Some(0), None)],
+            ),
+            (
+                "mixed past-reset and future usable bucket",
+                json!([
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.0, "reset_time": earlier},
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.6, "reset_time": FIVE_HOUR_RESET}
+                ]),
+                vec![(Some(300), Some(40), Some(FIVE_HOUR_RESET.parse().unwrap()))],
+            ),
+            (
+                "mixed past-reset and disabled bucket",
+                json!([
+                    {"id": "gemini-5h", "window": "5h", "disabled": true, "remaining_fraction": 0.2, "reset_time": FIVE_HOUR_RESET},
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.4, "reset_time": OBSERVED_AT}
+                ]),
+                vec![(Some(300), Some(0), None)],
+            ),
+            (
+                "disabled bucket only, even with a past reset",
+                json!([
+                    {"id": "gemini-5h", "window": "5h", "disabled": true, "remaining_fraction": 0.5, "reset_time": earlier}
+                ]),
+                vec![(Some(300), None, None)],
+            ),
+            (
+                "enabled bucket missing fraction only",
+                json!([
+                    {"id": "gemini-5h", "window": "5h", "reset_time": earlier}
+                ]),
+                vec![(Some(300), None, None)],
+            ),
+        ];
+        let results: Vec<_> = cases
+            .iter()
+            .map(|(name, buckets, _)| {
+                let summary: Vec<_> = windows(buckets.clone())
+                    .windows
+                    .into_iter()
+                    .map(|window| {
+                        (
+                            window.duration_mins,
+                            window.used_percentage,
+                            window.resets_at,
+                        )
+                    })
+                    .collect();
+                (*name, summary)
+            })
+            .collect();
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(name, _, want)| (*name, want.clone()))
+            .collect();
+        assert_eq!(results, expected);
     }
 }
 fn read_json(path: &Path) -> Value {

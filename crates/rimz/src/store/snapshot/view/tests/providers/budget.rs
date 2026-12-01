@@ -343,6 +343,22 @@ fn countdown_and_pace_show_only_on_a_started_window() {
         }
     ));
 
+    let observed = now() - SignedDuration::from_mins(10);
+    panel.windows = vec![RateLimitWindow {
+        observed_at: Some(observed),
+        resets_at: Some(observed + SignedDuration::from_mins(i64::from(FIVE_HOURS))),
+        ..window(FIVE_HOURS, Some(1))
+    }];
+    assert!(matches!(
+        reading(&panel, FIVE_HOURS),
+        WindowReading::Draining {
+            remaining: 100,
+            resets_at: None,
+            pace: None,
+            ..
+        }
+    ));
+
     let started = window(FIVE_HOURS, Some(60));
     let pace = started.pace(now());
     assert!(pace.is_some());

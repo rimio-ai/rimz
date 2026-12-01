@@ -422,6 +422,7 @@ struct UsableBucket {
 struct PeriodBuckets {
     recognized: bool,
     usable: Vec<UsableBucket>,
+    just_reset: bool,
 }
 
 fn fold(data: Option<Value>, observed_at: Timestamp) -> Quota {
@@ -491,8 +492,12 @@ fn rate_limits(
             .reset_time
             .as_deref()
             .and_then(|value| value.parse::<Timestamp>().ok())?;
-        // A bucket that has just reset says nothing of its period's next fill.
+        // A bucket whose reset has arrived carries no active countdown; an
+        // authoritative `/usage` read where every enabled fraction-bearing
+        // bucket of the period just reset means the period is inactive (0%, no
+        // reset), while the statusline keeps unknown usage.
         if reset <= observed_at {
+            period_buckets.just_reset = true;
             continue;
         }
         period_buckets
@@ -507,9 +512,16 @@ fn rate_limits(
             continue;
         }
         buckets.usable.sort_by(compare_buckets);
-        let (used_percentage, resets_at) = buckets.usable.first().map_or((None, None), |bucket| {
-            (Some(used_percentage(bucket.remaining)), Some(bucket.reset))
-        });
+        let (used_percentage, resets_at) = buckets.usable.first().map_or_else(
+            || {
+                if source.is_authoritative() && buckets.just_reset {
+                    (Some(0), None)
+                } else {
+                    (None, None)
+                }
+            },
+            |bucket| (Some(used_percentage(bucket.remaining)), Some(bucket.reset)),
+        );
         windows.push(RateLimitWindow {
             scope: None,
             used_percentage,

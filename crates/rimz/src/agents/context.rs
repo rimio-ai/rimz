@@ -1527,12 +1527,14 @@ impl RateLimitWindow {
 
     /// Whether this window's sliding clock has not begun. These budgets start on
     /// the first billable token, so until then the provider keeps `resets_at`
-    /// slid ~a full window-length ahead. Detection keys on that reset distance,
-    /// not a 0% reading — a fresh 5h window still reports ~1% used, never 0 — so
-    /// any usage above the ~1% floor short-circuits to "started" regardless of
-    /// the reset (this also covers a spent window at 100%). An absent reset or
-    /// duration can't be judged this way, so it reads as started: a known
-    /// reading whose countdown is a real one. A
+    /// slid ~a full window-length ahead of the reading's `observed_at` (or of
+    /// `now` when the window is unstamped). Once `resets_at <= now`, the reset
+    /// has passed and this returns `false`. Detection keys on that reset
+    /// distance, not a 0% reading — a fresh 5h window still reports ~1% used,
+    /// never 0 — so any usage above the ~1% floor short-circuits to "started"
+    /// regardless of the reset (this also covers a spent window at 100%). An
+    /// absent reset or duration can't be judged this way, so it reads as
+    /// started: a known reading whose countdown is a real one. A
     /// [`fixed_period`](Self::fixed_period) window, such as a billing month,
     /// runs whatever the usage and always reads as started. Drives the
     /// dashboard's no-countdown "ready to start" treatment.
@@ -1543,8 +1545,12 @@ impl RateLimitWindow {
         let (Some(reset), Some(mins)) = (self.resets_at, self.duration_mins) else {
             return false;
         };
+        if reset <= now {
+            return false;
+        }
         let full = SignedDuration::from_secs(i64::from(mins) * 60);
-        reset.duration_since(now) >= full - NOT_STARTED_GRACE
+        let reference = self.observed_at.unwrap_or(now);
+        reset.duration_since(reference) >= full - NOT_STARTED_GRACE
     }
 
     /// The budget left in this window as every surface displays it, in

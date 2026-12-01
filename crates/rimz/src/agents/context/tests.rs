@@ -374,6 +374,49 @@ fn window_not_started_keys_on_reset_distance_above_the_floor() {
 }
 
 #[test]
+fn stamped_not_started_window_measures_from_observation_until_reset_passes() {
+    let observed = Timestamp::from_second(2_000_000_000).unwrap();
+    let full = SignedDuration::from_secs(300 * 60);
+    let ten_mins = SignedDuration::from_mins(10);
+    let fresh = RateLimitWindow {
+        used_percentage: Some(1),
+        resets_at: Some(observed + full),
+        duration_mins: Some(300),
+        observed_at: Some(observed),
+        ..Default::default()
+    };
+    let started_at_read = RateLimitWindow {
+        resets_at: Some(observed + SignedDuration::from_hours(4)),
+        ..fresh.clone()
+    };
+    let unstamped_short = RateLimitWindow {
+        used_percentage: Some(0),
+        resets_at: Some(observed),
+        duration_mins: Some(1),
+        observed_at: None,
+        ..Default::default()
+    };
+    let unstamped_full = RateLimitWindow {
+        observed_at: None,
+        ..fresh.clone()
+    };
+
+    assert_eq!(
+        [
+            fresh.not_started(observed + ten_mins),
+            fresh.remaining_percentage(observed + ten_mins) == Some(100),
+            fresh.not_started(observed + full),
+            fresh.not_started(observed + full + SignedDuration::from_secs(1)),
+            started_at_read.not_started(observed + ten_mins),
+            unstamped_full.not_started(observed),
+            unstamped_full.not_started(observed + ten_mins),
+            unstamped_short.not_started(observed),
+        ],
+        [true, true, false, false, false, true, false, false]
+    );
+}
+
+#[test]
 fn fixed_period_windows_are_started_at_and_beyond_the_nominal_length() {
     let now = Timestamp::UNIX_EPOCH;
     let mut outcomes = Vec::new();
