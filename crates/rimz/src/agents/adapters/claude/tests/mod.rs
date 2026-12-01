@@ -985,3 +985,30 @@ fn shared_lsp_denial_composes_with_native_subagent_denial_in_either_order() {
         assert!(args.iter().any(|arg| arg == "Write"));
     }
 }
+
+#[test]
+fn configure_launch_settings_leaves_empty_requests_and_profile_files_untouched_and_orders_dirs() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("profile.json"), r#"{"env":{"TOKEN":"k"}}"#).unwrap();
+    for init in [["--model", "opus"], ["--settings", "profile.json"]] {
+        let initial: Vec<String> = init.into_iter().map(str::to_owned).collect();
+        let (mut args, mut artifact) = (initial.clone(), None);
+        claude_settings(root.path(), &mut args, &mut artifact, |_| {}).unwrap();
+        assert_eq!((args, artifact), (initial, None));
+    }
+
+    let routine = [root.path().join("r1"), root.path().join("r2")];
+    let notes_path = root.path().join("n1");
+    let notes = [notes_path.as_path()];
+    let added = [root.path().join("a1").display().to_string()];
+    let (mut args, mut artifact) = (Vec::new(), None);
+    claude_settings(root.path(), &mut args, &mut artifact, |r| {
+        (r.routine_rimz_dirs, r.notes_dirs, r.added_dirs) = (Some(&routine), &notes, &added);
+    })
+    .unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+    assert_eq!(
+        settings["permissions"]["additionalDirectories"],
+        json!([routine[0], routine[1], notes_path, added[0]])
+    );
+}

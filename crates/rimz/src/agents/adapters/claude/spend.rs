@@ -134,9 +134,11 @@ where
     ClaudeUsage::deserialize(usage).map_err(serde::de::Error::custom)
 }
 
-/// The `message.usage` token counts.  `Option` tolerates both an absent field
-/// and an explicit `:null` (which the upstream schema can emit for the cache
-/// fields), so a usage shape never drops an otherwise-valid cost entry.
+/// Token counts shared between top-level `message.usage` and flattened
+/// `iterations` entries. Top-level `message.usage` rejects explicit `:null` on
+/// `NON_NULLABLE` fields through [`deserialize_message_usage`], while this
+/// struct keeps counts lenient (`lenient_opt_u64`) for flattened iterations and
+/// non-integer drift.
 #[derive(Default, Deserialize)]
 pub(super) struct ClaudeUsage {
     #[serde(default, deserialize_with = "lenient_opt_u64")]
@@ -286,26 +288,16 @@ fn env_config_dir(raw: &str, login_env: &BTreeMap<String, String>) -> Option<Pat
 /// Return `false` for entries that would be rejected by the upstream schema:
 /// empty strings for IDs/model, or a `version` that is not a semver prefix.
 fn is_valid_claude_entry(entry: &ClaudeEntry) -> bool {
-    if entry
-        .version
-        .as_deref()
-        .is_some_and(|v| !is_semver_prefix(v))
-    {
-        return false;
-    }
-    if entry.session_id.as_deref().is_some_and(str::is_empty) {
-        return false;
-    }
-    if entry.request_id.as_deref().is_some_and(str::is_empty) {
-        return false;
-    }
-    if entry.message.id.as_deref().is_some_and(str::is_empty) {
-        return false;
-    }
-    if entry.message.model.as_deref().is_some_and(str::is_empty) {
-        return false;
-    }
-    true
+    entry.version.as_deref().is_none_or(is_semver_prefix)
+        && [
+            entry.session_id.as_deref(),
+            entry.request_id.as_deref(),
+            entry.message.id.as_deref(),
+            entry.message.model.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|value| !value.is_empty())
 }
 
 /// Return `true` when `value` begins with a semver major.minor.patch prefix.
@@ -329,10 +321,13 @@ pub(super) fn priced_entry(line: &[u8]) -> Option<ClaudeEntry> {
     if !bytes_contains(line, USAGE_MARKER) {
         return None;
     }
-    serde_json::from_slice(line).ok()
+    serde_json::from_slice(line)
+        .ok()
+        .filter(is_valid_claude_entry)
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct ClaudeSpendState {
     pub(super) pricing_fingerprint: Option<String>,
     latest_user_ms: Option<u64>,
@@ -419,8 +414,9 @@ pub fn parse_claude_spend(
     path: &Path,
     resume: Option<&SpendCursor>,
     prices: &PriceBook,
+    pricing_fingerprint: Option<String>,
 ) -> SpendParse {
-    parse_claude_spend_with_retention(path, resume, prices, false).0
+    parse_claude_spend_with_retention(path, resume, prices, pricing_fingerprint, false).0
 }
 
 /// What a suffix parse saw of the main conversation's cache: the latest write tier and, when
@@ -474,6 +470,7 @@ pub(super) fn parse_claude_spend_with_retention(
     path: &Path,
     resume: Option<&SpendCursor>,
     prices: &PriceBook,
+    pricing_fingerprint: Option<String>,
     read_requests: bool,
 ) -> (SpendParse, MainCacheTail) {
     let from_offset = resume.map_or(0, |cursor| cursor.offset);
@@ -500,7 +497,7 @@ pub(super) fn parse_claude_spend_with_retention(
         .filter(|_| !read.rewritten)
         .map(SpendCursor::state_as)
         .unwrap_or_default();
-    state.pricing_fingerprint = super::managed_pricing::fingerprint_current();
+    state.pricing_fingerprint = pricing_fingerprint;
     let mut entries: Vec<CachedEntry> = Vec::new();
     let mut origin = None;
     let mut unknown_models = BTreeMap::new();
@@ -532,9 +529,6 @@ pub(super) fn parse_claude_spend_with_retention(
         let Some(entry) = priced_entry(line) else {
             continue;
         };
-        if !is_valid_claude_entry(&entry) {
-            continue;
-        }
         if read_requests && entry.is_sidechain != Some(true) {
             state.main_requests.answer(entry.timestamp.as_deref());
         }

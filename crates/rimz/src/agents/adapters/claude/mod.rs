@@ -44,16 +44,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde::Deserialize;
 use serde_json::Value;
 
 #[cfg(test)]
 use self::install::MANAGED_SOURCE;
-use self::payloads::{
-    ClaudeCommon, ClaudePermissionRequest, ClaudePostCompact, ClaudePostToolUse, ClaudePreToolUse,
-    ClaudeSessionStart, ClaudeStop, ClaudeStopFailure, ClaudeSubagentStart, ClaudeSubagentStop,
-    ClaudeUserPromptSubmit,
-};
+use self::payloads::{ClaudeCommon, ClaudeHook};
 use super::AskKind;
 use super::RemoteControlStatus;
 use super::definition::{
@@ -75,12 +70,18 @@ use super::{
     read_transcript_tail_with_status, resolve_root_identity, resolve_subagent_identity,
     sanitize_user_prompt, stop_payload_errored,
 };
-use crate::agents::payload::{
-    decode_or_default, finished_task_notification_ids, queued_post_tool_use,
-};
+use crate::agents::payload::{finished_task_notification_ids, queued_post_tool_use};
 use crate::agents::version::{CliVersion, probe_cli_version};
 use crate::agents::{PresetArgMatcher, TurnSettle, TurnSettleOutcome};
 use crate::transcript::AskQuestion;
+
+const fn plan_capacity(
+    key: &'static str,
+    tiers: &'static [&'static str],
+    units: u32,
+) -> PlanCapacity {
+    PlanCapacity { key, tiers, units }
+}
 
 /// Everything `const` about Claude Code, in one place. See
 /// [`AgentSpec`] for the spec-vs-trait split.
@@ -110,31 +111,11 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
     plan_capacities: Some(PlanCapacities {
         unit: "claude_pro_week_percent",
         plans: &[
-            PlanCapacity {
-                key: "pro",
-                tiers: &["pro"],
-                units: 100,
-            },
-            PlanCapacity {
-                key: "team_standard",
-                tiers: &["team_standard"],
-                units: 125,
-            },
-            PlanCapacity {
-                key: "team_premium",
-                tiers: &["team_premium"],
-                units: 625,
-            },
-            PlanCapacity {
-                key: "max",
-                tiers: &["max_5x"],
-                units: 500,
-            },
-            PlanCapacity {
-                key: "ultra",
-                tiers: &["max_20x"],
-                units: 1000,
-            },
+            plan_capacity("pro", &["pro"], 100),
+            plan_capacity("team_standard", &["team_standard"], 125),
+            plan_capacity("team_premium", &["team_premium"], 625),
+            plan_capacity("max", &["max_5x"], 500),
+            plan_capacity("ultra", &["max_20x"], 1000),
         ],
     }),
     // An Anthropic OAuth subscription is the account Claude meters, so a
@@ -467,9 +448,6 @@ const RIMZ_HOOK_COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz hooks feed --sou
 /// never accumulate.
 const RIMZ_HOOK_MARKER: &str = "rimz hooks feed --source claude";
 
-/// `settings.json` key holding the statusline command Claude `exec`s on every
-/// render. RimZ wraps it so it can capture the rich JSON Claude pipes there.
-const STATUS_LINE_KEY: &str = "statusLine";
 /// The statusline command RimZ installs. Fixed (no per-user content) so the
 /// install stays idempotent and snapshot-stable; the wrapped original lives
 /// under the shared managed wrapper marker, not embedded in this string.
@@ -480,33 +458,47 @@ const STATUS_LINE_COMMAND: &str = "RIMZ_AGENT_PID=$PPID exec rimz statusline fee
 /// is never a user command to wrap or pass through.
 const RIMZ_STATUS_LINE_MARKER: &str = "rimz statusline feed --source claude";
 
+const fn status_line_spec(
+    key_path: &'static [&'static str],
+    command: &'static str,
+) -> super::managed_statusline::ManagedStatusLineSpec {
+    super::managed_statusline::ManagedStatusLineSpec {
+        key_path,
+        command,
+        command_marker: RIMZ_STATUS_LINE_MARKER,
+        rendering_options: super::managed_statusline::RenderingOptions::All,
+        wrap_policy: super::managed_statusline::WrapPolicy::Any,
+        required_for_install: false,
+    }
+}
+
 /// The session statusline: the rich per-render JSON blob Claude pipes for the
 /// whole conversation.
 const STATUS_LINE: super::managed_statusline::ManagedStatusLineSpec =
-    super::managed_statusline::ManagedStatusLineSpec {
-        key_path: &[STATUS_LINE_KEY],
-        command: STATUS_LINE_COMMAND,
-        command_marker: RIMZ_STATUS_LINE_MARKER,
-        rendering_options: super::managed_statusline::RenderingOptions::All,
-        wrap_policy: super::managed_statusline::WrapPolicy::Any,
-        required_for_install: false,
-    };
+    status_line_spec(&["statusLine"], STATUS_LINE_COMMAND);
 
 /// The per-child render command Claude `exec`s for each subagent row, carrying
-/// the `tasks` array RimZ harvests. Wrapped the same way as the session
-/// statusline; its command is the session reader plus `--subagent`.
-const SUBAGENT_STATUS_LINE: super::managed_statusline::ManagedStatusLineSpec =
-    super::managed_statusline::ManagedStatusLineSpec {
-        key_path: &["subagentStatusLine"],
-        command: "RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source claude --subagent",
-        command_marker: RIMZ_STATUS_LINE_MARKER,
-        rendering_options: super::managed_statusline::RenderingOptions::All,
-        wrap_policy: super::managed_statusline::WrapPolicy::Any,
-        required_for_install: false,
-    };
+/// the `tasks` array RimZ harvests.
+const SUBAGENT_STATUS_LINE: super::managed_statusline::ManagedStatusLineSpec = status_line_spec(
+    &["subagentStatusLine"],
+    "RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source claude --subagent",
+);
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct ClaudeAdapter;
+
+const fn definition_model(
+    name: &'static str,
+    effort: Option<&'static str>,
+) -> crate::agents::definition::DefinitionModel {
+    crate::agents::definition::DefinitionModel {
+        name,
+        id: name,
+        effort,
+        max_effort: None,
+        takes_effort: true,
+    }
+}
 
 const DEFINITIONS: crate::agents::definition::DefinitionSpec =
     crate::agents::definition::DefinitionSpec {
@@ -516,34 +508,10 @@ const DEFINITIONS: crate::agents::definition::DefinitionSpec =
         line_names: &["Opus", "Sonnet", "Haiku", "Fable", "Mythos", "Instant"],
         effort: Some("xhigh"),
         models: &[
-            crate::agents::definition::DefinitionModel {
-                name: "opus",
-                id: "opus",
-                effort: None,
-                max_effort: None,
-                takes_effort: true,
-            },
-            crate::agents::definition::DefinitionModel {
-                name: "sonnet",
-                id: "sonnet",
-                effort: None,
-                max_effort: None,
-                takes_effort: true,
-            },
-            crate::agents::definition::DefinitionModel {
-                name: "haiku",
-                id: "haiku",
-                effort: None,
-                max_effort: None,
-                takes_effort: true,
-            },
-            crate::agents::definition::DefinitionModel {
-                name: "fable",
-                id: "fable",
-                effort: Some("high"),
-                max_effort: None,
-                takes_effort: true,
-            },
+            definition_model("opus", None),
+            definition_model("sonnet", None),
+            definition_model("haiku", None),
+            definition_model("fable", Some("high")),
         ],
         prefixes: &["claude-"],
         foreign_prefixes: &[],
@@ -799,40 +767,23 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
             SharedHomeEntry,
             SharedHomeKind::{Dir, File},
         };
-        &[
-            SharedHomeEntry {
-                name: "settings.json",
-                kind: File,
-            },
-            SharedHomeEntry {
-                name: "settings.local.json",
-                kind: File,
-            },
-            SharedHomeEntry {
-                name: "CLAUDE.md",
-                kind: File,
-            },
-            SharedHomeEntry {
-                name: "skills",
-                kind: Dir,
-            },
-            SharedHomeEntry {
-                name: "plugins",
-                kind: Dir,
-            },
-            SharedHomeEntry {
-                name: "agents",
-                kind: Dir,
-            },
-            SharedHomeEntry {
-                name: "commands",
-                kind: Dir,
-            },
-            SharedHomeEntry {
-                name: "output-styles",
-                kind: Dir,
-            },
-        ]
+        const fn entry(
+            name: &'static str,
+            kind: crate::agents::capabilities::SharedHomeKind,
+        ) -> SharedHomeEntry {
+            SharedHomeEntry { name, kind }
+        }
+        const ENTRIES: &[SharedHomeEntry] = &[
+            entry("settings.json", File),
+            entry("settings.local.json", File),
+            entry("CLAUDE.md", File),
+            entry("skills", Dir),
+            entry("plugins", Dir),
+            entry("agents", Dir),
+            entry("commands", Dir),
+            entry("output-styles", Dir),
+        ];
+        ENTRIES
     }
 
     fn private_home_entries(&self) -> &'static [&'static str] {
@@ -920,51 +871,117 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
         extra_args: &mut Vec<String>,
         artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
     ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        use crate::agents::skills::LaunchSettingsErr;
+        enum Step<'a> {
+            Union(
+                &'static str,
+                &'static str,
+                Vec<String>,
+                Option<&'static str>,
+            ),
+            Sandbox(&'a [PathBuf]),
+            Bool(&'static str, bool, bool),
+        }
+
+        let mut steps = Vec::new();
         let skill_rules: Vec<String> = request
             .allowed_skills
             .iter()
             .filter(|name| !name.as_str().contains('*'))
             .map(|name| format!("Skill({name})"))
             .collect();
-        let has_settings = !skill_rules.is_empty()
-            || !request.allowed_tools.is_empty()
-            || request.routine_rimz_dirs.is_some()
-            || !request.notes_dirs.is_empty()
-            || !request.added_dirs.is_empty()
-            || request.permission_roots.is_some()
-            || request.disable_native_idle_compaction
-            || request.enable_native_auto_continue
-            || request.fast.is_some();
-        if !has_settings {
+        if !skill_rules.is_empty() {
+            steps.push(Step::Union(
+                "permissions",
+                "allow",
+                skill_rules,
+                Some("remove the profile's skills list"),
+            ));
+        }
+        if !request.allowed_tools.is_empty() {
+            steps.push(Step::Union(
+                "permissions",
+                "allow",
+                request
+                    .allowed_tools
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                Some("remove the definition's allowed-tools list"),
+            ));
+        }
+        if let Some(dirs) = request.routine_rimz_dirs {
+            let skills = crate::agents::skills::enumerate(
+                request.skill_home,
+                None,
+                request.skill_chain,
+                |name| name.starts_with("rimz-") && !name.contains('*'),
+            )
+            .map_err(crate::agents::skills::LaunchSettingsErr::RoutineSkills)?;
+            let [tmp, shared] = dirs.each_ref().map(|path| path.display().to_string());
+            let allow = ROUTINE_RIMZ_PREFIXES
+                .iter()
+                .map(|prefix| format!("Bash({prefix} *)"))
+                .chain(skills.skills.keys().map(|name| format!("Skill({name})")))
+                .collect();
+            let excluded = ROUTINE_RIMZ_PREFIXES
+                .iter()
+                .map(|prefix| format!("{prefix} *"))
+                .collect();
+            let environment = format!(
+                "rimz is this machine's agent-coordination CLI. These subcommands are routine \
+                 coordination: {}. $TMPDIR ({tmp}) is this agent's temporary directory, \
+                 including for redirected command output; $RIMZ_SHARED ({shared}) holds files \
+                 a peer or teammate must read.",
+                ROUTINE_RIMZ_PREFIXES.join(", "),
+            );
+            let fix = Some("set allow-routine-rimz = false");
+            steps.extend([
+                Step::Union("permissions", "allow", allow, fix),
+                Step::Union("sandbox", "excludedCommands", excluded, fix),
+                Step::Union(
+                    "permissions",
+                    "additionalDirectories",
+                    vec![tmp, shared],
+                    fix,
+                ),
+                Step::Union(
+                    "autoMode",
+                    "environment",
+                    vec!["$defaults".into(), environment],
+                    fix,
+                ),
+            ]);
+        }
+        let extra_dirs: Vec<String> = request
+            .notes_dirs
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .chain(request.added_dirs.iter().cloned())
+            .collect();
+        if !extra_dirs.is_empty() {
+            steps.push(Step::Union(
+                "permissions",
+                "additionalDirectories",
+                extra_dirs,
+                None,
+            ));
+        }
+        if let Some(roots) = request.permission_roots {
+            steps.push(Step::Sandbox(roots));
+        }
+        if request.disable_native_idle_compaction {
+            steps.push(Step::Bool("idleCompaction", false, false));
+        }
+        if request.enable_native_auto_continue {
+            // Read from the Claude Code 2.1.329 binary, not a published setting.
+            steps.push(Step::Bool("autoContinueAtUsageLimit", true, false));
+        }
+        if let Some(on) = request.fast {
+            steps.push(Step::Bool("fastMode", on, true));
+        }
+        if steps.is_empty() {
             return Ok(());
         }
-        let routine = match request.routine_rimz_dirs {
-            Some(dirs) => {
-                let skills = crate::agents::skills::enumerate(
-                    request.skill_home,
-                    None,
-                    request.skill_chain,
-                    |name| name.starts_with("rimz-") && !name.contains('*'),
-                )
-                .map_err(LaunchSettingsErr::RoutineSkills)?;
-                let [tmp, shared] = dirs.each_ref().map(|path| path.display().to_string());
-                let allow: Vec<String> = ROUTINE_RIMZ_PREFIXES
-                    .iter()
-                    .map(|prefix| format!("Bash({prefix} *)"))
-                    .chain(skills.skills.keys().map(|name| format!("Skill({name})")))
-                    .collect();
-                let environment = format!(
-                    "rimz is this machine's agent-coordination CLI. These subcommands are routine \
-                     coordination: {}. $TMPDIR ({tmp}) is this agent's temporary directory, \
-                     including for redirected command output; $RIMZ_SHARED ({shared}) holds files \
-                     a peer or teammate must read.",
-                    ROUTINE_RIMZ_PREFIXES.join(", "),
-                );
-                Some((allow, [tmp, shared], environment))
-            }
-            None => None,
-        };
         *artifact = merge_settings(
             cwd,
             artifact_dir,
@@ -972,103 +989,42 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
             artifact.as_ref(),
             false,
             |object| {
-                if !skill_rules.is_empty() {
-                    union_settings_array(object, "permissions", "allow", skill_rules).map_err(
-                        |reason| {
-                            format!(
-                                "{reason}; correct that key, or remove the profile's skills list"
-                            )
-                        },
-                    )?;
-                }
-                if !request.allowed_tools.is_empty() {
-                    union_settings_array(
-                        object,
-                        "permissions",
-                        "allow",
-                        request.allowed_tools.iter().map(ToString::to_string),
-                    )
-                    .map_err(|reason| {
-                        format!(
-                            "{reason}; correct that key, or remove the definition's allowed-tools \
-                             list"
-                        )
-                    })?;
-                }
-                if let Some((allow, dirs, environment)) = routine {
-                    let apply = |object: &mut serde_json::Map<String, serde_json::Value>| {
-                        union_settings_array(object, "permissions", "allow", allow)?;
-                        union_settings_array(
-                            object,
-                            "sandbox",
-                            "excludedCommands",
-                            ROUTINE_RIMZ_PREFIXES
-                                .iter()
-                                .map(|prefix| format!("{prefix} *")),
-                        )?;
-                        union_settings_array(object, "permissions", "additionalDirectories", dirs)?;
-                        union_settings_array(
-                            object,
-                            "autoMode",
-                            "environment",
-                            ["$defaults".to_owned(), environment],
-                        )
-                    };
-                    apply(object).map_err(|reason| {
-                        format!("{reason}; correct that key, or set allow-routine-rimz = false")
-                    })?;
-                }
-                if !request.notes_dirs.is_empty() {
-                    union_settings_array(
-                        object,
-                        "permissions",
-                        "additionalDirectories",
-                        request
-                            .notes_dirs
-                            .iter()
-                            .map(|dir| dir.display().to_string()),
-                    )?;
-                }
-                if !request.added_dirs.is_empty() {
-                    union_settings_array(
-                        object,
-                        "permissions",
-                        "additionalDirectories",
-                        request.added_dirs.iter().cloned(),
-                    )?;
-                }
-                if let Some(roots) = request.permission_roots {
-                    let sandbox = object
-                        .entry("sandbox")
-                        .or_insert_with(|| serde_json::json!({}))
-                        .as_object_mut()
-                        .ok_or_else(|| "sandbox must be an object".to_owned())?;
-                    union_settings_array(
-                        sandbox,
-                        "filesystem",
-                        "allowWrite",
-                        roots.iter().map(|root| root.display().to_string()),
-                    )?;
-                    if request.isolation.is_scoped() {
-                        sandbox.insert("enableWeakerNestedSandbox".into(), true.into());
+                for step in steps {
+                    match step {
+                        Step::Union(section, key, values, fix) => {
+                            union_settings_array(object, section, key, values).map_err(
+                                |reason| match fix {
+                                    Some(fix) => format!("{reason}; correct that key, or {fix}"),
+                                    None => reason,
+                                },
+                            )?;
+                        }
+                        Step::Sandbox(roots) => {
+                            let sandbox = object
+                                .entry("sandbox")
+                                .or_insert_with(|| serde_json::json!({}))
+                                .as_object_mut()
+                                .ok_or_else(|| "sandbox must be an object".to_owned())?;
+                            union_settings_array(
+                                sandbox,
+                                "filesystem",
+                                "allowWrite",
+                                roots.iter().map(|root| root.display().to_string()),
+                            )?;
+                            if request.isolation.is_scoped() {
+                                sandbox.insert("enableWeakerNestedSandbox".into(), true.into());
+                            }
+                            if request.isolation == crate::config::Isolation::Sandbox {
+                                sandbox.insert("enabled".into(), true.into());
+                            }
+                        }
+                        Step::Bool(key, value, true) => {
+                            object.insert(key.to_owned(), Value::Bool(value));
+                        }
+                        Step::Bool(key, value, false) => {
+                            object.entry(key).or_insert(Value::Bool(value));
+                        }
                     }
-                    if request.isolation == crate::config::Isolation::Sandbox {
-                        sandbox.insert("enabled".into(), true.into());
-                    }
-                }
-                if request.disable_native_idle_compaction {
-                    object
-                        .entry("idleCompaction")
-                        .or_insert(serde_json::Value::Bool(false));
-                }
-                if request.enable_native_auto_continue {
-                    // Read from the Claude Code 2.1.329 binary, not a published setting.
-                    object
-                        .entry("autoContinueAtUsageLimit")
-                        .or_insert(serde_json::Value::Bool(true));
-                }
-                if let Some(on) = request.fast {
-                    object.insert("fastMode".to_owned(), serde_json::Value::Bool(on));
                 }
                 Ok(())
             },
@@ -1254,29 +1210,37 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let hook = ClaudeHook::parse(event_name, payload);
-        let terminal_tail = matches!(hook, ClaudeHook::Stop(_))
-            .then(|| transcript_tail_from_payload(payload))
+        let is_stop = matches!(hook, ClaudeHook::Stop(_));
+        let terminal_tail = is_stop
+            .then(|| {
+                optional_payload_string(payload, &["transcript_path"])
+                    .and_then(|path| read_transcript_tail_with_status(Path::new(&path)))
+            })
             .flatten();
+        let terminal_resting = terminal_tail
+            .as_ref()
+            .map(|tail| statusline::detect_resting_turn(&tail.text));
         let turn_error = match &hook {
-            ClaudeHook::StopFailure(parsed) => Some(parsed),
+            ClaudeHook::StopFailure {
+                error,
+                last_assistant_message,
+            } => error
+                .as_deref()
+                .map(str::trim)
+                .filter(|error| !error.is_empty())
+                .map(|error| {
+                    let label = last_assistant_message
+                        .as_deref()
+                        .and_then(crate::agents::context::cap_turn_error_label);
+                    let verdict =
+                        statusline::api_error_verdict(Some(error), None, label.as_deref());
+                    AgentTurnError::classified(Timestamp::now(), label, verdict)
+                }),
             _ => None,
         }
-        .and_then(|parsed| {
-            let error = parsed.error.as_deref()?.trim();
-            if error.is_empty() {
-                return None;
-            }
-            let label = parsed
-                .last_assistant_message
-                .as_deref()
-                .and_then(crate::agents::context::cap_turn_error_label);
-            let verdict = statusline::api_error_verdict(Some(error), None, label.as_deref());
-            Some(AgentTurnError::classified(Timestamp::now(), label, verdict))
-        })
-        .or_else(|| {
-            terminal_tail
-                .as_deref()
-                .and_then(statusline::detect_turn_error)
+        .or_else(|| match terminal_resting.as_ref()?.as_ref()? {
+            statusline::RestingTurnOutcome::Died(error) => Some(error.clone()),
+            statusline::RestingTurnOutcome::Interrupted(_) => None,
         });
         let signal = map_claude_lifecycle_signal(self.spec(), payload, &hook, turn_error.as_ref());
         let ask_kind = match &signal {
@@ -1303,19 +1267,19 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             .with_worktree(optional_payload_string(payload, &["worktree_path", "cwd"])),
         );
         let questions = match &hook {
-            ClaudeHook::PreToolUse(parsed) => parsed
-                .tool_name
+            ClaudeHook::PreToolUse {
+                tool_name,
+                tool_input,
+            } => tool_name
                 .as_deref()
-                .zip(parsed.tool_input.as_ref())
+                .zip(tool_input.as_ref())
                 .and_then(|(name, input)| ask::question_detail(name, input))
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let ask_detail = if matches!(hook, ClaudeHook::PermissionRequest(_)) {
-            super::question::permission_detail(payload)
-        } else {
-            None
-        };
+        let ask_detail = matches!(hook, ClaudeHook::PermissionRequest { .. })
+            .then(|| super::question::permission_detail(payload))
+            .flatten();
         decoded.set_ask(questions, ask_detail);
         decoded.set_native_answers(match &hook {
             ClaudeHook::PostToolUse(parsed) => parsed
@@ -1331,25 +1295,40 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             && let Some((agent_id, parent_agent_id)) =
                 resolve_claude_observation_identity(self.spec().kind, event_name, payload, &hook)
         {
-            let mut observation =
-                build_claude_observation(payload, &hook, signal, agent_id, parent_agent_id);
+            let mut observation = build_claude_observation(
+                payload,
+                &hook,
+                signal,
+                agent_id,
+                parent_agent_id,
+                is_stop.then_some(terminal_tail.as_ref()),
+            );
             enrich_root_registration(&mut observation, &hook, || {
                 oauth_usage::load_account_key(login_env).ok()
             });
             decoded.attach_lifecycle(observation);
         }
+        if payload_has_context_observation(payload) {
+            decoded.set_observed_context(observe_context_with_resting(
+                self.spec().kind,
+                payload,
+                is_stop.then_some(terminal_resting),
+                true,
+            ));
+        }
         let final_message = decoded
             .lifecycle()
-            .filter(|_| !matches!(hook, ClaudeHook::StopFailure(_)))
+            .filter(|_| !matches!(hook, ClaudeHook::StopFailure { .. }))
             .and_then(|observation| {
                 final_message_for_lifecycle(payload, observation, |path| {
-                    terminal_tail.or_else(|| read_transcript_tail(path))
+                    if is_stop {
+                        terminal_tail.map(|tail| tail.text)
+                    } else {
+                        read_transcript_tail(path)
+                    }
                 })
             });
         decoded.set_final_message(final_message);
-        if payload_has_context_observation(payload) {
-            decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
-        }
         Ok(decoded)
     }
 
@@ -1485,31 +1464,13 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
     }
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
-        // Claude's transport is the statusline JSON blob. Tolerant parse: any
-        // non-object payload yields `None` rather than an error.
-        let parsed: statusline::StatuslinePayload = Deserialize::deserialize(payload).ok()?;
-        let agent_id = parsed.session_id.clone()?;
-        let mut context = parsed.into_context(source, Timestamp::now());
-        let mut turn_error_observed = false;
-        if let Some(tail) = transcript_tail_from_payload(payload) {
-            turn_error_observed = true;
-            context.turn_error = statusline::detect_turn_error(&tail);
-            context.settle = statusline::detect_turn_interrupted(&tail)
-                .map(|at| TurnSettle::new(at, TurnSettleOutcome::Interrupted));
-        }
-        let mut observation = super::ContextObservation::new(agent_id, context)?;
-        observation.turn_error_observed = turn_error_observed;
-        Some(observation)
+        observe_context_with_resting(source, payload, None, false)
     }
 
     fn observe_subagent_context(&self, payload: &Value) -> Vec<SubagentObservation> {
         // Claude's transport is the `subagentStatusLine` tasks array. Tolerant
         // parse: a non-object payload yields no observations rather than an error.
-        let Ok(parsed) = subagent_statusline::SubagentStatuslinePayload::deserialize(payload)
-        else {
-            return Vec::new();
-        };
-        parsed.into_observations(Timestamp::now())
+        subagent_statusline::observe_payload(payload, Timestamp::now())
     }
 
     fn observe_mod_report(&self, payload: &Value) -> Option<super::ModReport> {
@@ -1529,8 +1490,9 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
         book_fingerprint: Option<&str>,
     ) -> Option<super::SubagentUsageCursor> {
         let parent = optional_payload_string(payload, &["transcript_path"])?;
-        let prices = managed_pricing::overlay(prices);
-        let book_fingerprint = managed_pricing::extend_fingerprint(book_fingerprint);
+        let (prices, managed_fp) = managed_pricing::overlay_with_fingerprint(prices);
+        let book_fingerprint =
+            managed_pricing::combine_fingerprint(book_fingerprint, managed_fp.as_deref());
         subagent_cost::advance_cursor(
             Path::new(&parent),
             child_id,
@@ -1669,12 +1631,9 @@ impl crate::agents::capabilities::SpendingCapability for ClaudeAdapter {
     }
 
     fn spend_pricing_is_current(&self, cursor: &crate::agents::spending::SpendCursor) -> bool {
-        #[derive(Default, serde::Deserialize)]
-        struct PricingFingerprint {
-            pricing_fingerprint: Option<String>,
-        }
-
-        cursor.state_as::<PricingFingerprint>().pricing_fingerprint
+        cursor
+            .state_as::<spend::ClaudeSpendState>()
+            .pricing_fingerprint
             == managed_pricing::fingerprint_current()
     }
 
@@ -1688,8 +1647,8 @@ impl crate::agents::capabilities::SpendingCapability for ClaudeAdapter {
         resume: Option<&crate::agents::spending::SpendCursor>,
         prices: &PriceBook,
     ) -> crate::agents::spending::SpendParse {
-        let prices = managed_pricing::overlay(prices);
-        spend::parse_claude_spend(path, resume, &prices)
+        let (prices, pricing_fingerprint) = managed_pricing::overlay_with_fingerprint(prices);
+        spend::parse_claude_spend(path, resume, &prices, pricing_fingerprint)
     }
 }
 
@@ -1723,51 +1682,6 @@ impl crate::agents::capabilities::RuntimeControlCapability for ClaudeAdapter {
     }
 }
 
-/// The one typed payload a Claude hook carries, parsed once per event.
-enum ClaudeHook {
-    SessionStart(ClaudeSessionStart),
-    UserPromptSubmit(ClaudeUserPromptSubmit),
-    SubagentStart(ClaudeSubagentStart),
-    SubagentStop(ClaudeSubagentStop),
-    Stop(ClaudeStop),
-    StopFailure(ClaudeStopFailure),
-    PreToolUse(ClaudePreToolUse),
-    PostToolUse(ClaudePostToolUse),
-    PermissionRequest(ClaudePermissionRequest),
-    PreCompact,
-    PostCompact(ClaudePostCompact),
-    SessionEnd,
-    Other,
-}
-
-impl ClaudeHook {
-    fn parse(event_name: &str, payload: &Value) -> Self {
-        match event_name {
-            "SessionStart" => Self::SessionStart(decode_or_default(payload)),
-            "UserPromptSubmit" => Self::UserPromptSubmit(decode_or_default(payload)),
-            "SubagentStart" => Self::SubagentStart(decode_or_default(payload)),
-            "SubagentStop" => Self::SubagentStop(decode_or_default(payload)),
-            "Stop" => Self::Stop(decode_or_default(payload)),
-            "StopFailure" => Self::StopFailure(decode_or_default(payload)),
-            "PreToolUse" => Self::PreToolUse(decode_or_default(payload)),
-            "PostToolUse" => Self::PostToolUse(ClaudePostToolUse::decode(payload)),
-            "PermissionRequest" => Self::PermissionRequest(decode_or_default(payload)),
-            "PreCompact" => Self::PreCompact,
-            "PostCompact" => Self::PostCompact(decode_or_default(payload)),
-            "SessionEnd" => Self::SessionEnd,
-            _ => Self::Other,
-        }
-    }
-
-    fn subagent_common(&self) -> Option<&ClaudeCommon> {
-        match self {
-            Self::SubagentStart(p) => Some(&p.common),
-            Self::SubagentStop(p) => Some(&p.common),
-            _ => None,
-        }
-    }
-}
-
 fn map_claude_lifecycle_signal(
     spec: &AgentSpec,
     payload: &Value,
@@ -1781,53 +1695,51 @@ fn map_claude_lifecycle_signal(
     // no id on the wire and stays keyless on purpose: its clearing edge is the
     // approved tool's keyed `PostToolUse`, which the sibling guard admits
     // because the guard needs the *open ask* to be keyed.
+    let awaiting = |kind, native_key| LifecycleSignal::AwaitingInput {
+        extra_questions: 0,
+        kind,
+        ask_id: None,
+        detail: None,
+        native_key,
+    };
     let tool_use_id = optional_payload_string(payload, &["tool_use_id"]);
     match hook {
         ClaudeHook::SessionStart(start) => Some(start.source.session_start_compaction_echo()),
-        ClaudeHook::UserPromptSubmit(_) => Some(LifecycleSignal::TurnStarted { turn_id: None }),
+        ClaudeHook::UserPromptSubmit { .. } => Some(LifecycleSignal::TurnStarted { turn_id: None }),
         ClaudeHook::SubagentStart(_) => Some(LifecycleSignal::SubagentStarted),
         // The published SubagentStop payload has no outcome or exit-code
         // field, so close the bracket without inventing an error state.
-        ClaudeHook::SubagentStop(_) => Some(LifecycleSignal::SubagentStopped { errored: false }),
+        ClaudeHook::SubagentStop { .. } => {
+            Some(LifecycleSignal::SubagentStopped { errored: false })
+        }
         ClaudeHook::Stop(stop) => Some(LifecycleSignal::TurnEnded {
             errored: stop_payload_errored(payload),
-            parked_on_background: has_pending_background(
-                stop.background_tasks.as_deref().unwrap_or_default(),
-                &stop.session_crons,
-            ),
+            parked_on_background: stop
+                .background_tasks
+                .as_deref()
+                .is_some_and(|tasks| tasks.iter().any(BackgroundTask::is_pending))
+                || stop.has_session_crons,
             turn_id: None,
         }),
         // The run fold decides whether the errored end holds the run open on a pausing class.
-        ClaudeHook::StopFailure(_) => turn_error.map(|_| LifecycleSignal::TurnEnded {
+        ClaudeHook::StopFailure { .. } => turn_error.map(|_| LifecycleSignal::TurnEnded {
             errored: true,
             parked_on_background: false,
             turn_id: None,
         }),
-        ClaudeHook::PermissionRequest(request) => spec
-            .blocking_tool_kind(request.tool_name.as_deref())
+        ClaudeHook::PermissionRequest { tool_name } => spec
+            .blocking_tool_kind(tool_name.as_deref())
             .is_none()
-            .then_some(LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind: AskKind::Permission,
-                ask_id: None,
-                detail: None,
-                native_key: None,
-            }),
+            .then(|| awaiting(AskKind::Permission, None)),
         ClaudeHook::PostToolUse(tool) => Some(LifecycleSignal::ToolUsed {
             effect: spec.tool_effect(payload),
             name: tool.tool_name.clone(),
             native_key: tool_use_id,
             turn_id: None,
         }),
-        ClaudeHook::PreToolUse(request) => {
-            match spec.blocking_tool_kind(request.tool_name.as_deref()) {
-                Some(kind) => Some(LifecycleSignal::AwaitingInput {
-                    extra_questions: 0,
-                    kind,
-                    ask_id: None,
-                    detail: None,
-                    native_key: tool_use_id,
-                }),
+        ClaudeHook::PreToolUse { tool_name, .. } => {
+            match spec.blocking_tool_kind(tool_name.as_deref()) {
+                Some(kind) => Some(awaiting(kind, tool_use_id)),
                 None => Some(LifecycleSignal::ToolUsed {
                     effect: ToolEffect::Observed,
                     name: None,
@@ -1919,6 +1831,7 @@ fn build_claude_observation(
     signal: LifecycleSignal,
     agent_id: Option<crate::ids::AgentSessionId>,
     parent_agent_id: Option<crate::ids::AgentSessionId>,
+    prefetched_tail: Option<Option<&crate::agents::transcript_fs::TranscriptTail>>,
 ) -> AgentLifecycleObservation {
     let transcript_path = optional_payload_string(payload, &["session_id"])
         .and_then(|_| optional_payload_string(payload, &["transcript_path"]));
@@ -1927,16 +1840,30 @@ fn build_claude_observation(
     // for a child would stamp the parent's newest model and token total onto the
     // child's row, so a child sources usage from its own transcript alone —
     // absent that, usage stays unknown rather than borrowed.
-    let usage_path = match hook {
-        ClaudeHook::SubagentStop(stop) => stop.agent_transcript_path.clone(),
-        _ if parent_agent_id.is_some() => None,
-        _ => transcript_path.clone(),
+    let usage = match hook {
+        ClaudeHook::SubagentStop {
+            agent_transcript_path,
+            ..
+        } => agent_transcript_path
+            .as_deref()
+            .map(|path| {
+                usage_from_transcript(
+                    Path::new(path),
+                    TranscriptUsageScope::SubagentFile(agent_id.as_deref()),
+                )
+            })
+            .unwrap_or_default(),
+        _ if parent_agent_id.is_some() => TranscriptUsage::default(),
+        _ => match (transcript_path.as_deref(), prefetched_tail) {
+            (Some(path), Some(Some(tail))) => {
+                usage_from_tail_or_retry(Path::new(path), tail, TranscriptUsageScope::Root)
+            }
+            (Some(path), None) => {
+                usage_from_transcript(Path::new(path), TranscriptUsageScope::Root)
+            }
+            _ => TranscriptUsage::default(),
+        },
     };
-    let usage = usage_path
-        .as_deref()
-        .map(Path::new)
-        .map(usage_from_transcript)
-        .unwrap_or_default();
     let payload_model = match hook {
         ClaudeHook::SessionStart(start) => start.common.model.clone(),
         _ => None,
@@ -1966,7 +1893,7 @@ fn build_claude_observation(
     observation.parent_agent_id = parent_agent_id;
     observation.task = claude_task(payload, hook.subagent_common());
     observation.prompt = SanitizedPrompt::new(match hook {
-        ClaudeHook::UserPromptSubmit(submit) => submit.prompt.as_deref(),
+        ClaudeHook::UserPromptSubmit { prompt } => prompt.as_deref(),
         _ => None,
     });
     observation.transcript_path = transcript_path;
@@ -2013,6 +1940,36 @@ fn final_message_for_lifecycle(
         })
 }
 
+fn observe_context_with_resting(
+    source: &str,
+    payload: &Value,
+    prefetched_resting: Option<Option<Option<statusline::RestingTurnOutcome>>>,
+    require_fields: bool,
+) -> Option<super::ContextObservation> {
+    let (agent_id, mut context) = statusline::parse_context(payload, source, Timestamp::now())?;
+    if require_fields && context == crate::agents::AgentContext::new(source, context.observed_at) {
+        return None;
+    }
+    let (turn_error_observed, resting) = match prefetched_resting {
+        Some(Some(resting)) => (true, resting),
+        Some(None) => (false, None),
+        None => match transcript_tail_from_payload(payload) {
+            Some(tail) => (true, statusline::detect_resting_turn(&tail)),
+            None => (false, None),
+        },
+    };
+    match resting {
+        Some(statusline::RestingTurnOutcome::Died(error)) => context.turn_error = Some(error),
+        Some(statusline::RestingTurnOutcome::Interrupted(at)) => {
+            context.settle = Some(TurnSettle::new(at, TurnSettleOutcome::Interrupted));
+        }
+        None => {}
+    }
+    let mut observation = super::ContextObservation::new(agent_id, context)?;
+    observation.turn_error_observed = turn_error_observed;
+    Some(observation)
+}
+
 fn transcript_tail_from_payload(payload: &Value) -> Option<String> {
     let path = optional_payload_string(payload, &["transcript_path"])?;
     read_transcript_tail(Path::new(&path))
@@ -2032,7 +1989,7 @@ fn claude_task(payload: &Value, subagent_common: Option<&ClaudeCommon>) -> Optio
 fn claude_effort(payload: &Value, hook: &ClaudeHook) -> Option<String> {
     match hook {
         ClaudeHook::Stop(stop) => stop.common.effort.as_ref(),
-        ClaudeHook::SubagentStop(stop) => stop.common.effort.as_ref(),
+        ClaudeHook::SubagentStop { common, .. } => common.effort.as_ref(),
         _ => None,
     }
     .and_then(|e| e.level.clone())
@@ -2081,8 +2038,8 @@ fn claude_background_shells(hook: &ClaudeHook, now: Timestamp) -> Option<Backgro
                 .collect();
             Some(BackgroundShellReport::Snapshot { shells })
         }
-        ClaudeHook::UserPromptSubmit(submit) => {
-            let ids = finished_task_notification_ids(submit.prompt.as_deref()?);
+        ClaudeHook::UserPromptSubmit { prompt } => {
+            let ids = finished_task_notification_ids(prompt.as_deref()?);
             (!ids.is_empty()).then_some(BackgroundShellReport::Finished { ids })
         }
         _ => None,
@@ -2105,21 +2062,21 @@ fn claude_background_scripts(
     let tool_use_id =
         || optional_payload_string(payload, &["tool_use_id"]).filter(|id| !id.is_empty());
     match hook {
-        ClaudeHook::PreToolUse(pre) if pre.tool_name.as_deref() == Some(SCRIPT_TOOL) => {
-            Some(BackgroundScriptReport::Started {
-                script: BackgroundScript {
-                    id: tool_use_id()?,
-                    description: pre
-                        .tool_input
-                        .as_ref()
-                        .and_then(|input| input.get("description"))
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                    started_at: now,
-                    held_by: None,
-                },
-            })
-        }
+        ClaudeHook::PreToolUse {
+            tool_name,
+            tool_input,
+        } if tool_name.as_deref() == Some(SCRIPT_TOOL) => Some(BackgroundScriptReport::Started {
+            script: BackgroundScript {
+                id: tool_use_id()?,
+                description: tool_input
+                    .as_ref()
+                    .and_then(|input| input.get("description"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                started_at: now,
+                held_by: None,
+            },
+        }),
         ClaudeHook::PostToolUse(post) if post.tool_name.as_deref() == Some(SCRIPT_TOOL) => {
             Some(BackgroundScriptReport::Finished { id: tool_use_id()? })
         }
@@ -2133,13 +2090,6 @@ fn claude_background_scripts(
         }
         _ => None,
     }
-}
-
-/// Claude v2.1.145+ parks on nonterminal background tasks or any scheduled wakeup.
-///
-/// Older builds omit both arrays and genuinely end the turn.
-fn has_pending_background(tasks: &[BackgroundTask], crons: &[payloads::SessionCron]) -> bool {
-    tasks.iter().any(BackgroundTask::is_pending) || !crons.is_empty()
 }
 
 /// Context-window usage derived from a Claude transcript tail. Carries the
@@ -2171,23 +2121,6 @@ enum TranscriptUsageSource {
     Boundary,
 }
 
-impl TranscriptUsage {
-    /// A whole-file read with no assistant usage or compaction boundary:
-    /// report an explicit zero for a fresh session. An unreadable transcript
-    /// or a bounded tail without usage stays `default()` (all `None`),
-    /// preserving the prior reading.
-    ///
-    /// Only the total is zeroed. The breakdown stays `None` until a usage
-    /// record supplies it.
-    fn fresh() -> Self {
-        Self {
-            source: TranscriptUsageSource::Fresh,
-            total_tokens: Some(0),
-            ..Self::default()
-        }
-    }
-}
-
 /// The 1M-token context window when the model id carries the `[1m]` beta marker
 /// (`claude-opus-4-8[1m]`), else `None` — a bare id is *unknown*, not 200k. The
 /// marker rides only the hook payload's `model` field (the transcript always
@@ -2214,30 +2147,53 @@ fn context_window_for(model: &str, prices: &PriceBook) -> Option<u64> {
 /// The wider retry's budget: every observed boundary-to-usage gap fits within 1 MiB.
 const COMPACTION_TAIL_BYTES: u64 = 1024 * 1024;
 
+#[derive(Clone, Copy)]
+enum TranscriptUsageScope<'a> {
+    Root,
+    SubagentExact(&'a str),
+    SubagentFile(Option<&'a str>),
+}
+
 /// Derive context-window usage from the tail of a Claude transcript JSONL.
-/// Claude never puts token counts in the hook payload — they live in the
-/// transcript — so this is the only place the context gauge can be sourced.
 /// Reads a bounded tail and takes the most recent assistant `message.usage`,
-/// or the newer `compact_boundary` record's post-compaction size.
-/// If neither is in the default tail, retry once with a 1 MiB budget.
-/// Best-effort: any IO or parse failure yields empty fields (enrichment, never
-/// correctness).
-fn usage_from_transcript(path: &Path) -> TranscriptUsage {
-    let Some(tail) = read_transcript_tail_with_status(path) else {
-        return TranscriptUsage::default();
-    };
-    let usage = usage_from_transcript_tail(&tail.text, None, tail.whole_file);
+/// or the newer `compact_boundary` record's post-compaction size, retrying once
+/// at 1 MiB if neither is in the default tail.
+fn usage_from_transcript(path: &Path, scope: TranscriptUsageScope<'_>) -> TranscriptUsage {
+    read_transcript_tail_with_status(path)
+        .map(|tail| usage_from_tail_or_retry(path, &tail, scope))
+        .unwrap_or_default()
+}
+
+fn usage_from_tail_or_retry(
+    path: &Path,
+    tail: &crate::agents::transcript_fs::TranscriptTail,
+    scope: TranscriptUsageScope<'_>,
+) -> TranscriptUsage {
+    let usage = usage_from_tail(&tail.text, scope, tail.whole_file);
     if tail.whole_file || !matches!(usage.source, TranscriptUsageSource::Unknown) {
         return usage;
     }
     read_transcript_tail_with_budget(path, COMPACTION_TAIL_BYTES)
-        .map(|tail| usage_from_transcript_tail(&tail.text, None, tail.whole_file))
+        .map(|tail| usage_from_tail(&tail.text, scope, tail.whole_file))
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 fn usage_from_transcript_tail(
     text: &str,
     agent_id: Option<&str>,
+    whole_file: bool,
+) -> TranscriptUsage {
+    let scope = agent_id.map_or(
+        TranscriptUsageScope::Root,
+        TranscriptUsageScope::SubagentExact,
+    );
+    usage_from_tail(text, scope, whole_file)
+}
+
+fn usage_from_tail(
+    text: &str,
+    scope: TranscriptUsageScope<'_>,
     whole_file: bool,
 ) -> TranscriptUsage {
     // Newest-first: the last assistant usage record wins. A truncated leading
@@ -2250,9 +2206,21 @@ fn usage_from_transcript_tail(
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if agent_id
-            .is_some_and(|agent_id| value.get("agentId").and_then(Value::as_str) != Some(agent_id))
-        {
+        let record_agent_id = value
+            .get("agentId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let in_scope = match scope {
+            TranscriptUsageScope::Root => {
+                value.get("isSidechain").and_then(Value::as_bool) != Some(true)
+                    && record_agent_id.is_none()
+            }
+            TranscriptUsageScope::SubagentExact(agent_id) => record_agent_id == Some(agent_id),
+            TranscriptUsageScope::SubagentFile(agent_id) => {
+                record_agent_id.is_none() || record_agent_id == agent_id
+            }
+        };
+        if !in_scope {
             continue;
         }
         // Every usage record older than a compaction boundary was measured
@@ -2275,7 +2243,9 @@ fn usage_from_transcript_tail(
         let fresh_input = field("input_tokens");
         let cache_read = field("cache_read_input_tokens");
         let cache_write = field("cache_creation_input_tokens");
-        let context_tokens = fresh_input + cache_read + cache_write;
+        let context_tokens = fresh_input
+            .saturating_add(cache_read)
+            .saturating_add(cache_write);
         let output = field("output_tokens");
         if context_tokens == 0 && output == 0 {
             continue;
@@ -2289,7 +2259,7 @@ fn usage_from_transcript_tail(
         // folded window, which carries the `[1m]`-marked model's bump.
         return TranscriptUsage {
             source: TranscriptUsageSource::Usage,
-            total_tokens: Some(context_tokens + output),
+            total_tokens: Some(context_tokens.saturating_add(output)),
             fresh_input_tokens: Some(fresh_input),
             cache_read_input_tokens: Some(cache_read),
             cache_write_input_tokens: Some(cache_write),
@@ -2302,7 +2272,11 @@ fn usage_from_transcript_tail(
         };
     }
     if whole_file {
-        TranscriptUsage::fresh()
+        TranscriptUsage {
+            source: TranscriptUsageSource::Fresh,
+            total_tokens: Some(0),
+            ..TranscriptUsage::default()
+        }
     } else {
         TranscriptUsage::default()
     }

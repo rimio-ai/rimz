@@ -1287,7 +1287,7 @@ fn queued_post_tool_use_reads_as_the_received_one() {
 #[test]
 fn queued_post_tool_use_reads_alike_under_readers_without_the_keep_rule() {
     let reads = |payload: &Value| {
-        let post: ClaudePostToolUse = decode_or_default(payload);
+        let post = payloads::ClaudePostToolUse::decode_raw(payload);
         let answers = post
             .tool_name
             .as_deref()
@@ -1389,4 +1389,111 @@ fn decode_hook_reads_account_key_from_passed_login_env() {
             .and_then(|obs| obs.account_key.as_deref()),
         Some(named_key.as_str())
     );
+}
+
+#[test]
+fn wrong_typed_hook_fields_and_hook_context_observation_contract() {
+    let out = |ev, p: Value| hook_output(&ClaudeAdapter, ev, &p);
+    let lc = |ev, p: Value| hook_lifecycle(&ClaudeAdapter, ev, &p);
+    let stop = lc(
+        "Stop",
+        json!({
+            "session_id": "s1", "effort": "high", "last_assistant_message": 123,
+            "background_tasks": [{"id": "t1", "type": "shell", "status": "running", "description": 42}, "bad", {"id": "t2", "type": "shell", "status": 99}],
+            "session_crons": [123]
+        }),
+    );
+    assert_eq!(stop.agent_id.as_deref(), Some("s1"));
+    assert!(matches!(
+        stop.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: true,
+            turn_id: None
+        }
+    ));
+    let Some(BackgroundShellReport::Snapshot { shells }) = &stop.background_shells else {
+        panic!("expected background shell snapshot");
+    };
+    assert_eq!(
+        shells.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["t1", "t2"]
+    );
+
+    for (p, model, origin) in [
+        (
+            json!({"session_id": "s1", "source": 42, "model": "claude-opus-4-8"}),
+            Some("claude-opus-4-8"),
+            None,
+        ),
+        (
+            json!({"session_id": "s1", "source": null}),
+            None,
+            Some(SessionOrigin::Fresh),
+        ),
+        (
+            json!({"session_id": "s1", "model": 123, "source": "fork"}),
+            None,
+            Some(SessionOrigin::Forked),
+        ),
+    ] {
+        let obs = lc("SessionStart", p);
+        assert_eq!(obs.agent_id.as_deref(), Some("s1"));
+        assert_eq!(obs.signal, LifecycleSignal::Registered);
+        assert_eq!((obs.launch.model.as_deref(), obs.origin), (model, origin));
+    }
+
+    let fail = out(
+        "StopFailure",
+        json!({"session_id": "s1", "error": "rate_limit", "last_assistant_message": 42}),
+    );
+    assert_eq!(
+        fail.turn_error().map(|e| e.class),
+        Some(TurnErrorClass::PausedRateLimit)
+    );
+    assert!(matches!(
+        fail.lifecycle().map(|o| &o.signal),
+        Some(LifecycleSignal::TurnEnded {
+            errored: true,
+            parked_on_background: false,
+            turn_id: None
+        })
+    ));
+    let compact = lc("PostCompact", json!({"session_id": "s1", "trigger": 42}));
+    assert!(matches!(
+        compact.signal,
+        LifecycleSignal::CompactionEnded {
+            auto: None,
+            failed: false,
+            echo: false
+        }
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    std::fs::write(&path, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n").unwrap();
+    let p = path.to_str().unwrap();
+    assert!(
+        out(
+            "SessionStart",
+            json!({"session_id": "s1", "model": "claude-opus-4-8", "transcript_path": p})
+        )
+        .observed_context()
+        .is_none()
+    );
+    let stop_obs = out(
+        "Stop",
+        json!({"session_id": "s1", "model": "claude-opus-4-8", "effort": {"level": "high"}, "transcript_path": p}),
+    );
+    let ctx = stop_obs
+        .observed_context()
+        .expect("effort populates statusline context");
+    assert_eq!(
+        (
+            ctx.context.effort.as_deref(),
+            ctx.context.model_id.as_deref()
+        ),
+        (Some("high"), None)
+    );
+    assert!(ctx.turn_error_observed);
 }

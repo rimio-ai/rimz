@@ -2,79 +2,72 @@
 //!
 //! Claude `exec`s its configured `subagentStatusLine` command to render each
 //! child row in the agent panel and pipes it `columns` plus a `tasks` array (see
-//! `docs/internals/adapter/claude-reference.md`). This module is a tolerant
-//! serde model of that blob and the projection onto one
-//! [`SubagentObservation`] per attributable task. Every field is optional,
-//! unknown keys ride along, and one malformed value drops only its own datum —
-//! enrichment is never correctness.
+//! `docs/externals/agent-adapter/claude-reference.md`). This module reads that
+//! blob field by field and projects one [`SubagentObservation`] per
+//! attributable task. Every field is optional, unknown keys ride along, and one
+//! malformed value drops only its own datum — enrichment is never correctness.
 
 use jiff::Timestamp;
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::agents::context::{SubagentContext, SubagentObservation};
 
-/// The payload Claude pipes on stdin: only the `tasks` array matters to RimZ
-/// (`columns` and the common hook fields are ignored). `#[serde(default)]` keeps
-/// a sparse or evolved payload parseable; the absence of `deny_unknown_fields`
-/// lets new keys ride along untouched.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub(crate) struct SubagentStatuslinePayload {
-    tasks: Vec<SubagentTask>,
+/// Project a `subagentStatusLine` JSON object into per-child observations.
+/// Non-object payloads, non-array `tasks`, non-object rows, and id-less rows
+/// drop without disturbing healthy siblings.
+pub(super) fn observe_payload(payload: &Value, observed_at: Timestamp) -> Vec<SubagentObservation> {
+    payload
+        .as_object()
+        .and_then(|fields| fields.get("tasks"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|task| {
+            observe_entry(
+                task,
+                "agentType",
+                |entry| {
+                    entry
+                        .get("effort")
+                        .and_then(Value::as_str)
+                        .filter(|effort| !effort.is_empty())
+                        .map(str::to_owned)
+                },
+                observed_at,
+            )
+        })
+        .collect()
 }
 
-/// One child row. `type`, `name`, `status`, `label`, `cwd`, and `tokenSamples` are
-/// carried by the upstream payload but RimZ ignores them; `agentType`, `model`,
-/// `effort`, `description`, and `startTime` are painted.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct SubagentTask {
-    /// The task id, equal to the child's `agent_id` — the key its sidecar files
-    /// under. A task with no id can't be attributed to a row, so it's dropped.
-    id: Option<String>,
-    /// The agent's type label (`Explore`, `review`, …). Folds onto
-    /// `AgentState.task` when the lifecycle hook never provided one — common
-    /// for fork agents that carry no `agent_type` in `SubagentStart`.
-    #[serde(rename = "agentType")]
-    agent_type: Option<String>,
-    /// Model and reasoning effort for the running task.
-    model: Option<String>,
-    effort: Option<String>,
-    /// What the parent asked the child to do.
-    description: Option<String>,
-    /// `startTime`. The unit is unpinned upstream, so it is held as a raw value
-    /// and parsed tolerantly (RFC 3339 string, or an epoch number/string in
-    /// seconds or milliseconds).
-    #[serde(rename = "startTime")]
-    start_time: Option<Value>,
-}
-
-impl SubagentStatuslinePayload {
-    /// Project each task carrying an `id` into a per-child observation.
-    /// `observed_at` is stamped by the caller so the parser stays pure and
-    /// deterministic in tests.
-    pub(crate) fn into_observations(self, observed_at: Timestamp) -> Vec<SubagentObservation> {
-        self.tasks
-            .into_iter()
-            .filter_map(|task| {
-                let agent_id = task.id.filter(|id| !id.is_empty())?;
-                Some(SubagentObservation {
-                    agent_id,
-                    context: SubagentContext {
-                        usage: None,
-                        agent_type: task.agent_type.filter(|t| !t.is_empty()),
-                        model: task.model.filter(|model| !model.is_empty()),
-                        effort: task.effort.filter(|effort| !effort.is_empty()),
-                        description: task.description.filter(|d| !d.is_empty()),
-                        cost_usd: None,
-                        started_at: task.start_time.as_ref().and_then(value_as_timestamp),
-                        observed_at,
-                    },
-                })
-            })
-            .collect()
-    }
+/// Project one subagent row from either `subagentStatusLine` (`agentType`) or
+/// the RimZ mod's `$.agent.list()` (`type`), reading each field independently so
+/// one unexpected shape drops only its own datum.
+pub(super) fn observe_entry(
+    entry: &Value,
+    agent_type_key: &str,
+    effort: impl FnOnce(&Value) -> Option<String>,
+    observed_at: Timestamp,
+) -> Option<SubagentObservation> {
+    let text = |field: &str| {
+        entry
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    Some(SubagentObservation {
+        agent_id: text("id")?,
+        context: SubagentContext {
+            usage: None,
+            agent_type: text(agent_type_key),
+            model: text("model"),
+            effort: effort(entry),
+            description: text("description"),
+            cost_usd: None,
+            started_at: entry.get("startTime").and_then(value_as_timestamp),
+            observed_at,
+        },
+    })
 }
 
 /// `startTime` as a `Timestamp`, tolerating the unit drift the upstream doc
@@ -101,8 +94,8 @@ pub(super) fn value_as_timestamp(value: &Value) -> Option<Timestamp> {
 /// any plausible seconds epoch (~1.7e9) and well below the same instant in
 /// milliseconds (~1.7e12), so the two never alias.
 fn epoch_to_timestamp(value: i64) -> Option<Timestamp> {
-    const EPOCH_MS_THRESHOLD: i64 = 100_000_000_000;
-    if value.abs() >= EPOCH_MS_THRESHOLD {
+    const EPOCH_MS_THRESHOLD: u64 = 100_000_000_000;
+    if value.unsigned_abs() >= EPOCH_MS_THRESHOLD {
         Timestamp::from_millisecond(value).ok()
     } else {
         Timestamp::from_second(value).ok()
@@ -115,8 +108,7 @@ mod tests {
     use serde_json::json;
 
     fn observe(value: serde_json::Value) -> Vec<SubagentObservation> {
-        let payload: SubagentStatuslinePayload = serde_json::from_value(value).unwrap();
-        payload.into_observations(Timestamp::from_second(1_700_000_100).unwrap())
+        observe_payload(&value, Timestamp::from_second(1_700_000_100).unwrap())
     }
 
     #[test]
@@ -181,17 +173,30 @@ mod tests {
         assert_eq!(obs[0].context.agent_type, None);
 
         let obs = observe(json!({
-            "tasks": [{
-                "id": "c",
-                "description": "still here",
-                "startTime": "not-a-date",
-                "tokenSamples": [1, 2]
-            }]
+            "tasks": [
+                "bad",
+                { "id": 7, "agentType": "Explore" },
+                { "id": "c", "description": "still here", "model": 123, "effort": "high", "startTime": i64::MIN, "tokenSamples": [1, 2] },
+                { "id": "c2", "model": "claude-haiku-4-5" }
+            ]
         }));
-        assert_eq!(obs.len(), 1);
-        assert_eq!(obs[0].context.description.as_deref(), Some("still here"));
-        assert_eq!(obs[0].context.started_at, None);
-        assert_eq!(obs[0].context.usage, None);
+        assert_eq!(obs.len(), 2);
+        assert_eq!(
+            (
+                obs[0].context.description.as_deref(),
+                obs[0].context.model.as_deref(),
+                obs[0].context.effort.as_deref(),
+                obs[0].context.started_at,
+                obs[0].context.usage.as_ref(),
+            ),
+            (Some("still here"), None, Some("high"), None, None)
+        );
+        assert_eq!(
+            (obs[1].agent_id.as_str(), obs[1].context.model.as_deref()),
+            ("c2", Some("claude-haiku-4-5"))
+        );
+        assert_eq!(value_as_timestamp(&json!("not-a-date")), None);
+        assert_eq!(value_as_timestamp(&json!(i64::MIN)), None);
     }
 
     #[test]

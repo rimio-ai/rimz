@@ -1,70 +1,154 @@
 //! Typed input structs for the Claude Code hook protocol.
 //!
-//! Structs contain only fields RimZ consumes. All use `#[serde(default)]` so
-//! sparse or out-of-spec payloads deserialize cleanly; `parse_*` functions are
-//! the adapter entry points.
+//! Structs contain only fields RimZ consumes. Each `decode` reads field by
+//! field with exact JSON types so one wrong-typed field never resets sibling
+//! fields.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agents::hook_types::{BackgroundTask, CompactTrigger, HookEventCommon, SessionSource};
-use crate::agents::payload::{decode_or_default, keep_read_tool_response};
+use crate::agents::payload::keep_read_tool_response;
 
-// ── Common ─────────────────────────────────────────────────────────────────
+fn str_field(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
 
-/// Reasoning-effort marker (`effort: { "level": … }`). Claude carries it on the
-/// tool-use-context events (`PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`)
-/// when the model supports the parameter, so it rides the common fields.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+fn non_null_field(value: &Value, key: &str) -> Option<Value> {
+    value.get(key).filter(|value| !value.is_null()).cloned()
+}
+
+/// Reasoning-effort marker (`effort: { "level": … }`).
+#[derive(Debug, Clone, Default)]
 pub struct HookEffort {
     pub level: Option<String>,
 }
 
-/// Claude-specific common fields. Wraps the universal [`HookEventCommon`] and
-/// adds the model id (with optional `[1m]` marker), the reasoning-effort
-/// object, and subagent identity (`agent_id` / `agent_type` are present only
-/// inside a subagent or under `--agent`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+/// Claude-specific common fields: universal [`HookEventCommon`], model id (with
+/// optional `[1m]` marker), reasoning effort, and subagent identity.
+#[derive(Debug, Clone, Default)]
 pub struct ClaudeCommon {
-    #[serde(flatten)]
     pub common: HookEventCommon,
     pub model: Option<String>,
     pub agent_id: Option<String>,
     pub agent_type: Option<String>,
-    /// Reasoning effort (`effort.level`); present on tool-use-context events when
-    /// the model supports the parameter, absent otherwise.
     pub effort: Option<HookEffort>,
 }
 
-// ── Per-event input structs ────────────────────────────────────────────────
+impl ClaudeCommon {
+    pub(super) fn decode(payload: &Value) -> Self {
+        Self {
+            common: HookEventCommon {
+                session_id: str_field(payload, "session_id"),
+            },
+            model: str_field(payload, "model"),
+            agent_id: str_field(payload, "agent_id"),
+            agent_type: str_field(payload, "agent_type"),
+            effort: payload
+                .get("effort")
+                .filter(|value| value.is_object())
+                .map(|effort| HookEffort {
+                    level: str_field(effort, "level"),
+                }),
+        }
+    }
+}
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClaudeSessionStart {
-    #[serde(flatten)]
     pub common: ClaudeCommon,
     pub source: SessionSource,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ClaudeUserPromptSubmit {
-    pub prompt: Option<String>,
+impl ClaudeSessionStart {
+    pub(super) fn decode(payload: &Value) -> Self {
+        let source = match payload.get("source") {
+            None | Some(Value::Null) => SessionSource::Startup,
+            Some(value @ Value::String(_)) => {
+                SessionSource::deserialize(value).unwrap_or(SessionSource::Unknown)
+            }
+            Some(_) => SessionSource::Unknown,
+        };
+        Self {
+            common: ClaudeCommon::decode(payload),
+            source,
+        }
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ClaudePreToolUse {
-    pub tool_name: Option<String>,
-    pub tool_input: Option<Value>,
+/// The one typed payload a Claude hook carries, parsed once per event.
+pub(super) enum ClaudeHook {
+    SessionStart(ClaudeSessionStart),
+    UserPromptSubmit {
+        prompt: Option<String>,
+    },
+    SubagentStart(ClaudeCommon),
+    SubagentStop {
+        common: ClaudeCommon,
+        agent_transcript_path: Option<String>,
+    },
+    Stop(ClaudeStop),
+    StopFailure {
+        error: Option<String>,
+        last_assistant_message: Option<String>,
+    },
+    PreToolUse {
+        tool_name: Option<String>,
+        tool_input: Option<Value>,
+    },
+    PostToolUse(ClaudePostToolUse),
+    PermissionRequest {
+        tool_name: Option<String>,
+    },
+    PreCompact,
+    PostCompact(ClaudePostCompact),
+    SessionEnd,
+    Other,
+}
+
+impl ClaudeHook {
+    pub(super) fn parse(event_name: &str, payload: &Value) -> Self {
+        match event_name {
+            "SessionStart" => Self::SessionStart(ClaudeSessionStart::decode(payload)),
+            "UserPromptSubmit" => Self::UserPromptSubmit {
+                prompt: str_field(payload, "prompt"),
+            },
+            "SubagentStart" => Self::SubagentStart(ClaudeCommon::decode(payload)),
+            "SubagentStop" => Self::SubagentStop {
+                common: ClaudeCommon::decode(payload),
+                agent_transcript_path: str_field(payload, "agent_transcript_path"),
+            },
+            "Stop" => Self::Stop(ClaudeStop::decode(payload)),
+            "StopFailure" => Self::StopFailure {
+                error: str_field(payload, "error"),
+                last_assistant_message: str_field(payload, "last_assistant_message"),
+            },
+            "PreToolUse" => Self::PreToolUse {
+                tool_name: str_field(payload, "tool_name"),
+                tool_input: non_null_field(payload, "tool_input"),
+            },
+            "PostToolUse" => Self::PostToolUse(ClaudePostToolUse::decode(payload)),
+            "PermissionRequest" => Self::PermissionRequest {
+                tool_name: str_field(payload, "tool_name"),
+            },
+            "PreCompact" => Self::PreCompact,
+            "PostCompact" => Self::PostCompact(ClaudePostCompact::decode(payload)),
+            "SessionEnd" => Self::SessionEnd,
+            _ => Self::Other,
+        }
+    }
+
+    pub(super) fn subagent_common(&self) -> Option<&ClaudeCommon> {
+        match self {
+            Self::SubagentStart(common) | Self::SubagentStop { common, .. } => Some(common),
+            _ => None,
+        }
+    }
 }
 
 /// Silent lifecycle event. `tool_response` holds what [`read_tool_response`]
 /// keeps of the tool's output.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClaudePostToolUse {
     pub tool_name: Option<String>,
     pub tool_input: Option<Value>,
@@ -72,8 +156,16 @@ pub struct ClaudePostToolUse {
 }
 
 impl ClaudePostToolUse {
+    pub(super) fn decode_raw(payload: &Value) -> Self {
+        Self {
+            tool_name: str_field(payload, "tool_name"),
+            tool_input: non_null_field(payload, "tool_input"),
+            tool_response: non_null_field(payload, "tool_response"),
+        }
+    }
+
     pub(super) fn decode(payload: &Value) -> Self {
-        let mut hook: Self = decode_or_default(payload);
+        let mut hook = Self::decode_raw(payload);
         keep_read_tool_response(
             hook.tool_name.as_deref(),
             &mut hook.tool_response,
@@ -83,10 +175,9 @@ impl ClaudePostToolUse {
     }
 }
 
-/// What RimZ reads of a Claude `PostToolUse` response, the keep rule both the
-/// feed and the decode apply: `AskUserQuestion` answers whole, a `Bash`
-/// launch's `backgroundTaskId`, and for every other tool only that a response
-/// is present (the `ExitPlanMode` approval), which the empty object keeps.
+/// What RimZ reads of a Claude `PostToolUse` response: `AskUserQuestion`
+/// answers whole, a `Bash` launch's `backgroundTaskId`, and for every other
+/// tool only that a response is present (`{}`).
 pub(super) fn read_tool_response(tool_name: &str, response: &Value) -> Option<Value> {
     match tool_name {
         "AskUserQuestion" => None,
@@ -99,73 +190,62 @@ pub(super) fn read_tool_response(tool_name: &str, response: &Value) -> Option<Va
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClaudeStop {
-    #[serde(flatten)]
     pub common: ClaudeCommon,
-    /// In-flight background tasks (Claude Code v2.1.145+). An empty or
-    /// absent list means a genuine turn end; any in-flight entry means the
-    /// main thread has parked and will reawaken. Absent on older builds, which
-    /// report no task list at all.
+    /// In-flight background tasks (Claude Code v2.1.145+). Any pending task
+    /// means the main thread parked and will reawaken; `None` when absent on
+    /// older builds, which report no task list at all and end the turn.
     pub background_tasks: Option<Vec<BackgroundTask>>,
-    /// Session-scoped scheduled wakeups (Claude Code v2.1.145+). Any entry
-    /// means this Stop is a park: Claude submits its prompt when due.
-    pub session_crons: Vec<SessionCron>,
-    /// Final assistant text, available without racing the transcript writer.
-    pub last_assistant_message: Option<String>,
+    /// Whether `session_crons` (Claude Code v2.1.145+) carries any scheduled
+    /// wakeup entry, making this `Stop` a park until Claude submits its prompt.
+    pub has_session_crons: bool,
 }
 
-/// One scheduled wakeup in a Claude `Stop.session_crons` array.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct SessionCron {
-    pub id: Option<String>,
-    pub schedule: Option<String>,
-    pub prompt: Option<String>,
+impl ClaudeStop {
+    pub(super) fn decode(payload: &Value) -> Self {
+        let background_tasks = payload
+            .get("background_tasks")
+            .and_then(Value::as_array)
+            .map(|tasks| {
+                tasks
+                    .iter()
+                    .filter(|task| task.is_object())
+                    .map(|task| BackgroundTask {
+                        id: str_field(task, "id"),
+                        kind: str_field(task, "type"),
+                        status: str_field(task, "status"),
+                        description: str_field(task, "description"),
+                        command: str_field(task, "command"),
+                    })
+                    .collect()
+            });
+        let has_session_crons = payload
+            .get("session_crons")
+            .and_then(Value::as_array)
+            .is_some_and(|crons| !crons.is_empty());
+        Self {
+            common: ClaudeCommon::decode(payload),
+            background_tasks,
+            has_session_crons,
+        }
+    }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ClaudeStopFailure {
-    pub error: Option<String>,
-    pub last_assistant_message: Option<String>,
-}
-
-/// `agent_id` and `agent_type` are carried in [`ClaudeCommon`].
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ClaudeSubagentStart {
-    #[serde(flatten)]
-    pub common: ClaudeCommon,
-}
-
-/// `agent_transcript_path` names the *child's* own transcript. The sibling
-/// `transcript_path` on the same payload is the parent's, so a child's tokens
-/// and model must be read from this field or not at all.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ClaudeSubagentStop {
-    #[serde(flatten)]
-    pub common: ClaudeCommon,
-    pub agent_transcript_path: Option<String>,
-}
-
-/// Fires after context compaction completes. The `trigger` shape mirrors
-/// `PreCompact` and decides whether the row resumes running or rests idle.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClaudePostCompact {
     pub trigger: CompactTrigger,
 }
 
-/// Blocking ask event. `tool_name` and `tool_input` are available in
-/// `classify_hook` for naming the waiting kind; they don't affect the decision
-/// shape (which is `behavior: allow|deny`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ClaudePermissionRequest {
-    pub tool_name: Option<String>,
+impl ClaudePostCompact {
+    pub(super) fn decode(payload: &Value) -> Self {
+        Self {
+            trigger: payload
+                .get("trigger")
+                .and_then(|value| CompactTrigger::deserialize(value).ok())
+                .unwrap_or(CompactTrigger::Unknown),
+        }
+    }
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -176,14 +256,13 @@ mod tests {
 
     use super::*;
     use crate::agents::hook_types::{CompactTrigger, SessionSource};
-    use crate::agents::payload::decode_or_default;
 
     /// The parse layer's job beyond serde field-mapping: flatten nested common
     /// fields to depth, fall back on unknown enum variants, tolerate future keys
     /// and sparse payloads, and carry typed vecs / trigger enums.
     #[test]
     fn parse_helpers_flatten_default_and_tolerate_drift() {
-        let session = decode_or_default::<ClaudeSessionStart>(&json!({
+        let session = ClaudeSessionStart::decode(&json!({
             "session_id": "sess-1",
             "model": "claude-opus-4-8",
             "source": "startup",
@@ -194,16 +273,16 @@ mod tests {
         assert_eq!(session.source, SessionSource::Startup);
         // An unknown source variant falls back rather than failing the parse.
         assert_eq!(
-            decode_or_default::<ClaudeSessionStart>(&json!({"source": "brand_new_source"})).source,
+            ClaudeSessionStart::decode(&json!({"source": "brand_new_source"})).source,
             SessionSource::Unknown
         );
 
-        let sparse = decode_or_default::<ClaudeStop>(&json!({}));
+        let sparse = ClaudeStop::decode(&json!({}));
         assert!(sparse.background_tasks.is_none());
-        assert!(sparse.session_crons.is_empty());
+        assert!(!sparse.has_session_crons);
         assert_eq!(sparse.common.common.session_id, None);
 
-        let stop = decode_or_default::<ClaudeStop>(&json!({
+        let stop = ClaudeStop::decode(&json!({
             "background_tasks": [
                 {"id": "t1", "status": "running", "description": "linting"},
                 {"id": "t2", "status": "completed", "description": "done"}
@@ -215,7 +294,7 @@ mod tests {
         }));
         let tasks = stop.background_tasks.as_deref().unwrap_or_default();
         assert_eq!(tasks.len(), 2);
-        assert_eq!(stop.session_crons.len(), 1);
+        assert!(stop.has_session_crons);
         assert_eq!(tasks[0].description.as_deref(), Some("linting"));
         assert_eq!(
             stop.common.effort.and_then(|e| e.level).as_deref(),
@@ -223,7 +302,7 @@ mod tests {
         );
 
         assert_eq!(
-            decode_or_default::<ClaudePostCompact>(&json!({"trigger": "manual"})).trigger,
+            ClaudePostCompact::decode(&json!({"trigger": "manual"})).trigger,
             CompactTrigger::Manual
         );
     }

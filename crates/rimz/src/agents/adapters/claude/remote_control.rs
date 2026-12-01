@@ -103,6 +103,8 @@ pub(crate) fn settings_path(login_env: &BTreeMap<String, String>) -> PathBuf {
 }
 
 pub(crate) fn rc_settings_from(root: &Map<String, Value>) -> ClaudeRcSettings {
+    let env = root.get("env").and_then(Value::as_object);
+    let env_set = |key| env.is_some_and(|env| env.get(key).is_some_and(setting_value_present));
     ClaudeRcSettings {
         disable_remote_control: root
             .get("disableRemoteControl")
@@ -113,33 +115,10 @@ pub(crate) fn rc_settings_from(root: &Map<String, Value>) -> ClaudeRcSettings {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         api_key_helper: root.get("apiKeyHelper").is_some_and(setting_value_present),
-        env_auth_conflict: root
-            .get("env")
-            .and_then(Value::as_object)
-            .is_some_and(|env| {
-                env.get(ANTHROPIC_API_KEY)
-                    .is_some_and(setting_value_present)
-                    || env
-                        .get(ANTHROPIC_AUTH_TOKEN)
-                        .is_some_and(setting_value_present)
-            }),
-        oauth_token_env: root
-            .get("env")
-            .and_then(Value::as_object)
-            .is_some_and(|env| {
-                env.get(CLAUDE_CODE_OAUTH_TOKEN)
-                    .is_some_and(setting_value_present)
-            }),
-        env_endpoint_conflict: root
-            .get("env")
-            .and_then(Value::as_object)
-            .is_some_and(endpoint_conflict_in),
-        env_traffic_switch: root.get("env").and_then(Value::as_object).and_then(|env| {
-            TRAFFIC_SWITCHES
-                .iter()
-                .copied()
-                .find(|key| env.get(*key).is_some_and(setting_value_present))
-        }),
+        env_auth_conflict: env_set(ANTHROPIC_API_KEY) || env_set(ANTHROPIC_AUTH_TOKEN),
+        oauth_token_env: env_set(CLAUDE_CODE_OAUTH_TOKEN),
+        env_endpoint_conflict: env.is_some_and(endpoint_conflict_in),
+        env_traffic_switch: TRAFFIC_SWITCHES.into_iter().find(|key| env_set(key)),
     }
 }
 
@@ -620,12 +599,9 @@ pub fn ensure_consent(enabled: bool, login_env: &BTreeMap<String, String>) {
 
 /// Build the exact workspace-scoped foreground host command.
 pub fn host_argv() -> Vec<String> {
-    vec![
-        "claude".to_owned(),
-        "remote-control".to_owned(),
-        "--spawn".to_owned(),
-        "worktree".to_owned(),
-    ]
+    ["claude", "remote-control", "--spawn", "worktree"]
+        .map(str::to_owned)
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]

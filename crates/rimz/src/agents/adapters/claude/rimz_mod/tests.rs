@@ -614,3 +614,43 @@ fn write_touches_only_files_that_differ() {
         "a mod file that cannot be read is stale"
     );
 }
+
+#[test]
+fn extreme_token_counts_saturate_in_step_and_tail_readings() {
+    let expected = Some(AgentCurrentUsage {
+        input_tokens: Some(u64::MAX),
+        output_tokens: Some(1),
+        cache_creation_input_tokens: Some(1),
+        cache_read_input_tokens: Some(1),
+    });
+    let usage = json!({"input_tokens": u64::MAX, "output_tokens": 1, "cache_creation_input_tokens": 1, "cache_read_input_tokens": 1});
+    let mut step = usage.clone();
+    step["model"] = json!("claude-opus-5-5");
+    let step_tokens = observe(
+        &json!({"v": MOD_VERSION, "event": "turn.step", "session_id": "s", "usage": probe_usage(), "step": step}),
+        at(),
+    )
+    .unwrap()
+    .context
+    .tokens
+    .unwrap();
+    assert_eq!(
+        (
+            step_tokens.current_context_tokens,
+            step_tokens.current_usage
+        ),
+        (Some(u64::MAX), expected.clone())
+    );
+
+    let tail_line =
+        json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": usage}})
+            .to_string();
+    let (tail_report, _, _) = scan(
+        envelope(
+            "tool.call",
+            json!({"usage": {"context": {"tokens": u64::MAX, "window": 1_000_000}}}),
+        ),
+        &[Some(&tail_line)],
+    );
+    assert_eq!(tail_report.context.tokens.unwrap().current_usage, expected);
+}

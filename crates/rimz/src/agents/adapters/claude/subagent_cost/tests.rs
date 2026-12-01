@@ -546,3 +546,31 @@ fn child_id_cannot_escape_the_subagents_directory() {
         .is_none()
     );
 }
+
+#[test]
+fn invalid_schema_entries_are_skipped_and_extreme_cache_writes_saturate() {
+    let (_dir, parent, child) = session();
+    write_lines(
+        &child,
+        &[
+            r#"{"type":"assistant","agentId":"child-1","version":"not-semver","requestId":"r1","message":{"id":"m1","model":"model-a","usage":{"input_tokens":100}}}"#.to_owned(),
+            r#"{"type":"assistant","agentId":"child-1","sessionId":"","requestId":"r2","message":{"id":"m2","model":"model-a","usage":{"input_tokens":100}}}"#.to_owned(),
+            line("", "r3", "model-a", json!({"input_tokens": 100})),
+            line("m4", "", "model-a", json!({"input_tokens": 100})),
+            line("m-ok", "r-ok", "model-a", json!({"input_tokens": 2})),
+        ],
+    );
+    assert_eq!(advance(&parent, None).display_cost(), Some(2.0));
+
+    write_lines(
+        &child,
+        &[line(
+            "m-max",
+            "r-max",
+            "model-a",
+            json!({"input_tokens": 0, "cache_creation": {"ephemeral_5m_input_tokens": u64::MAX, "ephemeral_1h_input_tokens": 1}}),
+        )],
+    );
+    let saturated = advance(&parent, None);
+    assert!(!saturated.unpriced && saturated.display_cost().is_some_and(f64::is_finite));
+}

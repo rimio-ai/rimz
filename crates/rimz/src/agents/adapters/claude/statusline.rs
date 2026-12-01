@@ -2,14 +2,15 @@
 //!
 //! Claude `exec`s its configured `statusLine` command on every render and pipes
 //! a rich JSON blob to its stdin (see `docs/internals/agents/adapter_claude.md`). This module
-//! is a tolerant serde model of that blob plus the projection onto the
-//! agent-agnostic [`AgentContext`]. Every field is optional and unknown keys
-//! are ignored, so a newer Claude that adds or drops a field still parses —
-//! enrichment is never correctness.
+//! reads that blob field by field and projects it onto the agent-agnostic
+//! [`AgentContext`]. Every field is optional and unknown keys are ignored, so a
+//! newer Claude that adds or drops a field still parses — enrichment is never
+//! correctness.
 
 use jiff::Timestamp;
+#[cfg(test)]
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::agents::context::{
     AgentContext, AgentCost, AgentCurrentUsage, AgentPullRequest, AgentRateLimits, AgentTokenUsage,
@@ -21,115 +22,41 @@ use crate::agents::{
     transcript::{TranscriptMessage, TranscriptRole},
 };
 
-/// The statusline payload Claude pipes on stdin. Only the fields RimZ projects
-/// are modelled; `#[serde(default)]` on every level keeps a sparse or
-/// evolved payload parseable, and the absence of `deny_unknown_fields` lets new
-/// keys ride along untouched.
+#[cfg(test)]
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub(crate) struct StatuslinePayload {
-    pub session_id: Option<String>,
-    /// User-set session name (`--name` / `/rename`); absent until named.
-    session_name: Option<String>,
-    model: ModelField,
-    cost: CostField,
-    context_window: ContextWindowField,
-    exceeds_200k_tokens: Option<bool>,
-    effort: EffortField,
-    fast_mode: Option<bool>,
-    thinking: ThinkingField,
-    rate_limits: RateLimitsField,
-    vim: VimField,
-    version: Option<String>,
-    output_style: OutputStyleField,
-    pr: PrField,
+pub(crate) struct StatuslinePayload(Map<String, Value>);
+
+fn map_obj<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
+    map.get(key).and_then(Value::as_object)
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ModelField {
-    id: Option<String>,
-    display_name: Option<String>,
+fn map_str(map: &Map<String, Value>, key: &str) -> Option<String> {
+    map.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct CostField {
-    total_cost_usd: Option<f64>,
-    total_duration_ms: Option<u64>,
-    total_api_duration_ms: Option<u64>,
-    total_lines_added: Option<u64>,
-    total_lines_removed: Option<u64>,
+fn map_bool(map: &Map<String, Value>, key: &str) -> Option<bool> {
+    map.get(key).and_then(Value::as_bool)
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ContextWindowField {
-    context_window_size: Option<u64>,
-    used_percentage: Option<f64>,
-    remaining_percentage: Option<f64>,
-    /// Older Claude reports null before the first API call and right after
-    /// `/compact`; newer Claude reports the same state as explicit zeros.
-    /// Both shapes project to `None`.
-    current_usage: Option<AgentCurrentUsage>,
+fn map_u64(map: &Map<String, Value>, key: &str) -> Option<u64> {
+    map.get(key).and_then(Value::as_u64)
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct EffortField {
-    level: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ThinkingField {
-    enabled: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct RateLimitsField {
-    five_hour: Option<RateWindowField>,
-    seven_day: Option<RateWindowField>,
-    spend_limit: Option<RateWindowField>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct RateWindowField {
-    used_percentage: Option<f64>,
-    /// Unix epoch seconds in Claude's schema.
-    resets_at: Option<i64>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct VimField {
-    mode: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct OutputStyleField {
-    name: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct PrField {
-    number: Option<u64>,
-    url: Option<String>,
-    review_state: Option<String>,
+fn map_f64(map: &Map<String, Value>, key: &str) -> Option<f64> {
+    map.get(key).and_then(Value::as_f64)
 }
 
 fn non_empty<T: Default + PartialEq>(value: T) -> Option<T> {
     (value != T::default()).then_some(value)
 }
 
-fn parse_rate_window(field: Option<RateWindowField>, kind: &str) -> Option<RateLimitWindow> {
-    let field = field?;
-    let resets_at = field.resets_at.and_then(|s| Timestamp::from_second(s).ok());
-    rate_window(kind, field.used_percentage, resets_at)
+fn parse_rate_window(limits: &Map<String, Value>, kind: &str) -> Option<RateLimitWindow> {
+    let window = map_obj(limits, kind)?;
+    let resets_at = window
+        .get("resets_at")
+        .and_then(Value::as_i64)
+        .and_then(|secs| Timestamp::from_second(secs).ok());
+    rate_window(kind, map_f64(window, "used_percentage"), resets_at)
 }
 
 /// One of Claude's rate windows by its kind name (`five_hour`, `seven_day`,
@@ -163,10 +90,6 @@ pub(super) fn rate_window(
         duration_mins: None,
         ..window
     })
-}
-
-fn current_usage(field: Option<AgentCurrentUsage>) -> Option<AgentCurrentUsage> {
-    field.filter(|usage| !usage.is_zero())
 }
 
 /// Classify one Claude API-error turn from its structured fields and label, as
@@ -204,6 +127,7 @@ pub(super) fn api_error_verdict(
     }
 }
 
+#[derive(Clone)]
 pub(super) enum RestingTurnOutcome {
     Interrupted(Timestamp),
     Died(AgentTurnError),
@@ -215,21 +139,7 @@ enum TranscriptScope<'a> {
     Subagent(&'a str),
 }
 
-/// Detect a turn that died on a provider API error from the transcript tail.
-/// Claude aborts such a turn by writing an `assistant` entry flagged
-/// `isApiErrorMessage: true` (followed by a `system` / `turn_duration` record).
-/// Current Claude also fires `StopFailure`; the tail is the backstop for older
-/// builds and late-installed hooks, and every statusline push re-derives the
-/// marker from it, so both paths share [`api_error_verdict`].
-///
-/// Scanning the bounded tail newest-first, the first conversation-bearing
-/// entry — `type` of `assistant`/`user`, not a sidechain, carrying a parseable
-/// `timestamp` — decides: flagged means the turn died at that instant; a
-/// `user` tool result flagged `toolDenialEndsTurn` means an auto-mode refusal
-/// ended it (see [`turn_ending_denial`]); anything else means the newest turn
-/// is alive or recovered, so `None`.
-/// Non-conversation records (`system`, `file-history-snapshot`, `summary`),
-/// sidechain replay, and unparseable lines are passed over, never decisive.
+#[cfg(test)]
 pub(crate) fn detect_turn_error(tail: &str) -> Option<AgentTurnError> {
     match detect_resting_turn_outcome(tail, TranscriptScope::Root) {
         Some(RestingTurnOutcome::Died(error)) => Some(error),
@@ -241,6 +151,7 @@ pub(crate) fn detect_turn_error(tail: &str) -> Option<AgentTurnError> {
 /// tail. Esc writes a `user` entry beginning with `[Request interrupted by
 /// user` for both ordinary and tool-use interruptions. The entry's timestamp
 /// anchors the same self-clear guard the display projection uses for Codex.
+#[cfg(test)]
 pub(crate) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
     match detect_resting_turn_outcome(tail, TranscriptScope::Root) {
         Some(RestingTurnOutcome::Interrupted(at)) => Some(at),
@@ -248,8 +159,18 @@ pub(crate) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
     }
 }
 
-/// The root transcript's resting-turn outcome: an interruption, or a turn
-/// that died ([`detect_turn_error`]), whichever the newest entry decides.
+/// The root transcript's resting-turn outcome from its bounded tail.
+///
+/// Scanning newest-first, the first conversation-bearing entry — `type` of
+/// `assistant`/`user`, not a sidechain, carrying a parseable `timestamp` —
+/// decides: an `assistant` entry flagged `isApiErrorMessage: true` means the
+/// turn died on an API error (sharing [`api_error_verdict`] with `StopFailure`);
+/// a `user` entry beginning with `[Request interrupted by user` means Esc
+/// interrupted it; a `user` tool result flagged `toolDenialEndsTurn` means an
+/// auto-mode refusal ended it (see [`turn_ending_denial`]); anything else means
+/// the newest turn is alive or recovered (`None`). Non-conversation records
+/// (`system`, `file-history-snapshot`, `summary`), sidechain replay, and
+/// unparseable lines are passed over.
 pub(super) fn detect_resting_turn(tail: &str) -> Option<RestingTurnOutcome> {
     detect_resting_turn_outcome(tail, TranscriptScope::Root)
 }
@@ -265,17 +186,7 @@ pub(super) fn tool_result_recorded(tail: &str, tool_use_id: &str) -> bool {
         .filter_map(conversation_entry)
         .any(|entry| {
             entry.get("type").and_then(Value::as_str) == Some("user")
-                && entry
-                    .get("message")
-                    .and_then(|message| message.get("content"))
-                    .and_then(Value::as_array)
-                    .is_some_and(|blocks| {
-                        blocks.iter().any(|block| {
-                            block.get("type").and_then(Value::as_str) == Some("tool_result")
-                                && block.get("tool_use_id").and_then(Value::as_str)
-                                    == Some(tool_use_id)
-                        })
-                    })
+                && has_tool_result(&entry, Some(tool_use_id))
         })
 }
 
@@ -384,18 +295,13 @@ fn turn_ending_denial(
         .map(|(entry, _)| entry)
         .take_while(denial_ends_turn)
         .collect();
-    let decision = |entry: &Value, field: &str| {
-        entry
-            .get("permissionDecision")
-            .and_then(|decision| decision.get(field))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
+    fn decision<'a>(entry: &'a Value, field: &str) -> Option<&'a str> {
+        entry.get("permissionDecision")?.get(field)?.as_str()
+    }
     let run = || std::iter::once(newest).chain(&older);
-    let outage =
-        run().find(|entry| decision(entry, "reasonCode").as_deref() == Some(NO_VERDICT_REASON));
-    let refusal = outage
-        .or_else(|| run().rfind(|entry| decision(entry, "decision").as_deref() == Some("reject")));
+    let outage = run().find(|entry| decision(entry, "reasonCode") == Some(NO_VERDICT_REASON));
+    let refusal =
+        outage.or_else(|| run().rfind(|entry| decision(entry, "decision") == Some("reject")));
     let verdict = if outage.is_some() {
         TurnErrorClass::PausedOverloaded
     } else {
@@ -417,7 +323,11 @@ fn tool_result_label(entry: &Value) -> Option<String> {
         .as_array()?
         .iter()
         .find(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))?;
-    let text = match result.get("content")? {
+    first_text_label(result.get("content")?)
+}
+
+fn first_text_label(content: &Value) -> Option<String> {
+    let text = match content {
         Value::String(text) => text.as_str(),
         Value::Array(blocks) => blocks
             .iter()
@@ -443,7 +353,7 @@ pub(crate) fn last_assistant_message(tail: &str) -> Option<String> {
         }
         if entry_type == Some("user") {
             if value.get("isMeta").and_then(Value::as_bool) == Some(true)
-                || tool_result_entry(&value)
+                || has_tool_result(&value, None)
             {
                 continue;
             }
@@ -511,33 +421,27 @@ fn conversation_entry(line: &str) -> Option<Value> {
 /// `message.content` (or a flat string), trimmed and capped. `None` when the
 /// shape is unfamiliar — the marker still escalates, just unlabeled.
 pub(super) fn turn_error_label(entry: &Value) -> Option<String> {
-    let content = entry.get("message")?.get("content")?;
-    let text = match content {
-        Value::String(text) => text.as_str(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .find_map(|block| block.get("text").and_then(Value::as_str))?,
-        _ => return None,
-    };
-    cap_turn_error_label(text)
+    first_text_label(entry.get("message")?.get("content")?)
 }
 
 fn conversation_text(entry: &Value) -> Option<String> {
-    let content = entry.get("message")?.get("content")?;
-    content_text(content)
+    content_text(entry.get("message")?.get("content")?)
 }
 
-/// A `user`-typed transcript entry that carries a tool_result block is the
-/// harness returning tool output mid-turn, not the human speaking.
-fn tool_result_entry(entry: &Value) -> bool {
+/// Whether a `user` transcript entry carries a `tool_result` block (matching
+/// `tool_use_id` when given).
+fn has_tool_result(entry: &Value, tool_use_id: Option<&str>) -> bool {
     entry
         .get("message")
         .and_then(|message| message.get("content"))
         .and_then(Value::as_array)
         .is_some_and(|blocks| {
-            blocks
-                .iter()
-                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+            blocks.iter().any(|block| {
+                block.get("type").and_then(Value::as_str) == Some("tool_result")
+                    && tool_use_id.is_none_or(|id| {
+                        block.get("tool_use_id").and_then(Value::as_str) == Some(id)
+                    })
+            })
         })
 }
 
@@ -550,7 +454,10 @@ fn timestamp(entry: &Value) -> Option<Timestamp> {
 
 fn content_text(content: &Value) -> Option<String> {
     match content {
-        Value::String(text) => non_empty_text(text),
+        Value::String(text) => {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        }
         Value::Array(blocks) => {
             let text = blocks
                 .iter()
@@ -565,65 +472,90 @@ fn content_text(content: &Value) -> Option<String> {
     }
 }
 
-fn non_empty_text(text: &str) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
+pub(super) fn parse_context(
+    payload: &Value,
+    source: &str,
+    observed_at: Timestamp,
+) -> Option<(String, AgentContext)> {
+    let fields = payload.as_object()?;
+    let session_id = map_str(fields, "session_id")?;
+    Some((session_id, context_from_fields(fields, source, observed_at)))
 }
 
-impl StatuslinePayload {
-    /// Project the parsed payload onto the agent-agnostic record. `observed_at`
-    /// is stamped by the caller so the parser stays pure and deterministic in
-    /// tests. Empty sub-objects collapse to `None` rather than serializing as
-    /// `{}`.
-    pub(crate) fn into_context(self, source: &str, observed_at: Timestamp) -> AgentContext {
-        let cost = non_empty(AgentCost {
-            total_cost_usd: self.cost.total_cost_usd,
-            total_duration_ms: self.cost.total_duration_ms,
-            total_api_duration_ms: self.cost.total_api_duration_ms,
-            total_lines_added: self.cost.total_lines_added,
-            total_lines_removed: self.cost.total_lines_removed,
+fn context_from_fields(
+    fields: &Map<String, Value>,
+    source: &str,
+    observed_at: Timestamp,
+) -> AgentContext {
+    let model = map_obj(fields, "model");
+    let cost = map_obj(fields, "cost").and_then(|cost| {
+        non_empty(AgentCost {
+            total_cost_usd: map_f64(cost, "total_cost_usd"),
+            total_duration_ms: map_u64(cost, "total_duration_ms"),
+            total_api_duration_ms: map_u64(cost, "total_api_duration_ms"),
+            total_lines_added: map_u64(cost, "total_lines_added"),
+            total_lines_removed: map_u64(cost, "total_lines_removed"),
             ..AgentCost::default()
-        });
-        let tokens = non_empty(AgentTokenUsage {
-            context_window_size: self.context_window.context_window_size,
-            used_percentage: clamp_pct(self.context_window.used_percentage),
-            remaining_percentage: clamp_pct(self.context_window.remaining_percentage),
+        })
+    });
+    let tokens = map_obj(fields, "context_window").and_then(|cw| {
+        let usage = map_obj(cw, "current_usage")
+            .map(|usage| AgentCurrentUsage {
+                input_tokens: map_u64(usage, "input_tokens"),
+                output_tokens: map_u64(usage, "output_tokens"),
+                cache_creation_input_tokens: map_u64(usage, "cache_creation_input_tokens"),
+                cache_read_input_tokens: map_u64(usage, "cache_read_input_tokens"),
+            })
+            .filter(|usage| !usage.is_zero());
+        non_empty(AgentTokenUsage {
+            context_window_size: map_u64(cw, "context_window_size"),
+            used_percentage: clamp_pct(map_f64(cw, "used_percentage")),
+            remaining_percentage: clamp_pct(map_f64(cw, "remaining_percentage")),
             current_context_tokens: None,
-            current_usage: current_usage(self.context_window.current_usage),
+            current_usage: usage,
             session_usage: None,
-        });
-        let windows: Vec<RateLimitWindow> = [
-            parse_rate_window(self.rate_limits.five_hour, "five_hour"),
-            parse_rate_window(self.rate_limits.seven_day, "seven_day"),
-            parse_rate_window(self.rate_limits.spend_limit, "spend_limit"),
-        ]
+        })
+    });
+    let windows: Vec<RateLimitWindow> = map_obj(fields, "rate_limits")
         .into_iter()
-        .flatten()
+        .flat_map(|limits| {
+            ["five_hour", "seven_day", "spend_limit"]
+                .into_iter()
+                .filter_map(|kind| parse_rate_window(limits, kind))
+        })
         .collect();
-        let rate_limits =
-            (!windows.is_empty()).then(|| AgentRateLimits { windows }.stamped_at(observed_at));
-        let pr = non_empty(AgentPullRequest {
-            number: self.pr.number,
-            url: self.pr.url,
-            review_state: self.pr.review_state,
-        });
-        AgentContext {
-            session_name: self.session_name,
-            model_id: self.model.id,
-            model_display_name: self.model.display_name,
-            effort: self.effort.level,
-            fast: self.fast_mode,
-            thinking_enabled: self.thinking.enabled,
-            output_style: self.output_style.name,
-            vim_mode: self.vim.mode,
-            agent_version: self.version,
-            exceeds_200k_tokens: self.exceeds_200k_tokens,
-            cost,
-            tokens,
-            rate_limits,
-            pr,
-            ..AgentContext::new(source, observed_at)
-        }
+    let rate_limits =
+        (!windows.is_empty()).then(|| AgentRateLimits { windows }.stamped_at(observed_at));
+    let pr = map_obj(fields, "pr").and_then(|pr| {
+        non_empty(AgentPullRequest {
+            number: map_u64(pr, "number"),
+            url: map_str(pr, "url"),
+            review_state: map_str(pr, "review_state"),
+        })
+    });
+    AgentContext {
+        session_name: map_str(fields, "session_name"),
+        model_id: model.and_then(|model| map_str(model, "id")),
+        model_display_name: model.and_then(|model| map_str(model, "display_name")),
+        effort: map_obj(fields, "effort").and_then(|effort| map_str(effort, "level")),
+        fast: map_bool(fields, "fast_mode"),
+        thinking_enabled: map_obj(fields, "thinking").and_then(|t| map_bool(t, "enabled")),
+        output_style: map_obj(fields, "output_style").and_then(|o| map_str(o, "name")),
+        vim_mode: map_obj(fields, "vim").and_then(|vim| map_str(vim, "mode")),
+        agent_version: map_str(fields, "version"),
+        exceeds_200k_tokens: map_bool(fields, "exceeds_200k_tokens"),
+        cost,
+        tokens,
+        rate_limits,
+        pr,
+        ..AgentContext::new(source, observed_at)
+    }
+}
+
+#[cfg(test)]
+impl StatuslinePayload {
+    pub(crate) fn into_context(self, source: &str, observed_at: Timestamp) -> AgentContext {
+        context_from_fields(&self.0, source, observed_at)
     }
 }
 

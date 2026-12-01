@@ -7591,11 +7591,6 @@ reason = "Claude's question menu (number keys, multi-select, free-text Other, re
 
 [[verdict]]
 kind = "item"
-key = "agents::adapters::claude::statusline::detect_turn_interrupted"
-reason = "Mirrors codex::transcript's detect_turn_error/detect_turn_interrupted pair over one resting-outcome scan; collapsing Claude's alone diverges from the family for about 6 lines (pass 27a)."
-
-[[verdict]]
-kind = "item"
 key = "agents::adapters::codex::local_sessions::discover"
 reason = "Codex and Claude discovery use different roots, budgets, and date windows; separate walks preserve provider policy."
 

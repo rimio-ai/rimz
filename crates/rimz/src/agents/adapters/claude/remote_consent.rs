@@ -100,51 +100,77 @@ fn consent_state_from(text: &str) -> ConsentState {
     }
 }
 
+const MAX_SEED_RETRIES: usize = 3;
+
 /// Set `remoteDialogSeen` when the global config leaves it unset, and report the
 /// state the config holds afterwards. Already-seeded configs cost one read and
 /// no write, so the steady state never touches a file Claude owns.
 pub(crate) fn seed(path: &Path) -> Result<ConsentState, AtomicErr> {
-    let existing = match std::fs::read_to_string(path) {
-        Ok(text) => Some(text),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(source) => {
-            return Err(AtomicErr::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-
-    let next = match existing.as_deref() {
-        None => format!("{{\n  \"{CONSENT_KEY}\": true\n}}\n"),
-        Some(text) => match consent_state_from(text) {
-            ConsentState::Seeded => return Ok(ConsentState::Seeded),
-            ConsentState::Refused => return Ok(ConsentState::Refused),
-            ConsentState::Unreadable => return Ok(ConsentState::Unreadable),
-            ConsentState::Unseeded => match insert_consent(text) {
-                Some(next) => next,
-                None => return Ok(ConsentState::Unreadable),
-            },
-        },
-    };
-
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent).map_err(|source| AtomicErr::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    provider_file::write_bytes(path, next.as_bytes())?;
-    Ok(ConsentState::Seeded)
+    seed_with(path, |_| {})
 }
 
-/// Insert the flag as the root object's first member, leaving every other byte
-/// in place — the global config is large, Claude owns its key order, and a
-/// serde round trip would rewrite the whole file. The result is accepted only
-/// when it parses back to the same object plus this one key.
+fn read_optional_bytes(path: &Path) -> Result<Option<Vec<u8>>, AtomicErr> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(AtomicErr::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn seed_with(path: &Path, mut before_write: impl FnMut(&Path)) -> Result<ConsentState, AtomicErr> {
+    let mut attempt = 0;
+    loop {
+        let existing = read_optional_bytes(path)?;
+        let next = match existing.as_deref() {
+            None => format!("{{\n  \"{CONSENT_KEY}\": true\n}}\n"),
+            Some(bytes) => {
+                let Ok(text) = std::str::from_utf8(bytes) else {
+                    return Ok(ConsentState::Unreadable);
+                };
+                match consent_state_from(text) {
+                    ConsentState::Unseeded => {
+                        match super::json_edit::set_true(text, &[CONSENT_KEY]) {
+                            Some(next) => next,
+                            None => return Ok(ConsentState::Unreadable),
+                        }
+                    }
+                    state => return Ok(state),
+                }
+            }
+        };
+
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent).map_err(|source| AtomicErr::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        before_write(path);
+        if read_optional_bytes(path)? != existing {
+            if attempt < MAX_SEED_RETRIES {
+                attempt += 1;
+                continue;
+            }
+            return Err(AtomicErr::Io {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "Claude global config changed concurrently while seeding remoteDialogSeen",
+                ),
+            });
+        }
+        provider_file::write_bytes(path, next.as_bytes())?;
+        return Ok(ConsentState::Seeded);
+    }
+}
+
+#[cfg(test)]
 fn insert_consent(text: &str) -> Option<String> {
     super::json_edit::set_true(text, &[CONSENT_KEY])
 }
@@ -246,5 +272,57 @@ mod tests {
 
         assert_eq!(seed(&path).expect("seed"), ConsentState::Unreadable);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "{ broken");
+    }
+
+    #[test]
+    fn seed_rechecks_concurrent_edits_refusals_and_bounded_retries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let run = |name, f: &mut dyn FnMut(&Path)| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, "{\"numStartups\":0}\n").unwrap();
+            (seed_with(&p, f), std::fs::read_to_string(&p).unwrap())
+        };
+
+        let mut interferences = 3usize;
+        let (res, text) = run("sibling.json", &mut |p| {
+            if interferences > 0 {
+                interferences -= 1;
+                std::fs::write(
+                    p,
+                    format!(
+                        "{{\"numStartups\":{},\"theme\":\"dark\"}}\n",
+                        3 - interferences
+                    ),
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(res.unwrap(), ConsentState::Seeded);
+        assert!(
+            text.contains("\"remoteDialogSeen\": true") && text.contains("\"theme\":\"dark\""),
+            "{text}"
+        );
+
+        let (res, text) = run("refused.json", &mut |p| {
+            std::fs::write(p, "{\"remoteDialogSeen\":false}\n").unwrap();
+        });
+        assert_eq!(res.unwrap(), ConsentState::Refused);
+        assert!(text.contains("\"remoteDialogSeen\":false"), "{text}");
+
+        let mut writes = 0usize;
+        let (res, text) = run("racing.json", &mut |p| {
+            writes += 1;
+            std::fs::write(p, format!("{{\"numStartups\":{writes}}}\n")).unwrap();
+        });
+        assert_eq!(
+            writes, 4,
+            "expected 1 initial attempt + 3 retries, got {writes}"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            matches!(&err, AtomicErr::Io { source, .. } if source.kind() == std::io::ErrorKind::Interrupted),
+            "{err:?}"
+        );
+        assert!(text.contains("\"numStartups\":4"), "{text}");
     }
 }

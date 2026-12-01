@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::BufRead as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -44,12 +43,7 @@ pub(super) fn locate(
         let Ok(file) = fs::File::open(&path) else {
             continue;
         };
-        let Some(first) = std::io::BufReader::new(file)
-            .lines()
-            .map_while(Result::ok)
-            .filter_map(|line| serde_json::from_str::<ClaudeSessionRecord>(&line).ok())
-            .find(|record| record.cwd.is_some() && record.timestamp.is_some())
-        else {
+        let Some(first) = find_session_record(std::io::BufReader::new(file), None) else {
             continue;
         };
         let Some(cwd) = first.cwd.clone().filter(|cwd| cwd.is_absolute()) else {
@@ -371,14 +365,7 @@ fn project_directories(key: &PaneDiscoveryKey, workspace: &Path) -> Vec<(PathBuf
         .flat_map(|root| {
             project_directory_names_from(workspace, key.project_dir_name.as_deref())
                 .into_iter()
-                .filter_map(|name| {
-                    let projects = root.join("projects");
-                    let path = projects.join(name);
-                    let normalized = crate::utils::path::normalize_path_lexical(&path);
-                    let projects = crate::utils::path::normalize_path_lexical(&projects);
-                    (normalized.starts_with(&projects) && normalized != projects)
-                        .then(|| (root.clone(), path))
-                })
+                .map(|name| (root.clone(), root.join("projects").join(name)))
         })
         .collect()
 }
@@ -633,25 +620,26 @@ fn observation(
     })
 }
 
+fn find_session_record(
+    reader: impl std::io::BufRead,
+    max_lines: Option<usize>,
+) -> Option<ClaudeSessionRecord> {
+    reader
+        .lines()
+        .take(max_lines.unwrap_or(usize::MAX))
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<ClaudeSessionRecord>(&line).ok())
+        .find(|record| record.cwd.is_some() && record.timestamp.is_some())
+}
+
 fn first_session_record(path: &Path) -> Option<ClaudeSessionRecord> {
     #[cfg(any(test, feature = "testkit"))]
     crate::agents::local_session_cache::testkit::transcript_read();
     let file = fs::File::open(path).ok()?;
-    let reader = std::io::BufReader::new(file);
-    for line in reader
-        .take(MAX_SESSION_HEAD_BYTES)
-        .lines()
-        .take(MAX_SESSION_HEAD_LINES)
-    {
-        let Ok(line) = line else { break };
-        let Ok(record) = serde_json::from_str::<ClaudeSessionRecord>(&line) else {
-            continue;
-        };
-        if record.cwd.is_some() && record.timestamp.is_some() {
-            return Some(record);
-        }
-    }
-    None
+    find_session_record(
+        std::io::BufReader::new(file).take(MAX_SESSION_HEAD_BYTES),
+        Some(MAX_SESSION_HEAD_LINES),
+    )
 }
 
 fn tail_timestamp(path: &Path) -> Option<Timestamp> {
@@ -702,9 +690,23 @@ fn project_directory_name_override() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+fn confined_project_override(name: &str) -> bool {
+    use std::path::Component;
+
+    Path::new(name)
+        .components()
+        .try_fold(0usize, |depth, component| match component {
+            Component::Normal(_) => Some(depth + 1),
+            Component::CurDir => Some(depth),
+            Component::ParentDir => depth.checked_sub(1),
+            Component::RootDir | Component::Prefix(_) => None,
+        })
+        .is_some_and(|depth| depth > 0)
+}
+
 fn project_directory_names_from(workspace: &Path, override_name: Option<&str>) -> Vec<String> {
     let flattened = project_directory_name(workspace);
-    match override_name.filter(|name| !name.is_empty() && *name != flattened) {
+    match override_name.filter(|name| confined_project_override(name) && *name != flattened) {
         Some(name) => vec![name.to_owned(), flattened],
         None => vec![flattened],
     }

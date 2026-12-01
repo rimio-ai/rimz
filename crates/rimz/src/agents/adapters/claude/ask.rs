@@ -23,8 +23,13 @@ struct AskUserQuestionResponse {
 
 pub(super) fn question_detail(tool_name: &str, tool_input: &Value) -> Option<Vec<AskQuestion>> {
     match tool_name {
-        "AskUserQuestion" => ask_user_question_detail(tool_input),
-        "ExitPlanMode" => exit_plan_mode_detail(tool_input),
+        "AskUserQuestion" => super::super::question::questions(
+            tool_input,
+            super::super::question::PreviewPolicy::AnyValue,
+        ),
+        "ExitPlanMode" => {
+            super::super::question::plan_question(tool_input.get("plan")?.as_str()?, plan_options())
+        }
         _ => None,
     }
 }
@@ -32,21 +37,9 @@ pub(super) fn question_detail(tool_name: &str, tool_input: &Value) -> Option<Vec
 pub(super) fn answer_detail(tool_name: &str, tool_response: &Value) -> Option<Vec<AskAnswer>> {
     match tool_name {
         "AskUserQuestion" => ask_user_question_answer(tool_response),
-        "ExitPlanMode" => Some(vec![AskAnswer {
-            question: None,
-            chosen: vec!["approved plan".to_owned()],
-            note: None,
-        }]),
+        "ExitPlanMode" => Some(single_answer("approved plan".to_owned())),
         _ => None,
     }
-}
-
-fn ask_user_question_detail(tool_input: &Value) -> Option<Vec<AskQuestion>> {
-    super::super::question::questions(tool_input, super::super::question::PreviewPolicy::AnyValue)
-}
-
-fn exit_plan_mode_detail(tool_input: &Value) -> Option<Vec<AskQuestion>> {
-    super::super::question::plan_question(tool_input.get("plan")?.as_str()?, plan_options())
 }
 
 pub(super) fn permission_options() -> Vec<AskOption> {
@@ -67,36 +60,40 @@ pub(super) fn answer_plan(
     answers: &[AskReply],
 ) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
     match kind {
-        AskKind::Permission => permission_answer_plan(answers),
-        AskKind::PlanApproval => plan_approval_answer_plan(answers),
+        AskKind::Permission => single_option_answer_plan(
+            answers,
+            "permission asks",
+            "allow",
+            PERMISSION_PANE_ACTIONS,
+            AnswerStep::Text("1".to_owned()),
+        ),
+        AskKind::PlanApproval => single_option_answer_plan(
+            answers,
+            "plan approvals",
+            "approve",
+            PLAN_PANE_ACTIONS,
+            AnswerStep::Key(NamedKey::ShiftTab),
+        ),
         AskKind::Question => question_answer_plan(questions, answers),
     }
 }
 
-fn permission_answer_plan(answers: &[AskReply]) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
+fn single_option_answer_plan(
+    answers: &[AskReply],
+    subject: &str,
+    option: &str,
+    pane_actions: &str,
+    step: AnswerStep,
+) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
     let [answer] = answers else {
-        return Err(AnswerPlanErr::Invalid(
-            "permission asks require exactly one answer".to_owned(),
-        ));
+        return Err(AnswerPlanErr::Invalid(format!(
+            "{subject} require exactly one answer"
+        )));
     };
     match answer.picks.as_slice() {
-        [0] if answer.text.is_none() => Ok(vec![AnswerStep::Text("1".to_owned())]),
+        [0] if answer.text.is_none() => Ok(vec![step]),
         _ => Err(AnswerPlanErr::Invalid(format!(
-            "permission asks accept only `allow`; {PERMISSION_PANE_ACTIONS} require the Claude pane"
-        ))),
-    }
-}
-
-fn plan_approval_answer_plan(answers: &[AskReply]) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
-    let [answer] = answers else {
-        return Err(AnswerPlanErr::Invalid(
-            "plan approvals require exactly one answer".to_owned(),
-        ));
-    };
-    match answer.picks.as_slice() {
-        [0] if answer.text.is_none() => Ok(vec![AnswerStep::Key(NamedKey::ShiftTab)]),
-        _ => Err(AnswerPlanErr::Invalid(format!(
-            "plan approvals accept only `approve`; {PLAN_PANE_ACTIONS} require the Claude pane"
+            "{subject} accept only `{option}`; {pane_actions} require the Claude pane"
         ))),
     }
 }
@@ -157,9 +154,12 @@ fn ask_user_question_answer(tool_response: &Value) -> Option<Vec<AskAnswer>> {
     value_text(tool_response)
         .map(single_answer)
         .or_else(|| answers_map_detail(tool_response))
-        .or_else(|| object_answer_field(tool_response, "answers").map(single_answer))
-        .or_else(|| object_answer_field(tool_response, "choices").map(single_answer))
-        .or_else(|| object_answer_field(tool_response, "selectedOptions").map(single_answer))
+        .or_else(|| {
+            ["answers", "choices", "selectedOptions"]
+                .into_iter()
+                .find_map(|key| tool_response.get(key).and_then(answer_value_text))
+                .map(single_answer)
+        })
         .or_else(|| serde_json::to_string(tool_response).ok().map(single_answer))
 }
 
@@ -226,11 +226,6 @@ fn answer_note(question: &str, annotations: &Map<String, Value>) -> Option<Strin
         .get("notes")
         .and_then(Value::as_str)
         .and_then(non_empty_trimmed)
-}
-
-fn object_answer_field(value: &Value, key: &str) -> Option<String> {
-    let field = value.get(key)?;
-    answer_value_text(field)
 }
 
 fn answer_value_choices(value: &Value) -> Vec<String> {

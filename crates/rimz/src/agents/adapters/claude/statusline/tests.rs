@@ -773,3 +773,49 @@ fn a_later_prompt_clears_a_turn_ending_denial() {
     assert!(detect_turn_error(&tail).is_none());
     assert!(detect_turn_interrupted(&tail).is_none());
 }
+
+#[test]
+fn wrong_typed_fields_and_sections_drop_only_their_own_datum() {
+    let ctx = parse(json!({
+        "session_id": "s1", "session_name": "keep", "version": "2.1.90",
+        "model": "claude-opus-4-8", "effort": {"level": "high"},
+        "fast_mode": "yes", "thinking": "on",
+        "cost": {"total_cost_usd": "free", "total_lines_added": 7},
+        "context_window": {"context_window_size": 200000, "used_percentage": "8%", "current_usage": {"input_tokens": 12, "output_tokens": "bad"}},
+        "rate_limits": {"five_hour": {"used_percentage": 25.0, "resets_at": "soon"}, "seven_day": "oops"},
+        "pr": {"number": "12", "url": "https://example/pr/12"}
+    }));
+    assert_eq!(
+        (ctx.session_name.as_deref(), ctx.agent_version.as_deref()),
+        (Some("keep"), Some("2.1.90"))
+    );
+    assert_eq!(
+        (ctx.model_id.as_deref(), ctx.effort.as_deref()),
+        (None, Some("high"))
+    );
+    assert_eq!((ctx.fast, ctx.thinking_enabled), (None, None));
+    let cost = ctx.cost.unwrap();
+    assert_eq!(
+        (cost.total_cost_usd, cost.total_lines_added),
+        (None, Some(7))
+    );
+    let tokens = ctx.tokens.unwrap();
+    let usage = tokens.current_usage.unwrap();
+    assert_eq!(
+        (tokens.context_window_size, tokens.used_percentage),
+        (Some(200_000), None)
+    );
+    assert_eq!((usage.input_tokens, usage.output_tokens), (Some(12), None));
+    let rate = ctx.rate_limits.unwrap();
+    assert_eq!(rate.windows.len(), 1);
+    let w = &rate.windows[0];
+    assert_eq!(
+        (w.duration_mins, w.used_percentage, w.resets_at),
+        (Some(account::FIVE_HOUR_MINS), Some(25), None)
+    );
+    let pr = ctx.pr.unwrap();
+    assert_eq!(
+        (pr.number, pr.url.as_deref()),
+        (None, Some("https://example/pr/12"))
+    );
+}

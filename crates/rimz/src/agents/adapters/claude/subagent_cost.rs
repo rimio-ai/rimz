@@ -89,7 +89,7 @@ fn fold_entry(cursor: &mut SubagentUsageCursor, entry: &ClaudeEntry, prices: &Pr
     cursor.last_call = Some(AgentUsageSummary {
         fresh_input_tokens: Some(main.input),
         cache_read_input_tokens: Some(main.cache_read),
-        cache_write_input_tokens: Some(main.cache_write + main.cache_write_1h),
+        cache_write_input_tokens: Some(main.cache_write.saturating_add(main.cache_write_1h)),
         output_tokens: Some(main.output),
         ..Default::default()
     });

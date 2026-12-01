@@ -149,8 +149,7 @@ fn parse_profile_plan(body: &str, owner: &str) -> AccountProfileProbe {
         profile.organization.rate_limit_tier.as_deref(),
     ) {
         (Some("claude_pro"), _) => Some("pro".to_owned()),
-        (Some("claude_max"), Some("default_claude_max_5x")) => Some("max_5x".to_owned()),
-        (Some("claude_max"), Some("default_claude_max_20x")) => Some("max_20x".to_owned()),
+        (Some("claude_max"), tier) => super::account::max_plan_for_tier(tier).map(str::to_owned),
         (Some("claude_team"), _) => profile
             .organization
             .seat_tier
@@ -312,25 +311,6 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-/// The API error envelope, read only at `error.details.error_code`.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct ErrorEnvelopeWire {
-    error: ApiErrorWire,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct ApiErrorWire {
-    details: ApiErrorDetailsWire,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct ApiErrorDetailsWire {
-    error_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -516,19 +496,7 @@ struct LimitWire {
     kind: Option<String>,
     percent: Option<f64>,
     resets_at: Option<String>,
-    scope: Option<LimitScopeWire>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct LimitScopeWire {
-    model: Option<LimitModelWire>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct LimitModelWire {
-    display_name: Option<String>,
+    scope: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -586,11 +554,7 @@ pub(super) fn load_account_key(login_env: &BTreeMap<String, String>) -> Result<S
     parse_account_key(&read_credentials_bytes(login_env)?)
 }
 
-pub(super) fn read_max_rate_limit_tier(login_env: &BTreeMap<String, String>) -> Option<String> {
-    parse_max_rate_limit_tier(&read_credentials_bytes(login_env).ok()?)
-}
-
-fn read_credentials_bytes(login_env: &BTreeMap<String, String>) -> Result<Vec<u8>> {
+pub(super) fn read_credentials_bytes(login_env: &BTreeMap<String, String>) -> Result<Vec<u8>> {
     let path = credentials_path(login_env).ok_or(ClaudeOauthUsageErr::NoCredentials)?;
     match std::fs::read(&path) {
         Ok(bytes) => Ok(bytes),
@@ -604,30 +568,19 @@ fn read_credentials_bytes(login_env: &BTreeMap<String, String>) -> Result<Vec<u8
     }
 }
 
-fn parse_max_rate_limit_tier(bytes: &[u8]) -> Option<String> {
+pub(super) fn parse_max_rate_limit_tier(bytes: &[u8]) -> Option<String> {
     // Display metadata must not depend on the usage credential's token validity or schema.
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct SubscriptionFile {
-        claude_ai_oauth: Option<Subscription>,
+    let root: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let oauth = root.get("claudeAiOauth")?.as_object()?;
+    match oauth.get("subscriptionType") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(plan)) if plan == "max" => {}
+        Some(_) => return None,
     }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Subscription {
-        subscription_type: Option<String>,
-        rate_limit_tier: Option<String>,
-    }
-    let oauth = serde_json::from_slice::<SubscriptionFile>(bytes)
-        .ok()?
-        .claude_ai_oauth?;
-    if oauth
-        .subscription_type
-        .as_deref()
-        .is_some_and(|plan| plan != "max")
-    {
-        return None;
-    }
-    oauth.rate_limit_tier
+    oauth
+        .get("rateLimitTier")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 /// Whether `CLAUDE_CONFIG_DIR` names a directory, parsed as `config_home`
@@ -699,7 +652,7 @@ fn parse_credentials(bytes: &[u8]) -> Result<ClaudeOauthCredentials> {
     })
 }
 
-fn parse_account_key(bytes: &[u8]) -> Result<String> {
+pub(super) fn parse_account_key(bytes: &[u8]) -> Result<String> {
     let parsed: CredentialsFile = serde_json::from_slice(bytes)?;
     let Some(oauth) = parsed.claude_ai_oauth else {
         return Err(ClaudeOauthUsageErr::NoCredentials);
@@ -767,10 +720,14 @@ fn http_get(url: &str, token: &str) -> Result<String> {
 
 fn classify_usage_http_error(error: OAuthHttpErr) -> ClaudeOauthUsageErr {
     let not_entitled = error.kind == HttpErrKind::Status(403)
-        && serde_json::from_str::<ErrorEnvelopeWire>(&error.body).is_ok_and(|envelope| {
-            envelope.error.details.error_code.as_deref()
-                == Some("oauth_not_allowed_for_organization")
-        });
+        && serde_json::from_str::<serde_json::Value>(&error.body)
+            .ok()
+            .and_then(|body| {
+                body.pointer("/error/details/error_code")?
+                    .as_str()
+                    .map(|code| code == "oauth_not_allowed_for_organization")
+            })
+            .unwrap_or(false);
     if not_entitled {
         return ClaudeOauthUsageErr::NotEntitled { host: error.host };
     }
@@ -851,8 +808,8 @@ fn collect_rate_limits(
         if limit.kind.as_deref() != Some("weekly_scoped") {
             return None;
         }
-        let display_name = limit.scope?.model?.display_name?;
-        let display_name = display_name.trim();
+        let scope = limit.scope?;
+        let display_name = scope.pointer("/model/display_name")?.as_str()?.trim();
         if display_name.is_empty() {
             return None;
         }
@@ -888,14 +845,10 @@ fn collect_extra_usage(field: Option<ExtraUsageWire>) -> Option<ExtraCredits> {
         return Some(ExtraCredits::Disabled);
     }
     Some(ExtraCredits::known(
-        cents_to_usd(field.used_credits),
+        field.used_credits.map(|v| v / 100.0),
         None,
-        cents_to_usd(field.monthly_limit),
+        field.monthly_limit.map(|v| v / 100.0),
     ))
-}
-
-fn cents_to_usd(value: Option<f64>) -> Option<f64> {
-    value.map(|value| value / 100.0)
 }
 
 #[cfg(test)]

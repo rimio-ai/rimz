@@ -70,72 +70,88 @@ impl Deref for ManagedPriceBook<'_> {
     }
 }
 
-pub(super) fn overlay(book: &PriceBook) -> ManagedPriceBook<'_> {
-    MANAGED_PRICING_CACHE.overlay(book, &managed_settings_root())
+pub(super) fn overlay_with_fingerprint(book: &PriceBook) -> (ManagedPriceBook<'_>, Option<String>) {
+    MANAGED_PRICING_CACHE.overlay_with_fingerprint(book, &managed_settings_root())
 }
 
-pub(super) fn extend_fingerprint(base: Option<&str>) -> Option<String> {
-    MANAGED_PRICING_CACHE.extend_fingerprint(base, &managed_settings_root())
+pub(super) fn combine_fingerprint(base: Option<&str>, managed: Option<&str>) -> Option<String> {
+    match (base, managed) {
+        (Some(base), Some(managed)) => Some(format!("{base}|claude-managed:{managed}")),
+        (Some(base), None) => Some(base.to_owned()),
+        (None, Some(managed)) => Some(format!("claude-managed:{managed}")),
+        (None, None) => None,
+    }
 }
 
 pub(super) fn fingerprint_current() -> Option<String> {
-    MANAGED_PRICING_CACHE.fingerprint(&managed_settings_root())
+    MANAGED_PRICING_CACHE
+        .load(&managed_settings_root())
+        .fingerprint
+        .clone()
 }
 
 impl ManagedPricingCache {
-    fn overlay<'a>(&self, book: &'a PriceBook, root: &Path) -> ManagedPriceBook<'a> {
+    fn overlay_with_fingerprint<'a>(
+        &self,
+        book: &'a PriceBook,
+        root: &Path,
+    ) -> (ManagedPriceBook<'a>, Option<String>) {
         let loaded = self.load(root);
         let Some(pricing) = loaded.pricing.as_ref() else {
-            return ManagedPriceBook::Borrowed(book);
+            return (ManagedPriceBook::Borrowed(book), None);
         };
-        let Some(fingerprint) = loaded.fingerprint.as_deref() else {
-            return ManagedPriceBook::Borrowed(book);
+        let Some(fingerprint) = loaded.fingerprint.as_deref().filter(|fp| !fp.is_empty()) else {
+            return (
+                ManagedPriceBook::Shared(Arc::new(apply(book, pricing))),
+                None,
+            );
         };
         let identity = book.identity();
         let mut memo = self.overlays.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((memo_identity, memo_fingerprint, overlaid)) = memo.as_ref()
-            && Arc::ptr_eq(memo_identity, &identity)
-            && memo_fingerprint == fingerprint
-        {
-            return ManagedPriceBook::Shared(Arc::clone(overlaid));
-        }
-
-        let overlaid = Arc::new(apply(book, pricing));
-        *memo = Some((identity, fingerprint.to_owned(), Arc::clone(&overlaid)));
-        ManagedPriceBook::Shared(overlaid)
+        let overlaid = match memo.as_ref() {
+            Some((memo_identity, memo_fingerprint, overlaid))
+                if Arc::ptr_eq(memo_identity, &identity) && memo_fingerprint == fingerprint =>
+            {
+                Arc::clone(overlaid)
+            }
+            _ => {
+                let overlaid = Arc::new(apply(book, pricing));
+                *memo = Some((identity, fingerprint.to_owned(), Arc::clone(&overlaid)));
+                overlaid
+            }
+        };
+        (
+            ManagedPriceBook::Shared(overlaid),
+            Some(fingerprint.to_owned()),
+        )
     }
 
-    fn extend_fingerprint(&self, base: Option<&str>, root: &Path) -> Option<String> {
-        match (base, self.fingerprint(root)) {
-            (Some(base), Some(managed)) => Some(format!("{base}|claude-managed:{managed}")),
-            (Some(base), None) => Some(base.to_owned()),
-            (None, Some(managed)) => Some(format!("claude-managed:{managed}")),
-            (None, None) => None,
-        }
-    }
-
+    #[cfg(test)]
     fn fingerprint(&self, root: &Path) -> Option<String> {
         self.load(root).fingerprint.clone()
     }
 
     fn load(&self, root: &Path) -> Arc<LoadedPricing> {
         let files = managed_settings_files(root);
-        let stamps = file_stamps(&files);
+        let stamps: Option<Vec<FileStamp>> = files.iter().map(|path| file_stamp(path)).collect();
         let mut memo = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((memo_root, memo_stamps, loaded)) = memo.as_ref()
+        if let Some(stamps) = &stamps
+            && let Some((memo_root, memo_stamps, loaded)) = memo.as_ref()
             && memo_root == root
-            && *memo_stamps == stamps
+            && memo_stamps == stamps
         {
             return Arc::clone(loaded);
         }
 
-        let pricing = read_managed_pricing(&files).filter(ManagedPricing::has_effect);
-        let fingerprint = pricing.as_ref().map(|_| fingerprint(&stamps));
+        let (pricing, read_stamps, complete) = read_managed_pricing_with_stamps(&files);
+        let fingerprint = pricing.as_ref().map(|_| fingerprint(&read_stamps));
         let loaded = Arc::new(LoadedPricing {
             pricing,
             fingerprint,
         });
-        *memo = Some((root.to_path_buf(), stamps, Arc::clone(&loaded)));
+        if complete {
+            *memo = Some((root.to_path_buf(), read_stamps, Arc::clone(&loaded)));
+        }
         loaded
     }
 }
@@ -179,24 +195,19 @@ pub(super) fn managed_settings_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn file_stamps(files: &[PathBuf]) -> Vec<FileStamp> {
-    files
-        .iter()
-        .filter_map(|path| {
-            let metadata = fs::metadata(path).ok()?;
-            let modified_nanos = metadata
-                .modified()
-                .ok()?
-                .duration_since(UNIX_EPOCH)
-                .ok()?
-                .as_nanos();
-            Some(FileStamp {
-                path: path.clone(),
-                modified_nanos,
-                len: metadata.len(),
-            })
-        })
-        .collect()
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified_nanos = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(FileStamp {
+        path: path.to_path_buf(),
+        modified_nanos,
+        len: metadata.len(),
+    })
 }
 
 fn fingerprint(stamps: &[FileStamp]) -> String {
@@ -214,18 +225,31 @@ fn fingerprint(stamps: &[FileStamp]) -> String {
         .join("|")
 }
 
-fn read_managed_pricing(files: &[PathBuf]) -> Option<ManagedPricing> {
+fn read_managed_pricing_with_stamps(
+    files: &[PathBuf],
+) -> (Option<ManagedPricing>, Vec<FileStamp>, bool) {
     let mut pricing = ManagedPricing::default();
+    let mut read_stamps = Vec::with_capacity(files.len());
+    let mut complete = true;
     for path in files {
+        let stamp = file_stamp(path);
         let Ok(text) = fs::read_to_string(path) else {
+            complete = false;
             continue;
         };
-        let Ok(root) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        merge_model_pricing(&mut pricing, &root);
+        match stamp {
+            Some(stamp) => read_stamps.push(stamp),
+            None => complete = false,
+        }
+        if let Ok(root) = serde_json::from_str::<Value>(&text) {
+            merge_model_pricing(&mut pricing, &root);
+        }
     }
-    pricing.has_effect().then_some(pricing)
+    (
+        pricing.has_effect().then_some(pricing),
+        read_stamps,
+        complete,
+    )
 }
 
 fn merge_model_pricing(pricing: &mut ManagedPricing, root: &Value) {
@@ -352,7 +376,9 @@ mod tests {
         .unwrap();
         fs::write(fragments.join("ignored.txt"), "not json").unwrap();
 
-        let pricing = read_managed_pricing(&managed_settings_files(dir.path())).unwrap();
+        let pricing = read_managed_pricing_with_stamps(&managed_settings_files(dir.path()))
+            .0
+            .unwrap();
         assert_eq!(pricing.multiplier, Some(0.5));
         assert_eq!(
             pricing.overrides.get("claude-base"),
@@ -400,17 +426,26 @@ mod tests {
             r#"{"claude-base":{"input_cost_per_token":0.00001,"output_cost_per_token":0.00002}}"#,
         );
 
-        let first_fingerprint = cache.fingerprint(dir.path()).unwrap();
-        let ManagedPriceBook::Shared(first) = cache.overlay(&book, dir.path()) else {
+        let (ManagedPriceBook::Shared(first), first_fp) =
+            cache.overlay_with_fingerprint(&book, dir.path())
+        else {
             panic!("managed settings produce an overlay");
         };
+        let first_fingerprint = first_fp.unwrap();
+        assert_eq!(
+            cache.fingerprint(dir.path()).as_deref(),
+            Some(first_fingerprint.as_str())
+        );
         assert_eq!(first.exact_price("claude-base").unwrap().input, 0.000006);
-        let ManagedPriceBook::Shared(reused) = cache.overlay(&book, dir.path()) else {
+        let (ManagedPriceBook::Shared(reused), reused_fp) =
+            cache.overlay_with_fingerprint(&book, dir.path())
+        else {
             panic!("managed settings produce a cached overlay");
         };
         assert!(Arc::ptr_eq(&first, &reused));
+        assert_eq!(reused_fp.as_deref(), Some(first_fingerprint.as_str()));
         assert_eq!(
-            cache.extend_fingerprint(Some("base"), dir.path()),
+            combine_fingerprint(Some("base"), reused_fp.as_deref()),
             Some(format!("base|claude-managed:{first_fingerprint}"))
         );
 
@@ -419,12 +454,63 @@ mod tests {
             r#"{"modelPricing":{"overrides":{"claude-base":{"input":16,"output":12,"cacheRead":0.6,"cacheWrite":7.5}}}}"#,
         )
         .unwrap();
-        assert_ne!(cache.fingerprint(dir.path()), Some(first_fingerprint));
-        let ManagedPriceBook::Shared(updated) = cache.overlay(&book, dir.path()) else {
+        let (ManagedPriceBook::Shared(updated), updated_fp) =
+            cache.overlay_with_fingerprint(&book, dir.path())
+        else {
             panic!("changed settings produce a new overlay");
         };
+        assert_ne!(updated_fp.as_deref(), Some(first_fingerprint.as_str()));
         assert!(!Arc::ptr_eq(&first, &updated));
         assert_eq!(updated.exact_price("claude-base").unwrap().input, 0.000016);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_fragment_is_not_memoized_and_loads_once_readable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let override_json = |input| {
+            format!(
+                r#"{{"modelPricing":{{"overrides":{{"claude-base":{{"input":{input},"output":12,"cacheRead":0.6,"cacheWrite":7.5}}}}}}}}"#
+            )
+        };
+        fs::write(dir.path().join("managed-settings.json"), override_json(6)).unwrap();
+        let fragment = dir.path().join("managed-settings.d").join("10-extra.json");
+        fs::create_dir(fragment.parent().unwrap()).unwrap();
+        fs::write(&fragment, override_json(16)).unwrap();
+        fs::set_permissions(&fragment, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&fragment).is_ok() {
+            fs::set_permissions(&fragment, fs::Permissions::from_mode(0o644)).unwrap();
+            return;
+        }
+        let cache = ManagedPricingCache::default();
+        let book = PriceBook::from_litellm_json(
+            r#"{"claude-base":{"input_cost_per_token":0.00001,"output_cost_per_token":0.00002}}"#,
+        );
+        let (partial, partial_fp) = cache.overlay_with_fingerprint(&book, dir.path());
+        assert_eq!(partial.exact_price("claude-base").unwrap().input, 0.000006);
+        fs::set_permissions(&fragment, fs::Permissions::from_mode(0o644)).unwrap();
+        let (full, full_fp) = cache.overlay_with_fingerprint(&book, dir.path());
+        assert_ne!(partial_fp, full_fp);
+        assert_eq!(full.exact_price("claude-base").unwrap().input, 0.000016);
+
+        let pre_epoch_dir = tempfile::tempdir().unwrap();
+        let pre_epoch_file = pre_epoch_dir.path().join("managed-settings.json");
+        fs::write(&pre_epoch_file, override_json(6)).unwrap();
+        let pre_epoch_time = UNIX_EPOCH - std::time::Duration::from_secs(60);
+        if fs::File::options()
+            .write(true)
+            .open(&pre_epoch_file)
+            .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(pre_epoch_time)))
+            .is_ok()
+            && file_stamp(&pre_epoch_file).is_none()
+        {
+            let (pre_epoch_book, _) = cache.overlay_with_fingerprint(&book, pre_epoch_dir.path());
+            assert_eq!(
+                pre_epoch_book.exact_price("claude-base").unwrap().input,
+                0.000006
+            );
+        }
     }
 
     #[test]
@@ -551,8 +637,21 @@ mod tests {
         };
         let prices = apply(&PriceBook::default(), &managed);
 
-        let SpendParse { entries, .. } =
-            super::super::spend::parse_claude_spend(&path, None, &prices);
+        let SpendParse {
+            entries, cursor, ..
+        } = super::super::spend::parse_claude_spend(
+            &path,
+            None,
+            &prices,
+            Some("managed-fp".into()),
+        );
+        assert_eq!(
+            cursor
+                .state_as::<super::super::spend::ClaudeSpendState>()
+                .pricing_fingerprint
+                .as_deref(),
+            Some("managed-fp")
+        );
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].cost_usd, 6.0);
         assert_eq!(

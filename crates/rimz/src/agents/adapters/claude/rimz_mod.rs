@@ -20,10 +20,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::statusline;
-use super::subagent_statusline::value_as_timestamp;
+use super::subagent_statusline;
+#[cfg(test)]
+use crate::agents::context::SubagentContext;
 use crate::agents::context::{
     AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentTokenUsage, ModReport,
-    RateLimitWindow, SubagentContext, SubagentObservation, clamp_pct,
+    RateLimitWindow, SubagentObservation, clamp_pct,
 };
 use crate::agents::managed_env_list::ManagedEnvPath;
 use crate::agents::{AgentErr, HookInstallFilePreview, HookInstallFileReport, Result};
@@ -267,7 +269,11 @@ fn observe_step(step: &Value, context: &mut AgentContext) {
         return;
     }
     let tokens = context.tokens.get_or_insert_with(AgentTokenUsage::default);
-    tokens.current_context_tokens = Some(input + cache_creation + cache_read);
+    tokens.current_context_tokens = Some(
+        input
+            .saturating_add(cache_creation)
+            .saturating_add(cache_read),
+    );
     tokens.current_usage = Some(split);
 }
 
@@ -311,7 +317,7 @@ pub(super) fn scan_transcript(
             envelope.event.as_deref(),
             Some("tool.call" | "turn.complete")
         );
-        let usage = super::usage_from_transcript_tail(&tail, None, false);
+        let usage = super::usage_from_tail(&tail, super::TranscriptUsageScope::Root, false);
         if let Some(fast) = usage.fast {
             report.context.fast = Some(fast);
         }
@@ -341,13 +347,11 @@ fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsa
     let Some(tokens) = context.tokens.as_mut() else {
         return;
     };
-    let input_side = [
-        usage.fresh_input_tokens,
-        usage.cache_read_input_tokens,
-        usage.cache_write_input_tokens,
-    ]
-    .into_iter()
-    .sum::<Option<u64>>();
+    let input_side = usage
+        .fresh_input_tokens
+        .zip(usage.cache_read_input_tokens)
+        .zip(usage.cache_write_input_tokens)
+        .map(|((fresh, read), write)| fresh.saturating_add(read).saturating_add(write));
     if tokens.current_usage.is_some()
         || input_side.is_none()
         || input_side != tokens.current_context_tokens
@@ -366,34 +370,20 @@ fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsa
 /// field of a shape RimZ does not expect drops alone, and only an entry
 /// without a usable `id` drops whole.
 fn observe_agent(entry: &Value, observed_at: Timestamp) -> Option<SubagentObservation> {
-    let text = |field: &str| {
-        entry
-            .get(field)
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    };
     // Claude types an effort as a level name or a number.
     let effort = |holder: Option<&Value>| match holder?.get("effort")? {
         Value::String(level) if !level.is_empty() => Some(level.clone()),
         Value::Number(number) => Some(number.to_string()),
         _ => None,
     };
-    Some(SubagentObservation {
-        agent_id: text("id")?,
-        context: SubagentContext {
-            usage: None,
-            agent_type: text("type"),
-            model: text("model"),
-            // The configured effort, absent when the child runs on the
-            // session's, wins over the one its newest request carried.
-            effort: effort(Some(entry)).or_else(|| effort(entry.get("lastRequest"))),
-            description: text("description"),
-            cost_usd: None,
-            started_at: entry.get("startTime").and_then(value_as_timestamp),
-            observed_at,
-        },
-    })
+    // The configured effort, absent when the child runs on the session's, wins
+    // over the one its newest request carried.
+    subagent_statusline::observe_entry(
+        entry,
+        "type",
+        |entry| effort(Some(entry)).or_else(|| effort(entry.get("lastRequest"))),
+        observed_at,
+    )
 }
 
 #[cfg(test)]
