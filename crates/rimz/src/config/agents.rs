@@ -791,6 +791,11 @@ impl Isolation {
     }
 
     /// Fast-path check for the current process without materializing all environment variables.
+    ///
+    /// True only in the scoped view whose environment `crate::sandbox::plan` pins. The
+    /// account-only view that `crate::harness::launch_plan` builds carries no such pin, and
+    /// neither does a provider's own sandbox outside the scoped view, so both read false. Code
+    /// that asks "inside an agent's launch" reads `crate::harness::launch::ENV_AGENT_ID` instead.
     pub fn process_in_mount_view() -> bool {
         let mut env = BTreeMap::new();
         if std::env::var_os(Self::SCOPED_HOST_PATHS_ENV).is_some() {
