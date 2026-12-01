@@ -305,7 +305,7 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
         start(rimz::ids::HoldKind::Disk, "free disk 1 GB < 20 GB at /repo"),
         start(rimz::ids::HoldKind::Queue, "queued: 1 start ahead"),
     ];
-    (mixed.attention, mixed.reason) = attention(&mixed, 0, now());
+    (mixed.attention, mixed.reason) = attention(&mixed, 0);
     mixed.section = Section::NeedsYou;
     let output = frame(&room(vec![mixed]), 100, 24, true);
     assert!(
@@ -319,7 +319,7 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
         rimz::ids::HoldKind::Disk,
         "free disk 1 GB < 20 GB at /repo",
     )];
-    (lone.attention, lone.reason) = attention(&lone, 0, now());
+    (lone.attention, lone.reason) = attention(&lone, 0);
     lone.section = Section::NeedsYou;
     let output = frame(&room(vec![lone]), 100, 24, true);
     assert_eq!(

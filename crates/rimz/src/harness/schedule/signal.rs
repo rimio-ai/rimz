@@ -35,14 +35,14 @@ pub(super) fn wait_output_path(paths: &StatePaths, name: &str, entry: &TaskEntry
     paths.out_reader_dir(reader).join(format!("{name}.output"))
 }
 
-/// Directory of wait `name`'s `context.json`, beside its output file and named by its stem, so
-/// what collects the output collects it too.
+/// Directory of wait `name`'s per-wait sidecars (`context.json`, `verdict.json`), beside its
+/// output file and named by its stem, so what collects the output collects them too.
 fn wait_context_dir(output: &Path) -> PathBuf {
     output.with_extension("")
 }
 
-/// Publish a shell's `input` as `{ "input": … }` in its `context.json`, or clear what a wait
-/// that reused the name left there.
+/// Publish a shell's `input` as `{ "input": … }` in its `context.json`, or clear sidecars
+/// (`context.json`, `verdict.json`) that an earlier wait reusing the name left there.
 pub(super) fn publish_wait_context(
     paths: &StatePaths,
     name: &str,
@@ -66,6 +66,97 @@ pub(super) fn publish_wait_context(
 }
 
 const WAIT_CONTEXT_FILE: &str = "context.json";
+const WAIT_VERDICT_FILE: &str = "verdict.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RecordedWaitVerdict {
+    armed_at: jiff::Timestamp,
+    verdict: WatchVerdict,
+}
+
+/// Host path of wait `name`'s terminal verdict sidecar inside its context directory.
+pub(super) fn wait_verdict_path(output: &Path) -> PathBuf {
+    wait_context_dir(output).join(WAIT_VERDICT_FILE)
+}
+
+/// Remove a stale `verdict.json` for `output` without disturbing `context.json`.
+pub(super) fn clear_wait_verdict(output: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(wait_verdict_path(output)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// Atomically publish a shell's arming-bound terminal `WatchVerdict` (`Exited` or `TimedOut`)
+/// beside its output so the elder can recover it if the watcher's own `loop run` delivery fails.
+pub(super) fn publish_wait_verdict(
+    output: &Path,
+    armed_at: jiff::Timestamp,
+    verdict: &WatchVerdict,
+) -> std::io::Result<()> {
+    let dir = wait_context_dir(output);
+    crate::disk::paths::ensure_private_runtime_dir(&dir).map_err(std::io::Error::other)?;
+    crate::disk::atomic::write_temp_then_rename(
+        &dir.join(WAIT_VERDICT_FILE),
+        &RecordedWaitVerdict {
+            armed_at,
+            verdict: verdict.clone(),
+        },
+    )
+    .map_err(std::io::Error::other)
+}
+
+/// Read the recorded terminal shell verdict (`Exited` or `TimedOut`) beside `output`, if present,
+/// valid, and bound to `expected_armed_at`. Absent files and mismatched armings return `None`
+/// silently; corrupt files or non-shell-terminal variants warn and return `None`.
+pub(super) fn read_wait_verdict_at(
+    output: &Path,
+    expected_armed_at: jiff::Timestamp,
+) -> Option<WatchVerdict> {
+    let path = wait_verdict_path(output);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "reading wait verdict sidecar");
+            return None;
+        }
+    };
+    match serde_json::from_slice::<RecordedWaitVerdict>(&bytes) {
+        Ok(recorded) if recorded.armed_at != expected_armed_at => None,
+        Ok(RecordedWaitVerdict {
+            verdict: verdict @ (WatchVerdict::Exited { .. } | WatchVerdict::TimedOut { .. }),
+            ..
+        }) => Some(verdict),
+        Ok(RecordedWaitVerdict { verdict, .. }) => {
+            tracing::warn!(
+                path = %path.display(),
+                ?verdict,
+                "ignoring non-shell-terminal wait verdict sidecar"
+            );
+            None
+        }
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "ignoring corrupt wait verdict sidecar"
+            );
+            None
+        }
+    }
+}
+
+/// Read the recorded terminal shell verdict (`Exited` or `TimedOut`) for wait `name`, if present,
+/// valid, and bound to `entry`'s `wait_meta.armed_at`.
+pub(super) fn read_wait_verdict(
+    paths: &StatePaths,
+    name: &str,
+    entry: &TaskEntry,
+) -> Option<WatchVerdict> {
+    let armed_at = entry.wait_meta.as_ref()?.armed_at;
+    read_wait_verdict_at(&wait_output_path(paths, name, entry), armed_at)
+}
 
 pub(super) fn read_wait_tail(path: &Path) -> std::io::Result<String> {
     let mut file = File::open(path)?;
@@ -168,6 +259,9 @@ pub fn run_watcher(store: &Store, workspace: &ResolvedWorkspace, name: &str) -> 
         },
     };
     let output_path = wait_output_path(store.paths(), name, task.entry());
+    if let Err(err) = clear_wait_verdict(&output_path) {
+        tracing::warn!(task = name, error = %err, "clearing stale wait verdict sidecar");
+    }
     let context_dir = wait_context_dir(&output_path);
     let env = std::collections::BTreeMap::from_iter(
         context_dir.join(WAIT_CONTEXT_FILE).is_file().then(|| {
@@ -226,6 +320,11 @@ pub fn run_watcher(store: &Store, workspace: &ResolvedWorkspace, name: &str) -> 
             elapsed_ms,
         }
     };
+    if let Some(armed_at) = task.entry().wait_meta.as_ref().map(|meta| meta.armed_at)
+        && let Err(err) = publish_wait_verdict(&output_path, armed_at, &verdict)
+    {
+        tracing::warn!(task = name, error = %err, "recording wait verdict sidecar");
+    }
     emit(verdict, check.output);
     Ok(())
 }
@@ -532,6 +631,121 @@ mod tests {
             [woken(SignalSource::Lifecycle), woken(SignalSource::Cli)],
             [Vec::new(), vec![ids[0].clone()]]
         );
+    }
+
+    #[test]
+    fn wait_verdict_sidecar_roundtrips_shell_terminals_and_clears_without_touching_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            StatePaths::for_project_root_under(dir.path(), &dir.path().join("home")).unwrap();
+        let armed_at = jiff::Timestamp::UNIX_EPOCH;
+        let other_armed_at = armed_at + jiff::SignedDuration::from_secs(5);
+        let entry = TaskEntry {
+            wait_meta: Some(crate::config::WaitMeta {
+                armed_at,
+                delay: None,
+                reader: Some("planner".to_owned()),
+                joined_until: None,
+            }),
+            ..TaskEntry::default()
+        };
+        let output = wait_output_path(&paths, "shell-verdict", &entry);
+        assert_eq!(read_wait_verdict(&paths, "shell-verdict", &entry), None);
+        assert!(clear_wait_verdict(&output).is_ok());
+
+        for verdict in [
+            WatchVerdict::Exited {
+                code: Some(0),
+                elapsed_ms: 42,
+            },
+            WatchVerdict::Exited {
+                code: Some(3),
+                elapsed_ms: 1_250,
+            },
+            WatchVerdict::Exited {
+                code: None,
+                elapsed_ms: 500,
+            },
+            WatchVerdict::TimedOut { elapsed_ms: 9_000 },
+        ] {
+            publish_wait_verdict(&output, armed_at, &verdict).unwrap();
+            assert_eq!(
+                read_wait_verdict(&paths, "shell-verdict", &entry),
+                Some(verdict)
+            );
+            assert_eq!(
+                read_wait_verdict_at(&output, other_armed_at),
+                None,
+                "sidecar from an earlier arming must be ignored silently"
+            );
+        }
+
+        let mut rearmed = entry.clone();
+        rearmed.wait_meta.as_mut().unwrap().armed_at = other_armed_at;
+        assert_eq!(read_wait_verdict(&paths, "shell-verdict", &rearmed), None);
+        let mut no_meta = entry.clone();
+        no_meta.wait_meta = None;
+        assert_eq!(read_wait_verdict(&paths, "shell-verdict", &no_meta), None);
+
+        let input = serde_json::json!({"step": 1}).as_object().unwrap().clone();
+        publish_wait_context(&paths, "shell-verdict", &entry, Some(&input)).unwrap();
+        assert!(
+            !wait_verdict_path(&output).exists(),
+            "arming a reused wait clears any prior verdict sidecar"
+        );
+        let context_path = wait_context_dir(&output).join(WAIT_CONTEXT_FILE);
+        assert!(context_path.is_file());
+
+        publish_wait_verdict(
+            &output,
+            armed_at,
+            &WatchVerdict::Exited {
+                code: Some(2),
+                elapsed_ms: 99,
+            },
+        )
+        .unwrap();
+        clear_wait_verdict(&output).unwrap();
+        assert!(!wait_verdict_path(&output).exists());
+        assert!(
+            context_path.is_file(),
+            "clear_wait_verdict must keep context.json intact"
+        );
+
+        for rejected in [
+            WatchVerdict::Running { elapsed_ms: 1_000 },
+            WatchVerdict::Lost {
+                detail: "gone".to_owned(),
+                elapsed_ms: 1_000,
+            },
+            WatchVerdict::Met {
+                elapsed_ms: 1_000,
+                line: None,
+            },
+            WatchVerdict::NotMet { elapsed_ms: 1_000 },
+        ] {
+            publish_wait_verdict(&output, armed_at, &rejected).unwrap();
+            assert_eq!(
+                read_wait_verdict_at(&output, armed_at),
+                None,
+                "non-shell-terminal variant must be ignored: {rejected:?}"
+            );
+        }
+
+        // Bare unversioned WatchVerdict JSON without armed_at and corrupt JSON both return None.
+        let bare = serde_json::to_vec(&WatchVerdict::Exited {
+            code: Some(0),
+            elapsed_ms: 10,
+        })
+        .unwrap();
+        std::fs::write(wait_verdict_path(&output), bare).unwrap();
+        assert_eq!(read_wait_verdict_at(&output, armed_at), None);
+
+        std::fs::write(wait_verdict_path(&output), b"{not json").unwrap();
+        assert_eq!(read_wait_verdict_at(&output, armed_at), None);
+
+        publish_wait_context(&paths, "shell-verdict", &entry, None).unwrap();
+        assert!(!wait_context_dir(&output).exists());
     }
 
     #[test]

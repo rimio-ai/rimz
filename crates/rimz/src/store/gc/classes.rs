@@ -637,6 +637,27 @@ fn collect_out(
         let is_wait = crate::agents::petname::WAIT_NAME_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix));
+        if is_wait {
+            let verdict = path.with_extension("").join("verdict.json");
+            match fs::symlink_metadata(&verdict) {
+                Ok(meta) => {
+                    let verdict_modified = meta.modified().map_err(|source| GcErr::Io {
+                        path: verdict.clone(),
+                        source,
+                    })?;
+                    if !expired(modified.max(verdict_modified), now, retention::OWNED_GRACE) {
+                        continue;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(GcErr::Io {
+                        path: verdict,
+                        source,
+                    });
+                }
+            }
+        }
         let live = if is_wait {
             watcher_is_live(name).map_err(|source| GcErr::Io {
                 path: path.clone(),
@@ -656,8 +677,8 @@ fn collect_out(
                 },
                 report,
             )?;
-            // A shell's `context.json` directory, named by its output's stem
-            // (`harness::schedule::signal::wait_context_dir`), goes with the output.
+            // A shell's sidecar directory (`context.json`, `verdict.json`), named by its
+            // output's stem (`harness::schedule::signal::wait_context_dir`), goes with the output.
             let context = path.with_extension("");
             if is_wait && context.is_dir() {
                 let files = sweep.files_under(&context)?.len();

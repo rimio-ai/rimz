@@ -428,6 +428,8 @@ pub(super) struct TaskRow {
     #[serde(skip)]
     watcher_pid: Option<u32>,
     #[serde(skip)]
+    watcher_lost: bool,
+    #[serde(skip)]
     launched_count: usize,
     #[serde(skip)]
     launch: Option<FireMark>,
@@ -446,6 +448,7 @@ struct RowContext<'a> {
     stats: Option<&'a run_log::LoopRunStats>,
     count: u32,
     watcher_pid: Option<u32>,
+    watcher_lost: bool,
     launch: Option<&'a FireMark>,
     /// When each window holding back its unmet condition resets
     /// ([`attention::RoomReadings::resets`]).
@@ -646,6 +649,12 @@ fn load(
                 (timing, BTreeMap::new())
             };
             let count = record.map_or(0, |(_, record)| record.strikes);
+            let watcher_pid = runtime
+                .as_ref()
+                .and_then(|runtime| watcher_info(runtime, name).ok().flatten())
+                .map(|info| info.pid);
+            let watcher_lost =
+                schedule::watch_lost(state.as_ref(), name, entry, watcher_pid.is_some(), now);
             let mut row = TaskRow::new(
                 name,
                 task,
@@ -658,10 +667,8 @@ fn load(
                     clocks_kept,
                     stats: stats.get(name),
                     count,
-                    watcher_pid: runtime
-                        .as_ref()
-                        .and_then(|runtime| watcher_info(runtime, name).ok().flatten())
-                        .map(|info| info.pid),
+                    watcher_pid,
+                    watcher_lost,
                     launch: records.launched(entry, &key, &run_dir),
                     resets,
                     zone: now_zoned.time_zone(),
@@ -675,7 +682,7 @@ fn load(
                         wait,
                     }),
                 );
-            row.refresh_attention(count, now);
+            row.refresh_attention(count);
             row.worktree_here =
                 here && workspace.is_some_and(|workspace| run_dir == workspace.worktree_root);
             row.launched_count = launched_count(entry, record.map(|(_, record)| record));
@@ -693,7 +700,7 @@ fn load(
             for (name, holder) in locks.rowless(&names) {
                 let history = stats.get(&name);
                 let mut row = TaskRow::rowless(name, InProgress::Locked(holder), history);
-                let (attention, reason) = attention(&row, 0, now);
+                let (attention, reason) = attention(&row, 0);
                 if attention.is_some() {
                     row.attention = attention;
                     row.reason = reason;
@@ -778,6 +785,7 @@ impl TaskRow {
             stats,
             count,
             watcher_pid,
+            watcher_lost,
             launch,
             resets,
             zone,
@@ -853,18 +861,19 @@ impl TaskRow {
             in_progress,
             worktree_here: false,
             watcher_pid,
+            watcher_lost,
             launched_count: 0,
             quiet: None,
             launch: launch.cloned(),
             exit: None,
         };
         row.set_stats(stats);
-        row.refresh_attention(count, now);
+        row.refresh_attention(count);
         row
     }
 
-    fn refresh_attention(&mut self, count: u32, now: Timestamp) {
-        let (attention, reason) = attention(self, count, now);
+    fn refresh_attention(&mut self, count: u32) {
+        let (attention, reason) = attention(self, count);
         self.attention = attention;
         self.reason = reason;
         self.section = if self.attention.is_some() {
@@ -979,6 +988,7 @@ impl TaskRow {
             in_progress: Some(in_progress),
             worktree_here: false,
             watcher_pid: None,
+            watcher_lost: false,
             launched_count: 0,
             quiet: None,
             launch: None,
@@ -1072,7 +1082,7 @@ impl TaskRow {
                 {
                     return "never fired".into();
                 }
-                if self.watcher_pid.is_none() {
+                if self.watcher_lost {
                     return "lost".into();
                 }
                 let elapsed = self
@@ -1444,7 +1454,7 @@ fn trigger_text(
     (head, continuation.join(" · "))
 }
 
-fn attention(row: &TaskRow, count: u32, now: Timestamp) -> (Option<Attention>, String) {
+fn attention(row: &TaskRow, count: u32) -> (Option<Attention>, String) {
     let facts = attention::Facts {
         holds: row
             .capacity
@@ -1465,11 +1475,11 @@ fn attention(row: &TaskRow, count: u32, now: Timestamp) -> (Option<Attention>, S
             last_failed: row.last.as_ref().is_some_and(|last| !last.ok),
             exit: row.exit.as_deref(),
             strikes: count,
-            watcher_alive: row.watcher_pid.is_some(),
+            watcher_lost: row.watcher_lost,
             you: row.you,
         }),
     };
-    match attention::decide(&facts, now) {
+    match attention::decide(&facts) {
         Some((attention, reason)) => (Some(attention), reason),
         None => (None, String::new()),
     }

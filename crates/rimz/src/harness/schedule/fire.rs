@@ -118,9 +118,9 @@ pub(super) fn scope_key(name: &str, checkout: &Path) -> String {
     serde_json::to_string(&(name, checkout.to_string_lossy())).expect("string tuple serializes")
 }
 
-/// The key a task's runtime stamps (`loop-fire.json`, `loop-when.json`) sit under: its task id
-/// once its record is bound, else its name, joined with the firing checkout of an
-/// `each_worktree` fire.
+/// The key a task's runtime stamps (`loop-fire.json`, `loop-when.json`, `loop-check-ins.json`,
+/// `loop-watch-recovery.json`) sit under: its task id once its record is bound, else its name,
+/// joined with the firing checkout of an `each_worktree` fire.
 pub(super) fn stamp_key(
     records: &TaskRecords,
     task: &LoadedTask,
@@ -420,9 +420,12 @@ fn fire_tasks(
     let stored_when = last_when_states(runtime);
     let stored_check_ins: BTreeMap<String, Timestamp> =
         crate::disk::atomic::read_json_cache(&check_in_path(runtime));
+    let stored_watch_recoveries: BTreeMap<String, Timestamp> =
+        crate::disk::atomic::read_json_cache(&watch_recovery_path(runtime));
     let mut state = BTreeMap::new();
     let mut when_states = BTreeMap::new();
     let mut sent_check_ins = BTreeMap::new();
+    let mut watch_recoveries = BTreeMap::new();
     let mut arming = BTreeMap::new();
     for (key, scope) in &scoped {
         let (task, name, checkout) = (&scope.task, &scope.name, scope.checkout.as_deref());
@@ -434,6 +437,11 @@ fn fire_tasks(
         }
         if let Some(armed_at) = stamped(&stored_check_ins, &records, task, name, checkout) {
             sent_check_ins.insert(key.clone(), *armed_at);
+        }
+        if let Some(recovered_at) =
+            stamped(&stored_watch_recoveries, &records, task, name, checkout)
+        {
+            watch_recoveries.insert(key.clone(), *recovered_at);
         }
         if let Some((_, record)) = records.live(&task.key(name))
             && let Some(entry) = record.arming
@@ -450,14 +458,26 @@ fn fire_tasks(
     let lost_runners: BTreeSet<String> = tasks
         .iter()
         .filter(|(name, task)| {
-            state.get(*name).is_some_and(|stamp| {
-                ArmState::resolve(arming.get(&task.key(name)), task.source(), now.timestamp())
-                    == ArmState::Live
-                    && (watcher_lost(task, &scoped[*name].name, *stamp, now.timestamp())
-                        || ((fire_at_retry_due(fire_at(task), *stamp, now.timestamp())
-                            || (once_condition_retry_due(task, *stamp, now.timestamp())
-                                && latched(task, when_states.get(*name))))
-                            && runner_lost(runtime, &records, &scoped[*name].name, task, *stamp)))
+            if ArmState::resolve(arming.get(&task.key(name)), task.source(), now.timestamp())
+                != ArmState::Live
+            {
+                return false;
+            }
+            let stamp = state.get(*name).copied();
+            if watcher_lost(
+                task,
+                &scoped[*name].name,
+                stamp,
+                watch_recoveries.get(*name).copied(),
+                now.timestamp(),
+            ) {
+                return true;
+            }
+            stamp.is_some_and(|stamp| {
+                (fire_at_retry_due(fire_at(task), stamp, now.timestamp())
+                    || (once_condition_retry_due(task, stamp, now.timestamp())
+                        && latched(task, when_states.get(*name))))
+                    && runner_lost(runtime, &records, &scoped[*name].name, task, stamp)
             })
         })
         .map(|(name, _)| name.clone())
@@ -505,7 +525,7 @@ fn fire_tasks(
             }
         })
         .collect();
-    let (mut actions, next_state, next_when) = plan(
+    let (mut actions, mut next_state, next_when) = plan(
         &tasks,
         &state,
         &arming,
@@ -514,6 +534,35 @@ fn fire_tasks(
         &verdicts,
         &lost_runners,
     );
+    let mut next_watch_recoveries = watch_recoveries;
+    let mut paced_recoveries = BTreeSet::new();
+    for (name, action) in &actions {
+        if matches!(action, Action::WatchLost)
+            && recorded_watch_verdict(&tasks[name], &scoped[name].name).is_some()
+        {
+            next_watch_recoveries.insert(name.clone(), now.timestamp());
+            paced_recoveries.insert(name.clone());
+        }
+    }
+    if next_watch_recoveries != stored_watch_recoveries
+        && let Err(err) =
+            write_temp_then_rename_cache(&watch_recovery_path(runtime), &next_watch_recoveries)
+    {
+        tracing::warn!(workspace = %runtime.workspace_id, error = %err, "sidebar: failed to record loop watch recovery pace");
+        actions.retain(|(name, action)| {
+            !(matches!(action, Action::WatchLost) && paced_recoveries.contains(name))
+        });
+        for name in &paced_recoveries {
+            match state.get(name).copied() {
+                Some(previous) => {
+                    next_state.insert(name.clone(), previous);
+                }
+                None => {
+                    next_state.remove(name);
+                }
+            }
+        }
+    }
     // Against the stored maps, so a dropped or respelled stamp is written too.
     if next_state != stamps
         && let Err(err) = write_temp_then_rename_cache(&path, &next_state)
@@ -661,10 +710,11 @@ fn fire_tasks(
                         continue;
                     }
                 };
+                let arm_stamp = state.get(&key).copied().unwrap_or_else(|| now.timestamp());
                 let watch = match lost_watch_outcome(
                     &tasks[&key],
                     &name,
-                    state[&key],
+                    arm_stamp,
                     now.timestamp(),
                 ) {
                     Ok(outcome) => outcome,
@@ -738,12 +788,19 @@ fn lost_watch_outcome(
 ) -> anyhow::Result<crate::harness::signal::WatchOutcome> {
     let paths = StatePaths::for_project_root(&task.entry().resolved_root())?;
     let path = super::signal::wait_output_path(&paths, name, task.entry());
-    let armed_at = task
-        .entry()
-        .wait_meta
-        .as_ref()
-        .map_or(arm_stamp, |meta| meta.armed_at);
-    let elapsed_ms = u64::try_from(now.duration_since(armed_at).as_millis()).unwrap_or(0);
+    let verdict =
+        super::signal::read_wait_verdict(&paths, name, task.entry()).unwrap_or_else(|| {
+            let armed_at = task
+                .entry()
+                .wait_meta
+                .as_ref()
+                .map_or(arm_stamp, |meta| meta.armed_at);
+            let elapsed_ms = u64::try_from(now.duration_since(armed_at).as_millis()).unwrap_or(0);
+            WatchVerdict::Lost {
+                detail: "watcher process exited without reporting".to_owned(),
+                elapsed_ms,
+            }
+        });
     let output = match super::signal::read_wait_tail(&path) {
         Ok(output) => output,
         Err(err) => {
@@ -754,12 +811,7 @@ fn lost_watch_outcome(
         }
     };
     Ok(crate::harness::signal::WatchOutcome::measured(
-        WatchVerdict::Lost {
-            detail: "watcher process exited without reporting".to_owned(),
-            elapsed_ms,
-        },
-        output,
-        &path,
+        verdict, output, &path,
     ))
 }
 
@@ -827,6 +879,15 @@ fn plan(
                     actions.push((name.clone(), Action::Fire));
                     next_state.insert(name.clone(), now.timestamp());
                 }
+            }
+            // A short watched command can finish and lose its watcher's delivery before any elder
+            // tick stamps the row; recover its recorded verdict on first live sight.
+            None if matches!(&parsed.trigger, Trigger::Watch(_))
+                && arm_state == ArmState::Live
+                && lost_runners.contains(name) =>
+            {
+                actions.push((name.clone(), Action::WatchLost));
+                next_state.insert(name.clone(), now.timestamp());
             }
             None => {
                 actions.push((name.clone(), Action::Arm));
@@ -1077,14 +1138,56 @@ fn attempt_recorded_since(key: RecordedAttempt, scan: impl FnOnce() -> bool) -> 
     recorded
 }
 
-/// Whether a watch row stamped at `last_fire` is past the lost grace with no watcher holding its
-/// lock. The watcher locks under the row `name`, which a bound row's stamp key is not.
-fn watcher_lost(task: &LoadedTask, name: &str, last_fire: Timestamp, now: Timestamp) -> bool {
-    task.trigger()
+/// Whether a watch row should be recovered by the elder: not paced by a recent recovery dispatch,
+/// no watcher holding its lock, and either past the lost grace since `last_fire` or carrying a
+/// valid arming-matched terminal verdict sidecar. Within grace, `verdict.json` is re-read after
+/// observing the lock free so a watcher whose `loop run` just consumed the row and cleared
+/// `verdict.json` does not draw a second run. The watcher locks under the row `name`, which a
+/// bound row's stamp key is not.
+fn watcher_lost(
+    task: &LoadedTask,
+    name: &str,
+    last_fire: Option<Timestamp>,
+    recovered_at: Option<Timestamp>,
+    now: Timestamp,
+) -> bool {
+    if !task
+        .trigger()
         .as_ref()
         .is_ok_and(|parsed| matches!(parsed.trigger, Trigger::Watch(_)))
-        && now.duration_since(last_fire).as_secs() > WATCH_LOST_GRACE_SECS
-        && watcher_missing(task, name)
+        || watch_recovery_paced(task, recovered_at, now)
+    {
+        return false;
+    }
+    let past_grace =
+        last_fire.is_some_and(|stamp| now.duration_since(stamp).as_secs() > WATCH_LOST_GRACE_SECS);
+    if past_grace {
+        watcher_missing(task, name)
+    } else {
+        recorded_watch_verdict(task, name).is_some()
+            && watcher_missing(task, name)
+            && recorded_watch_verdict(task, name).is_some()
+    }
+}
+
+fn watch_recovery_paced(
+    task: &LoadedTask,
+    recovered_at: Option<Timestamp>,
+    now: Timestamp,
+) -> bool {
+    recovered_at.is_some_and(|at| {
+        now.duration_since(at).as_secs() <= WATCH_LOST_GRACE_SECS
+            && task
+                .entry()
+                .wait_meta
+                .as_ref()
+                .is_none_or(|meta| meta.armed_at <= at)
+    })
+}
+
+fn recorded_watch_verdict(task: &LoadedTask, name: &str) -> Option<WatchVerdict> {
+    let paths = StatePaths::for_project_root(&task.entry().resolved_root()).ok()?;
+    super::signal::read_wait_verdict(&paths, name, task.entry())
 }
 
 fn watcher_missing(task: &LoadedTask, name: &str) -> bool {
@@ -1163,6 +1266,12 @@ fn when_state_path(runtime: &RuntimePaths) -> PathBuf {
 /// The arming instant of each `when` self wait whose check-in went, by row key.
 fn check_in_path(runtime: &RuntimePaths) -> PathBuf {
     runtime.lane_path("loop-check-ins.json")
+}
+
+/// When the elder last dispatched recorded-verdict watch recovery for a row, by stamp key, so
+/// consecutive ticks do not double-spawn while a detached recovery runner is in flight.
+fn watch_recovery_path(runtime: &RuntimePaths) -> PathBuf {
+    runtime.lane_path("loop-watch-recovery.json")
 }
 
 #[expect(

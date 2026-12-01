@@ -767,16 +767,7 @@ fn last_style(row: &TaskRow) -> anstyle::Style {
         } else {
             StateRole::Failed
         }),
-        (_, None)
-            if row.heard.is_none()
-                && row.watcher_pid.is_none()
-                && row
-                    .task
-                    .as_ref()
-                    .is_some_and(|task| task.entry().watch.is_some()) =>
-        {
-            role(StateRole::Neutral)
-        }
+        (_, None) if row.heard.is_none() && row.watcher_lost => role(StateRole::Neutral),
         _ => ui::palette::body(),
     }
 }

@@ -88,13 +88,49 @@ pub fn delivery_owner<'a>(name: &'a str, entry: &'a TaskEntry) -> DeliveryOwner<
     DeliveryOwner::Loop(name)
 }
 
-/// Whether a missing watch has passed the host's startup grace.
-pub fn watch_lost(entry: &TaskEntry, watcher_live: bool, now: Timestamp) -> bool {
+/// Display liveness of a watched command row: live (or holding a recorded terminal verdict
+/// awaiting elder recovery), within the startup grace, or lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::harness::schedule) enum WatchLiveness {
+    Watching,
+    Starting,
+    Lost,
+}
+
+/// Classify a watched command row's display liveness under the host's startup grace and recorded
+/// terminal verdict sidecar.
+pub(in crate::harness::schedule) fn watch_liveness(
+    state: Option<&crate::disk::paths::StatePaths>,
+    name: &str,
+    entry: &TaskEntry,
+    watcher_live: bool,
+    now: Timestamp,
+) -> WatchLiveness {
+    if watcher_live
+        || state.is_some_and(|paths| signal::read_wait_verdict(paths, name, entry).is_some())
+    {
+        return WatchLiveness::Watching;
+    }
+    if entry.wait_meta.as_ref().is_none_or(|meta| {
+        now.duration_since(meta.armed_at).as_secs() > fire::WATCH_LOST_GRACE_SECS
+    }) {
+        WatchLiveness::Lost
+    } else {
+        WatchLiveness::Starting
+    }
+}
+
+/// Whether a missing watch has passed the host's startup grace without recording a terminal
+/// verdict awaiting elder recovery.
+pub fn watch_lost(
+    state: Option<&crate::disk::paths::StatePaths>,
+    name: &str,
+    entry: &TaskEntry,
+    watcher_live: bool,
+    now: Timestamp,
+) -> bool {
     entry.watch.is_some()
-        && !watcher_live
-        && entry.wait_meta.as_ref().is_none_or(|meta| {
-            now.duration_since(meta.armed_at).as_secs() > fire::WATCH_LOST_GRACE_SECS
-        })
+        && watch_liveness(state, name, entry, watcher_live, now) == WatchLiveness::Lost
 }
 
 /// Executable action encoded by one loop task entry.

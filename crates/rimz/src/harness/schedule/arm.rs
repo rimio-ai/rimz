@@ -333,6 +333,12 @@ fn retire_session_in(
         if let Err(err) = super::signal::stop_watcher(runtime, name) {
             tracing::warn!(task = name, error = %err, "retire: stopping the watcher");
         }
+        if entry.watch.is_some() {
+            let output = super::signal::wait_output_path(paths, name, entry);
+            if let Err(err) = super::signal::clear_wait_verdict(&output) {
+                tracing::warn!(task = name, error = %err, "retire: clearing wait verdict sidecar");
+            }
+        }
         if let Err(err) = super::catalog::retire(&binding, false) {
             tracing::warn!(task = name, error = %format!("{err:#}"), "retire: retiring the task record");
         }

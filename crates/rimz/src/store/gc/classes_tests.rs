@@ -434,11 +434,14 @@ fn out_files_keep_recent_live_and_recorded_owners_and_preview_expiry() {
         }
         path
     };
-    // A shell's `input` lives in a directory named by its output file's stem.
-    let context = |dir: &Path, name: &str| {
+    // A shell's sidecars (`context.json`, `verdict.json`) live in a directory named by its
+    // output file's stem.
+    let sidecar = |dir: &Path, name: &str, filename: &str, aged: bool| {
         fs::create_dir_all(dir.join(name)).unwrap();
-        file(&dir.join(name), "context.json", true)
+        file(&dir.join(name), filename, aged)
     };
+    let fresh_verdict_output = file(&reader, "shell-verdict-fresh.output", true);
+    let fresh_verdict = sidecar(&reader, "shell-verdict-fresh", "verdict.json", false);
     let kept = [
         file(&reader, "wait-recent.output", false),
         file(&reader, "wait-live.output", true),
@@ -447,14 +450,19 @@ fn out_files_keep_recent_live_and_recorded_owners_and_preview_expiry() {
         file(&reader, "recorded.output", true),
         file(&reader, "recorded.2.output", true),
         file(&reader, "unrelated.txt", true),
-        context(&reader, "shell-live"),
+        sidecar(&reader, "shell-live", "context.json", true),
+        sidecar(&reader, "shell-live", "verdict.json", true),
+        fresh_verdict_output.clone(),
+        fresh_verdict.clone(),
     ];
     let removed = [
         file(&reader, "wait-old.output", true),
         file(&reader, "shell-old.output", true),
         file(&reader, "orphan.output", true),
         file(&emptied, "orphan.1234.output", true),
-        context(&reader, "shell-old"),
+        sidecar(&reader, "shell-old", "context.json", true),
+        sidecar(&reader, "shell-old", "verdict.json", true),
+        sidecar(&reader, "wait-old", "verdict.json", true),
     ];
     let mut run = crate::store::run::RunRecord::new(
         paths.workspace_id.clone(),
@@ -469,7 +477,7 @@ fn out_files_keep_recent_live_and_recorded_owners_and_preview_expiry() {
     let watcher = |name: &str| Ok(["wait-live", "shell-live"].contains(&name));
     let mut preview = GcReport::default();
     collect_out(&paths, &watcher, &mut Sweep::new(true), &mut preview).unwrap();
-    assert_eq!(preview.sidecar_files_removed, 5);
+    assert_eq!(preview.sidecar_files_removed, 7);
     assert_eq!(preview.wait_outputs_removed, 2);
     assert_eq!(preview.dirs_removed, 1);
     assert!(removed.iter().all(|path| path.exists()));
@@ -480,6 +488,18 @@ fn out_files_keep_recent_live_and_recorded_owners_and_preview_expiry() {
     assert!(removed.iter().all(|path| !path.exists()));
     assert!(!emptied.exists(), "an emptied reader dir goes");
     assert!(reader.exists());
+
+    // Once verdict.json also ages past OWNED_GRACE, both the output file and sidecar dir go.
+    fs::File::open(&fresh_verdict)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let mut aged_report = GcReport::default();
+    collect_out(&paths, &watcher, &mut Sweep::new(false), &mut aged_report).unwrap();
+    assert_eq!(aged_report.wait_outputs_removed, 1);
+    assert_eq!(aged_report.sidecar_files_removed, 2);
+    assert!(!fresh_verdict_output.exists());
+    assert!(!fresh_verdict.parent().unwrap().exists());
 }
 
 #[test]

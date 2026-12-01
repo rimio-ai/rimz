@@ -623,6 +623,12 @@ impl TaskCatalog {
         if !instances::take_joined(&paths, name, task.entry(), now)? {
             return Ok(false);
         }
+        if task.entry().watch.is_some() {
+            let output = super::signal::wait_output_path(&paths, name, task.entry());
+            if let Err(err) = super::signal::clear_wait_verdict(&output) {
+                tracing::warn!(task = name, error = %err, "clearing wait verdict sidecar");
+            }
+        }
         retire(&task.binding(name), false)?;
         Ok(true)
     }
@@ -1070,11 +1076,17 @@ fn rebind(
 fn remove_definition(name: &str, task: &LoadedTask) -> Result<bool> {
     match task.source() {
         TaskSource::Config => Ok(config_edit::remove(config_edit::TaskStore::Machine, name)?),
-        TaskSource::Instance => Ok(instances::remove(
-            &StatePaths::for_project_root(&task.entry().resolved_root())?,
-            name,
-            Some(task.entry()),
-        )?),
+        TaskSource::Instance => {
+            let paths = StatePaths::for_project_root(&task.entry().resolved_root())?;
+            let removed = instances::remove(&paths, name, Some(task.entry()))?;
+            if removed && task.entry().watch.is_some() {
+                let output = super::signal::wait_output_path(&paths, name, task.entry());
+                if let Err(err) = super::signal::clear_wait_verdict(&output) {
+                    tracing::warn!(task = name, error = %err, "clearing wait verdict sidecar");
+                }
+            }
+            Ok(removed)
+        }
         TaskSource::Project { .. } => Ok(config_edit::remove(
             config_edit::TaskStore::Project(&task.entry().root),
             name,

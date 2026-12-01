@@ -98,7 +98,8 @@ pub struct TaskFacts<'a> {
     pub last_failed: bool,
     pub exit: Option<&'a str>,
     pub strikes: u32,
-    pub watcher_alive: bool,
+    /// Whether the watch row's watcher is missing past grace with no recorded terminal verdict.
+    pub watcher_lost: bool,
     /// The reader is the delivery's target.
     pub you: bool,
 }
@@ -107,7 +108,7 @@ pub struct TaskFacts<'a> {
 /// unfired task's gone checkout, a blocked project, an invalid row, strikes, failing, a
 /// waiting one-off's pull request closed without merging, a live condition key whose
 /// checkout has no supported forge, a lost watcher.
-pub fn decide(facts: &Facts<'_>, now: Timestamp) -> Option<(Attention, String)> {
+pub fn decide(facts: &Facts<'_>) -> Option<(Attention, String)> {
     if let Some(hold) = facts
         .holds
         .iter()
@@ -164,7 +165,7 @@ pub fn decide(facts: &Facts<'_>, now: Timestamp) -> Option<(Attention, String)> 
         let reason = when::condition::unread_reason(Some(when::UnreadReason::NoForge), None);
         return Some((Attention::NoForge, format!("{key}: {reason}")));
     }
-    if super::watch_lost(task.entry(), row.watcher_alive, now) {
+    if row.watcher_lost {
         let wake = task
             .entry()
             .wait
@@ -655,6 +656,10 @@ pub fn read_catalog(
             let exit = acting.and_then(|acting| acting.record.exit_label());
             let launch = records.launched(entry, &key, &run_dir);
             let fired = fired(task, launch);
+            let watcher_live = entry.watch.is_some()
+                && signal::watcher_info(runtime, name).ok().flatten().is_some();
+            let watcher_lost =
+                super::watch_lost(Some(state), name, entry, watcher_live, now.timestamp());
             let facts = Facts {
                 holds: capacity_waits(&workflows, id)
                     .filter_map(|(_, _, step)| Hold::of_step(step))
@@ -675,11 +680,11 @@ pub fn read_catalog(
                     last_failed: acting.is_some_and(|acting| acting.polarity != RunPolarity::Good),
                     exit: exit.as_deref(),
                     strikes: record.map_or(0, |(_, record)| record.strikes),
-                    watcher_alive: signal::watcher_info(runtime, name).ok().flatten().is_some(),
+                    watcher_lost,
                     you: false,
                 }),
             };
-            let mut attention = decide(&facts, now.timestamp());
+            let mut attention = decide(&facts);
             if parked_overrides(attention.as_ref().map(|(cause, _)| *cause)) {
                 let mut waiting = workflows
                     .iter()

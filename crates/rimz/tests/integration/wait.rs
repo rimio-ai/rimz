@@ -1667,6 +1667,460 @@ fn lost_watcher_delivers_elapsed_and_the_existing_output_summary() {
     assert_eq!(stderr, retained_runs_refusal(&stderr, &records[0].task, 1));
 }
 
+fn failing_loop_run_shim(env: &Env, name: &str, fail_terminal_only: bool) -> std::path::PathBuf {
+    let real = shlex::try_quote(env.rimz_bin().to_str().unwrap())
+        .unwrap()
+        .into_owned();
+    let condition = if fail_terminal_only {
+        r#"
+    if [ "$prev" = "--signal-json" ]; then
+        case "$arg" in
+            *'"result":"running"'*) ;;
+            *) exit 1 ;;
+        esac
+    fi"#
+    } else {
+        ""
+    };
+    let check = if fail_terminal_only {
+        format!(
+            r#"is_loop_run=0
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "loop" ] && [ "$arg" = "run" ]; then
+        is_loop_run=1
+    fi
+    prev="$arg"
+done
+if [ "$is_loop_run" -eq 1 ]; then
+    prev=""
+    for arg in "$@"; do{condition}
+        prev="$arg"
+    done
+fi
+exec {real} "$@""#
+        )
+    } else {
+        format!(
+            r#"prev=""
+for arg in "$@"; do
+    if [ "$prev" = "loop" ] && [ "$arg" = "run" ]; then
+        exit 1
+    fi
+    prev="$arg"
+done
+exec {real} "$@""#
+        )
+    };
+    crate::common::write_path_shim(&env.home_root, name, &check)
+}
+
+fn wait_for_failed_watcher_delivery(env: &Env, name: &str) {
+    wait_until(
+        env,
+        &format!("watcher for {name} did not log delivery failure and exit"),
+        || {
+            let log = wait_watch_log(env);
+            log.contains("watched wait delivery failed")
+                && log.contains(name)
+                && rimz::harness::schedule::signal::watcher_info(env.store().runtime_paths(), name)
+                    .unwrap()
+                    .is_none()
+        },
+    );
+}
+
+#[test]
+fn failed_watcher_delivery_recovers_real_verdict_on_next_elder_tick() {
+    // Nonzero exit with output, backdated armed_at past grace and unstamped loop-fire.json:
+    // displays stay quiet, and one host elder tick delivers the command's real exit and runtime.
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        env.install_agent_hooks("claude");
+        register_calling_agent(&env);
+        let wrapper = failing_loop_run_shim(&env, "rimz-fail-loop-run", false);
+        let output = agent_wait(&env)
+            .env("RIMZ_BIN", &wrapper)
+            .args(["shell", "--json", "--", "printf 'build failed\\n'; exit 3"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let name = receipt["name"].as_str().unwrap();
+        wait_for_failed_watcher_delivery(&env, name);
+
+        let armed_at = jiff::Timestamp::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .unwrap();
+        let original_armed_at = rewrite_loop_instances(&env, |tasks: &mut Tasks| {
+            let meta = tasks.0.get_mut(name).unwrap().wait_meta.as_mut().unwrap();
+            let original = meta.armed_at;
+            meta.armed_at = armed_at;
+            original
+        });
+        let verdict_path = env
+            .state_path_for(&env.project_root)
+            .out_reader_dir(Some("planner"))
+            .join(name)
+            .join("verdict.json");
+        let mut recorded_verdict: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&verdict_path).unwrap()).unwrap();
+        assert_eq!(
+            recorded_verdict["armed_at"],
+            serde_json::json!(original_armed_at),
+            "watcher must bind verdict.json to the row's armed_at: {recorded_verdict}"
+        );
+        recorded_verdict["armed_at"] = serde_json::json!(armed_at);
+        std::fs::write(
+            &verdict_path,
+            serde_json::to_vec(&recorded_verdict).unwrap(),
+        )
+        .unwrap();
+
+        let shells: serde_json::Value =
+            serde_json::from_str(&wait_ok(&env, &["shell", "list", "--json"])).unwrap();
+        assert_eq!(shells.as_array().unwrap().len(), 1, "{shells}");
+        assert_eq!(shells[0]["state"], "watching", "{shells}");
+
+        let loops: serde_json::Value =
+            serde_json::from_str(&wait_ok(&env, &["loop", "list", "--json"])).unwrap();
+        let row = loops["rooms"][0]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["name"] == name)
+            .unwrap();
+        assert!(row.get("attention").is_none(), "{row}");
+
+        wait_ok(&env, &["loop", "tick"]);
+        let records = wait_for_wait_records(&env, 1);
+        let verdict = records[0].watch.as_ref().unwrap();
+        assert!(
+            matches!(
+                verdict,
+                rimz::harness::signal::WatchVerdict::Exited {
+                    code: Some(3),
+                    elapsed_ms,
+                } if *elapsed_ms < 30_000
+            ),
+            "expected Exited(3) with command runtime, got {verdict:?}"
+        );
+        let check = records[0].check.as_ref().unwrap();
+        assert_eq!(check.code, Some(3), "{check:?}");
+        assert_eq!(check.output, "build failed\n", "{check:?}");
+        let expected_path = env
+            .store()
+            .paths()
+            .out_reader_dir(Some("planner"))
+            .join(format!("{name}.output"));
+        assert_eq!(check.output_path.as_ref(), Some(&expected_path));
+
+        let message = wait_for_wait_messages(&env, 1).pop().unwrap();
+        assert!(message.text.contains("exit 3 after"), "{}", message.text);
+        assert!(
+            !message.text.contains("may still be running"),
+            "{}",
+            message.text
+        );
+        assert!(!message.text.contains("watcher died"), "{}", message.text);
+        assert!(
+            message
+                .text
+                .contains(&format!("output: {}", expected_path.display())),
+            "{}",
+            message.text
+        );
+        wait_for_no_wait_instances(&env);
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, name);
+        assert!(
+            !verdict_path.exists(),
+            "consuming recovered wait must remove verdict.json"
+        );
+    }
+
+    // Killed by signal and timed-out shells also recover their exact terminal verdicts.
+    for (args, expected_label) in [
+        (
+            &["shell", "--json", "--", "kill -KILL $$"][..],
+            "killed by signal after",
+        ),
+        (
+            &["shell", "--json", "--timeout", "1s", "--", "exec sleep 30"][..],
+            "timed out after",
+        ),
+    ] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        env.install_agent_hooks("claude");
+        register_calling_agent(&env);
+        let wrapper = failing_loop_run_shim(&env, "rimz-fail-loop-run", false);
+        let output = agent_wait(&env)
+            .env("RIMZ_BIN", &wrapper)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let name = receipt["name"].as_str().unwrap();
+        wait_for_failed_watcher_delivery(&env, name);
+        let verdict_path = env
+            .state_path_for(&env.project_root)
+            .out_reader_dir(Some("planner"))
+            .join(name)
+            .join("verdict.json");
+        assert!(verdict_path.is_file(), "{args:?}: expected verdict.json");
+
+        wait_ok(&env, &["loop", "tick"]);
+        let records = wait_for_wait_records(&env, 1);
+        let verdict = records[0].watch.as_ref().unwrap();
+        assert!(
+            verdict.label().starts_with(expected_label),
+            "{args:?}: {verdict:?}"
+        );
+        let message = wait_for_wait_messages(&env, 1).pop().unwrap();
+        assert!(
+            message.text.contains(expected_label),
+            "{args:?}: {}",
+            message.text
+        );
+        assert!(
+            !message.text.contains("may still be running"),
+            "{args:?}: {}",
+            message.text
+        );
+        wait_for_no_wait_instances(&env);
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, name);
+        assert!(
+            !verdict_path.exists(),
+            "{args:?}: consuming recovered wait must remove verdict.json"
+        );
+    }
+}
+
+#[test]
+fn recovered_shell_verdict_honors_polarity_join_claims_and_checkin_cancellation() {
+    // `--on fail` skips recovered exit 0; `--on success` delivers recovered exit 0.
+    for (on, expected_result, expected_messages) in [
+        ("fail", "skipped", 0usize),
+        ("success", "delivered", 1usize),
+    ] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        env.install_agent_hooks("claude");
+        register_calling_agent(&env);
+        let wrapper = failing_loop_run_shim(&env, "rimz-fail-loop-run", false);
+        let output = agent_wait(&env)
+            .env("RIMZ_BIN", &wrapper)
+            .args(["shell", "--json", "--on", on, "--", "exit 0"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let name = receipt["name"].as_str().unwrap();
+        wait_for_failed_watcher_delivery(&env, name);
+
+        wait_ok(&env, &["loop", "tick"]);
+        let records = wait_for_wait_records(&env, 1);
+        assert_eq!(
+            records[0].result.label(),
+            expected_result,
+            "on={on}: {records:?}"
+        );
+        assert!(
+            matches!(
+                records[0].watch,
+                Some(rimz::harness::signal::WatchVerdict::Exited { code: Some(0), .. })
+            ),
+            "on={on}: {records:?}"
+        );
+        wait_for_no_wait_instances(&env);
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, name);
+        let verdict_path = env
+            .state_path_for(&env.project_root)
+            .out_reader_dir(Some("planner"))
+            .join(name)
+            .join("verdict.json");
+        assert!(
+            !verdict_path.exists(),
+            "on={on}: consuming recovered wait must remove verdict.json"
+        );
+        let (mut messages, history) = env.store().list_messages_and_history().unwrap();
+        messages.extend(history);
+        assert_eq!(messages.len(), expected_messages, "on={on}: {messages:?}");
+        if expected_messages == 1 {
+            assert!(
+                messages[0].text.contains("exit 0 after"),
+                "{}",
+                messages[0].text
+            );
+        }
+    }
+
+    // Live join claim consumes the recovered verdict without sending a message.
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        env.install_agent_hooks("claude");
+        register_calling_agent(&env);
+        let wrapper = failing_loop_run_shim(&env, "rimz-fail-loop-run", false);
+        let release = env.home_root.join("release-join");
+        let output = agent_wait(&env)
+            .env("RIMZ_BIN", &wrapper)
+            .args([
+                "shell",
+                "--json",
+                "--",
+                &format!(
+                    "while [ ! -e {} ]; do sleep 0.05; done; exit 0",
+                    shlex::try_quote(release.to_str().unwrap()).unwrap()
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let name = receipt["name"].as_str().unwrap();
+        let until = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(600);
+        rewrite_loop_instances(&env, |rows: &mut serde_json::Value| {
+            rows[name]["wait-meta"]["joined_until"] = serde_json::json!(until);
+        });
+        std::fs::write(&release, "").unwrap();
+        wait_for_failed_watcher_delivery(&env, name);
+        let verdict_path = env
+            .state_path_for(&env.project_root)
+            .out_reader_dir(Some("planner"))
+            .join(name)
+            .join("verdict.json");
+        assert!(
+            verdict_path.is_file(),
+            "expected verdict.json before join recovery"
+        );
+
+        wait_ok(&env, &["loop", "tick"]);
+        let records = wait_for_wait_records(&env, 1);
+        assert_eq!(records[0].result.label(), "joined", "{records:?}");
+        assert!(
+            matches!(
+                records[0].watch,
+                Some(rimz::harness::signal::WatchVerdict::Exited { code: Some(0), .. })
+            ),
+            "{records:?}"
+        );
+        wait_for_no_wait_instances(&env);
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, name);
+        assert!(
+            !verdict_path.exists(),
+            "join consumption must remove verdict.json"
+        );
+        let (mut messages, history) = env.store().list_messages_and_history().unwrap();
+        messages.extend(history);
+        assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    // Parked check-in is canceled when elder recovery delivers the terminal verdict.
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        env.install_agent_hooks("claude");
+        register_calling_agent(&env);
+        let wrapper = failing_loop_run_shim(&env, "rimz-fail-terminal-loop-run", true);
+        let release = env.home_root.join("release-checkin");
+        let output = agent_wait(&env)
+            .env("RIMZ_BIN", &wrapper)
+            .args([
+                "shell",
+                "--json",
+                "--check-in",
+                "1s",
+                "--",
+                &format!(
+                    "while [ ! -e {} ]; do sleep 0.05; done; exit 3",
+                    shlex::try_quote(release.to_str().unwrap()).unwrap()
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let name = receipt["name"].as_str().unwrap();
+        let checkin = wait_for_wait_messages(&env, 1).pop().unwrap();
+        assert!(
+            checkin.text.contains("still running after"),
+            "{}",
+            checkin.text
+        );
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, name);
+
+        std::fs::write(&release, "").unwrap();
+        wait_for_failed_watcher_delivery(&env, name);
+
+        wait_ok(&env, &["loop", "tick"]);
+        let records = wait_for_wait_records(&env, 2);
+        assert!(
+            matches!(
+                records[1].watch,
+                Some(rimz::harness::signal::WatchVerdict::Exited { code: Some(3), .. })
+            ),
+            "{records:?}"
+        );
+        wait_for_no_wait_instances(&env);
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, name);
+        let (mut messages, history) = env.store().list_messages_and_history().unwrap();
+        messages.extend(history);
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(
+            messages
+                .iter()
+                .find(|message| message.message_id == checkin.message_id)
+                .unwrap()
+                .status,
+            MessageStatus::Canceled,
+            "{messages:?}"
+        );
+        let final_message = messages
+            .iter()
+            .find(|message| message.message_id != checkin.message_id)
+            .unwrap();
+        assert!(
+            final_message.text.contains("exit 3 after"),
+            "{}",
+            final_message.text
+        );
+        assert!(
+            !final_message.text.contains("may still be running"),
+            "{}",
+            final_message.text
+        );
+    }
+}
+
 /// A check-in binds the row's task record, so its stamps move to the task id; a tick past the
 /// grace still finds the live watcher's lock under the row name, and the exit is the one
 /// terminal outcome.
@@ -2794,11 +3248,12 @@ fn wait_cancel_all_stops_command_groups_and_prints_pending() {
             pids.push(pid);
         }
     }
-    let names = wait_instances(&env).0.into_keys().collect::<Vec<_>>();
+    let instances = wait_instances(&env).0;
+    let names = instances.keys().cloned().collect::<Vec<_>>();
     let canceled = wait_ok(&env, &["shell", "cancel", "--all"]);
     assert!(canceled.starts_with("canceled "), "{canceled}");
-    for name in names {
-        assert!(canceled.contains(&name), "{canceled}");
+    for name in &names {
+        assert!(canceled.contains(name), "{canceled}");
     }
     assert!(
         canceled.ends_with("@planner#main · no shells\n"),
@@ -2808,6 +3263,29 @@ fn wait_cancel_all_stops_command_groups_and_prints_pending() {
         pids.iter()
             .all(|pid| !rimz::proc::process_is_live(*pid, None))
     });
+    wait_until(&env, "cancel left watcher lock held", || {
+        names.iter().all(|name| {
+            rimz::harness::schedule::signal::watcher_info(&env.runtime_paths(), name)
+                .unwrap()
+                .is_none()
+        })
+    });
+    let state = env.state_path_for(&env.project_root);
+    for (name, entry) in &instances {
+        let reader = entry
+            .wait_meta
+            .as_ref()
+            .and_then(|meta| meta.reader.as_deref());
+        let out_dir = state.out_reader_dir(reader);
+        assert!(
+            out_dir.join(format!("{name}.output")).is_file(),
+            "expected output file in reader dir for {name}"
+        );
+        assert!(
+            !out_dir.join(name).join("verdict.json").exists(),
+            "interrupted watcher must not write verdict.json for {name}"
+        );
+    }
     assert!(wait_instances(&env).0.is_empty());
     assert!(env.store().list_pending_messages().unwrap().is_empty());
 }

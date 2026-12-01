@@ -13016,7 +13016,7 @@ reason = "Lists and cancellation classify delivery provenance once from the row'
 [[verdict]]
 kind = "item"
 key = "harness::schedule::watch_lost"
-reason = "Both listings share the host's lost-watcher grace without changing its firing decision."
+reason = "Wait, attention, and loop listings share the lost-watcher grace and recorded-verdict check without changing the host's firing decision."
 
 [[verdict]]
 kind = "item"

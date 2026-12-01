@@ -641,3 +641,98 @@ fn a_run_in_progress_is_the_lock_or_an_active_run_after_the_acting_result() {
         .executing()
     );
 }
+
+#[test]
+fn read_room_suppresses_lost_attention_when_shell_verdict_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "shell-recorded-verdict";
+    let armed_at = Timestamp::now() - jiff::SignedDuration::from_mins(2);
+    let entry = |root: &Path| TaskEntry {
+        root: root.to_path_buf(),
+        watch: Some(crate::config::WatchSpec::Command("exit 3".to_owned())),
+        wait: Some(crate::config::TaskTarget {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            session: "session".into(),
+            handle: "@coder".to_owned(),
+        }),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("coder".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    };
+    let room = seeded_room(dir.path(), name, entry, serde_json::json!({}));
+    assert_eq!(
+        read_seeded(&room, name, true).attention,
+        Some((
+            Attention::Lost,
+            "watcher gone · will not wake @coder".to_owned()
+        )),
+        "a missing watcher past grace without verdict.json needs attention"
+    );
+
+    let stored = entry(&room.0);
+    let output = signal::wait_output_path(&room.1, name, &stored);
+    for verdict in [
+        crate::harness::signal::WatchVerdict::Exited {
+            code: Some(3),
+            elapsed_ms: 450,
+        },
+        crate::harness::signal::WatchVerdict::TimedOut { elapsed_ms: 2_000 },
+    ] {
+        signal::publish_wait_verdict(&output, armed_at, &verdict).unwrap();
+        let before = tree(dir.path());
+        assert_eq!(
+            read_seeded(&room, name, true).attention,
+            None,
+            "recorded terminal verdict suppresses Attention::Lost: {verdict:?}"
+        );
+        assert_eq!(tree(dir.path()), before, "read_room writes nothing");
+    }
+
+    // Sidecars from an earlier arming, non-shell-terminal variants, or corrupt JSON keep Lost.
+    signal::publish_wait_verdict(
+        &output,
+        armed_at - jiff::SignedDuration::from_secs(5),
+        &crate::harness::signal::WatchVerdict::Exited {
+            code: Some(0),
+            elapsed_ms: 50,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        read_seeded(&room, name, true)
+            .attention
+            .map(|(cause, _)| cause),
+        Some(Attention::Lost),
+        "mismatched armed_at sidecar preserves Attention::Lost"
+    );
+
+    for non_terminal in [
+        crate::harness::signal::WatchVerdict::Running { elapsed_ms: 100 },
+        crate::harness::signal::WatchVerdict::Lost {
+            detail: "gone".to_owned(),
+            elapsed_ms: 100,
+        },
+    ] {
+        signal::publish_wait_verdict(&output, armed_at, &non_terminal).unwrap();
+        assert_eq!(
+            read_seeded(&room, name, true)
+                .attention
+                .map(|(cause, _)| cause),
+            Some(Attention::Lost),
+            "non-shell-terminal sidecar preserves Attention::Lost"
+        );
+    }
+
+    std::fs::write(signal::wait_verdict_path(&output), b"{bad json").unwrap();
+    assert_eq!(
+        read_seeded(&room, name, true)
+            .attention
+            .map(|(cause, _)| cause),
+        Some(Attention::Lost),
+        "corrupt sidecar preserves Attention::Lost"
+    );
+}
