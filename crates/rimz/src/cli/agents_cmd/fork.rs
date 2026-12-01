@@ -220,10 +220,6 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         focused_pane: 0,
     };
     let sidebar = room.sidebar_options(&seed.cwd);
-    let in_place = placement == Placement::SamePane;
-    if in_place {
-        report_fork(&seed, &source_name, &launch.name);
-    }
     super::placement::execute(
         backend,
         store,
@@ -254,13 +250,10 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
                 same_pane: "running the agent fork in the current pane",
             },
         },
-        // A fork carries its source's tier stamp; the fallback was recorded at that launch.
-        || {},
-    )?;
-    if !in_place {
-        report_fork(&seed, &source_name, &launch.name);
-    }
-    Ok(())
+        // A fork carries its source's tier stamp (any fallback was recorded at
+        // that launch), so this callback only prints the receipt.
+        || report_fork(&seed, &source_name, &launch.name),
+    )
 }
 
 /// The fork's tab keeps its short label; the pane identifies the new agent.
