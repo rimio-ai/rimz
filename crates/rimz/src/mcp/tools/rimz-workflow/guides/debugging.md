@@ -5,7 +5,7 @@
 3. Recover, with the user's approval:
    - A run that ended `failed` or `canceled`: make the fix its failure names, then `rimz workflow resume <run>`. It keeps every answer before the first call that must run again; `--timeout` and `--max-launches` give it new bounds.
    - A run that ended `done` stays done: start a new run.
-   - A script that does not load, or a call its block refuses (`invalid`): fix the script through skill(rimz-workflow-write), check it with `rimz workflow validate`, then resume.
+   - A script that does not load, or a call its block refuses (`invalid`): check the script API with `rimz workflow types`, fix the script, check it with `rimz workflow validate` (or `rimz workflow try`), then resume.
 
 ## What an open step shows
 
