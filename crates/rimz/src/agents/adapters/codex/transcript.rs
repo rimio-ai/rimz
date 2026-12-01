@@ -53,9 +53,8 @@ pub fn refresh_transcript_context(
     }
     let path = path?;
     let stat = stat?;
-    let prior_spend_fold = (prior_transcript_path.map(Path::new) == Some(path.as_path()))
-        .then_some(prior_spend_fold)
-        .flatten();
+    let same_transcript = prior_transcript_path.map(Path::new) == Some(path.as_path());
+    let prior_spend_fold = same_transcript.then_some(prior_spend_fold).flatten();
     let needs_token_counter_backfill =
         prior_spend_fold.is_some_and(live_fold_needs_token_counter_backfill);
     let needs_permission_proof = open_permission_since
@@ -73,7 +72,8 @@ pub fn refresh_transcript_context(
         return None;
     }
     let prices = pricing::cached_book(pricing_cache_path);
-    let spend_fold = resume_live_fold(&path, prior_spend_fold, stat.len, &prices);
+    let (spend_fold, spend_read_error) =
+        resume_live_fold(&path, prior_spend_fold, stat.len, &prices);
     let (usage, outcome, _) = tail
         .as_ref()
         .map(|tail| {
@@ -81,46 +81,68 @@ pub fn refresh_transcript_context(
                 .into_parts(tail.whole_file)
         })
         .unwrap_or_default();
-    let (settle, turn_error) = match outcome {
-        Some(RestingTurnOutcome::Complete(at)) => {
-            (Some(TurnSettle::new(at, TurnSettleOutcome::Complete)), None)
+    let (settle, turn_error) = if tail.is_none() {
+        (FieldPatch::Keep, FieldPatch::Keep)
+    } else {
+        match outcome {
+            Some(RestingTurnOutcome::Complete(at)) => (
+                FieldPatch::Set(TurnSettle::new(at, TurnSettleOutcome::Complete)),
+                FieldPatch::Clear,
+            ),
+            Some(RestingTurnOutcome::PlanProposed(plan)) => (
+                FieldPatch::Set(TurnSettle::new(plan.at, TurnSettleOutcome::PlanProposed)),
+                FieldPatch::Clear,
+            ),
+            Some(RestingTurnOutcome::Interrupted(at)) => (
+                FieldPatch::Set(TurnSettle::new(at, TurnSettleOutcome::Interrupted)),
+                FieldPatch::Clear,
+            ),
+            Some(RestingTurnOutcome::Died(error)) => (FieldPatch::Clear, FieldPatch::Set(error)),
+            None => (FieldPatch::Clear, FieldPatch::Clear),
         }
-        Some(RestingTurnOutcome::PlanProposed(plan)) => (
-            Some(TurnSettle::new(plan.at, TurnSettleOutcome::PlanProposed)),
-            None,
-        ),
-        Some(RestingTurnOutcome::Interrupted(at)) => (
-            Some(TurnSettle::new(at, TurnSettleOutcome::Interrupted)),
-            None,
-        ),
-        Some(RestingTurnOutcome::Died(error)) => (None, Some(error)),
-        None => (None, None),
     };
     let (mut tokens, model_id) = transcript_enrichment(&usage, model_hint, login_env);
-    if let Some(session_usage) = spend_fold.session_usage() {
-        tokens
-            .get_or_insert_with(AgentTokenUsage::default)
-            .session_usage = Some(session_usage);
-    }
-    let cost = (spend_fold.total_usd > 0.0).then_some(AgentCost {
-        total_cost_usd: Some(spend_fold.total_usd),
-        ..AgentCost::default()
-    });
+    let (fast, cost, spend_fold) = if spend_read_error {
+        (
+            FieldPatch::Keep,
+            FieldPatch::Keep,
+            if same_transcript {
+                FieldPatch::Keep
+            } else {
+                FieldPatch::Set(LocalSpendFold::default())
+            },
+        )
+    } else {
+        if let Some(session_usage) = spend_fold.session_usage() {
+            tokens
+                .get_or_insert_with(AgentTokenUsage::default)
+                .session_usage = Some(session_usage);
+        }
+        let cost = (spend_fold.total_usd > 0.0).then_some(AgentCost {
+            total_cost_usd: Some(spend_fold.total_usd),
+            ..AgentCost::default()
+        });
+        (
+            live_fast_mode(&spend_fold).map_or(FieldPatch::Keep, FieldPatch::Set),
+            cost.map_or(FieldPatch::Keep, FieldPatch::Set),
+            FieldPatch::Set(spend_fold),
+        )
+    };
     Some(LocalContextRefresh {
         context: LocalContextPatch {
             model_id: model_id.map_or(FieldPatch::Keep, FieldPatch::Set),
             effort: usage.effort.map_or(FieldPatch::Keep, FieldPatch::Set),
-            fast: live_fast_mode(&spend_fold).map_or(FieldPatch::Keep, FieldPatch::Set),
+            fast,
             tokens: LocalTokenPatch::PreserveEstablished(tokens),
-            cost: cost.map_or(FieldPatch::Keep, FieldPatch::Set),
-            turn_error: turn_error.map_or(FieldPatch::Clear, FieldPatch::Set),
-            settle: settle.map_or(FieldPatch::Clear, FieldPatch::Set),
+            cost,
+            turn_error,
+            settle,
             permission_settle: permission_settle.map_or(FieldPatch::Keep, FieldPatch::Set),
             ..LocalContextPatch::authoritative_current()
         },
         transcript_path: Some(path.to_string_lossy().into_owned()),
-        transcript_stat: Some(stat),
-        spend_fold: FieldPatch::Set(spend_fold),
+        transcript_stat: (tail.is_some() && !spend_read_error).then_some(stat),
+        spend_fold,
         model_context_limits_key: None,
     })
 }
@@ -223,31 +245,32 @@ fn code_mode_status(output: &Value) -> Option<&str> {
     Some(status)
 }
 
-/// Read a session's origin from the first rollout line. `None` means unknown:
-/// the rollout was absent, unreadable, malformed, or did not start with
-/// `session_meta`, so callers keep every session.
-pub fn session_origin(
+/// Read a session's origin and fork predecessor from the first rollout line.
+/// `None` means unknown: the rollout was absent, unreadable, malformed, did not
+/// start with `session_meta`, or named a different session id than
+/// `session_id`, so callers keep every session.
+pub(super) fn session_lineage(
+    transcript_path: Option<&Path>,
     session_id: &str,
     login_env: &std::collections::BTreeMap<String, String>,
-) -> Option<SessionOrigin> {
-    let path = find_session_transcript(session_id, login_env)?;
-    let header = read_rollout_header(&path)?;
-    Some(if header.forked_from_id.is_some() {
+) -> Option<(SessionOrigin, Option<AgentSessionId>)> {
+    let matches_session = |header: &super::rollout::CodexRolloutHeader| {
+        session_id.is_empty() || header.session_id.as_deref() == Some(session_id)
+    };
+    let header = transcript_path
+        .and_then(read_rollout_header)
+        .filter(matches_session)
+        .or_else(|| {
+            read_rollout_header(&find_session_transcript(session_id, login_env)?)
+                .filter(matches_session)
+        })?;
+    let forked_from = header.forked_from_id.map(AgentSessionId::from);
+    let origin = if forked_from.is_some() {
         SessionOrigin::Forked
     } else {
         SessionOrigin::Fresh
-    })
-}
-
-/// Read the predecessor id named by a forked Codex rollout.
-pub(super) fn session_forked_from(
-    session_id: &str,
-    login_env: &std::collections::BTreeMap<String, String>,
-) -> Option<AgentSessionId> {
-    let path = find_session_transcript(session_id, login_env)?;
-    read_rollout_header(&path)?
-        .forked_from_id
-        .map(AgentSessionId::from)
+    };
+    Some((origin, forked_from))
 }
 
 /// Context-window usage derived from a Codex rollout tail.
@@ -262,8 +285,8 @@ pub(super) struct TranscriptUsage {
     /// when the user changes it in the Codex TUI.
     pub(super) effort: Option<String>,
     /// The latest call's full input from `last_token_usage.input_tokens` —
-    /// the cache-read and cache-write slices included, so this is the window numerator the
-    /// composition line splits.
+    /// the cache-read and cache-write slices included, so this is the window
+    /// numerator the composition line splits.
     pub(super) last_input_tokens: Option<u64>,
     /// The cached slice of the latest call's input from
     /// `last_token_usage.cached_input_tokens` — the card's `◌` cache-read
@@ -281,40 +304,24 @@ pub(super) fn transcript_enrichment(
     model_hint: Option<&str>,
     login_env: &std::collections::BTreeMap<String, String>,
 ) -> (Option<AgentTokenUsage>, Option<String>) {
-    let current_usage = if usage.last_input_tokens.is_some()
+    let current_usage = (usage.last_input_tokens.is_some()
         || usage.last_cached_input_tokens.is_some()
         || usage.last_cache_write_tokens.is_some()
-        || usage.last_output_tokens.is_some()
-    {
-        Some(AgentCurrentUsage {
-            input_tokens: usage.last_input_tokens.map(|input| {
-                input
-                    .saturating_sub(usage.last_cached_input_tokens.unwrap_or(0))
-                    .saturating_sub(usage.last_cache_write_tokens.unwrap_or(0))
-            }),
-            output_tokens: usage.last_output_tokens,
-            cache_creation_input_tokens: usage.last_cache_write_tokens,
-            cache_read_input_tokens: usage.last_cached_input_tokens,
-        })
-    } else {
-        None
-    };
-    let tokens = if current_usage.is_some() {
-        // No baked percentage: the gauge derives it downstream from
-        // `current_usage` over `context_window_size`, so the bar can never
-        // disagree with the window it is drawn against.
-        Some(AgentTokenUsage {
-            context_window_size: usage.context_window,
-            used_percentage: None,
-            remaining_percentage: None,
-            current_context_tokens: None,
-            current_usage,
-            session_usage: None,
-        })
-    } else {
-        None
-    };
-
+        || usage.last_output_tokens.is_some())
+    .then(|| AgentCurrentUsage {
+        input_tokens: usage.fresh_input_tokens(),
+        output_tokens: usage.last_output_tokens,
+        cache_creation_input_tokens: usage.last_cache_write_tokens,
+        cache_read_input_tokens: usage.last_cached_input_tokens,
+    });
+    // No baked percentage: the gauge derives it downstream from
+    // `current_usage` over `context_window_size`, so the bar can never
+    // disagree with the window it is drawn against.
+    let tokens = current_usage.map(|current_usage| AgentTokenUsage {
+        context_window_size: usage.context_window,
+        current_usage: Some(current_usage),
+        ..AgentTokenUsage::default()
+    });
     let model_id = model_hint
         .filter(|model| !model.is_empty())
         .map(ToOwned::to_owned)
@@ -374,56 +381,46 @@ static TEST_CODEX_SESSIONS_ROOT: LazyLock<Mutex<Option<PathBuf>>> =
     LazyLock::new(|| Mutex::new(None));
 
 #[cfg(test)]
-pub(super) fn with_codex_config_path<T>(path: &Path, f: impl FnOnce() -> T) -> T {
-    struct Guard {
-        prior: Option<PathBuf>,
-    }
-
+fn with_test_path<T>(
+    slot: &'static LazyLock<Mutex<Option<PathBuf>>>,
+    path: &Path,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Guard(&'static LazyLock<Mutex<Option<PathBuf>>>, Option<PathBuf>);
     impl Drop for Guard {
         fn drop(&mut self) {
-            *TEST_CODEX_CONFIG
-                .lock()
-                .expect("test config mutex is not poisoned") = self.prior.take();
+            *self.0.lock().expect("test path mutex is not poisoned") = self.1.take();
         }
     }
-
-    let prior = TEST_CODEX_CONFIG
+    let prior = slot
         .lock()
-        .expect("test config mutex is not poisoned")
+        .expect("test path mutex is not poisoned")
         .replace(path.to_path_buf());
-    let _guard = Guard { prior };
+    let _guard = Guard(slot, prior);
     f()
 }
 
 #[cfg(test)]
+pub(super) fn with_codex_config_path<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+    with_test_path(&TEST_CODEX_CONFIG, path, f)
+}
+
+#[cfg(test)]
 pub(crate) fn with_codex_sessions_root<T>(path: &Path, f: impl FnOnce() -> T) -> T {
-    struct Guard {
-        prior: Option<PathBuf>,
-    }
+    with_test_path(&TEST_CODEX_SESSIONS_ROOT, path, f)
+}
 
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            *TEST_CODEX_SESSIONS_ROOT
-                .lock()
-                .expect("test sessions mutex is not poisoned") = self.prior.take();
-        }
-    }
-
-    let prior = TEST_CODEX_SESSIONS_ROOT
-        .lock()
-        .expect("test sessions mutex is not poisoned")
-        .replace(path.to_path_buf());
-    let _guard = Guard { prior };
-    f()
+fn configured_str_at(path: &Path, key: &str) -> Option<String> {
+    read_existing_table(path)
+        .ok()?
+        .get(key)?
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 pub(super) fn configured_model_at(path: &Path) -> Option<String> {
-    read_existing_table(path).ok().and_then(|root| {
-        root.get("model")
-            .and_then(toml::Value::as_str)
-            .filter(|model| !model.is_empty())
-            .map(ToOwned::to_owned)
-    })
+    configured_str_at(path, "model")
 }
 
 pub(super) fn model_context_limits(
@@ -457,28 +454,30 @@ pub(super) fn model_context_limits(
 }
 
 pub(super) fn configured_reasoning_effort_at(path: &Path) -> Option<String> {
-    read_existing_table(path).ok().and_then(|root| {
-        root.get("model_reasoning_effort")
-            .and_then(toml::Value::as_str)
-            .filter(|effort| !effort.is_empty())
-            .map(ToOwned::to_owned)
-    })
+    configured_str_at(path, "model_reasoning_effort")
 }
 
 impl TranscriptUsage {
+    /// Uncached input slice from the latest call's full input count.
+    pub(super) fn fresh_input_tokens(&self) -> Option<u64> {
+        self.last_input_tokens.map(|input| {
+            input
+                .saturating_sub(self.last_cached_input_tokens.unwrap_or(0))
+                .saturating_sub(self.last_cache_write_tokens.unwrap_or(0))
+        })
+    }
+
     /// A whole-file read with no `token_count` event reports explicit zeroes.
     /// An unreadable rollout or bounded tail without usage supplies no token
     /// reading, preserving prior usage.
     fn fresh() -> Self {
         Self {
-            context_window: None,
             total_tokens: Some(0),
-            model: None,
-            effort: None,
             last_input_tokens: Some(0),
             last_cached_input_tokens: Some(0),
             last_cache_write_tokens: Some(0),
             last_output_tokens: Some(0),
+            ..Self::default()
         }
     }
 }
@@ -726,10 +725,7 @@ fn terminal_outcome_from_record(record: &RolloutRecord<'_>) -> Option<Option<Res
 pub(super) fn detect_turn_complete(tail: &str) -> Option<Timestamp> {
     match detect_resting_turn_outcome(tail) {
         Some(RestingTurnOutcome::Complete(at)) => Some(at),
-        Some(RestingTurnOutcome::PlanProposed(_))
-        | Some(RestingTurnOutcome::Interrupted(_))
-        | Some(RestingTurnOutcome::Died(_))
-        | None => None,
+        _ => None,
     }
 }
 
@@ -741,10 +737,7 @@ pub(super) fn detect_turn_complete(tail: &str) -> Option<Timestamp> {
 pub(super) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
     match detect_resting_turn_outcome(tail) {
         Some(RestingTurnOutcome::Interrupted(at)) => Some(at),
-        Some(RestingTurnOutcome::Complete(_))
-        | Some(RestingTurnOutcome::PlanProposed(_))
-        | Some(RestingTurnOutcome::Died(_))
-        | None => None,
+        _ => None,
     }
 }
 
@@ -997,19 +990,12 @@ impl TranscriptScan {
 
     #[cfg(test)]
     pub(super) fn into_outcome(self) -> Option<RestingTurnOutcome> {
-        match self.outcome {
-            OutcomeScan::Resolved(outcome) => outcome,
-            OutcomeScan::SeekingPlan { fallback, .. } => fallback,
-            OutcomeScan::Searching => None,
-        }
+        self.into_parts(false).1
     }
 
     #[cfg(test)]
     pub(super) fn into_raw_error(self) -> Option<AgentTurnError> {
-        match self.raw_error {
-            RawErrorScan::Resolved(error) => error,
-            RawErrorScan::Searching => None,
-        }
+        self.into_parts(false).2
     }
 
     pub(super) fn into_parts(

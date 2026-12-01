@@ -30,12 +30,9 @@ pub(super) struct CodexRolloutHeader {
     pub(super) timestamp: Option<Timestamp>,
     pub(super) forked_from_id: Option<String>,
     pub(super) is_non_root: bool,
-    pub(super) parent_thread_id: Option<String>,
-    pub(super) depth: Option<u32>,
     pub(super) agent_nickname: Option<String>,
     pub(super) agent_path: Option<String>,
     pub(super) agent_role: Option<String>,
-    pub(super) multi_agent_version: Option<String>,
 }
 
 /// Read and normalize one rollout header without scanning its body.
@@ -74,9 +71,6 @@ pub(super) fn read_rollout_header(path: &Path) -> Option<CodexRolloutHeader> {
         timestamp: codex_timestamp(record.timestamp.as_ref()),
         forked_from_id: owned_non_empty(payload.forked_from_id.as_deref()),
         is_non_root,
-        parent_thread_id: owned_non_empty(payload.parent_thread_id.as_deref())
-            .or_else(|| spawn.and_then(|spawn| owned_non_empty(spawn.parent_thread_id.as_deref()))),
-        depth: spawn.and_then(|spawn| spawn.depth),
         agent_nickname: owned_non_empty(payload.agent_nickname.as_deref())
             .or_else(|| spawn.and_then(|spawn| owned_non_empty(spawn.agent_nickname.as_deref()))),
         agent_path: owned_non_empty(payload.agent_path.as_deref())
@@ -84,7 +78,6 @@ pub(super) fn read_rollout_header(path: &Path) -> Option<CodexRolloutHeader> {
             .and_then(|path| normalize_agent_path(&path)),
         agent_role: owned_non_empty(payload.agent_role.as_deref())
             .or_else(|| spawn.and_then(|spawn| owned_non_empty(spawn.agent_role.as_deref()))),
-        multi_agent_version: owned_non_empty(payload.multi_agent_version.as_deref()),
     })
 }
 
@@ -281,53 +274,27 @@ impl CodexUsageInfo<'_> {
 /// kinds. Malformed JSON remains absent so torn tail lines are skipped.
 pub(crate) fn decode_line(line: &[u8]) -> Option<RolloutRecord<'_>> {
     let envelope = serde_json::from_slice::<RolloutEnvelope<'_>>(line).ok()?;
-    let timestamp = envelope.timestamp;
-    let top_level_error = schema_error(envelope.error.raw());
-    let Some(entry_type) = envelope.entry_type.as_deref() else {
-        return Some(RolloutRecord {
-            timestamp,
-            kind: RolloutKind::Other,
-            error: top_level_error,
-            message: None,
-        });
-    };
-    match entry_type {
-        "session_meta" => {
-            let payload = parse_raw::<CodexSessionMetaPayload<'_>>(envelope.payload.raw())?;
-            Some(RolloutRecord {
-                timestamp,
-                kind: RolloutKind::SessionMeta(payload),
-                error: top_level_error,
-                message: None,
-            })
-        }
-        "turn_context" => {
+    if envelope.entry_type.as_deref() == Some("event_msg") {
+        return decode_event(envelope.timestamp, envelope.payload.raw());
+    }
+    let kind = match envelope.entry_type.as_deref() {
+        Some("session_meta") => RolloutKind::SessionMeta(parse_raw(envelope.payload.raw())?),
+        Some("turn_context") => {
             let payload =
                 parse_raw::<TurnContextPayload<'_>>(envelope.payload.raw()).unwrap_or_default();
-            Some(RolloutRecord {
-                timestamp,
-                kind: RolloutKind::TurnContext(CodexTurnContext {
-                    model: payload.model,
-                    effort: payload
-                        .model_reasoning_effort
-                        .or(payload.reasoning_effort)
-                        .or(payload.effort),
-                }),
-                error: top_level_error,
-                message: None,
+            RolloutKind::TurnContext(CodexTurnContext {
+                model: payload.model,
+                effort: payload
+                    .model_reasoning_effort
+                    .or(payload.reasoning_effort)
+                    .or(payload.effort),
             })
         }
-        "event_msg" => decode_event(timestamp, envelope.payload.raw()),
-        "token_usage_record" => {
+        Some("token_usage_record") => {
             let payload = parse_raw::<TokenUsagePayload>(envelope.payload.raw())?;
-            Some(RolloutRecord {
-                timestamp,
-                kind: RolloutKind::TokenUsageRecord(payload.usage),
-                error: top_level_error,
-                message: None,
-            })
+            RolloutKind::TokenUsageRecord(payload.usage)
         }
-        "response_item" => {
+        Some("response_item") => {
             let payload = parse_raw::<ResponseItemPayload<'_>>(envelope.payload.raw())?;
             let named = || {
                 payload
@@ -351,27 +318,23 @@ pub(crate) fn decode_line(line: &[u8]) -> Option<RolloutRecord<'_>> {
                 Some("message") => payload.role.as_deref() == Some("assistant"),
                 _ => false,
             };
-            Some(RolloutRecord {
-                timestamp,
-                kind: name.map_or(
-                    if model_item {
-                        RolloutKind::ModelItem
-                    } else {
-                        RolloutKind::InputItem
-                    },
-                    RolloutKind::ToolCall,
-                ),
-                error: top_level_error,
-                message: None,
-            })
+            name.map_or(
+                if model_item {
+                    RolloutKind::ModelItem
+                } else {
+                    RolloutKind::InputItem
+                },
+                RolloutKind::ToolCall,
+            )
         }
-        _ => Some(RolloutRecord {
-            timestamp,
-            kind: RolloutKind::Other,
-            error: top_level_error,
-            message: None,
-        }),
-    }
+        _ => RolloutKind::Other,
+    };
+    Some(RolloutRecord {
+        timestamp: envelope.timestamp,
+        kind,
+        error: schema_error(envelope.error.raw()),
+        message: None,
+    })
 }
 
 fn decode_event<'a>(
@@ -618,6 +581,10 @@ pub(crate) struct CodexSessionMetaPayload<'a> {
     agent_path: Option<Cow<'a, str>>,
     #[serde(borrow, default, deserialize_with = "deserialize_optional_cow_str")]
     agent_role: Option<Cow<'a, str>>,
+    #[expect(
+        dead_code,
+        reason = "wire field kept intact for rollout header deserialization"
+    )]
     #[serde(borrow, default, deserialize_with = "deserialize_optional_cow_str")]
     multi_agent_version: Option<Cow<'a, str>>,
     #[serde(
@@ -666,8 +633,16 @@ struct CodexSubagentSource<'a> {
 
 #[derive(Default, Deserialize)]
 struct CodexThreadSpawnSource<'a> {
+    #[expect(
+        dead_code,
+        reason = "wire field kept intact for strict thread_spawn deserialization"
+    )]
     #[serde(borrow, default, deserialize_with = "deserialize_optional_cow_str")]
     parent_thread_id: Option<Cow<'a, str>>,
+    #[expect(
+        dead_code,
+        reason = "wire field kept intact for strict thread_spawn deserialization"
+    )]
     #[serde(default)]
     depth: Option<u32>,
     #[serde(borrow, default, deserialize_with = "deserialize_optional_cow_str")]
@@ -676,6 +651,16 @@ struct CodexThreadSpawnSource<'a> {
     agent_nickname: Option<Cow<'a, str>>,
     #[serde(borrow, default, deserialize_with = "deserialize_optional_cow_str")]
     agent_role: Option<Cow<'a, str>>,
+}
+
+pub(super) fn first_model_hint<'a>(
+    model: Option<&'a str>,
+    model_name: Option<&'a str>,
+    metadata: Option<&'a CodexModelMetadata<'a>>,
+) -> Option<&'a str> {
+    non_empty(model)
+        .or_else(|| non_empty(model_name))
+        .or_else(|| metadata.and_then(|meta| non_empty(meta.model.as_deref())))
 }
 
 #[derive(Default, Deserialize)]
@@ -699,13 +684,11 @@ struct ModelFields<'a> {
 
 impl ModelFields<'_> {
     fn value(&self) -> Option<&str> {
-        non_empty(self.model.as_deref())
-            .or_else(|| non_empty(self.model_name.as_deref()))
-            .or_else(|| {
-                self.metadata
-                    .as_ref()
-                    .and_then(|metadata| non_empty(metadata.model.as_deref()))
-            })
+        first_model_hint(
+            self.model.as_deref(),
+            self.model_name.as_deref(),
+            self.metadata.as_ref(),
+        )
     }
 }
 
@@ -850,57 +833,34 @@ impl<'de> Deserialize<'de> for CodexRawUsage {
     where
         D: serde::Deserializer<'de>,
     {
-        let fields = CodexRawUsageFields::deserialize(deserializer)?;
-        let input = fields
-            .input_tokens
-            .or(fields.prompt_tokens)
-            .or(fields.input)
-            .unwrap_or(0);
-        let cached = fields
+        let f = CodexRawUsageFields::deserialize(deserializer)?;
+        let input = f.input_tokens.or(f.prompt_tokens).or(f.input);
+        let cached = f
             .cached_input_tokens
-            .or(fields.cache_read_input_tokens)
-            .or(fields.cached_tokens)
-            .unwrap_or(0);
-        let cache_write = fields
-            .cache_write_input_tokens
-            .or(fields.cache_write_tokens)
-            .unwrap_or(0);
-        let output = fields
-            .output_tokens
-            .or(fields.completion_tokens)
-            .or(fields.output)
-            .unwrap_or(0);
-        let reasoning = fields
+            .or(f.cache_read_input_tokens)
+            .or(f.cached_tokens);
+        let cache_write = f.cache_write_input_tokens.or(f.cache_write_tokens);
+        let output = f.output_tokens.or(f.completion_tokens).or(f.output);
+        let reasoning = f
             .reasoning_output_tokens
-            .or(fields.reasoning_tokens)
+            .or(f.reasoning_tokens)
             .unwrap_or(0);
-        let computed = input + output + reasoning;
-        let reported = (u8::from(
-            fields.input_tokens.is_some()
-                || fields.prompt_tokens.is_some()
-                || fields.input.is_some(),
-        ) * INPUT_REPORTED)
-            | (u8::from(
-                fields.cached_input_tokens.is_some()
-                    || fields.cache_read_input_tokens.is_some()
-                    || fields.cached_tokens.is_some(),
-            ) * CACHED_REPORTED)
-            | (u8::from(
-                fields.output_tokens.is_some()
-                    || fields.completion_tokens.is_some()
-                    || fields.output.is_some(),
-            ) * OUTPUT_REPORTED)
-            | (u8::from(fields.total_tokens.is_some()) * TOTAL_REPORTED)
-            | (u8::from(
-                fields.cache_write_input_tokens.is_some() || fields.cache_write_tokens.is_some(),
-            ) * CACHE_WRITE_REPORTED);
+        let computed = input
+            .unwrap_or(0)
+            .saturating_add(output.unwrap_or(0))
+            .saturating_add(reasoning);
+        let reported = (u8::from(input.is_some()) * INPUT_REPORTED)
+            | (u8::from(cached.is_some()) * CACHED_REPORTED)
+            | (u8::from(output.is_some()) * OUTPUT_REPORTED)
+            | (u8::from(f.total_tokens.is_some()) * TOTAL_REPORTED)
+            | (u8::from(cache_write.is_some()) * CACHE_WRITE_REPORTED);
         Ok(Self {
-            input_tokens: input,
-            cached_input_tokens: cached,
-            cache_write_input_tokens: cache_write,
-            output_tokens: output,
+            input_tokens: input.unwrap_or(0),
+            cached_input_tokens: cached.unwrap_or(0),
+            cache_write_input_tokens: cache_write.unwrap_or(0),
+            output_tokens: output.unwrap_or(0),
             reasoning_output_tokens: reasoning,
-            total_tokens: fields
+            total_tokens: f
                 .total_tokens
                 .filter(|total| *total > 0 || computed == 0)
                 .unwrap_or(computed),

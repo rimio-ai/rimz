@@ -16,7 +16,7 @@
 //! token usage only on a live, subscribing `thread/resume` — never read-only.
 //! The adapter emits raw tokens and the window, not a baked percentage; the
 //! snapshot fold derives the gauge percentage from them.
-//! The rollout head also feeds [`session_origin`], which lets the sidebar reap a
+//! The rollout head also feeds [`session_lineage`], which lets the sidebar reap a
 //! superseded same-pane session after `/clear` / `/new` without confusing a fork
 //! for a replacement.
 //! The local session index supplies Codex's automatic thread name inline.
@@ -62,15 +62,11 @@ use self::payloads::{
 };
 use self::process::{codex_daemon_pids, codex_resumed_session_id_from_cmdline};
 use self::rollout::{CodexRolloutHeader, parse_messages, read_rollout_header};
-use self::transcript::infer_turn_death_from_spent_window;
 use self::transcript::{
     RestingTurnOutcome, TranscriptScanNeed, TranscriptUsage, configured_model,
-    configured_reasoning_effort, find_session_transcript, payload_reasoning_effort,
-    scan_transcript_tail, session_forked_from,
-};
-use self::transcript::{
-    refine_turn_death_from_frame, refresh_transcript_context, session_origin,
-    turn_death_needs_pane_confirmation,
+    configured_reasoning_effort, find_session_transcript, infer_turn_death_from_spent_window,
+    payload_reasoning_effort, refine_turn_death_from_frame, refresh_transcript_context,
+    scan_transcript_tail, session_lineage, turn_death_needs_pane_confirmation,
 };
 use super::AskKind;
 use super::context::AgentContext;
@@ -1023,14 +1019,24 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
                 // Only an ephemeral fork starts with a null payload path; a
                 // persistent fork's path may still be flushing, so it also
                 // needs the payload null before it is quarantined for good.
-                observation.origin =
-                    if observation.transcript_path.is_none() && hook.is_side_conversation_start() {
-                        Some(SessionOrigin::SideConversation)
-                    } else {
-                        session_origin(agent_id.as_str(), login_env)
-                    };
+                let is_side =
+                    observation.transcript_path.is_none() && hook.is_side_conversation_start();
+                let lineage = (!is_side || compact_continuation)
+                    .then(|| {
+                        session_lineage(
+                            observation.transcript_path.as_deref().map(Path::new),
+                            agent_id.as_str(),
+                            login_env,
+                        )
+                    })
+                    .flatten();
+                observation.origin = if is_side {
+                    Some(SessionOrigin::SideConversation)
+                } else {
+                    lineage.as_ref().map(|(origin, _)| *origin)
+                };
                 if compact_continuation {
-                    observation.compacted_from = session_forked_from(agent_id.as_str(), login_env);
+                    observation.compacted_from = lineage.and_then(|(_, forked_from)| forked_from);
                 }
             }
             decoded.attach_lifecycle(observation);
@@ -2594,6 +2600,7 @@ fn build_codex_observation(
     observation.transcript_path = transcript
         .path
         .map(|path| path.to_string_lossy().into_owned());
+    observation.usage.fresh_input_tokens = usage.fresh_input_tokens();
     observation.launch.model = hook
         .hook_model()
         .or_else(|| optional_payload_string(payload, &["model"]))
@@ -2614,11 +2621,6 @@ fn build_codex_observation(
     };
     observation.usage.cache_read_input_tokens = usage.last_cached_input_tokens;
     observation.usage.cache_write_input_tokens = usage.last_cache_write_tokens;
-    observation.usage.fresh_input_tokens = usage.last_input_tokens.map(|input| {
-        input
-            .saturating_sub(usage.last_cached_input_tokens.unwrap_or(0))
-            .saturating_sub(usage.last_cache_write_tokens.unwrap_or(0))
-    });
     observation.usage.output_tokens = usage.last_output_tokens;
     observation
 }

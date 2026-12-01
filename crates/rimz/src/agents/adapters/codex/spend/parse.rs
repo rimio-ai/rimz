@@ -16,14 +16,12 @@ use crate::agents::transcript_fs::{
 
 use super::super::rollout::{
     CodexModelMetadata, CodexRateLimits, CodexRawUsage, CodexTimestamp, RolloutKind, RolloutRecord,
-    decode_line, normalize_timestamp,
+    decode_line, first_model_hint, normalize_timestamp,
 };
-
-// ── Public output type ────────────────────────────────────────────────────────
 
 /// A single Codex token-usage event, ready for pricing multiplication.
 ///
-/// Produced by `parse_codex_session`.  Cost computation requires a pricing
+/// Produced by `parse_codex_session`. Cost computation requires a pricing
 /// table keyed on `model`.
 #[derive(Debug, Clone)]
 pub(super) struct CodexTokenEvent {
@@ -55,12 +53,10 @@ pub(super) struct CodexTokenEvent {
     pub(super) basis: super::CodexPricingBasis,
 }
 
-// ── Typed structs — headless format ──────────────────────────────────────────
-
 /// Headless / exec Codex log entry.
 ///
 /// These entries appear in non-interactive runs and have usage at the top level
-/// or nested under `data`, `result`, or `response`.  Multiple field-name
+/// or nested under `data`, `result`, or `response`. Multiple field-name
 /// aliases exist across different executor versions.
 #[derive(Deserialize)]
 pub(super) struct CodexLogEntry<'a> {
@@ -125,8 +121,6 @@ struct CodexResultFields<'a> {
     metadata: Option<CodexModelMetadata<'a>>,
 }
 
-// ── Line-kind detection ───────────────────────────────────────────────────────
-
 /// Which JSONL format a line belongs to.
 #[derive(Clone, Copy)]
 pub(super) enum CodexLineKind {
@@ -178,8 +172,6 @@ pub(super) fn codex_line_kind(line: &[u8]) -> Option<CodexLineKind> {
 
     None
 }
-
-// ── Parser ────────────────────────────────────────────────────────────────────
 
 /// The cross-line parse state a resumed Codex parse restores, riding the
 /// spending cache as the cursor's opaque `state`. Without it, a `token_count`
@@ -236,7 +228,7 @@ enum ResponseBoundary {
 ///
 /// ### Cumulative totals
 /// Session format `token_count` payloads often carry both `last_token_usage`
-/// (the delta) and `total_token_usage` (cumulative).  When only the cumulative
+/// (the delta) and `total_token_usage` (cumulative). When only the cumulative
 /// value is present, the delta is computed by subtracting the previous
 /// cumulative total — the same strategy as ccusage's `subtract_codex_raw_usage`.
 ///
@@ -542,43 +534,37 @@ fn push_usage(
     });
 }
 
-// ── Model resolution ──────────────────────────────────────────────────────────
+impl<'a> CodexLogEntry<'a> {
+    fn nested(&self) -> [Option<&CodexResultFields<'a>>; 3] {
+        [
+            self.data.as_ref(),
+            self.result.as_ref(),
+            self.response.as_ref(),
+        ]
+    }
+}
 
 fn headless_model(e: &CodexLogEntry<'_>) -> Option<String> {
-    model_from_parts(e.model.as_ref(), e.model_name.as_ref(), e.metadata.as_ref())
-        .or_else(|| e.data.as_ref().and_then(model_from_result_fields))
-        .or_else(|| e.result.as_ref().and_then(model_from_result_fields))
-        .or_else(|| e.response.as_ref().and_then(model_from_result_fields))
-}
-
-fn model_from_result_fields(r: &CodexResultFields<'_>) -> Option<String> {
-    model_from_parts(r.model.as_ref(), r.model_name.as_ref(), r.metadata.as_ref())
-}
-
-fn model_from_parts(
-    model: Option<&Cow<'_, str>>,
-    model_name: Option<&Cow<'_, str>>,
-    metadata: Option<&CodexModelMetadata<'_>>,
-) -> Option<String> {
-    non_empty_cow(model)
-        .or_else(|| non_empty_cow(model_name))
-        .or_else(|| metadata.and_then(|m| non_empty_cow(m.model.as_ref())))
-}
-
-fn non_empty_cow(v: Option<&Cow<'_, str>>) -> Option<String> {
-    v.and_then(|s| {
-        let s = s.trim();
-        (!s.is_empty()).then(|| s.to_string())
+    first_model_hint(
+        e.model.as_deref(),
+        e.model_name.as_deref(),
+        e.metadata.as_ref(),
+    )
+    .or_else(|| {
+        e.nested().into_iter().flatten().find_map(|r| {
+            first_model_hint(
+                r.model.as_deref(),
+                r.model_name.as_deref(),
+                r.metadata.as_ref(),
+            )
+        })
     })
+    .map(ToOwned::to_owned)
 }
-
-// ── Usage helpers ─────────────────────────────────────────────────────────────
 
 fn headless_usage(e: &CodexLogEntry<'_>) -> Option<CodexRawUsage> {
     e.usage
-        .or_else(|| e.data.as_ref().and_then(|d| d.usage))
-        .or_else(|| e.result.as_ref().and_then(|r| r.usage))
-        .or_else(|| e.response.as_ref().and_then(|r| r.usage))
+        .or_else(|| e.nested().into_iter().flatten().find_map(|r| r.usage))
 }
 
 fn is_zero_usage(u: &CodexRawUsage) -> bool {
@@ -613,19 +599,30 @@ pub(super) fn subtract_raw_usage(
 }
 
 fn headless_timestamp(e: &CodexLogEntry<'_>) -> Option<String> {
-    normalize_timestamp(e.timestamp.as_ref())
-        .or_else(|| normalize_timestamp(e.created_at.as_ref()))
-        .or_else(|| normalize_timestamp(e.created_at_camel.as_ref()))
-        .or_else(|| result_fields_timestamp(e.data.as_ref()))
-        .or_else(|| result_fields_timestamp(e.result.as_ref()))
-        .or_else(|| result_fields_timestamp(e.response.as_ref()))
+    first_timestamp(
+        e.timestamp.as_ref(),
+        e.created_at.as_ref(),
+        e.created_at_camel.as_ref(),
+    )
+    .or_else(|| {
+        e.nested().into_iter().flatten().find_map(|r| {
+            first_timestamp(
+                r.timestamp.as_ref(),
+                r.created_at.as_ref(),
+                r.created_at_camel.as_ref(),
+            )
+        })
+    })
 }
 
-fn result_fields_timestamp(r: Option<&CodexResultFields<'_>>) -> Option<String> {
-    let r = r?;
-    normalize_timestamp(r.timestamp.as_ref())
-        .or_else(|| normalize_timestamp(r.created_at.as_ref()))
-        .or_else(|| normalize_timestamp(r.created_at_camel.as_ref()))
+fn first_timestamp(
+    a: Option<&CodexTimestamp<'_>>,
+    b: Option<&CodexTimestamp<'_>>,
+    c: Option<&CodexTimestamp<'_>>,
+) -> Option<String> {
+    normalize_timestamp(a)
+        .or_else(|| normalize_timestamp(b))
+        .or_else(|| normalize_timestamp(c))
 }
 
 fn file_mtime_rfc3339(path: &Path) -> String {

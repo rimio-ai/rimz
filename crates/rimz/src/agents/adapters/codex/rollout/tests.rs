@@ -162,3 +162,13 @@ fn timestamp_normalization_keeps_seconds_and_milliseconds_exact() {
         "2024-02-29T23:59:59.999Z"
     );
 }
+
+#[test]
+fn raw_usage_saturates_overflowing_totals() {
+    let usage: CodexRawUsage = serde_json::from_str(&format!(
+        r#"{{"input_tokens":{},"output_tokens":10,"reasoning_output_tokens":5}}"#,
+        u64::MAX
+    ))
+    .unwrap();
+    assert_eq!(usage.total_tokens, u64::MAX);
+}

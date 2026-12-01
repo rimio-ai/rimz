@@ -4,13 +4,13 @@
 //! the newest valid row for a session is authoritative.
 //!
 //! The sidebar looks a title up per live Codex session on every refresh, so
-//! the process keeps one parsed id→name map per file version, keyed by the
-//! full [`FileStamp`] (length, mtime, device, inode) taken before the read:
-//! an unchanged index costs one `stat`. The stamp is sufficient for this
-//! file because every write that can change a title changes it: renames
-//! append and grow the file, and deleting a thread rewrites it without the
-//! thread's rows, which shrinks or replaces it. Account homes whose index
-//! is one file (symlinks to `~/.codex`) share one parse.
+//! the process keeps a bounded 32-home LRU cache of parsed id→name maps keyed
+//! by the full [`FileStamp`] (length, mtime, device, inode) taken before the
+//! read: an unchanged index costs one `stat` while retained. The stamp is
+//! sufficient for this file because every write that can change a title changes
+//! it: renames append and grow the file, and deleting a thread rewrites it
+//! without the thread's rows, which shrinks or replaces it. Account homes whose
+//! index is one file (symlinks to `~/.codex`) share one parse.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,9 +31,16 @@ struct IndexVersion {
     names: HashMap<String, String>,
 }
 
+/// Maximum number of Codex homes retained in memory. When full, inserting a
+/// new home evicts the least-recently-used entry by monotonic access tick.
+const MAX_CACHED_HOMES: usize = 32;
+
 #[derive(Default)]
 struct IndexCache {
-    by_home: HashMap<PathBuf, Arc<IndexVersion>>,
+    /// Bounded to [`MAX_CACHED_HOMES`]; LRU eviction on new home insert.
+    by_home: HashMap<PathBuf, (u64, Arc<IndexVersion>)>,
+    tick: u64,
+    #[cfg(test)]
     parses: usize,
 }
 
@@ -58,16 +65,19 @@ impl IndexCache {
             return None;
         };
         let stamp = FileStamp::from_metadata(&meta);
-        if let Some(cached) = self.by_home.get(home)
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some((last_used, cached)) = self.by_home.get_mut(home)
             && cached.stamp == stamp
         {
+            *last_used = tick;
             return Some(Arc::clone(cached));
         }
         let shared = self
             .by_home
             .values()
-            .find(|version| version.stamp == stamp)
-            .cloned();
+            .find(|(_, version)| version.stamp == stamp)
+            .map(|(_, version)| Arc::clone(version));
         let version = match shared {
             Some(version) => version,
             None => {
@@ -75,15 +85,28 @@ impl IndexCache {
                     self.by_home.remove(home);
                     return None;
                 };
-                self.parses += 1;
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
                 Arc::new(IndexVersion {
                     stamp,
                     names: parse_names(&text),
                 })
             }
         };
+        if !self.by_home.contains_key(home)
+            && self.by_home.len() >= MAX_CACHED_HOMES
+            && let Some(evict) = self
+                .by_home
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
+        {
+            self.by_home.remove(&evict);
+        }
         self.by_home
-            .insert(home.to_path_buf(), Arc::clone(&version));
+            .insert(home.to_path_buf(), (tick, Arc::clone(&version)));
         Some(version)
     }
 }
@@ -227,5 +250,56 @@ mod tests {
             cache.session_name(dir.path(), "a").as_deref(),
             Some("Alpha")
         );
+    }
+
+    #[test]
+    fn index_cache_bounds_cached_homes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cache = IndexCache::default();
+        let make_home = |i: usize| {
+            let home = root.path().join(format!("home-{i}"));
+            std::fs::create_dir(&home).unwrap();
+            std::fs::write(home.join(INDEX), row("a", &format!("Title {i}"))).unwrap();
+            home
+        };
+        let homes: Vec<PathBuf> = (0..MAX_CACHED_HOMES).map(make_home).collect();
+        for (i, home) in homes.iter().enumerate() {
+            assert_eq!(
+                cache.session_name(home, "a").as_deref(),
+                Some(format!("Title {i}").as_str())
+            );
+        }
+        assert_eq!(cache.by_home.len(), MAX_CACHED_HOMES);
+        assert_eq!(cache.parses, MAX_CACHED_HOMES);
+
+        // Touch home-0 so it becomes MRU and home-1 becomes LRU before
+        // inserting one more home past the cap.
+        assert_eq!(
+            cache.session_name(&homes[0], "a").as_deref(),
+            Some("Title 0")
+        );
+        assert_eq!(cache.parses, MAX_CACHED_HOMES);
+
+        let extra = make_home(MAX_CACHED_HOMES);
+        assert_eq!(
+            cache.session_name(&extra, "a").as_deref(),
+            Some(format!("Title {MAX_CACHED_HOMES}").as_str())
+        );
+        assert_eq!(cache.by_home.len(), MAX_CACHED_HOMES);
+        let parses_after_insert = cache.parses;
+        assert_eq!(parses_after_insert, MAX_CACHED_HOMES + 1);
+
+        // home-0 was touched and must still be retained without reparsing;
+        // home-1 was LRU and must have been evicted (re-query reparses).
+        assert_eq!(
+            cache.session_name(&homes[0], "a").as_deref(),
+            Some("Title 0")
+        );
+        assert_eq!(cache.parses, parses_after_insert);
+        assert_eq!(
+            cache.session_name(&homes[1], "a").as_deref(),
+            Some("Title 1")
+        );
+        assert_eq!(cache.parses, parses_after_insert + 1);
     }
 }
