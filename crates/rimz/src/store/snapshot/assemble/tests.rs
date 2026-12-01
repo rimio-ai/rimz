@@ -1433,3 +1433,175 @@ fn lifecycle(workspace: &WorkspaceId, agent_id: &str, agent_pid: Option<u32>) ->
         &observation,
     )
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reuses_warm_cursor() {
+    use std::sync::atomic::Ordering;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+
+    // Live abstaining row, dead-owner row, ended row, swap-replaced pair, and a
+    // stale pidless row old enough that `reap_stale_sessions()` would drop it.
+    let live = lifecycle(&workspace, "sess-live", None);
+    let dead = lifecycle(&workspace, "sess-dead", Some(u32::MAX));
+    let ended_start = lifecycle(&workspace, "sess-ended", None);
+    let ended = EventEnvelope::agent_lifecycle(
+        workspace.clone(),
+        "session",
+        "claude",
+        "SessionEnd",
+        &AgentLifecycleObservation::new(
+            Some(AgentSessionId::from("sess-ended")),
+            LifecycleSignal::Ended,
+        ),
+    );
+    let mut old_ghost = lifecycle(&workspace, "sess-old-ghost", None);
+    old_ghost.timestamp = Timestamp::now() - jiff::SignedDuration::from_hours(48);
+
+    let attach_swap = |id: &str, epoch: u32, pane: &str| {
+        EventEnvelope::agent_attached(
+            workspace.clone(),
+            "session",
+            &AgentKind::new_unchecked("claude"),
+            crate::store::event::AgentAttachPayload {
+                record: None,
+                tier: None,
+                mode: None,
+                agent_id: AgentSessionId::from(id),
+                isolation: None,
+                effective_isolation: None,
+                launch_id: Some(AgentSessionId::from("launch-swap")),
+                epoch: Some(epoch),
+                login: None,
+                pane_id: PaneId::from_parts(MuxName::Tmux, pane),
+                pane_pid: None,
+                runtime_owner: crate::store::runtime::current_process_owner(
+                    RuntimeOwnerKind::Agent,
+                    id,
+                ),
+            },
+        )
+    };
+    let replaced_old = attach_swap("sess-replaced", 1, "%11");
+    let replacement = attach_swap("sess-winner", 2, "%12");
+
+    for ev in [
+        &live,
+        &dead,
+        &ended_start,
+        &ended,
+        &old_ghost,
+        &replaced_old,
+        &replacement,
+    ] {
+        event_log::append(&paths.events_log, ev).unwrap();
+    }
+    // Publish latest.json + rollup.json so we can verify `build_audit_with_cursor`
+    // never parses `latest.json` and skips `rollup.json` once its cursor is warm.
+    rebuild(&paths).unwrap();
+
+    let mut runtime_cursor = RollupCursor::new();
+    let runtime_snap = build_with_cursor(&paths, &mut runtime_cursor).unwrap();
+
+    let mut audit_cursor = RollupCursor::new();
+    let latest_before = crate::testkit::WORK_COUNTERS
+        .latest_bytes_parsed
+        .load(Ordering::Relaxed);
+    let audit_snap = build_audit_with_cursor(&paths, &mut audit_cursor).unwrap();
+    let latest_delta = crate::testkit::WORK_COUNTERS
+        .latest_bytes_parsed
+        .load(Ordering::Relaxed)
+        - latest_before;
+    assert_eq!(
+        latest_delta, 0,
+        "Audit assembly must never parse latest.json"
+    );
+
+    let by_id = |id: &str| audit_snap.agents.iter().find(|agent| agent.agent_id == id);
+    assert!(by_id("sess-live").is_some(), "live row preserved");
+    assert!(by_id("sess-dead").is_some(), "dead-owner row preserved");
+    assert!(by_id("sess-ended").is_some(), "ended row preserved");
+    assert!(
+        by_id("sess-old-ghost").is_some(),
+        "old pidless row preserved without reap_stale_sessions()"
+    );
+    assert!(
+        by_id("sess-replaced").is_some_and(|agent| agent.replaced),
+        "replaced row preserved with replaced=true"
+    );
+    assert!(
+        by_id("sess-winner").is_some_and(|agent| !agent.replaced),
+        "replacement winner preserved with replaced=false"
+    );
+    assert_eq!(
+        audit_snap.fenced_sessions, runtime_snap.fenced_sessions,
+        "Audit snapshot fenced_sessions must match runtime snapshot"
+    );
+    assert!(
+        runtime_snap
+            .agents
+            .iter()
+            .all(|agent| agent.agent_id != "sess-old-ghost"),
+        "control: runtime snapshot reaped old pidless row"
+    );
+
+    // Append one delta event and verify warm cursor reads only the delta with
+    // 0 rollup.json parses and 0 latest.json parses.
+    let before_len = std::fs::metadata(&paths.events_log).unwrap().len();
+    let active = EventEnvelope::agent_lifecycle(
+        workspace.clone(),
+        "session",
+        "claude",
+        "UserPromptSubmit",
+        &AgentLifecycleObservation::new(
+            Some(AgentSessionId::from("sess-live")),
+            LifecycleSignal::TurnStarted { turn_id: None },
+        ),
+    );
+    event_log::append(&paths.events_log, &active).unwrap();
+    let delta_bytes = std::fs::metadata(&paths.events_log).unwrap().len() - before_len;
+    assert!(delta_bytes > 0);
+
+    let rollup_before = crate::testkit::WORK_COUNTERS
+        .rollup_bytes_parsed
+        .load(Ordering::Relaxed);
+    let latest_before = crate::testkit::WORK_COUNTERS
+        .latest_bytes_parsed
+        .load(Ordering::Relaxed);
+    let log_before = crate::store::event_log::testkit::bytes_read_under(&paths.events_log);
+    let _ = build_audit_with_cursor(&paths, &mut audit_cursor).unwrap();
+    assert_eq!(
+        crate::testkit::WORK_COUNTERS
+            .rollup_bytes_parsed
+            .load(Ordering::Relaxed)
+            - rollup_before,
+        0,
+        "warm Audit cursor must perform 0 cold rollup.json parses"
+    );
+    assert_eq!(
+        crate::testkit::WORK_COUNTERS
+            .latest_bytes_parsed
+            .load(Ordering::Relaxed)
+            - latest_before,
+        0,
+        "warm Audit cursor must perform 0 latest.json parses"
+    );
+    assert_eq!(
+        crate::store::event_log::testkit::bytes_read_under(&paths.events_log) - log_before,
+        delta_bytes,
+        "warm Audit cursor must scan the appended delta exactly once"
+    );
+
+    // Steady-state call with no new events reads 0 log bytes.
+    let idle_before = crate::store::event_log::testkit::bytes_read_under(&paths.events_log);
+    let _ = build_audit_with_cursor(&paths, &mut audit_cursor).unwrap();
+    assert_eq!(
+        crate::store::event_log::testkit::bytes_read_under(&paths.events_log) - idle_before,
+        0,
+        "steady-state warm Audit cursor must scan 0 log bytes"
+    );
+}

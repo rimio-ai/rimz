@@ -294,6 +294,7 @@ pub(super) struct PaneState {
     paint: FramePainter,
     pub(super) room_caps: Arc<Mutex<crate::sidebar_pane::pixel::probe::RoomCaps>>,
     pub(super) effects: super::view_effects::ViewEffectsHandle,
+    pub(super) focus: super::focus::FocusWorkerHandle,
     pub(super) focus_peers: Option<FocusPeers>,
     input_jump: Option<FocusPeers>,
     pub(super) wake: Option<SyncSender<Wakeup>>,
@@ -695,6 +696,7 @@ impl LoopState {
                 paint: FramePainter::new(pet_render_caps, pixel_wrap, pixel_slots),
                 room_caps: Arc::default(),
                 effects: super::view_effects::ViewEffectsHandle::new(),
+                focus: super::focus::FocusWorkerHandle::new(),
                 focus_peers: None,
                 input_jump: None,
                 wake: None,
@@ -1597,6 +1599,7 @@ impl LoopState {
             self.pane.wake.clone(),
             None,
             None,
+            None,
         );
         true
     }
@@ -1908,6 +1911,7 @@ impl LoopState {
                         self.pane.wake.clone(),
                         input,
                         agent.flatten(),
+                        Some(&self.pane.focus),
                     );
                 }
                 InputEffect::Width(dir) => {
@@ -3006,6 +3010,7 @@ impl PaneState {
             focus_peers: _,
             input_jump: _,
             effects: _,
+            focus: _,
         } = self;
         let ViewContext {
             overlay_baseline,

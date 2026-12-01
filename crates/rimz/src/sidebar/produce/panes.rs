@@ -521,6 +521,51 @@ pub(crate) fn read_pane_frame(
     }
 }
 
+/// Non-authoritative Zellij pane frame assembled directly from a fresh
+/// `lanes/pane-topology.json` and repaired against live `/proc`, without
+/// waiting on a dump or querying the mux server. Returns `None` when a pane
+/// fixture is active or the topology cache is absent or stale.
+pub(super) fn read_fresh_zellij_pane_frame(
+    runtime: &crate::RuntimePaths,
+    session: &str,
+    diag: &crate::diag::DiagSink,
+) -> Option<PaneFrame> {
+    if super::pane_fixture_active() {
+        return None;
+    }
+    let listing = crate::mux::zellij::pane_topology::PaneTopologyCache::fresh_pane_listing(
+        runtime,
+        session,
+        unix_now_ms(),
+    )?;
+    let mut metrics = MetricsSampleCache::default();
+    let mut native_tenants = HashMap::new();
+    let mut settled_resumes = SettledResumes::new();
+    let mut held_checks = HashMap::new();
+    let hibernated = HashSet::new();
+    let agent_panes = HashSet::new();
+    let mut resolve_ttys = |_: &PaneFrame| {};
+    let mut context = FrameContext {
+        runtime,
+        mux: MuxName::Zellij,
+        session,
+        own_pane: None,
+        diag,
+        metrics: &mut metrics,
+        sampled: false,
+        sample_clients: false,
+        hibernated_panes: &hibernated,
+        agent_panes: &agent_panes,
+        native_tenants: &mut native_tenants,
+        settled_resumes: &mut settled_resumes,
+        held_checks: &mut held_checks,
+        checked_panes: HashSet::new(),
+        resolve_ttys: &mut resolve_ttys,
+    };
+    let (frame, _) = context.assemble_and_repair(listing, None, false);
+    Some(frame)
+}
+
 /// The session's panes as the multiplexer answers now, asked at
 /// [`PaneReadConsistency::RequireAuthoritative`] and assembled with no prior frame and no
 /// client-focus sample: hosting reads drop client presence, and no carried pane, held
@@ -1397,6 +1442,15 @@ impl FrameContext<'_> {
                 return Err(err);
             }
         };
+        Ok(self.assemble_and_repair(listing, prior, enrich_metrics))
+    }
+
+    fn assemble_and_repair(
+        &mut self,
+        listing: PaneListing,
+        prior: Option<&PaneFrame>,
+        enrich_metrics: bool,
+    ) -> (PaneFrame, bool) {
         let PaneListing {
             authoritative: listing_authoritative,
             panes,
@@ -1477,7 +1531,7 @@ impl FrameContext<'_> {
         );
         self.sampled |= sampled;
         emit_hosted_carry_dropped(self.diag, hosted_carry_drops);
-        Ok((frame, listing_authoritative))
+        (frame, listing_authoritative)
     }
 
     fn produce(&mut self, prior: Option<&PaneFrame>) -> Result<Accepted> {

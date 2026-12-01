@@ -3403,6 +3403,588 @@ fn pending_read_mark_overlay_prevents_unread_flash_while_read_marks_lock_is_held
     );
 }
 
+#[cfg(unix)]
+struct IsolatedZellijRoom {
+    _temp: tempfile::TempDir,
+    _shim_dir: tempfile::TempDir,
+    project: std::path::PathBuf,
+    workspace_id: WorkspaceId,
+    state: crate::StatePaths,
+    runtime: RuntimePaths,
+    session: String,
+    rig: Rig,
+    wake_rx: std::sync::mpsc::Receiver<Wakeup>,
+}
+
+#[cfg(unix)]
+impl IsolatedZellijRoom {
+    fn new(session: &str, shim_panes_json: &str) -> Self {
+        use crate::agents::AgentLifecycleObservation;
+        use crate::agents::lifecycle::LifecycleSignal;
+        use crate::store::event::EventEnvelope;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let home = temp.path().join("home");
+        let run = temp.path().join("run");
+        let project = temp.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+
+        let (shim_dir, shim) = crate::mux::zellij::tests::support::zellij_shim(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/zellij.log"
+if [ "$1" = "--version" ]; then printf 'zellij 0.44.3\n'; exit 0; fi
+case " $* " in
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 rimz\n'
+    ;;
+  *" action list-panes --all --json "*)
+    cat "$dir/panes.json"
+    ;;
+esac
+exit 0
+"#,
+        );
+        std::fs::write(shim_dir.path().join("panes.json"), shim_panes_json).unwrap();
+
+        #[expect(
+            unsafe_code,
+            reason = "nextest runs each test in its own process, so process env edits are isolated"
+        )]
+        unsafe {
+            std::env::set_var("RIMZ_HOME", &home);
+            std::env::set_var("XDG_RUNTIME_DIR", &run);
+            std::env::set_var("RIMZ_ZELLIJ_BIN", &shim);
+        }
+
+        let workspace_id = WorkspaceId::from_project_root(&project);
+        let state = crate::StatePaths::for_workspace(workspace_id.clone()).unwrap();
+        let runtime = RuntimePaths::for_workspace(workspace_id.clone()).unwrap();
+        state.ensure_dirs().unwrap();
+        runtime.ensure_dirs().unwrap();
+
+        let record = crate::workspace::record::WorkspaceRecord {
+            layout: 2,
+            workspace_id: workspace_id.clone(),
+            project_root: project.clone(),
+            worktree_root: None,
+            session_name: session.to_owned(),
+            root_class: crate::workspace::RootClass::Repo,
+            rimz_bin: None,
+            rimz_build: None,
+            pins: Default::default(),
+            remote_control_off: Default::default(),
+            agent_shell: None,
+            terminal_path: None,
+            skipped: Vec::new(),
+            updated_at: Timestamp::now(),
+        };
+        std::fs::write(
+            &state.workspace_record,
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+
+        let mut obs = AgentLifecycleObservation::new(
+            Some(crate::ids::AgentSessionId::from("live-1")),
+            LifecycleSignal::Registered,
+        );
+        obs.pane_id = Some(zellij("terminal_2"));
+        obs.worktree_path = Some(project.to_string_lossy().into_owned());
+        let first = EventEnvelope::agent_lifecycle(
+            workspace_id.clone(),
+            session,
+            "claude",
+            "SessionStart",
+            &obs,
+        );
+        crate::store::event_log::append(&state.events_log, &first).unwrap();
+
+        let mut rig = Rig::with_own_pane(zellij("terminal_1"));
+        rig.ws = workspace_id.clone();
+        rig.runtime = runtime.clone();
+        rig.state.pane.runtime = runtime.clone();
+        rig.state.pane.config.room.workspace_id = workspace_id.clone();
+        rig.state.pane.config.room.mux = MuxName::Zellij;
+        rig.state.pane.config.room.session_name = session.to_owned();
+        rig.state.pane.clock = LoopClock::wall();
+        let (wake_tx, wake_rx) = std::sync::mpsc::sync_channel(32);
+        rig.state.pane.wake = Some(wake_tx);
+        rig.state.pane.focus_peers = None;
+
+        let mut snapshot = agent_snapshot(&workspace_id);
+        snapshot.pane_session_name = Some(session.to_owned());
+        snapshot.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+        snapshot.focused_pane = Some(zellij("terminal_1"));
+        snapshot.viewed_panes = vec![zellij("terminal_1")];
+        snapshot.client_views = vec![crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: zellij("terminal_1"),
+        }];
+        snapshot.own_view = Some(SidebarOwnView {
+            sibling_count: 1,
+            working_pane_ids: vec![zellij("terminal_2")],
+            own_view_is_daemon: false,
+        });
+        {
+            let row = &mut std::sync::Arc::make_mut(
+                &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+            )[0];
+            row.id = "live-1".to_owned();
+            row.name = "claude".to_owned();
+            row.pane = Some(crate::pane::PaneRef {
+                session_name: session.to_owned(),
+                command: Some("claude".to_owned()),
+                cwd: Some(project.to_string_lossy().into_owned()),
+                ..pane("terminal_2", "tab_0")
+            });
+        }
+        let group_key = snapshot.worktree_groups[0].key.clone();
+        rig.view().ui().toggles.expanded_groups.insert(group_key);
+        rig.fold(snapshot, SnapshotSource::Produced);
+        rig.view().ui().selected_pane = Some(zellij("terminal_2"));
+        rig.view().ui().selected_index = Some(0);
+        rig.paint(true);
+
+        Self {
+            _temp: temp,
+            _shim_dir: shim_dir,
+            project,
+            workspace_id,
+            state,
+            runtime,
+            session: session.to_owned(),
+            rig,
+            wake_rx,
+        }
+    }
+
+    fn write_topology(
+        &self,
+        produced_at_ms: u64,
+        clients_withheld: bool,
+        include_agent_pane: bool,
+    ) {
+        use crate::mux::zellij::pane_topology::{
+            PaneTopologyCache, PaneTopologyPane, TopologyClientView, TopologyClients, ZellijPaneId,
+        };
+        let mut panes = vec![PaneTopologyPane {
+            id: 1,
+            is_plugin: false,
+            is_fullscreen: false,
+            is_held: false,
+            exited: false,
+            is_suppressed: false,
+            is_floating: false,
+            tab_position: 0,
+            tab_viewed: true,
+            stable_tab_id: Some(0),
+            tab_name: Some("tab-0".to_owned()),
+            pane_columns: Some(30),
+            pane_x: Some(0),
+            title: Some("rimz".to_owned()),
+            pane_command: Some("rimz".to_owned()),
+            pane_cwd: Some(self.project.to_string_lossy().into_owned()),
+            pane_pid: None,
+            terminal_command: Some("rimz".to_owned()),
+        }];
+        if include_agent_pane {
+            panes.push(PaneTopologyPane {
+                id: 2,
+                is_plugin: false,
+                is_fullscreen: false,
+                is_held: false,
+                exited: false,
+                is_suppressed: false,
+                is_floating: false,
+                tab_position: 0,
+                tab_viewed: true,
+                stable_tab_id: Some(0),
+                tab_name: Some("tab-0".to_owned()),
+                pane_columns: Some(80),
+                pane_x: Some(30),
+                title: Some("claude".to_owned()),
+                pane_command: Some("claude".to_owned()),
+                pane_cwd: Some(self.project.to_string_lossy().into_owned()),
+                pane_pid: None,
+                terminal_command: Some("claude".to_owned()),
+            });
+        }
+        let cache = PaneTopologyCache {
+            session_name: self.session.clone(),
+            produced_at_ms,
+            writer: None,
+            focused_pane: Some(1),
+            clients: Some(TopologyClients {
+                human_clients: Some(1),
+                viewed_panes: Some(vec![1]),
+                views: vec![TopologyClientView {
+                    client_id: 1,
+                    pane_id: ZellijPaneId::Terminal(1),
+                }],
+            }),
+            clients_withheld,
+            panes,
+        };
+        std::fs::write(
+            self.runtime.lane_path("pane-topology.json"),
+            serde_json::to_vec(&cache).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn clear_shim_log(&self) {
+        let _ = std::fs::remove_file(self._shim_dir.path().join("zellij.log"));
+    }
+
+    fn shim_log(&self) -> String {
+        crate::mux::zellij::tests::support::shim_log(&self._shim_dir)
+    }
+
+    fn set_shim_panes(&self, panes_json: &str) {
+        std::fs::write(self._shim_dir.path().join("panes.json"), panes_json).unwrap();
+    }
+
+    fn press_enter_and_wait(&mut self) -> Wakeup {
+        let before = self
+            .rig
+            .state
+            .pane
+            .clock
+            .focus_calls
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.rig
+            .state
+            .on_input(Wakeup::Key(KeyAction::Enter), &mut self.rig.terminal)
+            .unwrap();
+        let after = self
+            .rig
+            .state
+            .pane
+            .clock
+            .focus_calls
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let (selected_pane, selected_index, rows) = {
+            let mut view = self.rig.view();
+            let (ui, ctx) = view.pair();
+            (
+                ui.selected_pane.clone(),
+                ui.selected_index,
+                ctx.current.rows().count(),
+            )
+        };
+        assert_eq!(
+            after,
+            before + 1,
+            "Enter must dispatch a focus call (selected_pane={selected_pane:?}, selected_index={selected_index:?}, rows={rows})",
+        );
+        loop {
+            let wake = self
+                .wake_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "focus worker outcome wakeup ({err}); shim log:\n{}",
+                        self.shim_log()
+                    )
+                });
+            if matches!(
+                wake,
+                Wakeup::FocusDispatched { .. }
+                    | Wakeup::FocusFailed { .. }
+                    | Wakeup::FocusSuperseded { .. }
+            ) {
+                return wake;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn warm_focus_worker_reuses_rollup_cursor_with_zero_cold_parses_and_single_delta_fold() {
+    use crate::agents::AgentLifecycleObservation;
+    use crate::agents::lifecycle::LifecycleSignal;
+    use crate::store::event::EventEnvelope;
+    use std::sync::atomic::Ordering;
+
+    let mut room = IsolatedZellijRoom::new("rimz-warm-focus", "[]");
+    let panes_json = serde_json::json!([{
+        "id": 2,
+        "tab_id": 0,
+        "tab_position": 0,
+        "pane_command": "claude",
+        "pane_cwd": room.project.to_string_lossy(),
+    }])
+    .to_string();
+    room.set_shim_panes(&panes_json);
+    room.write_topology(crate::utils::time::unix_now_ms(), false, true);
+
+    // Seed a valid persisted `rollup.json` and stale `latest.json` so a cold
+    // thread would read `latest.json` and cold-parse `rollup.json` on each click.
+    let rollup_json = serde_json::json!({
+        "version": 90,
+        "extent": { "generation": 0, "offset": 0 },
+        "raw_agents": [],
+    });
+    std::fs::write(
+        room.state.rollup_cache().unwrap(),
+        serde_json::to_vec(&rollup_json).unwrap(),
+    )
+    .unwrap();
+    let stale_latest =
+        SidebarSnapshot::build(room.workspace_id.clone(), Vec::new(), Timestamp::now());
+    std::fs::write(
+        room.state.latest_snapshot().unwrap(),
+        serde_json::to_vec(&stale_latest).unwrap(),
+    )
+    .unwrap();
+
+    // Click 1 warms the persistent focus worker's RollupCursor.
+    assert!(matches!(
+        room.press_enter_and_wait(),
+        Wakeup::FocusDispatched { .. }
+    ));
+
+    // Append one new event and measure click 2 on the warm worker.
+    let before_len = std::fs::metadata(&room.state.events_log).unwrap().len();
+    let mut active = AgentLifecycleObservation::new(
+        Some(crate::ids::AgentSessionId::from("live-1")),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    active.pane_id = Some(zellij("terminal_2"));
+    active.worktree_path = Some(room.project.to_string_lossy().into_owned());
+    let delta_event = EventEnvelope::agent_lifecycle(
+        room.workspace_id.clone(),
+        &room.session,
+        "claude",
+        "UserPromptSubmit",
+        &active,
+    );
+    crate::store::event_log::append(&room.state.events_log, &delta_event).unwrap();
+    let delta_bytes = std::fs::metadata(&room.state.events_log).unwrap().len() - before_len;
+    assert!(delta_bytes > 0);
+
+    let rollup_before = crate::testkit::WORK_COUNTERS
+        .rollup_bytes_parsed
+        .load(Ordering::Relaxed);
+    let latest_before = crate::testkit::WORK_COUNTERS
+        .latest_bytes_parsed
+        .load(Ordering::Relaxed);
+    let read_before = crate::store::event_log::testkit::bytes_read_under(&room.state.events_log);
+
+    assert!(matches!(
+        room.press_enter_and_wait(),
+        Wakeup::FocusDispatched { .. }
+    ));
+
+    let rollup_delta = crate::testkit::WORK_COUNTERS
+        .rollup_bytes_parsed
+        .load(Ordering::Relaxed)
+        - rollup_before;
+    let latest_delta = crate::testkit::WORK_COUNTERS
+        .latest_bytes_parsed
+        .load(Ordering::Relaxed)
+        - latest_before;
+    let read_delta =
+        crate::store::event_log::testkit::bytes_read_under(&room.state.events_log) - read_before;
+
+    assert_eq!(
+        rollup_delta, 0,
+        "warm focus worker must perform 0 cold rollup.json parses"
+    );
+    assert_eq!(
+        latest_delta, 0,
+        "warm focus worker must perform 0 latest.json parses"
+    );
+    assert_eq!(
+        read_delta, delta_bytes,
+        "warm focus worker must fold the appended delta at most once (expected {delta_bytes}, read {read_delta})"
+    );
+
+    // Click 3 with no new events appended must read 0 log bytes and 0 cache files.
+    let read_before_idle =
+        crate::store::event_log::testkit::bytes_read_under(&room.state.events_log);
+    assert!(matches!(
+        room.press_enter_and_wait(),
+        Wakeup::FocusDispatched { .. }
+    ));
+    assert_eq!(
+        crate::store::event_log::testkit::bytes_read_under(&room.state.events_log)
+            - read_before_idle,
+        0,
+        "steady-state warm focus worker read with no new events must scan 0 log bytes"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_withheld_or_missing()
+{
+    use crate::mux::zellij::tests::support::command_count;
+
+    let mut room = IsolatedZellijRoom::new("rimz-single-fork", "[]");
+    let authoritative_with_agent = serde_json::json!([{
+        "id": 2,
+        "tab_id": 0,
+        "tab_position": 0,
+        "pane_command": "claude",
+        "pane_cwd": room.project.to_string_lossy(),
+    }])
+    .to_string();
+    room.set_shim_panes(&authoritative_with_agent);
+
+    // 1. Healthy fresh non-withheld topology hosting the clicked agent: 0 list-clients,
+    //    0 list-panes, 1 focus-pane-id.
+    room.write_topology(crate::utils::time::unix_now_ms(), false, true);
+    room.clear_shim_log();
+    assert!(matches!(
+        room.press_enter_and_wait(),
+        Wakeup::FocusDispatched { .. }
+    ));
+    let log = room.shim_log();
+    assert_eq!(
+        command_count(&log, "list-clients"),
+        0,
+        "fresh click log:\n{log}"
+    );
+    assert_eq!(
+        command_count(&log, "list-panes"),
+        0,
+        "fresh click log:\n{log}"
+    );
+    assert_eq!(
+        command_count(&log, "focus-pane-id"),
+        1,
+        "fresh click log:\n{log}"
+    );
+
+    // 2. clients_withheld: falls back to live list-clients for pre_action, keeps
+    //    0 list-panes from fresh roster.
+    room.write_topology(crate::utils::time::unix_now_ms(), true, true);
+    room.clear_shim_log();
+    assert!(matches!(
+        room.press_enter_and_wait(),
+        Wakeup::FocusDispatched { .. }
+    ));
+    let log = room.shim_log();
+    assert_eq!(
+        command_count(&log, "list-clients"),
+        1,
+        "withheld log:\n{log}"
+    );
+    assert_eq!(command_count(&log, "list-panes"), 0, "withheld log:\n{log}");
+    assert_eq!(
+        command_count(&log, "focus-pane-id"),
+        1,
+        "withheld log:\n{log}"
+    );
+
+    // 3. Stale topology: falls back to live list-clients AND authoritative list-panes.
+    let stale_ms = crate::utils::time::unix_now_ms()
+        .saturating_sub(crate::mux::PRESENCE_STAMP_FRESH.as_millis() as u64 + 10_000);
+    room.write_topology(stale_ms, false, true);
+    room.clear_shim_log();
+    assert!(matches!(
+        room.press_enter_and_wait(),
+        Wakeup::FocusDispatched { .. }
+    ));
+    let log = room.shim_log();
+    assert_eq!(command_count(&log, "list-clients"), 1, "stale log:\n{log}");
+    assert_eq!(command_count(&log, "list-panes"), 1, "stale log:\n{log}");
+    assert_eq!(command_count(&log, "focus-pane-id"), 1, "stale log:\n{log}");
+
+    // 4. Fresh topology omits terminal_2 for a runtime-visible agent (plugin-floor lag),
+    //    while authoritative list-panes includes it: confirms once via list-panes and dispatches.
+    room.write_topology(crate::utils::time::unix_now_ms(), false, false);
+    room.clear_shim_log();
+    assert!(matches!(
+        room.press_enter_and_wait(),
+        Wakeup::FocusDispatched { .. }
+    ));
+    let log = room.shim_log();
+    assert_eq!(
+        command_count(&log, "list-clients"),
+        0,
+        "lag confirm log:\n{log}"
+    );
+    assert_eq!(
+        command_count(&log, "list-panes"),
+        1,
+        "lag confirm log:\n{log}"
+    );
+    assert_eq!(
+        command_count(&log, "focus-pane-id"),
+        1,
+        "lag confirm log:\n{log}"
+    );
+
+    // 5. Fresh topology AND authoritative list-panes omit terminal_2: confirms once via
+    //    list-panes and refuses without focusing.
+    room.set_shim_panes("[]");
+    room.write_topology(crate::utils::time::unix_now_ms(), false, false);
+    room.clear_shim_log();
+    assert!(matches!(
+        room.press_enter_and_wait(),
+        Wakeup::FocusFailed { .. }
+    ));
+    let log = room.shim_log();
+    assert_eq!(
+        command_count(&log, "list-clients"),
+        0,
+        "refusal log:\n{log}"
+    );
+    assert_eq!(command_count(&log, "list-panes"), 1, "refusal log:\n{log}");
+    assert_eq!(
+        command_count(&log, "focus-pane-id"),
+        0,
+        "refusal log:\n{log}"
+    );
+
+    // 6. AutomaticRepair still samples live list-clients even with fresh non-withheld topology.
+    room.write_topology(crate::utils::time::unix_now_ms(), false, true);
+    room.clear_shim_log();
+    let expected = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: zellij("terminal_1"),
+    }];
+    super::super::super::focus::spawn_pane_focus(
+        &room.rig.state.pane.clock,
+        Instant::now(),
+        zellij("terminal_2"),
+        &room.session,
+        room.runtime.clone(),
+        crate::mux::focus_anchor::FocusOrigin::AutomaticRepair,
+        Some(expected),
+        (None, None),
+        Some(super::super::super::focus::FocusRepairDispatch {
+            generation: 1,
+            deadline_ms: Some(crate::utils::time::unix_now_ms() + 5_000),
+        }),
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && command_count(&room.shim_log(), "focus-pane-id") == 0 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let log = room.shim_log();
+    assert!(
+        command_count(&log, "list-clients") >= 1,
+        "AutomaticRepair must keep using live list-clients; log:\n{log}"
+    );
+    assert_eq!(
+        command_count(&log, "focus-pane-id"),
+        1,
+        "AutomaticRepair must dispatch focus-pane-id; log:\n{log}"
+    );
+}
+
 #[test]
 fn late_focus_anchor_cleared_wakeup_does_not_hide_newer_folded_anchor() {
     let mut rig = Rig::new();

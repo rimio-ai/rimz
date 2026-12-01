@@ -79,12 +79,40 @@ pub fn build_with_cursor(paths: &StatePaths, cursor: &mut RollupCursor) -> Resul
     assemble_snapshot(paths, extent, agents.iter(), resume_outcomes)
 }
 
+/// Build an Audit-scoped [`SidebarSnapshot`] from a caller-owned
+/// [`RollupCursor`] in a single rollup pass: preserves ended, dead-owner, and
+/// swap-replaced rows (with `replaced` marks intact) without calling
+/// `reap_stale_sessions()`, while populating `fenced_sessions` identically to
+/// [`build_with_cursor`]. Never parses `latest.json`, and folds the event log
+/// at most once per call.
+pub(crate) fn build_audit_with_cursor(
+    paths: &StatePaths,
+    cursor: &mut RollupCursor,
+) -> Result<SidebarSnapshot> {
+    let (extent, agents, resume_outcomes) = cursor.fold(paths)?;
+    let projection = RuntimeProjection::audit_with_fenced(agents.iter(), resume_outcomes);
+    Ok(finalize_snapshot(paths, extent, projection, false))
+}
+
 fn assemble_snapshot<'a>(
     paths: &StatePaths,
     extent: event_log::LogExtent,
     agents: impl IntoIterator<Item = &'a AgentState>,
     resume_outcomes: Vec<ResumeOutcome>,
 ) -> Result<SidebarSnapshot> {
+    // Apply the same runtime liveness expel the live read does, so the
+    // persisted `latest.json` matches what a reader would have projected —
+    // never resurrecting a dead-pid agent.
+    let projection = RuntimeProjection::runtime_from_refs(agents, resume_outcomes);
+    Ok(finalize_snapshot(paths, extent, projection, true))
+}
+
+fn finalize_snapshot(
+    paths: &StatePaths,
+    extent: event_log::LogExtent,
+    projection: RuntimeProjection,
+    reap_stale: bool,
+) -> SidebarSnapshot {
     #[cfg(feature = "testkit")]
     crate::testkit::WORK_COUNTERS
         .snapshot_assemblies
@@ -92,19 +120,18 @@ fn assemble_snapshot<'a>(
     // The one clock read this projection makes: every window verdict below
     // (reap TTLs, stall, compaction) folds against this single instant.
     let now = Timestamp::now();
-    // Apply the same runtime liveness expel the live read does, so the
-    // persisted `latest.json` matches what a reader would have projected —
-    // never resurrecting a dead-pid agent.
     let RuntimeProjection {
         ended,
         expelled,
         agents,
         resume_outcomes,
-    } = RuntimeProjection::runtime_from_refs(agents, resume_outcomes);
+    } = projection;
     let mut snapshot = SidebarSnapshot::build_with_agents(paths.workspace_id.clone(), agents, now);
     snapshot.fenced_sessions = Arc::new(ended);
     Arc::make_mut(&mut snapshot.fenced_sessions).extend(expelled);
-    snapshot.reap_stale_sessions();
+    if reap_stale {
+        snapshot.reap_stale_sessions();
+    }
     let identity = WorkspaceSnapshotIdentity::from_paths(paths);
     snapshot.display_name = identity.display_name.clone();
     let mut snapshot = snapshot
@@ -115,7 +142,7 @@ fn assemble_snapshot<'a>(
     // stale rollup off as current.
     snapshot.reflects_log = Some(extent);
     snapshot.resume_outcomes = Some(resume_outcomes.into());
-    Ok(snapshot)
+    snapshot
 }
 
 /// Read the pre-built `latest.json` rollup when it already reflects every event

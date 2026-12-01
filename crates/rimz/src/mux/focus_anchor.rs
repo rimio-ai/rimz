@@ -251,6 +251,19 @@ pub(crate) fn is_fresh(stamp_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(stamp_ms) <= FOCUS_ANCHOR_FRESH.as_millis() as u64
 }
 
+fn live_client_sample(
+    backend: &dyn MuxBackend,
+    session_name: &str,
+) -> Result<Vec<ClientPaneView>, FocusActionError> {
+    backend
+        .client_view(ClientFocusOptions {
+            session_name: Some(session_name.to_owned()),
+            command_timeout: None,
+        })
+        .map(|view| view.clients)
+        .map_err(FocusActionError::ClientSample)
+}
+
 pub(crate) fn request_action(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
@@ -261,14 +274,40 @@ pub(crate) fn request_action(
         runtime,
         session_name,
         request,
+        || live_client_sample(backend, session_name),
+        crate::utils::time::unix_now_ms,
+    )
+}
+
+/// Variant of [`request_action`] for sidebar user clicks: when `request.origin`
+/// is [`FocusOrigin::User`], `request.expected_pre_action` is `None`, and
+/// `request.pane_id` targets Zellij, samples `pre_action` from
+/// [`MuxBackend::cached_client_view`] before falling back to live
+/// [`MuxBackend::client_view`]. Checks `still_current` under
+/// `focus-dispatch.lock` so a superseded request exits without writing a stale
+/// anchor.
+pub(crate) fn request_user_action(
+    backend: &dyn MuxBackend,
+    runtime: &RuntimePaths,
+    session_name: &str,
+    request: FocusActionRequest<'_>,
+    still_current: impl Fn() -> bool,
+) -> Result<FocusNonce, FocusActionError> {
+    let use_cached_topology = request.origin == FocusOrigin::User
+        && request.expected_pre_action.is_none()
+        && request.pane_id.mux() == crate::ids::MuxName::Zellij;
+    request_action_if_current_with_client_sample(
+        runtime,
+        session_name,
+        request,
+        still_current,
         || {
-            backend
-                .client_view(ClientFocusOptions {
-                    session_name: Some(session_name.to_owned()),
-                    command_timeout: None,
-                })
-                .map(|view| view.clients)
-                .map_err(FocusActionError::ClientSample)
+            if use_cached_topology
+                && let Some((_, view)) = backend.cached_client_view(runtime, session_name)
+            {
+                return Ok(view.clients);
+            }
+            live_client_sample(backend, session_name)
         },
         crate::utils::time::unix_now_ms,
     )

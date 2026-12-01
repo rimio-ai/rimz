@@ -164,6 +164,7 @@ impl Attachment {
         state.room_events = Some(plane.room_events(&runtime));
         state.share_views(plane.views.clone(), subscription.revision);
         state.pane.effects = plane.effects.clone();
+        state.pane.focus = plane.focus.clone();
         state.pane.focus_peers = Some(plane.focus_peers(config.instance_id.clone(), diag.clone()));
         state.pane.wake = Some(wake);
         state.pane.request_reload = request_reload;
