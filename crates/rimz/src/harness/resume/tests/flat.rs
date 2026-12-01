@@ -376,6 +376,17 @@ fn resume_reports_why_a_candidate_was_not_seeded() {
             true,
             vec![ResumeSkip {
                 label: "codex:pets-l".to_owned(),
+                reason: ResumeSkipReason::SessionNotRecorded,
+            }],
+            vec![],
+        ),
+        (
+            "a provisional placeholder of a kind with no resume CLI",
+            agent("ghost", provisional, "/code/pets-g", 4),
+            true,
+            true,
+            vec![ResumeSkip {
+                label: "ghost:pets-g".to_owned(),
                 reason: ResumeSkipReason::NoResumeSupport,
             }],
             vec![],

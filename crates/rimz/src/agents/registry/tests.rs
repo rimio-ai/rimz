@@ -973,3 +973,14 @@ fn session_resumable_refuses_a_provisional_id_an_unknown_kind_and_an_id_the_adap
     .map(|(kind, id)| session_resumable(kind, &crate::ids::AgentSessionId::from(id)));
     assert_eq!(actual, [true, false, false, false, true]);
 }
+
+#[test]
+fn session_not_recorded_names_only_a_provisional_id_of_a_kind_that_resumes() {
+    let actual = [
+        ("claude", "launch_4b0c"),
+        ("claude", "4b0c-session"),
+        ("no-such-provider", "launch_4b0c"),
+    ]
+    .map(|(kind, id)| session_not_recorded(kind, &crate::ids::AgentSessionId::from(id)));
+    assert_eq!(actual, [true, false, false]);
+}

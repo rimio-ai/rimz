@@ -330,6 +330,10 @@ struct ResolvedLane {
 pub enum ResumeSkipReason {
     /// The checkout is absent; recovery keeps the agent until a drop decision.
     WorktreeGone,
+    /// The kind resumes, but the session id is still the provisional launch placeholder
+    /// ([`crate::ids::AgentSessionId::is_provisional`]): the provider has not reported a
+    /// session yet, so there is none to resume.
+    SessionNotRecorded,
     /// The agent's kind has no resume CLI (`crate::agents::capabilities::LaunchCapability::resume_command`).
     NoResumeSupport,
     /// The session id names a conversation the provider never persisted, so
@@ -358,6 +362,7 @@ impl ResumeSkipReason {
     pub fn label(&self) -> std::borrow::Cow<'_, str> {
         match self {
             Self::WorktreeGone => "worktree gone",
+            Self::SessionNotRecorded => "no session recorded yet",
             Self::NoResumeSupport => "no resume CLI",
             Self::NoConversation => "no saved conversation",
             Self::OverCap => "over the resume cap",
@@ -2756,6 +2761,13 @@ fn plan_resume_candidates_detailed(
                 candidate.identity.kind.clone(),
                 candidate.identity.session_id.clone(),
             ));
+            continue;
+        }
+        if crate::agents::registry::session_not_recorded(
+            candidate.identity.kind.as_str(),
+            &candidate.identity.session_id,
+        ) {
+            plan.skip(&candidate, label, ResumeSkipReason::SessionNotRecorded);
             continue;
         }
         if !crate::agents::registry::session_resumable(
