@@ -454,7 +454,9 @@ impl ApplyHarness {
         }
         self.completion
             .store(outcome.is_final(), std::sync::atomic::Ordering::Release);
-        self.state.apply_latest_snapshot(outcome)
+        let rejected = self.state.apply_latest_snapshot(outcome);
+        self.state.pane.effects.flush();
+        rejected
     }
 
     fn fail(&mut self, reason: &str) -> bool {

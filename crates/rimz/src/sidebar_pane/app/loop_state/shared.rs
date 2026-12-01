@@ -29,6 +29,13 @@ impl ViewTarget {
             Self::Shared(id) => Some(id),
         }
     }
+
+    pub(super) fn from_raw(target_view: Option<u64>) -> Self {
+        match target_view {
+            None => Self::Scratch,
+            Some(raw) => Self::Shared(ViewId::from_raw(raw)),
+        }
+    }
 }
 
 pub(super) struct ViewBorrow<'a> {
@@ -47,6 +54,7 @@ pub(super) struct ViewBorrow<'a> {
     pub(super) parked: Option<bool>,
     pub(super) resolved: bool,
     pub(super) observed: Option<bool>,
+    pub(super) frame: Option<Arc<crate::sidebar::frame::PaneFrame>>,
     pub(super) events: EventStore,
 }
 
@@ -174,6 +182,7 @@ impl ViewAccess {
         events: EventStore,
         resolved: bool,
         observed: Option<bool>,
+        frame: Option<Arc<crate::sidebar::frame::PaneFrame>>,
     ) -> ViewBorrow<'_> {
         ViewBorrow {
             command_refusal: None,
@@ -189,6 +198,7 @@ impl ViewAccess {
             parked: None,
             resolved,
             observed,
+            frame,
             events,
         }
     }
@@ -227,13 +237,14 @@ impl ViewAccess {
                         .unwrap_or_else(|| pane.watches_snapshot(self.mirror()))
                 });
             if !route.input && !record.mapped(own_pane) && !resolved && !visible {
+                let frame = record.fold.as_ref().and_then(|fold| fold.frame.clone());
                 drop(record);
                 if departing {
                     pane.optimistic_watch_until = None;
                 }
                 self.was_resolved = false;
                 self.view_advanced |= route.advancing;
-                return advance(pane, &mut self.scratch(events, resolved, observed));
+                return advance(pane, &mut self.scratch(events, resolved, observed, frame));
             }
             drop(record);
             let mut views = self.registry.lock();
@@ -241,8 +252,9 @@ impl ViewAccess {
             if let Some(command) = route.command
                 && let Err(reason) = command.check(&views, own_pane, now)
             {
+                let frame = views.fold.as_ref().and_then(|fold| fold.frame.clone());
                 drop(views);
-                let mut borrow = self.scratch(events, resolved, observed);
+                let mut borrow = self.scratch(events, resolved, observed, frame);
                 borrow.command_refusal = Some(reason);
                 return advance(pane, &mut borrow);
             }
@@ -259,13 +271,15 @@ impl ViewAccess {
                         .unwrap_or_else(|| pane.watches_snapshot(self.mirror()))
                 });
             if !route.input && !resolved && !visible {
+                let frame = views.fold.as_ref().and_then(|fold| fold.frame.clone());
                 views.unpaint(own_pane, now);
                 drop(views);
                 self.view_advanced |= route.advancing;
-                return advance(pane, &mut self.scratch(events, resolved, observed));
+                return advance(pane, &mut self.scratch(events, resolved, observed, frame));
             }
             let own_pane = own_pane.clone();
-            let frame = views.fold.as_ref().and_then(|fold| fold.frame.as_deref());
+            let frame_arc = views.fold.as_ref().and_then(|fold| fold.frame.clone());
+            let frame = frame_arc.as_deref();
             let own_view = frame.and_then(|frame| SidebarOwnView::from_frame(&own_pane, frame));
             let own_pane_unlisted = frame.is_some() && own_view.is_none();
             // Unresolved copies never follow an unrelated client's session focus.
@@ -294,7 +308,13 @@ impl ViewAccess {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone();
-                preparation = Some(FoldPreparation::load(&pane.runtime, None, None, events));
+                preparation = Some(FoldPreparation::load(
+                    &pane.runtime,
+                    &pane.effects,
+                    None,
+                    None,
+                    events,
+                ));
                 continue;
             }
             if entry.context.is_none() {
@@ -305,14 +325,14 @@ impl ViewAccess {
             // Presentation initialization above guarantees the portable context exists.
             let context = entry.context.as_mut().expect("initialized view context");
             if let Some(own_view) = own_view {
-                context.set_own_view(Some(own_view));
+                context.set_own_view(&own_pane, Some(own_view));
             }
             let mut arrival_until = None;
             if route.advancing && (entry.unpainted || entry.last_pane.as_ref() != Some(&own_pane)) {
                 pane.dirty = true;
                 // A pick arriving from another pane belongs there until topology lists this pane.
                 if own_pane_unlisted && entry.last_pane.as_ref() != Some(&own_pane) {
-                    context.set_own_view(None);
+                    context.set_own_view(&own_pane, None);
                     unseat_selection(&mut entry.state);
                 }
                 if entry.last_pane.is_some() || self.view_advanced {
@@ -351,6 +371,7 @@ impl ViewAccess {
                 parked,
                 resolved,
                 observed,
+                frame: frame_arc,
                 events,
             };
             let mut reductions = super::super::views::Reductions::default();

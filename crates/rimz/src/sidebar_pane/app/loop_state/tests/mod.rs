@@ -138,6 +138,7 @@ struct Rig {
     ws: WorkspaceId,
     runtime: RuntimePaths,
     state: LoopState,
+    wake_rx: Receiver<Wakeup>,
     completion: Arc<AtomicBool>,
     requests: Receiver<FetchRequest>,
     terminal: Terminal<PaneBackend>,
@@ -268,6 +269,7 @@ impl Rig {
             runtime.sidebar_host_wake_socket_path(config.room.mux, &config.room.session_name);
         let (observe_tx, _observe_rx) = std::sync::mpsc::sync_channel(64);
         let (request_tx, requests) = std::sync::mpsc::channel();
+        let (wake_tx, wake_rx) = std::sync::mpsc::sync_channel(64);
         let completion: Arc<AtomicBool> = Arc::default();
         let views = Arc::new(super::super::views::ViewsHandle::default());
         let mut rig = Self {
@@ -284,6 +286,7 @@ impl Rig {
                 PixelRenderCaps::default(),
                 runtime.clone(),
             ),
+            wake_rx,
             completion,
             requests,
             terminal: terminal_with_width(80),
@@ -295,6 +298,7 @@ impl Rig {
             ws,
             _dir: dir,
         };
+        rig.state.pane.wake = Some(wake_tx);
         rig.share_views(views);
         rig.state.with_view_for_test(Route::READ, |_, _| {});
         if carried {
@@ -326,6 +330,7 @@ impl Rig {
         );
         self.record_event(&envelope);
         self.state.on_event(&mut self.terminal, envelope);
+        self.flush_effects();
     }
 
     fn fold(&mut self, snapshot: SidebarSnapshot, source: SnapshotSource) {
@@ -354,10 +359,22 @@ impl Rig {
         });
     }
 
+    /// Drain any background view effects queued by the render thread and apply
+    /// their completion wakeups.
+    fn flush_effects(&mut self) {
+        self.state.pane.effects.flush();
+        while let Ok(wakeup) = self.wake_rx.try_recv() {
+            if matches!(wakeup, Wakeup::FocusAnchorCleared { .. }) {
+                self.state.on_wakeup(&mut self.terminal, wakeup).unwrap();
+            }
+        }
+    }
+
     /// Publish one room update and drive its consumer.
     fn deliver(&mut self, update: FetchUpdate) {
         self.send(update);
         self.state.on_snapshot();
+        self.flush_effects();
     }
 
     fn send(&mut self, mut update: FetchUpdate) {
@@ -442,22 +459,26 @@ impl Rig {
             .last_heartbeat
             .get_or_insert_with(Instant::now);
         self.state.run_maintenance(&mut self.terminal);
+        self.flush_effects();
     }
 
     fn input(&mut self, action: KeyAction) {
         self.state
             .on_input(Wakeup::Key(action), &mut self.terminal)
             .expect("input");
+        self.flush_effects();
     }
 
     fn paint(&mut self, active: bool) {
         self.state
             .paint_frame_if_due(&mut self.terminal, active)
             .expect("paint");
+        self.flush_effects();
     }
 
     fn step(&mut self, inbox: &mut WakeupInbox) {
         self.state.step(inbox, &mut self.terminal).expect("step");
+        self.flush_effects();
     }
 
     fn request_if_idle(&mut self, request: FetchRequest) {
@@ -503,7 +524,10 @@ impl Rig {
     }
 
     fn set_pulled(&mut self, snapshot: &SidebarSnapshot) {
-        self.view().ctx().last_focus_observation = FocusObservation::from_snapshot(snapshot);
+        let own = self.state.pane.config.own_pane.clone();
+        self.view().ctx().own_view_pane = Some(own.clone());
+        self.view().ctx().last_focus_observation =
+            FocusObservation::from_snapshot(snapshot, Some(&own));
         self.view().ctx().overlay_baseline = Some(snapshot.clone());
     }
 

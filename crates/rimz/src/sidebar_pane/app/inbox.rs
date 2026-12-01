@@ -166,7 +166,8 @@ fn wake_source(wakeup: &Wakeup) -> Counter {
         Wakeup::Tick => Counter::WakeHint,
         Wakeup::FocusFailed { .. }
         | Wakeup::FocusSuperseded { .. }
-        | Wakeup::FocusDispatched { .. } => Counter::WakeFocus,
+        | Wakeup::FocusDispatched { .. }
+        | Wakeup::FocusAnchorCleared { .. } => Counter::WakeFocus,
         _ => Counter::WakeInput,
     }
 }

@@ -1,7 +1,7 @@
 //! `LoopState` lends client views through `ViewAccess` to pane-local `PaneState` transitions.
 //! Fetch application, focus repair, maintenance deadlines, and paint eligibility stay pane-local.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
@@ -17,14 +17,12 @@ use crate::diag::record::{
     AnomalyKind, ClickedRowDisplacementCause, SidebarWidthControlTrigger as WidthControlTrigger,
 };
 use crate::ids::{MuxClientId, PaneId};
-use crate::mux::focus_anchor::{
-    FocusObservation, FocusObservationOutcome, FocusOrigin, FocusPresentation,
-};
+use crate::mux::focus_anchor::{FocusObservation, FocusObservationOutcome, FocusPresentation};
 use crate::observability::SIDEBAR_HEALTH_TARGET;
 use crate::sidebar::enrich::project_local;
 use crate::sidebar::event_store::EventStore;
 use crate::sidebar::observe::{self, ObserveMsg};
-use crate::sidebar::read_marks::{ReadMarks, write_read_marks};
+use crate::sidebar::read_marks::ReadMarks;
 #[cfg(test)]
 use crate::sidebar::timing::SELF_CLOSE_WATCHDOG;
 #[cfg(test)]
@@ -70,8 +68,8 @@ use super::selection::{
 };
 use super::socket::{heartbeat_write_due, write_heartbeat};
 use super::state::{
-    ApplyOutcome, ReadClear, emit_diagnostics, emit_unread_cleared_trace, read_receipt_for_row,
-    read_receipts_for_all, session_focus_baseline, set_rows_unread,
+    ApplyOutcome, ReadClear, emit_diagnostics, read_receipt_for_row, read_receipts_for_all,
+    session_focus_baseline, set_rows_unread,
 };
 use super::timing::{
     FOCUS_RESUME_WATCH_WINDOW, FRAME_MIN_TIMEOUT, animation_frame, duration_millis, frame_clock,
@@ -82,7 +80,7 @@ use super::views::ViewId;
 use super::width_control::{StructuralChange, WidthController};
 use super::{Result, ServeConfig};
 #[cfg(test)]
-use crate::mux::focus_anchor::FocusActionError;
+use crate::mux::focus_anchor::{FocusActionError, FocusOrigin};
 
 const RESIZE_CAPS_SETTLE: Duration = Duration::from_millis(300);
 
@@ -130,6 +128,8 @@ struct FoldPreparation {
     visible: Option<bool>,
     events: EventStore,
     marks: Arc<ReadMarks>,
+    pending_marks: BTreeMap<String, i64>,
+    unread_episodes: Option<unread::UnreadEpisodes>,
     filter: BodyLens,
     anchor: Option<crate::mux::focus_anchor::FocusAnchor>,
 }
@@ -201,14 +201,20 @@ impl HiddenDrain {
 impl FoldPreparation {
     fn load(
         runtime: &RuntimePaths,
+        effects: &super::view_effects::ViewEffectsHandle,
         inputs: Option<Arc<super::fetch::FoldInputs>>,
         visible: Option<bool>,
         events: EventStore,
     ) -> Self {
+        let (marks, pending_marks) = effects.load_read_marks(runtime);
+        let unread_episodes =
+            (!pending_marks.is_empty()).then(|| unread::UnreadEpisodes::load(runtime));
         Self {
             visible,
             events,
-            marks: ReadMarks::load(runtime),
+            marks,
+            pending_marks,
+            unread_episodes,
             filter: inputs.as_ref().map_or_else(
                 || crate::sidebar::body_filter::load(runtime),
                 |inputs| inputs.filter.clone(),
@@ -287,6 +293,7 @@ pub(super) struct PaneState {
     pub(super) ui: UiState,
     paint: FramePainter,
     pub(super) room_caps: Arc<Mutex<crate::sidebar_pane::pixel::probe::RoomCaps>>,
+    pub(super) effects: super::view_effects::ViewEffectsHandle,
     pub(super) focus_peers: Option<FocusPeers>,
     input_jump: Option<FocusPeers>,
     pub(super) wake: Option<SyncSender<Wakeup>>,
@@ -396,6 +403,7 @@ pub(super) fn handle_wakeup(
         | Wakeup::FocusFailed { .. }
         | Wakeup::FocusSuperseded { .. }
         | Wakeup::FocusDispatched { .. }
+        | Wakeup::FocusAnchorCleared { .. }
         | Wakeup::Notice(_)
         | Wakeup::ReopenFinished { .. } => InputOutcome::default(),
     };
@@ -467,7 +475,13 @@ impl LoopState {
             self.pane.fold_preparations += 1;
         }
         let events = self.events().clone();
-        let prepared = FoldPreparation::load(&self.pane.runtime, inputs, visible, events);
+        let prepared = FoldPreparation::load(
+            &self.pane.runtime,
+            &self.pane.effects,
+            inputs,
+            visible,
+            events,
+        );
         let result = self.views.with(
             &mut self.pane,
             Route::fold(input, command, &prepared),
@@ -493,23 +507,33 @@ impl LoopState {
             self.pane.diag.trace_focus(trace, HashSet::new());
         }
         for (clear, now) in effects.receipts {
-            if let Err(err) = write_read_marks(&self.pane.runtime, clear.ids, now.as_millisecond())
-            {
-                debug!(error = %err, "sidebar read-mark write failed");
+            if clear.ids.is_empty() {
+                continue;
             }
-            emit_unread_cleared_trace(&self.pane.diag, &clear.trace);
+            self.pane.effects.write_read_marks(
+                self.pane.runtime.clone(),
+                clear.ids,
+                now.as_millisecond(),
+                false,
+                Some(super::view_effects::PostReadMarkWake {
+                    diag: self.pane.diag.clone(),
+                    trace: clear.trace,
+                    wake_room: false,
+                    fetch_tx: None,
+                }),
+            );
         }
         if let Some(filter) = effects.filter {
             self.persist_body_filter(filter);
         }
         for (target, anchor, outcome) in effects.retirements {
-            if crate::mux::focus_anchor::clear_matching(&self.pane.runtime, anchor.nonce) {
-                self.views
-                    .retire_anchor(target, &anchor, || self.pane.clock.now());
-                if let Some(outcome) = outcome {
-                    self.pane.record_focus_resolution(&anchor, outcome);
-                }
-            }
+            self.pane.effects.clear_anchor(
+                self.pane.runtime.clone(),
+                target.shared_id().map(ViewId::raw),
+                anchor,
+                outcome,
+                self.pane.wake.clone(),
+            );
         }
         for sig in effects.observations {
             self.pane.observer.observe_into(
@@ -670,6 +694,7 @@ impl LoopState {
                 ui: UiState::default(),
                 paint: FramePainter::new(pet_render_caps, pixel_wrap, pixel_slots),
                 room_caps: Arc::default(),
+                effects: super::view_effects::ViewEffectsHandle::new(),
                 focus_peers: None,
                 input_jump: None,
                 wake: None,
@@ -1045,6 +1070,20 @@ impl LoopState {
                     .lock()
                     .acknowledge_focus_input(input, nonce);
                 self.fold_fused_now();
+                Ok(())
+            }
+            Wakeup::FocusAnchorCleared {
+                target_view,
+                anchor,
+                outcome,
+            } => {
+                self.views
+                    .retire_anchor(ViewTarget::from_raw(target_view), &anchor, || {
+                        self.pane.clock.now()
+                    });
+                if let Some(outcome) = outcome {
+                    self.pane.record_focus_resolution(&anchor, outcome);
+                }
                 Ok(())
             }
             Wakeup::Snapshot => {
@@ -2113,7 +2152,7 @@ impl LoopState {
     /// already read.
     fn mark_row_read(&mut self, row_id: &str) {
         let now = self.pane.clock.timestamp();
-        let marks = ReadMarks::load(&self.pane.runtime);
+        let (marks, _) = self.pane.effects.load_read_marks(&self.pane.runtime);
         let clear = self.views.with(&mut self.pane, Route::READ, |_, v| {
             if v.state.unread_guard.as_deref() == Some(row_id) {
                 v.state.unread_guard = None;
@@ -2133,17 +2172,23 @@ impl LoopState {
         if clear.ids.is_empty() {
             return;
         }
-        if let Err(err) =
-            write_read_marks(&self.pane.runtime, clear.ids.clone(), now.as_millisecond())
-        {
-            warn!(error = %err, "mark-read receipt write failed");
-            return;
-        }
+        self.pane.effects.write_read_marks(
+            self.pane.runtime.clone(),
+            clear.ids.clone(),
+            now.as_millisecond(),
+            true,
+            Some(super::view_effects::PostReadMarkWake {
+                diag: self.pane.diag.clone(),
+                trace: clear.trace,
+                wake_room: self.pane.clock.effects_enabled(),
+                fetch_tx: Some(self.pane.fetch.sender()),
+            }),
+        );
         self.views.with(&mut self.pane, Route::READ, |_, v| {
             set_rows_unread(&mut v.context.current, &clear.ids, false);
         });
-        emit_unread_cleared_trace(&self.pane.diag, &clear.trace);
-        self.commit_local_mark();
+        self.pane.dirty = true;
+        self.pane.next_frame = self.pane.clock.now();
     }
 
     /// Mark every readable row read without jumping (`U`): write room receipts
@@ -2151,7 +2196,7 @@ impl LoopState {
     /// so peers converge through the producer.
     fn mark_all_read(&mut self) {
         let now = self.pane.clock.timestamp();
-        let marks = ReadMarks::load(&self.pane.runtime);
+        let (marks, _) = self.pane.effects.load_read_marks(&self.pane.runtime);
         let clear = self.views.with(&mut self.pane, Route::READ, |_, v| {
             v.state.unread_guard = None;
             read_receipts_for_all(&v.context.current, UnreadClearCause::MarkRead, &marks, now)
@@ -2173,9 +2218,11 @@ impl LoopState {
         else {
             return;
         };
+        let (marks, _) = self.pane.effects.load_read_marks(&self.pane.runtime);
         let now_ms = self.pane.clock.timestamp().as_millisecond();
-        let opened = match unread::mark_rows_unread(
+        let opened = match unread::mark_rows_unread_with_marks(
             &self.pane.runtime,
+            &marks,
             std::slice::from_ref(&row),
             now_ms,
         ) {
@@ -2958,9 +3005,11 @@ impl PaneState {
             painted_selection: _,
             focus_peers: _,
             input_jump: _,
+            effects: _,
         } = self;
         let ViewContext {
             overlay_baseline,
+            own_view_pane: _,
             gate,
             health,
             tab_read_dwell_until,
@@ -3076,7 +3125,9 @@ impl PaneState {
                 }
                 let now_ms = self.clock.now_ms();
                 let pulled = *snapshot;
-                v.context.last_focus_observation = FocusObservation::from_snapshot(&pulled);
+                v.context.own_view_pane = Some(self.config.own_pane.clone());
+                v.context.last_focus_observation =
+                    FocusObservation::from_snapshot(&pulled, Some(&self.config.own_pane));
                 if v.context.observation.is_some() {
                     v.context.last_pulled_rows = pulled.rows().count();
                 }
@@ -3549,6 +3600,42 @@ impl PaneState {
         prepared: &FoldPreparation,
         now: Timestamp,
     ) -> (Option<PaneId>, bool) {
+        if !prepared.pending_marks.is_empty() {
+            let suppressed: Vec<String> = v
+                .context
+                .current
+                .rows()
+                .filter(|row| {
+                    row.unread
+                        && v.state.unread_guard.as_deref() != Some(row.id.as_str())
+                        && prepared
+                            .pending_marks
+                            .get(&row.id)
+                            .is_some_and(|&cleared_ms| {
+                                let episode_reached = prepared
+                                    .unread_episodes
+                                    .as_ref()
+                                    .and_then(|episodes| episodes.episode_ms(&row.id))
+                                    .is_none_or(|episode_ms| cleared_ms >= episode_ms);
+                                let mut stamp_ms = row.last_activity.as_millisecond();
+                                if let Some(at) =
+                                    row.as_agent().and_then(|agent| agent.overlay_raised_at)
+                                {
+                                    stamp_ms = stamp_ms.max(at.as_millisecond());
+                                }
+                                if let Some(at) = row
+                                    .delegated_wait()
+                                    .and_then(crate::agents::DelegatedWait::stable_since)
+                                {
+                                    stamp_ms = stamp_ms.max(at.as_millisecond());
+                                }
+                                episode_reached && cleared_ms >= stamp_ms
+                            })
+                })
+                .map(|row| row.id.clone())
+                .collect();
+            set_rows_unread(&mut v.context.current, &suppressed, false);
+        }
         if v.target.shared_id().is_none() {
             return (None, false);
         }
@@ -3791,9 +3878,13 @@ impl PaneState {
         now: Instant,
     ) -> Option<FocusPresentation> {
         let anchor = self.focus_anchor(v, prepared, now);
-        let (presentation, retirement) =
-            v.context
-                .pending_focus_intent(v.state, anchor.as_ref(), &v.events, now_ms);
+        let (presentation, retirement) = v.context.pending_focus_intent(
+            v.state,
+            anchor.as_ref(),
+            v.frame.as_deref(),
+            &v.events,
+            now_ms,
+        );
         if let (Some(anchor), Some(outcome)) = (anchor, retirement) {
             self.fold_effects
                 .retirements
@@ -3807,31 +3898,11 @@ impl PaneState {
         anchor: &crate::mux::focus_anchor::FocusAnchor,
         outcome: FocusObservationOutcome,
     ) {
-        if anchor.origin != FocusOrigin::AutomaticRepair {
-            return;
-        }
-        use crate::diag::focus_repair::{FocusRepairOutcome, FocusRepairRecord};
-        let outcome = match outcome {
-            FocusObservationOutcome::Confirmed => FocusRepairOutcome::Confirmed,
-            FocusObservationOutcome::Superseded => FocusRepairOutcome::Superseded,
-            FocusObservationOutcome::Invalidated => FocusRepairOutcome::Invalidated,
-            _ => return,
-        };
-        crate::diag::focus_repair::spawn_append(
+        super::view_effects::record_focus_resolution(
             &self.runtime,
-            &FocusRepairRecord {
-                at: self.clock.timestamp(),
-                nonce: Some(anchor.nonce.to_string()),
-                workspace_id: self.runtime.workspace_id.clone(),
-                session_name: anchor.session_name.clone(),
-                generation: anchor.repair_generation.unwrap_or_default(),
-                evidence: anchor.pre_action.clone(),
-                observed: Vec::new(),
-                attempts: 0,
-                target: anchor.pane_id.clone(),
-                outcome,
-                error: None,
-            },
+            anchor,
+            outcome,
+            self.clock.timestamp(),
         );
     }
 

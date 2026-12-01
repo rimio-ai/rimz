@@ -197,6 +197,7 @@ impl RuntimePaths {
             self.trunk_state_path(),
             self.focus_anchor_path(),
             self.focus_anchor_lock(),
+            self.focus_dispatch_lock(),
             self.codex_app_server_socket_path(),
             self.hook_drainer_socket_path(),
             self.hook_drainer_lock(),

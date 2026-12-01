@@ -38,6 +38,18 @@ impl ReadMarks {
         self.marks.get(row_id).copied()
     }
 
+    pub(crate) fn with_overlay(&self, overlay: impl IntoIterator<Item = (String, i64)>) -> Self {
+        let mut merged = self.clone();
+        for (row_id, cleared_at_ms) in overlay {
+            merged
+                .marks
+                .entry(row_id)
+                .and_modify(|seen| *seen = (*seen).max(cleared_at_ms))
+                .or_insert(cleared_at_ms);
+        }
+        merged
+    }
+
     #[cfg(test)]
     pub(crate) fn from_entries(entries: impl IntoIterator<Item = (String, i64)>) -> Self {
         Self {
@@ -122,7 +134,7 @@ pub fn write_read_marks(
     Ok(true)
 }
 
-pub(crate) fn prune_read_marks(runtime: &RuntimePaths, live: &BTreeSet<String>) {
+pub(super) fn prune_read_marks(runtime: &RuntimePaths, live: &BTreeSet<String>) {
     if runtime.read_marks_path().exists()
         && ReadMarks::load(runtime)
             .marks

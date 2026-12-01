@@ -343,11 +343,13 @@ impl SharedPanes {
         rig.state
             .paint_now(&mut rig.terminal, self.clock.now())
             .unwrap();
+        rig.flush_effects();
     }
 
     fn fold(&mut self, index: usize) {
         let rig = &mut self.panes[index];
         rig.state.on_snapshot();
+        rig.flush_effects();
     }
 
     pub(super) fn input(&mut self, index: usize) {

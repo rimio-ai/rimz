@@ -296,6 +296,16 @@ struct FoldWaiter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct ViewId(u64);
 
+impl ViewId {
+    pub(super) fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub(super) fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
 /// The newest outcomes a lagging view replays, each tagged with its publication revision.
 ///
 /// Views retain content once: success precedes failure, and an interim never

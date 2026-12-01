@@ -4535,7 +4535,8 @@ path = "crates/rimz/src/sidebar"
 # `cache::fresh_pane_focused` shares the fresh pane-frame and focus-anchor check with the subagent wrapper's idle-close duty (+1).
 # `agent_projection::AgentProjectionState` and `seeded` keep producer-owned watched-wait memory separate from the disk-seeded publish cache (+2).
 # HostingRead::tab_panes lists the tiled non-sidebar panes of a pressed pane's tab from the close's own read (+1).
-surface-budget = 274
+# read_marks::ReadMarks::with_overlay overlays in-flight async read-mark timestamps onto loaded disk marks during fold preparation (+1).
+surface-budget = 275
 
 [[verdict]]
 kind = "item"

@@ -36,6 +36,13 @@ pub(in crate::sidebar_pane) enum Wakeup {
         input: crate::ids::FocusNonce,
         nonce: crate::ids::FocusNonce,
     },
+    /// The background view-effects worker cleared the matching focus anchor on disk;
+    /// apply the view-local retirement and resolution record on the render thread.
+    FocusAnchorCleared {
+        target_view: Option<u64>,
+        anchor: Box<crate::mux::focus_anchor::FocusAnchor>,
+        outcome: Option<crate::mux::focus_anchor::FocusObservationOutcome>,
+    },
     Resize,
     Press {
         code: KeyCode,
