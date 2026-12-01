@@ -422,11 +422,14 @@ fn live_successor_keeps_its_launch_after_predecessor_picker_revive() {
         vec![AgentSessionId::from("launch_coder")]
     );
     let codex = AgentKind::new_unchecked("codex");
-    assert_eq!(
-        crate::address::launch_row(&agents, &codex, &"launch_coder".into())
-            .map(|row| row.agent_id.as_str()),
-        Some("side-thread")
-    );
+    for id in ["launch_coder", "side-thread"] {
+        assert_eq!(
+            crate::address::launch_row(&agents, &codex, &id.into())
+                .map(|row| row.agent_id.as_str()),
+            Some("side-thread"),
+            "asked by {id}"
+        );
+    }
     assert!(crate::address::is_launch_row(&agents, fork));
     assert!(crate::address::is_launch_row(&agents, primary));
 }
