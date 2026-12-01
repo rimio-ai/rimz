@@ -450,7 +450,7 @@ fn validate_fork_source(
 
 fn report_fork(seed: &ForkSeed, source_name: &str, new_name: &str) {
     let _ = writeln!(
-        std::io::stderr(),
+        crate::cli::render::out(),
         "forked {}:{} ({}) → @{}",
         seed.kind,
         source_name,

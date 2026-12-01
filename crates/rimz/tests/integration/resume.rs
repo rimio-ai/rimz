@@ -1808,6 +1808,22 @@ mod agent_ref {
     }
 
     #[test]
+    fn fork_prints_its_receipt_on_stdout() {
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        let output = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("forked claude:{NAME} ({SESSION}) → @twin\n")
+        );
+        assert!(!stderr.contains("forked "), "{stderr}");
+    }
+
+    #[test]
     fn team_continue_and_teams_resume_route_each_seat_on_its_own_login_availability() {
         use rimz::agents::account::{RateLimitCacheEntry, RateLimitsCache};
 
