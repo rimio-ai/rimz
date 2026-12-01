@@ -175,6 +175,100 @@ fn account_label_warnings_do_not_refuse_the_room_or_drop_accounts() {
 }
 
 #[test]
+fn account_capacity_warnings_surface_at_room_entry_without_refusing_the_room() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
+    let cases = [
+        (
+            "non-table capacity",
+            "capacity = 'bad'\n",
+            "accounts.capacity",
+        ),
+        (
+            "unknown kind",
+            "[capacity.nope]\npro = { units = 100 }\n",
+            "accounts.capacity.nope",
+        ),
+        (
+            "kind without table",
+            "[capacity.copilot]\npro = { units = 100 }\n",
+            "accounts.capacity.copilot",
+        ),
+        (
+            "non-table kind entry",
+            "[capacity]\ncodex = 160\n",
+            "accounts.capacity.codex",
+        ),
+        (
+            "unknown plan key",
+            "[capacity.codex]\nbogus = { units = 100 }\n",
+            "accounts.capacity.codex.bogus",
+        ),
+        (
+            "non-table plan entry",
+            "[capacity.codex]\nplus = 160\n",
+            "accounts.capacity.codex.plus",
+        ),
+        (
+            "missing units",
+            "[capacity.codex]\nplus = { until = '2026-12-31' }\n",
+            "accounts.capacity.codex.plus",
+        ),
+        (
+            "zero units",
+            "[capacity.codex]\nplus = { units = 0 }\n",
+            "accounts.capacity.codex.plus.units",
+        ),
+        (
+            "negative units",
+            "[capacity.codex]\nplus = { units = -5 }\n",
+            "accounts.capacity.codex.plus.units",
+        ),
+        (
+            "wrong units type",
+            "[capacity.codex]\nplus = { units = '160' }\n",
+            "accounts.capacity.codex.plus.units",
+        ),
+        (
+            "unparseable until",
+            "[capacity.codex]\nplus = { units = 160, until = '2026-02-30' }\n",
+            "accounts.capacity.codex.plus.until",
+        ),
+        (
+            "datetime until",
+            "[capacity.codex]\nplus = { units = 160, until = 2026-12-31T00:00:00Z }\n",
+            "accounts.capacity.codex.plus.until",
+        ),
+        (
+            "unknown field in entry",
+            "[capacity.codex]\nplus = { units = 160, extra = true }\n",
+            "accounts.capacity.codex.plus",
+        ),
+    ];
+    let mut results = Vec::new();
+    for (name, snippet, _) in cases {
+        let machine = MachineConfig {
+            accounts: toml::from_str(snippet).unwrap(),
+            ..Default::default()
+        };
+        let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
+        let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+        let settings: Vec<_> = judgment
+            .skipped
+            .iter()
+            .filter(|entry| entry.setting.starts_with("accounts.capacity"))
+            .map(|entry| entry.setting.clone())
+            .collect();
+        results.push((name, settings));
+    }
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(name, _, expected_setting)| (*name, vec![(*expected_setting).to_owned()]))
+        .collect();
+    assert_eq!(results, expected);
+}
+
+#[test]
 fn failed_account_never_prepares_remote_control() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("missing-account");

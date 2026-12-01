@@ -562,7 +562,10 @@ upward-dependencies = [
 # AgentState::apply_activity, AccountsCache::in_use, and AgentAccount::sign_in share the per-row
 # heartbeat fold and room-account sign-in rule between the sidebar fold and message delivery (+3).
 # HookCapability::may_start_side_conversation lets the hook frontend pre-filter SessionStart without I/O (+1).
-surface-budget = 1434
+# PlanCapacitySource, ResolvedPlanCapacity, resolve_plan_capacity, their facade re-exports, and
+# PlanCapacities::contains_key share override-aware plan capacity resolution with `rimz accounts`,
+# config validation, and the quota ledger writer (+5).
+surface-budget = 1439
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -1361,7 +1364,9 @@ upward-dependencies = [
 # `workflow_claims_profile`, `qualify_embedded_profile`) share stored-name parsing, bare display,
 # claim checks, and launch qualification across config, harness, launcher, CLI, and sidebar (+4).
 # Selection::{availability_by_login, for_login, has_availability} route each seat's tier lookup on its own login (+3).
-surface-budget = 372
+# AccountCapacityOverrides and AccountsConfig::capacity_warnings share `[accounts.capacity.<kind>]`
+# overrides and warn-only diagnostics with capacity resolution, room entry, and `rimz accounts` (+1).
+surface-budget = 373
 
 [[verdict]]
 kind = "item"

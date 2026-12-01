@@ -592,6 +592,12 @@ claude = "100/day"
 [accounts.usage_limit_usd]
 claude = 50.0
 codex = 25.0
+
+[accounts.capacity.codex]
+team_standard = { units = 160, until = "2026-12-31" }
+
+[accounts.capacity.antigravity]
+ultra = { units = 500 }
 ```
 
 `[accounts.<kind>.<name>]` declares a named Claude, Codex, Pi, or Antigravity account: a separate provider home that a room launches that provider's agents into. `home` is optional, and an empty table places the home under `~/.rimz/accounts/<kind>/<name>`. `history` is `shared` unless you write `standalone`: a shared account keeps its credentials and per-account state in its home and shares sessions, transcripts, and settings with the provider's own home (by symlinks for Claude, Codex, and Pi, or by bubblewrap login-file binds over `~/.gemini/antigravity-cli` for Antigravity), while a standalone account keeps its own sessions and history (linking settings and configured packages for Claude, Codex, and Pi, or mounting its own directory for Antigravity). An optional `label` changes only the dashboard title's account suffix, never the account's name or selection; labels may repeat ([label rules](../reference/cli/accounts.md#kinds-names-and-homes)). `default` is reserved for the provider's own home and is never declared or labelled. `rimz accounts add` writes these entries for you, and [provider accounts](./accounts.md) walks the whole flow.
@@ -603,6 +609,8 @@ Two limits apply to the path. Two accounts of the same provider cannot share a h
 A project supplies live defaults in `.rimz/config.toml` with `[accounts]` entries such as `claude = "work"`. That selection joins the project trust hash, so an untrusted or stale one refuses launches for providers following defaults until you grant it. `rimz start --account` or `rimz accounts use` pins a provider instead; `rimz accounts use --reset` removes that pin. The [accounts guide](./accounts.md#start-a-room-on-an-account) explains precedence and per-provider refusals.
 
 `budget` is the enforced day or month cap from [dollar budgets](#dollar-budgets), and an entry for a provider that cannot supply real account spend refuses that provider's launches rather than quietly doing nothing. Room start warns instead. `usage_limit_usd` is a different key with no such gate: it is display-only, so any kind is valid here. Its ceiling scales the provider dashboard's `ex`/`api` bar when the provider reports neither a real cap of its own nor unlimited credit, while the provider keeps enforcing actual spend and the agents keep running. A counting `/month` budget replaces that ceiling on an API row, using UTC-calendar-month spend instead of 30-local-day spend; a `/day` cap leaves it unchanged. The account figures RimZ shows are read locally, read-only, and best-effort; `RIMZ_OAUTH_USAGE_OFFLINE=1` turns off the live fetches for one process tree without touching transcript-derived totals or any credential file.
+
+`[accounts.capacity.<kind>]` overrides a plan's weekly capacity reported in `rimz accounts --json` (for example during a temporary promo multiplier or to size a 5x Google AI Ultra account on Antigravity). It lives in machine config only, is never read from project config or hashed for trust, and is purely observational: no launch, routing, default switch, or score reads it. Each key names a `plan_key` from that provider's built-in capacity table; `units` is a positive integer replacing the built-in weekly capacity in that provider's unit while active, and optional `until` is a calendar date (`YYYY-MM-DD`, quoted string or bare TOML date) active through the end of that day in your configured `timezone`, after which the built-in value applies without warning. An invalid entry never fails `config.toml` or changes which account runs: RimZ ignores the entry and warns at room entry and on `rimz accounts` stderr, while `rimz config set` refuses invalid entries at write time.
 
 ### Web access
 

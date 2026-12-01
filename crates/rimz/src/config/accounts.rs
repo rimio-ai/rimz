@@ -128,6 +128,10 @@ pub struct AccountsConfig {
     /// extra/API usage bar when no provider limit is available; it is not a
     /// provider-enforced spending limit.
     pub usage_limit_usd: BTreeMap<String, UsageLimitUsd>,
+    /// Machine-local weekly plan capacity overrides keyed by provider kind then
+    /// built-in `plan_key`. Invalid entries warn and are ignored.
+    #[serde(default, skip_serializing_if = "AccountCapacityOverrides::is_empty")]
+    pub capacity: AccountCapacityOverrides,
     /// Named Claude accounts: each one a standalone `CLAUDE_CONFIG_DIR`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claude: BTreeMap<LoginName, NamedAccount>,
@@ -262,6 +266,16 @@ impl AccountsConfig {
         )
     }
 
+    /// Invalid `[accounts.capacity.<kind>]` entries for room-start and
+    /// `rimz accounts` warnings.
+    pub fn capacity_warnings(&self) -> Vec<(String, String)> {
+        self.capacity
+            .invalid()
+            .iter()
+            .map(|(setting, reason)| (setting.clone(), format!("{reason}; entry ignored")))
+            .collect()
+    }
+
     /// Invalid labels and their fixes for room-start and account-list warnings.
     pub fn label_warnings(&self) -> Vec<(String, String)> {
         let mut warnings = Vec::new();
@@ -394,6 +408,283 @@ fn validate_budget_descriptor(
     Ok(())
 }
 
+/// One valid machine-config override for a plan's weekly capacity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AccountCapacityOverride {
+    /// Positive weekly capacity in the provider's unit, replacing the built-in while active.
+    pub units: u32,
+    /// Optional inclusive end date in the configured machine timezone (`YYYY-MM-DD`).
+    pub until: Option<jiff::civil::Date>,
+}
+
+/// Machine-config weekly capacity overrides (`[accounts.capacity.<kind>]`).
+/// Invalid entries are kept as warnings and ignored during deserialization so a
+/// broken override never fails `config.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountCapacityOverrides {
+    entries: BTreeMap<String, BTreeMap<String, AccountCapacityOverride>>,
+    invalid: Vec<(String, String)>,
+}
+
+impl AccountCapacityOverrides {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Each invalid entry's setting path and what is wrong with it.
+    pub(super) fn invalid(&self) -> &[(String, String)] {
+        &self.invalid
+    }
+
+    /// The active override for `(kind, plan_key)` at `now` in `time_zone`.
+    /// An override with an `until` date stays active through the end of that
+    /// calendar day in `time_zone`.
+    pub(crate) fn active_for(
+        &self,
+        kind: &str,
+        plan_key: &str,
+        now: jiff::Timestamp,
+        time_zone: &jiff::tz::TimeZone,
+    ) -> Option<AccountCapacityOverride> {
+        let entry = *self.entries.get(kind)?.get(plan_key)?;
+        if let Some(until) = entry.until
+            && now.to_zoned_datetime(time_zone.clone()).date() > until
+        {
+            return None;
+        }
+        Some(entry)
+    }
+
+    /// Parse a strict `YYYY-MM-DD` calendar date string.
+    fn parse_calendar_date(raw: &str) -> Option<jiff::civil::Date> {
+        let bytes = raw.as_bytes();
+        if bytes.len() != 10
+            || bytes[4] != b'-'
+            || bytes[7] != b'-'
+            || !bytes[0..4].iter().all(u8::is_ascii_digit)
+            || !bytes[5..7].iter().all(u8::is_ascii_digit)
+            || !bytes[8..10].iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        raw.parse::<jiff::civil::Date>().ok()
+    }
+
+    fn plan_keys_list(capacities: &crate::agents::definition::PlanCapacities) -> String {
+        capacities
+            .plans
+            .iter()
+            .map(|plan| plan.key)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Validate that `kind` names a provider with a built-in capacity table and
+    /// that `plan_key` is declared in that table.
+    pub(crate) fn validate_entry_path(kind: &str, plan_key: &str) -> Result<(), String> {
+        let capacities = Self::capacities_for_kind(kind)?;
+        if !capacities.contains_key(plan_key) {
+            let valid = Self::plan_keys_list(capacities);
+            return Err(format!(
+                "`accounts.capacity.{kind}.{plan_key}` names unknown plan key `{plan_key}` for `{kind}` (expected one of {valid})"
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn capacities_for_kind(
+        kind: &str,
+    ) -> Result<&'static crate::agents::definition::PlanCapacities, String> {
+        let Some(spec) = crate::agents::spec_by_kind(kind) else {
+            return Err(format!(
+                "`accounts.capacity.{kind}` names unknown provider kind `{kind}`"
+            ));
+        };
+        if spec.kind != kind {
+            return Err(format!(
+                "`accounts.capacity.{kind}` uses alias `{kind}`; use canonical provider kind `{}` (`accounts.capacity.{}`)",
+                spec.kind, spec.kind
+            ));
+        }
+        spec.plan_capacities.as_ref().ok_or_else(|| {
+            format!("`accounts.capacity.{kind}`: `{kind}` has no built-in plan capacity table")
+        })
+    }
+
+    fn parse_units(value: i64) -> Option<u32> {
+        if value <= 0 {
+            return None;
+        }
+        u32::try_from(value).ok()
+    }
+
+    fn parse_toml_calendar_date(value: &toml::Value) -> Option<jiff::civil::Date> {
+        match value {
+            toml::Value::String(raw) => Self::parse_calendar_date(raw),
+            toml::Value::Datetime(dt) => {
+                if dt.time.is_some() || dt.offset.is_some() {
+                    return None;
+                }
+                let date = dt.date?;
+                let year = i16::try_from(date.year).ok()?;
+                let month = i8::try_from(date.month).ok()?;
+                let day = i8::try_from(date.day).ok()?;
+                jiff::civil::Date::new(year, month, day).ok()
+            }
+            _ => None,
+        }
+    }
+
+    fn from_toml_value(raw: toml::Value) -> Self {
+        let mut out = Self::default();
+        let toml::Value::Table(kinds) = raw else {
+            out.invalid.push((
+                "accounts.capacity".to_owned(),
+                "`accounts.capacity` must be a table of `[accounts.capacity.<kind>]` overrides"
+                    .to_owned(),
+            ));
+            return out;
+        };
+        for (kind, kind_value) in kinds {
+            let capacities = match Self::capacities_for_kind(&kind) {
+                Ok(capacities) => capacities,
+                Err(reason) => {
+                    out.invalid
+                        .push((format!("accounts.capacity.{kind}"), reason));
+                    continue;
+                }
+            };
+            let toml::Value::Table(plans) = kind_value else {
+                let valid = Self::plan_keys_list(capacities);
+                out.invalid.push((
+                    format!("accounts.capacity.{kind}"),
+                    format!(
+                        "`accounts.capacity.{kind}` must be a table keyed by plan key ({valid})"
+                    ),
+                ));
+                continue;
+            };
+            for (plan_key, entry_value) in plans {
+                let path = format!("accounts.capacity.{kind}.{plan_key}");
+                if let Err(reason) = Self::validate_entry_path(&kind, &plan_key) {
+                    out.invalid.push((path, reason));
+                    continue;
+                }
+                let toml::Value::Table(fields) = entry_value else {
+                    out.invalid.push((
+                        path.clone(),
+                        format!(
+                            "`{path}` must be a table `{{ units = N }}` with optional `until = \"YYYY-MM-DD\"`"
+                        ),
+                    ));
+                    continue;
+                };
+                let mut valid = true;
+                for key in fields.keys() {
+                    if !matches!(key.as_str(), "units" | "until") {
+                        out.invalid.push((
+                            path.clone(),
+                            format!(
+                                "`{path}` has unknown key `{key}` (only `units` and optional `until` are allowed)"
+                            ),
+                        ));
+                        valid = false;
+                    }
+                }
+                let units = match fields.get("units") {
+                    None => {
+                        out.invalid.push((
+                            path.clone(),
+                            format!("`{path}` is missing required positive integer `units`"),
+                        ));
+                        valid = false;
+                        None
+                    }
+                    Some(value) => match value.as_integer().and_then(Self::parse_units) {
+                        Some(units) => Some(units),
+                        None => {
+                            out.invalid.push((
+                                format!("{path}.units"),
+                                format!(
+                                    "`{path}.units` must be a positive integer (1..={})",
+                                    u32::MAX
+                                ),
+                            ));
+                            valid = false;
+                            None
+                        }
+                    },
+                };
+                let until = match fields.get("until") {
+                    None => None,
+                    Some(value) => match Self::parse_toml_calendar_date(value) {
+                        Some(date) => Some(date),
+                        None => {
+                            out.invalid.push((
+                                format!("{path}.until"),
+                                format!(
+                                    "`{path}.until` must be a calendar date `YYYY-MM-DD` (quoted string or bare TOML date)"
+                                ),
+                            ));
+                            valid = false;
+                            None
+                        }
+                    },
+                };
+                if valid && let Some(units) = units {
+                    out.entries
+                        .entry(kind.clone())
+                        .or_default()
+                        .insert(plan_key, AccountCapacityOverride { units, until });
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Serialize)]
+struct SerializedCapacityEntry {
+    units: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until: Option<String>,
+}
+
+impl Serialize for AccountCapacityOverrides {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let non_empty: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, plans)| !plans.is_empty())
+            .collect();
+        let mut map = serializer.serialize_map(Some(non_empty.len()))?;
+        for (kind, plans) in non_empty {
+            let serialized: BTreeMap<&str, SerializedCapacityEntry> = plans
+                .iter()
+                .map(|(plan_key, entry)| {
+                    (
+                        plan_key.as_str(),
+                        SerializedCapacityEntry {
+                            units: entry.units,
+                            until: entry.until.map(|date| date.to_string()),
+                        },
+                    )
+                })
+                .collect();
+            map.serialize_entry(kind, &serialized)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountCapacityOverrides {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        Ok(Self::from_toml_value(value))
+    }
+}
+
 /// A USD amount stored as integer cents so config structs keep `Eq`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UsageLimitUsd {
@@ -475,335 +766,4 @@ impl Visitor<'_> for UsageLimitVisitor {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn narrow_accounts_match_full_lenient_config() {
-        for core in [
-            Some("[accounts.codex.work]\nhome = '/srv/work'\n"),
-            Some("[harness]\nsmart_compact = 'off'\n"),
-            Some("[accounts\n"),
-            None,
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let core_path = dir.path().join("config.toml");
-            if let Some(core) = core {
-                std::fs::write(&core_path, core).unwrap();
-            }
-            let full = crate::config::MachineConfig::load_lenient_from(
-                &core_path,
-                &dir.path().join("agents"),
-                &BTreeMap::new(),
-            );
-            AccountsConfig::with_lenient_from(&core_path, |accounts| {
-                assert_eq!(accounts, &full.accounts, "core contents: {core:?}");
-            });
-        }
-    }
-
-    #[test]
-    fn account_month_caps_and_standalone_overrides_round_trip() {
-        let parsed = toml::from_str::<AccountsConfig>(
-            "[budget]\npi = '100/month'\n[claude.work]\nhistory = 'standalone'\nbudget = '25/day'\n[codex.work]\nhistory = 'standalone'\nbudget = '$30.50/month'\n",
-        );
-        assert!(
-            parsed.is_ok(),
-            "account day/month caps must parse: {parsed:?}"
-        );
-        let config = parsed.unwrap();
-        assert_eq!(config.validate_budgets(), Ok(()));
-        let value = toml::Value::try_from(&config).unwrap();
-        assert_eq!(value["budget"]["pi"].as_str(), Some("100/month"));
-        assert_eq!(value["claude"]["work"]["budget"].as_str(), Some("25/day"));
-        assert_eq!(
-            value["codex"]["work"]["budget"].as_str(),
-            Some("30.50/month")
-        );
-        assert_eq!(
-            toml::from_str::<AccountsConfig>(&toml::to_string(&config).unwrap()).unwrap(),
-            config
-        );
-    }
-
-    #[test]
-    fn shared_account_budget_refuses_with_pool_and_standalone_fix() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("config.toml");
-        for window in ["day", "month"] {
-            std::fs::write(
-                &path,
-                format!("[accounts.claude.work]\nbudget = '25/{window}'\n"),
-            )
-            .unwrap();
-            let error = crate::config::MachineConfig::load_from(&path, root.path()).unwrap_err();
-            let error = error.to_string();
-            assert!(
-                error.contains("accounts.claude.work.budget")
-                    && error.contains("history = \"standalone\"")
-                    && error.contains("claude@default")
-                    && error.contains("[accounts.budget].claude"),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
-    fn account_labels_parse_and_unset_labels_stay_absent() {
-        let parsed = toml::from_str::<AccountsConfig>("[codex.team]\nlabel = 'work'\n");
-        assert!(parsed.is_ok(), "a string label must parse: {parsed:?}");
-        assert_eq!(parsed.unwrap().codex["team"].label.as_deref(), Some("work"));
-        let unset: AccountsConfig = toml::from_str("[codex.team]\n").unwrap();
-        assert!(!toml::to_string(&unset).unwrap().contains("label"));
-        assert!(toml::from_str::<AccountsConfig>("[codex.team]\nlabel = 5\n").is_err());
-    }
-
-    #[test]
-    fn account_labels_count_display_columns() {
-        for label in ["x".repeat(32), "界".repeat(16), "e\u{301}".repeat(32)] {
-            assert_eq!(NamedAccount::validate_label(&label), Ok(()), "{label}");
-        }
-        for label in ["x".repeat(33), "界".repeat(17)] {
-            assert_eq!(
-                NamedAccount::validate_label(&label),
-                Err(AccountLabelError::TooLong),
-                "{label}"
-            );
-        }
-    }
-
-    #[test]
-    fn account_labels_refuse_empty_values() {
-        for label in ["", "\u{200b}", "\u{301}"] {
-            assert_eq!(
-                NamedAccount::validate_label(label),
-                Err(AccountLabelError::Empty)
-            );
-        }
-    }
-
-    #[test]
-    fn account_labels_refuse_control_characters() {
-        for label in ["\n", "\0", "wo\nrk", "wo\trk", "work\u{7f}"] {
-            assert_eq!(
-                NamedAccount::validate_label(label),
-                Err(AccountLabelError::Control)
-            );
-        }
-    }
-
-    #[test]
-    fn account_labels_refuse_edge_whitespace() {
-        for label in [" work", "work ", "\u{2003}work", "work\u{a0}"] {
-            assert_eq!(
-                NamedAccount::validate_label(label),
-                Err(AccountLabelError::Whitespace)
-            );
-        }
-        assert_eq!(NamedAccount::validate_label("work team"), Ok(()));
-    }
-
-    #[test]
-    fn usage_limit_keeps_cents_exactly() {
-        let config: AccountsConfig = toml::from_str(
-            r#"
-            [usage_limit_usd]
-            claude = 50.25
-            codex = 12
-            "#,
-        )
-        .unwrap();
-        assert_eq!(config.usage_limit("claude"), Some(50.25));
-        assert_eq!(config.usage_limit("codex"), Some(12.0));
-    }
-
-    #[test]
-    fn account_day_caps_parse_and_round_trip() {
-        let config: AccountsConfig = toml::from_str(
-            r#"
-            [budget]
-            claude = "100/day"
-            codex = "$25.50/day"
-            "#,
-        )
-        .expect("parse account budgets");
-        assert_eq!(config.budget("claude").map(AccountCap::as_usd), Some(100.0));
-        assert_eq!(config.budget("codex").map(AccountCap::as_usd), Some(25.5));
-        let rendered = toml::to_string(&config).expect("serialize accounts");
-        assert!(rendered.contains("claude = \"100/day\""), "{rendered}");
-        assert!(
-            toml::from_str::<AccountsConfig>("[budget]\nclaude = \"100\"")
-                .unwrap_err()
-                .to_string()
-                .contains("must end in `/day`")
-        );
-    }
-
-    #[test]
-    fn account_day_caps_require_wired_authoritative_spend() {
-        for kind in ["claude", "codex", "opencode", "pi"] {
-            let supported: AccountsConfig =
-                toml::from_str(&format!("[budget]\n{kind} = \"100/day\"")).unwrap();
-            assert_eq!(supported.validate_budgets(), Ok(()), "{kind}");
-        }
-
-        for kind in ["antigravity", "amp", "kimi"] {
-            let unsupported: AccountsConfig =
-                toml::from_str(&format!("[budget]\n{kind} = \"100/day\"")).unwrap();
-            assert!(matches!(
-                unsupported.validate_budgets(),
-                Err(AccountBudgetConfigError::Unsupported { kind: rejected }) if rejected == kind
-            ));
-        }
-
-        let unknown: AccountsConfig = toml::from_str("[budget]\nfuture = \"100/day\"").unwrap();
-        assert!(matches!(
-            unknown.validate_budgets(),
-            Err(AccountBudgetConfigError::UnknownKind { kind }) if kind == "future"
-        ));
-    }
-
-    #[test]
-    fn named_accounts_parse_beside_the_kind_keyed_tables() {
-        let config: AccountsConfig = toml::from_str(
-            r#"
-            [budget]
-            claude = "100/day"
-
-            [use]
-            codex = "personal"
-
-            [usage_limit_usd]
-            codex = 25
-
-            [claude.work]
-            home = "/srv/homes/work"
-
-            [codex.personal]
-
-            [pi.work]
-            home = "/srv/pi/work"
-            label = "Work seat"
-            history = "standalone"
-            "#,
-        )
-        .expect("parse named accounts");
-        let claude = config.named(&AgentKind::new_unchecked("claude")).unwrap();
-        assert_eq!(claude["work"].home, Some(PathBuf::from("/srv/homes/work")));
-        let codex = config.named(&AgentKind::new_unchecked("codex")).unwrap();
-        assert_eq!(codex["personal"].home, None);
-        let pi = config.named(&AgentKind::new_unchecked("pi"));
-        assert!(pi.is_some(), "Pi supports declared accounts");
-        let pi = &pi.unwrap()["work"];
-        assert_eq!(pi.home, Some(PathBuf::from("/srv/pi/work")));
-        assert_eq!(pi.label.as_deref(), Some("Work seat"));
-        assert_eq!(pi.history, AccountHistory::Standalone);
-        assert_eq!(
-            toml::from_str::<AccountsConfig>(&toml::to_string(&config).unwrap()).unwrap(),
-            config,
-        );
-        assert!(config.named(&AgentKind::new_unchecked("grok")).is_none());
-        assert_eq!(config.budget("claude").map(AccountCap::as_usd), Some(100.0));
-        let serialized = toml::Value::try_from(&config).unwrap();
-        assert_eq!(
-            serialized
-                .get("use")
-                .and_then(|v| v.get("codex"))
-                .and_then(toml::Value::as_str),
-            Some("personal")
-        );
-    }
-
-    #[test]
-    fn machine_selection_allows_undeclared_names_at_strict_load() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("config.toml");
-        std::fs::write(&path, "[accounts.use]\ncodex = \"missing\"\n").unwrap();
-        let config = crate::config::MachineConfig::load_from(&path, root.path()).unwrap();
-        let serialized = toml::Value::try_from(&config.accounts).unwrap();
-        assert_eq!(
-            serialized
-                .get("use")
-                .and_then(|v| v.get("codex"))
-                .and_then(toml::Value::as_str),
-            Some("missing")
-        );
-    }
-
-    #[test]
-    fn named_account_refuses_an_unknown_field_and_a_bad_name() {
-        let refused = ["claude", "pi"].map(|kind| {
-            [
-                toml::from_str::<AccountsConfig>(&format!("[{kind}.work]\npath = \"/srv/work\""))
-                    .is_err_and(|error| error.to_string().contains("unknown field")),
-                toml::from_str::<AccountsConfig>(&format!("[{kind}.Work]\n")).is_err(),
-            ]
-        });
-        assert_eq!(refused, [[true, true]; 2]);
-    }
-
-    #[test]
-    fn account_history_is_shared_unless_declared_standalone() {
-        let config: AccountsConfig = toml::from_str(
-            "[claude.work]\n[claude.solo]\nhistory = \"standalone\"\n[codex.team]\nhistory = \"shared\"\n",
-        )
-        .expect("parse account history");
-        assert_eq!(config.claude["work"].history, AccountHistory::Shared);
-        assert_eq!(config.claude["solo"].history, AccountHistory::Standalone);
-        assert_eq!(config.codex["team"].history, AccountHistory::Shared);
-        let rendered = toml::to_string(&config).expect("serialize accounts");
-        assert_eq!(rendered.matches("history").count(), 1, "{rendered}");
-        assert!(rendered.contains("history = \"standalone\""), "{rendered}");
-    }
-
-    #[test]
-    fn account_history_refuses_an_unknown_value_at_strict_load() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("config.toml");
-        std::fs::write(&path, "[accounts.claude.work]\nhistory = \"mine\"\n").unwrap();
-        let error = crate::config::MachineConfig::load_from(&path, root.path())
-            .expect_err("an unknown history value");
-        let error = format!("{:#}", anyhow::Error::from(error));
-        assert!(
-            error.contains("`shared`") && error.contains("`standalone`"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn amp_usage_limit_remains_display_only_and_valid() {
-        let config: AccountsConfig = toml::from_str("[usage_limit_usd]\namp = 20").unwrap();
-        assert_eq!(config.validate_budgets(), Ok(()));
-        assert_eq!(config.usage_limit("amp"), Some(20.0));
-    }
-
-    #[test]
-    fn plugin_declaring_a_spend_probe_is_account_budget_eligible() {
-        let root = tempfile::tempdir().unwrap();
-        let plugin = root.path().join("spendbot");
-        std::fs::create_dir(&plugin).unwrap();
-        std::fs::write(plugin.join("README.md"), "setup").unwrap();
-        std::fs::write(plugin.join("spend"), "").unwrap();
-        std::fs::write(
-            plugin.join("agent.toml"),
-            r#"protocol = 1
-kind = "spendbot"
-display-name = "Spend Bot"
-process-names = ["spendbot"]
-emits = ["session_start"]
-setup-doc = "README.md"
-[probes]
-spend = ["./spend"]
-"#,
-        )
-        .unwrap();
-        let loaded = crate::agents::plugins::load_from_root(root.path());
-        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-        let definition = loaded.definitions[0].spec();
-        assert!(definition.has_authoritative_account_spend());
-        assert_eq!(
-            validate_budget_descriptor("spendbot", Some(definition)),
-            Ok(())
-        );
-    }
-}
+mod tests;

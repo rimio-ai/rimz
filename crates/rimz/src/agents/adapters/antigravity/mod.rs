@@ -38,9 +38,9 @@ use serde_json::Value;
 use super::AgentHookClass;
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery, PlanLabel,
-    RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy, ThreadKey,
-    ToolClassification, UserCoverage,
+    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery, PlanCapacities,
+    PlanCapacity, PlanLabel, RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy,
+    ThreadKey, ToolClassification, UserCoverage,
 };
 use super::hook_types::{HookEventSpec, PROVIDER_REST_EVENT, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -183,7 +183,21 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
         color_rgb: (0x42, 0x85, 0xf4),
     },
     plan_label: PlanLabel::TitleCaseOnly,
-    plan_capacities: None,
+    plan_capacities: Some(PlanCapacities {
+        unit: "google_ai_pro_week_percent",
+        plans: &[
+            PlanCapacity {
+                key: "pro",
+                tiers: &["Google AI Pro"],
+                units: 100,
+            },
+            PlanCapacity {
+                key: "ultra",
+                tiers: &["Google AI Ultra"],
+                units: 2000,
+            },
+        ],
+    }),
     sub_providers: &[],
     expected_windows: &[],
     tools: ToolClassification {

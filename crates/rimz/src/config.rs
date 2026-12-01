@@ -74,8 +74,8 @@ mod worktree;
 #[cfg(test)]
 pub(crate) use accounts::UsageLimitUsd;
 pub use accounts::{
-    AccountBudgetConfigError, AccountCap, AccountCapParseError, AccountHistory, AccountLabelError,
-    AccountsConfig, NamedAccount,
+    AccountBudgetConfigError, AccountCap, AccountCapParseError, AccountCapacityOverrides,
+    AccountHistory, AccountLabelError, AccountsConfig, NamedAccount,
 };
 pub(crate) use agents::retired_agents_key;
 use agents::{AgentsConfig, SubagentProfilesConfig};
