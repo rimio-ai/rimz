@@ -39,8 +39,8 @@ These handles name one agent:
 | Handle | Names |
 | --- | --- |
 | `@coder` | A team or ad-hoc role. It follows the agent's current conversation across `restart` and `molt`: a session they replaced never receives it, and a replacement that fails before its wrapper binds leaves the role with the old session. Earlier conversations in the same seat stay readable through `show`, `history`, and `fork` but never receive messages. |
-| `@writer` | An explicit name from a single-agent launch, such as `rimz agents claude --name writer`. |
-| `@swift-otter` | The pet name RimZ gives every launch. |
+| `@writer` | An explicit name from a single-agent launch, such as `rimz agents claude --name writer`. It follows the agent's current session across `restart` and `molt`: a replaced session does not answer to its name and stays reachable by its session id or prefix. |
+| `@swift-otter` | The pet name RimZ gives every launch. Like an explicit name, it follows the agent's current session across `restart` and `molt`. |
 | `@claude-2` | A kind plus ordinal. Still accepted as a selector; listings show the pet name instead. |
 | `@<session-prefix>` | A leading slice of the provider session id. |
 | `@me` | The calling agent, from an agent pane: accepted by single-agent commands, direct messages, and loop delivery targets. `me` is reserved and cannot name an agent, profile, command, or team. |
