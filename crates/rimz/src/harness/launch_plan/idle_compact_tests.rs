@@ -186,6 +186,7 @@ fn native_idle_compaction_requires_every_configured_lifetime_to_exceed_the_margi
         ("", true),
         ("cache_keepalive = false", true),
         ("[prompt_cache_ttl]\nclaude = 'off'", false),
+        ("[prompt_cache_ttl]\nclaude = 'infinite'", false),
         ("[prompt_cache_ttl]\nclaude = '30s'", false),
         ("[prompt_cache_ttl]\nclaude = '1m'", false),
         ("[prompt_cache_ttl]\nclaude = '61s'", true),
@@ -199,6 +200,14 @@ fn native_idle_compaction_requires_every_configured_lifetime_to_exceed_the_margi
         ),
         (
             "[prompt_cache_ttl]\nclaude = {subscription = '1h', api-key = 'off'}",
+            false,
+        ),
+        (
+            "[prompt_cache_ttl]\nclaude = {subscription = 'infinite', api-key = '5m'}",
+            false,
+        ),
+        (
+            "[prompt_cache_ttl]\nclaude = {subscription = '1h', api-key = 'infinite'}",
             false,
         ),
         (

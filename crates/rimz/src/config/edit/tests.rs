@@ -2623,7 +2623,7 @@ fn harness_prompt_cache_edits_validate_provider_and_duration() {
         dir.path(),
     ));
     editor.set("harness.cache_keepalive", "false").unwrap();
-    for value in ["5m", "off"] {
+    for value in ["5m", "off", "infinite"] {
         editor
             .set("harness.prompt_cache_ttl.claude", value)
             .unwrap();
@@ -2647,6 +2647,11 @@ fn harness_prompt_cache_edits_validate_provider_and_duration() {
     let value = editor
         .get(Some("harness.prompt_cache_ttl.codex.api-key"))
         .ok();
+    let split_infinite = editor.set("harness.prompt_cache_ttl.codex.subscription", "infinite");
+    let infinite_value = editor
+        .get(Some("harness.prompt_cache_ttl.codex.subscription"))
+        .ok();
+    let fallback_infinite = editor.set("harness.prompt_cache_ttl.fallback", "infinite");
     let fallback = editor.set("harness.prompt_cache_ttl.fallback", "off");
     let weekly = editor
         .set("harness.prompt_cache_ttl.amp.weekly", "1h")
@@ -2661,12 +2666,24 @@ fn harness_prompt_cache_edits_validate_provider_and_duration() {
         (
             split.is_ok(),
             value.as_ref().and_then(|value| value.as_str()),
+            split_infinite.is_ok(),
+            infinite_value.as_ref().and_then(|value| value.as_str()),
+            fallback_infinite.is_ok(),
             fallback.is_ok(),
             weekly.contains("subscription") && weekly.contains("api-key"),
             over_plain.contains("`codex` is not a table")
         ),
-        (true, Some("20m"), true, true, true),
-        "split: {split:?}; fallback: {fallback:?}; weekly: {weekly}; plain: {over_plain}"
+        (
+            true,
+            Some("20m"),
+            true,
+            Some("infinite"),
+            true,
+            true,
+            true,
+            true
+        ),
+        "split: {split:?}; split_infinite: {split_infinite:?}; fallback_infinite: {fallback_infinite:?}; fallback: {fallback:?}; weekly: {weekly}; plain: {over_plain}"
     );
 }
 
@@ -2696,7 +2713,20 @@ fn prompt_cache_margin_edits_validate_the_merged_configuration() {
         dir.path().join("config.toml"),
         dir.path(),
     ));
-    let fallback_error = editor
+    let default_error = editor
+        .set("harness.prompt_cache_margin", "2h")
+        .unwrap_err()
+        .to_string();
+    assert!(default_error.contains("claude"), "{default_error}");
+    let fallback_dir = tempfile::tempdir().unwrap();
+    let fallback_editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        fallback_dir.path().join("config.toml"),
+        fallback_dir.path(),
+    ));
+    fallback_editor
+        .set("harness.prompt_cache_ttl.fallback", "1h")
+        .unwrap();
+    let fallback_error = fallback_editor
         .set("harness.prompt_cache_margin", "2h")
         .unwrap_err()
         .to_string();

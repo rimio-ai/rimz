@@ -770,6 +770,11 @@ reason = "Account enrichment and harness configuration share a provider-neutral 
 
 [[verdict]]
 kind = "item"
+key = "agents::context::PromptCacheLifetime"
+reason = "Adapters, harness config, launch planning, validate, and doctor share one three-value static prompt-cache lifetime (off, infinite, or a finite span)."
+
+[[verdict]]
+kind = "item"
 key = "agents::capabilities::SessionStepRequest"
 reason = "The hidden CLI passes the final provider view and model to adapter-owned session preparation."
 

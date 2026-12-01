@@ -1025,10 +1025,7 @@ pub(super) fn collect_prompt_cache_fallback(
     use rimz::config::LifetimeSource;
     use rimz::ids::AgentKind;
 
-    let ttl = harness.fallback_lifetime().map_or_else(
-        || "off".to_owned(),
-        rimz::utils::time::format_duration_compact,
-    );
+    let ttl = harness.fallback_lifetime().to_string();
     let mut kinds: Vec<_> = hooks
         .iter()
         .filter(|row| row.detected)

@@ -1110,6 +1110,7 @@ fn wait_checkin_default_yields_to_keepalive_but_explicit_timeout_wins() {
         ("true", "5m", None, Some("30m")),
         ("false", "1h", None, Some("30m")),
         ("true", "off", None, Some("30m")),
+        ("true", "infinite", None, Some("30m")),
         ("true", "1h", Some("1s"), Some("1s")),
     ] {
         for (verb, what) in [

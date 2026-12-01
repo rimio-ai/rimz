@@ -54,6 +54,41 @@ impl SignIn {
     }
 }
 
+/// A prompt cache's static lifetime, as an adapter declares it or `[harness.prompt_cache_ttl]`
+/// sets it. Only [`Self::For`] gives RimZ a clock to time pings, idle compaction, hand-off
+/// withdrawal, and the card against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptCacheLifetime {
+    /// No lifetime to time against: the cache is absent, or expires on no clock RimZ can predict.
+    Off,
+    /// The cache never goes cold.
+    Infinite,
+    /// The cache goes cold this long after the agent's last request.
+    For(std::time::Duration),
+}
+
+impl PromptCacheLifetime {
+    /// Finite lifetime span, or `None` for [`Self::Off`] and [`Self::Infinite`].
+    pub const fn span(self) -> Option<std::time::Duration> {
+        match self {
+            Self::For(duration) => Some(duration),
+            Self::Off | Self::Infinite => None,
+        }
+    }
+}
+
+impl std::fmt::Display for PromptCacheLifetime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str("off"),
+            Self::Infinite => f.write_str("infinite"),
+            Self::For(duration) => {
+                f.write_str(&crate::utils::time::format_duration_compact(*duration))
+            }
+        }
+    }
+}
+
 /// One rich-context reading paired with the provider session that owns it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextObservation {

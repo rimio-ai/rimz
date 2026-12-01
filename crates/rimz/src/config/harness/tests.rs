@@ -30,6 +30,30 @@ fn agent_lifetime_precedence_and_sources() {
             LifetimeSource::Setting,
         ),
         (
+            "claude = 'infinite'",
+            "claude",
+            None,
+            Some(CacheWriteRetention::FiveMinutes),
+            Some(300),
+            LifetimeSource::Setting,
+        ),
+        (
+            "claude = 'infinite'",
+            "claude",
+            None,
+            Some(CacheWriteRetention::Unsplit),
+            None,
+            LifetimeSource::Setting,
+        ),
+        (
+            "claude = 'infinite'",
+            "claude",
+            None,
+            None,
+            None,
+            LifetimeSource::Setting,
+        ),
+        (
             "codex = { subscription = '2h' }",
             "codex",
             Some(SignIn::Subscription),
@@ -69,9 +93,25 @@ fn agent_lifetime_precedence_and_sources() {
             Some(43200),
             LifetimeSource::Setting,
         ),
-        ("", "amp", None, None, Some(3600), LifetimeSource::Fallback),
+        ("", "amp", None, None, None, LifetimeSource::Fallback),
+        (
+            "fallback = '2h'",
+            "amp",
+            None,
+            None,
+            Some(7200),
+            LifetimeSource::Fallback,
+        ),
         (
             "fallback = 'off'",
+            "amp",
+            None,
+            None,
+            None,
+            LifetimeSource::Fallback,
+        ),
+        (
+            "fallback = 'infinite'",
             "amp",
             None,
             None,
@@ -124,9 +164,12 @@ fn agent_lifetime_precedence_and_sources() {
 fn split_lifetimes_and_fallback_round_trip_and_reject_unknown_sign_ins() {
     let actual: Vec<_> = [
         "codex = '12h'\nclaude = 'off'",
+        "claude = 'infinite'",
         "codex = { subscription = '2h', api-key = 'off' }",
+        "codex = { subscription = 'infinite', api-key = 'off' }",
         "amp = { api-key = '5m' }\nfallback = '2h'",
         "fallback = 'off'",
+        "fallback = 'infinite'",
         "codex = { weekly = '1h' }",
     ]
     .map(|setting| {
@@ -152,8 +195,21 @@ fn split_lifetimes_and_fallback_round_trip_and_reject_unknown_sign_ins() {
             (true, false),
             (true, false),
             (true, false),
+            (true, false),
+            (true, false),
+            (true, false),
             (false, true)
         ]
+    );
+    let split: HarnessConfig = toml::from_str(
+        "[prompt_cache_ttl]\ncodex = { subscription = 'infinite', api-key = 'off' }",
+    )
+    .unwrap();
+    let codex = crate::ids::AgentKind::new_unchecked("codex");
+    assert_eq!(
+        [SignIn::Subscription, SignIn::ApiKey]
+            .map(|sign_in| split.configured_lifetime(&codex, Some(sign_in)).ttl),
+        [PromptCacheLifetime::Infinite, PromptCacheLifetime::Off]
     );
 }
 
@@ -204,7 +260,12 @@ fn prompt_cache_margin_is_positive_and_validated_against_effective_limits() {
         ),
         ("prompt_cache_margin = \"0s\"", "prompt_cache_margin", false),
         ("prompt_cache_margin = \"30m\"", "codex", true),
-        ("prompt_cache_margin = \"2h\"", "fallback", true),
+        ("prompt_cache_margin = \"2h\"", "claude", true),
+        (
+            "prompt_cache_margin = \"2h\"\nprompt_cache_ttl = { fallback = \"1h\" }",
+            "fallback",
+            true,
+        ),
         (
             "prompt_cache_margin = \"10m\"\nprompt_cache_ttl = { codex = { api-key = \"5m\" } }",
             "codex api-key",
@@ -237,6 +298,15 @@ fn prompt_cache_margin_is_positive_and_validated_against_effective_limits() {
     })
     .collect();
     assert!(failures.is_empty(), "{failures:?}");
+    let unbounded = super::super::parse_core_text(
+        std::path::Path::new("config.toml"),
+        "[harness]\nprompt_cache_margin = \"2h\"\ncache_keepalive_max = \"off\"\n[harness.prompt_cache_ttl]\nclaude = \"off\"\ncodex = \"infinite\"\nfallback = \"infinite\"\n",
+    );
+    assert!(
+        unbounded.is_ok(),
+        "only off and infinite lifetimes remain: {:?}",
+        unbounded.err()
+    );
 }
 
 #[test]
@@ -244,28 +314,36 @@ fn prompt_cache_defaults_and_overrides() {
     let kind = crate::ids::AgentKind::new_unchecked;
     let defaults = HarnessConfig::default();
     assert!(defaults.cache_keepalive);
+    assert_eq!(defaults.fallback_lifetime(), PromptCacheLifetime::Off);
     assert_eq!(
         defaults.configured_lifetime(&kind("claude"), None).ttl,
-        Some(Duration::from_secs(3600))
+        PromptCacheLifetime::For(Duration::from_secs(3600))
     );
     assert_eq!(
         defaults.configured_lifetime(&kind("codex"), None).ttl,
-        Some(Duration::from_secs(1800))
+        PromptCacheLifetime::For(Duration::from_secs(1800))
     );
     assert_eq!(
         defaults.configured_lifetime(&kind("amp"), None).ttl,
-        Some(Duration::from_secs(3600))
+        PromptCacheLifetime::Off
     );
-    let config: HarnessConfig = toml::from_str("cache_keepalive = false\n[prompt_cache_ttl]\nclaude = \"5m\"\ncodex = \"off\"\namp = \"10m\"").unwrap();
+    let config: HarnessConfig = toml::from_str("cache_keepalive = false\n[prompt_cache_ttl]\nclaude = \"5m\"\ncodex = \"off\"\namp = \"10m\"\npi = \"infinite\"").unwrap();
     assert!(!config.cache_keepalive);
     assert_eq!(
         config.configured_lifetime(&kind("claude"), None).ttl,
-        Some(Duration::from_secs(300))
+        PromptCacheLifetime::For(Duration::from_secs(300))
     );
-    assert_eq!(config.configured_lifetime(&kind("codex"), None).ttl, None);
+    assert_eq!(
+        config.configured_lifetime(&kind("codex"), None).ttl,
+        PromptCacheLifetime::Off
+    );
     assert_eq!(
         config.configured_lifetime(&kind("amp"), None).ttl,
-        Some(Duration::from_secs(600))
+        PromptCacheLifetime::For(Duration::from_secs(600))
+    );
+    assert_eq!(
+        config.configured_lifetime(&kind("pi"), None).ttl,
+        PromptCacheLifetime::Infinite
     );
     assert_eq!(
         toml::from_str::<HarnessConfig>(&toml::to_string(&config).unwrap()).unwrap(),
@@ -275,19 +353,26 @@ fn prompt_cache_defaults_and_overrides() {
 
 #[test]
 fn prompt_cache_overrides_refuse_unknown_kinds_and_bad_ttls() {
+    let err = toml::from_str::<HarnessConfig>("[prompt_cache_ttl]\ntypo = \"5m\"")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("harness.prompt_cache_ttl.typo"), "{err}");
     for (kind, value) in [
-        ("typo", "5m"),
         ("claude", "0s"),
         ("claude", "on"),
         ("claude", "nonsense"),
+        ("claude", "forever"),
+        ("fallback", "forever"),
     ] {
         let raw = format!("[prompt_cache_ttl]\n{kind} = {value:?}");
         let err = toml::from_str::<HarnessConfig>(&raw)
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains(&format!("harness.prompt_cache_ttl.{kind}")),
-            "{err}"
+            err.contains(&format!(
+                "harness.prompt_cache_ttl.{kind} must be off, infinite, or a non-zero duration such as 5m"
+            )),
+            "{kind}={value}: {err}"
         );
     }
 }

@@ -204,8 +204,20 @@ fn cache_timing_reaches_the_request_before_expiry() {
         ("codex", "gpt-5.6-terra", "", Some(1800)),
         ("codex", "gpt-6-luna", "", Some(1800)),
         ("codex", "gpt-5-codex", "", Some(1800)),
-        ("amp", "any", "", Some(3600)),
+        ("amp", "any", "", None),
+        (
+            "amp",
+            "any",
+            "[prompt_cache_ttl]\nfallback = '1h'",
+            Some(3600),
+        ),
         ("amp", "any", "[prompt_cache_ttl]\nfallback = 'off'", None),
+        (
+            "amp",
+            "any",
+            "[prompt_cache_ttl]\nfallback = 'infinite'",
+            None,
+        ),
         (
             "claude",
             "any",
@@ -216,6 +228,12 @@ fn cache_timing_reaches_the_request_before_expiry() {
             "claude",
             "any",
             "[prompt_cache_ttl]\nclaude = \"off\"",
+            None,
+        ),
+        (
+            "claude",
+            "any",
+            "[prompt_cache_ttl]\nclaude = \"infinite\"",
             None,
         ),
     ] {

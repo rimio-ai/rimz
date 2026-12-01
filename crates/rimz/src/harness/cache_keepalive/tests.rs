@@ -294,8 +294,13 @@ fn keepalive_excludes_non_sleepers_and_disabled_or_unsafe_seats() {
     assert!(!should_keepalive(&changed, &config, None, ts(3540)));
     changed = agent.clone();
     changed.kind = AgentKind::new_unchecked("amp");
+    assert!(!should_keepalive(&changed, &config, None, ts(3540)));
     let unresolved = toml::from_str("[prompt_cache_ttl]\nfallback = 'off'").unwrap();
     assert!(!should_keepalive(&changed, &unresolved, None, ts(3540)));
+    let infinite: HarnessConfig =
+        toml::from_str("[prompt_cache_ttl]\nclaude = 'infinite'").unwrap();
+    assert_eq!(infinite.ping_lifetime(&agent), None);
+    assert!(!should_keepalive(&agent, &infinite, None, ts(3540)));
     changed = agent.clone();
     changed.budget_park = Some(crate::agents::BudgetPark {
         cap_usd: 1.0,
@@ -1085,7 +1090,14 @@ fn keep_warm_horizon_follows_role_or_profile_and_ttl_admission() {
     let held = policy(two_hours, None);
     solo.profile = Some("warm".into());
     for (kind, harness, expected) in [
+        ("amp", "", None),
+        (
+            "amp",
+            "[prompt_cache_ttl]\nfallback = '1h'",
+            Some(TWO_HOURS),
+        ),
         ("amp", "[prompt_cache_ttl]\nfallback = 'off'", None),
+        ("amp", "[prompt_cache_ttl]\nfallback = 'infinite'", None),
         ("codex", "", Some(TWO_HOURS)),
         ("amp", "[prompt_cache_ttl]\namp = \"20m\"", None),
         ("amp", "[prompt_cache_ttl]\namp = \"1799s\"", None),
@@ -1098,6 +1110,7 @@ fn keep_warm_horizon_follows_role_or_profile_and_ttl_admission() {
         ),
         ("codex", "keep_warm_min_ttl = \"45m\"", None),
         ("claude", "[prompt_cache_ttl]\nclaude = \"off\"", None),
+        ("claude", "[prompt_cache_ttl]\nclaude = \"infinite\"", None),
     ] {
         solo.kind = AgentKind::new_unchecked(kind);
         let harness: HarnessConfig = toml::from_str(harness).unwrap();

@@ -304,7 +304,7 @@ pane_border_status = "top"           # "top" (default), "bottom", "off", or "inh
 # The first sleeping ping is uncapped; the maximum also limits keep-warm holds.
 # cache_keepalive_max = "6h"      # off, or a duration longer than prompt_cache_margin
 # Pings and idle compaction fire this long before expiry; shorter than every static lifetime.
-# An agent's own split cache write overrides settings, even off; at/below margin means no action.
+# An agent's own split cache write overrides settings, even off or infinite; at/below margin means no action.
 # prompt_cache_margin = "1m"
 # Idle keep-warm horizon; profiles, teams, and roles override it, including off.
 # keep_warm = "off"
@@ -314,10 +314,10 @@ pane_border_status = "top"           # "top" (default), "bottom", "off", or "inh
 
 ## [harness.prompt_cache_ttl]
 # Defaults: Claude 1h; Codex subscription 12h, API key or unknown 30m; Antigravity off
-# (its cache has no fixed lifetime); others use fallback.
-## claude = "5m"                   # off or a duration longer than prompt_cache_margin
+# (its cache has no fixed lifetime); others use fallback (default off).
+## claude = "5m"                   # off, infinite, or a duration longer than prompt_cache_margin
 ## codex = { subscription = "12h", api-key = "30m" } # split tables work for any kind
-## fallback = "1h"                # off or a duration; fallback is a reserved kind name
+## fallback = "off"                # off, infinite, or a duration; fallback is a reserved kind name
 
 [harness.auto_redeem]
 # What RimZ spends at the limit. Auto-redeem serves Codex and Claude.

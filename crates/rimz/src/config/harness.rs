@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::agents::AgentState;
 use crate::agents::BudgetWindow;
-use crate::agents::context::{CacheWriteRetention, SignIn};
+use crate::agents::context::{CacheWriteRetention, PromptCacheLifetime, SignIn};
 use crate::harness::budget::BudgetSpec;
 use crate::utils::time::{DurationUnit, parse_duration_units};
 
@@ -632,7 +632,8 @@ impl HarnessConfig {
         }
     }
 
-    /// The newest split cache write wins, even over `off`; unsplit writes use static policy.
+    /// The newest split cache write wins, even over `off` or `infinite`; unsplit writes use static
+    /// policy, where both `off` and `infinite` return `None`.
     pub fn prompt_cache_lifetime(&self, agent: &AgentState) -> Option<Duration> {
         match agent
             .context
@@ -641,9 +642,10 @@ impl HarnessConfig {
         {
             Some(CacheWriteRetention::FiveMinutes) => Some(Duration::from_secs(300)),
             Some(CacheWriteRetention::OneHour) => Some(Duration::from_secs(3600)),
-            Some(CacheWriteRetention::Unsplit) | None => {
-                self.configured_lifetime(&agent.kind, agent.sign_in).ttl
-            }
+            Some(CacheWriteRetention::Unsplit) | None => self
+                .configured_lifetime(&agent.kind, agent.sign_in)
+                .ttl
+                .span(),
         }
     }
 
@@ -661,11 +663,11 @@ impl HarnessConfig {
         agent.last_request_at()?.checked_add(ttl).ok()
     }
 
-    /// The configured fallback lifetime, or one hour when unset.
-    pub fn fallback_lifetime(&self) -> Option<Duration> {
+    /// The configured fallback lifetime, or `off` when unset.
+    pub fn fallback_lifetime(&self) -> PromptCacheLifetime {
         match self.prompt_cache_ttl.get("fallback") {
             Some(LifetimeSetting::Plain(ttl)) => *ttl,
-            _ => Some(Duration::from_secs(3600)),
+            _ => PromptCacheLifetime::Off,
         }
     }
 
@@ -689,6 +691,7 @@ impl HarnessConfig {
         }
         let fallback = self
             .fallback_lifetime()
+            .span()
             .map(|ttl| ("fallback".to_owned(), ttl));
         let lifetimes = crate::agents::known_kinds().flat_map(|kind| {
             [None, Some(SignIn::Subscription), Some(SignIn::ApiKey)]
@@ -700,6 +703,7 @@ impl HarnessConfig {
                     };
                     self.configured_lifetime(&crate::ids::AgentKind::new_unchecked(kind), sign_in)
                         .ttl
+                        .span()
                         .map(|ttl| (label, ttl))
                 })
         });
@@ -727,16 +731,16 @@ pub enum LifetimeSource {
 /// A prompt-cache lifetime resolved without live cache-write evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfiguredLifetime {
-    /// The resolved duration, or `None` when the static policy disables it.
-    pub ttl: Option<Duration>,
+    /// The resolved static lifetime (`off`, `infinite`, or a fixed span).
+    pub ttl: PromptCacheLifetime,
     /// The setting, provider default, or fallback that supplied the lifetime.
     pub source: LifetimeSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LifetimeSetting {
-    Plain(Option<Duration>),
-    Split(BTreeMap<SignIn, Option<Duration>>),
+    Plain(PromptCacheLifetime),
+    Split(BTreeMap<SignIn, PromptCacheLifetime>),
 }
 
 /// Deserializes `[harness]` and refuses a prompt-cache margin its TTLs or
@@ -758,6 +762,15 @@ fn parse_off_or_duration(raw: &str) -> Option<Option<Duration>> {
         return Some(None);
     }
     parse_nonzero_duration(raw).map(Some)
+}
+
+/// `off`, `infinite`, or a non-zero duration.
+fn parse_lifetime(raw: &str) -> Option<PromptCacheLifetime> {
+    if raw == "infinite" {
+        return Some(PromptCacheLifetime::Infinite);
+    }
+    parse_off_or_duration(raw)
+        .map(|ttl| ttl.map_or(PromptCacheLifetime::Off, PromptCacheLifetime::For))
 }
 
 fn parse_nonzero_duration(raw: &str) -> Option<Duration> {
@@ -879,7 +892,7 @@ mod prompt_cache_ttl_serde {
         kind: &str,
         sign_in: String,
         raw: toml::Value,
-    ) -> Result<(SignIn, Option<Duration>), String> {
+    ) -> Result<(SignIn, PromptCacheLifetime), String> {
         let sign_in = [SignIn::Subscription, SignIn::ApiKey]
             .into_iter()
             .find(|mode| mode.as_str() == sign_in)
@@ -892,10 +905,14 @@ mod prompt_cache_ttl_serde {
         Ok((sign_in, ttl))
     }
 
-    fn parse_ttl(key: &str, raw: &toml::Value) -> Result<Option<Duration>, String> {
-        raw.as_str().and_then(parse_off_or_duration).ok_or_else(|| {
-            format!("harness.prompt_cache_ttl.{key} must be off or a non-zero duration such as 5m")
-        })
+    fn parse_ttl(key: &str, raw: &toml::Value) -> Result<PromptCacheLifetime, String> {
+        raw.as_str()
+            .and_then(parse_lifetime)
+            .ok_or_else(|| {
+                format!(
+                    "harness.prompt_cache_ttl.{key} must be off, infinite, or a non-zero duration such as 5m"
+                )
+            })
     }
 
     pub fn serialize<S>(
@@ -909,16 +926,14 @@ mod prompt_cache_ttl_serde {
             .iter()
             .map(|(kind, setting)| {
                 let value = match setting {
-                    LifetimeSetting::Plain(ttl) => {
-                        toml::Value::String(format_off_or_duration(*ttl))
-                    }
+                    LifetimeSetting::Plain(ttl) => toml::Value::String(ttl.to_string()),
                     LifetimeSetting::Split(values) => toml::Value::Table(
                         values
                             .iter()
                             .map(|(sign_in, ttl)| {
                                 (
                                     sign_in.as_str().to_owned(),
-                                    toml::Value::String(format_off_or_duration(*ttl)),
+                                    toml::Value::String(ttl.to_string()),
                                 )
                             })
                             .collect(),
