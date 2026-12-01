@@ -98,6 +98,9 @@ fn hint_edit(
     context: &mut Context<'_>,
     anchor: Anchor,
 ) -> Result<Option<(std::ops::Range<usize>, String, String)>, query::QueryErr> {
+    let Some(anchor_hint) = anchor.hint else {
+        return Ok(None);
+    };
     if anchor.hint_source.is_none() {
         return Ok(None);
     }
@@ -114,20 +117,17 @@ fn hint_edit(
         return Ok(None);
     };
     let hits = symbol_hits(&file.nodes, chain);
-    let Some(node) = named(&hits, chain, anchor.hint) else {
+    let Some(node) = named(&hits, chain, anchor_hint) else {
         return Ok(None);
     };
-    if inside_line(&anchor, node).is_some() {
+    if inside_line(anchor_hint, node).is_some() {
         return Ok(None);
     }
     let (Some(source_range), Some(text_range)) = (anchor.hint_source, anchor.hint_text) else {
         return Ok(None);
     };
     let hint = &source[source_range.clone()];
-    let values = if anchor
-        .hint
-        .is_some_and(|hint| hint.form == HintForm::Position)
-    {
+    let values = if anchor_hint.form == HintForm::Position {
         [
             node.selection.start.line + 1,
             node.selection.start.character + 1,
