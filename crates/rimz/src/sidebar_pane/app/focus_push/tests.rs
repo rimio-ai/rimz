@@ -321,7 +321,8 @@ fn stale_release_and_unwinding_cannot_leave_or_clear_the_wrong_lease() {
         panic!("injected dispatch panic");
     }));
     assert!(
-        rig.peers.accepts(None, now),
+        rig.peers.accepts(None, now)
+            && rig.peers.accepts_intent(crate::ids::FocusNonce::new(), now),
         "unwinding must release the nonce fence"
     );
 
@@ -1690,4 +1691,179 @@ fn a_card_focus_superseded_before_its_read_takes_no_read() {
             None
         );
     }
+}
+
+#[test]
+fn source_non_destination_and_same_tab_jumps_never_gate_paints() {
+    let rig = TraceRig::new();
+    let clicked = Instant::now();
+    let anchor = rig.anchor();
+    let dest_cfg = serve_config(&workspace());
+    let mut bystander_cfg = serve_config(&workspace());
+    bystander_cfg.own_pane = PaneId::from_parts(crate::ids::MuxName::Tmux, "%88");
+    let bystander_work = PaneId::from_parts(crate::ids::MuxName::Tmux, "%89");
+    let (dest_tx, _dest_rx) = std::sync::mpsc::sync_channel(8);
+    let (bystander_tx, _bystander_rx) = std::sync::mpsc::sync_channel(8);
+    let _dest_sub = rig.plane.subscribe(&dest_cfg, dest_tx);
+    let _bystander_sub = rig.plane.subscribe(&bystander_cfg, bystander_tx);
+    place(
+        &rig.plane,
+        &[
+            &[&dest_cfg.own_pane, &anchor.pane_id],
+            &[&bystander_cfg.own_pane, &bystander_work],
+        ],
+        &[&dest_cfg.own_pane, &bystander_cfg.own_pane],
+    );
+    let destination = rig
+        .plane
+        .focus_peers(dest_cfg.instance_id.clone(), DiagSink::disabled());
+    let bystander = rig
+        .plane
+        .focus_peers(bystander_cfg.instance_id.clone(), DiagSink::disabled());
+
+    // Cross-tab jump: only destination owners are paint-held before folding the jump nonce.
+    let stale_nonce = crate::ids::FocusNonce::new();
+    let cross = rig.peers.arm(anchor.pane_id.clone(), clicked);
+    assert!(
+        rig.peers.accepts(None, clicked),
+        "source sidebar paints stay ungated before push",
+    );
+    assert!(
+        rig.peers.paint_fence(None, clicked).is_some(),
+        "source sidebar paint_fence stays open before push",
+    );
+    assert!(rig.peers.paint_hold_until(None, clicked).is_none());
+    assert!(
+        bystander.accepts(None, clicked),
+        "unrelated non-destination tab stays ungated before push",
+    );
+    assert!(
+        bystander.paint_fence(None, clicked).is_some(),
+        "unrelated non-destination paint_fence stays open before push",
+    );
+    assert!(bystander.paint_hold_until(None, clicked).is_none());
+    assert!(
+        !destination.accepts(None, clicked),
+        "destination owner paint is held before push",
+    );
+    assert!(
+        destination.paint_fence(None, clicked).is_none(),
+        "destination owner paint_fence vetoes stale paints before push",
+    );
+    assert_eq!(
+        destination.paint_hold_until(None, clicked),
+        Some(clicked + PAINT_WAIT),
+    );
+    assert!(
+        !rig.peers.accepts_intent(stale_nonce, clicked)
+            && !destination.accepts_intent(stale_nonce, clicked)
+            && !bystander.accepts_intent(stale_nonce, clicked),
+        "obsolete FocusIntent datagrams are fenced on every attachment while a jump is active",
+    );
+
+    let (_, _, _, _ack, _) = cross.push(&anchor, clicked, || clicked).unwrap();
+    assert!(
+        rig.peers.accepts(None, clicked),
+        "source sidebar paints stay ungated after push",
+    );
+    assert!(
+        rig.peers.paint_fence(None, clicked).is_some(),
+        "source sidebar paint_fence stays open after push",
+    );
+    assert!(
+        bystander.accepts(None, clicked),
+        "unrelated non-destination tab stays ungated after push",
+    );
+    assert!(
+        bystander.paint_fence(None, clicked).is_some(),
+        "unrelated non-destination paint_fence stays open after push",
+    );
+    assert!(
+        !destination.accepts(None, clicked),
+        "destination owner paint stays held until its fold carries the pushed nonce",
+    );
+    assert!(
+        destination.accepts(Some(anchor.nonce), clicked),
+        "destination owner paints once it has folded the pushed nonce",
+    );
+    assert!(
+        destination
+            .paint_fence(Some(anchor.nonce), clicked)
+            .is_some(),
+        "destination owner paint_fence opens once it has folded the pushed nonce",
+    );
+    assert!(
+        destination
+            .paint_hold_until(Some(anchor.nonce), clicked)
+            .is_none(),
+    );
+    assert!(destination.accepts_intent(anchor.nonce, clicked));
+    assert!(!destination.accepts_intent(stale_nonce, clicked));
+    cross.release();
+    assert!(destination.accepts(None, clicked));
+    assert!(destination.paint_hold_until(None, clicked).is_none());
+
+    // Same-tab jump: no attachment's paints are gated, and the recorded nonce passes intent fencing.
+    let same = rig
+        .peers
+        .clone()
+        .without_push()
+        .arm(anchor.pane_id.clone(), clicked);
+    assert!(rig.peers.accepts(None, clicked));
+    assert!(rig.peers.paint_fence(None, clicked).is_some());
+    assert!(destination.accepts(None, clicked));
+    assert!(destination.paint_fence(None, clicked).is_some());
+    assert!(bystander.accepts(None, clicked));
+    assert!(bystander.paint_fence(None, clicked).is_some());
+    assert!(!rig.peers.accepts_intent(stale_nonce, clicked));
+    same.record_nonce(anchor.nonce);
+    assert!(rig.peers.accepts_intent(anchor.nonce, clicked));
+    assert!(!rig.peers.accepts_intent(stale_nonce, clicked));
+    same.release();
+}
+
+#[test]
+fn arming_a_new_jump_wakes_previous_cross_tab_owners() {
+    let rig = TraceRig::new();
+    let clicked = Instant::now();
+    let pane_a = PaneId::from_parts(crate::MuxName::Tmux, "%50");
+    let pane_b = PaneId::from_parts(crate::MuxName::Tmux, "%51");
+    let mut dest_a = serve_config(&workspace());
+    dest_a.own_pane = PaneId::from_parts(crate::MuxName::Tmux, "%52");
+    let mut dest_b = serve_config(&workspace());
+    dest_b.own_pane = PaneId::from_parts(crate::MuxName::Tmux, "%53");
+    let (tx_a, rx_a) = std::sync::mpsc::sync_channel(8);
+    let (tx_b, _rx_b) = std::sync::mpsc::sync_channel(8);
+    let _sub_a = rig.plane.subscribe(&dest_a, tx_a);
+    let _sub_b = rig.plane.subscribe(&dest_b, tx_b);
+    place(
+        &rig.plane,
+        &[&[&dest_a.own_pane, &pane_a], &[&dest_b.own_pane, &pane_b]],
+        &[&dest_a.own_pane, &dest_b.own_pane],
+    );
+    let peers_a = rig
+        .plane
+        .focus_peers(dest_a.instance_id.clone(), DiagSink::disabled());
+
+    let _first = rig.peers.arm(pane_a, clicked);
+    assert!(
+        !peers_a.accepts(None, clicked),
+        "first jump holds dest_a paints"
+    );
+    assert!(
+        rx_a.try_recv().is_err(),
+        "arming jump 1 does not wake dest_a before push"
+    );
+
+    let second = rig.peers.arm(pane_b, clicked);
+    assert!(
+        peers_a.accepts(None, clicked),
+        "second jump to another tab releases dest_a paint hold"
+    );
+    assert_eq!(
+        rx_a.try_recv(),
+        Ok(Wakeup::Tick),
+        "replacing an active cross-tab jump must wake the previous jump's held owners"
+    );
+    second.release();
 }

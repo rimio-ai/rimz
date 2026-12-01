@@ -228,7 +228,13 @@ pub(super) fn spawn_pane_focus(
                 std::thread::sleep,
             );
             let requested = match &peers {
-                Some(peers) => peers.request(request),
+                Some(peers) => peers.request(|| {
+                    let outcome = request();
+                    if let Some(Ok(nonce)) = &outcome.requested {
+                        peers.record_nonce(*nonce);
+                    }
+                    outcome
+                }),
                 None => Some(request()),
             };
             let Some(FocusRequestOutcome { requested, observed, attempts }) = requested else {

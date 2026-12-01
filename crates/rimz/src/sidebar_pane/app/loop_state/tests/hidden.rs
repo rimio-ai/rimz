@@ -1366,7 +1366,7 @@ fn hidden_mirror_retries_after_the_jump_fence_releases() {
             .plane
             .focus_peers(SidebarInstanceId::new(), crate::diag::DiagSink::disabled())
             .arm(
-                pair.panes[0].state.pane.config.own_pane.clone(),
+                pair.panes[1].state.pane.config.own_pane.clone(),
                 pair.clock.now(),
             );
         pair.panes[0].state.with_view_for_test(Route::READ, |_, v| {

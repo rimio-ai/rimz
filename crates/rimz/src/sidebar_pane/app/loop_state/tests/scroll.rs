@@ -1770,13 +1770,24 @@ fn jump_target_paints_while_hidden_non_owner_handles_room_work() {
                 "the host offers the hidden non-owner no push"
             );
             assert!(
+                hidden
+                    .state
+                    .pane
+                    .focus_peers
+                    .as_ref()
+                    .unwrap()
+                    .accepts(None, hidden.state.pane.clock.now()),
+                "non-owner paints are never held by another tab's jump"
+            );
+            assert!(
                 !hidden
                     .state
                     .pane
                     .focus_peers
                     .as_ref()
                     .unwrap()
-                    .accepts(None, hidden.state.pane.clock.now())
+                    .accepts_intent(crate::ids::FocusNonce::new(), hidden.state.pane.clock.now()),
+                "obsolete FocusIntent datagrams remain fenced while a jump is active"
             );
             hidden
                 .state
@@ -2891,8 +2902,9 @@ fn parked_push_reports_first_block_expiry_and_supersession() {
     assert_eq!(second.blocked_by, Some(PushBlock::PaintHold));
     assert_eq!(paints(&output), 0);
 
-    // A newer jump to a foreign target is offered to this pane no more; the parked push
-    // learns it is superseded at the wake that jump's release or supersession sends.
+    // A newer jump to a foreign target is offered to this pane no more; arming it
+    // wakes displaced previous destination owners at once, and its release or
+    // supersession also wakes peers so the parked push learns it is superseded.
     for released in [true, false] {
         let (mut rig, _, anchor) = hidden_destination();
         rig.state
@@ -2916,7 +2928,11 @@ fn parked_push_reports_first_block_expiry_and_supersession() {
             offered.is_empty(),
             "the host offers this pane no foreign push"
         );
-        assert!(wake.try_recv().is_err(), "arming wakes nobody");
+        assert!(
+            wake.try_recv().is_ok(),
+            "arming a newer jump wakes displaced previous destination owners"
+        );
+        assert!(wake.try_recv().is_err(), "arming sends at most one wake");
         if released {
             jump.release();
         } else {

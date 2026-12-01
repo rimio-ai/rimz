@@ -1374,7 +1374,7 @@ impl LoopState {
                     .pane
                     .focus_peers
                     .as_ref()
-                    .is_some_and(|peers| !peers.accepts(Some(nonce), self.pane.clock.now()))
+                    .is_some_and(|peers| !peers.accepts_intent(nonce, self.pane.clock.now()))
                 {
                     return;
                 }
@@ -2055,9 +2055,13 @@ impl LoopState {
                     })
                     .flatten()
                     .map(|peers| {
-                        peers
-                            .with_source_view(source_view)
-                            .arm(pane.clone(), self.pane.clock.now())
+                        let record = self.views.record();
+                        let frame = record.fold.as_ref().and_then(|fold| fold.frame.as_deref());
+                        peers.with_source_view(source_view).arm_with_frame(
+                            pane.clone(),
+                            self.pane.clock.now(),
+                            frame,
+                        )
                     });
             }
         }
@@ -2762,12 +2766,16 @@ impl PaneState {
             .is_some();
         let active = !self.self_close.confirming_empty()
             && (watched && (animating || self.dirty || self.focus_marker_due(v, self.clock.now())));
+        let now = self.clock.now();
+        let hold_until = self
+            .focus_peers
+            .as_ref()
+            .and_then(|peers| peers.paint_hold_until(v.context.last_folded_focus_intent, now));
         #[cfg(any(test, feature = "testkit"))]
         host_pass::set_timeout_source(Counter::TimeoutFrame);
         let mut timeout = if active {
-            self.next_frame
-                .saturating_duration_since(self.clock.now())
-                .max(FRAME_MIN_TIMEOUT)
+            let next = hold_until.map_or(self.next_frame, |until| self.next_frame.max(until));
+            next.saturating_duration_since(now).max(FRAME_MIN_TIMEOUT)
         } else {
             // Cap by the watchdog so the self-close backstop fires on time even
             // when the data tick is much longer.
@@ -2803,8 +2811,9 @@ impl PaneState {
             timeout.max(FRAME_MIN_TIMEOUT)
         };
         if watched && let Some(FocusMarker::Dwelling(until)) = v.context.focus_marker {
-            let remaining = until
-                .saturating_duration_since(self.clock.now())
+            let effective_until = hold_until.map_or(until, |hold| until.max(hold));
+            let remaining = effective_until
+                .saturating_duration_since(now)
                 .max(FRAME_MIN_TIMEOUT);
             #[cfg(any(test, feature = "testkit"))]
             host_pass::cap_timeout(timeout, remaining, Counter::TimeoutFocusDwell);

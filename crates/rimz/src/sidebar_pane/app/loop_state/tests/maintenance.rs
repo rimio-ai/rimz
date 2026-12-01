@@ -526,3 +526,200 @@ fn frame_timing_caps_idle_timeout_at_freeze_expiry() {
         "idle wait wakes for the layout-freeze release fold"
     );
 }
+
+#[test]
+fn frame_timing_sleeps_until_jump_hold_deadline_instead_of_min_timeout() {
+    let own = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let target = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let clock = LoopClock::play(Timestamp::now());
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock.clone());
+    let mut frame = crate::sidebar::frame::assemble_frame(
+        vec![
+            crate::pane::PaneRef {
+                pane_id: own.clone(),
+                session_name: "rimz-test".into(),
+                view_id: Some("tab_0".into()),
+                view_kind: Some(crate::ids::ViewKind::Tab),
+                view_name: None,
+                title: Some(crate::pane::SIDEBAR_CHROME_TITLE.into()),
+                is_floating: false,
+                pane_pid: None,
+                pane_process_start: None,
+                hosted_agent_kind: None,
+                hosted_agent_process_start: None,
+                command: Some(crate::pane::SIDEBAR_CHROME_TITLE.into()),
+                foreground_cmdline: None,
+                spawn_command: None,
+                cwd: None,
+                resumed_session_id: None,
+                elevated_agent: None,
+                first_seen_at_ms: None,
+            },
+            crate::pane::PaneRef {
+                pane_id: target.clone(),
+                session_name: "rimz-test".into(),
+                view_id: Some("tab_0".into()),
+                view_kind: Some(crate::ids::ViewKind::Tab),
+                view_name: None,
+                title: Some("work".into()),
+                is_floating: false,
+                pane_pid: None,
+                pane_process_start: None,
+                hosted_agent_kind: None,
+                hosted_agent_process_start: None,
+                command: Some("zsh".into()),
+                foreground_cmdline: None,
+                spawn_command: None,
+                cwd: None,
+                resumed_session_id: None,
+                elevated_agent: None,
+                first_seen_at_ms: None,
+            },
+        ],
+        1,
+        "rimz-test",
+    );
+    frame.viewed_panes = vec![own.clone()];
+    let mut snapshot = animating_agent_snapshot(&rig.ws);
+    snapshot.own_view = crate::store::snapshot::SidebarOwnView::from_frame(&own, &frame);
+    snapshot.viewed_panes = vec![own.clone()];
+    rig.fold(snapshot.clone(), SnapshotSource::Produced);
+    settle_width(&mut rig);
+    rig.state.pane.dirty = true;
+    rig.state.pane.next_frame = clock.now();
+
+    let plane = super::super::super::plane::DataPlane::detached();
+    plane.remember(super::super::super::fetch::WorkspaceFold {
+        sampled_at: clock.now(),
+        workspace: crate::sidebar::enrich::WorkspaceSnapshot(snapshot),
+        frame: Some(Arc::new(frame)),
+    });
+    let (tx, _rx) = std::sync::mpsc::sync_channel(8);
+    let _sub = plane.subscribe(&rig.state.pane.config, tx);
+    rig.state.pane.focus_peers = Some(plane.focus_peers(
+        rig.state.pane.config.instance_id.clone(),
+        crate::diag::DiagSink::disabled(),
+    ));
+
+    let source_peers =
+        plane.focus_peers(SidebarInstanceId::new(), crate::diag::DiagSink::disabled());
+    let lease = source_peers.arm(target, clock.now());
+
+    let (active, timeout) = rig.state.frame_timing();
+    assert!(active);
+    assert!(
+        timeout > FRAME_MIN_TIMEOUT,
+        "held destination must sleep until the jump deadline instead of spinning at 1 ms: {timeout:?}",
+    );
+    assert!(
+        timeout <= Duration::from_millis(500),
+        "held destination sleep must stay bounded by PAINT_WAIT: {timeout:?}",
+    );
+
+    lease.release();
+    let (_active, after_release) = rig.state.frame_timing();
+    assert_eq!(
+        after_release, FRAME_MIN_TIMEOUT,
+        "releasing the jump lets the expired next_frame paint immediately",
+    );
+}
+
+#[test]
+fn frame_timing_bounds_expired_focus_marker_dwell_by_jump_hold() {
+    let own = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let target = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let clock = LoopClock::play(Timestamp::now());
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock.clone());
+    let mut frame = crate::sidebar::frame::assemble_frame(
+        vec![
+            crate::pane::PaneRef {
+                pane_id: own.clone(),
+                session_name: "rimz-test".into(),
+                view_id: Some("tab_0".into()),
+                view_kind: Some(crate::ids::ViewKind::Tab),
+                view_name: None,
+                title: Some(crate::pane::SIDEBAR_CHROME_TITLE.into()),
+                is_floating: false,
+                pane_pid: None,
+                pane_process_start: None,
+                hosted_agent_kind: None,
+                hosted_agent_process_start: None,
+                command: Some(crate::pane::SIDEBAR_CHROME_TITLE.into()),
+                foreground_cmdline: None,
+                spawn_command: None,
+                cwd: None,
+                resumed_session_id: None,
+                elevated_agent: None,
+                first_seen_at_ms: None,
+            },
+            crate::pane::PaneRef {
+                pane_id: target.clone(),
+                session_name: "rimz-test".into(),
+                view_id: Some("tab_0".into()),
+                view_kind: Some(crate::ids::ViewKind::Tab),
+                view_name: None,
+                title: Some("work".into()),
+                is_floating: false,
+                pane_pid: None,
+                pane_process_start: None,
+                hosted_agent_kind: None,
+                hosted_agent_process_start: None,
+                command: Some("zsh".into()),
+                foreground_cmdline: None,
+                spawn_command: None,
+                cwd: None,
+                resumed_session_id: None,
+                elevated_agent: None,
+                first_seen_at_ms: None,
+            },
+        ],
+        1,
+        "rimz-test",
+    );
+    frame.viewed_panes = vec![own.clone()];
+    let mut snapshot = animating_agent_snapshot(&rig.ws);
+    snapshot.own_view = crate::store::snapshot::SidebarOwnView::from_frame(&own, &frame);
+    snapshot.viewed_panes = vec![own.clone()];
+    rig.fold(snapshot.clone(), SnapshotSource::Produced);
+    settle_width(&mut rig);
+    rig.state.pane.dirty = false;
+    rig.state.pane.next_frame = clock.now() + Duration::from_secs(5);
+    clock.advance(Duration::from_millis(20));
+    rig.view().ctx().focus_marker = Some(FocusMarker::Dwelling(
+        clock.now() - Duration::from_millis(5),
+    ));
+
+    let plane = super::super::super::plane::DataPlane::detached();
+    plane.remember(super::super::super::fetch::WorkspaceFold {
+        sampled_at: clock.now(),
+        workspace: crate::sidebar::enrich::WorkspaceSnapshot(snapshot),
+        frame: Some(Arc::new(frame)),
+    });
+    let (tx, _rx) = std::sync::mpsc::sync_channel(8);
+    let _sub = plane.subscribe(&rig.state.pane.config, tx);
+    rig.state.pane.focus_peers = Some(plane.focus_peers(
+        rig.state.pane.config.instance_id.clone(),
+        crate::diag::DiagSink::disabled(),
+    ));
+
+    let source_peers =
+        plane.focus_peers(SidebarInstanceId::new(), crate::diag::DiagSink::disabled());
+    let lease = source_peers.arm(target, clock.now());
+
+    let (_active, timeout) = rig.state.frame_timing();
+    assert!(
+        timeout > FRAME_MIN_TIMEOUT,
+        "expired focus-marker dwell on a held destination must not spin at 1 ms: {timeout:?}",
+    );
+    assert!(
+        timeout <= Duration::from_millis(500),
+        "held destination sleep must stay bounded by PAINT_WAIT: {timeout:?}",
+    );
+
+    lease.release();
+    let (_active, after_release) = rig.state.frame_timing();
+    assert_eq!(
+        after_release, FRAME_MIN_TIMEOUT,
+        "releasing the jump lets the expired focus-marker dwell wake immediately",
+    );
+}

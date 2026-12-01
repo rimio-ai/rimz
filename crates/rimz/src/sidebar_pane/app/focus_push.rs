@@ -157,19 +157,61 @@ impl FocusPeers {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn arm(&self, target: PaneId, clicked: Instant) -> Self {
+        let record = self.views.read();
+        let frame = record.fold.as_ref().and_then(|fold| fold.frame.as_deref());
+        self.arm_with_frame(target, clicked, frame)
+    }
+
+    pub(super) fn arm_with_frame(
+        &self,
+        target: PaneId,
+        clicked: Instant,
+        frame: Option<&PaneFrame>,
+    ) -> Self {
         if !self.push_layout {
             self.supersede();
         }
+        let owners = if self.push_layout {
+            self.resolve_owner_ids(&target, frame)
+        } else {
+            HashSet::new()
+        };
         let mut peers = self.clone();
         peers.lease = Some(self.jumps.arm(
             self.subscribers.clone(),
             self.source.clone(),
             target,
             clicked,
+            self.push_layout,
+            owners,
         ));
         peers.trace_stage("armed");
         peers
+    }
+
+    fn resolve_owner_ids(
+        &self,
+        target: &PaneId,
+        frame: Option<&PaneFrame>,
+    ) -> HashSet<SidebarInstanceId> {
+        let peers = self
+            .subscribers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        frame.map_or_else(HashSet::new, |frame| {
+            owners(frame, target, &self.source, peers.values())
+                .into_iter()
+                .map(|peer| peer.instance_id.clone())
+                .collect()
+        })
+    }
+
+    pub(super) fn record_nonce(&self, nonce: crate::ids::FocusNonce) {
+        if let Some(lease) = &self.lease {
+            self.jumps.record_nonce(&lease.stamp, nonce);
+        }
     }
 
     pub(super) fn supersede(&self) {
@@ -230,8 +272,20 @@ impl FocusPeers {
         self.jumps.take(&self.source)
     }
 
+    pub(super) fn paint_hold_until(
+        &self,
+        nonce: Option<crate::ids::FocusNonce>,
+        now: Instant,
+    ) -> Option<Instant> {
+        self.jumps.paint_hold_until(&self.source, nonce, now)
+    }
+
     pub(super) fn accepts(&self, nonce: Option<crate::ids::FocusNonce>, now: Instant) -> bool {
-        self.jumps.accepts(nonce, now)
+        self.jumps.accepts(&self.source, nonce, now)
+    }
+
+    pub(super) fn accepts_intent(&self, nonce: crate::ids::FocusNonce, now: Instant) -> bool {
+        self.jumps.accepts_intent(nonce, now)
     }
 
     pub(super) fn paint_fence(
@@ -297,6 +351,7 @@ impl FocusPeers {
             return None;
         }
         if !self.push_layout {
+            self.record_nonce(anchor.nonce);
             if let Some(verdict) = vet() {
                 self.release();
                 return Some(verdict);
@@ -400,7 +455,9 @@ impl FocusPeers {
         let mut traces = Vec::with_capacity(owners.len());
         let sent = now();
         let until = self.jumps.paint_until(clicked);
-        self.jumps.register_wait(&lease.stamp, &ack, anchor.nonce);
+        let owner_ids = owners.iter().map(|peer| peer.instance_id.clone()).collect();
+        self.jumps
+            .register_wait(&lease.stamp, &ack, anchor.nonce, owner_ids);
         if let Some(first) = owners.first() {
             self.jumps.name_landing(&lease.stamp, &first.own_pane, sent);
         }
