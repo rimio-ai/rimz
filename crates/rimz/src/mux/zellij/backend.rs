@@ -25,7 +25,7 @@ use super::{
 use crate::disk::paths::RuntimePaths;
 use crate::ids::{MuxName, PaneId, WorkspaceId};
 use crate::mux::popup::{PopupArea, PopupSize};
-use crate::mux::tab_name::{TabNameIntent, TabOwnerRecord, ViewNaming};
+use crate::mux::tab_name::{TabNameIntent, TabOwnerRecord};
 use crate::mux::{
     BackgroundViewLaunch, BackgroundViewOptions, CachedPaneRoster, ClientFocusOptions, ClientView,
     CommandSpec, CompanionAppendErr, CompanionPaneAppend, DaemonView, MuxBackend, MuxErr,
@@ -1167,27 +1167,7 @@ impl MuxBackend for ZellijBackend {
                     .and_then(|id| self.runtime_paths_for_workspace(id).ok())
             })
             .or_else(|| self.runtime_paths_for_session(&cache.session_name).ok());
-        let owners = runtime
-            .as_ref()
-            .map(|runtime| tab_owner::read(runtime, &cache.session_name))
-            .unwrap_or_default();
-        let views = cache
-            .panes
-            .iter()
-            .filter(|pane| pane.is_listed_pane())
-            .map(|pane| {
-                (
-                    format!("tab_{}", pane.view_position()),
-                    ViewNaming {
-                        automatic: false,
-                        owner: pane.stable_tab_id.and_then(|id| owners.get(&id)).cloned(),
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        let mut listing = cache.into_pane_listing(session_name, authoritative, runtime.as_ref());
-        listing.views = views.into_iter().collect();
-        Ok(listing)
+        Ok(cache.into_pane_listing_with_views(session_name, authoritative, runtime.as_ref()))
     }
 
     fn client_view(&self, opts: ClientFocusOptions) -> Result<ClientView> {

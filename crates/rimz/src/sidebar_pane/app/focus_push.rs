@@ -322,6 +322,7 @@ impl FocusPeers {
             dispatch,
             Instant::now,
             |rx, timeout| rx.recv_timeout(timeout),
+            true,
         )
     }
 
@@ -334,9 +335,10 @@ impl FocusPeers {
         now: impl FnMut() -> Instant,
         receive: impl FnMut(&Receiver<PushPeer>, Duration) -> Result<PushPeer, RecvTimeoutError>,
     ) -> Option<T> {
-        self.vetted_dispatch_with(anchor, clicked, || None, dispatch, now, receive)
+        self.vetted_dispatch_with(anchor, clicked, || None, dispatch, now, receive, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn vetted_dispatch_with<T>(
         &self,
         anchor: FocusAnchor,
@@ -345,6 +347,7 @@ impl FocusPeers {
         dispatch: impl FnOnce() -> T,
         mut now: impl FnMut() -> Instant,
         mut receive: impl FnMut(&Receiver<PushPeer>, Duration) -> Result<PushPeer, RecvTimeoutError>,
+        detach_late_reports: bool,
     ) -> Option<T> {
         if !self.is_current() {
             self.trace_stage("push_superseded");
@@ -360,7 +363,7 @@ impl FocusPeers {
             self.release();
             return result;
         }
-        let (sent, until, fit_ms, rx, mut traces) = self.push(&anchor, clicked, &mut now)?;
+        let (sent, until, fit_ms, rx, traces) = self.push(&anchor, clicked, &mut now)?;
         if !self.is_current() && traces.is_empty() {
             self.trace_stage("push_superseded");
             return None;
@@ -392,40 +395,84 @@ impl FocusPeers {
             self.release();
             (None, None)
         };
+        let mut tail = PushHandshakeTail {
+            diag: self.diag.clone(),
+            nonce: anchor.nonce,
+            target: anchor.pane_id,
+            outcome,
+            budget_ms: duration_millis(until.saturating_duration_since(sent)),
+            lead_ms: Some(duration_millis(sent.duration_since(clicked))),
+            fit_ms,
+            decided_ms: duration_millis(decided.duration_since(sent)),
+            dispatched_ms: dispatched
+                .map(|dispatched| duration_millis(dispatched.duration_since(sent))),
+            traces,
+        };
         let horizon = sent + REPORT_HORIZON;
-        while let Ok(report) = receive(&rx, horizon.saturating_duration_since(now())) {
-            reports.push(report);
-        }
-        for mut report in reports {
-            if report
-                .finished_ms
-                .is_some_and(|finished| finished >= duration_millis(REPORT_HORIZON))
-            {
-                continue;
+        if detach_late_reports {
+            for report in reports {
+                tail.merge_report(report);
             }
-            if let Some(trace) = traces
-                .iter_mut()
-                .find(|trace| trace.instance_id == report.instance_id)
-            {
-                report.delivery = trace.delivery;
-                *trace = report;
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(report) => tail.merge_report(report),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
             }
+            if disconnected || !tail.needs_more_reports() || Instant::now() >= horizon {
+                tail.emit();
+            } else {
+                // Collect late diagnostic peer reports off `rimz-focus` so a
+                // held peer never stalls subsequent clicks behind REPORT_HORIZON.
+                let slot = Arc::new(std::sync::Mutex::new(Some(tail)));
+                let worker_slot = Arc::clone(&slot);
+                let spawned = std::thread::Builder::new()
+                    .name("rimz-push-trace".into())
+                    .spawn(move || {
+                        let Some(mut tail) = worker_slot
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .take()
+                        else {
+                            return;
+                        };
+                        while tail.needs_more_reports() {
+                            let remaining = horizon.saturating_duration_since(Instant::now());
+                            if remaining.is_zero() {
+                                break;
+                            }
+                            match rx.recv_timeout(remaining) {
+                                Ok(report) => tail.merge_report(report),
+                                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                                    break;
+                                }
+                            }
+                        }
+                        tail.emit();
+                    });
+                if spawned.is_err()
+                    && let Some(tail) = slot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take()
+                {
+                    tail.emit();
+                }
+            }
+        } else {
+            while let Ok(report) = receive(&rx, horizon.saturating_duration_since(now())) {
+                reports.push(report);
+            }
+            for report in reports {
+                tail.merge_report(report);
+            }
+            tail.emit();
         }
-        self.diag.trace_focus(
-            FocusTraceEvent::PushHandshake {
-                nonce: anchor.nonce,
-                target: anchor.pane_id,
-                outcome,
-                budget_ms: duration_millis(until.saturating_duration_since(sent)),
-                lead_ms: Some(duration_millis(sent.duration_since(clicked))),
-                fit_ms,
-                decided_ms: duration_millis(decided.duration_since(sent)),
-                dispatched_ms: dispatched
-                    .map(|dispatched| duration_millis(dispatched.duration_since(sent))),
-                peers: traces,
-            },
-            HashSet::new(),
-        );
         result
     }
 
@@ -572,6 +619,61 @@ fn wait_for_paint(
             }
             Err(RecvTimeoutError::Timeout) => return PushOutcome::TimedOut,
         }
+    }
+}
+
+struct PushHandshakeTail {
+    diag: DiagSink,
+    nonce: crate::ids::FocusNonce,
+    target: PaneId,
+    outcome: PushOutcome,
+    budget_ms: u64,
+    lead_ms: Option<u64>,
+    fit_ms: Option<u64>,
+    decided_ms: u64,
+    dispatched_ms: Option<u64>,
+    traces: Vec<PushPeer>,
+}
+
+impl PushHandshakeTail {
+    fn merge_report(&mut self, mut report: PushPeer) {
+        if report
+            .finished_ms
+            .is_some_and(|finished| finished >= duration_millis(REPORT_HORIZON))
+        {
+            return;
+        }
+        if let Some(trace) = self
+            .traces
+            .iter_mut()
+            .find(|trace| trace.instance_id == report.instance_id)
+        {
+            report.delivery = trace.delivery;
+            *trace = report;
+        }
+    }
+
+    fn needs_more_reports(&self) -> bool {
+        self.traces
+            .iter()
+            .any(|trace| trace.delivery == PushDelivery::Sent && trace.verdict.is_none())
+    }
+
+    fn emit(self) {
+        self.diag.trace_focus(
+            FocusTraceEvent::PushHandshake {
+                nonce: self.nonce,
+                target: self.target,
+                outcome: self.outcome,
+                budget_ms: self.budget_ms,
+                lead_ms: self.lead_ms,
+                fit_ms: self.fit_ms,
+                decided_ms: self.decided_ms,
+                dispatched_ms: self.dispatched_ms,
+                peers: self.traces,
+            },
+            HashSet::new(),
+        );
     }
 }
 

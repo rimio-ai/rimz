@@ -1654,6 +1654,7 @@ fn a_cross_tab_card_read_runs_after_the_paint_wait_and_before_the_dispatch() {
                 order.borrow_mut().push("wait");
                 Err(RecvTimeoutError::Disconnected)
             },
+            false,
         );
         let order = order.into_inner();
         if refused {
@@ -1820,6 +1821,79 @@ fn source_non_destination_and_same_tab_jumps_never_gate_paints() {
     assert!(rig.peers.accepts_intent(anchor.nonce, clicked));
     assert!(!rig.peers.accepts_intent(stale_nonce, clicked));
     same.release();
+}
+
+#[test]
+fn held_push_ack_does_not_stall_next_click_dispatch() {
+    let rig = TraceRig::new();
+    let target = rig.anchor().pane_id;
+    let mut dest_a = serve_config(&workspace());
+    dest_a.own_pane = PaneId::from_parts(crate::MuxName::Tmux, "%40");
+    let mut dest_b = serve_config(&workspace());
+    dest_b.own_pane = PaneId::from_parts(crate::MuxName::Tmux, "%41");
+    let (tx_a, rx_a) = std::sync::mpsc::sync_channel(8);
+    let (tx_b, rx_b) = std::sync::mpsc::sync_channel(8);
+    let _sub_a = rig.plane.subscribe(&dest_a, tx_a);
+    let _sub_b = rig.plane.subscribe(&dest_b, tx_b);
+    place(
+        &rig.plane,
+        &[&[&dest_a.own_pane, &dest_b.own_pane, &target]],
+        &[&dest_a.own_pane, &dest_b.own_pane],
+    );
+
+    let peers_a = rig
+        .plane
+        .focus_peers(dest_a.instance_id.clone(), DiagSink::disabled());
+    let peers_b = rig
+        .plane
+        .focus_peers(dest_b.instance_id.clone(), DiagSink::disabled());
+    let (release_b_tx, release_b_rx) = std::sync::mpsc::channel();
+    let peer_thread = std::thread::spawn(move || {
+        assert_eq!(rx_a.recv_timeout(SETTLE).unwrap(), Wakeup::Tick);
+        assert_eq!(rx_b.recv_timeout(SETTLE).unwrap(), Wakeup::Tick);
+        let push_a = peers_a.take_push().expect("dest_a push");
+        let push_b = peers_b.take_push().expect("dest_b push");
+        // dest_a paints immediately while dest_b keeps its FocusPush (and PushAck) parked.
+        push_a.finish(PushVerdict::Painted, Instant::now());
+        release_b_rx.recv_timeout(SETTLE).unwrap();
+        push_b.finish(PushVerdict::Expired, Instant::now());
+    });
+
+    let anchor_1 = rig.anchor();
+    let clicked_1 = Instant::now();
+    let first = rig.peers.arm(anchor_1.pane_id.clone(), clicked_1);
+    assert_eq!(first.dispatch(anchor_1, clicked_1, || None, || 1), Some(1));
+
+    // A second click queued behind click 1 on the serial focus worker must start well
+    // before click 1's REPORT_HORIZON (1 s) even though dest_b still holds PushAck open.
+    let second_started = Instant::now();
+    let elapsed_before_second = second_started.duration_since(clicked_1);
+    let anchor_2 = rig.anchor();
+    let second = rig.peers.arm(anchor_2.pane_id.clone(), second_started);
+    let second_request_ran = second.request(Instant::now).expect("click 2 request");
+
+    let _ = release_b_tx.send(());
+    peer_thread.join().unwrap();
+
+    assert!(
+        elapsed_before_second < Duration::from_millis(200)
+            && second_request_ran.duration_since(clicked_1) < Duration::from_millis(200),
+        "held PushAck stalled click 2 for {elapsed_before_second:?} (request at {:?}, horizon {REPORT_HORIZON:?})",
+        second_request_ran.duration_since(clicked_1),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && rig.records().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let rows = rig.records();
+    assert_eq!(
+        rows.len(),
+        1,
+        "detached trace collector must still emit PushHandshake"
+    );
+    assert_eq!(rows[0]["event"]["outcome"], "painted");
+    second.release();
 }
 
 #[test]

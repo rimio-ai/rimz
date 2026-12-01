@@ -21,10 +21,10 @@
 use crate::agents::AgentState;
 use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
 use crate::pane::PaneRef;
-use crate::sidebar::consumer::{RollupCursor, rollup_snapshot};
+use crate::sidebar::consumer::RollupCursor;
 use crate::sidebar::frame::{PaneFrame, assemble_frame};
 use crate::store::runtime::agent_is_runtime_visible;
-use crate::store::snapshot::{SidebarSnapshot, find_agent};
+use crate::store::snapshot::{SidebarSnapshot, build_audit_with_cursor, find_agent};
 use crate::utils::time::unix_now_ms;
 use crate::{ResolvedWorkspace, RuntimePaths, Store};
 
@@ -302,8 +302,9 @@ pub fn read_hosting(
 }
 
 /// [`read_hosting`] for a caller holding the room's identity without its resolved
-/// workspace: the sidebar host, which opens the room's existing store for one read.
-pub(crate) fn read_hosting_in(
+/// workspace. Always lists panes at `PaneReadConsistency::RequireAuthoritative`
+/// and folds against a single-pass Audit store rollup.
+fn read_hosting_in(
     workspace_id: &WorkspaceId,
     session: &str,
     store: &Store,
@@ -322,6 +323,94 @@ pub(crate) fn read_hosting_in(
             }
         }
     };
+    read_authoritative_hosting_with_cursor(
+        workspace_id,
+        session,
+        store,
+        mux,
+        notices,
+        &mut RollupCursor::new(),
+    )
+}
+
+/// Non-destructive card-focus vetting for sidebar user clicks, reusing the
+/// caller's warm [`RollupCursor`]. Returns `Ok(None)` when no stored agent
+/// answers to `(kind, agent_session)` (unheld), else `Ok(Some(hosting))`.
+///
+/// On Zellij, first folds a fresh `lanes/pane-topology.json` (repaired against
+/// live `/proc`, without waiting on a dump or querying the mux server)
+/// against a single-pass Audit store snapshot. When that check puts the holder in
+/// `clicked_pane`, finds no stored holder, or proves the holder ended or
+/// dead-owned, it returns immediately with zero mux forks. If topology is absent
+/// or stale, or if a runtime-visible holder would be refused (`Nowhere` or a
+/// different pane), it confirms once via `RequireAuthoritative` before refusing
+/// so plugin-floor lag cannot cause a false refusal from cached absence.
+pub(crate) fn read_card_focus_hosting_with_cursor(
+    workspace_id: &WorkspaceId,
+    session: &str,
+    store: &Store,
+    clicked_pane: &PaneId,
+    kind: &AgentKind,
+    agent_session: &AgentSessionId,
+    cursor: &mut RollupCursor,
+) -> Result<Option<Hosting>, HostingErr> {
+    let mux = clicked_pane.mux();
+    let runtime = store.runtime_paths();
+    if mux == MuxName::Zellij {
+        let diag =
+            crate::diag::DiagSink::for_workspace(workspace_id.clone(), session.to_owned(), None);
+        if let Some(frame) = super::panes::read_fresh_zellij_pane_frame(runtime, session, &diag) {
+            let snapshot =
+                build_audit_with_cursor(store.paths(), cursor).map_err(|source| HostingErr {
+                    notices: Vec::new(),
+                    source: source.into(),
+                })?;
+            let read = fold(mux, Vec::new(), snapshot, frame, runtime);
+            let answer = read.agent_hosting_of_session(kind, agent_session);
+            match (answer.holder, answer.hosting) {
+                (None, _) => return Ok(None),
+                (
+                    Some(_),
+                    Hosting::Pane {
+                        pane_id,
+                        session_name,
+                    },
+                ) if &pane_id == clicked_pane => {
+                    return Ok(Some(Hosting::Pane {
+                        pane_id,
+                        session_name,
+                    }));
+                }
+                (Some(holder), Hosting::Nowhere) if !agent_is_runtime_visible(holder) => {
+                    return Ok(Some(Hosting::Nowhere));
+                }
+                _ => {
+                    // Runtime-visible agent missing or elsewhere in cached topology:
+                    // confirm once against an authoritative listing before refusing.
+                }
+            }
+        }
+    }
+    let read = read_authoritative_hosting_with_cursor(
+        workspace_id,
+        session,
+        store,
+        mux,
+        Vec::new(),
+        cursor,
+    )?;
+    let answer = read.agent_hosting_of_session(kind, agent_session);
+    Ok(answer.holder.map(|_| answer.hosting))
+}
+
+fn read_authoritative_hosting_with_cursor(
+    workspace_id: &WorkspaceId,
+    session: &str,
+    store: &Store,
+    mux: MuxName,
+    notices: Vec<String>,
+    cursor: &mut RollupCursor,
+) -> Result<HostingRead, HostingErr> {
     let runtime = store.runtime_paths();
     let diag = crate::diag::DiagSink::for_workspace(workspace_id.clone(), session.to_owned(), None);
     let listed = absent_session_as_empty(
@@ -329,13 +418,7 @@ pub(crate) fn read_hosting_in(
         session,
     );
     let read = listed.and_then(|frame| {
-        let mut snapshot = rollup_snapshot(store.paths(), &mut RollupCursor::new())?;
-        // Destructive callers need ended and dead-owner rows' owner identity and
-        // recorded end when judging a stop; `fold` binds panes over the visible ones.
-        snapshot.agents = store
-            .runtime_projection(crate::RuntimeScope::Audit)?
-            .agents
-            .into();
+        let snapshot = build_audit_with_cursor(store.paths(), cursor)?;
         Ok((frame, snapshot))
     });
     match read {

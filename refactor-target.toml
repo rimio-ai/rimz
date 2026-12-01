@@ -3886,7 +3886,8 @@ path = "crates/rimz/src/mux"
 # MuxBackend::close_tab_of_pane closes a card's tab with its last working pane (Alt+x) or whole tab (Alt+X).
 # `PANE_ENV_KEYS` is the one mux pane env key list that `pane_env_key` and `check_run::drop_room_identity` share (+1).
 # `MuxBackend::cached_client_view` lets healthy Zellij rooms refresh presence from disk-cached clients without spawning `list-clients` (+1).
-surface-budget = 344
+# PaneTopologyCache::fresh_pane_listing and focus_anchor::request_user_action share fresh pushed Zellij topology with non-destructive card-focus vetting (+2).
+surface-budget = 346
 
 [[verdict]]
 kind = "item"
@@ -4077,7 +4078,8 @@ path = "crates/rimz/src/mux/zellij"
 # write_client_input and ClientInputWriteError retain input independently of topology election (+2).
 # The settings record shares typed option values and the client option projection (+2).
 # write_client_mode and ClientModeWriteError publish stamped modes outside topology election (+2).
-surface-budget = 66
+# PaneTopologyCache::fresh_pane_listing shares fresh pushed Zellij rosters with non-destructive card-focus vetting (+1).
+surface-budget = 67
 
 [[verdict]]
 kind = "item"
@@ -4523,8 +4525,7 @@ path = "crates/rimz/src/sidebar"
 # that row's pane (+2).
 # HostingRead::agent_hosting_of_session answers for a card's session: itself while no swap
 # replaced it, else its launch's holder (+1).
-# produce::hosting::read_hosting_in gives the sidebar host's card focus the read by the room's
-# identity, without a resolved workspace (+1).
+# produce::hosting::read_card_focus_hosting_with_cursor replaces read_hosting_in's slot to give the sidebar host's warm focus worker non-destructive card-focus vetting (+1).
 # refresh::read_provider_accounts and its refresh re-export let `accounts list` re-read the
 # record after its own usage refresh (+2).
 # HostingRead::closing_empties_tab answers the Alt+x tab close from the gating read.
@@ -5065,7 +5066,8 @@ path = "crates/rimz/src/store"
 # `store::workflow_run` stored step-fact types (`StepAgent`, `StepSeat`, `TimeoutAgentState`, `TimeoutAgent` + `from_agent`, `TimeoutChildKind`, `TimeoutChildStop`, `TimeoutChild`, `TimeoutSnapshot` + `not_registered`, `WatchLook`, `DroppedStep`), `STARTS`, `first_attempt`, `Record::step_attempts`, `is_seat_launch`, `Step` (+ `number`, `parent`), `display_calls`, and `steps` carry settled step facts, shared attempt/launch encodings, and the merged run-step view across the store/engine/CLI seam (+21).
 # `store::hibernate::{Stage, Stage::is_unload, Entry::stage}` distinguish swap-frozen, unloading, and unloaded entries (+3).
 # `store::hibernate::Entry::is_stripped_unload` reads an unload entry an older binary's rewrite stripped as withdrawn, for the producer, wakes, reconciliation, and the hold (+1).
-surface-budget = 688
+# snapshot::build_audit_with_cursor shares single-pass Audit snapshot assembly with hosting lookups and the warm focus worker (+1).
+surface-budget = 689
 
 [[verdict]]
 kind = "item"

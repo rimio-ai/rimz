@@ -755,3 +755,183 @@ fn a_pane_the_store_binds_resolves_its_agent_whatever_a_stale_view_drew() {
         Ok(Some("reopened".to_owned()))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn read_hosting_always_queries_authoritative_list_panes_and_skips_latest_and_double_delta_fold() {
+    use crate::agents::AgentLifecycleObservation;
+    use crate::agents::lifecycle::LifecycleSignal;
+    use crate::mux::zellij::pane_topology::{
+        PaneTopologyCache, PaneTopologyPane, TopologyClientView, TopologyClients, ZellijPaneId,
+    };
+    use crate::mux::zellij::tests::support::{command_count, pane_roster_shim, shim_log};
+    use crate::store::event::EventEnvelope;
+    use std::sync::atomic::Ordering;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project = temp.path().join("repo");
+    std::fs::create_dir_all(&project).unwrap();
+    let workspace_id = WorkspaceId::from_project_root(&project);
+    let mut state = crate::StatePaths::under(workspace_id.clone(), temp.path()).unwrap();
+    let mut runtime = RuntimePaths::under(workspace_id.clone(), temp.path()).unwrap();
+    state.ensure_dirs().unwrap();
+    runtime.ensure_dirs().unwrap();
+    runtime.bind_state_locks(&state);
+    state.bind_runtime_checkpoint(&runtime);
+
+    let session = "rimz-hosting-auth";
+    let record = crate::workspace::record::WorkspaceRecord {
+        layout: 2,
+        workspace_id: workspace_id.clone(),
+        project_root: project.clone(),
+        worktree_root: None,
+        session_name: session.to_owned(),
+        root_class: crate::workspace::RootClass::Repo,
+        rimz_bin: None,
+        rimz_build: None,
+        pins: Default::default(),
+        remote_control_off: Default::default(),
+        agent_shell: None,
+        terminal_path: None,
+        skipped: Vec::new(),
+        updated_at: Timestamp::now(),
+    };
+    std::fs::write(
+        &state.workspace_record,
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+
+    let mut obs = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("live-1")),
+        LifecycleSignal::Registered,
+    );
+    obs.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_2"));
+    obs.worktree_path = Some(project.to_string_lossy().into_owned());
+    let first_event = EventEnvelope::agent_lifecycle(
+        workspace_id.clone(),
+        session,
+        "claude",
+        "SessionStart",
+        &obs,
+    );
+    crate::store::event_log::append(&state.events_log, &first_event).unwrap();
+
+    // Plant a stale `latest.json` (extent offset 0) so `rollup_snapshot` would
+    // parse it and miss on the old two-pass path.
+    let stale_latest = SidebarSnapshot::build(workspace_id.clone(), Vec::new(), Timestamp::now());
+    std::fs::write(
+        state.latest_snapshot().unwrap(),
+        serde_json::to_vec(&stale_latest).unwrap(),
+    )
+    .unwrap();
+
+    // Plant a fresh non-withheld `pane-topology.json` hosting terminal_2.
+    let now_ms = unix_now_ms();
+    let topology = PaneTopologyCache {
+        session_name: session.to_owned(),
+        produced_at_ms: now_ms,
+        writer: None,
+        focused_pane: Some(1),
+        clients: Some(TopologyClients {
+            human_clients: Some(1),
+            viewed_panes: Some(vec![1]),
+            views: vec![TopologyClientView {
+                client_id: 1,
+                pane_id: ZellijPaneId::Terminal(1),
+            }],
+        }),
+        clients_withheld: false,
+        panes: vec![PaneTopologyPane {
+            id: 2,
+            is_plugin: false,
+            is_fullscreen: false,
+            is_held: false,
+            exited: false,
+            is_suppressed: false,
+            is_floating: false,
+            tab_position: 0,
+            tab_viewed: true,
+            stable_tab_id: Some(0),
+            tab_name: Some("tab-0".to_owned()),
+            pane_columns: Some(80),
+            pane_x: Some(20),
+            title: Some("claude".to_owned()),
+            pane_command: Some("claude".to_owned()),
+            pane_cwd: Some(project.to_string_lossy().into_owned()),
+            pane_pid: None,
+            terminal_command: Some("claude".to_owned()),
+        }],
+    };
+    std::fs::write(
+        runtime.lane_path("pane-topology.json"),
+        serde_json::to_vec(&topology).unwrap(),
+    )
+    .unwrap();
+
+    let panes_json = serde_json::json!([{
+        "id": 2,
+        "tab_id": 0,
+        "tab_position": 0,
+        "pane_command": "claude",
+        "pane_cwd": project.to_string_lossy(),
+    }])
+    .to_string();
+    let (shim_dir, shim) = pane_roster_shim(&panes_json);
+    #[expect(
+        unsafe_code,
+        reason = "nextest runs each test in its own process, so process env edits are isolated"
+    )]
+    unsafe {
+        std::env::set_var("RIMZ_ZELLIJ_BIN", &shim);
+    }
+
+    let store = Store::open_existing(state.clone(), runtime.clone()).expect("open existing store");
+    let workspace = ResolvedWorkspace {
+        workspace_id: workspace_id.clone(),
+        project_root: project.clone(),
+        cwd_project_root: Some(project.clone()),
+        root_class: crate::workspace::RootClass::Repo,
+        worktree_root: project,
+        worktree_branch: None,
+        session_name: session.to_owned(),
+        mux_hint: Some(MuxName::Zellij),
+    };
+    let log_len = std::fs::metadata(&state.events_log).unwrap().len();
+    let latest_before = crate::testkit::WORK_COUNTERS
+        .latest_bytes_parsed
+        .load(Ordering::Relaxed);
+    let read_before = crate::store::event_log::testkit::bytes_read_under(&state.events_log);
+
+    let hosting = read_hosting(&workspace, &store, Some(MuxName::Zellij)).expect("read_hosting");
+
+    let latest_delta = crate::testkit::WORK_COUNTERS
+        .latest_bytes_parsed
+        .load(Ordering::Relaxed)
+        - latest_before;
+    let read_delta =
+        crate::store::event_log::testkit::bytes_read_under(&state.events_log) - read_before;
+    let log = shim_log(&shim_dir);
+
+    assert_eq!(
+        command_count(&log, "list-panes"),
+        1,
+        "read_hosting must always invoke authoritative list-panes even with fresh topology; log:\n{log}"
+    );
+    let (kind, id) = key("claude", "live-1");
+    assert_eq!(
+        hosting.session_hosting(&kind, &id),
+        Hosting::Pane {
+            pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_2"),
+            session_name: session.to_owned(),
+        }
+    );
+    assert_eq!(
+        latest_delta, 0,
+        "read_hosting must assemble Audit snapshot directly without parsing latest.json"
+    );
+    assert!(
+        read_delta <= log_len,
+        "read_hosting must fold the event log at most once (read {read_delta} bytes for {log_len}-byte log)"
+    );
+}

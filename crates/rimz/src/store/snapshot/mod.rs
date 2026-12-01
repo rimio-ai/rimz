@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use crate::disk::atomic;
 use crate::store::event_log::EventLogErr;
 
+pub(crate) use assemble::build_audit_with_cursor;
 pub(super) use assemble::{build_from, build_from_rollup, rebuild};
 pub use assemble::{build_with_cursor, read_fresh_latest};
 pub(super) use fold::AgentRollup;
