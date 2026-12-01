@@ -15,9 +15,22 @@ use crate::mcp::{Answer, Failure};
 use crate::store::snapshot::SidebarSnapshot;
 
 /// How a shell's outcome reaches the agent that started it.
-const SHELL_REPORT: &str = "a message to you when the command exits; join waits for it";
+const SHELL_REPORT: &str = "a message to you when the command exits; keep working or end your turn";
+const SHELL_REPORT_ON_FAIL: &str =
+    "a message to you if the command fails (silent on success); keep working or end your turn";
+const SHELL_REPORT_ON_SUCCESS: &str =
+    "a message to you if the command succeeds (silent on failure); keep working or end your turn";
 /// How a watch's wake reaches the agent that armed it.
-const WATCH_REPORT: &str = "a message to you when the condition reads true";
+const WATCH_REPORT: &str =
+    "a message to you when the condition reads true; keep working or end your turn";
+
+fn shell_report(on: Option<On>) -> &'static str {
+    match on {
+        None => SHELL_REPORT,
+        Some(On::Fail) => SHELL_REPORT_ON_FAIL,
+        Some(On::Success) => SHELL_REPORT_ON_SUCCESS,
+    }
+}
 
 pub(super) fn shell(tools: &Tools, args: &Shell) -> Result<Answer, Failure> {
     let request = WaitRequest {
@@ -39,7 +52,7 @@ pub(super) fn shell(tools: &Tools, args: &Shell) -> Result<Answer, Failure> {
         args.cwd.as_deref(),
         request,
         TaskKind::Shell,
-        SHELL_REPORT,
+        shell_report(args.on),
     )
 }
 

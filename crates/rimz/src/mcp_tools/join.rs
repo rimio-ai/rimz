@@ -105,11 +105,28 @@ enum Interrupt {
     Queued,
 }
 
-fn refuse_ask() -> Failure {
-    Failure::new("cannot join an ask").with_hint(
+enum JoinErr {
+    Ask(Failure),
+    Other(Failure),
+}
+
+impl From<Failure> for JoinErr {
+    fn from(failure: Failure) -> Self {
+        Self::Other(failure)
+    }
+}
+
+impl From<anyhow::Error> for JoinErr {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Other(Failure::from(err))
+    }
+}
+
+fn refuse_ask() -> JoinErr {
+    JoinErr::Ask(Failure::new("cannot join an ask").with_hint(
         "end your turn to wait for the user's reply, which arrives as your next prompt; \
          use `stop` with this id to withdraw the ask",
-    )
+    ))
 }
 
 pub(super) fn join(
@@ -117,6 +134,17 @@ pub(super) fn join(
     args: &JoinArgs,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Answer, Failure> {
+    join_inner(tools, args, cancelled).map_err(|err| match err {
+        JoinErr::Ask(failure) => failure,
+        JoinErr::Other(failure) => failure.append_hint(crate::mcp::catalog::JOIN_WAIT_REMINDER),
+    })
+}
+
+fn join_inner(
+    tools: &Tools,
+    args: &JoinArgs,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Answer, JoinErr> {
     let (kind, name) = TaskKind::parse(&args.id)?;
     if kind == TaskKind::Ask {
         return Err(refuse_ask());
@@ -192,14 +220,15 @@ pub(super) fn join(
                 .map(|member| member.worktree_path.as_deref())
                 .collect();
             let Some(Some(checkout)) = checkouts.first().copied() else {
-                return Err(Failure::new(format!(
-                    "{id} has no checkout to read a board from"
-                )));
+                return Err(
+                    Failure::new(format!("{id} has no checkout to read a board from")).into(),
+                );
             };
             if checkouts.iter().any(|other| *other != Some(checkout)) {
                 return Err(Failure::new(format!(
                     "{id} has no single checkout to read a board from"
-                )));
+                ))
+                .into());
             }
             let worktree = crate::utils::path::normalize_path_lexical(Path::new(checkout));
             let mut targets = [TeamTarget::new(cohort.instance.clone(), worktree.clone())];

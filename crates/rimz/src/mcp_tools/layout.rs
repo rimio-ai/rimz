@@ -205,7 +205,8 @@ fn launch_worker(
 }
 
 /// How a `stay: false` agent's result reaches the caller.
-const WORKER_REPORT: &str = "an AGENT_REPORT message to you once its turn ends, then it closes";
+const WORKER_REPORT: &str = "an AGENT_REPORT message to you once its turn ends, then it closes; keep working or end your \
+     turn";
 const WORKER_NO_REPORT: &str = "no report comes (`report: false`); `join` on the id is the way to its \
                                 answer, and it closes once its turn ends";
 
@@ -502,7 +503,8 @@ fn report(kind: TaskKind, report_to: ReportTo, opened_peer: bool, timed: bool) -
              way to the answer"
         }
         (TaskKind::Team, ReportTo::Launcher, true) => {
-            "a TEAM_REPORT message to you each time the team's board reaches Done"
+            "a TEAM_REPORT message to you each time the team's board reaches Done; keep working \
+             or end your turn"
         }
         (TaskKind::Team, ReportTo::Nobody, true) => {
             "no report comes; `join` on the id is the way to the answer (pass `report: true` for \
@@ -518,7 +520,8 @@ fn report(kind: TaskKind, report_to: ReportTo, opened_peer: bool, timed: bool) -
              the way to its answers"
         }
         (_, ReportTo::Launcher, true) => {
-            "an AGENT_REPORT message to you once every reporting agent you launched has settled"
+            "an AGENT_REPORT message to you once every reporting agent you launched has settled; \
+             keep working or end your turn"
         }
         (_, ReportTo::Nobody, true) => {
             "no report comes; `join` on the id is the way to its answers (pass `report: true` \
@@ -558,16 +561,22 @@ mod tests {
     #[test]
     fn the_report_sentence_says_whether_a_report_comes() {
         let reporting_agent = report(TaskKind::Agent, ReportTo::Launcher, true, false);
-        assert!(
-            reporting_agent.contains("AGENT_REPORT")
-                && reporting_agent.contains("every reporting agent"),
-            "{reporting_agent}"
+        assert_eq!(
+            reporting_agent,
+            "an AGENT_REPORT message to you once every reporting agent you launched has settled; \
+             keep working or end your turn"
         );
-        assert!(report(TaskKind::Team, ReportTo::Launcher, true, false).contains("TEAM_REPORT"));
+        assert_eq!(
+            report(TaskKind::Team, ReportTo::Launcher, true, false),
+            "a TEAM_REPORT message to you each time the team's board reaches Done; keep working \
+             or end your turn"
+        );
         for kind in [TaskKind::Agent, TaskKind::Team] {
             let unreportable = report(kind, ReportTo::Launcher, false, false);
             assert!(
-                unreportable.contains("cannot report") && unreportable.contains("`join`"),
+                unreportable.contains("cannot report")
+                    && unreportable.contains("`join`")
+                    && !unreportable.contains("keep working or end your turn"),
                 "{unreportable}"
             );
             let default_off = report(kind, ReportTo::Nobody, true, true);
@@ -575,21 +584,25 @@ mod tests {
                 default_off.contains("no report comes")
                     && default_off.contains("`join`")
                     && default_off.contains("`report: true`")
-                    && !default_off.contains("sends one AGENT_REPORT"),
+                    && !default_off.contains("sends one AGENT_REPORT")
+                    && !default_off.contains("keep working or end your turn"),
                 "{default_off}"
             );
             let unreportable_off = report(kind, ReportTo::Nobody, false, true);
             assert!(
                 unreportable_off.contains("cannot report")
                     && !unreportable_off.contains("`report: true`")
-                    && !unreportable_off.contains("sends one AGENT_REPORT"),
+                    && !unreportable_off.contains("sends one AGENT_REPORT")
+                    && !unreportable_off.contains("keep working or end your turn"),
                 "{unreportable_off}"
             );
         }
         // The timeout's stop of a reporting agent whose provider cannot report still reports once.
         let timed = report(TaskKind::Agent, ReportTo::Launcher, false, true);
         assert!(
-            timed.contains("`join`") && timed.contains("its `timeout` sends one AGENT_REPORT"),
+            timed.contains("`join`")
+                && timed.contains("its `timeout` sends one AGENT_REPORT")
+                && !timed.contains("keep working or end your turn"),
             "{timed}"
         );
     }

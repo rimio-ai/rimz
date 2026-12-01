@@ -151,7 +151,7 @@ pub fn run_one_shot(input: &str) -> Result<String, String> {
             let tools = Tools::with_roots(req.start_dir, req.pinned_room);
             tools.run(call, &|| false)
         }
-        Err(err) => Answer::Failure(Failure::new(format!("invalid arguments: {err}"))),
+        Err(err) => Answer::Failure(tool.invalid_arguments(err)),
     };
     serde_json::to_string(&McpAnswerWire::from_answer(answer)).map_err(|err| err.to_string())
 }

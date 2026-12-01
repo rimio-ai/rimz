@@ -583,6 +583,14 @@ fn a_subagent_call_launches_a_child_of_the_caller_from_outside_the_room() {
     let id = format!("subagent:{name}");
     assert_eq!(answer["id"], json!(id), "{answer}");
     assert_eq!(answer["status"], json!("running"), "{answer}");
+    assert_eq!(
+        answer["report"],
+        json!(
+            "a SUBAGENT_REPORT message to you once every subagent you have running settles; keep \
+             working or end your turn"
+        ),
+        "{answer}"
+    );
     assert!(answer.get("warnings").is_none(), "{answer}");
     assert!(run.subagent, "{run:?}");
     assert_eq!(
@@ -1126,9 +1134,12 @@ fn an_agent_call_opens_a_peer_of_the_caller_from_outside_the_room() {
         json!({"profile": "worker", "prompt": "audit again", "name": "reporter", "report": true}),
     );
     assert!(!is_error, "{opted}");
-    assert!(
-        opted["report"].as_str().unwrap().contains("AGENT_REPORT")
-            && !opted["report"].as_str().unwrap().contains("no report"),
+    assert_eq!(
+        opted["report"],
+        json!(
+            "an AGENT_REPORT message to you once every reporting agent you launched has settled; \
+             keep working or end your turn"
+        ),
         "{opted}"
     );
     let opted_peer = room
@@ -1180,7 +1191,10 @@ fn an_agent_call_for_one_task_records_its_deadline() {
     assert_eq!(answer["status"], json!("running"), "{answer}");
     assert_eq!(
         answer["report"],
-        json!("an AGENT_REPORT message to you once its turn ends, then it closes"),
+        json!(
+            "an AGENT_REPORT message to you once its turn ends, then it closes; keep working or \
+             end your turn"
+        ),
         "{answer}"
     );
     assert_eq!(answer["id"], json!("agent:tasker"), "{answer}");
@@ -1387,7 +1401,10 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
     assert!(!is_error, "{opted}");
     assert_eq!(
         opted["report"],
-        json!("a TEAM_REPORT message to you each time the team's board reaches Done"),
+        json!(
+            "a TEAM_REPORT message to you each time the team's board reaches Done; keep working \
+             or end your turn"
+        ),
         "{opted}"
     );
     let opted_run = rimz::harness::run::open_team_run_for(
@@ -2758,7 +2775,8 @@ fn a_call_as_an_agent_resolves_its_home_room_and_caller() {
             "id": id,
             "status": "running",
             "stop": format!("stop({{id: \"{id}\"}})"),
-            "report": "a message to you when the condition reads true",
+            "report": "a message to you when the condition reads true; keep working or end your \
+                       turn",
         })
     );
     let (added, is_error) = server.answer(
@@ -3162,14 +3180,11 @@ fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), vec!["subagent:helper"], "{listed}");
 
+    let ask_hint = "end your turn to wait for the user's reply, which arrives as your next prompt; \
+                    use `stop` with this id to withdraw the ask";
     let (join_err, is_error) = server.answer(3, "join", json!({"id": armed_id}));
     assert!(is_error, "{join_err}");
-    assert!(
-        join_err["hint"]
-            .as_str()
-            .is_some_and(|hint| hint.contains("next prompt")),
-        "{join_err}"
-    );
+    assert_eq!(join_err["hint"], json!(ask_hint), "{join_err}");
 
     let (stopped, is_error) = server.answer(4, "stop", json!({"id": armed_id}));
     assert!(!is_error, "{stopped}");
@@ -3298,12 +3313,7 @@ fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
             json!("cannot join an ask"),
             "{ask_ref}: {join_err}"
         );
-        assert!(
-            join_err["hint"]
-                .as_str()
-                .is_some_and(|hint| hint.contains("next prompt")),
-            "{ask_ref}: {join_err}"
-        );
+        assert_eq!(join_err["hint"], json!(ask_hint), "{ask_ref}: {join_err}");
     }
 
     // Malformed ask id: refused without leaking the internal `ask_` token format, nothing
@@ -4897,7 +4907,8 @@ fn tasks_join_and_stop_act_on_a_wait_by_its_id() {
         failure,
         json!({
             "error": "no subagent named `nobody`",
-            "hint": "`tasks` lists what you started, by id",
+            "hint": "`tasks` lists what you started, by id; reporting starts message you when they \
+                     finish, so you can keep working or end your turn instead of calling `join`",
         })
     );
 }
@@ -5904,18 +5915,29 @@ fn stop_answers_an_ended_child_as_a_value_and_refuses_another_agents() {
     let (listed, is_error) = server.answer(3, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert!(!task_ids(&listed).contains(&"agent:far-peer"), "{listed}");
-    for (seq, tool) in [(4, "stop"), (5, "join")] {
-        let (failure, is_error) = server.answer(seq, tool, json!({"id": "agent:far-peer"}));
-        assert!(is_error, "{failure}");
-        assert_eq!(
-            failure,
-            json!({
-                "error": "agent:far-peer was started by another agent",
-                "hint": "stop and join act on what you started, or what an agent you started \
-                         started; `tasks` lists it",
-            })
-        );
-    }
+    let refused_hint = "stop and join act on what you started, or what an agent you started \
+                        started; `tasks` lists it";
+    let (stop_failure, is_error) = server.answer(4, "stop", json!({"id": "agent:far-peer"}));
+    assert!(is_error, "{stop_failure}");
+    assert_eq!(
+        stop_failure,
+        json!({
+            "error": "agent:far-peer was started by another agent",
+            "hint": refused_hint,
+        })
+    );
+    let (join_failure, is_error) = server.answer(5, "join", json!({"id": "agent:far-peer"}));
+    assert!(is_error, "{join_failure}");
+    assert_eq!(
+        join_failure,
+        json!({
+            "error": "agent:far-peer was started by another agent",
+            "hint": format!(
+                "{refused_hint}; reporting starts message you when they finish, so you can keep \
+                 working or end your turn instead of calling `join`"
+            ),
+        })
+    );
 }
 
 /// `message` parks a message for a live agent as `rimz message` does, its record marked for a
@@ -6123,7 +6145,7 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
             "status": "running",
             "stop": format!("stop({{id: \"{id}\"}})"),
             "report": "a WORKFLOW_REPORT message to you at your next turn boundary after the \
-                       run ends",
+                       run ends; keep working or end your turn",
         })
     );
     let (record, _) = run_record(&env, &run);
@@ -9998,4 +10020,161 @@ fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
         .expect("shared child row");
     assert_eq!(shared_child.profile.as_deref(), Some("helper"));
     assert_eq!(shared_child.kind.as_str(), "qwen");
+}
+
+/// `join` parse and runtime failures carry the wait-instead reminder (appended to any fix hint),
+/// while `join` on `ask:*` keeps its exact ask hint and `stop` stays free of the join reminder.
+#[test]
+fn join_parse_and_runtime_errors_carry_wait_reminders() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+
+    let reminder = "reporting starts message you when they finish, so you can keep working or end \
+                    your turn instead of calling `join`";
+    let parse_hint = format!("pass `id` from `tasks` to block on one item; {reminder}");
+    let bad_id_hint = "an id is a kind (subagent, agent, team, workflow, schedule, shell, watch, \
+                       or ask), a colon, and a name, as `tasks` or `ask` gives it; end a task or \
+                       subagent your provider started with your provider's own tool";
+    let ask_hint = "end your turn to wait for the user's reply, which arrives as your next prompt; \
+                    use `stop` with this id to withdraw the ask";
+
+    // Parse errors: `join` missing `id` and unknown field carry the parse hint; `stop` without `id`
+    // carries no hint.
+    let (missing_id, is_error) = server.answer(1, "join", json!({}));
+    assert!(is_error, "{missing_id}");
+    let (unknown_field, is_error) =
+        server.answer(2, "join", json!({"id": "subagent:x", "extra": true}));
+    assert!(is_error, "{unknown_field}");
+    let (stop_missing_id, is_error) = server.answer(3, "stop", json!({}));
+    assert!(is_error, "{stop_missing_id}");
+
+    // Runtime errors: invalid `timeout` (no prior fix hint), bad id format (`TaskKind::parse` fix
+    // hint), `stop` on bad id format (no join reminder), and `join` on `ask:*` (ask hint only).
+    let (bad_timeout, is_error) = server.answer(
+        4,
+        "join",
+        json!({"id": "subagent:nobody", "timeout": "soon"}),
+    );
+    assert!(is_error, "{bad_timeout}");
+    let (join_bad_id, is_error) = server.answer(5, "join", json!({"id": "toolu_01ABC"}));
+    assert!(is_error, "{join_bad_id}");
+    let (stop_bad_id, is_error) = server.answer(6, "stop", json!({"id": "toolu_01ABC"}));
+    assert!(is_error, "{stop_bad_id}");
+    let (join_ask, is_error) = server.answer(7, "join", json!({"id": "ask:0123abcd"}));
+    assert!(is_error, "{join_ask}");
+
+    fn row<'a>(
+        label: &'static str,
+        reply: &'a Value,
+    ) -> (&'static str, Option<&'a str>, Option<&'a str>) {
+        (
+            label,
+            reply["error"].as_str(),
+            reply.get("hint").and_then(Value::as_str),
+        )
+    }
+    let actual = vec![
+        row("join missing id", &missing_id),
+        row("join unknown field", &unknown_field),
+        row("stop missing id", &stop_missing_id),
+        row("join bad timeout", &bad_timeout),
+        row("join bad id", &join_bad_id),
+        row("stop bad id", &stop_bad_id),
+        row("join ask", &join_ask),
+    ];
+    let join_bad_id_hint = format!("{bad_id_hint}; {reminder}");
+    let expected = vec![
+        (
+            "join missing id",
+            Some("invalid arguments: missing field `id`"),
+            Some(parse_hint.as_str()),
+        ),
+        (
+            "join unknown field",
+            Some("invalid arguments: unknown field `extra`, expected `id` or `timeout`"),
+            Some(parse_hint.as_str()),
+        ),
+        (
+            "stop missing id",
+            Some("invalid arguments: missing field `id`"),
+            None,
+        ),
+        (
+            "join bad timeout",
+            Some("invalid timeout `soon`: unknown duration unit `soon`; use s/m/h/d"),
+            Some(reminder),
+        ),
+        (
+            "join bad id",
+            Some("`toolu_01ABC` is no RimZ task or ask id"),
+            Some(join_bad_id_hint.as_str()),
+        ),
+        (
+            "stop bad id",
+            Some("`toolu_01ABC` is no RimZ task or ask id"),
+            Some(bad_id_hint),
+        ),
+        ("join ask", Some("cannot join an ask"), Some(ask_hint)),
+    ];
+    assert_eq!(actual, expected);
+    server.close();
+}
+
+/// `shell` start answers reflect `on` filtering, persist the matching `on` polarity on the armed
+/// row, and cue keeping working or ending the turn.
+#[test]
+fn shell_start_report_reflects_on_filter() {
+    use rimz::config::CheckOn;
+
+    let cases = [
+        (
+            "default",
+            json!({"command": "exec sleep 300"}),
+            CheckOn::Any,
+            "a message to you when the command exits; keep working or end your turn",
+        ),
+        (
+            "on fail",
+            json!({"command": "exec sleep 300", "on": "fail"}),
+            CheckOn::Fail,
+            "a message to you if the command fails (silent on success); keep working or end your turn",
+        ),
+        (
+            "on success",
+            json!({"command": "exec sleep 300", "on": "success"}),
+            CheckOn::Success,
+            "a message to you if the command succeeds (silent on failure); keep working or end your turn",
+        ),
+    ];
+    let mut actual = Vec::new();
+    for (label, args, _, _) in &cases {
+        let env = Env::new();
+        env.record(&env.project_root);
+        crate::common::wait::register_calling_agent(&env);
+        let mut server = serve_as_agent(&env);
+        server.initialize();
+
+        let (start, is_error) = server.answer(1, "shell", args.clone());
+        assert!(!is_error, "{label}: {start}");
+        let id = start["id"].as_str().expect("shell id").to_owned();
+        let name = id.strip_prefix("shell:").expect("shell id prefix");
+        let stored_on = crate::common::wait::wait_instances(&env)
+            .0
+            .remove(name)
+            .unwrap_or_else(|| panic!("{label}: missing armed row `{name}`"))
+            .on;
+        let report = start["report"].as_str().expect("shell report").to_owned();
+        let (stopped, stop_err) = server.answer(2, "stop", json!({"id": id}));
+        assert!(!stop_err, "{label} stop: {stopped}");
+        server.close();
+        actual.push((*label, stored_on, report));
+    }
+    let expected: Vec<(&str, Option<CheckOn>, String)> = cases
+        .iter()
+        .map(|(label, _, expected_on, report)| (*label, Some(*expected_on), (*report).to_owned()))
+        .collect();
+    assert_eq!(actual, expected);
 }

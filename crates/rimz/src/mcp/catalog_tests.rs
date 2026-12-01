@@ -504,6 +504,7 @@ fn argument_text_len_counts_nested_descriptions() {
             })
         },
         output: None,
+        parse_error_hint: None,
         parse: |arguments| parse::<GuideArgs>(arguments).map(Call::Guide),
     };
     assert_eq!(nested.argument_text_len(), 27);
@@ -1267,4 +1268,44 @@ fn subagent_args_refuses_model_inherit() {
         .expect_err("MCP subagent tool must refuse model: inherit");
     let message = err.to_string();
     assert!(message.contains("not a launch model"), "{message}");
+}
+
+#[test]
+fn only_join_carries_a_parse_error_hint() {
+    let actual: Vec<(&str, Option<&str>)> = TOOLS
+        .iter()
+        .map(|tool| (tool.name, tool.parse_error_hint))
+        .collect();
+    let expected: Vec<(&str, Option<&str>)> = TOOLS
+        .iter()
+        .map(|tool| {
+            let hint = (tool.name == "join").then_some(JOIN_PARSE_HINT);
+            (tool.name, hint)
+        })
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        JOIN_PARSE_HINT,
+        format!("pass `id` from `tasks` to block on one item; {JOIN_WAIT_REMINDER}")
+    );
+
+    let join_err = tool("join")
+        .call(json!({}))
+        .expect_err("join missing id must fail");
+    assert_eq!(
+        tool("join").invalid_arguments(join_err).into_value(),
+        json!({
+            "error": "invalid arguments: missing field `id`",
+            "hint": JOIN_PARSE_HINT,
+        })
+    );
+    let stop_err = tool("stop")
+        .call(json!({}))
+        .expect_err("stop missing id must fail");
+    assert_eq!(
+        tool("stop").invalid_arguments(stop_err).into_value(),
+        json!({
+            "error": "invalid arguments: missing field `id`",
+        })
+    );
 }

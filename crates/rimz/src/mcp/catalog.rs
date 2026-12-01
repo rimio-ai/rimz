@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use super::Failure;
 use super::wording::Wording;
 use crate::harness::block::{
     Agent, Block, Booked, Caller, On, Schedule, ScheduleOverlap, ScheduleTool, ScheduleTrigger,
@@ -21,6 +22,24 @@ use crate::harness::block::{
 /// The name a provider registers RimZ's server under; Claude spells a tool
 /// `mcp__rimz__<tool>`.
 pub const SERVER_NAME: &str = "rimz";
+
+macro_rules! with_join_wait_reminder {
+    ($prefix:literal) => {
+        concat!(
+            $prefix,
+            "reporting starts message you when they finish, so you can keep working or end \
+             your turn instead of calling `join`"
+        )
+    };
+}
+
+/// Wait-instead reminder attached to `join` errors so callers learn reporting starts wake them
+/// without calling `join`.
+pub(crate) const JOIN_WAIT_REMINDER: &str = with_join_wait_reminder!("");
+
+/// Parse-error hint for `join` argument failures (e.g. missing `id`).
+const JOIN_PARSE_HINT: &str =
+    with_join_wait_reminder!("pass `id` from `tasks` to block on one item; ");
 
 /// One group of tools `--only` names; a profile's lists name those of [`Self::LISTED`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -217,6 +236,8 @@ pub struct Tool {
     schema: fn() -> Value,
     /// The schema of a data answer; `None` for a tool that answers text.
     output: Option<fn() -> Value>,
+    /// Hint attached when `Tool::call` rejects invalid arguments, when the tool has one.
+    parse_error_hint: Option<&'static str>,
     parse: fn(Value) -> Result<Call, serde_json::Error>,
 }
 
@@ -276,6 +297,16 @@ impl Tool {
         (self.parse)(arguments)
     }
 
+    /// The failure [`Self::call`] maps an invalid-arguments `err` to, carrying
+    /// any tool-specific parse hint.
+    pub fn invalid_arguments(&self, err: serde_json::Error) -> Failure {
+        let failure = Failure::new(format!("invalid arguments: {err}"));
+        match self.parse_error_hint {
+            Some(hint) => failure.with_hint(hint),
+            None => failure,
+        }
+    }
+
     /// Every `rimz ...` command the tool stands for, without flags or values,
     /// so an agent may do through the tool only what it may run unasked: a
     /// tool of no group declares its commands, `guide`, which the server
@@ -312,6 +343,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &LspVerb::ALL,
         schema: mcp_schema::<LspArgs>,
         output: None,
+        parse_error_hint: None,
         parse: |arguments| parse::<LspArgs>(arguments).map(Call::Lsp),
     },
     Tool {
@@ -324,6 +356,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<ShellArgs>,
         output: Some(start_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<ShellArgs>(arguments).map(|args| Call::Shell(args.into())),
     },
     Tool {
@@ -336,6 +369,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<WatchArgs>,
         output: Some(start_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<WatchArgs>(arguments).map(|args| Call::Watch(args.into())),
     },
     Tool {
@@ -348,6 +382,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<SubagentArgs>,
         output: Some(start_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<SubagentArgs>(arguments).map(Call::Subagent),
     },
     Tool {
@@ -360,6 +395,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<AgentArgs>,
         output: Some(start_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<AgentArgs>(arguments).map(|args| Call::Agent(args.into())),
     },
     Tool {
@@ -372,6 +408,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<TeamArgs>,
         output: Some(start_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<TeamArgs>(arguments).map(|args| Call::Team(args.into())),
     },
     Tool {
@@ -384,6 +421,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<WorkflowArgs>,
         output: Some(start_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<WorkflowArgs>(arguments).map(Call::Workflow),
     },
     Tool {
@@ -396,6 +434,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<ScheduleArgs>,
         output: Some(start_schema),
+        parse_error_hint: None,
         parse: parse_schedule,
     },
     Tool {
@@ -408,6 +447,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<MessageArgs>,
         output: Some(message_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<MessageArgs>(arguments).map(Call::Message),
     },
     Tool {
@@ -420,6 +460,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<AskArgs>,
         output: Some(ask_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<AskArgs>(arguments).map(Call::Ask),
     },
     Tool {
@@ -432,6 +473,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<TasksArgs>,
         output: Some(tasks_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<TasksArgs>(arguments).map(Call::Tasks),
     },
     Tool {
@@ -449,6 +491,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<JoinArgs>,
         output: Some(join_schema),
+        parse_error_hint: Some(JOIN_PARSE_HINT),
         parse: |arguments| parse::<JoinArgs>(arguments).map(Call::Join),
     },
     Tool {
@@ -469,6 +512,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<StopArgs>,
         output: Some(stop_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<StopArgs>(arguments).map(Call::Stop),
     },
     Tool {
@@ -481,6 +525,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<SelfStopArgs>,
         output: Some(self_stop_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<SelfStopArgs>(arguments).map(Call::SelfStop),
     },
     Tool {
@@ -493,6 +538,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<SelfCompactArgs>,
         output: Some(self_compact_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<SelfCompactArgs>(arguments).map(Call::SelfCompact),
     },
     Tool {
@@ -505,6 +551,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<SelfMoltArgs>,
         output: Some(self_molt_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<SelfMoltArgs>(arguments).map(Call::SelfMolt),
     },
     Tool {
@@ -517,6 +564,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<NotesArgs>,
         output: Some(notes_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<NotesArgs>(arguments).map(Call::Notes),
     },
     Tool {
@@ -529,6 +577,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<BlackboardFlipArgs>,
         output: Some(blackboard_flip_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<BlackboardFlipArgs>(arguments).map(Call::BlackboardFlip),
     },
     Tool {
@@ -541,6 +590,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<BlackboardRecordArgs>,
         output: None,
+        parse_error_hint: None,
         parse: |arguments| parse::<BlackboardRecordArgs>(arguments).map(Call::BlackboardRecord),
     },
     Tool {
@@ -553,6 +603,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<SubmitArgs>,
         output: Some(submit_schema),
+        parse_error_hint: None,
         parse: |arguments| parse::<SubmitArgs>(arguments).map(Call::Submit),
     },
     Tool {
@@ -565,6 +616,7 @@ pub static TOOLS: [Tool; 21] = [
         verbs: &[],
         schema: mcp_schema::<GuideArgs>,
         output: None,
+        parse_error_hint: None,
         parse: |arguments| parse::<GuideArgs>(arguments).map(Call::Guide),
     },
 ];

@@ -15,7 +15,7 @@ use crate::worktree::WorktreeErr;
 
 /// How a run's result reaches the agent that started it.
 const REPORT: &str = "a WORKFLOW_REPORT message to you at your next turn boundary after the run \
-                      ends";
+                      ends; keep working or end your turn";
 const DETACHED_REPORT: &str = "no message when the run ends; `join` waits on it";
 
 /// Start the installed workflow `args` names in the caller's room, owned by the caller.
