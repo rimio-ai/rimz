@@ -222,8 +222,6 @@ pub(crate) fn start(args: StartArgs, globals: &GlobalFlags) -> Result<()> {
                 .with_context(|| format!("resolving workspace at {}", args.path.display()));
         }
     };
-    let paths = rimz::StatePaths::for_project_root(&workspace.project_root)?;
-    rimz::harness::hibernate::reconcile_at(&paths, &workspace.workspace_id)?;
     // The first plain start asks for the multiplexer ahead of room admission,
     // since the answer decides which backend admits the birth.
     let mux_answer = ask_first_start_mux(&workspace.session_name, globals, posture)?;
@@ -776,6 +774,8 @@ fn birth_managed_room(
 ) -> Result<()> {
     let was_live = preflight_health.is_some();
     let rebirth = if was_live {
+        let paths = rimz::StatePaths::for_workspace(context.workspace_id().clone())?;
+        rimz::harness::hibernate::reconcile_at(&paths, context.workspace_id())?;
         tracing::debug!(workspace = %context.workspace_id(), "rebirth: session already live, inspection skipped");
         NormalRebirth::Live
     } else {
@@ -789,7 +789,7 @@ fn birth_managed_room(
                 }
                 let disposition = prompt_disposition(&preview, resume_prompt)?;
                 tracing::debug!(workspace = %context.workspace_id(), candidates = preview.candidate_count(), panes = preview.pane_count(), ?disposition, "rebirth: inspected");
-                preflight_recovery(&plan, disposition, context.workspace_id())?;
+                preflight_recovery(&plan, disposition)?;
                 NormalRebirth::Selected {
                     plan: Box::new(plan),
                     disposition,
@@ -870,13 +870,10 @@ fn recover_parked_agents(context: &RoomContext, no_resume: bool, attended: bool)
 fn preflight_recovery(
     plan: &rimz::harness::rebirth::RebirthPlan,
     disposition: RebirthDisposition,
-    workspace_id: &rimz::WorkspaceId,
 ) -> Result<()> {
     if !disposition.recovers() {
         return Ok(());
     }
-    let paths = rimz::StatePaths::for_workspace(workspace_id.clone())?;
-    rimz::harness::hibernate::reconcile_at(&paths, workspace_id)?;
     for root in plan.checkout_roots() {
         if let Err(error) = crate::cli::launch_interaction::admit_lsp(root, &machine_config()) {
             tracing::warn!(%error, "language-server admission skipped; recovering without it");

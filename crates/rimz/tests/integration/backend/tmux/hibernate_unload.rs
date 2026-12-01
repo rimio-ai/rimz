@@ -1405,6 +1405,168 @@ fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_time
 }
 
 #[test]
+fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        read_inbox: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+
+    // Unload the resting agent in the live tmux room.
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("manual unload before mux crash");
+    let state_paths = fx.env.state_path_for(&fx.env.project_root);
+    let before_entries = rimz::store::hibernate::read(&state_paths);
+    assert_eq!(before_entries.len(), 1);
+    let before_entry = before_entries[0].clone();
+    assert_eq!(before_entry.stage(), Stage::Unloaded);
+    assert_eq!(before_entry.pane_id, fx.agent_pane);
+    let starts_before = std::fs::read_to_string(&fx.starts_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(starts_before, 1);
+
+    // Record live roster (as the sidebar does) plus a stale UnloadWakePending marker
+    // on the old pane so rebirth must clear it.
+    let runtime_paths = fx.env.runtime_paths();
+    rimz::store::live_roster::publish(
+        &state_paths.live_roster,
+        std::collections::BTreeSet::from([(
+            AgentKind::new_unchecked("claude"),
+            rimz::ids::AgentSessionId::from(fx.session_id.as_str()),
+        )]),
+    )
+    .expect("publish live roster");
+    rimz::harness::hibernate::record_unload_wake_pending(
+        &runtime_paths,
+        &fx.agent_pane,
+        &AgentKind::new_unchecked("claude"),
+        &rimz::ids::AgentSessionId::from(fx.session_id.as_str()),
+        Some(fx.wrapper_pid),
+        rimz::proc::process_start_token(fx.wrapper_pid),
+    );
+
+    // Simulate a mux crash: kill the tmux server and wait for the old wrapper to exit.
+    fx.server.tmux(&["kill-server"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rimz::proc::process_is_live(fx.wrapper_pid, before_entry.wrapper_start.as_deref()) {
+        assert!(
+            Instant::now() < deadline,
+            "old unloaded wrapper pid {} did not exit after tmux kill-server",
+            fx.wrapper_pid
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    // Non-deliberate mux death must leave the unloaded entry intact and the row unended.
+    let after_crash_entries = rimz::store::hibernate::read(&state_paths);
+    assert_eq!(
+        after_crash_entries.len(),
+        1,
+        "mux crash must not withdraw the standing unloaded entry: {after_crash_entries:?}"
+    );
+    assert_eq!(after_crash_entries[0].stage(), Stage::Unloaded);
+
+    // Rebirth the room unattended (`rimz --mux tmux start --no-attach`).
+    let mut start_cmd = fx.rimz();
+    start_cmd
+        .current_dir(&fx.env.project_root)
+        .stdin(std::process::Stdio::null())
+        .args(["--mux", "tmux", "start", "--no-attach"]);
+    start_cmd.assert_success_within_timeout("rebirth room after mux crash");
+
+    // Wait for the reborn --hold-unloaded wrapper to attach ownership and re-point the entry.
+    let store = fx.env.store();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let reborn_entry = loop {
+        let entries = rimz::store::hibernate::read(&state_paths);
+        if let Some(entry) = entries.into_iter().find(|e| {
+            e.agent_id.as_str() == fx.session_id
+                && e.stage() == Stage::Unloaded
+                && e.wrapper_pid.is_some_and(|pid| {
+                    pid != fx.wrapper_pid
+                        && rimz::proc::process_is_live(pid, e.wrapper_start.as_deref())
+                })
+        }) {
+            let snap = store.snapshot_cached().unwrap();
+            let attached = snap.agents.iter().any(|a| {
+                a.agent_id.as_str() == fx.session_id
+                    && a.ended_at.is_none()
+                    && a.pane.as_ref().is_some_and(|p| p.pane_id == entry.pane_id)
+            });
+            if attached {
+                break entry;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "reborn unloaded wrapper never attached and re-pointed entry; entries={:?}",
+            rimz::store::hibernate::read(&state_paths)
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+
+    // No provider process should have started during rebirth.
+    let starts_after_rebirth = std::fs::read_to_string(&fx.starts_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(
+        starts_after_rebirth, 1,
+        "rebirth must keep the unloaded agent in the hold without starting a provider"
+    );
+    assert_eq!(reborn_entry.frozen_at, before_entry.frozen_at);
+    assert_eq!(reborn_entry.unloaded_at, before_entry.unloaded_at);
+    assert_eq!(reborn_entry.reclaimed_bytes, before_entry.reclaimed_bytes);
+
+    // Sending a message wakes the reborn unloaded agent in its new pane and delivers once.
+    let token = "rebirth-wake-payload-42";
+    fx.rimz()
+        .args(["--mux", "tmux", "message", &fx.handle, token])
+        .assert_success_within_timeout("message to reborn unloaded agent");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let inbox = std::fs::read_to_string(&fx.inbox_log).unwrap_or_default();
+        if inbox.contains(token) {
+            assert_eq!(
+                inbox.matches(token).count(),
+                1,
+                "message must be delivered once: {inbox:?}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "reborn unloaded agent did not wake and receive `{token}`; starts={:?}",
+            std::fs::read_to_string(&fx.starts_log).unwrap_or_default()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let starts_after_wake = std::fs::read_to_string(&fx.starts_log).unwrap_or_default();
+    assert!(
+        starts_after_wake.contains(&format!("--resume {}", fx.session_id)),
+        "woken reborn agent must resume by exact session ID: {starts_after_wake}"
+    );
+    assert!(
+        rimz::store::hibernate::read(&state_paths).is_empty(),
+        "waking the reborn unloaded agent must withdraw its hibernation entry"
+    );
+}
+
+#[test]
 fn unload_refuses_pi_launched_with_cli_no_session_flag_and_leaves_provider_running() {
     let Some(fx) = spawn_unload_fixture(ShimOptions {
         kind: Some("pi"),

@@ -690,10 +690,74 @@ pub fn reconcile_at(
     reconcile_in(paths, workspace_id, Path::new("/sys/fs/cgroup"))
 }
 
+/// Reconcile hibernation state while shielding dead-wrapper `Stage::Unloaded` entries whose
+/// agents are about to re-enter `--hold-unloaded` during rebirth. Every other dead or stranded
+/// entry (unrecovered unloaded, `Stage::Unloading`, dead `Stage::Swap`) is withdrawn.
+pub(in crate::harness) fn reconcile_keeping_unloaded_at(
+    paths: &crate::StatePaths,
+    workspace_id: &WorkspaceId,
+    keep_unloaded: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
+) -> Result<ReconcileReport, HibernateErr> {
+    reconcile_in_keeping(
+        paths,
+        workspace_id,
+        Path::new("/sys/fs/cgroup"),
+        keep_unloaded,
+    )
+}
+
+/// Withdraw dead-wrapper `Stage::Unloaded` entries for `targets` (used when a rebirth tab fails
+/// to open so unconfirmed agents do not retain a stale lifecycle hook fence).
+pub(in crate::harness) fn withdraw_dead_unloaded_at(
+    paths: &crate::StatePaths,
+    targets: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
+) -> Result<usize, HibernateErr> {
+    use crate::store::hibernate::Stage;
+
+    if targets.is_empty() || !paths.hibernation.exists() {
+        return Ok(0);
+    }
+    let _guard = crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock"))
+        .map_err(StoreErr::from)?;
+    let mut withdrawn = 0;
+    for entry in crate::store::hibernate::read(paths) {
+        if entry.stage() != Stage::Unloaded
+            || !targets.contains(&(entry.kind.clone(), entry.agent_id.clone()))
+        {
+            continue;
+        }
+        let live = entry
+            .wrapper_pid
+            .is_some_and(|pid| crate::proc::process_is_live(pid, entry.wrapper_start.as_deref()));
+        if !live {
+            withdrawn += usize::from(crate::store::hibernate::withdraw(
+                paths,
+                &entry.kind,
+                &entry.agent_id,
+            )?);
+        }
+    }
+    Ok(withdrawn)
+}
+
 fn reconcile_in(
     paths: &crate::StatePaths,
     workspace_id: &WorkspaceId,
     root: &Path,
+) -> Result<ReconcileReport, HibernateErr> {
+    reconcile_in_keeping(
+        paths,
+        workspace_id,
+        root,
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+fn reconcile_in_keeping(
+    paths: &crate::StatePaths,
+    workspace_id: &WorkspaceId,
+    root: &Path,
+    keep_unloaded: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
 ) -> Result<ReconcileReport, HibernateErr> {
     use crate::store::hibernate::Stage;
 
@@ -713,7 +777,7 @@ fn reconcile_in(
                 let live = entry.wrapper_pid.is_some_and(|pid| {
                     crate::proc::process_is_live(pid, entry.wrapper_start.as_deref())
                 });
-                if !live {
+                if !live && !keep_unloaded.contains(&(entry.kind.clone(), entry.agent_id.clone())) {
                     report.withdrawn += usize::from(crate::store::hibernate::withdraw(
                         paths,
                         &entry.kind,
@@ -722,13 +786,18 @@ fn reconcile_in(
                 }
             }
             Stage::Unloading => {
-                // Reconcile holds hibernate.lock, so any Unloading entry still present
-                // was stranded by a crashed transaction.
-                report.withdrawn += usize::from(crate::store::hibernate::withdraw(
-                    paths,
-                    &entry.kind,
-                    &entry.agent_id,
-                )?);
+                // Keep an Unloading entry whose wrapper is still live and finishing
+                // its drain; withdraw only entries whose wrapper is dead or unknown.
+                let live = entry.wrapper_pid.is_some_and(|pid| {
+                    crate::proc::process_is_live(pid, entry.wrapper_start.as_deref())
+                });
+                if !live {
+                    report.withdrawn += usize::from(crate::store::hibernate::withdraw(
+                        paths,
+                        &entry.kind,
+                        &entry.agent_id,
+                    )?);
+                }
             }
             Stage::Swap => {
                 if !cfg!(target_os = "linux") {
