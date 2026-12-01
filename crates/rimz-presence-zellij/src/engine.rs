@@ -360,6 +360,7 @@ struct FocusSync {
     active_tab: Option<usize>,
     generation: u64,
     mode: FocusMode,
+    action_focus_due_at: Option<u64>,
     in_flight: Option<InFlightClientQuery>,
     queued: Option<ClientQueryPurpose>,
     stale_replies: u32,
@@ -377,15 +378,21 @@ impl FocusSync {
         self.request_general_observation();
     }
 
+    fn request_action_observation(&mut self, now: u64) {
+        self.action_focus_due_at = Some(now.saturating_add(policy::ACTION_FOCUS_SETTLE_MS));
+    }
+
     fn request_general_observation(&mut self) {
+        self.action_focus_due_at = None;
         self.queue(ClientQueryPurpose::General);
     }
 
-    fn accept_tab_update(&mut self, active: Option<usize>, now: u64) {
+    fn accept_tab_update(&mut self, active: Option<usize>, tab_focus_changed: bool, now: u64) {
         let previous_active = self.active_tab;
         self.active_tab = active;
         match (previous_active, active) {
             (Some(previous), Some(next)) if previous != next => {
+                self.action_focus_due_at = None;
                 self.generation = self.generation.wrapping_add(1);
                 let pending = PendingSwitch {
                     generation: self.generation,
@@ -394,11 +401,12 @@ impl FocusSync {
                 };
                 self.mode = FocusMode::Switching(pending);
             }
-            (_, None) => {
+            (Some(_), None) => {
                 self.mode = FocusMode::Stable;
                 self.request_general_observation();
             }
             (None, Some(_)) => self.request_general_observation(),
+            _ if tab_focus_changed => self.request_general_observation(),
             _ => {}
         }
     }
@@ -450,6 +458,10 @@ impl FocusSync {
                 self.queue(purpose);
             }
         }
+        if self.action_focus_due_at.is_some_and(|due_at| now >= due_at) {
+            self.action_focus_due_at = None;
+            self.queue(ClientQueryPurpose::General);
+        }
         if self.in_flight.is_some() || !query_allowed {
             return None;
         }
@@ -477,6 +489,7 @@ impl FocusSync {
                 }
                 FocusMode::Switching(_) => None,
             },
+            self.action_focus_due_at,
             self.in_flight.map(|query| query.deadline),
         ]
         .into_iter()
@@ -573,6 +586,8 @@ pub struct Engine {
     policy: PokePolicy,
     room: RoomState,
     last_raw_stable_hash: Option<u64>,
+    last_pane_focus_signature: Option<u64>,
+    last_tab_focus_signature: Option<u64>,
     tab_names: BTreeMap<usize, String>,
     viewed_tabs: BTreeSet<u64>,
     focus: FocusSync,
@@ -599,6 +614,8 @@ impl Engine {
             policy: PokePolicy::new(now),
             room: RoomState::default(),
             last_raw_stable_hash: None,
+            last_pane_focus_signature: None,
+            last_tab_focus_signature: None,
             tab_names: BTreeMap::new(),
             viewed_tabs: BTreeSet::new(),
             focus: FocusSync::default(),
@@ -683,6 +700,7 @@ impl Engine {
     pub fn on_pane_manifest(
         &mut self,
         raw_hash: u64,
+        focus_signature: u64,
         project: impl FnOnce(&BTreeMap<usize, String>) -> BTreeMap<usize, Vec<PaneFields>>,
         now: u64,
         host: &impl Host,
@@ -692,10 +710,14 @@ impl Engine {
         // us: Zellij sends no PermissionRequestResult when the grant comes from
         // the permission cache, so this path is load-bearing.
         self.mark_granted(now, host, &mut effects);
-        // PaneUpdate is Zellij's only prompt signal for some view-local focus
-        // changes. The raw focus bit is deliberately absent from the topology
-        // hash; refresh attached-client truth even when the roster is stable.
-        self.focus.request_general_observation();
+        let focus_changed = self.last_pane_focus_signature != Some(focus_signature);
+        self.last_pane_focus_signature = Some(focus_signature);
+        if focus_changed {
+            // PaneUpdate carries view-local focus changes while keeping focus
+            // fields out of the topology hash; refresh attached-client truth
+            // on the baseline manifest and whenever that focus projection moves.
+            self.focus.request_general_observation();
+        }
         let stable_unchanged =
             self.last_raw_stable_hash == Some(raw_hash) && self.room.has_manifest();
         self.last_raw_stable_hash = Some(raw_hash);
@@ -727,12 +749,14 @@ impl Engine {
         self.finish_update(now, host, effects)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn on_tab_update(
         &mut self,
         active: Option<usize>,
         tab_names: BTreeMap<usize, String>,
         tab_ids: &BTreeMap<usize, u64>,
         other_viewed_tabs: &BTreeSet<u64>,
+        tab_focus_signature: u64,
         now: u64,
         host: &impl Host,
     ) -> Vec<Effect> {
@@ -762,7 +786,11 @@ impl Engine {
         if identity_changed || self.viewed_tabs != prior_viewed {
             self.signal_change(now);
         }
-        self.focus.accept_tab_update(active, now);
+        let tab_focus_changed = self
+            .last_tab_focus_signature
+            .is_some_and(|prior| prior != tab_focus_signature);
+        self.last_tab_focus_signature = Some(tab_focus_signature);
+        self.focus.accept_tab_update(active, tab_focus_changed, now);
         self.finish_update(now, host, effects)
     }
 
@@ -839,21 +867,42 @@ impl Engine {
         client_id: u16,
         cli_client_id: Option<u16>,
         buttonless_motion: bool,
+        focus_action: bool,
         now: u64,
         _host: &impl Host,
     ) -> Vec<Effect> {
-        if !self.granted
-            || self.config.client_id != Some(client_id)
-            || cli_client_id.is_some()
-            || buttonless_motion
-        {
+        if !self.granted {
             return Vec::new();
         }
-        self.pending_input_ms = Some(now);
+        let hover_focus = buttonless_motion && self.focus_follows_mouse();
+        let track_focus = focus_action || hover_focus;
+        let track_input = self.config.client_id == Some(client_id)
+            && cli_client_id.is_none()
+            && !buttonless_motion;
+        if !track_focus && !track_input {
+            return Vec::new();
+        }
+        if track_focus {
+            if self.muted {
+                self.focus.request_general_observation();
+            } else {
+                self.focus.request_action_observation(now);
+            }
+        }
+        if track_input {
+            self.pending_input_ms = Some(now);
+        }
         let mut effects = Vec::new();
         self.publish_due_input(now, &mut effects);
         self.rearm(now, &mut effects);
         effects
+    }
+
+    fn focus_follows_mouse(&self) -> bool {
+        self.config
+            .session_options
+            .iter()
+            .any(|(key, value)| key == "focus_follows_mouse" && value == "true")
     }
 
     fn input_deadline(&self) -> Option<u64> {

@@ -65,6 +65,148 @@ fn raw_stable_hash_ignores_titles_but_tracks_stable_fields() {
 }
 
 #[test]
+fn pane_focus_signature_is_order_independent_and_tracks_focus_and_layer_fields() {
+    let pane_a = RawPaneFocusFields {
+        tab_position: 0,
+        is_plugin: false,
+        id: 1,
+        is_focused: true,
+        is_floating: false,
+        is_suppressed: false,
+    };
+    let pane_b = RawPaneFocusFields {
+        tab_position: 1,
+        is_plugin: false,
+        id: 2,
+        is_focused: false,
+        is_floating: false,
+        is_suppressed: false,
+    };
+    let base = pane_focus_signature([pane_a, pane_b]);
+    assert_eq!(
+        base,
+        pane_focus_signature([pane_b, pane_a]),
+        "pane focus signature must not depend on manifest iteration order",
+    );
+
+    let variants = [
+        (
+            "focus",
+            RawPaneFocusFields {
+                is_focused: false,
+                ..pane_a
+            },
+        ),
+        (
+            "floating",
+            RawPaneFocusFields {
+                is_floating: true,
+                ..pane_a
+            },
+        ),
+        (
+            "suppressed",
+            RawPaneFocusFields {
+                is_suppressed: true,
+                ..pane_a
+            },
+        ),
+        (
+            "tab",
+            RawPaneFocusFields {
+                tab_position: 2,
+                ..pane_a
+            },
+        ),
+        (
+            "plugin_kind",
+            RawPaneFocusFields {
+                is_plugin: true,
+                ..pane_a
+            },
+        ),
+        ("id", RawPaneFocusFields { id: 9, ..pane_a }),
+    ];
+    let changed: Vec<_> = variants
+        .iter()
+        .map(|(name, variant)| (*name, pane_focus_signature([*variant, pane_b]) != base))
+        .collect();
+    assert_eq!(
+        changed,
+        variants
+            .iter()
+            .map(|(name, _)| (*name, true))
+            .collect::<Vec<_>>(),
+    );
+}
+
+#[test]
+fn tab_focus_signature_is_order_independent_and_tracks_floating_and_other_clients() {
+    let tab_0 = RawTabFocusFields {
+        tab_id: 10,
+        are_floating_panes_visible: false,
+        other_focused_clients: vec![3, 1],
+    };
+    let tab_1 = RawTabFocusFields {
+        tab_id: 11,
+        are_floating_panes_visible: false,
+        other_focused_clients: vec![],
+    };
+    let base = tab_focus_signature([tab_0.clone(), tab_1.clone()]);
+    let reordered = tab_focus_signature([
+        tab_1.clone(),
+        RawTabFocusFields {
+            other_focused_clients: vec![1, 3],
+            ..tab_0.clone()
+        },
+    ]);
+    assert_eq!(
+        base, reordered,
+        "tab focus signature must ignore tab and client list ordering",
+    );
+
+    let variants = [
+        (
+            "floating_visible",
+            RawTabFocusFields {
+                are_floating_panes_visible: true,
+                ..tab_0.clone()
+            },
+        ),
+        (
+            "other_clients",
+            RawTabFocusFields {
+                other_focused_clients: vec![1, 2],
+                ..tab_0.clone()
+            },
+        ),
+        (
+            "tab_id",
+            RawTabFocusFields {
+                tab_id: 99,
+                ..tab_0.clone()
+            },
+        ),
+    ];
+    let changed: Vec<_> = variants
+        .iter()
+        .map(|(name, variant)| {
+            (
+                *name,
+                tab_focus_signature([variant.clone(), tab_1.clone()]) != base,
+            )
+        })
+        .collect();
+    assert_eq!(
+        changed,
+        variants
+            .iter()
+            .map(|(name, _)| (*name, true))
+            .collect::<Vec<_>>(),
+    );
+}
+
+#[test]
 fn published_topology_payload_carries_clients_without_focus_verdict() {
     let manifest = vec![pane(1), pane(2)];
     let clients = ClientSample {

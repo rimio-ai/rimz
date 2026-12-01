@@ -132,7 +132,7 @@ fn input_filters_clients_cli_and_hover_and_publishes_the_leading_edge() {
         (17, None, false),
     ]
     .map(|(client, cli, hover)| {
-        reasons(&engine.on_user_action(client, cli, hover, 100, &host))
+        reasons(&engine.on_user_action(client, cli, hover, false, 100, &host))
             .iter()
             .map(|s| (*s).to_owned())
             .collect::<Vec<_>>()
@@ -147,10 +147,10 @@ fn input_burst_publishes_one_trailing_wake_with_the_latest_action_time() {
     let host = FakeHost::default();
     let mut engine = Engine::new(0, config());
     grant(&mut engine, 0, &host);
-    let first = engine.on_user_action(17, None, false, 100, &host);
+    let first = engine.on_user_action(17, None, false, false, 100, &host);
     let mut observations = vec![reasons(&first).contains(&"input")];
     for now in [200, 400, 900] {
-        let effects = engine.on_user_action(17, None, false, now, &host);
+        let effects = engine.on_user_action(17, None, false, false, now, &host);
         observations.push(reasons(&effects).contains(&"input"));
     }
     observations.push(reasons(&engine.on_timer(1_099, &host)).contains(&"input"));
@@ -166,14 +166,16 @@ fn input_burst_publishes_one_trailing_wake_with_the_latest_action_time() {
     assert_eq!(arg_after(argv, "--client-id"), Some("17"));
     assert!(arg_after(argv, "--topology").is_none());
     assert!(!reasons(&engine.on_timer(2_100, &host)).contains(&"input"));
-    assert!(reasons(&engine.on_user_action(17, None, false, 2_101, &host)).contains(&"input"));
+    assert!(
+        reasons(&engine.on_user_action(17, None, false, false, 2_101, &host)).contains(&"input")
+    );
 }
 
 #[test]
 fn input_is_independent_of_topology_writer_muting_and_is_not_rebroadcast() {
     let host = FakeHost::default();
     let mut engine = Engine::new(0, config());
-    assert!(!reasons(&engine.on_user_action(17, None, false, 0, &host)).contains(&"input"));
+    assert!(!reasons(&engine.on_user_action(17, None, false, false, 0, &host)).contains(&"input"));
     grant(&mut engine, 1, &host);
     for now in 2..5 {
         engine.on_run_command_result(
@@ -185,8 +187,8 @@ fn input_is_independent_of_topology_writer_muting_and_is_not_rebroadcast() {
         );
     }
     assert!(engine.muted);
-    let first = engine.on_user_action(17, None, false, 10, &host);
-    let next = engine.on_user_action(17, None, false, 20, &host);
+    let first = engine.on_user_action(17, None, false, false, 10, &host);
+    let next = engine.on_user_action(17, None, false, false, 20, &host);
     let trailing = engine.on_timer(1_010, &host);
     assert_eq!(
         [
@@ -631,7 +633,13 @@ fn guard_blocks_move_left_when_sidebar_or_focused_rectangle_is_unknown() {
             },
         ],
     )]);
-    let _ = engine.on_pane_manifest(raw_hash(&refilled), |_| refilled, 150, &host);
+    let _ = engine.on_pane_manifest(
+        raw_hash(&refilled),
+        focus_sig(&refilled),
+        |_| refilled,
+        150,
+        &host,
+    );
     assert_eq!(
         engine.on_guard_pipe(Some("MovePane Left"), Some(ProjectedPaneId::Terminal(3))),
         vec![Effect::MovePane(wire::Direction::Left)],
@@ -766,6 +774,7 @@ fn tab_update_publishes_stable_identity_after_the_pane_manifest() {
         BTreeMap::from([(0, "main".to_owned())]),
         &BTreeMap::from([(0, 42)]),
         &BTreeSet::new(),
+        0,
         200,
         &host,
     );
@@ -846,6 +855,26 @@ fn raw_hash(tabs: &BTreeMap<usize, Vec<PaneFields>>) -> u64 {
     }))
 }
 
+fn focus_sig_with_focused(
+    tabs: &BTreeMap<usize, Vec<PaneFields>>,
+    focused: impl Fn(usize, &PaneFields) -> bool,
+) -> u64 {
+    policy::pane_focus_signature(tabs.iter().flat_map(|(tab, panes)| {
+        panes.iter().map(|pane| policy::RawPaneFocusFields {
+            tab_position: *tab as u64,
+            is_plugin: pane.is_plugin,
+            id: pane.id,
+            is_focused: focused(*tab, pane),
+            is_floating: pane.is_floating,
+            is_suppressed: pane.is_suppressed,
+        })
+    }))
+}
+
+fn focus_sig(tabs: &BTreeMap<usize, Vec<PaneFields>>) -> u64 {
+    focus_sig_with_focused(tabs, |_, _| false)
+}
+
 fn grant(engine: &mut Engine, now: u64, host: &FakeHost) {
     let _ = engine.on_permission_granted(now, host);
 }
@@ -857,7 +886,8 @@ fn seed_manifest(
     host: &FakeHost,
 ) {
     let hash = raw_hash(&manifest);
-    let _ = engine.on_pane_manifest(hash, |_| manifest, now, host);
+    let focus = focus_sig(&manifest);
+    let _ = engine.on_pane_manifest(hash, focus, |_| manifest, now, host);
 }
 
 fn run_commands(effects: &[Effect]) -> Vec<&Vec<String>> {
@@ -914,8 +944,15 @@ fn viewed_tabs_publish_and_stick_across_manifest_updates() {
         &host,
     );
     let ids = BTreeMap::from([(0, 0), (1, 1)]);
-    let effects =
-        engine.on_tab_update(Some(0), BTreeMap::new(), &ids, &BTreeSet::new(), 200, &host);
+    let effects = engine.on_tab_update(
+        Some(0),
+        BTreeMap::new(),
+        &ids,
+        &BTreeSet::new(),
+        0,
+        200,
+        &host,
+    );
     assert_eq!(viewed_panes(&effects), vec![1, 2]);
 
     // The unchanged raw manifest must not swallow the latch's publication.
@@ -928,8 +965,15 @@ fn viewed_tabs_publish_and_stick_across_manifest_updates() {
         210,
         &host,
     );
-    let effects =
-        engine.on_tab_update(Some(1), BTreeMap::new(), &ids, &BTreeSet::new(), 400, &host);
+    let effects = engine.on_tab_update(
+        Some(1),
+        BTreeMap::new(),
+        &ids,
+        &BTreeSet::new(),
+        0,
+        400,
+        &host,
+    );
     assert_eq!(viewed_panes(&effects), vec![1, 2, 3]);
 
     seed_manifest(
@@ -957,6 +1001,7 @@ fn other_clients_view_tabs_without_an_active_tab() {
         BTreeMap::new(),
         &BTreeMap::from([(0, 0)]),
         &BTreeSet::from([0]),
+        0,
         200,
         &host,
     );
@@ -973,6 +1018,7 @@ fn zero_clients_clear_viewed_tabs_and_a_positive_count_does_not_restore_them() {
         BTreeMap::new(),
         &BTreeMap::from([(0, 0)]),
         &BTreeSet::new(),
+        0,
         200,
         &host,
     );
@@ -997,25 +1043,43 @@ fn viewed_tabs_are_pruned_by_stable_id_not_position() {
     let mut engine = Engine::new(0, config());
     seed_manifest(&mut engine, tabs(vec![pane(1)]), 20, &host);
     let ids = BTreeMap::from([(0, 42)]);
-    let viewed = engine.on_tab_update(Some(0), BTreeMap::new(), &ids, &BTreeSet::new(), 200, &host);
+    let viewed = engine.on_tab_update(
+        Some(0),
+        BTreeMap::new(),
+        &ids,
+        &BTreeSet::new(),
+        0,
+        200,
+        &host,
+    );
     assert_eq!(viewed_panes(&viewed), vec![1]);
     let _ = engine.on_tab_update(
         None,
         BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         400,
         &host,
     );
-    let _ = engine.on_tab_update(None, BTreeMap::new(), &ids, &BTreeSet::new(), 600, &host);
+    let _ = engine.on_tab_update(None, BTreeMap::new(), &ids, &BTreeSet::new(), 0, 600, &host);
     assert!(viewed_panes(&engine.on_dump_topology_pipe(610, &host)).is_empty());
 
-    let _ = engine.on_tab_update(Some(0), BTreeMap::new(), &ids, &BTreeSet::new(), 800, &host);
+    let _ = engine.on_tab_update(
+        Some(0),
+        BTreeMap::new(),
+        &ids,
+        &BTreeSet::new(),
+        0,
+        800,
+        &host,
+    );
     let _ = engine.on_tab_update(
         None,
         BTreeMap::new(),
         &BTreeMap::from([(1, 42)]),
         &BTreeSet::new(),
+        0,
         1000,
         &host,
     );
@@ -1043,13 +1107,22 @@ fn unchanged_tab_update_does_not_publish_again() {
     let mut engine = Engine::new(0, config());
     seed_manifest(&mut engine, tabs(vec![pane(1)]), 20, &host);
     let ids = BTreeMap::from([(0, 0)]);
-    let _ = engine.on_tab_update(Some(0), BTreeMap::new(), &ids, &BTreeSet::new(), 200, &host);
+    let _ = engine.on_tab_update(
+        Some(0),
+        BTreeMap::new(),
+        &ids,
+        &BTreeSet::new(),
+        0,
+        200,
+        &host,
+    );
     let _ = engine.on_timer(450, &host);
     let effects = engine.on_tab_update(
         Some(0),
         BTreeMap::new(),
         &ids,
         &BTreeSet::new(),
+        0,
         1000,
         &host,
     );
@@ -1131,7 +1204,13 @@ fn pregrant_unknown_patch_is_retained_until_the_manifest_arrives() {
     assert_eq!(reasons(&effects), vec!["panes-changed"]);
 
     let manifest = tabs(vec![pane(1)]);
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 30, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        30,
+        &host,
+    );
     assert!(run_commands(&effects).is_empty());
     let effects = engine.on_dump_topology_pipe(40, &host);
     let topology = topology_json(run_commands(&effects)[0]);
@@ -1149,7 +1228,13 @@ fn cached_grant_on_first_manifest_hides_and_first_manifest_is_baseline() {
     let mut engine = Engine::new(0, config());
     let manifest = tabs(vec![pane(1), pane(2), plugin_pane(9)]);
 
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest.clone(), 10, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest.clone(),
+        10,
+        &host,
+    );
 
     assert_eq!(
         effects.iter().filter(|e| **e == Effect::HideSelf).count(),
@@ -1166,12 +1251,12 @@ fn visible_own_pane_is_hidden_even_on_the_stable_manifest_fast_path() {
     grant(&mut engine, 1, &host);
     let manifest = tabs(vec![pane(1), plugin_pane(9)]);
     let hash = raw_hash(&manifest);
-    let effects = engine.on_pane_manifest(hash, |_| manifest, 10, &host);
+    let effects = engine.on_pane_manifest(hash, 0, |_| manifest, 10, &host);
     assert_eq!(
         effects.iter().filter(|e| **e == Effect::HideSelf).count(),
         1
     );
-    let effects = engine.on_pane_manifest(hash, |_| panic!("stable projection"), 20, &host);
+    let effects = engine.on_pane_manifest(hash, 0, |_| panic!("stable projection"), 20, &host);
     assert_eq!(
         effects.iter().filter(|e| **e == Effect::HideSelf).count(),
         1
@@ -1208,7 +1293,13 @@ fn deferred_own_pane_is_hidden_only_after_it_materializes() {
         ),
     ] {
         let manifest = tabs(panes);
-        let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, now, &host);
+        let effects = engine.on_pane_manifest(
+            raw_hash(&manifest),
+            focus_sig(&manifest),
+            |_| manifest,
+            now,
+            &host,
+        );
         assert_eq!(
             effects.iter().filter(|e| **e == Effect::HideSelf).count(),
             hides,
@@ -1247,6 +1338,7 @@ fn manifest_hides_only_the_unsuppressed_own_plugin_in_any_tab() {
             BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeSet::new(),
+            0,
             2,
             &host,
         );
@@ -1261,7 +1353,13 @@ fn manifest_hides_only_the_unsuppressed_own_plugin_in_any_tab() {
                 }],
             ),
         ]);
-        let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 10, &host);
+        let effects = engine.on_pane_manifest(
+            raw_hash(&manifest),
+            focus_sig(&manifest),
+            |_| manifest,
+            10,
+            &host,
+        );
         assert_eq!(
             effects.iter().filter(|e| **e == Effect::HideSelf).count(),
             hides
@@ -1285,6 +1383,7 @@ fn pregrant_events_and_tab_grant_evidence_do_not_hide() {
         BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         4,
         &host,
     );
@@ -1311,7 +1410,13 @@ fn first_manifest_after_explicit_grant_is_baseline() {
     grant(&mut engine, 10, &host);
     let manifest = tabs(vec![pane(1), pane(2)]);
 
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest.clone(), 20, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest.clone(),
+        20,
+        &host,
+    );
 
     assert!(run_commands(&effects).is_empty());
 }
@@ -1329,6 +1434,7 @@ fn stable_manifest_skips_lazy_projection() {
 
     let effects = engine.on_pane_manifest(
         raw_hash(&renamed),
+        focus_sig(&renamed),
         |_| panic!("stable manifest must not project"),
         30,
         &host,
@@ -1345,7 +1451,13 @@ fn manifest_adding_two_card_panes_emits_one_changed_snapshot() {
     seed_manifest(&mut engine, tabs(vec![pane(1)]), 20, &host);
     let manifest = tabs(vec![pane(1), pane(2), pane(3)]);
 
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest.clone(), 30, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest.clone(),
+        30,
+        &host,
+    );
 
     assert_eq!(reasons(&effects), vec!["panes-changed"]);
 }
@@ -1487,7 +1599,7 @@ fn closing_a_pane_clears_survivor_rectangles_in_that_tab_and_next_manifest_refil
 
         // Even when the next manifest hashes identically to the pre-close one
         // (same-shaped reuse), it must still refill every rectangle.
-        let _ = engine.on_pane_manifest(before_hash, |_| before.clone(), 520, &host);
+        let _ = engine.on_pane_manifest(before_hash, 0, |_| before.clone(), 520, &host);
         let effects = engine.on_timer(500 + POKE_FLOOR_MS, &host);
         assert_eq!(reasons(&effects), vec!["panes-changed"], "{kind} refill");
         let topology = topology_json(run_commands(&effects)[0]);
@@ -1547,7 +1659,7 @@ fn closing_a_manifestless_pane_clears_every_tabs_rectangles_and_same_hash_manife
         "closing a pane with no known tab must clear every tab's rectangles: {topology}",
     );
 
-    let _ = engine.on_pane_manifest(manifest_hash, |_| manifest.clone(), 520, &host);
+    let _ = engine.on_pane_manifest(manifest_hash, 0, |_| manifest.clone(), 520, &host);
     let effects = engine.on_timer(500 + POKE_FLOOR_MS, &host);
     assert_eq!(reasons(&effects), vec!["panes-changed"]);
     let topology = topology_json(run_commands(&effects)[0]);
@@ -1650,7 +1762,13 @@ fn muted_copy_reduces_events_without_publishing_or_querying() {
     let _ = engine.on_retire_pipe(Some(r#"{"plugin_id":9,"loaded_at_ms":10}"#));
     let manifest = tabs(vec![pane(1), pane(2)]);
     let updates = [
-        engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 20, &host),
+        engine.on_pane_manifest(
+            raw_hash(&manifest),
+            focus_sig(&manifest),
+            |_| manifest,
+            20,
+            &host,
+        ),
         engine.on_session_update(Some(2), 30, &host),
         engine.on_command_changed(
             ProjectedPaneId::Terminal(2),
@@ -1742,9 +1860,21 @@ fn manifest_probes_each_pane_pid_once_including_failures() {
     let mut engine = Engine::new(0, config());
     grant(&mut engine, 10, &host);
     let initial = tabs(vec![pane(1)]);
-    let _ = engine.on_pane_manifest(raw_hash(&initial), |_| initial, 20, &host);
+    let _ = engine.on_pane_manifest(
+        raw_hash(&initial),
+        focus_sig(&initial),
+        |_| initial,
+        20,
+        &host,
+    );
     let manifest = tabs(vec![pane(1), pane(2)]);
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest.clone(), 200, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest.clone(),
+        200,
+        &host,
+    );
 
     assert_eq!(*host.pid_calls.borrow(), vec![1, 2]);
     assert_eq!(reasons(&effects), vec!["panes-changed"]);
@@ -1753,7 +1883,13 @@ fn manifest_probes_each_pane_pid_once_including_failures() {
     assert!(topology["panes"][1].get("pane_pid").is_none());
 
     let changed = tabs(vec![pane(1), pane(2)]);
-    let _ = engine.on_pane_manifest(raw_hash(&changed), |_| changed, 300, &host);
+    let _ = engine.on_pane_manifest(
+        raw_hash(&changed),
+        focus_sig(&changed),
+        |_| changed,
+        300,
+        &host,
+    );
     assert_eq!(
         *host.pid_calls.borrow(),
         vec![1, 2],
@@ -1893,7 +2029,13 @@ fn closing_a_pane_prunes_enrichment_and_allows_a_new_lifetime_probe() {
     );
 
     let _ = engine.on_pane_closed(ProjectedPaneId::Terminal(1), 50, &host);
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 200, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        200,
+        &host,
+    );
 
     assert_eq!(*host.pid_calls.borrow(), vec![1, 1]);
     let topology = topology_json(run_commands(&effects)[0]);
@@ -1960,6 +2102,7 @@ fn seed_switch_room(engine: &mut Engine, host: &FakeHost) -> BTreeMap<usize, Str
         names.clone(),
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         20,
         host,
     );
@@ -1978,18 +2121,50 @@ fn seed_switch_room(engine: &mut Engine, host: &FakeHost) -> BTreeMap<usize, Str
 }
 
 #[test]
-fn stable_pane_update_refreshes_clients_without_republishing_topology() {
+fn unchanged_pane_update_skips_projection_and_client_query() {
     let host = FakeHost::default();
     let mut engine = Engine::new(0, config());
     grant(&mut engine, 10, &host);
-    let manifest = tabs(vec![pane(1)]);
-    seed_manifest(&mut engine, manifest.clone(), 20, &host);
+    let manifest = tabs(vec![pane(1), pane(2)]);
+    let focus = focus_sig_with_focused(&manifest, |_, p| p.id == 1);
+    let _ = engine.on_pane_manifest(raw_hash(&manifest), focus, |_| manifest.clone(), 20, &host);
     let _ = engine.on_list_clients(Vec::new(), 30, &host);
     let _ = engine.on_list_clients(Vec::new(), 40, &host);
 
     let effects = engine.on_pane_manifest(
         raw_hash(&manifest),
-        |_| panic!("stable PaneUpdate must not project topology"),
+        focus,
+        |_| panic!("unchanged PaneUpdate must not project topology"),
+        50,
+        &host,
+    );
+
+    assert!(!effects.contains(&Effect::ListClients), "{effects:?}");
+    assert!(run_commands(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn focus_only_pane_update_refreshes_clients_without_republishing_topology() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 10, &host);
+    let manifest = tabs(vec![pane(1), pane(2)]);
+    let initial_focus = focus_sig_with_focused(&manifest, |_, p| p.id == 1);
+    let shifted_focus = focus_sig_with_focused(&manifest, |_, p| p.id == 2);
+    let _ = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        initial_focus,
+        |_| manifest.clone(),
+        20,
+        &host,
+    );
+    let _ = engine.on_list_clients(Vec::new(), 30, &host);
+    let _ = engine.on_list_clients(Vec::new(), 40, &host);
+
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        shifted_focus,
+        |_| panic!("focus-only PaneUpdate must not project topology"),
         50,
         &host,
     );
@@ -1999,9 +2174,414 @@ fn stable_pane_update_refreshes_clients_without_republishing_topology() {
             .iter()
             .filter(|effect| **effect == Effect::ListClients)
             .count(),
-        1
+        1,
+        "{effects:?}"
     );
-    assert!(run_commands(&effects).is_empty());
+    assert!(run_commands(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn tab_update_refreshes_clients_on_floating_or_other_client_change_when_active_is_unchanged() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 10, &host);
+    let names = BTreeMap::from([(0, "tab-0".to_owned()), (1, "tab-1".to_owned())]);
+    let ids = BTreeMap::from([(0, 10), (1, 11)]);
+    let tab_sig = |floating: bool, other: Vec<u16>| {
+        policy::tab_focus_signature([
+            policy::RawTabFocusFields {
+                tab_id: 10,
+                are_floating_panes_visible: floating,
+                other_focused_clients: other,
+            },
+            policy::RawTabFocusFields {
+                tab_id: 11,
+                are_floating_panes_visible: false,
+                other_focused_clients: Vec::new(),
+            },
+        ])
+    };
+    let base_sig = tab_sig(false, vec![2]);
+    let _ = engine.on_tab_update(
+        Some(0),
+        names.clone(),
+        &ids,
+        &BTreeSet::from([10]),
+        base_sig,
+        20,
+        &host,
+    );
+    let _ = engine.on_list_clients(Vec::new(), 30, &host);
+    let _ = engine.on_list_clients(Vec::new(), 40, &host);
+
+    // Identical TabUpdate (e.g. CLI RemoveClient broadcast) queues no ListClients.
+    let same = engine.on_tab_update(
+        Some(0),
+        names.clone(),
+        &ids,
+        &BTreeSet::from([10]),
+        base_sig,
+        50,
+        &host,
+    );
+    assert!(!same.contains(&Effect::ListClients), "{same:?}");
+
+    // Toggling floating layer visibility while active tab stays Some(0) queues ListClients.
+    let floating_sig = tab_sig(true, vec![2]);
+    let floating = engine.on_tab_update(
+        Some(0),
+        names.clone(),
+        &ids,
+        &BTreeSet::from([10]),
+        floating_sig,
+        60,
+        &host,
+    );
+    assert!(floating.contains(&Effect::ListClients), "{floating:?}");
+    let _ = engine.on_list_clients(Vec::new(), 70, &host);
+
+    // Another client leaving the tab while active tab stays Some(0) queues ListClients.
+    let other_moved_sig = tab_sig(true, Vec::new());
+    let other_moved = engine.on_tab_update(
+        Some(0),
+        names.clone(),
+        &ids,
+        &BTreeSet::new(),
+        other_moved_sig,
+        80,
+        &host,
+    );
+    assert!(
+        other_moved.contains(&Effect::ListClients),
+        "{other_moved:?}"
+    );
+    let _ = engine.on_list_clients(Vec::new(), 90, &host);
+
+    // Switching active tab Some(0) -> Some(1) even with a changed tab signature keeps the
+    // 250 ms SwitchSettled path instead of issuing an immediate ListClients.
+    let switched_sig = tab_sig(false, Vec::new());
+    let switched = engine.on_tab_update(
+        Some(1),
+        names.clone(),
+        &ids,
+        &BTreeSet::new(),
+        switched_sig,
+        100,
+        &host,
+    );
+    assert!(!switched.contains(&Effect::ListClients), "{switched:?}");
+    assert!(
+        engine
+            .on_timer(100 + policy::FOCUS_SETTLE_MS, &host)
+            .contains(&Effect::ListClients)
+    );
+    let _ = engine.on_list_clients(Vec::new(), 400, &host);
+
+    // Detached replica (active stays None): repeated identical TabUpdate queues no ListClients,
+    // while a tab-focus change still refreshes clients.
+    let detached = engine.on_tab_update(
+        None,
+        names.clone(),
+        &ids,
+        &BTreeSet::new(),
+        switched_sig,
+        500,
+        &host,
+    );
+    assert!(
+        detached.contains(&Effect::ListClients),
+        "Some->None refreshes: {detached:?}"
+    );
+    let _ = engine.on_list_clients(Vec::new(), 510, &host);
+    let detached_repeat = engine.on_tab_update(
+        None,
+        names.clone(),
+        &ids,
+        &BTreeSet::new(),
+        switched_sig,
+        520,
+        &host,
+    );
+    assert!(
+        !detached_repeat.contains(&Effect::ListClients),
+        "unchanged None->None must not spam ListClients: {detached_repeat:?}"
+    );
+    let detached_changed = engine.on_tab_update(
+        None,
+        names,
+        &ids,
+        &BTreeSet::from([10]),
+        base_sig,
+        530,
+        &host,
+    );
+    assert!(
+        detached_changed.contains(&Effect::ListClients),
+        "changed None->None refreshes: {detached_changed:?}"
+    );
+}
+
+#[test]
+fn baseline_manifest_queues_follow_up_after_grant_query_and_coalesces_on_cached_grant() {
+    let host = FakeHost::default();
+    let manifest = tabs(vec![pane(1), pane(2)]);
+    let focus = focus_sig_with_focused(&manifest, |_, p| p.id == 1);
+
+    // Explicit grant dispatches a query before the baseline manifest arrives;
+    // the baseline manifest must queue one post-manifest follow-up.
+    let mut explicit = Engine::new(0, config());
+    let granted = explicit.on_permission_granted(10, &host);
+    assert!(granted.contains(&Effect::ListClients), "{granted:?}");
+    let baseline =
+        explicit.on_pane_manifest(raw_hash(&manifest), focus, |_| manifest.clone(), 20, &host);
+    assert!(!baseline.contains(&Effect::ListClients), "{baseline:?}");
+    let after_first_reply =
+        explicit.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 30, &host);
+    assert!(
+        after_first_reply.contains(&Effect::ListClients),
+        "baseline manifest must queue a follow-up query after a pre-manifest grant query: {after_first_reply:?}"
+    );
+    let after_follow_up =
+        explicit.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 40, &host);
+    assert!(
+        !after_follow_up.contains(&Effect::ListClients),
+        "{after_follow_up:?}"
+    );
+
+    // Cached grant: first manifest flips granted and baselines focus in one
+    // turn, coalescing to a single ListClients query.
+    let mut cached = Engine::new(0, config());
+    let first =
+        cached.on_pane_manifest(raw_hash(&manifest), focus, |_| manifest.clone(), 20, &host);
+    assert_eq!(
+        first
+            .iter()
+            .filter(|effect| **effect == Effect::ListClients)
+            .count(),
+        1,
+        "{first:?}"
+    );
+    let reply = cached.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 30, &host);
+    assert!(
+        !reply.contains(&Effect::ListClients),
+        "cached-grant baseline must coalesce to one query: {reply:?}"
+    );
+}
+
+#[test]
+fn focus_moving_user_actions_schedule_settled_client_query_for_any_client_or_cli() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    // Ungranted replicas ignore focus actions too.
+    assert!(
+        engine
+            .on_user_action(17, None, false, true, 5, &host)
+            .is_empty()
+    );
+
+    grant(&mut engine, 10, &host);
+    let manifest = tabs(vec![pane(1), pane(2)]);
+    let focus = focus_sig_with_focused(&manifest, |_, p| p.id == 1);
+    let _ = engine.on_pane_manifest(raw_hash(&manifest), focus, |_| manifest.clone(), 20, &host);
+    let _ = engine.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 30, &host);
+    let _ = engine.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 40, &host);
+
+    // Own-client focus action publishes input on the leading edge and arms a
+    // 50 ms settle timer rather than querying synchronously.
+    let own = engine.on_user_action(17, None, false, true, 100, &host);
+    assert!(reasons(&own).contains(&"input"), "{own:?}");
+    assert!(!own.contains(&Effect::ListClients), "{own:?}");
+    assert!(
+        own.contains(&Effect::SetTimeout(policy::ACTION_FOCUS_SETTLE_MS)),
+        "{own:?}"
+    );
+    assert!(
+        !engine
+            .on_timer(100 + policy::ACTION_FOCUS_SETTLE_MS - 1, &host)
+            .contains(&Effect::ListClients)
+    );
+    let due = engine.on_timer(100 + policy::ACTION_FOCUS_SETTLE_MS, &host);
+    assert!(due.contains(&Effect::ListClients), "{due:?}");
+    let _ = engine.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(2))], 160, &host);
+
+    // Non-focus own-client typing never arms a 50 ms focus settle query.
+    let typing = engine.on_user_action(17, None, false, false, 2_000, &host);
+    assert!(reasons(&typing).contains(&"input"), "{typing:?}");
+    assert!(
+        !typing.contains(&Effect::SetTimeout(policy::ACTION_FOCUS_SETTLE_MS)),
+        "{typing:?}"
+    );
+    assert!(
+        !engine
+            .on_timer(2_000 + policy::ACTION_FOCUS_SETTLE_MS, &host)
+            .contains(&Effect::ListClients)
+    );
+
+    // Another client's broadcast focus action on the unmuted writer publishes
+    // no input clock for this replica's client, but still queries clients after
+    // ACTION_FOCUS_SETTLE_MS.
+    let other = engine.on_user_action(18, None, false, true, 3_000, &host);
+    assert!(!reasons(&other).contains(&"input"), "{other:?}");
+    assert!(!other.contains(&Effect::ListClients), "{other:?}");
+    assert!(
+        other.contains(&Effect::SetTimeout(policy::ACTION_FOCUS_SETTLE_MS)),
+        "{other:?}"
+    );
+    let other_due = engine.on_timer(3_000 + policy::ACTION_FOCUS_SETTLE_MS, &host);
+    assert!(other_due.contains(&Effect::ListClients), "{other_due:?}");
+    let _ = engine.on_list_clients(vec![client(18, ProjectedPaneId::Terminal(2))], 3_060, &host);
+    let _ = engine.on_timer(3_060 + policy::SETTLE_POKE_MS, &host);
+
+    // CLI-sourced focus action skips input tracking and queries after 50 ms.
+    let cli = engine.on_user_action(17, Some(2), false, true, 4_000, &host);
+    assert!(!reasons(&cli).contains(&"input"), "{cli:?}");
+    assert!(
+        cli.contains(&Effect::SetTimeout(policy::ACTION_FOCUS_SETTLE_MS)),
+        "{cli:?}"
+    );
+    let cli_due = engine.on_timer(4_000 + policy::ACTION_FOCUS_SETTLE_MS, &host);
+    assert!(cli_due.contains(&Effect::ListClients), "{cli_due:?}");
+}
+
+#[test]
+fn hover_motion_schedules_focus_query_only_when_focus_follows_mouse_is_enabled() {
+    let host = FakeHost::default();
+    let mut default_engine = Engine::new(0, config());
+    grant(&mut default_engine, 10, &host);
+    let _ = default_engine.on_list_clients(Vec::new(), 20, &host);
+    assert!(
+        default_engine
+            .on_user_action(17, None, true, false, 100, &host)
+            .is_empty()
+    );
+    assert!(
+        !default_engine
+            .on_timer(100 + policy::ACTION_FOCUS_SETTLE_MS, &host)
+            .contains(&Effect::ListClients)
+    );
+
+    let mut ffm_config = config();
+    ffm_config
+        .session_options
+        .push(("focus_follows_mouse".to_owned(), "true".to_owned()));
+    let mut ffm_engine = Engine::new(0, ffm_config);
+    grant(&mut ffm_engine, 10, &host);
+    let _ = ffm_engine.on_list_clients(Vec::new(), 20, &host);
+    let hover = ffm_engine.on_user_action(18, None, true, false, 100, &host);
+    assert!(!reasons(&hover).contains(&"input"), "{hover:?}");
+    assert!(
+        hover.contains(&Effect::SetTimeout(policy::ACTION_FOCUS_SETTLE_MS)),
+        "{hover:?}"
+    );
+    let due = ffm_engine.on_timer(100 + policy::ACTION_FOCUS_SETTLE_MS, &host);
+    assert!(due.contains(&Effect::ListClients), "{due:?}");
+}
+
+#[test]
+fn muted_replica_queues_action_focus_without_arming_settle_timer() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 10, &host);
+    let _ = engine.on_list_clients(Vec::new(), 20, &host);
+    let _ = engine.on_retire_pipe(Some(r#"{"plugin_id":9,"loaded_at_ms":40}"#));
+    assert!(engine.muted);
+
+    // Other-client focus action while muted queues a general observation with
+    // no 50 ms timer and no immediate query.
+    let other = engine.on_user_action(18, None, false, true, 100, &host);
+    assert!(other.is_empty(), "{other:?}");
+
+    // Own-client focus action while muted still publishes input, but arms no
+    // 50 ms settle timer.
+    let own = engine.on_user_action(17, None, false, true, 110, &host);
+    assert!(reasons(&own).contains(&"input"), "{own:?}");
+    assert!(
+        !own.contains(&Effect::SetTimeout(policy::ACTION_FOCUS_SETTLE_MS)),
+        "{own:?}"
+    );
+    assert!(
+        !engine
+            .on_timer(110 + policy::ACTION_FOCUS_SETTLE_MS, &host)
+            .contains(&Effect::ListClients)
+    );
+
+    // Unmuting via an accepted topology result dispatches the queued query.
+    let unmuted = engine.on_run_command_result(Some(0), Some(120), 200, &host, false);
+    assert!(unmuted.contains(&Effect::ListClients), "{unmuted:?}");
+}
+
+#[test]
+fn action_focus_burst_coalesces_and_is_superseded_by_manifest_or_tab_switch() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 10, &host);
+    let names = seed_switch_room(&mut engine, &host);
+    let manifest = tabs_by_index(vec![
+        (0, vec![pane_in_tab(1, 0)]),
+        (1, vec![pane_in_tab(10, 1), pane_in_tab(11, 1)]),
+    ]);
+
+    // Rapid focus burst coalesces to one query after the last action settles.
+    let first = engine.on_user_action(18, None, false, true, 100, &host);
+    assert!(
+        first.contains(&Effect::SetTimeout(policy::ACTION_FOCUS_SETTLE_MS)),
+        "{first:?}"
+    );
+    let second = engine.on_user_action(18, None, false, true, 120, &host);
+    assert!(!second.contains(&Effect::ListClients), "{second:?}");
+    let early = engine.on_timer(100 + policy::ACTION_FOCUS_SETTLE_MS, &host);
+    assert!(!early.contains(&Effect::ListClients), "{early:?}");
+    assert!(early.contains(&Effect::SetTimeout(20)), "{early:?}");
+    let settled = engine.on_timer(120 + policy::ACTION_FOCUS_SETTLE_MS, &host);
+    assert!(settled.contains(&Effect::ListClients), "{settled:?}");
+    let _ = engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 200, &host);
+
+    // A focus-changing PaneUpdate supersedes the pending 50 ms action deadline.
+    let _ = engine.on_user_action(18, None, false, true, 300, &host);
+    let shifted = focus_sig_with_focused(&manifest, |_, p| p.id == 10);
+    let manifest_effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        shifted,
+        |_| manifest.clone(),
+        310,
+        &host,
+    );
+    assert!(
+        manifest_effects.contains(&Effect::ListClients),
+        "{manifest_effects:?}"
+    );
+    let _ = engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(10))], 320, &host);
+    assert!(
+        !engine
+            .on_timer(300 + policy::ACTION_FOCUS_SETTLE_MS, &host)
+            .contains(&Effect::ListClients),
+        "manifest focus query must clear the superseded action timer"
+    );
+
+    // A Some(old) -> Some(new) TabUpdate switch supersedes the 50 ms deadline
+    // with the 250 ms SwitchSettled deadline.
+    let _ = engine.on_user_action(18, None, false, true, 400, &host);
+    let switch = engine.on_tab_update(
+        Some(1),
+        names,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        0,
+        410,
+        &host,
+    );
+    assert!(!switch.contains(&Effect::ListClients), "{switch:?}");
+    assert!(
+        !engine
+            .on_timer(400 + policy::ACTION_FOCUS_SETTLE_MS, &host)
+            .contains(&Effect::ListClients),
+        "tab switch must supersede the 50 ms action timer"
+    );
+    assert!(
+        engine
+            .on_timer(410 + policy::FOCUS_SETTLE_MS, &host)
+            .contains(&Effect::ListClients)
+    );
 }
 
 #[test]
@@ -2016,7 +2596,13 @@ fn roster_change_publishes_immediately_without_stale_focus() {
         vec![pane_in_tab(10, 1), pane_in_tab(11, 1), pane_in_tab(12, 1)],
     )]);
 
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 1000, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        1000,
+        &host,
+    );
     assert_eq!(
         reasons(&effects),
         vec!["panes-changed"],
@@ -2054,7 +2640,13 @@ fn pre_manifest_reply_keeps_clients_omitted_until_a_fresh_unchanged_sample() {
             .on_session_update(Some(1), 900, &host)
             .contains(&Effect::ListClients)
     );
-    let _ = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 1000, &host);
+    let _ = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        1000,
+        &host,
+    );
 
     let effects =
         engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 1010, &host);
@@ -2092,12 +2684,19 @@ fn roster_and_tab_switch_omit_clients_until_the_settled_sample() {
         1,
         vec![pane_in_tab(10, 1), pane_in_tab(11, 1), pane_in_tab(12, 1)],
     )]);
-    let _ = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 1000, &host);
+    let _ = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        1000,
+        &host,
+    );
     let _ = engine.on_tab_update(
         Some(1),
         names,
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         1010,
         &host,
     );
@@ -2139,7 +2738,13 @@ fn roster_settle_poke_keeps_clients_omitted_without_a_reply() {
         1,
         vec![pane_in_tab(10, 1), pane_in_tab(11, 1), pane_in_tab(12, 1)],
     )]);
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 1000, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        1000,
+        &host,
+    );
     assert!(
         has_timeout(&effects, SETTLE_POKE_MS),
         "only the ordinary settle deadline is needed"
@@ -2181,7 +2786,13 @@ fn immediate_dump_omits_the_stale_sample_without_delaying_alive() {
         1,
         vec![pane_in_tab(10, 1), pane_in_tab(11, 1), pane_in_tab(12, 1)],
     )]);
-    let _ = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 1000, &host);
+    let _ = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        1000,
+        &host,
+    );
 
     let effects = engine.on_dump_topology_pipe(1001, &host);
     assert_eq!(reasons(&effects), vec!["alive"]);
@@ -2210,6 +2821,7 @@ fn plain_switch_keeps_clients_until_the_settled_observation() {
         names.clone(),
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         500,
         &host,
     );
@@ -2219,6 +2831,7 @@ fn plain_switch_keeps_clients_until_the_settled_observation() {
         names,
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         1000,
         &host,
     );
@@ -2269,6 +2882,7 @@ fn tab_switch_emits_one_settled_observation_at_the_deadline() {
         names,
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         100,
         &host,
     );
@@ -2321,6 +2935,7 @@ fn rapid_switch_supersedes_the_old_query() {
         names.clone(),
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         100,
         &host,
     );
@@ -2335,6 +2950,7 @@ fn rapid_switch_supersedes_the_old_query() {
         names,
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         360,
         &host,
     );
@@ -2413,6 +3029,7 @@ fn detached_switch_still_emits_the_settled_observation() {
         names,
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         100,
         &host,
     );
@@ -2440,6 +3057,7 @@ fn expired_untagged_reply_is_general_and_rearms_settled_query() {
         names,
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         100,
         &host,
     );
@@ -2507,6 +3125,7 @@ fn repeated_active_tab_update_keeps_the_original_settle_deadline() {
         names.clone(),
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         20,
         &host,
     );
@@ -2527,6 +3146,7 @@ fn repeated_active_tab_update_keeps_the_original_settle_deadline() {
         names.clone(),
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         100,
         &host,
     );
@@ -2537,6 +3157,7 @@ fn repeated_active_tab_update_keeps_the_original_settle_deadline() {
         names,
         &BTreeMap::new(),
         &BTreeSet::new(),
+        0,
         110,
         &host,
     );
@@ -2590,6 +3211,7 @@ fn retire_pipe_mutes_same_plugin_topology_and_closes_different_older_instance() 
     assert!(!effects.contains(&Effect::ListClients));
     let effects = same_id.on_pane_manifest(
         raw_hash(&tabs(vec![pane(1), plugin_pane(9)])),
+        focus_sig(&tabs(vec![pane(1), plugin_pane(9)])),
         |_| tabs(vec![pane(1), plugin_pane(9)]),
         20,
         &host,
@@ -2867,7 +3489,9 @@ fn accepted_topology_unmutes_and_runs_queued_work_immediately() {
         );
     }
     let manifest = tabs(vec![pane(1)]);
-    let queued = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 20, &host);
+    let changed_focus = focus_sig_with_focused(&manifest, |_, p| p.id == 1);
+    let queued =
+        engine.on_pane_manifest(raw_hash(&manifest), changed_focus, |_| manifest, 20, &host);
     assert!(!queued.contains(&Effect::ListClients));
 
     let accepted = engine.on_run_command_result(Some(0), Some(accepted_at), 30, &host, false);
@@ -2876,7 +3500,13 @@ fn accepted_topology_unmutes_and_runs_queued_work_immediately() {
         "acceptance must run the query queued while muted: {accepted:?}",
     );
     let manifest = tabs(vec![pane(1), pane(2)]);
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 1_100, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        1_100,
+        &host,
+    );
     assert!(!run_commands(&effects).is_empty(), "{effects:?}");
 }
 
@@ -2961,7 +3591,13 @@ fn accepted_topology_ignores_older_and_tied_rejections() {
             );
         }
         let manifest = tabs(vec![pane(1), pane(2)]);
-        let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 1_100, &host);
+        let effects = engine.on_pane_manifest(
+            raw_hash(&manifest),
+            focus_sig(&manifest),
+            |_| manifest,
+            1_100,
+            &host,
+        );
         assert!(
             !run_commands(&effects).is_empty() && effects.contains(&Effect::ListClients),
             "late or tied rejections must not mute the accepted writer: {effects:?}",
@@ -2986,7 +3622,13 @@ fn rejections_after_accepted_topology_still_mute() {
         );
     }
     let manifest = tabs(vec![pane(1), pane(2)]);
-    let effects = engine.on_pane_manifest(raw_hash(&manifest), |_| manifest, 1_100, &host);
+    let effects = engine.on_pane_manifest(
+        raw_hash(&manifest),
+        focus_sig(&manifest),
+        |_| manifest,
+        1_100,
+        &host,
+    );
     assert!(run_commands(&effects).is_empty(), "{effects:?}");
     assert!(!effects.contains(&Effect::ListClients), "{effects:?}");
 }

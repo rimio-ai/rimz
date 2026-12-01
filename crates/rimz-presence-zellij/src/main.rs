@@ -13,7 +13,9 @@ mod shell {
     use rimz_presence_zellij::engine::{
         Effect, Engine, EngineConfig, Host, PaletteSender, ProjectedClientFocus, ProjectedPaneId,
     };
-    use rimz_presence_zellij::policy::{self, PaneFields, RawStablePaneFields};
+    use rimz_presence_zellij::policy::{
+        self, PaneFields, RawPaneFocusFields, RawStablePaneFields, RawTabFocusFields,
+    };
     use rimz_presence_zellij::wire::{
         self, DUMP_TOPOLOGY_PIPE, FOCUSED_KEY_PIPE, GUARD_PIPE, KEY_PIPE, PALETTE_PIPE,
         RETIRE_PIPE, TOGGLE_FULLSCREEN_PIPE,
@@ -166,8 +168,10 @@ mod shell {
                 Event::PaneUpdate(manifest) => {
                     let raw_hash =
                         raw_manifest_stable_hash(&manifest, engine.tab_names(), &self.tab_ids);
+                    let focus_signature = raw_manifest_focus_signature(&manifest);
                     engine.on_pane_manifest(
                         raw_hash,
+                        focus_signature,
                         |tab_names| project(&manifest, tab_names, &self.tab_ids),
                         now,
                         &host,
@@ -184,11 +188,13 @@ mod shell {
                         .filter(|tab| !tab.other_focused_clients.is_empty())
                         .map(|tab| tab.tab_id as u64)
                         .collect();
+                    let tab_focus_signature = raw_tab_focus_signature(&tabs);
                     engine.on_tab_update(
                         active,
                         tab_names(&tabs),
                         &self.tab_ids,
                         &other_viewed_tabs,
+                        tab_focus_signature,
                         now,
                         &host,
                     )
@@ -227,13 +233,21 @@ mod shell {
                 }
                 Event::UserAction(action, client_id, _, cli_client_id) => {
                     let buttonless_motion = matches!(
-                        action,
+                        &action,
                         actions::Action::MouseEvent { event: mouse }
                             if mouse.event_type == MouseEventType::Motion
                                 && !mouse.left && !mouse.right && !mouse.middle
                                 && !mouse.wheel_up && !mouse.wheel_down
                     );
-                    engine.on_user_action(client_id, cli_client_id, buttonless_motion, now, &host)
+                    let focus_action = action_may_change_focus(&action);
+                    engine.on_user_action(
+                        client_id,
+                        cli_client_id,
+                        buttonless_motion,
+                        focus_action,
+                        now,
+                        &host,
+                    )
                 }
                 _ => Vec::new(),
             };
@@ -485,6 +499,83 @@ mod shell {
                 .iter()
                 .map(move |pane| (*tab, stable_fields(*tab, pane, tab_names, tab_ids)))
         }))
+    }
+
+    fn raw_manifest_focus_signature(manifest: &PaneManifest) -> u64 {
+        policy::pane_focus_signature(manifest.panes.iter().flat_map(|(tab, panes)| {
+            panes.iter().map(move |pane| RawPaneFocusFields {
+                tab_position: *tab as u64,
+                is_plugin: pane.is_plugin,
+                id: pane.id,
+                is_focused: pane.is_focused,
+                is_floating: pane.is_floating,
+                is_suppressed: pane.is_suppressed,
+            })
+        }))
+    }
+
+    fn raw_tab_focus_signature(tabs: &[TabInfo]) -> u64 {
+        policy::tab_focus_signature(tabs.iter().map(|tab| RawTabFocusFields {
+            tab_id: tab.tab_id as u64,
+            are_floating_panes_visible: tab.are_floating_panes_visible,
+            other_focused_clients: tab.other_focused_clients.clone(),
+        }))
+    }
+
+    /// Classify whether a Zellij `UserAction` can move client focus without
+    /// retaining or forwarding any action payload.
+    fn action_may_change_focus(mut action: &actions::Action) -> bool {
+        while let actions::Action::SkipConfirm { action: inner } = action {
+            action = inner;
+        }
+        match action {
+            actions::Action::FocusNextPane
+            | actions::Action::FocusPreviousPane
+            | actions::Action::SwitchFocus
+            | actions::Action::MoveFocus { .. }
+            | actions::Action::MoveFocusOrTab { .. }
+            | actions::Action::FocusTerminalPaneWithId { .. }
+            | actions::Action::FocusPluginPaneWithId { .. }
+            | actions::Action::FocusPaneByPaneId { .. }
+            | actions::Action::GoToNextTab
+            | actions::Action::GoToPreviousTab
+            | actions::Action::GoToTab { .. }
+            | actions::Action::GoToTabName { .. }
+            | actions::Action::GoToTabById { .. }
+            | actions::Action::ToggleTab
+            | actions::Action::ToggleFocusFullscreen
+            | actions::Action::ToggleFocusFullscreenByPaneId { .. }
+            | actions::Action::ToggleFloatingPanes
+            | actions::Action::ToggleFloatingPanesByTabId { .. }
+            | actions::Action::ShowFloatingPanes { .. }
+            | actions::Action::HideFloatingPanes { .. }
+            | actions::Action::TogglePaneEmbedOrFloating
+            | actions::Action::TogglePaneEmbedOrFloatingByPaneId { .. }
+            | actions::Action::StackPanes { .. }
+            | actions::Action::BreakPane
+            | actions::Action::BreakPaneRight
+            | actions::Action::BreakPaneLeft
+            | actions::Action::PreviousSwapLayout
+            | actions::Action::NextSwapLayout
+            | actions::Action::PreviousSwapLayoutByTabId { .. }
+            | actions::Action::NextSwapLayoutByTabId { .. }
+            | actions::Action::MovePane { .. }
+            | actions::Action::MovePaneBackwards
+            | actions::Action::MovePaneByPaneId { .. }
+            | actions::Action::MovePaneBackwardsByPaneId { .. }
+            | actions::Action::EditScrollback { .. }
+            | actions::Action::EditScrollbackByPaneId { .. }
+            | actions::Action::LaunchOrFocusPlugin { .. } => true,
+            actions::Action::MouseEvent { event: mouse } => {
+                !mouse.wheel_up
+                    && !mouse.wheel_down
+                    && matches!(
+                        mouse.event_type,
+                        MouseEventType::Press | MouseEventType::Release
+                    )
+            }
+            _ => false,
+        }
     }
 
     fn tab_names(tabs: &[TabInfo]) -> BTreeMap<usize, String> {
