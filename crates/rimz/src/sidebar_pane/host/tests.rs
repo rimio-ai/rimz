@@ -407,7 +407,11 @@ fn an_accepted_pane_is_painted_through_its_fd_and_reports_its_size() {
     let mut pty = Pty::open(40, 12);
     let pane = room.attach(&pty);
 
-    assert!(!painted(&mut pty).is_empty());
+    let initial = painted(&mut pty);
+    assert!(
+        initial.windows(8).any(|window| window == b"\x1b[2J\x1b[3J"),
+        "attach must clear viewport and purge scrollback: {initial:?}"
+    );
     let mut heartbeat = None;
     eventually("the pane's heartbeat is written", || {
         heartbeat = room.heartbeat(&pane.instance_id);
