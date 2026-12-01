@@ -546,6 +546,59 @@ fn fix_preserves_hint_forms_and_every_other_byte() {
 }
 
 #[test]
+fn fix_refreshes_trailing_hints_across_markdown_contexts() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (source, refreshed) in [
+        (
+            "é `a.rs::Type::method` (200-210) tail\r\n",
+            "é `a.rs::Type::method` (11-16) tail\r\n",
+        ),
+        (
+            "é `` a.rs::Type `` (200-210) tail\n",
+            "é `` a.rs::Type `` (1-3) tail\n",
+        ),
+        (
+            "`a.rs::Type` (200-210) (see below)",
+            "`a.rs::Type` (1-3) (see below)",
+        ),
+        ("`a.rs::Type` (200-210), then", "`a.rs::Type` (1-3), then"),
+        ("`a.rs::Type` (200-210)(see)", "`a.rs::Type` (1-3)(see)"),
+        ("`a.rs::Type`(200-210)(see)", "`a.rs::Type`(1-3)(see)"),
+        (
+            "end `a.rs::Type` (200-210)\nnext",
+            "end `a.rs::Type` (1-3)\nnext",
+        ),
+        ("*`a.rs::Type` (200-210)*", "*`a.rs::Type` (1-3)*"),
+        (
+            "**bold `a.rs::Type` (200-210)**",
+            "**bold `a.rs::Type` (1-3)**",
+        ),
+        (
+            "[`a.rs::Type` (200-210)](x.md)",
+            "[`a.rs::Type` (1-3)](x.md)",
+        ),
+        (
+            "| a | `a.rs::Type` (200-210) |\n|---|---|\n",
+            "| a | `a.rs::Type` (1-3) |\n|---|---|\n",
+        ),
+    ] {
+        let (updated, fixes) = rewrite_with(source, false);
+        let (again, repeated) = rewrite_with(&updated, false);
+        let anchors = extract(&updated);
+        actual.push((
+            updated,
+            fixes.len(),
+            again,
+            repeated.len(),
+            anchors[0].hint.is_some() && anchors[0].hint_source.is_some(),
+        ));
+        expected.push((refreshed.to_owned(), 1, refreshed.to_owned(), 0, true));
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn open_ended_range_hints_are_reported_and_replaced_in_place() {
     let mut actual = Vec::new();
     let mut expected = Vec::new();
