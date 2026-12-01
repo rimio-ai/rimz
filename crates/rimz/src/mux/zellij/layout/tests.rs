@@ -247,6 +247,7 @@ fn session_layout_renders_terminal_template_bar_and_runtime_args() {
     assert!(layout.contains("session_serialization false"), "{layout}");
     assert!(layout.contains("disable_session_metadata true"), "{layout}");
     assert!(layout.contains("stacked_pane_list false"), "{layout}");
+    assert!(layout.contains("serialize_pane_viewport false"), "{layout}");
     for style in [
         crate::config::RoomStyle::Native,
         crate::config::RoomStyle::Rimz,
@@ -341,6 +342,7 @@ fn session_layout_uses_configured_birth_fixed_options() {
             "auto_layout false\n",
             "stacked_resize true\n",
             "stacked_pane_list false\n",
+            "serialize_pane_viewport false\n",
             "mouse_click_through true\n",
             "focus_follows_mouse false\n",
             "session_serialization true\n",

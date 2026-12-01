@@ -624,7 +624,7 @@ fn presence_force_sweep_listing_failure_keeps_retire_best_effort() {
 
 #[test]
 fn presence_plugin_identity_renders_expressible_fields() {
-    const DEFAULT_OPTIONS: &str = ",opt_auto_layout=false,opt_stacked_resize=true,opt_stacked_pane_list=false,opt_mouse_click_through=true,opt_focus_follows_mouse=false,opt_session_serialization=false,opt_disable_session_metadata=true";
+    const DEFAULT_OPTIONS: &str = ",opt_auto_layout=false,opt_stacked_resize=true,opt_stacked_pane_list=false,opt_serialize_pane_viewport=false,opt_mouse_click_through=true,opt_focus_follows_mouse=false,opt_session_serialization=false,opt_disable_session_metadata=true";
     type PresenceOpts = crate::mux::PresencePluginOptions;
     type MutatePresence = fn(&mut PresenceOpts);
     struct Case {

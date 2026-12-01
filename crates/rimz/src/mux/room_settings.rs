@@ -141,7 +141,12 @@ fn option_values(options: &[super::zellij::ZellijSessionOption]) -> BTreeMap<Str
         .iter()
         .copied()
         .map(super::zellij::ZellijSessionOption::setting)
-        .filter(|(key, _)| !matches!(*key, "auto_layout" | "stacked_resize" | "stacked_pane_list"))
+        .filter(|(key, _)| {
+            !matches!(
+                *key,
+                "auto_layout" | "stacked_resize" | "stacked_pane_list" | "serialize_pane_viewport"
+            )
+        })
         .map(|(key, value)| (format!("zellij.{key}"), value))
         .collect()
 }
