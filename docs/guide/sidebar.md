@@ -89,7 +89,7 @@ Three or more providers share the panel under a tab rail. The provider of whiche
 
 Pi's plan and bars follow the selected Pi card's backing credential in either layout: an API key shows `api ∞`, and an OAuth credential with reported quotas shows its own windows. With no reported credential selected, the block holds your last Pi credential while available, then uses the provider found by the account check. Its sessions, tokens, and spend always cover the whole account.
 
-Codex budget windows refresh at turn boundaries and every five minutes between turns. Card metadata refreshes at turn boundaries; `rimz agents refresh @handle` requests an update sooner.
+Codex budget windows refresh at turn boundaries and every ten minutes between turns. Card metadata refreshes at turn boundaries; `rimz agents refresh @handle` requests an update sooner.
 
 Reading these figures, and how every one is calculated, is [Token Insight](./insight.md#per-account-the-provider-dashboard). What a full, spent, ticked, or dim bar is telling you is in the [interface reference](../interface/sidebar.md#budget-bars).
 

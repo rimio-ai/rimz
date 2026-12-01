@@ -284,7 +284,7 @@ A session whose mod never loads (an `allowManagedModsOnly` [policy](#install), a
 | Reading | Lands at |
 | --- | --- |
 | context tokens | the next hook, from its transcript read |
-| rate-limit windows | the next [OAuth usage probe](#oauth-usage-probe), within its 5 minutes |
+| rate-limit windows | the next [OAuth usage probe](#oauth-usage-probe) (every 10 minutes while healthy, backing off up to 30 minutes on failure) |
 | cost | the turn close (`Stop`), which prices the whole transcript |
 | fast mode | the next hook-time transcript read of the newest request's `usage.speed` |
 | interruption (Esc), turn death, turn-ending denial | the next watch or heavy-lane tick refresh after Claude writes the row |
@@ -414,7 +414,7 @@ OAuth maps each `limits[]` entry of kind `weekly_scoped` with a non-empty `scope
 
 ### OAuth usage probe
 
-The producer runs `rimz agents refresh-usage` for Claude and claims each run durably in `credits.json` on `OAUTH_USAGE_TTL` (five minutes). A due read runs whether or not a root Claude session is reporting statusline windows. It completes the account-scoped credits entry, and a response carrying usage also merges its windows, which then anchor fusion: a statusline reading paints over them only when observed later ([providers.md](./providers.md#across-sources-and-time)). The credentials file's mtime rides the claim as the cheap scheduling stamp.
+The producer runs `rimz agents refresh-usage` for Claude and claims each run durably in `credits.json` on `OAUTH_USAGE_TTL` (ten minutes, backing off to 20 and 30 minutes on consecutive non-auth failures behind a ten-minute automatic floor). A due read runs whether or not a root Claude session is reporting statusline windows. It completes the account-scoped credits entry, and a response carrying usage also merges its windows, which then anchor fusion: a statusline reading paints over them only when observed later ([providers.md](./providers.md#across-sources-and-time)). The credentials file's mtime rides the claim as the cheap scheduling stamp.
 
 The probe reads `.credentials.json` in the config home (the first `CLAUDE_CONFIG_DIR` entry, otherwise `$HOME/.claude`). The Keychain fallback applies when that file is missing, `CLAUDE_CONFIG_DIR` names no directory (unset, or only commas and blanks), and the host is macOS. The probe then asks the Keychain through `/usr/bin/security` with null stdin and a 1.5-second deadline. A timeout or a denied or failed call is a quiet `NoCredentials`, though macOS can still show Keychain UI briefly. The probe is read-only: it never refreshes a token or writes credentials.
 
