@@ -389,20 +389,25 @@ fn named_login_env_reads_account_credentials_under_the_named_home() {
         r#"{"claudeAiOauth":{"rateLimitTier":"default_claude_max_20x"}}"#,
     )
     .unwrap();
+    let read_tier = |env: &BTreeMap<String, String>| {
+        read_credentials_bytes(env)
+            .ok()
+            .and_then(|bytes| parse_max_rate_limit_tier(&bytes))
+    };
     assert_eq!(
-        read_max_rate_limit_tier(&login_env).as_deref(),
+        read_tier(&login_env).as_deref(),
         Some("default_claude_max_20x")
     );
     assert_eq!(
-        read_max_rate_limit_tier(&home_env).as_deref(),
+        read_tier(&home_env).as_deref(),
         Some("default_claude_max_5x")
     );
     std::fs::write(&path, "not json").unwrap();
-    assert_eq!(read_max_rate_limit_tier(&login_env), None);
+    assert_eq!(read_tier(&login_env), None);
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(read_max_rate_limit_tier(&login_env), None);
+    assert_eq!(read_tier(&login_env), None);
     std::fs::create_dir(&path).unwrap();
-    assert_eq!(read_max_rate_limit_tier(&login_env), None);
+    assert_eq!(read_tier(&login_env), None);
 }
 
 #[test]

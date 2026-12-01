@@ -44,7 +44,7 @@ fn transcript_tail_reaches_a_compaction_boundary_beyond_64_kib() {
     let padding = format!("{}\n", json!({ "content": "x".repeat(1000) })).repeat(120);
     std::fs::write(&path, format!("{boundary}\n{padding}")).unwrap();
 
-    let usage = usage_from_transcript(&path);
+    let usage = usage_from_transcript(&path, TranscriptUsageScope::Root);
     assert_eq!(usage.total_tokens, Some(14_786));
     assert_eq!(usage.fresh_input_tokens, None);
 }
@@ -54,7 +54,10 @@ fn transcript_tail_reaches_byte_zero_without_usage_beyond_64_kib() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
     std::fs::write(&path, "{\"tool\":true}\n".repeat(10_000)).unwrap();
-    assert_eq!(usage_from_transcript(&path).total_tokens, Some(0));
+    assert_eq!(
+        usage_from_transcript(&path, TranscriptUsageScope::Root).total_tokens,
+        Some(0)
+    );
 }
 
 #[test]
@@ -68,7 +71,10 @@ fn transcript_tail_stops_at_one_mib_without_a_reading() {
         format!("{boundary}\n{}", "{\"tool\":true}\n".repeat(100_000)),
     )
     .unwrap();
-    assert_eq!(usage_from_transcript(&path).total_tokens, None);
+    assert_eq!(
+        usage_from_transcript(&path, TranscriptUsageScope::Root).total_tokens,
+        None
+    );
 }
 
 #[test]
@@ -749,4 +755,60 @@ fn observe_context_sets_turn_error_observed_only_when_transcript_is_readable() {
         "an unreadable Claude transcript tail must keep any stored turn-error marker"
     );
     assert!(unreadable.context.turn_error.is_none());
+}
+
+#[test]
+fn transcript_usage_filters_sidechains_saturates_sums_and_reads_child_sidechain() {
+    let tail = [
+        r#"{"type":"assistant","message":{"model":"claude-opus-4-8","usage":{"input_tokens":100,"cache_read_input_tokens":200,"output_tokens":30}}}"#,
+        r#"{"type":"assistant","isSidechain":true,"message":{"model":"claude-haiku-4-5","usage":{"input_tokens":1,"output_tokens":2}}}"#,
+        r#"{"type":"assistant","agentId":"child-1","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":3,"output_tokens":4}}}"#,
+        r#"{"type":"system","isSidechain":true,"subtype":"compact_boundary","compactMetadata":{"postTokens":5}}"#,
+        r#"{"type":"system","agentId":"child-1","subtype":"compact_boundary","compactMetadata":{"postTokens":6}}"#,
+    ]
+    .join("\n");
+    let u = usage_from_transcript_tail(&tail, None, true);
+    assert_eq!(
+        (u.total_tokens, u.fresh_input_tokens),
+        (Some(330), Some(100))
+    );
+    assert_eq!(u.model.as_deref(), Some("claude-opus-4-8"));
+
+    let max = format!(
+        r#"{{"type":"assistant","message":{{"model":"claude-opus-4-8","usage":{{"input_tokens":{},"cache_read_input_tokens":10,"output_tokens":5}}}}}}"#,
+        u64::MAX
+    );
+    let s = usage_from_transcript_tail(&max, None, true);
+    assert_eq!(
+        (s.total_tokens, s.fresh_input_tokens),
+        (Some(u64::MAX), Some(u64::MAX))
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("agent-c1.jsonl");
+    std::fs::write(
+        &child,
+        [
+            r#"{"type":"assistant","isSidechain":true,"agentId":"c1","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":11,"cache_read_input_tokens":44,"output_tokens":7}}}"#,
+            r#"{"type":"assistant","isSidechain":true,"agentId":"c2","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":999,"output_tokens":999}}}"#,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let obs = hook_lifecycle(
+        &ClaudeAdapter,
+        "SubagentStop",
+        &json!({"session_id": "p", "agent_id": "c1", "agent_type": "Explore", "agent_transcript_path": child.to_str().unwrap()}),
+    );
+    assert_eq!(
+        (
+            obs.usage.fresh_input_tokens,
+            obs.usage.cache_read_input_tokens
+        ),
+        (Some(11), Some(44))
+    );
+    assert_eq!(
+        (obs.usage.output_tokens, obs.launch.model.as_deref()),
+        (Some(7), Some("claude-haiku-4-5"))
+    );
 }

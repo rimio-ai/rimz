@@ -414,6 +414,32 @@ fn project_directory_override_precedes_the_flattened_fallback() {
 }
 
 #[test]
+fn project_directory_override_rejects_escapes_and_non_strict_paths() {
+    for (raw, kept) in [
+        ("/etc/passwd", false),
+        ("..", false),
+        (".", false),
+        ("../outside", false),
+        ("a/..", false),
+        ("a/../../projects/escape", false),
+        ("../../projects/escape", false),
+        ("nested/bucket", true),
+        ("a/../b", true),
+    ] {
+        let expected: Vec<&str> = if kept {
+            vec![raw, "-repo-main"]
+        } else {
+            vec!["-repo-main"]
+        };
+        assert_eq!(
+            project_directory_names_from(Path::new("/repo/main"), Some(raw)),
+            expected,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
 fn override_bucket_discovery_keeps_transcript_cwd_authoritative() {
     let temp = tempfile::tempdir().unwrap();
     let first = PathBuf::from("/workspace/first");

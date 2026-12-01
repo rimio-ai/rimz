@@ -210,7 +210,7 @@ fn skips_lines_without_usage_object_and_captures_token_components() {
             ),
         ],
     );
-    let parsed = parse_claude_spend(&file, None, &no_prices());
+    let parsed = parse_claude_spend(&file, None, &no_prices(), None);
     let entries = parsed.entries;
     assert_eq!(entries.len(), 1);
     assert!((entries[0].cost_usd - 0.5).abs() < 1e-9);
@@ -234,7 +234,7 @@ fn captures_named_tool_use_blocks_on_the_priced_response() {
         ],
     );
 
-    let entries = parse_claude_spend(&file, None, &no_prices()).entries;
+    let entries = parse_claude_spend(&file, None, &no_prices(), None).entries;
 
     assert_eq!(
         entries[0].tool_calls,
@@ -256,7 +256,7 @@ fn cwd_null_keeps_global_spend_with_unknown_origin() {
         ],
     );
 
-    let parsed = parse_claude_spend(&file, None, &no_prices());
+    let parsed = parse_claude_spend(&file, None, &no_prices(), None);
     let entries = parsed.entries;
 
     assert_eq!(entries.len(), 1);
@@ -281,7 +281,7 @@ fn prices_from_tokens_when_cost_usd_absent() {
                             "cache_read_input_token_cost": 3e-7,
                             "cache_creation_input_token_cost": 3.75e-6}}"#,
     );
-    let entries = parse_claude_spend(&file, None, &prices).entries;
+    let entries = parse_claude_spend(&file, None, &prices, None).entries;
     assert_eq!(entries.len(), 1);
     // 100*3e-6 + 50*15e-6 + 200*3.75e-6 + 800*3e-7
     //   = 3e-4 + 7.5e-4 + 7.5e-4 + 2.4e-4 = 2.04e-3
@@ -315,7 +315,7 @@ fn counts_advisor_iterations_as_separate_model_usage() {
         }"#,
     );
 
-    let entries = parse_claude_spend(&file, None, &prices).entries;
+    let entries = parse_claude_spend(&file, None, &prices, None).entries;
 
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].model.as_deref(), Some("main-model"));
@@ -347,7 +347,7 @@ fn one_hour_cache_creation_uses_twice_input_rate() {
                             "cache_read_input_token_cost": 0.1}}"#,
     );
 
-    let entries = parse_claude_spend(&file, None, &prices).entries;
+    let entries = parse_claude_spend(&file, None, &prices, None).entries;
 
     assert_eq!(entries.len(), 1);
     assert!((entries[0].cost_usd - 40.0).abs() < f64::EPSILON);
@@ -370,7 +370,7 @@ fn mixed_cache_creation_breakdown_matches_ccusage_formula() {
                             "cache_read_input_token_cost": 0.1}}"#,
     );
 
-    let entries = parse_claude_spend(&file, None, &prices).entries;
+    let entries = parse_claude_spend(&file, None, &prices, None).entries;
 
     assert_eq!(entries.len(), 1);
     assert!((entries[0].cost_usd - 55.5).abs() < f64::EPSILON);
@@ -392,7 +392,7 @@ fn pricing_applies_200k_tiers() {
                             "input_cost_per_token_above_200k_tokens": 2.0}}"#,
     );
 
-    let entries = parse_claude_spend(&file, None, &prices).entries;
+    let entries = parse_claude_spend(&file, None, &prices, None).entries;
 
     assert_eq!(entries.len(), 1);
     assert!((entries[0].cost_usd - 200_002.0).abs() < f64::EPSILON);
@@ -413,7 +413,7 @@ fn pricing_applies_fast_multiplier() {
                             "provider_specific_entry": {"fast": 2.5}}}"#,
     );
 
-    let entries = parse_claude_spend(&file, None, &prices).entries;
+    let entries = parse_claude_spend(&file, None, &prices, None).entries;
 
     assert_eq!(entries.len(), 1);
     assert!((entries[0].cost_usd - 25.0).abs() < f64::EPSILON);
@@ -432,7 +432,7 @@ fn unknown_model_tracking_records_priceable_names_only() {
         )],
     );
 
-    let parsed = parse_claude_spend(&unknown, None, &no_prices());
+    let parsed = parse_claude_spend(&unknown, None, &no_prices(), None);
 
     assert_eq!(parsed.entries.len(), 1);
     assert_eq!(parsed.entries[0].cost_usd, 0.0);
@@ -453,7 +453,7 @@ fn unknown_model_tracking_records_priceable_names_only() {
             r#"{"timestamp":"2026-01-01T10:00:00.000Z","requestId":"req-1","message":{"id":"msg-1","model":"<synthetic>","usage":{"input_tokens":100,"output_tokens":50}}}"#,
         ],
     );
-    let parsed = parse_claude_spend(&synthetic, None, &no_prices());
+    let parsed = parse_claude_spend(&synthetic, None, &no_prices(), None);
     assert!(parsed.entries.is_empty());
     assert!(parsed.unknown_models.is_empty());
 
@@ -464,7 +464,7 @@ fn unknown_model_tracking_records_priceable_names_only() {
             r#"{"timestamp":"2026-01-01T10:00:00.000Z","costUSD":0.25,"requestId":"req-1","message":{"id":"msg-1","model":"claude-new-release","usage":{"input_tokens":100,"output_tokens":50}}}"#,
         ],
     );
-    let parsed = parse_claude_spend(&logged_cost, None, &no_prices());
+    let parsed = parse_claude_spend(&logged_cost, None, &no_prices(), None);
     assert_eq!(parsed.entries.len(), 1);
     assert!(parsed.unknown_models.is_empty());
 }
@@ -479,7 +479,9 @@ fn parse_is_raw_and_dedup_lives_downstream() {
     let line = claude_line("2026-01-01", 1.0, "msg-a", "req-a");
     let dup = write_jsonl(dir.path(), "dup.jsonl", &[&line, &line]);
     assert_eq!(
-        parse_claude_spend(&dup, None, &no_prices()).entries.len(),
+        parse_claude_spend(&dup, None, &no_prices(), None)
+            .entries
+            .len(),
         2
     );
 
@@ -493,7 +495,7 @@ fn parse_is_raw_and_dedup_lives_downstream() {
             &claude_line("2026-01-01", 0.05, "msg-x", "req-main"),
         ],
     );
-    let entries = parse_claude_spend(&file, None, &no_prices()).entries;
+    let entries = parse_claude_spend(&file, None, &no_prices(), None).entries;
     assert_eq!(entries.len(), 2);
     let sc = entries.iter().find(|e| e.is_sidechain).unwrap();
     let main = entries.iter().find(|e| !e.is_sidechain).unwrap();
@@ -519,7 +521,7 @@ fn invalid_or_unsupported_cost_lines_are_skipped() {
             &claude_line("2026-01-01", 0.5, "msg-4", "req-4"),
         ],
     );
-    let entries = parse_claude_spend(&file, None, &no_prices()).entries;
+    let entries = parse_claude_spend(&file, None, &no_prices(), None).entries;
     assert_eq!(entries.len(), 1);
     assert!((entries[0].cost_usd - 0.5).abs() < 1e-9);
 }
@@ -536,7 +538,7 @@ fn nested_null_iteration_model_keeps_main_model_usage() {
             r#"{"timestamp":"2026-09-12T16:44:35.983Z","message":{"id":"msg-repro","model":"claude-fable-5-1","usage":{"input_tokens":1,"iterations":[{"type":"message","model":null}]}}}"#,
         ],
     );
-    let parsed = parse_claude_spend(&file, None, &no_prices());
+    let parsed = parse_claude_spend(&file, None, &no_prices(), None);
     assert_eq!(parsed.entries.len(), 1);
     assert_eq!(parsed.entries[0].model.as_deref(), Some("claude-fable-5-1"));
     assert_eq!(parsed.entries[0].input, 1);
@@ -559,7 +561,7 @@ fn lenient_token_fields_keep_entry_when_a_count_is_mistyped() {
         r#"{"test-model": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
                             "cache_read_input_token_cost": 1e-7}}"#,
     );
-    let entries = parse_claude_spend(&file, None, &prices).entries;
+    let entries = parse_claude_spend(&file, None, &prices, None).entries;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].input, 100);
     assert_eq!(entries[0].output, 0, "mistyped string coerces to absent");

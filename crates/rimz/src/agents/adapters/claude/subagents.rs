@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::{statusline, usage_from_transcript_tail};
+use super::{TranscriptUsageScope, statusline, usage_from_tail};
 use crate::agents::{
     AgentUsageSummary, SpawnedSubagent, non_empty_trimmed, read_transcript_tail_with_status,
     sanitize_user_prompt,
@@ -65,7 +65,11 @@ fn interrupted_subagent(transcript: PathBuf) -> Option<SpawnedSubagent> {
     statusline::detect_subagent_interrupted(&tail.text, child_id).then_some(())?;
 
     let metadata = read_metadata(&transcript.with_extension("meta.json"));
-    let usage = usage_from_transcript_tail(&tail.text, Some(child_id), tail.whole_file);
+    let usage = usage_from_tail(
+        &tail.text,
+        TranscriptUsageScope::SubagentExact(child_id),
+        tail.whole_file,
+    );
     Some(SpawnedSubagent {
         child_agent_id: AgentSessionId::from(child_id),
         agent_name: metadata.agent_type.as_deref().and_then(non_empty_trimmed),

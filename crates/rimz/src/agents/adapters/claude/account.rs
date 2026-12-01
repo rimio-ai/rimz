@@ -63,17 +63,28 @@ pub(crate) fn model_sub_cap_window(
     })
 }
 
+fn auth_status_command(login_env: &BTreeMap<String, String>) -> Command {
+    let mut command = Command::new("claude");
+    command.args(["auth", "status"]).stdin(Stdio::null());
+    for key in [
+        "CLAUDE_CONFIG_DIR",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    ] {
+        command.env_remove(key);
+    }
+    command.envs(login_env);
+    command
+}
+
 /// Probe Claude's account via `claude auth status` (JSON on stdout). Captures
 /// stdout only — never inherits stdio — so it stays quiet in a TUI. A spawn
 /// failure or timeout is `Unavailable` (transient), not a logged-out account,
 /// so a missing-then-installed binary recovers on the short retry TTL.
 pub(crate) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
-    let mut command = Command::new("claude");
-    command.args(["auth", "status"]).stdin(Stdio::null());
-    command.env_remove("CLAUDE_CONFIG_DIR");
-    if let Some(home) = login_env.get("CLAUDE_CONFIG_DIR") {
-        command.env("CLAUDE_CONFIG_DIR", home);
-    }
+    let mut command = auth_status_command(login_env);
     let Ok(output) = crate::proc::run_bounded_output(
         &mut command,
         crate::agents::account::INFORMATIONAL_PROBE_TIMEOUT,
@@ -86,26 +97,36 @@ pub(crate) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
     let mut probe = exit_outcome(output.status.code(), &output.stdout, login_env);
     if let AccountProbe::Found(account) = &mut probe {
         account.credentials_updated_at_ms = super::oauth_usage::credentials_stamp(login_env);
-        // The usage identity's owner, so a usage read of this login matches it.
-        account.account_key = super::oauth_usage::load_account_key(login_env).ok();
-        if account.plan.as_deref() == Some("max") {
-            let tier = super::oauth_usage::read_max_rate_limit_tier(login_env);
-            refine_max_plan(account, tier.as_deref());
+        if let Ok(bytes) = super::oauth_usage::read_credentials_bytes(login_env) {
+            apply_credentials_metadata(account, &bytes);
         }
     }
     probe
 }
 
-fn refine_max_plan(account: &mut AgentAccount, rate_limit_tier: Option<&str>) {
-    if account.plan.as_deref() != Some("max") {
-        return;
+fn apply_credentials_metadata(account: &mut AgentAccount, bytes: &[u8]) {
+    // The usage identity's owner, so a usage read of this login matches it.
+    account.account_key = super::oauth_usage::parse_account_key(bytes).ok();
+    if account.plan.as_deref() == Some("max") {
+        let tier = super::oauth_usage::parse_max_rate_limit_tier(bytes);
+        refine_max_plan(account, tier.as_deref());
     }
-    let plan = match rate_limit_tier {
-        Some("default_claude_max_5x") => "max_5x",
-        Some("default_claude_max_20x") => "max_20x",
-        _ => return,
-    };
-    account.plan = Some(plan.to_owned());
+}
+
+pub(super) fn max_plan_for_tier(rate_limit_tier: Option<&str>) -> Option<&'static str> {
+    match rate_limit_tier {
+        Some("default_claude_max_5x") => Some("max_5x"),
+        Some("default_claude_max_20x") => Some("max_20x"),
+        _ => None,
+    }
+}
+
+fn refine_max_plan(account: &mut AgentAccount, rate_limit_tier: Option<&str>) {
+    if account.plan.as_deref() == Some("max")
+        && let Some(plan) = max_plan_for_tier(rate_limit_tier)
+    {
+        account.plan = Some(plan.to_owned());
+    }
 }
 
 pub(super) fn profile_fingerprint(email: &str, organization: &str) -> Option<String> {
@@ -139,17 +160,12 @@ fn exit_outcome(
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct ClaudeAuthStatus {
-    #[serde(default)]
     logged_in: Option<bool>,
-    #[serde(default)]
     auth_method: Option<String>,
-    #[serde(default)]
     subscription_type: Option<String>,
-    #[serde(default)]
     email: Option<String>,
-    #[serde(default)]
     org_id: Option<String>,
 }
 
@@ -243,10 +259,10 @@ fn is_console_login(login_env: &BTreeMap<String, String>) -> bool {
                 .and_then(|text| non_empty_trimmed(&text))
         })
         .unwrap_or_else(|| "default".to_owned());
-    let Ok(bytes) = std::fs::read(root.join("configs").join(format!("{profile}.json"))) else {
-        return false;
-    };
-    let Ok(config) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(config) = std::fs::read(root.join("configs").join(format!("{profile}.json")))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
         return false;
     };
     let Some(auth) = config.get("authentication") else {
@@ -518,6 +534,68 @@ mod tests {
             assert_eq!(account.plan.as_deref(), expected, "{plan:?}: {tier:?}");
             assert_eq!(account.metered, Some(true));
         }
+    }
+
+    #[test]
+    fn credentials_metadata_and_auth_status_env_contract() {
+        let bytes = br#"{"claudeAiOauth":{"refreshToken":"rt-1","subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}}"#;
+        let mut keys = Vec::new();
+        for (plan, expected) in [("max", "max_20x"), ("pro", "pro")] {
+            let mut account = AgentAccount {
+                plan: Some(plan.to_owned()),
+                ..Default::default()
+            };
+            apply_credentials_metadata(&mut account, bytes);
+            assert_eq!(account.plan.as_deref(), Some(expected));
+            keys.push(account.account_key.expect("account_key"));
+        }
+        assert_eq!(keys[0], keys[1]);
+        for contradictory in [
+            br#"{"claudeAiOauth":{"subscriptionType":42,"rateLimitTier":"default_claude_max_20x"}}"#.as_slice(),
+            br#"{"claudeAiOauth":{"subscriptionType":"pro","rateLimitTier":"default_claude_max_20x"}}"#,
+            br#"{"claudeAiOauth":42}"#,
+        ] {
+            let mut account = AgentAccount {
+                plan: Some("max".to_owned()),
+                ..Default::default()
+            };
+            apply_credentials_metadata(&mut account, contradictory);
+            assert_eq!(
+                account.plan.as_deref(),
+                Some("max"),
+                "{}",
+                String::from_utf8_lossy(contradictory)
+            );
+        }
+
+        let env = BTreeMap::from([
+            ("HOME".to_owned(), "/tmp/login-home".to_owned()),
+            ("CLAUDE_CONFIG_DIR".to_owned(), "/tmp/claude-cfg".to_owned()),
+        ]);
+        let command = auth_status_command(&env);
+        let envs: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(envs.get("HOME"), Some(&Some("/tmp/login-home".to_owned())));
+        assert_eq!(
+            envs.get("CLAUDE_CONFIG_DIR"),
+            Some(&Some("/tmp/claude-cfg".to_owned()))
+        );
+        for cleared in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+        ] {
+            assert_eq!(envs.get(cleared), Some(&None), "{cleared}");
+        }
+        assert!(!envs.contains_key("PATH"));
     }
 
     /// Pull the account out of a `Found` outcome, or fail the test with `label`.

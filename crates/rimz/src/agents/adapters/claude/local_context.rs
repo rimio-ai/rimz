@@ -5,9 +5,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::spend::{claude_config_dirs_from, parse_claude_spend_with_retention};
+use super::spend::{ClaudeSpendState, claude_config_dirs_from, parse_claude_spend_with_retention};
 use super::statusline::{self, RestingTurnOutcome};
-use super::{TranscriptUsageSource, managed_pricing, read_transcript_tail, usage_from_transcript};
+use super::{
+    TranscriptUsageScope, TranscriptUsageSource, managed_pricing, read_transcript_tail_with_status,
+    usage_from_tail_or_retry,
+};
 use crate::agents::pricing;
 use crate::agents::spending::SpendUpdate;
 use crate::agents::{
@@ -25,7 +28,7 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     let reuses_prior_path = ctx.prior_transcript_path.map(Path::new) == Some(path.as_path());
     let prior_fold = reuses_prior_path.then_some(ctx.prior_spend_fold).flatten();
     let mut fold = LocalSpendFold::resume(prior_fold, stat.len);
-    let restarted = prior_fold != Some(&fold);
+    let mut restarted = prior_fold != Some(&fold);
     if reuses_prior_path
         && ctx
             .prior_transcript_stat
@@ -36,32 +39,58 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     }
 
     let prices = pricing::cached_book(ctx.shared_pricing_cache_path);
-    let prices = managed_pricing::overlay(&prices);
-    let (parsed, tail) =
-        parse_claude_spend_with_retention(&path, Some(&fold.cursor), &prices, true);
-    let restarted = restarted || parsed.update == SpendUpdate::Rewritten;
+    let (prices, pricing_fingerprint) = managed_pricing::overlay_with_fingerprint(&prices);
+    if !restarted
+        && fold
+            .cursor
+            .state_as::<ClaudeSpendState>()
+            .pricing_fingerprint
+            != pricing_fingerprint
+    {
+        fold = LocalSpendFold::default();
+        restarted = true;
+    }
+    let (parsed, tail) = parse_claude_spend_with_retention(
+        &path,
+        Some(&fold.cursor),
+        &prices,
+        pricing_fingerprint,
+        true,
+    );
+    let read_ok = parsed.read_error.is_none();
+    let restarted = (restarted || parsed.update == SpendUpdate::Rewritten) && read_ok;
     if parsed.update == SpendUpdate::Rewritten {
         fold = LocalSpendFold::default();
     }
     fold.absorb(&parsed.entries);
     fold.cursor = parsed.cursor;
-    let session_usage = fold.session_usage();
-    let tokens = session_usage.map_or(LocalTokenPatch::Keep, |session_usage| {
-        LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-            session_usage: Some(session_usage),
-            ..AgentTokenUsage::default()
-        }))
-    });
-    let usage = usage_from_transcript(&path);
-    let (settle, turn_error) =
-        match read_transcript_tail(&path).and_then(|tail| statusline::detect_resting_turn(&tail)) {
-            Some(RestingTurnOutcome::Interrupted(at)) => (
-                FieldPatch::Set(TurnSettle::new(at, TurnSettleOutcome::Interrupted)),
-                FieldPatch::Keep,
-            ),
-            Some(RestingTurnOutcome::Died(error)) => (FieldPatch::Keep, FieldPatch::Set(error)),
-            None => (FieldPatch::Keep, FieldPatch::Keep),
-        };
+    let tokens = if read_ok {
+        fold.session_usage()
+            .map_or(LocalTokenPatch::Keep, |session_usage| {
+                LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
+                    session_usage: Some(session_usage),
+                    ..AgentTokenUsage::default()
+                }))
+            })
+    } else {
+        LocalTokenPatch::Keep
+    };
+    let transcript_tail = read_transcript_tail_with_status(&path);
+    let usage = transcript_tail
+        .as_ref()
+        .map(|tail| usage_from_tail_or_retry(&path, tail, TranscriptUsageScope::Root))
+        .unwrap_or_default();
+    let (settle, turn_error) = match transcript_tail
+        .as_ref()
+        .and_then(|tail| statusline::detect_resting_turn(&tail.text))
+    {
+        Some(RestingTurnOutcome::Interrupted(at)) => (
+            FieldPatch::Set(TurnSettle::new(at, TurnSettleOutcome::Interrupted)),
+            FieldPatch::Keep,
+        ),
+        Some(RestingTurnOutcome::Died(error)) => (FieldPatch::Keep, FieldPatch::Set(error)),
+        None => (FieldPatch::Keep, FieldPatch::Keep),
+    };
 
     Some(LocalContextRefresh {
         context: LocalContextPatch {
@@ -85,9 +114,13 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
             ..LocalContextPatch::default()
         },
         transcript_path: Some(path.to_string_lossy().into_owned()),
-        // A failed read leaves the stat unread, so the next tick reads it again.
-        transcript_stat: parsed.read_error.is_none().then_some(stat),
-        spend_fold: FieldPatch::Set(fold),
+        // A failed read leaves the stat unread and the stored fold intact, so the next tick retries.
+        transcript_stat: read_ok.then_some(stat),
+        spend_fold: if read_ok {
+            FieldPatch::Set(fold)
+        } else {
+            FieldPatch::Keep
+        },
         model_context_limits_key: None,
     })
 }

@@ -876,3 +876,98 @@ fn local_refresh_scans_the_resting_turn() {
         "a turn not at rest keeps the stored markers"
     );
 }
+
+#[test]
+fn pricing_fingerprint_change_replays_on_append_without_disturbing_unchanged_stat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session-1.jsonl");
+    std::fs::write(&path, format!("{}\n", usage_line("one", 10, 5, 20, 70))).unwrap();
+    let first = refresh(&path, None, None).unwrap();
+    let stat = first.transcript_stat.unwrap();
+    let mut stale = first.spend_fold.into_set().unwrap();
+    let mut state: super::super::spend::ClaudeSpendState = stale.cursor.state_as();
+    state.pricing_fingerprint = Some("stale-managed-pricing".to_owned());
+    let anchor = stale.cursor.anchor;
+    stale.cursor = crate::agents::spending::SpendCursor::with_state(stale.cursor.offset, &state);
+    stale.cursor.anchor = anchor;
+    stale.input = 999;
+
+    assert!(refresh(&path, Some(&stat), Some(&stale)).is_none());
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap(),
+        "{}",
+        usage_line("two", 10, 5, 0, 90)
+    )
+    .unwrap();
+    let replayed = refresh(&path, Some(&stat), Some(&stale)).unwrap();
+    assert_eq!(session_tokens(&replayed).input_tokens, Some(20));
+}
+
+#[cfg(unix)]
+#[test]
+fn pricing_fingerprint_change_with_failed_read_preserves_markers_and_prior_fold() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session-1.jsonl");
+    let request = json!({
+        "type": "api-request",
+        "timestamp": "2026-11-11T15:44:52.830Z",
+        "querySource": "repl_main_thread",
+    });
+    std::fs::write(
+        &path,
+        format!("{request}\n{}\n", usage_line("one", 10, 5, 20, 70)),
+    )
+    .unwrap();
+    let first = refresh(&path, None, None).unwrap();
+    assert!(first.context.recorded_request_at.as_set().is_some());
+    assert!(first.context.last_cache_write.as_set().is_some());
+    let stat = first.transcript_stat.unwrap();
+    let mut stale = first.spend_fold.into_set().unwrap();
+    let mut state: super::super::spend::ClaudeSpendState = stale.cursor.state_as();
+    state.pricing_fingerprint = Some("stale-managed-pricing".to_owned());
+    let anchor = stale.cursor.anchor;
+    stale.cursor = crate::agents::spending::SpendCursor::with_state(stale.cursor.offset, &state);
+    stale.cursor.anchor = anchor;
+    stale.input = 999;
+
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap(),
+        "{}",
+        usage_line("two", 10, 5, 0, 90)
+    )
+    .unwrap();
+    let mode = |bits| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits));
+    mode(0o000).unwrap();
+    if std::fs::read(&path).is_ok() {
+        mode(0o644).unwrap();
+        return;
+    }
+    let failed = refresh(&path, Some(&stat), Some(&stale)).unwrap();
+    mode(0o644).unwrap();
+    assert_eq!(
+        failed.context.recorded_request_at,
+        FieldPatch::Keep,
+        "{failed:?}"
+    );
+    assert_eq!(
+        failed.context.last_cache_write,
+        FieldPatch::Keep,
+        "{failed:?}"
+    );
+    assert_eq!(failed.spend_fold, FieldPatch::Keep, "{failed:?}");
+    assert!(failed.transcript_stat.is_none(), "{failed:?}");
+
+    let replayed = refresh(&path, failed.transcript_stat.as_ref(), Some(&stale)).unwrap();
+    assert_eq!(
+        session_tokens(&replayed).input_tokens,
+        Some(20),
+        "{replayed:?}"
+    );
+}
