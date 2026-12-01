@@ -47,6 +47,8 @@ pub struct LaunchedBy {
 /// A new field is set in `resume::resolve_posture_with_role` as well as in
 /// `plan::finalize_agent_cell`: restart, fork, and resume reach the store through
 /// the posture resolver, which writes this record without finalizing the cell.
+/// The snapshot and the rollup cache carry this record, so a new field also
+/// moves `SNAPSHOT_VERSION` and `ROLLUP_CACHE_VERSION`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRecord {
     pub model: Option<String>,
