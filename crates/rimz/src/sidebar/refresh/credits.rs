@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -21,17 +20,29 @@ use crate::agents::{
 use crate::config::AccountsConfig;
 use crate::ids::LoginKey;
 use crate::sidebar::timing::{
-    ACCOUNT_USAGE_CLAIM_TTL, IDLE_OAUTH_USAGE_TTL, OAUTH_USAGE_SETTLED_TTL, OAUTH_USAGE_TTL,
+    ACCOUNT_USAGE_CLAIM_TTL, IDLE_OAUTH_USAGE_TTL, OAUTH_USAGE_FAILURE_MAX_TTL,
+    OAUTH_USAGE_SETTLED_TTL, OAUTH_USAGE_TTL,
 };
 use crate::store::snapshot::SidebarSnapshot;
 use crate::utils::time::unix_now_ms;
 
 impl ProviderCreditsEntry {
+    /// Clear freshness so the next direct read runs once any live claim
+    /// finishes and the per-account floor allows it, retaining
+    /// `direct_query_claim`, `oauth_floor_at_ms` (latched from
+    /// `oauth_read_at_ms`), and `consecutive_failures`.
     pub(super) fn invalidate_oauth_read(&mut self) {
+        self.oauth_floor_at_ms = self.oauth_floor_at_ms.max(self.oauth_read_at_ms);
         self.oauth_read_at_ms = 0;
         self.oauth_read_hint = None;
         self.auth_settled = false;
+    }
+
+    /// Clear freshness, claim, and floor for an explicit `rimz accounts --refresh`.
+    pub(super) fn force_invalidate_oauth_read(&mut self) {
+        self.invalidate_oauth_read();
         self.direct_query_claim = None;
+        self.oauth_floor_at_ms = 0;
     }
 
     /// Complete one matching account-usage claim without I/O or clock reads.
@@ -69,13 +80,22 @@ impl ProviderCreditsEntry {
             entitlement = Entitlement::Lapsed { since_ms: now_ms };
         }
         let (plan, extra_credits, reset_credits) = account_usage_credit_fields(snapshot.as_ref());
+        let consecutive_failures = if !failed {
+            0
+        } else if account_changed {
+            1
+        } else {
+            self.consecutive_failures.saturating_add(1)
+        };
         let mut next = Self {
             scope: identity.scope.clone(),
             entitlement,
             observed_at_ms: now_ms,
             oauth_read_at_ms: now_ms,
+            oauth_floor_at_ms: now_ms,
             oauth_read_hint: claim.hint.clone(),
             auth_settled,
+            consecutive_failures,
             credentials_stamp: identity.credentials_stamp,
             account_key: identity.account_key.clone(),
             ok: snapshot.is_some(),
@@ -311,11 +331,20 @@ pub(super) fn merge_provider_realtime_usage(
     edit_credits_cache(runtime, |cache| {
         if let Some(prior) = cache.get(&key).filter(|prior| prior.scope == entry.scope) {
             entry.direct_query_claim = prior.direct_query_claim.clone();
+            let owner_switched = prior
+                .account_key
+                .as_deref()
+                .zip(entry.account_key.as_deref())
+                .is_some_and(|(a, b)| a != b);
+            if !owner_switched {
+                entry.oauth_floor_at_ms = prior.oauth_floor_at_ms.max(prior.oauth_read_at_ms);
+                entry.consecutive_failures = prior.consecutive_failures;
+            }
             if prior.account_key == entry.account_key {
                 entry.entitlement = prior.entitlement;
                 fill_missing_display_fields(&mut entry, prior);
                 // The last direct read describes the credentials it saw; new ones
-                // leave the entry unread, so the next claim re-reads them.
+                // clear freshness so the next claim re-reads once the floor allows.
                 if prior.credentials_stamp == entry.credentials_stamp {
                     entry.oauth_read_at_ms = prior.oauth_read_at_ms;
                     entry.oauth_read_hint = prior.oauth_read_hint.clone();
@@ -347,6 +376,12 @@ pub(super) fn claim_provider_account_usage(
     )
 }
 
+#[derive(Clone, Copy)]
+enum ClaimLane {
+    InUse,
+    Idle,
+}
+
 fn claim_provider_account_usage_with_hint_at(
     runtime: &RuntimePaths,
     key: &LoginKey,
@@ -354,7 +389,7 @@ fn claim_provider_account_usage_with_hint_at(
     now_ms: u64,
     nonce: Uuid,
 ) -> CreditsWrite<Uuid> {
-    claim_provider_account_usage_locked(runtime, key, now_ms, nonce, Duration::ZERO, cached_hint)
+    claim_provider_account_usage_locked(runtime, key, now_ms, nonce, ClaimLane::InUse, cached_hint)
 }
 
 /// Claim one due direct read of an idle account: the ordinary claim, held to
@@ -374,14 +409,7 @@ fn claim_idle_account_usage_at(
     now_ms: u64,
     nonce: Uuid,
 ) -> CreditsWrite<Uuid> {
-    claim_provider_account_usage_locked(
-        runtime,
-        key,
-        now_ms,
-        nonce,
-        IDLE_OAUTH_USAGE_TTL,
-        cached_hint,
-    )
+    claim_provider_account_usage_locked(runtime, key, now_ms, nonce, ClaimLane::Idle, cached_hint)
 }
 
 #[cfg(test)]
@@ -400,11 +428,11 @@ fn claim_provider_account_usage_locked(
     key: &LoginKey,
     now_ms: u64,
     nonce: Uuid,
-    floor: Duration,
+    lane: ClaimLane,
     cached_hint: Option<AccountUsageIdentity>,
 ) -> CreditsWrite<Uuid> {
     edit_credits_cache(runtime, |cache| {
-        claim_due_account_usage(cache, key, now_ms, nonce, floor, cached_hint)
+        claim_due_account_usage(cache, key, now_ms, nonce, lane, cached_hint)
     })
 }
 
@@ -413,7 +441,7 @@ fn claim_due_account_usage(
     key: &LoginKey,
     now_ms: u64,
     nonce: Uuid,
-    floor: Duration,
+    lane: ClaimLane,
     cached_hint: Option<AccountUsageIdentity>,
 ) -> Option<Uuid> {
     let mut usage_key = AccountUsageKey::new(
@@ -435,8 +463,17 @@ fn claim_due_account_usage(
             scope: usage_key.scope.clone(),
             ..Default::default()
         });
-    let inside_floor = entry.oauth_read_at_ms != 0
-        && now_ms.saturating_sub(entry.oauth_read_at_ms) < floor.as_millis() as u64;
+    let floor_at_ms = entry.oauth_floor_at_ms.max(entry.oauth_read_at_ms);
+    let (floor, owner_switched) = match lane {
+        ClaimLane::InUse => (
+            OAUTH_USAGE_TTL,
+            hint_proves_different_owner(&entry, cached_hint.as_ref()),
+        ),
+        ClaimLane::Idle => (IDLE_OAUTH_USAGE_TTL, false),
+    };
+    let inside_floor = floor_at_ms != 0
+        && !owner_switched
+        && now_ms.saturating_sub(floor_at_ms) < floor.as_millis() as u64;
     if entry.direct_query_claim.as_ref().is_some_and(|claim| {
         now_ms.saturating_sub(claim.claimed_at_ms) <= ACCOUNT_USAGE_CLAIM_TTL.as_millis() as u64
     }) || inside_floor
@@ -459,6 +496,26 @@ fn claim_due_account_usage(
     Some(nonce)
 }
 
+fn hint_proves_different_owner(
+    entry: &ProviderCreditsEntry,
+    cached_hint: Option<&AccountUsageIdentity>,
+) -> bool {
+    let Some(hint_owner) = cached_hint.and_then(|hint| hint.account_key.as_deref()) else {
+        return false;
+    };
+    let recorded_hint_owner = entry
+        .oauth_read_hint
+        .as_ref()
+        .and_then(|hint| hint.account_key.as_deref());
+    let entry_owner = entry.account_key.as_deref();
+    match (recorded_hint_owner, entry_owner) {
+        (Some(recorded), Some(current)) => recorded != hint_owner && current != hint_owner,
+        (Some(recorded), None) => recorded != hint_owner,
+        (None, Some(current)) => current != hint_owner,
+        (None, None) => false,
+    }
+}
+
 fn cache_derived_claim_identity(
     entry: &ProviderCreditsEntry,
     cached_hint: Option<AccountUsageIdentity>,
@@ -472,7 +529,9 @@ fn cache_derived_claim_identity(
         return prior;
     };
     if hint.scope == entry.scope {
-        hint.account_key = hint.account_key.or(prior.account_key);
+        if !hint_proves_different_owner(entry, Some(&hint)) {
+            hint.account_key = prior.account_key.or(hint.account_key);
+        }
         hint.credentials_stamp = hint.credentials_stamp.or(prior.credentials_stamp);
     }
     hint
@@ -622,8 +681,10 @@ fn complete_claimed_account_usage(
         entry.direct_query_claim = reading_claim;
         let mut attempted = prior;
         attempted.oauth_read_at_ms = entry.oauth_read_at_ms;
+        attempted.oauth_floor_at_ms = entry.oauth_floor_at_ms;
         attempted.oauth_read_hint = entry.oauth_read_hint.clone();
         attempted.auth_settled = entry.auth_settled;
+        attempted.consecutive_failures = entry.consecutive_failures;
         attempted.direct_query_claim = None;
         *cache.entry_mut(&key) = attempted;
     }
@@ -642,12 +703,24 @@ fn account_usage_credit_fields(
     (plan, extra_credits, reset_credits)
 }
 
-/// Make the entry's next direct read due. Best-effort: an unsaved write leaves
-/// the old read's cadence in place.
+/// Make the entry's next direct read due once its per-account floor allows it.
+/// Best-effort: an unsaved write leaves the old read's cadence in place.
 pub(super) fn invalidate_oauth_read(runtime: &RuntimePaths, key: &AccountUsageKey) {
     let _ = edit_credits_cache(runtime, |cache| {
         cache.get(key)?;
         cache.entry_mut(key).invalidate_oauth_read();
+        cache.refreshed_at_ms = unix_now_ms();
+        Some(())
+    });
+}
+
+/// Clear the entry's cadence, claim, and per-account floor for an explicit
+/// `rimz accounts --refresh`. Best-effort: an unsaved write leaves the old
+/// read's cadence in place.
+pub(super) fn force_invalidate_oauth_read(runtime: &RuntimePaths, key: &AccountUsageKey) {
+    let _ = edit_credits_cache(runtime, |cache| {
+        cache.get(key)?;
+        cache.entry_mut(key).force_invalidate_oauth_read();
         cache.refreshed_at_ms = unix_now_ms();
         Some(())
     });
@@ -662,7 +735,12 @@ fn oauth_read_is_fresh(
         return false;
     }
     let hint_changed = match entry.oauth_read_hint.as_ref() {
-        Some(hint) => cached_hint != Some(hint),
+        Some(hint) => cached_hint.is_none_or(|cached| {
+            cached.scope != hint.scope
+                || cached.credentials_stamp != hint.credentials_stamp
+                || (cached.account_key != hint.account_key
+                    && cached.account_key != entry.account_key)
+        }),
         None => {
             let identity = cache_derived_claim_identity(entry, cached_hint.cloned());
             identity.scope != entry.scope
@@ -675,6 +753,10 @@ fn oauth_read_is_fresh(
     }
     let ttl = if entry.auth_settled {
         OAUTH_USAGE_SETTLED_TTL
+    } else if entry.consecutive_failures > 0 {
+        OAUTH_USAGE_TTL
+            .saturating_mul(entry.consecutive_failures)
+            .min(OAUTH_USAGE_FAILURE_MAX_TTL)
     } else {
         OAUTH_USAGE_TTL
     };

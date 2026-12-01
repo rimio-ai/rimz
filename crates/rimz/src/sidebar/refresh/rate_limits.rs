@@ -210,7 +210,7 @@ fn reset_spotted(
 /// existing cache; other logins are preserved untouched.
 ///
 /// Detached authoritative writers wait for the producer's short critical
-/// section so an accepted OAuth observation is published before its five-minute
+/// section so an accepted OAuth observation is published before its ten-minute
 /// attempt throttle advances. Used by the detached `rimz agents refresh-usage`
 /// helper, never on the per-tick path. True once the merge is saved; a lock
 /// failure, a failed write, or a read whose every window predates the login's
@@ -588,14 +588,16 @@ fn project_rate_limits(
             }
 
             // A dashboard with no usable value is a refresh trigger, not only a paint
-            // state: RimZ no longer knows this account's budget, so the authoritative
-            // probe runs now rather than waiting out the OAuth read's cadence. It
-            // covers every route to a blank panel — an aged-out cache, expired named
-            // quotas, and a cold start whose cache was never written. The marker
-            // carries the open episode so the force fires on the transition alone;
-            // the durable claim keeps the fetch itself single-flight, and completion
-            // restamps the read on success and failure alike, so a provider that
-            // stays unreachable falls back to ordinary throttling.
+            // state: RimZ no longer knows this account's budget, so it clears the
+            // read's freshness and lets the authoritative probe run as soon as the
+            // per-account floor allows instead of waiting out a longer settled or
+            // backoff cadence. It covers every route to a blank panel — an aged-out
+            // cache, expired named quotas, and a cold start whose cache was never
+            // written. The marker carries the open episode so the trigger fires on
+            // the transition alone; the durable claim keeps the fetch itself
+            // single-flight, and completion restamps the read on success and failure
+            // alike, so a provider that stays unreachable falls back to the ordinary
+            // cadence and rejection backoff.
             let display_unknown = panel
                 .windows
                 .iter()
