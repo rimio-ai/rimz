@@ -24,66 +24,106 @@ mod opencode;
 mod raised;
 
 #[cfg(target_os = "linux")]
-#[test]
-fn hermes_hook_attributes_only_a_hermes_parent() {
+fn run_hook_under_fake_parent(
+    env: &Env,
+    parent_comm: &str,
+    extra_env: impl IntoIterator<Item = (impl AsRef<std::ffi::OsStr>, impl AsRef<std::ffi::OsStr>)>,
+    inner_command: &str,
+    inner_args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    drain_root: &std::path::Path,
+) -> (u32, rimz::store::snapshot::SidebarSnapshot) {
     use std::io::{BufRead as _, BufReader};
 
+    let base = env.rimz();
+    let mut command = Command::new("sh");
+    for (key, value) in base.get_envs() {
+        match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    command
+        .current_dir(&env.project_root)
+        .env_remove("RIMZ_AGENT_PID");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    let script = format!(
+        "printf '%s' \"$1\" > /proc/$$/comm; shift; {inner_command} || exit; echo ready; read release"
+    );
+    let mut parent = command
+        .arg("-c")
+        .arg(script)
+        .arg("fake-agent-parent")
+        .arg(parent_comm)
+        .args(inner_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(parent.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    let drain = env
+        .rimz()
+        .args(["hooks", "drain", "--project-root"])
+        .arg(drain_root)
+        .arg("--once")
+        .output()
+        .unwrap();
+    assert!(drain.status.success(), "{drain:?}");
+    let snapshot = env.store_for(drain_root).snapshot().unwrap();
+    let parent_pid = parent.id();
+    parent
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"release\n")
+        .unwrap();
+    let output = parent.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    (parent_pid, snapshot)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hermes_hook_attributes_only_a_hermes_parent() {
     for comm in ["hermes", "python3"] {
         let env = Env::new();
         env.record(&env.project_root);
         let payload = env.home_root.join("hook.json");
-        std::fs::write(&payload, json!({"hook_event_name":"on_session_start","session_id":"parent","cwd":env.project_root,"extra":{}}).to_string()).unwrap();
-        let base = env.rimz();
-        let mut command = Command::new("sh");
-        for (key, value) in base.get_envs() {
-            match value {
-                Some(value) => {
-                    command.env(key, value);
-                }
-                None => {
-                    command.env_remove(key);
-                }
-            }
-        }
-        let mut parent = command
-            .current_dir(&env.project_root)
-            .env_remove("RIMZ_AGENT_PID")
-            .args(["-c", "printf '%s' \"$1\" > /proc/$$/comm; \"$2\" hooks feed --source hermes < \"$3\" || exit; echo ready; read release", "hermes-parent", comm])
-            .arg(env.rimz_bin())
-            .arg(payload)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn().unwrap();
-        let mut line = String::new();
-        BufReader::new(parent.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert_eq!(line.trim(), "ready");
-        let drain = env
-            .rimz()
-            .args(["hooks", "drain", "--project-root"])
-            .arg(&env.project_root)
-            .arg("--once")
-            .output()
-            .unwrap();
-        assert!(drain.status.success(), "{drain:?}");
-        let snapshot = env.store().snapshot().unwrap();
+        std::fs::write(
+            &payload,
+            json!({
+                "hook_event_name": "on_session_start",
+                "session_id": "parent",
+                "cwd": env.project_root,
+                "extra": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (parent_pid, snapshot) = run_hook_under_fake_parent(
+            &env,
+            comm,
+            std::iter::empty::<(&str, &str)>(),
+            r#""$1" hooks feed --source hermes < "$2""#,
+            [env.rimz_bin().as_os_str(), payload.as_os_str()],
+            &env.project_root,
+        );
         let agent = snapshot
             .agents
             .iter()
             .find(|agent| agent.agent_id.as_str() == "parent")
             .unwrap();
         let owner_pid = agent.runtime_owner.as_ref().map(|owner| owner.pid);
-        let parent_pid = parent.id();
-        parent
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"release\n")
-            .unwrap();
-        let output = parent.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
         assert_eq!(owner_pid, (comm == "hermes").then_some(parent_pid));
     }
 }
@@ -91,8 +131,6 @@ fn hermes_hook_attributes_only_a_hermes_parent() {
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_hook_without_agent_pid_ignores_foreign_domain_agent_ancestor() {
-    use std::io::{BufRead as _, BufReader};
-
     let env = Env::new();
     env.record(&env.project_root);
     let foreign = tempfile::tempdir().unwrap();
@@ -108,79 +146,35 @@ fn claude_hook_without_agent_pid_ignores_foreign_domain_agent_ancestor() {
         .to_string(),
     )
     .unwrap();
-
-    let base = env.rimz();
-    let mut command = Command::new("sh");
-    for (key, value) in base.get_envs() {
-        match value {
-            Some(value) => {
-                command.env(key, value);
-            }
-            None => {
-                command.env_remove(key);
-            }
-        }
-    }
-    let child_home = env.home_root.display().to_string();
-    let child_rimz_home = env.rimz_home().display().to_string();
-    let child_runtime = env.runtime_root.display().to_string();
-    let mut parent = command
-        .current_dir(&env.project_root)
-        .env_remove("RIMZ_AGENT_PID")
-        .env("HOME", foreign.path())
-        .env("RIMZ_HOME", foreign.path().join(".rimz"))
-        .env("XDG_RUNTIME_DIR", foreign.path().join("runtime"))
-        .env("RIMZ_AGENT_NAME", "grand-trace")
-        .env("RIMZ_AGENT_ROLE", "triager")
-        .env("RIMZ_AGENT_MODEL", "Opus")
-        .env("RIMZ_AGENT_EFFORT", "high")
-        .args([
-            "-c",
-            "printf '%s' \"$1\" > /proc/$$/comm; \
-             env -u RIMZ_AGENT_NAME -u RIMZ_AGENT_ROLE -u RIMZ_AGENT_MODEL -u RIMZ_AGENT_EFFORT \
-               HOME=\"$2\" RIMZ_HOME=\"$3\" XDG_RUNTIME_DIR=\"$4\" \
-               \"$5\" hooks feed --source claude < \"$6\" || exit; \
-             echo ready; read release",
-            "claude-parent",
-            "claude",
-            &child_home,
-            &child_rimz_home,
-            &child_runtime,
-        ])
-        .arg(env.rimz_bin())
-        .arg(payload)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(parent.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert_eq!(line.trim(), "ready");
-    let drain = env
-        .rimz()
-        .args(["hooks", "drain", "--project-root"])
-        .arg(&env.project_root)
-        .arg("--once")
-        .output()
-        .unwrap();
-    assert!(drain.status.success(), "{drain:?}");
-    let snapshot = env.store().snapshot().unwrap();
+    let foreign_rimz_home = foreign.path().join(".rimz");
+    let foreign_runtime = foreign.path().join("runtime");
+    let (_, snapshot) = run_hook_under_fake_parent(
+        &env,
+        "claude",
+        [
+            ("HOME", foreign.path().as_os_str()),
+            ("RIMZ_HOME", foreign_rimz_home.as_os_str()),
+            ("XDG_RUNTIME_DIR", foreign_runtime.as_os_str()),
+            ("RIMZ_AGENT_NAME", std::ffi::OsStr::new("grand-trace")),
+            ("RIMZ_AGENT_ROLE", std::ffi::OsStr::new("triager")),
+            ("RIMZ_AGENT_MODEL", std::ffi::OsStr::new("Opus")),
+            ("RIMZ_AGENT_EFFORT", std::ffi::OsStr::new("high")),
+        ],
+        r#"env -u RIMZ_AGENT_NAME -u RIMZ_AGENT_ROLE -u RIMZ_AGENT_MODEL -u RIMZ_AGENT_EFFORT HOME="$1" RIMZ_HOME="$2" XDG_RUNTIME_DIR="$3" "$4" hooks feed --source claude < "$5""#,
+        [
+            env.home_root.as_os_str(),
+            env.rimz_home().as_os_str(),
+            env.runtime_root.as_os_str(),
+            env.rimz_bin().as_os_str(),
+            payload.as_os_str(),
+        ],
+        &env.project_root,
+    );
     let agent = snapshot
         .agents
         .iter()
         .find(|agent| agent.agent_id.as_str() == "sess-foreign")
         .unwrap();
-    parent
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"release\n")
-        .unwrap();
-    let output = parent.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
     assert_eq!(agent.runtime_owner, None);
     assert_ne!(agent.name.as_deref(), Some("grand-trace"));
     assert_eq!(agent.role, None);
@@ -191,8 +185,6 @@ fn claude_hook_without_agent_pid_ignores_foreign_domain_agent_ancestor() {
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_hook_without_agent_pid_ignores_same_domain_other_room_agent_ancestor() {
-    use std::io::{BufRead as _, BufReader};
-
     let env = Env::new();
     env.record(&env.project_root);
     let room_b = env.home_root.join("room-b");
@@ -210,70 +202,33 @@ fn claude_hook_without_agent_pid_ignores_same_domain_other_room_agent_ancestor()
         .to_string(),
     )
     .unwrap();
-
-    let base = env.rimz();
-    let mut command = Command::new("sh");
-    for (key, value) in base.get_envs() {
-        match value {
-            Some(value) => {
-                command.env(key, value);
-            }
-            None => {
-                command.env_remove(key);
-            }
-        }
-    }
-    let mut parent = command
-        .current_dir(&env.project_root)
-        .env_remove("RIMZ_AGENT_PID")
-        .envs(rimz::workspace::pin_env(&env.workspace_id, &env.project_root))
-        .env("RIMZ_AGENT_NAME", "grand-trace")
-        .env("RIMZ_AGENT_ROLE", "triager")
-        .env("RIMZ_AGENT_MODEL", "Opus")
-        .env("RIMZ_AGENT_EFFORT", "high")
-        .args([
-            "-c",
-            "printf '%s' \"$1\" > /proc/$$/comm; \
-             sh -c 'cd \"$1\" && exec env -u RIMZ_WORKSPACE_ID -u RIMZ_PROJECT_ROOT -u RIMZ_AGENT_NAME -u RIMZ_AGENT_ROLE -u RIMZ_AGENT_MODEL -u RIMZ_AGENT_EFFORT \"$2\" hooks feed --source claude < \"$3\"' _ \"$2\" \"$3\" \"$4\" || exit; \
-             echo ready; read release",
-            "claude-parent",
-            "claude",
-        ])
-        .arg(&room_b)
-        .arg(env.rimz_bin())
-        .arg(payload)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(parent.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert_eq!(line.trim(), "ready");
-    let drain = env
-        .rimz()
-        .args(["hooks", "drain", "--project-root"])
-        .arg(&room_b)
-        .arg("--once")
-        .output()
-        .unwrap();
-    assert!(drain.status.success(), "{drain:?}");
-    let snapshot = env.store_for(&room_b).snapshot().unwrap();
+    let mut extra_env = rimz::workspace::pin_env(&env.workspace_id, &env.project_root);
+    extra_env.extend(
+        [
+            ("RIMZ_AGENT_NAME", "grand-trace"),
+            ("RIMZ_AGENT_ROLE", "triager"),
+            ("RIMZ_AGENT_MODEL", "Opus"),
+            ("RIMZ_AGENT_EFFORT", "high"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned())),
+    );
+    let (_, snapshot) = run_hook_under_fake_parent(
+        &env,
+        "claude",
+        extra_env,
+        r#"sh -c 'cd "$1" && exec env -u RIMZ_WORKSPACE_ID -u RIMZ_PROJECT_ROOT -u RIMZ_AGENT_NAME -u RIMZ_AGENT_ROLE -u RIMZ_AGENT_MODEL -u RIMZ_AGENT_EFFORT "$2" hooks feed --source claude < "$3"' _ "$1" "$2" "$3""#,
+        [
+            room_b.as_os_str(),
+            env.rimz_bin().as_os_str(),
+            payload.as_os_str(),
+        ],
+        &room_b,
+    );
     let agent = snapshot
         .agents
         .iter()
         .find(|agent| agent.agent_id.as_str() == "sess-room-b")
         .unwrap();
-    parent
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"release\n")
-        .unwrap();
-    let output = parent.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
     assert_eq!(agent.runtime_owner, None);
     assert_ne!(agent.name.as_deref(), Some("grand-trace"));
     assert_eq!(agent.role, None);
