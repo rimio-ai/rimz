@@ -2015,3 +2015,155 @@ fn resume_same_block_edited_object_at_carried_dropped_number_refreshes_summary()
         h3.lines()
     );
 }
+
+#[test]
+fn resume_drops_unused_timeout_line_when_edited_child_settles() {
+    use crate::store::workflow_run::{self as store, Settled, Step};
+
+    // Case A (no-cut arm): root returns an awaited child that timed out. Editing child.js to
+    // `return 7` settles the child before the replay reads the timeout line, so `first_to_run` is
+    // `None`. Resume must drop the unused timeout line so the resumed run records call 1 as
+    // settled with 7 instead of leaving a stale timeout answer in the log.
+    let h = Harness::new();
+    let dir = h.workflow(
+        "unused-timeout-no-cut",
+        "return await workflow({ source: 'path', value: 'child.js', timeout: '1m' })",
+    );
+    std::fs::write(
+        dir.join("child.js"),
+        module("await agent({ profile: 'slow', prompt: 'p' })"),
+    )
+    .unwrap();
+    h.start(Origin::Path(dir.clone()));
+    h.fake.later(jiff::SignedDuration::from_mins(2));
+    h.advance();
+    assert_eq!(h.failed().1, Some(1));
+    assert_eq!(h.lines().len(), 1);
+    let gen_before = h.record().log.generation;
+
+    std::fs::write(dir.join("child.js"), module("return 7")).unwrap();
+    resumed(&h);
+    assert_eq!(h.done(), json!(7));
+    assert!(
+        h.record().log.generation > gen_before,
+        "no-cut resume must rewrite the log when dropping an unused timeout line"
+    );
+    assert!(
+        h.lines().is_empty(),
+        "stale timeout line must be dropped from answers: {:#?}",
+        h.lines()
+    );
+    let paths = h.state.workflow_run(&h.id);
+    let calls = store::display_calls(&paths, &h.record()).unwrap();
+    assert_eq!(
+        calls.len(),
+        1,
+        "expected one settled display row: {calls:#?}"
+    );
+    assert_eq!(calls[0].number, 1);
+    assert_eq!(calls[0].settled, Settled::Result(json!(7)));
+    let merged = store::steps(&paths, &h.record()).unwrap();
+    assert!(
+        matches!(
+            merged.as_slice(),
+            [Step::Called(line)] if line.number == 1 && line.settled == Settled::Result(json!(7))
+        ),
+        "step 1 must read as settled done with 7, not timed out: {merged:#?}"
+    );
+
+    // Case B (no-cut arm with an earlier used answer): an answer line read before the child
+    // settles stays in the log while the unused timeout line after it is dropped.
+    let h2 = Harness::new();
+    let dir2 = h2.workflow(
+        "unused-timeout-keeps-earlier-answer",
+        "const t = await now()\n\
+         const out = await workflow({ source: 'path', value: 'child.js', timeout: '1m' })\n\
+         return [t, out]",
+    );
+    std::fs::write(
+        dir2.join("child.js"),
+        module("await agent({ profile: 'slow', prompt: 'p' })"),
+    )
+    .unwrap();
+    h2.start(Origin::Path(dir2.clone()));
+    h2.fake.later(jiff::SignedDuration::from_mins(2));
+    h2.advance();
+    assert_eq!(h2.failed().1, Some(2));
+    let t0 = h2.lines()[0].settled.clone();
+    assert_eq!(h2.lines().len(), 2);
+
+    std::fs::write(dir2.join("child.js"), module("return 7")).unwrap();
+    resumed(&h2);
+    let Settled::Result(t0_val) = t0 else {
+        panic!("expected now() result");
+    };
+    assert_eq!(h2.done(), json!([t0_val, 7]));
+    let lines2 = h2.lines();
+    assert_eq!(
+        lines2.len(),
+        1,
+        "earlier used now() answer stays while unused timeout line is dropped: {lines2:#?}"
+    );
+    assert_eq!(lines2[0].number, 1);
+    assert_eq!(lines2[0].block, "now");
+    let paths2 = h2.state.workflow_run(&h2.id);
+    let merged2 = store::steps(&paths2, &h2.record()).unwrap();
+    assert!(
+        matches!(
+            merged2.as_slice(),
+            [Step::Answered(a), Step::Called(c)]
+                if a.number == 1 && c.number == 2 && c.settled == Settled::Result(json!(7))
+        ),
+        "expected step 1 now() and step 2 settled with 7: {merged2:#?}"
+    );
+
+    // Case C (cut arm): caught timed-out child made `now()` (step 2) before timing out. Editing
+    // child.js to `return 7` shifts the root's next agent call onto step 2, halting the initial
+    // replay at step 2 before line 1 is read. Resume must still drop line 1 so the resumed run
+    // does not fail replay on "a workflow whose body has ended".
+    let h3 = Harness::new();
+    let dir3 = h3.workflow(
+        "unused-timeout-cut-arm",
+        "let out\n\
+         try {\n\
+           out = await workflow({ source: 'path', value: 'child.js', timeout: '1m' })\n\
+         } catch (e) {\n\
+           out = e.cause\n\
+         }\n\
+         const b = await agent({ profile: 'b', prompt: 'p' })\n\
+         return [out, b.report]",
+    );
+    std::fs::write(
+        dir3.join("child.js"),
+        module(
+            "await now()\n\
+             await agent({ profile: 'slow', prompt: 'p' })",
+        ),
+    )
+    .unwrap();
+    h3.start(Origin::Path(dir3.clone()));
+    h3.fake.later(jiff::SignedDuration::from_mins(2));
+    h3.advance();
+    die(&h3, "L2");
+    assert_eq!(h3.failed().1, Some(4));
+
+    std::fs::write(dir3.join("child.js"), module("return 7")).unwrap();
+    resumed(&h3);
+    assert!(
+        h3.lines().is_empty(),
+        "cut-arm resume must drop stale timeout line for call 1: {:#?}",
+        h3.lines()
+    );
+    drive(&h3, world);
+    assert_eq!(h3.done(), json!([7, "L3 done"]));
+    let paths3 = h3.state.workflow_run(&h3.id);
+    let merged3 = store::steps(&paths3, &h3.record()).unwrap();
+    assert!(
+        matches!(
+            merged3.as_slice(),
+            [Step::Called(c), Step::Answered(a)]
+                if c.number == 1 && c.settled == Settled::Result(json!(7)) && a.number == 2
+        ),
+        "expected step 1 settled with 7 and step 2 agent: {merged3:#?}"
+    );
+}

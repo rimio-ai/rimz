@@ -469,8 +469,10 @@ pub(super) fn run_failure(cause: Cause, reason: String, step: Option<u64>) -> Fa
 
 /// R19: the lines a resume of `record` keeps over the files generation it seals at `at`, those
 /// numbered below the first call to run less the timeout line of each `workflow` call it was made
-/// under; none when every call keeps its answer. The copies its replay sealed at or past that call
-/// are removed: those numbers belong to the calls the resumed run makes there.
+/// under and any answer line for a `workflow` call whose body settled without reading it; none
+/// when every call keeps its answer and display rows are unchanged. The copies its replay sealed
+/// at or past that call are removed: those numbers belong to the calls the resumed run makes
+/// there.
 pub(super) fn kept_lines(run: &Run<'_>, record: &Record, at: &Path) -> Result<Option<Kept>> {
     let lines = store::answers(&run.paths, record)?;
     let display_calls = read_display_calls(&run.paths, record);
@@ -500,7 +502,11 @@ pub(super) fn kept_lines(run: &Run<'_>, record: &Record, at: &Path) -> Result<Op
         let settled = settled_digests(&replayed);
         let mut changed = false;
         let mut answers = Vec::with_capacity(lines.len());
-        for mut line in lines {
+        for (index, mut line) in lines.into_iter().enumerate() {
+            if index >= replayed.used && settled.contains_key(&line.number) {
+                changed = true;
+                continue;
+            }
             let filtered = filter_dropped(&line.dropped, line.number, &replayed);
             if filtered != line.dropped {
                 changed = true;
@@ -526,6 +532,8 @@ pub(super) fn kept_lines(run: &Run<'_>, record: &Record, at: &Path) -> Result<Op
         }
         return Ok(None);
     };
+    let settled_before_cut: BTreeSet<u64> = settled_digests(&replayed).into_keys().collect();
+    let replayed_used = replayed.used;
     let calls = replayed.calls;
     let parent = |number: u64| call_at(&calls, number).and_then(|call| call.parent);
     let mut under = BTreeSet::new();
@@ -546,20 +554,43 @@ pub(super) fn kept_lines(run: &Run<'_>, record: &Record, at: &Path) -> Result<Op
         }
     }
     let keep = |line: &AnswerLine| line.number < first && !under.contains(&line.number);
-    let mut kept_answers: Vec<AnswerLine> = lines.into_iter().filter(keep).collect();
+    let mut kept_answers: Vec<AnswerLine> = lines
+        .into_iter()
+        .enumerate()
+        .filter(|(index, line)| {
+            keep(line) && !(*index >= replayed_used && settled_before_cut.contains(&line.number))
+        })
+        .map(|(_, line)| line)
+        .collect();
     let candidate_display: Vec<AnswerLine> = latest_display.into_values().filter(keep).collect();
-    let need_kept_replay =
-        !candidate_display.is_empty() || kept_answers.iter().any(|line| !line.dropped.is_empty());
+    let need_kept_replay = !candidate_display.is_empty()
+        || kept_answers
+            .iter()
+            .any(|line| !line.dropped.is_empty() || line.block == BlockName::Workflow.as_str());
     let kept_calls = if !need_kept_replay {
         Vec::new()
     } else {
         // Replay over the kept answers alone, as the resumed run will: the copies past the cut are
-        // gone, so each call it makes there seals its own. A display row survives only if the
-        // resumed script still settles a call with the same digest at that number without any
-        // answer the cut dropped, and every kept answer or display row filters its `dropped` list
-        // against the calls that replay's engine itself dropped when the row's call closed.
-        let kept_log = Log::Recorded(recorded(&kept_answers)?);
-        let replayed_kept = replay_logged(run, record, at, &kept_log, None)?.map_err(loads)?;
+        // gone, so each call it makes there seals its own. Drop any kept `workflow` answer line
+        // whose call settled without reading it, then keep a display row only if the resumed
+        // script still settles a call with the same digest at that number, and filter every kept
+        // answer or display row's `dropped` list against the calls that replay's engine itself
+        // dropped when the row's call closed.
+        let replayed_kept = loop {
+            let kept_log = Log::Recorded(recorded(&kept_answers)?);
+            let replay = replay_logged(run, record, at, &kept_log, None)?.map_err(loads)?;
+            let settled = settled_digests(&replay);
+            let before = kept_answers.len();
+            let mut index = 0usize;
+            kept_answers.retain(|line| {
+                let keep_line = !(index >= replay.used && settled.contains_key(&line.number));
+                index += 1;
+                keep_line
+            });
+            if kept_answers.len() == before {
+                break replay;
+            }
+        };
         for line in &mut kept_answers {
             line.dropped = filter_dropped(&line.dropped, line.number, &replayed_kept);
         }
