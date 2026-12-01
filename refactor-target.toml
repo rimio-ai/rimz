@@ -146,7 +146,6 @@ path = "crates/rimz/src/lsp"
 # CrashCause, shared spawn/ownership, and initialization parameters serve doctor probes.
 # Doctor exposes the startup check entry, result, and outcome through broker::probe.
 # Pass 26a: internal helpers narrowed; ledger reopens after 30 scoped commits.
-# check::Mode carries `--fix [--hints]` from the CLI into check::run (+1).
 # memory::Reading and for_entry share RSS, swap, and peak accounting (+2).
 # Headroom and its read/fits methods, Shortfall::headroom, QueryErr::server_error,
 # and missing_column share admission figures and query error behavior with the CLI (+6).
@@ -164,7 +163,7 @@ path = "crates/rimz/src/lsp"
 # so the MCP server can run them in-process.
 # invoke::Shown tells the MCP server which one-anchor show failed (+1).
 # QueryContext::revive_lost lets `rimz lsp status` take the query's revive step (+1).
-surface-budget = 122
+surface-budget = 121
 
 [[module]]
 path = "crates/rimz/src/agent_activity.rs"

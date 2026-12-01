@@ -6,7 +6,7 @@ use clap::{Args, Subcommand};
 use rimz::lsp::{
     admission::Headroom,
     attach::{self, Outcome, Target},
-    check, invoke,
+    invoke,
     query::{self, QueryErr, Verb},
     registry, usage,
 };
@@ -65,9 +65,6 @@ enum Command {
         /// Complete unique short paths or those one file's symbol singles out, and rewrite existing hints for uniquely resolved saved symbols.
         #[arg(long)]
         fix: bool,
-        /// With --fix, insert a hint on every symbol anchor that names one item.
-        #[arg(long, requires = "fix")]
-        hints: bool,
     },
     /// List the current room's shared servers.
     List {
@@ -224,20 +221,10 @@ pub fn run(args: LspArgs, globals: &GlobalFlags) -> Result<()> {
             }
             return Ok(());
         }
-        Command::Check {
-            files,
-            json,
-            fix,
-            hints,
-        } => {
-            let mode = match (fix, hints) {
-                (false, _) => check::Mode::Check,
-                (true, false) => check::Mode::Fix,
-                (true, true) => check::Mode::FixHints,
-            };
+        Command::Check { files, json, fix } => {
             let context = query_context(globals)?;
             let mut out = render::out();
-            let answered = invoke::check(&context, &files, json, mode, |text| {
+            let answered = invoke::check(&context, &files, json, fix, |text| {
                 Ok(write!(out, "{text}")?)
             })?;
             if let Some(error) = answered.error {

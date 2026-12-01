@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 
 use super::Tools;
-use crate::lsp::check::Mode;
 use crate::lsp::invoke::{self, QueryContext};
 use crate::lsp::query::{ListOptions, Scope, Verb};
 use crate::mcp::catalog::{LspArgs, LspVerb};
@@ -29,8 +28,7 @@ pub(super) fn run(tools: &Tools, args: &LspArgs) -> Result<Answer, Failure> {
         }
         LspVerb::Check => {
             let files: Vec<PathBuf> = args.targets.iter().map(PathBuf::from).collect();
-            let mode = if args.fix { Mode::Fix } else { Mode::Check };
-            invoke::check(&context, &files, false, mode, emit)?
+            invoke::check(&context, &files, false, args.fix, emit)?
         }
         verb => invoke::query(
             &context,
