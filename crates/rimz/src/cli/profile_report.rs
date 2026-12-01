@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::render;
 use rimz::config::DefinitionOrigin;
 use rimz::config::effective::ProfileScope;
-use rimz::harness::subagent_policy::{SubagentCatalog, SubagentProfile, SubagentProfileSource};
+use rimz::harness::subagent_policy::{SubagentCatalog, SubagentProfile};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentProfileReport {
@@ -135,23 +135,13 @@ fn subagent_report(
     sources: &rimz::config::AgentSpecSources,
 ) -> AgentProfileReport {
     let lookup = profile.key.as_str();
-    let (source, path, origin) = match profile.source {
-        SubagentProfileSource::Profile => (
-            "profile",
-            sources
-                .profile(ProfileScope::Subagents, lookup)
-                .map(PathBuf::from),
-            sources
-                .profile_origin(ProfileScope::Subagents, lookup)
-                .cloned()
-                .unwrap_or_default(),
-        ),
-        SubagentProfileSource::Command => (
-            "command",
-            sources.command(lookup).map(PathBuf::from),
-            DefinitionOrigin::default(),
-        ),
-    };
+    let path = sources
+        .profile(ProfileScope::Subagents, lookup)
+        .map(PathBuf::from);
+    let origin = sources
+        .profile_origin(ProfileScope::Subagents, lookup)
+        .cloned()
+        .unwrap_or_default();
     let brand_kind = profile
         .agent
         .as_deref()
@@ -170,7 +160,7 @@ fn subagent_report(
         tier: tier.map(|tier| tier.tier),
         tier_fallback: tier.map(|tier| tier.fell_back),
         name: profile.name,
-        source,
+        source: "profile",
         origin,
         brand_kind,
         agent: profile.agent,
@@ -276,28 +266,30 @@ fn profile_cards(
     out: &mut impl Write,
 ) -> std::io::Result<()> {
     if reports.is_empty() {
-        let profile_directory = match listing {
-            ProfileListing::Agents { .. } => "agents",
-            ProfileListing::Subagents => "subagents",
+        match listing {
+            ProfileListing::Agents {
+                team_profiles_hidden,
+            } => {
+                writeln!(out, "No profiles or commands configured.")?;
+                writeln!(
+                    out,
+                    "Add agents/<name>.md in your agents home, or [agents.commands] in config.toml."
+                )?;
+                if team_profiles_hidden {
+                    writeln!(
+                        out,
+                        "Team role profiles are hidden; list them with `rimz teams profiles`."
+                    )?;
+                }
+            }
+            ProfileListing::Subagents => {
+                writeln!(out, "No subagent profiles configured.")?;
+                writeln!(out, "Add subagents/<name>.md in your agents home.")?;
+            }
             ProfileListing::Teams => {
                 writeln!(out, "No team profiles configured.")?;
                 writeln!(out, "Install teams with `rimz packs install crew`.")?;
-                return Ok(());
             }
-        };
-        writeln!(out, "No profiles or commands configured.")?;
-        writeln!(
-            out,
-            "Add {profile_directory}/<name>.md in your agents home, or [agents.commands] in config.toml."
-        )?;
-        if let ProfileListing::Agents {
-            team_profiles_hidden: true,
-        } = listing
-        {
-            writeln!(
-                out,
-                "Team role profiles are hidden; list them with `rimz teams profiles`."
-            )?;
         }
         return Ok(());
     }

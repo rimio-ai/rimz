@@ -1817,15 +1817,11 @@ fn validate_subagent_allowlists_config(
     subagents: &SubagentProfilesConfig,
     path: &Path,
 ) -> Result<()> {
-    crate::harness::spec::validate_subagent_allowlists(
-        &agents.profiles,
-        &subagents.profiles,
-        &agents.commands,
-    )
-    .map_err(|source| ConfigErr::Agents {
-        path: path.to_path_buf(),
-        source,
-    })
+    crate::harness::spec::validate_subagent_allowlists(&agents.profiles, &subagents.profiles)
+        .map_err(|source| ConfigErr::Agents {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 fn validate_subagent_profiles_config(

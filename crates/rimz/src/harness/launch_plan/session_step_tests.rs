@@ -221,7 +221,6 @@ fn the_step_is_inside_the_login_shell_scoped_view_and_hibernation_scope() {
                 state: &state,
                 effective: None,
                 machine: &machine,
-                commands: &machine.agents.commands,
                 accounts: &machine.accounts,
                 isolation,
                 bwrap: isolation.is_scoped().then_some(Path::new("/usr/bin/bwrap")),

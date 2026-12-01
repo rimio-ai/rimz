@@ -55,7 +55,6 @@ fn a_team_seat_gets_its_checkout_team_run_on_host_and_in_the_sandbox() {
             state: &state,
             machine: &machine,
             effective: Some(&effective),
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: if scoped {
                 Isolation::Scoped

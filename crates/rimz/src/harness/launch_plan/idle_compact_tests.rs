@@ -18,7 +18,6 @@ pub(super) fn compile_seat(
         state: &state,
         machine,
         effective,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Host,
         bwrap: None,

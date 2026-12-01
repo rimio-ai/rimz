@@ -34,7 +34,6 @@ fn long_cache_env(
         state: &state,
         machine,
         effective,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Host,
         bwrap: None,
@@ -433,7 +432,6 @@ fn compile_isolated_request(
         state: &state,
         effective: None,
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation,
         bwrap: isolation.is_scoped().then_some(Path::new("/usr/bin/bwrap")),
@@ -485,7 +483,6 @@ fn named_launches_share_rewritten_skill_copies() {
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Scoped,
             bwrap: Some(Path::new("/usr/bin/bwrap")),
@@ -544,7 +541,6 @@ fn project_skill_plan(
         state: &state,
         effective: None,
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation,
         bwrap: isolation.is_scoped().then_some(Path::new("/usr/bin/bwrap")),
@@ -833,7 +829,6 @@ fn scoped_empty_directory_does_not_inherit_ancestor_git_protection() {
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Scoped,
             bwrap: Some(Path::new("/usr/bin/bwrap")),
@@ -883,7 +878,6 @@ fn unreadable_checkout_metadata_refuses_only_scoped_launches() {
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation,
             bwrap: isolation.is_scoped().then_some(Path::new("/usr/bin/bwrap")),
@@ -1064,7 +1058,7 @@ fn exec_launch_reminders(
     config: &Path,
 ) -> LaunchReminders {
     let effective = crate::config::effective::load_with_roots(machine, project, config);
-    reminders(request, effective.as_ref().ok(), &machine.agents.commands).0
+    reminders(request, effective.as_ref().ok()).0
 }
 
 /// The allow rule Antigravity gets for one granted folder, on its resolved path.
@@ -1139,7 +1133,6 @@ fn hibernation_scopes_ready_providers_outside_bwrap() {
                 state: &state,
                 effective: None,
                 machine: &machine,
-                commands: &machine.agents.commands,
                 accounts: &machine.accounts,
                 isolation,
                 bwrap,
@@ -1234,7 +1227,6 @@ fn hibernation_leaves_qwen_reentry_outside_the_final_provider_scope() {
                 state: &state,
                 effective: None,
                 machine: &machine,
-                commands: &machine.agents.commands,
                 accounts: &machine.accounts,
                 isolation: Isolation::Host,
                 bwrap: None,
@@ -1452,7 +1444,6 @@ fn model_alias_resolution_at_the_process_boundary() {
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -1587,7 +1578,6 @@ fn team_archive_grant_follows_a_childs_checkout_and_rejects_foreign_runs() {
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -1724,7 +1714,6 @@ fn routine_permissions_cover_actions_children_and_isolations() {
                         state: &state,
                         effective: Some(&effective),
                         machine: &machine,
-                        commands: &machine.agents.commands,
                         accounts: &machine.accounts,
                         isolation,
                         bwrap: sandboxed.then_some(Path::new("/bin/bwrap")),
@@ -1834,7 +1823,6 @@ fn sandbox_settings_artifact_is_written_only_on_apply() {
         state: &state,
         effective: None,
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Scoped,
         bwrap: Some(Path::new("/bin/bwrap")),
@@ -1938,7 +1926,6 @@ fn antigravity_carries_one_settings_sandbox_and_added_dir_flags_on_every_launch(
                         state: &state,
                         effective: None,
                         machine: &machine,
-                        commands: &machine.agents.commands,
                         accounts: &machine.accounts,
                         isolation,
                         bwrap: None,
@@ -2060,7 +2047,6 @@ fn antigravity_pins_queue_mode_and_ask_mode_in_the_one_settings_document() {
                     state: &state,
                     effective: None,
                     machine: &machine,
-                    commands: &machine.agents.commands,
                     accounts: &machine.accounts,
                     isolation: Isolation::Host,
                     bwrap: None,
@@ -2164,7 +2150,6 @@ fn antigravity_bridges_a_trusted_primarys_worktree_into_the_one_settings_documen
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -2305,7 +2290,6 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
                                     state: &state,
                                     effective,
                                     machine: active_machine,
-                                    commands: &active_machine.agents.commands,
                                     accounts: &active_machine.accounts,
                                     isolation,
                                     bwrap: isolation.is_scoped().then_some(Path::new("/bin/bwrap")),
@@ -2415,7 +2399,6 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
         state: &state,
         effective: None,
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Host,
         bwrap: None,
@@ -2467,7 +2450,6 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
             state: &state,
             effective: Some(&effective_on),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -2602,7 +2584,6 @@ fn antigravity_grants_common_git_dir_read_rule_across_launch_resume_restart_and_
                     state: &state,
                     effective: None,
                     machine: &machine,
-                    commands: &machine.agents.commands,
                     accounts: &machine.accounts,
                     isolation,
                     bwrap: isolation.is_scoped().then_some(Path::new("/bin/bwrap")),
@@ -2674,7 +2655,6 @@ fn antigravity_grants_common_git_dir_read_rule_across_launch_resume_restart_and_
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation,
             bwrap: isolation.is_scoped().then_some(Path::new("/bin/bwrap")),
@@ -2892,7 +2872,6 @@ fn antigravity_grants_common_git_dir_read_rule_for_every_checkout_shape_and_skip
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -3027,7 +3006,6 @@ fn antigravity_empty_directory_launch_adds_no_git_read_rule_under_enclosing_repo
                 state: &state,
                 effective: None,
                 machine: &machine,
-                commands: &machine.agents.commands,
                 accounts: &machine.accounts,
                 isolation,
                 bwrap: isolation.is_scoped().then_some(Path::new("/bin/bwrap")),
@@ -3084,7 +3062,6 @@ fn allowed_tools_warn_on_unsupported_kind_without_changing_argv() {
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -3163,7 +3140,6 @@ fn host_settings_are_private_artifacts_written_only_on_apply() {
         state: &state,
         effective: None,
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Host,
         bwrap: None,
@@ -3220,7 +3196,7 @@ fn shared_lsp_configuration_reaches_child_reminders_without_a_live_server() {
     for subagent in [false, true] {
         let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
         request.subagent = subagent;
-        let (reminder, _) = reminders(&request, Some(&effective), &machine.agents.commands);
+        let (reminder, _) = reminders(&request, Some(&effective));
         assert!(reminder.lsp_configured);
         assert!(reminder.lsp_servers.is_empty());
     }
@@ -3399,7 +3375,6 @@ fn malformed_opencode_delegation_config_surfaces_as_a_launch_warning() {
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -3448,7 +3423,6 @@ fn malformed_opencode_cli_config_warns_on_every_launch_after_delegation_config()
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -3742,7 +3716,6 @@ fn opencode_file_prompt_reaches_launch_and_resume_as_an_artifact_without_prompt_
                 state: &state,
                 effective: None,
                 machine: &machine,
-                commands: &machine.agents.commands,
                 accounts: &machine.accounts,
                 isolation: Isolation::Host,
                 bwrap: None,
@@ -3834,7 +3807,6 @@ fn prompt_environment_reaches_qwen_without_entering_argv() {
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -3962,7 +3934,6 @@ fn minimax_composed_prompt_rides_inline_beside_the_reminder_without_an_artifact(
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -4076,7 +4047,6 @@ fn env_reminder_compile_resolves_worktree_from_launch_cwd() {
                 state: &state,
                 effective: Some(&effective),
                 machine: &machine,
-                commands: &machine.agents.commands,
                 accounts: &machine.accounts,
                 isolation: Isolation::Host,
                 bwrap: None,
@@ -4131,7 +4101,6 @@ fn env_reminder_compile_uses_launch_cwd_and_effective_switch_for_children_too() 
                     state: &state,
                     effective: Some(&effective),
                     machine: &machine,
-                    commands: &machine.agents.commands,
                     accounts: &machine.accounts,
                     isolation: Isolation::Host,
                     bwrap: None,
@@ -4223,7 +4192,6 @@ fn runtime_env_compile_stamps_the_switch_and_moves_the_listing_out_of_the_remind
             state: &state,
             effective: configured.then_some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -4318,7 +4286,6 @@ fn the_stamped_account_sets_the_provider_home_after_the_room_switches() {
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -4366,7 +4333,6 @@ fn the_default_account_leaves_the_provider_home_to_the_provider() {
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -4416,7 +4382,6 @@ fn default_launch_unsets_only_an_exported_declared_home() {
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -4488,7 +4453,6 @@ fn default_launch_keeps_a_trusted_project_home_over_an_exported_declared_one() {
         state: &state,
         effective: Some(&effective),
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Host,
         bwrap: None,
@@ -4535,7 +4499,6 @@ fn a_stamped_account_the_config_no_longer_declares_fails_the_launch() {
         state: &state,
         effective: Some(&effective),
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Host,
         bwrap: None,
@@ -4595,7 +4558,6 @@ fn the_scoped_view_binds_and_pins_the_stamped_account_home() {
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Scoped,
             bwrap: Some(Path::new("/usr/bin/bwrap")),
@@ -4629,7 +4591,6 @@ fn the_scoped_view_binds_and_pins_the_stamped_account_home() {
         state: &state,
         effective: Some(&effective),
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Scoped,
         bwrap: Some(Path::new("/usr/bin/bwrap")),
@@ -4733,7 +4694,6 @@ fn a_launch_saves_the_user_tmpdir_it_replaces() {
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             agent_shell: None,
             hibernate: false,
@@ -4811,7 +4771,6 @@ fn a_provider_temp_root_follows_tmpdir() {
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             agent_shell: None,
             hibernate: false,
@@ -4899,7 +4858,6 @@ fn a_launched_child_shares_its_parent_unit_across_restart() {
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             agent_shell: None,
             hibernate: false,
@@ -5113,7 +5071,6 @@ fn a_shared_codex_account_points_its_databases_at_the_default_home_without_touch
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -5755,7 +5712,6 @@ fn compile_with_ambient(
         state: &state,
         effective: None,
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation: Isolation::Host,
         bwrap: None,
@@ -6044,7 +6000,7 @@ fn recorded_agent_override_governs_model_reminder_subagent_catalog_and_withholdi
             .join(","),
     };
     let check = |req: &ExecRequest| {
-        let (rem, _) = reminders(req, Some(&effective), &machine.agents.commands);
+        let (rem, _) = reminders(req, Some(&effective));
         let denies_subagents = rem
             .denied_capabilities(req)
             .contains(&Capability::Subagents);
@@ -6193,7 +6149,6 @@ fn unchanged_profile_reads_model_reminder_directly_and_changed_kind_uses_recorde
             state: &state,
             effective: Some(&effective),
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: crate::config::Isolation::Host,
             bwrap: None,
@@ -6274,7 +6229,6 @@ fn agent_tool_definition_ignores_lower_subagents_lists_across_all_readers() {
             ProfileScope::Agents,
             &machine.agents.profiles,
             &machine.subagents.profiles,
-            &machine.agents.commands,
             |_| false,
         );
         assert!(
@@ -6293,7 +6247,7 @@ fn agent_tool_definition_ignores_lower_subagents_lists_across_all_readers() {
             agent: agent_override.map(str::to_owned),
             ..Default::default()
         }));
-        let (rem, _) = reminders(&req, Some(&effective), &machine.agents.commands);
+        let (rem, _) = reminders(&req, Some(&effective));
         assert!(
             !rem.denied_capabilities(&req)
                 .contains(&crate::mcp::catalog::Capability::Subagents),
@@ -6343,7 +6297,6 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation,
             bwrap,
@@ -6592,7 +6545,6 @@ fn prepare_exec_reconciles_shared_antigravity_and_refuses_placeholder_failure() 
             state: &state,
             effective: None,
             machine: &machine,
-            commands: &machine.agents.commands,
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
@@ -6650,4 +6602,56 @@ fn prepare_exec_reconciles_shared_antigravity_and_refuses_placeholder_failure() 
         Err(err) => err.to_string(),
     };
     assert!(err.contains(&bad_token.display().to_string()), "{err}");
+}
+
+#[test]
+fn commands_only_home_leaves_subagents_disabled_and_keeps_native_delegation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine: crate::config::MachineConfig =
+        toml::from_str("[agents.commands]\nreflect-notes = 'rimz notes'\n").unwrap();
+    machine.agents.profiles = toml::from_str("[worker]\nagent = 'claude'\n").unwrap();
+    let mut req = request(
+        "claude",
+        ExecAction::Launch {
+            prompt: None,
+            extra_args: Vec::new(),
+        },
+    );
+    req.identity.params.profile = Some("worker".into());
+
+    let effective =
+        crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
+    assert!(effective.profiles.0.contains_key("worker"));
+    let (mut rem, _) = reminders(&req, Some(&effective));
+    rem.mcp_server = Some((PathBuf::from("/bin/rimz"), Vec::new()));
+    assert!(
+        !rem.built_in_base,
+        "worker row without built-in base table must set built_in_base = false"
+    );
+    assert_eq!(
+        rem.subagent_catalog,
+        Some(crate::harness::subagent_policy::SubagentCatalog::Disabled)
+    );
+    assert!(
+        !rem.disable_native_subagents(&req),
+        "commands-only config must not switch native delegation off"
+    );
+    let rendered = crate::harness::launch_reminders::render(&req, &rem, root.path(), None);
+    assert!(
+        rendered.contains("No subagent profile is configured for you"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("reflect-notes"), "{rendered}");
+
+    machine.subagents.profiles =
+        toml::from_str("[explorer]\nagent = 'claude'\ndescription = 'Sweeps.'\n").unwrap();
+    let effective_with_subagent =
+        crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
+    let (mut rem_with_subagent, _) = reminders(&req, Some(&effective_with_subagent));
+    rem_with_subagent.mcp_server = Some((PathBuf::from("/bin/rimz"), Vec::new()));
+    assert!(!rem_with_subagent.built_in_base);
+    assert!(
+        rem_with_subagent.disable_native_subagents(&req),
+        "adding a subagent profile on the same caller must switch native delegation off"
+    );
 }

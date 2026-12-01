@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use super::frontmatter::AgentFrontmatter;
 use super::{
-    BaseLoad, CommandsConfig, Definition, DefinitionCause, DefinitionErr, LoadContext,
-    LoadContexts, LoadScope, Namespace, Profile, ProfilesConfig, SharedLoadState, SkillCatalog,
-    SkillCheck, SubagentCheck, TeamsConfig, TomlExtras, agent, check_definition_name, frontmatter,
+    BaseLoad, Definition, DefinitionCause, DefinitionErr, LoadContext, LoadContexts, LoadScope,
+    Namespace, Profile, ProfilesConfig, SharedLoadState, SkillCatalog, SkillCheck, SubagentCheck,
+    TeamsConfig, TomlExtras, agent, check_definition_name, frontmatter,
 };
 
 /// Project TOML rows and machine context handed from `config::effective::load_with_roots`.
@@ -19,7 +19,6 @@ pub(in crate::config) struct ProjectProfilesInput<'a> {
     pub agents_home: &'a Path,
     pub tiers: &'a super::super::tiers::TierConfig,
     pub auto_compact_default: Option<super::super::AutoCompactDefault>,
-    pub commands: &'a CommandsConfig,
     pub machine_subagent_profiles: &'a ProfilesConfig,
     /// The machine agents table, whose rows a project row of the same name shadows.
     pub machine_agents: &'a ProfilesConfig,
@@ -288,13 +287,7 @@ fn fallback_contexts(input: &ProjectProfilesInput<'_>) -> LoadContexts {
         tiers: input.tiers.clone(),
         auto_compact_default: input.auto_compact_default,
     });
-    let allowed: BTreeSet<String> = input
-        .machine_subagent_profiles
-        .0
-        .keys()
-        .chain(input.commands.0.keys())
-        .cloned()
-        .collect();
+    let allowed: BTreeSet<String> = input.machine_subagent_profiles.0.keys().cloned().collect();
     let subagents = Arc::new(LoadContext {
         shared: Arc::clone(&shared),
         subagents: None,

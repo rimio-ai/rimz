@@ -4162,3 +4162,50 @@ fn hibernate_schedule_interpolates_and_caps_the_last_step() {
         );
     }
 }
+
+#[test]
+fn validate_agents_file_rejects_command_in_subagent_allowlist() {
+    let subagents = SubagentProfilesConfig {
+        profiles: toml::from_str("[helper]\nagent = 'claude'").unwrap(),
+    };
+    let baseline_agents = AgentsConfig {
+        profiles: toml::from_str("[caller]\nagent = 'claude'\nsubagents = ['unknown']").unwrap(),
+        ..AgentsConfig::default()
+    };
+    let baseline_err = validate_agents_file(&baseline_agents, &subagents, Path::new("config.toml"))
+        .unwrap_err()
+        .to_string();
+    let (_, baseline_valid) = baseline_err
+        .split_once("; valid: ")
+        .unwrap_or_else(|| panic!("expected valid list in baseline error: {baseline_err}"));
+
+    let mut agents = AgentsConfig {
+        profiles: toml::from_str("[caller]\nagent = 'claude'\nsubagents = ['vim']").unwrap(),
+        ..AgentsConfig::default()
+    };
+    agents
+        .commands
+        .0
+        .insert("vim".to_owned(), "nvim".to_owned());
+    let error = validate_agents_file(&agents, &subagents, Path::new("config.toml"))
+        .expect_err("command entry must not pass subagent allowlist validation")
+        .to_string();
+    let (prefix, valid) = error
+        .split_once("; valid: ")
+        .unwrap_or_else(|| panic!("expected valid list in error: {error}"));
+    assert!(
+        prefix.ends_with(
+            "profile `caller` allows subagent `vim`, which is not a subagent profile or an agent kind"
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        valid, baseline_valid,
+        "commands must not enter the valid list"
+    );
+    let tokens: Vec<&str> = valid.split(", ").collect();
+    assert!(tokens.contains(&"helper"), "{tokens:?}");
+    assert!(tokens.contains(&"claude"), "{tokens:?}");
+    assert!(!tokens.contains(&"vim"), "{tokens:?}");
+    assert!(!tokens.contains(&"caller"), "{tokens:?}");
+}

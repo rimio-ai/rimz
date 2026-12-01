@@ -166,8 +166,11 @@ pub(crate) fn agent_specs() -> Vec<CompletionCandidate> {
 }
 
 pub(crate) fn subagent_profiles() -> Vec<CompletionCandidate> {
-    let config = MachineConfig::load_lenient();
-    launch_specs_from(&config, &config.subagents.profiles)
+    subagent_profiles_from(&MachineConfig::load_lenient())
+}
+
+fn subagent_profiles_from(config: &MachineConfig) -> Vec<CompletionCandidate> {
+    launch_specs_from(config, &config.subagents.profiles, false)
 }
 
 pub(crate) fn team_names() -> Vec<CompletionCandidate> {
@@ -185,12 +188,13 @@ fn team_names_from(config: &MachineConfig) -> Vec<CompletionCandidate> {
 }
 
 fn agent_specs_from(config: &MachineConfig) -> Vec<CompletionCandidate> {
-    launch_specs_from(config, &config.agents.profiles)
+    launch_specs_from(config, &config.agents.profiles, true)
 }
 
 fn launch_specs_from(
     config: &MachineConfig,
     profiles: &rimz::config::ProfilesConfig,
+    include_commands: bool,
 ) -> Vec<CompletionCandidate> {
     let mut candidates = Vec::new();
     let mut suffix_bases = Vec::new();
@@ -211,14 +215,16 @@ fn launch_specs_from(
         candidates.push(candidate(name, label));
         suffix_bases.push(name.clone());
     }
-    candidates.extend(
-        config
-            .agents
-            .commands
-            .0
-            .keys()
-            .map(|name| candidate(name, "launch command")),
-    );
+    if include_commands {
+        candidates.extend(
+            config
+                .agents
+                .commands
+                .0
+                .keys()
+                .map(|name| candidate(name, "launch command")),
+        );
+    }
     for (team_name, team) in &config.agents.teams.0 {
         candidates.push(candidate(team_name, "team"));
         candidates.extend(team.roles.iter().map(|role| {
@@ -644,7 +650,7 @@ mod tests {
             "land~helper".to_owned(),
             toml::from_str(r#"agent = "codex""#).expect("profile fixture"),
         );
-        let candidates = launch_specs_from(&config, &config.subagents.profiles);
+        let candidates = subagent_profiles_from(&config);
         assert!(
             !candidates
                 .iter()
@@ -660,6 +666,36 @@ mod tests {
             !candidates
                 .iter()
                 .any(|candidate| candidate.get_value() == "writer")
+        );
+    }
+
+    #[test]
+    fn subagent_profiles_exclude_commands_while_agent_specs_include_them() {
+        let mut config = MachineConfig::default();
+        config
+            .agents
+            .commands
+            .0
+            .insert("reflect-notes".to_owned(), "rimz notes".to_owned());
+        config.subagents.profiles.0.insert(
+            "reviewer".to_owned(),
+            toml::from_str(r#"agent = "codex""#).expect("profile fixture"),
+        );
+
+        let agent_values = values(&agent_specs_from(&config));
+        assert!(
+            agent_values.iter().any(|name| name == "reflect-notes"),
+            "agent specs must include configured commands: {agent_values:?}"
+        );
+
+        let subagent_values = values(&subagent_profiles_from(&config));
+        assert!(
+            subagent_values.iter().any(|name| name == "reviewer"),
+            "subagent profiles must include configured subagents: {subagent_values:?}"
+        );
+        assert!(
+            !subagent_values.iter().any(|name| name == "reflect-notes"),
+            "subagent profiles must omit [agents.commands]: {subagent_values:?}"
         );
     }
 

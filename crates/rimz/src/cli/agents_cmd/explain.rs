@@ -272,7 +272,6 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
         state: &state,
         effective: Some(&effective),
         machine: &machine,
-        commands: &machine.agents.commands,
         accounts: &machine.accounts,
         isolation,
         bwrap: bwrap.as_deref(),

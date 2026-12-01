@@ -689,7 +689,7 @@ fn prompt_files_resolve_for_single_launch_and_fanout() {
 }
 
 #[test]
-fn available_profiles_include_profiles_and_commands_but_not_kinds_or_teams() {
+fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
     let mut config = rimz::config::MachineConfig::default();
     config.agents.profiles.0.insert(
         "agent-only".to_owned(),
@@ -814,22 +814,20 @@ fn available_profiles_include_profiles_and_commands_but_not_kinds_or_teams() {
             args: None,
         },
     );
-    config
-        .agents
-        .commands
-        .0
-        .insert("mytool".to_owned(), "mytool --chat".to_owned());
-    config
-        .agents
-        .teams
-        .0
-        .insert("review".to_owned(), rimz::config::Team::default());
 
-    let profiles = crate::cli::profile_report::available_profiles(
+    let catalog = rimz::harness::subagent_policy::catalog(
+        None,
+        None,
+        None,
+        rimz::config::effective::ProfileScope::Agents,
+        &config.agents.profiles,
         &config.subagents.profiles,
-        &config.agents.commands,
+        |_| false,
+    );
+    let profiles = crate::cli::profile_report::subagent_reports(
+        catalog,
+        &config.subagents.profiles,
         &rimz::config::AgentSpecSources::default(),
-        rimz::config::effective::ProfileScope::Subagents,
     );
 
     assert!(!profiles.iter().any(|entry| entry.source == "kind"));
@@ -842,11 +840,6 @@ fn available_profiles_include_profiles_and_commands_but_not_kinds_or_teams() {
             && entry.description.as_deref() == Some("Plans supervised work")
     }));
     assert!(!profiles.iter().any(|entry| entry.name == "agent-only"));
-    assert!(
-        profiles
-            .iter()
-            .any(|entry| entry.name == "mytool" && entry.source == "command")
-    );
     assert_eq!(
         profiles
             .iter()
@@ -859,7 +852,6 @@ fn available_profiles_include_profiles_and_commands_but_not_kinds_or_teams() {
             .iter()
             .any(|entry| entry.name == "claude" && entry.source == "profile")
     );
-    assert!(!profiles.iter().any(|entry| entry.name == "review"));
 }
 
 #[test]

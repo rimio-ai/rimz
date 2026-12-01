@@ -178,7 +178,7 @@ struct SubagentLaunchArgs {
     /// Require a private empty working directory, also beside --cwd.
     #[arg(long)]
     empty_dir: bool,
-    /// Configured subagent profile, agent kind, or shared command.
+    /// Configured subagent profile or agent kind.
     #[arg(
         value_name = "PROFILE",
         add = clap_complete::ArgValueCandidates::new(crate::cli::complete::subagent_profiles)
@@ -1036,7 +1036,6 @@ fn list_profiles(json: bool, path: bool, globals: &GlobalFlags) -> Result<()> {
             }),
         &effective.profiles,
         &effective.subagent_profiles,
-        &config.agents.commands,
         |key| effective.definition_failure_for(key).is_some(),
     );
     let reports = crate::cli::profile_report::subagent_reports(

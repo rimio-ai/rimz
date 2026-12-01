@@ -2281,8 +2281,7 @@ fn refuse_failed(
     }))
 }
 
-/// A `subagents:` list's names, each a subagent in `subagents.allowed` (those that loaded, and
-/// the `[agents.commands]` names) or a kind.
+/// A `subagents:` list's names, each a loaded subagent in `subagents.allowed` or a kind.
 fn subagent_names(
     path: &Path,
     listed: &[String],

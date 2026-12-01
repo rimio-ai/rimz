@@ -3766,7 +3766,7 @@ fn kind_bases_take_alias_files_and_refuse_a_body_that_renders_empty() {
 }
 
 #[test]
-fn agents_and_seats_allow_loaded_subagents_and_commands() {
+fn agents_and_kind_bases_allow_loaded_subagents_and_reject_commands() {
     let root = fixture();
     definition(
         root.path(),
@@ -3777,7 +3777,7 @@ fn agents_and_seats_allow_loaded_subagents_and_commands() {
     definition(
         root.path(),
         "agents/worker.md",
-        "model: opus\ntools: [Bash]\nsubagents: [explorer, vim]",
+        "model: opus\ntools: [Bash]\nsubagents: [explorer]",
         "Craft.",
     );
     team_definition(root.path(), TEAM_STAGES, TEAM_ROLES, "Pipeline.");
@@ -3793,14 +3793,45 @@ fn agents_and_seats_allow_loaded_subagents_and_commands() {
     assert!(loaded.errors.is_empty(), "{:#?}", loaded.errors);
     assert!(loaded.agent_profiles.0.contains_key("worker"));
     assert!(loaded.teams.0.contains_key("probe"));
-    error(
+
+    // Listing a `[agents.commands]` entry in an agent or kind base `subagents:` allowlist fails.
+    definition(
         root.path(),
-        &format!(
-            "allows unknown subagent profile(s) `vim`; add it as {}, or remove it from the \
-             `subagents` list that names it",
-            root.path().join("subagents/vim.md").display()
-        ),
+        "agents/worker.md",
+        "model: opus\ntools: [Bash]\nsubagents: [explorer, vim]",
+        "Craft.",
     );
+    definition(
+        root.path(),
+        "agents/codex.md",
+        "tools: [Bash]\nsubagents: [vim]",
+        "Codex base.",
+    );
+    let loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &commands,
+        &root.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        Some(crate::config::AutoCompactDefault::BuiltIn),
+    );
+    let expected = format!(
+        "allows unknown subagent profile(s) `vim`; add it as {}, or remove it from the \
+         `subagents` list that names it",
+        root.path().join("subagents/vim.md").display()
+    );
+    assert!(!loaded.agent_profiles.0.contains_key("worker"));
+    assert!(!loaded.agent_profiles.0.contains_key("codex"));
+    for rel in ["agents/worker.md", "agents/codex.md"] {
+        assert!(
+            loaded
+                .errors
+                .iter()
+                .any(|err| err.path.ends_with(rel) && err.message.starts_with(&expected)),
+            "missing refusal for {rel} in {:#?}",
+            loaded.errors
+        );
+    }
 }
 
 #[test]
@@ -8923,7 +8954,6 @@ fn the_built_in_base_adds_no_row_and_leaves_bare_kind_launches_native() {
         crate::config::effective::ProfileScope::Agents,
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
-        &CommandsConfig::default(),
         |key| loaded.failed.contains_key(key),
     );
     assert!(

@@ -638,7 +638,6 @@ fn capability_errors(
         rimz::config::effective::ProfileScope::Agents,
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
-        &machine.agents.commands,
         |key| loaded.failed.contains_key(key),
     );
     let mut errors = Vec::new();
@@ -765,7 +764,6 @@ fn capability_errors(
                     rimz::config::effective::ProfileScope::Agents,
                     &loaded.agent_profiles,
                     &loaded.subagent_profiles,
-                    &machine.agents.commands,
                     |key| loaded.failed.contains_key(key),
                 )
             });
