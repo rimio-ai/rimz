@@ -1477,6 +1477,131 @@ pub(crate) fn alive_snapshot(store: &Store, session: &str) -> Result<SidebarSnap
     ))
 }
 
+/// Inputs for recording one reset-credit redemption attempt in both the
+/// per-home assist log and the account-shared quota ledger.
+struct RedeemAttempt<'a> {
+    runtime: &'a RuntimePaths,
+    login: &'a rimz::ids::LoginKey,
+    resolved_login: Option<&'a rimz::agents::ProviderLogin>,
+    ambient: &'a std::collections::BTreeMap<String, String>,
+    request_id: uuid::Uuid,
+    trigger: rimz::agents::spending::quota::RedeemTrigger,
+    report: &'a rimz::harness::auto_redeem::RedeemReport,
+    usage: Option<(
+        rimz::agents::AccountUsageIdentity,
+        rimz::agents::AccountUsageSnapshot,
+        u64,
+    )>,
+    error: Option<String>,
+}
+
+/// Publish any post-reset usage snapshot and append the matching assist-log
+/// and quota-ledger records from one set of attempt facts.
+fn record_redeem_attempt(attempt: RedeemAttempt<'_>) {
+    let login_env = attempt
+        .resolved_login
+        .map(|resolved| resolved.env(attempt.ambient));
+    let resolved = attempt.resolved_login.zip(login_env.as_ref());
+    let after = attempt
+        .usage
+        .as_ref()
+        .and_then(|(_, snapshot, _)| snapshot.rate_limits.as_ref())
+        .map(|limits| limits.windows.clone());
+    if let Some((identity, snapshot, read_at_ms)) = attempt.usage {
+        rimz::sidebar::refresh::publish_account_usage_snapshot(
+            attempt.runtime,
+            attempt.login,
+            resolved,
+            identity,
+            snapshot,
+            read_at_ms,
+        );
+    }
+    let outcome = if attempt.error.is_none() {
+        attempt
+            .report
+            .outcome
+            .map(|outcome| outcome.as_str().to_owned())
+    } else {
+        None
+    };
+    let request_id_str = attempt.request_id.to_string();
+    rimz::harness::assist_log::append(&rimz::harness::assist_log::AssistRecord {
+        at: jiff::Timestamp::now(),
+        assist: rimz::harness::assist_log::Assist::AutoRedeem {
+            kind: attempt.login.kind.to_string(),
+            login: Some(attempt.login.name.clone()),
+            reason: attempt.report.reason,
+            request_id: request_id_str.clone(),
+            credits: attempt.report.credits,
+            soonest_expiry: attempt.report.soonest_expiry,
+            natural_reset: attempt.report.natural_reset,
+            outcome: outcome.clone(),
+            windows_reset: attempt.report.windows_reset,
+            window_resets: attempt.report.window_resets.clone(),
+            error: attempt.error.clone(),
+        },
+    });
+    let Some(identity) = resolved.and_then(|(login, env)| {
+        rimz::agents::spending::quota::identity_for_login(
+            login,
+            &rimz::agents::ProviderAccountScope::KindWide,
+            env,
+            &attempt.runtime.spending_history,
+        )
+    }) else {
+        tracing::warn!(
+            login = %attempt.login,
+            tags.operation = "quota_ledger.redeem_identity",
+            "quota ledger skipped redeem: credential home could not be resolved",
+        );
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "rimz: warning: could not resolve credential home for quota ledger redeem record"
+        );
+        return;
+    };
+    let record = rimz::agents::spending::quota::QuotaRedeem {
+        at: attempt.report.attempted_at,
+        provider: identity.provider,
+        home: identity.home,
+        request_id: request_id_str,
+        trigger: attempt.trigger,
+        reason: attempt.report.reason.as_str().to_owned(),
+        credits: attempt.report.credits,
+        outcome,
+        windows_reset: attempt.report.windows_reset,
+        window_resets: attempt
+            .report
+            .window_resets
+            .iter()
+            .map(|entry| rimz::agents::spending::quota::QuotaWindowReset {
+                duration_mins: entry.duration_mins,
+                resets_at: entry.resets_at,
+            })
+            .collect(),
+        soonest_expiry: attempt.report.soonest_expiry,
+        natural_reset: attempt.report.natural_reset,
+        error: attempt.error,
+        before: attempt.report.before.clone(),
+        after,
+    };
+    if let Err(err) =
+        rimz::agents::spending::quota::record_redeem(&attempt.runtime.spending_history, record)
+    {
+        tracing::warn!(
+            login = %attempt.login,
+            tags.operation = "quota_ledger.redeem_write",
+            error = &err as &dyn std::error::Error,
+            "quota ledger redeem write failed",
+        );
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "rimz: warning: failed to record quota redeem in ledger: {err}"
+        );
+    }
+}
+
 // The shipped flag surface, pinned as a snapshot. `help.rs` already guards the
 // visible subcommand list; this covers the flags under each one.
 #[cfg(test)]

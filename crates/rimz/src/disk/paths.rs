@@ -833,7 +833,7 @@ pub(crate) fn builds_dir_under(home: &Path) -> PathBuf {
     home.join("builds")
 }
 
-/// Account-shared durable spending ledgers, independent of any home's cursors.
+/// Account-shared durable spending and quota ledgers, independent of any home's cursors.
 #[derive(Clone, Debug)]
 pub struct SpendingHistoryPaths {
     pub(crate) history_root: PathBuf,
@@ -858,6 +858,10 @@ impl SpendingHistoryPaths {
         self.history_root.join("spend")
     }
 
+    pub fn quota_dir(&self) -> PathBuf {
+        self.history_root.join("quota")
+    }
+
     pub fn roles(&self, year: i16) -> PathBuf {
         self.roles_dir().join(format!("{year:04}.jsonl"))
     }
@@ -868,6 +872,10 @@ impl SpendingHistoryPaths {
 
     pub fn spend(&self, year: i16) -> PathBuf {
         self.spend_dir().join(format!("{year:04}.jsonl"))
+    }
+
+    pub fn quota(&self, date: jiff::civil::Date) -> PathBuf {
+        self.quota_dir().join(format!("{date}.jsonl"))
     }
 
     pub fn format(&self) -> PathBuf {
@@ -1890,7 +1898,7 @@ fn unit_test_runtime_home() -> PathBuf {
 }
 
 /// Provider homes RimZ placed for named accounts, `<home>/accounts/<kind>/<name>`.
-/// Also holds shared role, effort, and closed-day spend records under `.history/`.
+/// Also holds shared role, effort, closed-day spend, and quota records under `.history/`.
 /// A spend day whose transcripts are gone cannot be regenerated, so no RimZ
 /// command removes this tree.
 pub fn accounts_dir() -> PathBuf {

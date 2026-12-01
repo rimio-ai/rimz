@@ -951,6 +951,21 @@ fn auto_redeem_rescues_an_idle_codex_account_and_records_its_login() {
             }
         }
     });
+    let after_usage = serde_json::json!({
+        "plan_type": "pro",
+        "rate_limit": {
+            "primary_window": {
+                "used_percent": 0,
+                "reset_at": reset_at(18000),
+                "limit_window_seconds": 18000
+            },
+            "secondary_window": {
+                "used_percent": 0,
+                "reset_at": reset_at(7 * 86400),
+                "limit_window_seconds": 604800
+            }
+        }
+    });
     let reset_credits = serde_json::json!({
         "available_count": 1,
         "credits": [{
@@ -962,6 +977,7 @@ fn auto_redeem_rescues_an_idle_codex_account_and_records_its_login() {
     let (origin, server) = serve_routes(
         vec![
             ("GET /backend-api/wham/usage ", usage.to_string()),
+            ("GET /backend-api/wham/usage ", after_usage.to_string()),
             (
                 "GET /backend-api/wham/rate-limit-reset-credits ",
                 reset_credits.to_string(),
@@ -1055,6 +1071,31 @@ fn auto_redeem_rescues_an_idle_codex_account_and_records_its_login() {
         .expect("consume body json");
     assert_eq!(body["redeem_request_id"], request.request_id.to_string());
     assert_eq!(body["credit_id"], "credit-1");
+    let assist_value = serde_json::to_value(record).unwrap();
+    let redeems = quota_redeem_records(&env);
+    let [redeem] = redeems.as_slice() else {
+        panic!("expected one quota redeem record: {redeems:?}");
+    };
+    assert_eq!(redeem["v"], 1);
+    assert_eq!(redeem["kind"], "redeem");
+    assert_eq!(redeem["provider"], "codex");
+    assert_eq!(redeem["trigger"], "auto");
+    assert_eq!(redeem["reason"], "expiry_rescue");
+    assert_eq!(redeem["request_id"], request.request_id.to_string());
+    assert_eq!(redeem["outcome"], "reset");
+    assert_eq!(redeem["windows_reset"], true);
+    assert!(
+        !redeem["window_resets"].as_array().is_none_or(Vec::is_empty),
+        "expected non-empty window_resets on reset: {redeem}"
+    );
+    assert_eq!(redeem["window_resets"], assist_value["window_resets"]);
+    assert_eq!(redeem["before"].as_array().map(Vec::len), Some(2));
+    assert_eq!(redeem["before"][0]["used_percentage"], 42);
+    assert_eq!(redeem["before"][1]["used_percentage"], 7);
+    assert_eq!(redeem["after"].as_array().map(Vec::len), Some(2));
+    assert_eq!(redeem["after"][0]["used_percentage"], 0);
+    assert_eq!(redeem["after"][1]["used_percentage"], 0);
+    assert!(redeem.get("error").is_none());
 }
 
 #[test]
@@ -1173,6 +1214,13 @@ fn manual_redeem_fixture(
             "secondary_window": {"used_percent": 7, "reset_at": (now + Duration::from_secs(3 * 86400)).as_second(), "limit_window_seconds": 604800}
         }
     });
+    let after_usage = serde_json::json!({
+        "plan_type": "pro",
+        "rate_limit": {
+            "primary_window": {"used_percent": 0, "reset_at": (now + Duration::from_secs(18000)).as_second(), "limit_window_seconds": 18000},
+            "secondary_window": {"used_percent": 0, "reset_at": (now + Duration::from_secs(7 * 86400)).as_second(), "limit_window_seconds": 604800}
+        }
+    });
     let credits = serde_json::json!({
         "available_count": 1,
         "credits": [{"id": "credit-1", "status": "available", "expires_at": now + Duration::from_secs(10 * 60)}]
@@ -1180,6 +1228,7 @@ fn manual_redeem_fixture(
     let (origin, server) = serve_http_routes_with(
         vec![
             ("GET /backend-api/wham/usage ", 200, usage.to_string()),
+            ("GET /backend-api/wham/usage ", 200, after_usage.to_string()),
             (
                 "GET /backend-api/wham/rate-limit-reset-credits ",
                 200,
@@ -1303,6 +1352,314 @@ fn accounts_redeem_spends_one_credit_and_records_the_manual_login() {
     .unwrap();
     assert_eq!(stamp["reason"], "manual");
     assert_eq!(stamp["outcome"], "reset");
+    let redeems = quota_redeem_records(&env);
+    let [redeem] = redeems.as_slice() else {
+        panic!("expected one quota redeem record: {redeems:?}");
+    };
+    assert_eq!(redeem["v"], 1);
+    assert_eq!(redeem["provider"], "codex");
+    assert_eq!(redeem["trigger"], "manual");
+    assert_eq!(redeem["reason"], "manual");
+    assert_eq!(redeem["request_id"], value["request_id"]);
+    assert_eq!(redeem["outcome"], "reset");
+    assert_eq!(redeem["windows_reset"], true);
+    assert!(
+        !redeem["window_resets"].as_array().is_none_or(Vec::is_empty),
+        "expected non-empty window_resets on reset: {redeem}"
+    );
+    assert_eq!(redeem["window_resets"], value["window_resets"]);
+    assert_eq!(redeem["before"].as_array().map(Vec::len), Some(2));
+    assert_eq!(redeem["before"][0]["used_percentage"], 42);
+    assert_eq!(redeem["before"][1]["used_percentage"], 7);
+    assert_eq!(redeem["after"].as_array().map(Vec::len), Some(2));
+    assert_eq!(redeem["after"][0]["used_percentage"], 0);
+    assert_eq!(redeem["after"][1]["used_percentage"], 0);
+    assert!(redeem.get("error").is_none());
+}
+
+#[test]
+fn accounts_redeem_publishes_post_reset_snapshot_when_config_changes_mid_redeem() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let env = Env::new();
+    env.install_agent_hooks("codex");
+    crate::common::trust_codex_hooks(&env);
+    let now = jiff::Timestamp::now();
+    let usage = serde_json::json!({
+        "plan_type": "pro",
+        "rate_limit": {
+            "primary_window": {"used_percent": 42, "reset_at": (now + Duration::from_secs(3600)).as_second(), "limit_window_seconds": 18000},
+            "secondary_window": {"used_percent": 7, "reset_at": (now + Duration::from_secs(3 * 86400)).as_second(), "limit_window_seconds": 604800}
+        }
+    });
+    let after_usage = serde_json::json!({
+        "plan_type": "pro",
+        "rate_limit": {
+            "primary_window": {"used_percent": 0, "reset_at": (now + Duration::from_secs(18000)).as_second(), "limit_window_seconds": 18000},
+            "secondary_window": {"used_percent": 0, "reset_at": (now + Duration::from_secs(7 * 86400)).as_second(), "limit_window_seconds": 604800}
+        }
+    });
+    let credits = serde_json::json!({
+        "available_count": 1,
+        "credits": [{"id": "credit-1", "status": "available", "expires_at": now + Duration::from_secs(10 * 60)}]
+    });
+    let config_path = env.rimz_home().join("config.toml");
+    let config_for_server = config_path.clone();
+    let seen = AtomicUsize::new(0);
+    let (origin, server) = serve_http_routes_with(
+        vec![
+            ("GET /backend-api/wham/usage ", 200, usage.to_string()),
+            ("GET /backend-api/wham/usage ", 200, after_usage.to_string()),
+            (
+                "GET /backend-api/wham/rate-limit-reset-credits ",
+                200,
+                credits.to_string(),
+            ),
+            (
+                "POST /backend-api/wham/rate-limit-reset-credits/consume ",
+                200,
+                r#"{"code":"reset","windows_reset":2}"#.to_owned(),
+            ),
+        ],
+        5,
+        move || {
+            // Corrupt config.toml once the consume request lands, after `redeem` resolved the login,
+            // and outlast MachineConfig's 2s load_lenient memo so any re-load sees the broken file.
+            if seen.fetch_add(1, Ordering::Relaxed) == 2 {
+                std::fs::write(&config_for_server, "not = [valid toml\n").unwrap();
+                thread::sleep(Duration::from_millis(2100));
+            }
+        },
+    );
+    let spare_home = env.home_root.join("spare");
+    std::fs::create_dir_all(&spare_home).unwrap();
+    std::fs::write(
+        spare_home.join("auth.json"),
+        r#"{"tokens":{"access_token":"spare-token","account_id":"acc_spare"}}"#,
+    )
+    .unwrap();
+    let native = env.agent_config_path("codex");
+    let codex_config = spare_home.join("config.toml");
+    let mut settings: toml::Table = std::fs::read_to_string(&native).unwrap().parse().unwrap();
+    settings.insert(
+        "chatgpt_base_url".to_owned(),
+        format!("{origin}/backend-api").into(),
+    );
+    let state = settings["hooks"]["state"].as_table_mut().unwrap();
+    let prefix = format!("{}:", native.display());
+    let trusted = state
+        .iter()
+        .filter_map(|(key, value)| {
+            Some((
+                format!("{}:{}", codex_config.display(), key.strip_prefix(&prefix)?),
+                value.clone(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    state.extend(trusted);
+    std::fs::write(&codex_config, toml::to_string(&settings).unwrap()).unwrap();
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        &config_path,
+        format!(
+            "[accounts.codex.spare]\nhome = {:?}\n",
+            spare_home.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+
+    let output = env
+        .rimz()
+        .args(["accounts", "redeem", "codex", "spare", "--yes"])
+        .bounded_output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(server.join().unwrap().len(), 5);
+
+    let canonical_spare = std::fs::canonicalize(&spare_home)
+        .unwrap()
+        .display()
+        .to_string();
+    let all = quota_ledger_records(&env);
+    let snapshots: Vec<_> = all.iter().filter(|r| r["kind"] == "snapshot").collect();
+    let redeems: Vec<_> = all.iter().filter(|r| r["kind"] == "redeem").collect();
+    assert_eq!(redeems.len(), 1, "{all:?}");
+    assert_eq!(redeems[0]["home"], canonical_spare);
+    assert_eq!(
+        snapshots.len(),
+        1,
+        "post-reset snapshot must record under the already-resolved login even after config breaks: {all:?}"
+    );
+    assert_eq!(snapshots[0]["provider"], "codex");
+    assert_eq!(snapshots[0]["home"], canonical_spare);
+    assert_eq!(snapshots[0]["windows"][0]["used_percentage"], 0);
+}
+
+#[test]
+fn accounts_refresh_files_default_codex_under_native_home_when_declared_home_is_exported() {
+    let env = Env::new();
+    let now = jiff::Timestamp::now();
+    let reset_5h = (now + Duration::from_secs(3600)).as_second();
+    let reset_7d = (now + Duration::from_secs(3 * 86400)).as_second();
+    let native_usage = serde_json::json!({
+        "plan_type": "plus",
+        "rate_limit": {
+            "primary_window": {"used_percent": 17, "reset_at": reset_5h, "limit_window_seconds": 18000},
+            "secondary_window": {"used_percent": 8, "reset_at": reset_7d, "limit_window_seconds": 604800}
+        }
+    });
+    let work_usage = serde_json::json!({
+        "plan_type": "pro",
+        "rate_limit": {
+            "primary_window": {"used_percent": 63, "reset_at": reset_5h, "limit_window_seconds": 18000},
+            "secondary_window": {"used_percent": 29, "reset_at": reset_7d, "limit_window_seconds": 604800}
+        }
+    });
+    let empty_credits = serde_json::json!({ "available_count": 0, "credits": [] });
+    let (native_origin, native_server) = serve_routes(
+        vec![
+            ("GET /backend-api/wham/usage ", native_usage.to_string()),
+            (
+                "GET /backend-api/wham/rate-limit-reset-credits ",
+                empty_credits.to_string(),
+            ),
+        ],
+        2,
+    );
+    let (work_origin, work_server) = serve_routes(
+        vec![
+            ("GET /backend-api/wham/usage ", work_usage.to_string()),
+            (
+                "GET /backend-api/wham/rate-limit-reset-credits ",
+                empty_credits.to_string(),
+            ),
+        ],
+        2,
+    );
+
+    let native_home = env.home_root.join(".codex");
+    let work_home = env.rimz_home().join("accounts/codex/work");
+    std::fs::create_dir_all(&native_home).unwrap();
+    std::fs::create_dir_all(&work_home).unwrap();
+    std::fs::write(
+        native_home.join("auth.json"),
+        r#"{"tokens":{"access_token":"native-token","account_id":"acc_native"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        native_home.join("config.toml"),
+        format!("chatgpt_base_url = \"{native_origin}/backend-api\"\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        work_home.join("auth.json"),
+        r#"{"tokens":{"access_token":"work-token","account_id":"acc_work"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        work_home.join("config.toml"),
+        format!("chatgpt_base_url = \"{work_origin}/backend-api\"\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        format!("[accounts.codex.work]\nhome = '{}'\n", work_home.display()),
+    )
+    .unwrap();
+
+    // Seed accounts cache as logged in so `rimz accounts codex --json --refresh` probes usage for both.
+    let now_ms = now.as_millisecond().max(0) as u64;
+    let accounts_cache_path = env.runtime_paths().shared_accounts_path();
+    std::fs::create_dir_all(accounts_cache_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &accounts_cache_path,
+        serde_json::to_vec(&serde_json::json!({
+            "logins": {
+                "codex@default": {
+                    "probed_at_ms": now_ms,
+                    "ok": true,
+                    "login": "logged_in",
+                    "login_at_ms": now_ms,
+                    "account": { "plan": "plus", "metered": true, "account_id": "acc_native" }
+                },
+                "codex@work": {
+                    "probed_at_ms": now_ms,
+                    "ok": true,
+                    "login": "logged_in",
+                    "login_at_ms": now_ms,
+                    "account": { "plan": "pro", "metered": true, "account_id": "acc_work" }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Fake `codex` binary so account probing sees both homes logged in without network.
+    let bin_dir = env.home_root.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let codex_bin = bin_dir.join("codex");
+    std::fs::write(
+        &codex_bin,
+        "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then echo 'codex-cli 0.99.0'; exit 0; fi\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&codex_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Simulate a room pane running on `codex@work` (CODEX_HOME exported to work's declared home).
+    let output = env
+        .rimz()
+        .args(["accounts", "show", "codex", "--json", "--refresh"])
+        .env("CODEX_HOME", &work_home)
+        .env("PATH", path_with_front(&bin_dir))
+        .env("RIMZ_CODEX_APP_SERVER_SOCK", "")
+        .bounded_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let native_reqs = native_server.join().unwrap();
+    let work_reqs = work_server.join().unwrap();
+    assert_eq!(native_reqs.len(), 2);
+    assert!(native_reqs.iter().all(|req| {
+        req.to_ascii_lowercase()
+            .contains("authorization: bearer native-token")
+    }));
+    assert_eq!(work_reqs.len(), 2);
+    assert!(work_reqs.iter().all(|req| {
+        req.to_ascii_lowercase()
+            .contains("authorization: bearer work-token")
+    }));
+
+    let canonical_native = std::fs::canonicalize(&native_home)
+        .unwrap()
+        .display()
+        .to_string();
+    let snapshots: Vec<_> = quota_ledger_records(&env)
+        .into_iter()
+        .filter(|r| r["kind"] == "snapshot")
+        .collect();
+    assert_eq!(snapshots.len(), 2, "{snapshots:?}");
+    let native_snap = snapshots
+        .iter()
+        .find(|r| r["home"] == canonical_native)
+        .unwrap_or_else(|| {
+            panic!("expected default snapshot under native home `{canonical_native}`, got: {snapshots:?}")
+        });
+    assert_eq!(native_snap["windows"][0]["used_percentage"], 17);
+    let work_snap = snapshots
+        .iter()
+        .find(|r| r["home"] == "codex/work")
+        .unwrap_or_else(|| panic!("expected work snapshot under `codex/work`, got: {snapshots:?}"));
+    assert_eq!(work_snap["windows"][0]["used_percentage"], 63);
 }
 
 #[test]
@@ -1325,11 +1682,19 @@ fn accounts_redeem_nothing_to_reset_exits_four_and_records_the_outcome() {
     let [record] = records.as_slice() else {
         panic!("{records:?}")
     };
-    assert_eq!(
-        serde_json::to_value(record).unwrap()["outcome"],
-        "nothing_to_reset"
-    );
+    let assist = serde_json::to_value(record).unwrap();
+    assert_eq!(assist["outcome"], "nothing_to_reset");
     assert_eq!(server.join().unwrap().len(), 3);
+    let redeems = quota_redeem_records(&env);
+    let [redeem] = redeems.as_slice() else {
+        panic!("expected one quota redeem record: {redeems:?}");
+    };
+    assert_eq!(redeem["request_id"], assist["request_id"]);
+    assert_eq!(redeem["trigger"], "manual");
+    assert_eq!(redeem["outcome"], "nothing_to_reset");
+    assert_eq!(redeem["windows_reset"], false);
+    assert_eq!(redeem["before"].as_array().map(Vec::len), Some(2));
+    assert!(redeem["after"].is_null());
 }
 
 #[test]
@@ -1350,6 +1715,7 @@ fn accounts_redeem_dry_run_reads_only_and_leaves_no_stamp_or_record() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("codex@spare"));
     assert!(rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None).is_empty());
+    assert!(quota_redeem_records(&env).is_empty());
     assert!(
         !env.runtime_paths()
             .shared_credits_path()
@@ -1573,6 +1939,9 @@ fn claude_redeem_fixture(
     };
     let mut refreshed = usage.clone();
     if claim_status == 200 && result == "reset" {
+        refreshed["five_hour"]["utilization"] = 0.into();
+        refreshed["five_hour"]["resets_at"] = "2100-01-01T05:00:00Z".into();
+        refreshed["seven_day"]["utilization"] = 0.into();
         refreshed["cedar_ember"]["grants"][1]["resets_left"] = 0.into();
         refreshed["extra_usage"] = serde_json::json!({
             "is_enabled": true, "used_credits": 725, "monthly_limit": 5000
@@ -1711,6 +2080,7 @@ fn claude_redeem_dry_run_has_two_reads_a_forecast_and_no_durable_attempt() {
         );
         assert!(!claude_redeem_stamp(&env, "default").exists());
         assert!(rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None).is_empty());
+        assert!(quota_redeem_records(&env).is_empty());
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2, "{requests:?}");
         assert!(requests.iter().all(|request| request.starts_with("GET ")));
@@ -1770,6 +2140,36 @@ fn claude_redeem_results_persist_once_and_refresh_only_a_reset() {
         assert_eq!(record["reason"], "manual");
         assert_eq!(record["outcome"], outcome);
         assert_eq!(record["windows_reset"], result == "reset");
+        let redeems = quota_redeem_records(&env);
+        let [redeem] = redeems.as_slice() else {
+            panic!("{result}: expected one quota redeem record: {redeems:?}");
+        };
+        assert_eq!(redeem["v"], 1);
+        assert_eq!(redeem["provider"], "claude");
+        assert_eq!(redeem["trigger"], "manual");
+        assert_eq!(redeem["reason"], "manual");
+        assert_eq!(redeem["request_id"], record["request_id"]);
+        assert_eq!(redeem["outcome"], outcome);
+        assert_eq!(redeem["windows_reset"], result == "reset");
+        if result == "reset" {
+            assert!(
+                !redeem["window_resets"].as_array().is_none_or(Vec::is_empty),
+                "expected non-empty window_resets on reset: {redeem}"
+            );
+            assert_eq!(redeem["window_resets"], record["window_resets"]);
+        } else {
+            assert_eq!(redeem["window_resets"], serde_json::json!([]));
+        }
+        assert_eq!(redeem["before"].as_array().map(Vec::len), Some(2));
+        assert_eq!(redeem["before"][0]["used_percentage"], 42);
+        assert_eq!(redeem["before"][1]["used_percentage"], 7);
+        if result == "reset" {
+            assert_eq!(redeem["after"].as_array().map(Vec::len), Some(2));
+            assert_eq!(redeem["after"][0]["used_percentage"], 0);
+            assert_eq!(redeem["after"][1]["used_percentage"], 0);
+        } else {
+            assert!(redeem["after"].is_null());
+        }
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), if result == "reset" { 4 } else { 3 });
         assert!(requests[0].starts_with("GET /api/oauth/usage?cedar_ember=1&skip_spend=1 "));
@@ -1827,6 +2227,33 @@ fn claude_redeem_results_persist_once_and_refresh_only_a_reset() {
             assert_eq!(stats["assists"]["manual_resets"], 1);
         }
     }
+}
+
+fn quota_ledger_records(env: &Env) -> Vec<Value> {
+    let dir = rimz::disk::paths::SpendingHistoryPaths::under(&env.rimz_home().join("accounts"))
+        .quota_dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<_> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    paths.sort();
+    let mut records = Vec::new();
+    for path in paths {
+        let text = std::fs::read_to_string(path).unwrap();
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            records.push(serde_json::from_str(line).unwrap());
+        }
+    }
+    records
+}
+
+fn quota_redeem_records(env: &Env) -> Vec<Value> {
+    quota_ledger_records(env)
+        .into_iter()
+        .filter(|value| value["kind"] == "redeem")
+        .collect()
 }
 
 fn assert_usage_stamped_between(env: &Env, login: &str, after: Timestamp, by: Timestamp) {
@@ -1920,6 +2347,7 @@ fn claude_redeem_holds_do_not_reserve_or_record() {
         );
         assert!(!claude_redeem_stamp(&env, "default").exists());
         assert!(rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None).is_empty());
+        assert!(quota_redeem_records(&env).is_empty());
         assert_eq!(server.join().unwrap().len(), 2);
     }
 }
@@ -1948,12 +2376,28 @@ fn claude_redeem_unknown_transport_outcomes_leave_a_live_reservation() {
         assert!(stamp.get("outcome").is_none());
         let records = rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None);
         assert_eq!(records.len(), 1);
+        let assist = serde_json::to_value(&records[0]).unwrap();
         assert!(
-            serde_json::to_value(&records[0]).unwrap()["error"]
+            assist["error"]
                 .as_str()
                 .unwrap()
                 .contains("outcome is unknown")
         );
+        let redeems = quota_redeem_records(&env);
+        let [redeem] = redeems.as_slice() else {
+            panic!("status {status}: expected one quota redeem record: {redeems:?}");
+        };
+        assert_eq!(redeem["request_id"], assist["request_id"]);
+        assert_eq!(redeem["trigger"], "manual");
+        assert!(redeem["outcome"].is_null());
+        assert!(
+            redeem["error"]
+                .as_str()
+                .unwrap()
+                .contains("outcome is unknown")
+        );
+        assert_eq!(redeem["before"].as_array().map(Vec::len), Some(2));
+        assert!(redeem["after"].is_null());
         let retry = claude_redeem_command(&env, &url, "", "--yes");
         assert_eq!(retry.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&retry.stderr).contains("pending attempt"));
@@ -2057,6 +2501,30 @@ fn auto_redeem_rescues_an_in_use_and_an_idle_claude_login_and_records_each() {
         assert_eq!((outcome.as_deref(), error), (Some("reset"), &None));
         let stamp = read_json(claude_redeem_stamp(&env, name));
         assert_eq!(stamp["outcome"], "reset", "{name}");
+        let assist_value = serde_json::to_value(record).unwrap();
+        let redeems = quota_redeem_records(&env);
+        let [redeem] = redeems.as_slice() else {
+            panic!("{name}: expected one quota redeem record: {redeems:?}");
+        };
+        assert_eq!(redeem["provider"], "claude");
+        assert_eq!(redeem["trigger"], "auto");
+        assert_eq!(redeem["reason"], "expiry_rescue");
+        assert_eq!(redeem["request_id"], request.request_id.to_string());
+        assert_eq!(redeem["outcome"], "reset");
+        assert!(
+            !redeem["window_resets"].as_array().is_none_or(Vec::is_empty),
+            "{name}: expected non-empty window_resets on reset: {redeem}"
+        );
+        assert_eq!(redeem["window_resets"], assist_value["window_resets"]);
+        assert_eq!(redeem["before"].as_array().map(Vec::len), Some(2));
+        assert_eq!(redeem["after"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            redeem["before"][0]["used_percentage"],
+            if in_use { 0 } else { 42 }
+        );
+        assert_eq!(redeem["before"][0]["resets_at"], "2100-01-01T00:00:00Z");
+        assert_eq!(redeem["after"][0]["used_percentage"], 0);
+        assert_eq!(redeem["after"][0]["resets_at"], "2100-01-01T05:00:00Z");
 
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 4, "{name}: {requests:?}");

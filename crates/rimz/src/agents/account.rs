@@ -854,6 +854,15 @@ impl ProviderCapacity {
         self.refusal(model).is_some_and(ModelRefusal::stands)
     }
 
+    /// Unscoped windows in this reading, unprojected.
+    pub(crate) fn unscoped_windows(&self) -> Vec<RateLimitWindow> {
+        self.windows
+            .iter()
+            .filter(|window| window.scope.is_none())
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn projected_windows(
         &self,
         now: Timestamp,

@@ -147,7 +147,7 @@ fn claims_selected_grant(kind: &AgentKind) -> bool {
 }
 
 impl RedeemReason {
-    const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Manual => "manual",
             Self::ExpiryRescue => "expiry_rescue",
@@ -207,8 +207,10 @@ impl AutoRedeemErr {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RedeemReport {
+    /// Attempt instant taken before the consume call (the redeem stamp's time).
+    pub attempted_at: Timestamp,
     pub reason: RedeemReason,
     pub credits: u32,
     pub soonest_expiry: Option<Timestamp>,
@@ -216,6 +218,8 @@ pub struct RedeemReport {
     pub outcome: Option<RedemptionCode>,
     pub windows_reset: bool,
     pub window_resets: Vec<AssistWindowReset>,
+    /// Unscoped windows of the offer read before consume, unprojected.
+    pub before: Option<Vec<RateLimitWindow>>,
 }
 
 /// A redemption result; the caller publishes `usage` before appending the report.
@@ -288,11 +292,19 @@ impl ManualRedeem {
             return Err(AutoRedeemErr::Held(hold.clone()));
         }
         let _guard = crate::disk::lock::WorkspaceLock::acquire(&redeem_lock_path(runtime, key))?;
+        let now = Timestamp::now();
+        let before = self
+            .offer
+            .capacity
+            .as_ref()
+            .map(ProviderCapacity::unscoped_windows);
         let report = redemption_report(
+            now,
             RedeemReason::Manual,
             &key.kind,
             &self.credits,
             self.natural_reset,
+            before,
         );
         let request_id = request_id.to_string();
         consume_manual_redemption(
@@ -300,7 +312,7 @@ impl ManualRedeem {
             key,
             report,
             self.stamp_at_read.as_ref(),
-            Timestamp::now(),
+            now,
             &request_id,
             || self.offer.consume(&request_id),
         )
@@ -1140,7 +1152,18 @@ pub fn execute_auto_redeem(
         .capacity
         .as_ref()
         .and_then(|capacity| capacity.latest_spent_window_reset(now));
-    let report = redemption_report(reason, &key.kind, &offer.credits, natural_reset);
+    let before = offer
+        .capacity
+        .as_ref()
+        .map(ProviderCapacity::unscoped_windows);
+    let report = redemption_report(
+        now,
+        reason,
+        &key.kind,
+        &offer.credits,
+        natural_reset,
+        before,
+    );
     let redeemed = finish_redemption(
         key,
         &stamp_path,
@@ -1166,10 +1189,12 @@ pub fn execute_auto_redeem(
 /// The report of one redemption, carrying the expiry its verdict judged: the
 /// selected grant's own where the provider claims one.
 fn redemption_report(
+    attempted_at: Timestamp,
     reason: RedeemReason,
     kind: &AgentKind,
     credits: &ResetCredits,
     natural_reset: Option<Timestamp>,
+    before: Option<Vec<RateLimitWindow>>,
 ) -> RedeemReport {
     let soonest_expiry = if claims_selected_grant(kind) {
         credits
@@ -1181,6 +1206,7 @@ fn redemption_report(
         credits.soonest_expiry
     };
     RedeemReport {
+        attempted_at,
         reason,
         credits: credits.count,
         soonest_expiry,
@@ -1188,6 +1214,7 @@ fn redemption_report(
         outcome: None,
         windows_reset: false,
         window_resets: Vec::new(),
+        before,
     }
 }
 

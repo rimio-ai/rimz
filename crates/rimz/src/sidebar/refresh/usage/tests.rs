@@ -196,6 +196,7 @@ fn published_usage_preserves_identity_and_only_writes_present_credits() {
         publish_account_usage_snapshot(
             &runtime,
             &key,
+            None,
             identity.clone(),
             AccountUsageSnapshot {
                 rate_limits: Some(AgentRateLimits {
@@ -602,6 +603,7 @@ fn account_usage_completion_combines_realtime_credits_with_direct_windows() {
             publish_account_usage_snapshot(
                 runtime,
                 kind,
+                None,
                 AccountUsageIdentity::default(),
                 AccountUsageSnapshot {
                     rate_limits: Some(usage_windows(34)),
@@ -1699,6 +1701,7 @@ fn an_unsaved_credits_merge_is_not_reported_as_published() {
     assert!(!publish_account_usage_snapshot(
         &runtime,
         &key,
+        None,
         AccountUsageIdentity::default(),
         plan_only(),
         1
@@ -1721,6 +1724,7 @@ fn publication_reports_only_a_saved_merge() {
         published.push(publish_account_usage_snapshot(
             &runtime,
             &key,
+            None,
             AccountUsageIdentity::default(),
             snapshot,
             1,
@@ -1774,6 +1778,7 @@ fn published_usage_plan_merges_into_the_record_and_a_delegated_plan_only_fills()
         publish_account_usage_snapshot(
             &runtime,
             &key,
+            None,
             crate::agents::AccountUsageIdentity {
                 scope,
                 account_key: None,
@@ -2176,4 +2181,505 @@ fn published_owner_switch_in_accounts_cache_bypasses_ten_minute_floor_end_to_end
 
     let expected: Vec<_> = results.iter().map(|(case, _)| (*case, true)).collect();
     assert_eq!(results, expected);
+}
+
+fn read_quota_records(runtime: &RuntimePaths) -> Vec<crate::agents::spending::quota::QuotaRecord> {
+    let dir = runtime.spending_history.quota_dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<_> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    paths.sort();
+    let mut records = Vec::new();
+    for path in paths {
+        let bytes = std::fs::read(path).unwrap();
+        for line in bytes.split(|byte| *byte == b'\n').filter(|l| !l.is_empty()) {
+            records.push(serde_json::from_slice(line).unwrap());
+        }
+    }
+    records
+}
+
+fn quota_window(
+    duration_mins: u32,
+    used_percentage: Option<u8>,
+    resets_at: Option<Timestamp>,
+    observed_at: Timestamp,
+) -> RateLimitWindow {
+    RateLimitWindow {
+        duration_mins: Some(duration_mins),
+        used_percentage,
+        resets_at,
+        observed_at: Some(observed_at),
+        source: crate::agents::context::WindowSource::Authoritative,
+        ..Default::default()
+    }
+}
+
+fn seed_account_record(
+    runtime: &RuntimePaths,
+    key: &LoginKey,
+    account_id: Option<&str>,
+    plan: Option<&str>,
+) {
+    let account = AgentAccount {
+        account_id: account_id.map(str::to_owned),
+        plan: plan.map(str::to_owned),
+        ..Default::default()
+    };
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.shared_accounts_path(),
+        &AccountsCache {
+            logins: BTreeMap::from([(
+                key.clone(),
+                ProviderRecord {
+                    probed_at_ms: 1,
+                    ok: true,
+                    account: Some(account),
+                    ..Default::default()
+                },
+            )]),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn quota_ledger_records_snapshots_through_publish_and_direct_completion() {
+    let (dir, runtime) = account_usage_runtime();
+    let key: LoginKey = "codex@default".parse().unwrap();
+    let login = ProviderLogin::default_for(key.kind.clone());
+    let env = BTreeMap::from([("HOME".to_owned(), dir.path().display().to_string())]);
+    let resolved = Some((&login, &env));
+    seed_account_record(&runtime, &key, Some("acct-1"), Some("pro"));
+    let t0: Timestamp = "2026-06-01T10:00:00Z".parse().unwrap();
+    let reset_5h = t0 + jiff::SignedDuration::from_hours(4);
+    let reset_7d = t0 + jiff::SignedDuration::from_hours(120);
+
+    // 1. First reading via publish_account_usage_snapshot writes with plan/capacity.
+    assert!(publish_account_usage_snapshot(
+        &runtime,
+        &key,
+        resolved,
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![
+                    quota_window(300, Some(20), Some(reset_5h), t0),
+                    quota_window(10_080, Some(10), Some(reset_7d), t0),
+                ],
+            }),
+            ..Default::default()
+        },
+        t0.as_millisecond() as u64,
+    ));
+    let records = read_quota_records(&runtime);
+    assert_eq!(records.len(), 1);
+    let crate::agents::spending::quota::QuotaRecordBody::Snapshot(first) = &records[0].body else {
+        panic!("expected snapshot");
+    };
+    assert_eq!(first.at, t0);
+    assert_eq!(first.account_id.as_deref(), Some("acct-1"));
+    assert_eq!(first.plan.as_deref(), Some("pro"));
+    assert_eq!(first.plan_key.as_deref(), Some("pro_200"));
+    assert_eq!(first.capacity.as_ref().map(|c| c.units), Some(2000));
+
+    // 2. Identical reading inside the hour writes nothing (via direct completion).
+    let t1 = t0 + jiff::SignedDuration::from_mins(20);
+    let claim = claim_provider_account_usage(&runtime, &key, None)
+        .saved()
+        .unwrap();
+    assert_eq!(
+        complete_direct_account_usage_with_login(
+            &runtime,
+            &key,
+            resolved,
+            claim,
+            crate::agents::AccountUsageProbe::Found {
+                identity: AccountUsageIdentity::default(),
+                snapshot: AccountUsageSnapshot {
+                    rate_limits: Some(AgentRateLimits {
+                        windows: vec![
+                            quota_window(300, Some(20), Some(reset_5h), t1),
+                            quota_window(10_080, Some(10), Some(reset_7d), t1),
+                        ],
+                    }),
+                    ..Default::default()
+                },
+            },
+            t1.as_millisecond() as u64,
+        ),
+        CreditsWrite::Saved(())
+    );
+    assert_eq!(read_quota_records(&runtime).len(), 1);
+
+    // 3. Plan/capacity/account_id change alone inside the hour writes nothing.
+    seed_account_record(&runtime, &key, Some("acct-2"), Some("plus"));
+    let t2 = t0 + jiff::SignedDuration::from_mins(30);
+    assert!(publish_account_usage_snapshot(
+        &runtime,
+        &key,
+        resolved,
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![
+                    quota_window(300, Some(20), Some(reset_5h), t2),
+                    quota_window(10_080, Some(10), Some(reset_7d), t2),
+                ],
+            }),
+            ..Default::default()
+        },
+        t2.as_millisecond() as u64,
+    ));
+    assert_eq!(read_quota_records(&runtime).len(), 1);
+
+    // 4. Older reading is skipped even if windows differ.
+    let earlier = t0 - jiff::SignedDuration::from_mins(5);
+    assert!(publish_account_usage_snapshot(
+        &runtime,
+        &key,
+        resolved,
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![
+                    quota_window(300, Some(99), Some(reset_5h), earlier),
+                    quota_window(10_080, Some(10), Some(reset_7d), earlier),
+                ],
+            }),
+            ..Default::default()
+        },
+        earlier.as_millisecond() as u64,
+    ));
+    assert_eq!(read_quota_records(&runtime).len(), 1);
+
+    // 5. Same reading one hour later writes an hourly anchor (via direct completion).
+    let t3 = t0 + jiff::SignedDuration::from_hours(1);
+    super::super::credits::force_invalidate_oauth_read(&runtime, &key.clone().into());
+    let claim = claim_provider_account_usage(&runtime, &key, None)
+        .saved()
+        .unwrap();
+    assert_eq!(
+        complete_direct_account_usage_with_login(
+            &runtime,
+            &key,
+            resolved,
+            claim,
+            crate::agents::AccountUsageProbe::Found {
+                identity: AccountUsageIdentity::default(),
+                snapshot: AccountUsageSnapshot {
+                    rate_limits: Some(AgentRateLimits {
+                        windows: vec![
+                            quota_window(300, Some(20), Some(reset_5h), t3),
+                            quota_window(10_080, Some(10), Some(reset_7d), t3),
+                        ],
+                    }),
+                    ..Default::default()
+                },
+            },
+            t3.as_millisecond() as u64,
+        ),
+        CreditsWrite::Saved(())
+    );
+    assert_eq!(read_quota_records(&runtime).len(), 2);
+
+    // 6. Omitted window does not stamp synthesized lifted markers into the ledger;
+    //    key-set change itself writes the raw incoming reading (only the 7d window).
+    let t4 = t3 + jiff::SignedDuration::from_mins(5);
+    assert!(publish_account_usage_snapshot(
+        &runtime,
+        &key,
+        resolved,
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![quota_window(10_080, Some(10), Some(reset_7d), t4)],
+            }),
+            ..Default::default()
+        },
+        t4.as_millisecond() as u64,
+    ));
+    let records = read_quota_records(&runtime);
+    assert_eq!(records.len(), 3);
+    let crate::agents::spending::quota::QuotaRecordBody::Snapshot(omitted) = &records[2].body
+    else {
+        panic!("expected snapshot");
+    };
+    assert_eq!(
+        omitted.windows.len(),
+        1,
+        "ledger stores raw incoming reading without synthesized lifted markers"
+    );
+    assert_eq!(omitted.windows[0].duration_mins, Some(10_080));
+    assert!(!omitted.windows[0].lifted);
+
+    // 7. Used percentage change writes.
+    let t5 = t4 + jiff::SignedDuration::from_mins(5);
+    assert!(publish_account_usage_snapshot(
+        &runtime,
+        &key,
+        resolved,
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![quota_window(10_080, Some(25), Some(reset_7d), t5)],
+            }),
+            ..Default::default()
+        },
+        t5.as_millisecond() as u64,
+    ));
+    assert_eq!(read_quota_records(&runtime).len(), 4);
+}
+
+#[test]
+fn quota_ledger_skips_unsaved_merge_and_survives_append_failure() {
+    let key: LoginKey = "codex@default".parse().unwrap();
+    let login = ProviderLogin::default_for(key.kind.clone());
+    let t0: Timestamp = "2026-06-01T10:00:00Z".parse().unwrap();
+    let reset = t0 + jiff::SignedDuration::from_hours(4);
+
+    // Unsaved merge (cache path blocked by directory) writes nothing to the ledger.
+    let (blocked_dir, blocked) = account_usage_runtime();
+    let blocked_env =
+        BTreeMap::from([("HOME".to_owned(), blocked_dir.path().display().to_string())]);
+    std::fs::create_dir(RateLimitsCache::shared_path(&blocked)).unwrap();
+    assert!(!publish_account_usage_snapshot(
+        &blocked,
+        &key,
+        Some((&login, &blocked_env)),
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![quota_window(300, Some(20), Some(reset), t0)],
+            }),
+            ..Default::default()
+        },
+        t0.as_millisecond() as u64,
+    ));
+    assert!(read_quota_records(&blocked).is_empty());
+
+    // Ledger append failure (quota dir blocked by a regular file) warns and leaves
+    // publication result true.
+    let (dir, runtime) = account_usage_runtime();
+    let env = BTreeMap::from([("HOME".to_owned(), dir.path().display().to_string())]);
+    std::fs::create_dir_all(&runtime.spending_history.history_root).unwrap();
+    std::fs::write(runtime.spending_history.quota_dir(), b"not-a-dir").unwrap();
+    assert!(publish_account_usage_snapshot(
+        &runtime,
+        &key,
+        Some((&login, &env)),
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![quota_window(300, Some(20), Some(reset), t0)],
+            }),
+            ..Default::default()
+        },
+        t0.as_millisecond() as u64,
+    ));
+}
+
+#[test]
+fn two_homes_sharing_accounts_with_different_login_names_write_one_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared_accounts = dir.path().join("shared-accounts");
+    let credential_dir = shared_accounts.join("codex/corp");
+    std::fs::create_dir_all(&credential_dir).unwrap();
+    let history = crate::disk::paths::SpendingHistoryPaths::under(&shared_accounts);
+
+    let mut home_a = RuntimePaths::under(
+        WorkspaceId::from_project_root(dir.path()),
+        &dir.path().join("home-a"),
+    )
+    .unwrap();
+    home_a.spending_history = history.clone();
+    home_a.ensure_shared_dirs().unwrap();
+
+    let mut home_b = RuntimePaths::under(
+        WorkspaceId::from_project_root(dir.path()),
+        &dir.path().join("home-b"),
+    )
+    .unwrap();
+    home_b.spending_history = history;
+    home_b.ensure_shared_dirs().unwrap();
+
+    let mut config_a = crate::config::MachineConfig::default();
+    config_a.accounts.codex.insert(
+        "work".parse().unwrap(),
+        crate::config::NamedAccount {
+            home: Some(credential_dir.clone()),
+            ..Default::default()
+        },
+    );
+    let mut config_b = crate::config::MachineConfig::default();
+    config_b.accounts.codex.insert(
+        "team".parse().unwrap(),
+        crate::config::NamedAccount {
+            home: Some(credential_dir),
+            ..Default::default()
+        },
+    );
+    let codex = crate::ids::AgentKind::new_unchecked("codex");
+    let login_a = crate::agents::LoginCatalog::from_config(&config_a.accounts)
+        .unwrap()
+        .select(&codex, &"work".parse().unwrap())
+        .unwrap();
+    let login_b = crate::agents::LoginCatalog::from_config(&config_b.accounts)
+        .unwrap()
+        .select(&codex, &"team".parse().unwrap())
+        .unwrap();
+    let t0: Timestamp = "2026-06-01T10:00:00Z".parse().unwrap();
+    let t1 = t0 + jiff::SignedDuration::from_mins(15);
+    let t2 = t0 + jiff::SignedDuration::from_mins(30);
+    let reset = t0 + jiff::SignedDuration::from_hours(4);
+
+    let env = BTreeMap::new();
+    // Home A writes under login name `work`.
+    assert!(publish_account_usage_snapshot(
+        &home_a,
+        &login_a.key(),
+        Some((&login_a, &env)),
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![quota_window(300, Some(25), Some(reset), t0)],
+            }),
+            ..Default::default()
+        },
+        t0.as_millisecond() as u64,
+    ));
+    assert_eq!(read_quota_records(&home_a).len(), 1);
+
+    // Home B writes identical windows under login name `team` inside the hour:
+    // dedupes against Home A's snapshot because both map to one identity.
+    let key_b = login_b.key();
+    let claim_b = claim_provider_account_usage(&home_b, &key_b, None)
+        .saved()
+        .unwrap();
+    assert_eq!(
+        complete_direct_account_usage_with_login(
+            &home_b,
+            &key_b,
+            Some((&login_b, &env)),
+            claim_b,
+            crate::agents::AccountUsageProbe::Found {
+                identity: AccountUsageIdentity::default(),
+                snapshot: AccountUsageSnapshot {
+                    rate_limits: Some(AgentRateLimits {
+                        windows: vec![quota_window(300, Some(25), Some(reset), t1)],
+                    }),
+                    ..Default::default()
+                },
+            },
+            t1.as_millisecond() as u64,
+        ),
+        CreditsWrite::Saved(())
+    );
+    assert_eq!(read_quota_records(&home_a).len(), 1);
+
+    // Home B sees a change and writes with the exact same relative identity.
+    assert!(publish_account_usage_snapshot(
+        &home_b,
+        &key_b,
+        Some((&login_b, &env)),
+        AccountUsageIdentity::default(),
+        AccountUsageSnapshot {
+            rate_limits: Some(AgentRateLimits {
+                windows: vec![quota_window(300, Some(40), Some(reset), t2)],
+            }),
+            ..Default::default()
+        },
+        t2.as_millisecond() as u64,
+    ));
+    let records = read_quota_records(&home_a);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].identity(), records[1].identity());
+    assert_eq!(
+        records[0].identity().home,
+        std::path::Path::new("codex/corp")
+    );
+}
+
+#[test]
+fn quota_ledger_files_default_reading_under_native_home_when_declared_home_is_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let home_root = dir.path().join("user-home");
+    let native_codex = home_root.join(".codex");
+    let work_codex = dir.path().join("accounts/codex/work");
+    std::fs::create_dir_all(&native_codex).unwrap();
+    std::fs::create_dir_all(&work_codex).unwrap();
+
+    let mut runtime = RuntimePaths::under(
+        WorkspaceId::from_project_root(dir.path()),
+        &dir.path().join("rimz-home"),
+    )
+    .unwrap();
+    runtime.spending_history =
+        crate::disk::paths::SpendingHistoryPaths::under(&dir.path().join("accounts"));
+    runtime.ensure_shared_dirs().unwrap();
+
+    let mut config = crate::config::MachineConfig::default();
+    config.accounts.codex.insert(
+        "work".parse().unwrap(),
+        crate::config::NamedAccount {
+            home: Some(work_codex.clone()),
+            ..Default::default()
+        },
+    );
+    let (catalog, errors) = crate::agents::LoginCatalog::room_view(&config.accounts);
+    assert!(errors.is_empty());
+    let ambient = BTreeMap::from([
+        ("HOME".to_owned(), home_root.display().to_string()),
+        ("CODEX_HOME".to_owned(), work_codex.display().to_string()),
+    ]);
+    let set = RoomLoginSet::new(
+        Some(crate::agents::RoomAccounts::default()),
+        Some(catalog),
+        ambient,
+    );
+
+    let key: LoginKey = "codex@default".parse().unwrap();
+    let claim = claim_provider_account_usage(&runtime, &key, None)
+        .saved()
+        .unwrap();
+    let t0: Timestamp = "2026-06-01T10:00:00Z".parse().unwrap();
+    let reset = t0 + jiff::SignedDuration::from_hours(4);
+
+    let mut probed_codex_home = None;
+    let wrote = refresh_claimed_account_usage_with(
+        &runtime,
+        &key,
+        claim,
+        None,
+        &set,
+        |_, _, _| None,
+        |_, env, _| {
+            probed_codex_home = env.get("CODEX_HOME").cloned();
+            crate::agents::AccountUsageProbe::Found {
+                identity: AccountUsageIdentity::default(),
+                snapshot: AccountUsageSnapshot {
+                    rate_limits: Some(AgentRateLimits {
+                        windows: vec![quota_window(300, Some(33), Some(reset), t0)],
+                    }),
+                    ..Default::default()
+                },
+            }
+        },
+    );
+    assert!(wrote);
+    assert_eq!(
+        probed_codex_home, None,
+        "default probe must strip exported declared CODEX_HOME"
+    );
+
+    let records = read_quota_records(&runtime);
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].identity().home,
+        std::fs::canonicalize(&native_codex).unwrap(),
+        "default reading must file under native home, not exported declared home or process HOME"
+    );
 }

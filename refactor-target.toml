@@ -567,7 +567,8 @@ upward-dependencies = [
 # config validation, and the quota ledger writer (+5).
 # RateLimitWindow::clock_not_begun shares the clock-not-begun rule across remaining_percentage,
 # AccountWindowView, and the quota ledger (+1).
-surface-budget = 1440
+# spending::quota shares the cross-home quota ledger identity, record types, and snapshot/redeem writers (+21).
+surface-budget = 1461
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -1195,7 +1196,8 @@ path = "crates/rimz/src/agents/spending"
 # SubagentOwner, resolve_owner and AgentSeat::from_identity share recorded ownership (+3).
 # RebuildScope, RebuildReport, RebuiltDay, KeptDay, RebuildErr and
 # rebuild_spending_history share saved-day rebuilds with the CLI (+6).
-surface-budget = 121
+# The quota module, its identity helpers, record types, and snapshot/redeem writers cross the ledger boundary (+20).
+surface-budget = 141
 
 [[module]]
 path = "crates/rimz/src/bin"
@@ -2829,7 +2831,8 @@ path = "crates/rimz/src/harness"
 # budget::project_park projects one receiver row's budget park for delivery's head and write checks (+1).
 # `runtime_env::Claim`, `Claim::check`, and `Claim::spend` replace `PromptSubmit` so the hook frontend checks the once-marker before sampling and spends it before replying (+2).
 # `scratch::nearest_team_checkout` moves from the board CLI so `runtime_env` and board commands share one team-link walk (+1).
-surface-budget = 1442
+# `auto_redeem::RedeemReason::as_str` shares the wire spelling with the CLI quota redeem append (+1).
+surface-budget = 1443
 
 [[verdict]]
 kind = "item"

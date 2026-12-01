@@ -7,6 +7,7 @@
 //! shape and one cache-publication path, with window precedence resolved
 //! during per-frame fusion.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -286,7 +287,14 @@ fn refresh_claimed_account_usage_with(
     let mut cache_publication_ms = 0;
     if let Some((identity, usage)) = realtime {
         let publication_started = Instant::now();
-        wrote |= publish_account_usage_snapshot(runtime, key, identity, usage, realtime_read_at_ms);
+        wrote |= publish_account_usage_snapshot(
+            runtime,
+            key,
+            Some((&login, &login_env)),
+            identity,
+            usage,
+            realtime_read_at_ms,
+        );
         cache_publication_ms += duration_ms(publication_started.elapsed());
     }
     if !renew_provider_account_usage_claim(runtime, key, claim_id) {
@@ -307,8 +315,14 @@ fn refresh_claimed_account_usage_with(
     let direct_ms = duration_ms(direct_started.elapsed());
     let mut outcome = account_usage_outcome(&direct_probe);
     let publication_started = Instant::now();
-    let completed =
-        complete_direct_account_usage(runtime, key, claim_id, direct_probe, direct_read_at_ms);
+    let completed = complete_direct_account_usage_with_login(
+        runtime,
+        key,
+        Some((&login, &login_env)),
+        claim_id,
+        direct_probe,
+        direct_read_at_ms,
+    );
     cache_publication_ms += duration_ms(publication_started.elapsed());
     if completed == CreditsWrite::Failed {
         outcome = "write_failed";
@@ -366,8 +380,10 @@ pub fn complete_realtime_account_usage(
     realtime: (AccountUsageIdentity, AccountUsageSnapshot),
     read_at_ms: u64,
 ) -> bool {
-    complete_realtime_account_usage_with(
+    let login_env = logins.env(login);
+    complete_realtime_account_usage_for(
         runtime,
+        Some((login, &login_env)),
         &login.key(),
         realtime,
         read_at_ms,
@@ -436,8 +452,20 @@ fn refresh_provider_usage_with(
     refresh(runtime, login)
 }
 
+#[cfg(test)]
 fn complete_realtime_account_usage_with(
     runtime: &RuntimePaths,
+    key: &LoginKey,
+    realtime: (AccountUsageIdentity, AccountUsageSnapshot),
+    read_at_ms: u64,
+    complete_direct: impl FnOnce(&RuntimePaths, &LoginKey) -> bool,
+) -> bool {
+    complete_realtime_account_usage_for(runtime, None, key, realtime, read_at_ms, complete_direct)
+}
+
+fn complete_realtime_account_usage_for(
+    runtime: &RuntimePaths,
+    resolved: Option<(&ProviderLogin, &BTreeMap<String, String>)>,
     key: &LoginKey,
     (identity, realtime): (AccountUsageIdentity, AccountUsageSnapshot),
     read_at_ms: u64,
@@ -454,7 +482,8 @@ fn complete_realtime_account_usage_with(
         || realtime.rate_limits.is_none();
     let mut wrote = false;
     if publish {
-        wrote |= publish_account_usage_snapshot(runtime, key, identity, realtime, read_at_ms);
+        wrote |=
+            publish_account_usage_snapshot(runtime, key, resolved, identity, realtime, read_at_ms);
     }
     if run_direct {
         wrote |= complete_direct(runtime, key);
@@ -491,9 +520,10 @@ fn merge_account_usage_if_due(
         return false;
     };
     let read_at_ms = unix_now_ms();
-    complete_direct_account_usage(
+    complete_direct_account_usage_with_login(
         runtime,
         &key,
+        Some((login, &login_env)),
         claim_id,
         adapter.probe_account_usage(&login_env),
         read_at_ms,
@@ -503,9 +533,21 @@ fn merge_account_usage_if_due(
 
 /// Complete a claimed direct read, then publish its windows. Windows follow
 /// only a saved completion, so they never describe a read `credits.json` lacks.
+#[cfg(test)]
 fn complete_direct_account_usage(
     runtime: &RuntimePaths,
     key: &LoginKey,
+    claim_id: Uuid,
+    probe: crate::agents::AccountUsageProbe,
+    read_at_ms: u64,
+) -> CreditsWrite<()> {
+    complete_direct_account_usage_with_login(runtime, key, None, claim_id, probe, read_at_ms)
+}
+
+fn complete_direct_account_usage_with_login(
+    runtime: &RuntimePaths,
+    key: &LoginKey,
+    resolved: Option<(&ProviderLogin, &BTreeMap<String, String>)>,
     claim_id: Uuid,
     probe: crate::agents::AccountUsageProbe,
     read_at_ms: u64,
@@ -541,21 +583,25 @@ fn complete_direct_account_usage(
             );
         }
     }
-    publish_account_usage_windows(runtime, key, completion.identity, windows);
+    publish_account_usage_windows(runtime, key, resolved, completion.identity, windows);
     CreditsWrite::Saved(())
 }
 
 /// Publish one normalized realtime or redeem snapshot. Credits and optional
 /// windows keep their owning locks and no provider call runs while either lock
-/// is held. Realtime and harness-originated redeem snapshots publish here,
-/// direct account-usage reads join at `publish_account_usage_windows`, and live
-/// fusion writes through `refresh_rate_limits`. True when the credits merge or
-/// the windows merge was saved; a busy credits lock or a failed write counts as
-/// not saved. `read_at_ms` is when the read that produced the snapshot started,
-/// the instant its plan is stamped with.
+/// is held. Realtime and redeem snapshots publish here, direct account-usage
+/// reads join at `publish_account_usage_windows`, and live fusion writes
+/// through `refresh_rate_limits`. When `resolved` carries the probed
+/// `(ProviderLogin, env)`, accepted authoritative windows also append to the
+/// shared quota ledger under that login's resolved credential identity without
+/// rereading `LoginCatalog` or ambient process env. True when the credits merge
+/// or the windows merge was saved; a busy credits lock or a failed write counts
+/// as not saved. `read_at_ms` is when the read that produced the snapshot
+/// started, the instant its plan is stamped with.
 pub fn publish_account_usage_snapshot(
     runtime: &RuntimePaths,
     key: &LoginKey,
+    resolved: Option<(&ProviderLogin, &BTreeMap<String, String>)>,
     identity: AccountUsageIdentity,
     mut snapshot: AccountUsageSnapshot,
     read_at_ms: u64,
@@ -569,20 +615,92 @@ pub fn publish_account_usage_snapshot(
         || snapshot.reset_credits.is_some();
     let credits_saved =
         has_credits && merge_provider_realtime_usage(runtime, key, identity.clone(), snapshot);
-    let windows_saved = publish_account_usage_windows(runtime, key, identity, windows);
+    let windows_saved = publish_account_usage_windows(runtime, key, resolved, identity, windows);
     credits_saved || windows_saved
 }
 
 fn publish_account_usage_windows(
     runtime: &RuntimePaths,
     key: &LoginKey,
+    resolved: Option<(&ProviderLogin, &BTreeMap<String, String>)>,
     identity: AccountUsageIdentity,
     windows: Option<crate::agents::AgentRateLimits>,
 ) -> bool {
     let Some(windows) = windows else {
         return false;
     };
-    merge_account_rate_limits(runtime, key, identity, windows)
+    let scope = identity.scope.clone();
+    let Some(accepted) = merge_account_rate_limits(runtime, key, identity, windows) else {
+        return false;
+    };
+    let Some((login, login_env)) = resolved else {
+        tracing::warn!(
+            login = %key,
+            tags.operation = "quota_ledger.snapshot_identity",
+            "quota ledger skipped snapshot: login could not be resolved",
+        );
+        return true;
+    };
+    let Some(quota_identity) = crate::agents::spending::quota::identity_for_login(
+        login,
+        &scope,
+        login_env,
+        &runtime.spending_history,
+    ) else {
+        tracing::warn!(
+            login = %key,
+            tags.operation = "quota_ledger.snapshot_identity",
+            "quota ledger skipped snapshot: credential home could not be resolved",
+        );
+        return true;
+    };
+    let config = crate::config::MachineConfig::load_lenient();
+    let (account_id, plan) = cached_quota_account_facts(runtime, key, &scope);
+    let time_zone = config.time_zone();
+    if let Err(err) = crate::agents::spending::quota::record_snapshot(
+        &runtime.spending_history,
+        crate::agents::spending::quota::SnapshotInput {
+            identity: quota_identity,
+            account_id,
+            plan,
+            windows: accepted.windows,
+            overrides: &config.accounts.capacity,
+            time_zone: &time_zone,
+        },
+    ) {
+        tracing::warn!(
+            login = %key,
+            tags.operation = "quota_ledger.snapshot_write",
+            error = &err as &dyn std::error::Error,
+            "quota ledger snapshot write failed",
+        );
+    }
+    true
+}
+
+fn cached_quota_account_facts(
+    runtime: &RuntimePaths,
+    key: &LoginKey,
+    scope: &ProviderAccountScope,
+) -> (Option<String>, Option<String>) {
+    let accounts = super::accounts::read_provider_accounts(runtime);
+    let Some(account) = accounts
+        .logins
+        .get(key)
+        .and_then(|record| record.account.as_ref())
+    else {
+        return (None, None);
+    };
+    if scope.is_kind_wide() || account.scope == *scope {
+        return (account.account_id.clone(), account.plan.clone());
+    }
+    account
+        .credentials
+        .values()
+        .find(|credential| credential.scope == *scope)
+        .map_or((None, None), |credential| {
+            (credential.account_id.clone(), credential.plan.clone())
+        })
 }
 
 fn spawn_usage_refresh(

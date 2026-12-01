@@ -1704,14 +1704,17 @@ fn mid_probe_statusline_climb_wins_in_either_arrival_order() {
             account_key: Some("same-account".to_owned()),
             ..Default::default()
         };
-        assert!(merge_account_rate_limits(
-            &runtime,
-            &login,
-            identity.clone(),
-            AgentRateLimits {
-                windows: vec![auth(0, reset, requested - SignedDuration::from_secs(60))],
-            },
-        ));
+        assert!(
+            merge_account_rate_limits(
+                &runtime,
+                &login,
+                identity.clone(),
+                AgentRateLimits {
+                    windows: vec![auth(0, reset, requested - SignedDuration::from_secs(60))],
+                },
+            )
+            .is_some()
+        );
         let statusline = be(40, reset, captured);
         let mut panel = provider_panel("claude", vec![statusline.clone()]);
         panel.account_key = identity.account_key.clone();
@@ -1720,14 +1723,17 @@ fn mid_probe_statusline_climb_wins_in_either_arrival_order() {
             refresh_rate_limits(&mut producer, &runtime, &RoomLoginSet::native());
         };
         let merge_probe = || {
-            assert!(merge_account_rate_limits(
-                &runtime,
-                &login,
-                identity,
-                AgentRateLimits {
-                    windows: vec![auth(0, reset, requested)],
-                },
-            ));
+            assert!(
+                merge_account_rate_limits(
+                    &runtime,
+                    &login,
+                    identity,
+                    AgentRateLimits {
+                        windows: vec![auth(0, reset, requested)],
+                    },
+                )
+                .is_some()
+            );
         };
         if statusline_first {
             publish_statusline();
@@ -3010,7 +3016,7 @@ fn a_usage_read_started_before_the_identity_floor_writes_nothing() {
             windows: vec![auth(70, reset, floor - SignedDuration::from_secs(1))],
         },
     );
-    assert!(!written);
+    assert!(written.is_none());
     assert!(claude_durations(&runtime).is_empty());
 }
 
