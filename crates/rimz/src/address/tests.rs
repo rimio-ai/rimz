@@ -3022,3 +3022,84 @@ fn a_typed_lane_with_a_second_hash_is_refused() {
         Err(TargetErr::InvalidChannel { .. })
     ));
 }
+
+#[test]
+fn replaced_row_yields_its_name_to_its_holder_while_keeping_session_id() {
+    let cases = [
+        ("real_explicit", "session-prior", true),
+        ("real_minted", "session-prior", false),
+        ("provisional_explicit", "launch_prior", true),
+        ("provisional_minted", "launch_prior", false),
+    ];
+    let mut results = Vec::new();
+    let mut expected = Vec::new();
+    for (label, prior_id, name_explicit) in cases {
+        let mut prior = agent("claude", prior_id, Some("auth"), "terminal_1");
+        prior.launch_id = Some(AgentSessionId::from("launch_scout"));
+        prior.epoch = 0;
+        prior.launch_bound = true;
+        prior.name = Some("scout".to_owned());
+        prior.name_explicit = name_explicit;
+        prior.kind_ordinal = Some(1);
+        prior.ended_at = Some(Timestamp::from_second(1_000).unwrap());
+
+        let mut holder = agent("claude", "session-holder", Some("auth"), "terminal_2");
+        holder.launch_id = Some(AgentSessionId::from("launch_scout"));
+        holder.epoch = 1;
+        holder.launch_bound = true;
+        holder.name = Some("scout".to_owned());
+        holder.name_explicit = name_explicit;
+        holder.kind_ordinal = Some(2);
+        holder.ended_at = Some(Timestamp::from_second(2_000).unwrap());
+
+        let (prior_replaced, holder_replaced) = {
+            let holders = crate::agents::state::LaunchHolders::new([&prior, &holder]);
+            (holders.replaced(&prior), holders.replaced(&holder))
+        };
+        prior.replaced = prior_replaced;
+        holder.replaced = holder_replaced;
+        assert!(prior.replaced, "{label}: prior must be marked replaced");
+        assert!(!holder.replaced, "{label}: holder must not be replaced");
+
+        let mut snapshot = empty_snapshot();
+        snapshot.agents = vec![prior, holder].into();
+
+        let by_name = resolve_one(&snapshot, "@scout", None, &context(Some("auth")))
+            .map(|row| row.agent_id.to_string())
+            .map_err(|err| err.to_string());
+        let by_channel_name = resolve_one(&snapshot, "@scout#auth", None, &context(None))
+            .map(|row| row.agent_id.to_string())
+            .map_err(|err| err.to_string());
+        let by_prior_id = resolve_one(&snapshot, &format!("@{prior_id}"), None, &context(None))
+            .map(|row| row.agent_id.to_string())
+            .map_err(|err| matches!(err, TargetErr::NoMatch { .. }));
+        let prior_prefix = format!("@{}", &prior_id[..prior_id.len() - 3]);
+        let by_prior_prefix = resolve_one(&snapshot, &prior_prefix, None, &context(Some("auth")))
+            .map(|row| row.agent_id.to_string())
+            .map_err(|err| matches!(err, TargetErr::NoMatch { .. }));
+
+        results.push((
+            label,
+            by_name,
+            by_channel_name,
+            by_prior_id,
+            by_prior_prefix,
+        ));
+        expected.push((
+            label,
+            Ok("session-holder".to_owned()),
+            Ok("session-holder".to_owned()),
+            if prior_id.starts_with("launch_") {
+                Err(true)
+            } else {
+                Ok(prior_id.to_owned())
+            },
+            if prior_id.starts_with("launch_") {
+                Err(true)
+            } else {
+                Ok(prior_id.to_owned())
+            },
+        ));
+    }
+    assert_eq!(results, expected);
+}

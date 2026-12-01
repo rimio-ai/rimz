@@ -20,7 +20,9 @@
 //! then an explicit name, then a non-kind profile, then the kind, then the
 //! petname, then an ordinal. Co-resident historical conversations remain
 //! audit records, but a pane-bearing snapshot exposes one recipient: only the
-//! launch occupant claims live addresses.
+//! launch occupant claims live addresses. A session a swap (`restart` or
+//! `molt`) replaced yields its explicit name and petname to the launch holder,
+//! remaining reachable by its session id and prefix.
 //!
 //! The channel is the lane the room groups by, named by its one name: an
 //! explicit named lane (an in-place team at trunk is the lane of the team), else
@@ -261,6 +263,11 @@ trait Candidate<'a>: Copy {
     fn kind_ordinal(self) -> Option<u32>;
     fn name(self) -> Option<&'a str>;
     fn name_explicit(self) -> bool;
+    /// Whether a swap (`restart` or `molt`) replaced this session with a newer
+    /// epoch of its launch.
+    fn replaced(self) -> bool {
+        false
+    }
     /// The `[agents.profiles]` profile this agent launched as, when it has one. A
     /// profile is a *type* handle — `@planner` may name several agents — so the
     /// name/profile matcher returns every profile match and lets arity decide.
@@ -315,6 +322,9 @@ impl<'a> Candidate<'a> for &'a AgentState {
     }
     fn name_explicit(self) -> bool {
         self.name_explicit
+    }
+    fn replaced(self) -> bool {
+        self.replaced
     }
     fn profile(self) -> Option<&'a str> {
         self.profile.as_deref()
@@ -774,6 +784,12 @@ fn resolve_in_lanes<'a, C: Candidate<'a>>(
     }
 }
 
+/// Choose the winning tier over `candidates`, then match against the tier's
+/// pool: `ExplicitName`, `Name`, and `SessionPrefix` read `candidates` (so
+/// co-resident non-replaced conversations of one launch keep their names, while
+/// [`select_at_tier`] skips `replaced` rows on the two name tiers), and
+/// launch-level tiers read `launch_candidates`. `KindOrdinal` retries on
+/// `candidates` when `launch_candidates` yields nothing.
 fn select_with_launch_candidates<'a, C: Candidate<'a>>(
     selector: &AgentSelector,
     candidates: &[C],
@@ -952,6 +968,11 @@ fn select<'a, C: Candidate<'a>>(selector: &AgentSelector, candidates: &[C]) -> V
     select_at_tier(tier, selector, candidates)
 }
 
+/// Select candidates matching `tier`. `ExplicitName` and `Name` skip rows
+/// marked `replaced` (from a `restart` or `molt` swap) so `@name` resolves to
+/// the launch holder in both [`select_with_launch_candidates`] and handle
+/// rendering ([`select`]), while co-resident non-replaced conversations of one
+/// launch keep their names and `SessionPrefix` keeps reading every row.
 fn select_at_tier<'a, C: Candidate<'a>>(
     tier: SelectorTier,
     selector: &AgentSelector,
@@ -962,6 +983,9 @@ fn select_at_tier<'a, C: Candidate<'a>>(
         .copied()
         .filter(|candidate| tier_matches(tier, selector, *candidate))
         .collect::<Vec<_>>();
+    if matches!(tier, SelectorTier::ExplicitName | SelectorTier::Name) {
+        matches.retain(|candidate| !candidate.replaced());
+    }
     if tier == SelectorTier::Role {
         matches = C::role_matches(matches);
     }

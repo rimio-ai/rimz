@@ -852,3 +852,82 @@ fn me_names_the_bound_caller_in_agent_reference_terms() {
     assert_eq!(bound(&["parent=me"]), ["kid"]);
     assert_eq!(bound(&["launcher!=@me"]), ["root", "other", "stray"]);
 }
+
+#[test]
+fn closed_holder_with_replaced_sibling_keeps_its_short_name_handle() {
+    let cases = [
+        ("real_explicit", "scout-prior", true),
+        ("provisional_explicit", "launch_scout_prior", true),
+        ("real_minted", "scout-prior", false),
+        ("provisional_minted", "launch_scout_prior", false),
+    ];
+    let mut results = Vec::new();
+    let mut expected = Vec::new();
+    for (label, prior_id, name_explicit) in cases {
+        let mut coder = agent("coder-session", "%1");
+        coder.name = Some("prompt-lagoon".into());
+        coder.role = Some("coder".into());
+        coder.kind_ordinal = Some(1);
+        let mut reviewer = agent("reviewer-session", "%2");
+        reviewer.name = Some("exact-frame".into());
+        reviewer.role = Some("reviewer".into());
+        reviewer.kind_ordinal = Some(2);
+        let live = snapshot(
+            vec![coder, reviewer],
+            &["coder-session", "reviewer-session"],
+        );
+
+        let mut prior = agent(prior_id, "%3");
+        prior.launch_id = Some("launch_scout".into());
+        prior.epoch = 0;
+        prior.launch_bound = true;
+        prior.name = Some("scout".into());
+        prior.name_explicit = name_explicit;
+        prior.kind_ordinal = Some(3);
+        prior.ended_at = Some(now());
+
+        let mut holder = agent("scout-current", "%4");
+        holder.launch_id = Some("launch_scout".into());
+        holder.epoch = 1;
+        holder.launch_bound = true;
+        holder.name = Some("scout".into());
+        holder.name_explicit = name_explicit;
+        holder.kind_ordinal = Some(4);
+        holder.ended_at = Some(now());
+
+        let (prior_replaced, holder_replaced) = {
+            let holders = crate::agents::state::LaunchHolders::new([&prior, &holder]);
+            (holders.replaced(&prior), holders.replaced(&holder))
+        };
+        prior.replaced = prior_replaced;
+        holder.replaced = holder_replaced;
+        assert!(prior.replaced, "{label}");
+        assert!(!holder.replaced, "{label}");
+
+        let mut audit_agents = live.agents.to_vec();
+        audit_agents.extend([prior, holder]);
+        let audit = snapshot(audit_agents, &[]);
+        let demotion = ParkDemotion::default();
+        let listed = live_rows(&live, &demotion, &reader(), now());
+        let closed = closed_rows(&audit, &live, &listed, &demotion, &reader(), now());
+        assert_eq!(closed.len(), 1, "{label}: {closed:?}");
+        let row = &closed[0];
+        let live_misses = resolve_many(&live, row.handle(), None, &reader()).is_err();
+        let audit_resolved = resolve_many(&audit, row.handle(), None, &reader())
+            .map(|matches| {
+                matches
+                    .iter()
+                    .map(|matched| matched.agent_id.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|err| err.to_string());
+        results.push((label, row.handle().to_owned(), live_misses, audit_resolved));
+        expected.push((
+            label,
+            "@scout".to_owned(),
+            true,
+            Ok(vec!["scout-current".to_owned()]),
+        ));
+    }
+    assert_eq!(results, expected);
+}
