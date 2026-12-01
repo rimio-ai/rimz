@@ -1205,6 +1205,19 @@ pub trait MuxBackend: Send + Sync {
         let _ = (session, workspace_id);
         None
     }
+
+    /// Read a backend push-channel client view and its producer timestamp
+    /// `(produced_at_ms, ClientView)` from `runtime` when it is fresh and not
+    /// withheld, joining backend-owned per-client input and mode records.
+    /// Backends without a pushed client channel return `None`.
+    fn cached_client_view(
+        &self,
+        runtime: &crate::disk::paths::RuntimePaths,
+        session: &str,
+    ) -> Option<(u64, ClientView)> {
+        let _ = (runtime, session);
+        None
+    }
     fn list_panes(&self, opts: PaneListOptions) -> Result<PaneListing>;
     /// Read live content geometry within the caller's budget; absent panes return `None`, zero dimensions pass through.
     fn pane_content_size(

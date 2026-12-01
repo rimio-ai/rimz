@@ -14,8 +14,8 @@ use crate::ids::{AgentKind, MuxName, PaneId};
 use crate::mux::typing::{InputSource, TypingRecord, TypingView};
 use crate::mux::{ClientFocusOptions, PaneListOptions, PaneListing, PaneReadConsistency};
 use crate::sidebar::cache::{
-    effective_pane_ttl, hibernated_check_due, presence_stamp_age_ms, read_snapshot_cache,
-    snapshot_cache_is_fresh,
+    effective_pane_ttl, hibernated_check_due, presence_event_mode, presence_stamp_age_ms,
+    read_snapshot_cache, snapshot_cache_is_fresh,
 };
 use crate::sidebar::frame::{FrameInputs, PaneFrame, PaneMetrics, PaneProcess, PaneState};
 use crate::sidebar::timing::{PRESENCE_SAMPLE_TTL, SNAPSHOT_CACHE_TTL};
@@ -88,6 +88,7 @@ pub(crate) struct PaneProducer {
     held_checks: HashMap<PaneId, Instant>,
     metrics: MetricsSampleCache,
     presence_probed_at_ms: Option<u64>,
+    live_presence_at_ms: Option<u64>,
     /// Focus events since one named a pane the retained frame did not hold,
     /// replayed in order onto the next produced frame.
     pending_focus: Vec<(u64, Vec<PaneId>)>,
@@ -108,6 +109,7 @@ impl PaneProducer {
                 read_metrics_sample_cache(&runtime.lane_path("metrics-sample.json"))
             },
             presence_probed_at_ms: None,
+            live_presence_at_ms: None,
             pending_focus: Vec::new(),
             hibernated_panes: HashSet::new(),
             agent_panes: HashSet::new(),
@@ -208,8 +210,9 @@ impl PaneProducer {
             self.prior = Some(Arc::clone(&frame));
             return Ok(frame);
         }
+        let stamp_age_ms = presence_stamp_age_ms(runtime);
         let mut ttl = effective_pane_ttl(
-            presence_stamp_age_ms(runtime),
+            stamp_age_ms,
             self.prior
                 .as_ref()
                 .is_some_and(|prior| prior.viewed_panes.is_empty()),
@@ -273,10 +276,28 @@ impl PaneProducer {
                     diag,
                 );
             }
-            if presence_sample_due(&frame, self.presence_probed_at_ms, unix_now_ms()) {
-                self.presence_probed_at_ms = Some(unix_now_ms());
-                if let Some(sample) = sample_presence(mux, session)
-                    && apply_presence_sample(Arc::make_mut(&mut frame), sample)
+            let now_ms = unix_now_ms();
+            if presence_sample_due(&frame, self.presence_probed_at_ms, now_ms) {
+                self.presence_probed_at_ms = Some(now_ms);
+                let cached = presence_event_mode(stamp_age_ms)
+                    .then(|| cached_client_presence(mux, runtime, session, now_ms))
+                    .flatten();
+                let update = if let Some((produced_at_ms, cached_sample)) = cached {
+                    Some(merge_cached_presence(
+                        frame.presence.as_ref(),
+                        self.live_presence_at_ms,
+                        produced_at_ms,
+                        cached_sample,
+                    ))
+                } else if let Some(live_sample) = sample_presence(mux, session) {
+                    let view_at_ms = live_sample.0.sampled_at_ms;
+                    self.live_presence_at_ms = Some(view_at_ms);
+                    Some((live_sample, view_at_ms))
+                } else {
+                    None
+                };
+                if let Some((sample, view_at_ms)) = update
+                    && apply_presence_sample(Arc::make_mut(&mut frame), sample, view_at_ms)
                 {
                     publish_frame(
                         &runtime.pane_frame_path(),
@@ -317,6 +338,7 @@ impl PaneProducer {
             match accepted? {
                 Accepted::Fresh(frame) => {
                     let mut frame = self.replay_pending_focus(frame);
+                    self.live_presence_at_ms = None;
                     self.native_tenants = native_tenants;
                     self.tty_paths = tty_paths;
                     self.settled_resumes = settled_resumes;
@@ -346,15 +368,18 @@ impl PaneProducer {
             session,
             sample_presence,
             &self.tty_paths,
-        ) && apply_presence_sample(Arc::make_mut(&mut frame), sample)
-        {
-            publish_frame(
-                &runtime.pane_frame_path(),
-                Arc::make_mut(&mut frame),
-                PaneFramePublicationKind::Presence,
-                own_pane,
-                diag,
-            );
+        ) {
+            let view_at_ms = sample.0.sampled_at_ms;
+            self.live_presence_at_ms = Some(view_at_ms);
+            if apply_presence_sample(Arc::make_mut(&mut frame), sample, view_at_ms) {
+                publish_frame(
+                    &runtime.pane_frame_path(),
+                    Arc::make_mut(&mut frame),
+                    PaneFramePublicationKind::Presence,
+                    own_pane,
+                    diag,
+                );
+            }
         }
         self.prior = Some(Arc::clone(&frame));
         Ok(frame)
@@ -604,6 +629,64 @@ fn presence_sample_from_client_view(
             })
             .collect(),
     )
+}
+
+fn cached_client_presence(
+    mux: MuxName,
+    runtime: &crate::RuntimePaths,
+    session: &str,
+    sampled_at_ms: u64,
+) -> Option<(u64, ClientSample)> {
+    crate::mux::backend_for(mux)
+        .cached_client_view(runtime, session)
+        .map(|(produced_at_ms, view)| {
+            (
+                produced_at_ms,
+                presence_sample_from_client_view(&view, sampled_at_ms),
+            )
+        })
+}
+
+fn merge_cached_presence(
+    prior: Option<&PresenceSample>,
+    live_presence_at_ms: Option<u64>,
+    produced_at_ms: u64,
+    cached: ClientSample,
+) -> (ClientSample, u64) {
+    let Some(live_at_ms) = live_presence_at_ms.filter(|&live_at_ms| live_at_ms > produced_at_ms)
+    else {
+        return (cached, produced_at_ms);
+    };
+    let Some(prior) = prior else {
+        return (cached, produced_at_ms);
+    };
+    let (mut sample, mut modes) = cached;
+    sample.client_views = prior.client_views.clone();
+    sample.human_clients = prior.human_clients;
+    if !prior.client_views.is_empty() {
+        let live_client = |client_id: &crate::ids::MuxClientId| {
+            prior
+                .client_views
+                .iter()
+                .any(|view| view.client_id == *client_id)
+        };
+        sample.client_input_ms.retain(|id, _| live_client(id));
+        modes.retain(|mode| live_client(&mode.client_id));
+    }
+    for (client_id, &stamp) in &prior.client_input_ms {
+        sample
+            .client_input_ms
+            .entry(client_id.clone())
+            .and_modify(|cached_stamp| *cached_stamp = (*cached_stamp).max(stamp))
+            .or_insert(stamp);
+    }
+    sample.last_input_ms = sample
+        .client_input_ms
+        .values()
+        .copied()
+        .max()
+        .or(prior.last_input_ms);
+    ((sample, modes), live_at_ms)
 }
 
 fn sample_client_presence(mux: MuxName, session: &str) -> Option<ClientSample> {
@@ -1854,12 +1937,16 @@ fn presence_meaningfully_changed(prior: Option<&PresenceSample>, sample: &Presen
     }
 }
 
-fn apply_presence_sample(frame: &mut PaneFrame, (sample, modes): ClientSample) -> bool {
+fn apply_presence_sample(
+    frame: &mut PaneFrame,
+    (sample, modes): ClientSample,
+    view_at_ms: u64,
+) -> bool {
     let mut changed = presence_meaningfully_changed(frame.presence.as_ref(), &sample)
         || frame.client_modes != modes;
     if !frame.client_sample_withheld {
         for client in &sample.client_views {
-            changed |= frame.remember_work_pane(&client.pane_id, sample.sampled_at_ms);
+            changed |= frame.remember_work_pane(&client.pane_id, view_at_ms);
         }
     }
     frame.client_modes = modes;

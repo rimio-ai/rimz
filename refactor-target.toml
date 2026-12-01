@@ -3847,7 +3847,13 @@ path = "crates/rimz/src/mux"
 # MuxBackend::show_view and its ViewShown outcome show a fixed view by name without creating it (+2).
 # MuxBackend::close_tab_of_pane closes a card's tab with its last working pane (Alt+x) or whole tab (Alt+X).
 # `PANE_ENV_KEYS` is the one mux pane env key list that `pane_env_key` and `check_run::drop_room_identity` share (+1).
-surface-budget = 343
+# `MuxBackend::cached_client_view` lets healthy Zellij rooms refresh presence from disk-cached clients without spawning `list-clients` (+1).
+surface-budget = 344
+
+[[verdict]]
+kind = "item"
+key = "mux::MuxBackend::cached_client_view"
+reason = "Reads a backend's fresh disk-cached client view joined with per-client input and mode records so the sidebar producer avoids 1 Hz list-clients subprocesses on healthy Zellij rooms."
 
 [[verdict]]
 kind = "item"

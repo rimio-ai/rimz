@@ -295,6 +295,7 @@ fn failed_presence_attempt_stamp_suppresses_retries_until_ttl() {
         prior: Some(Arc::new(frame)),
         metrics: Default::default(),
         presence_probed_at_ms: None,
+        live_presence_at_ms: None,
         pending_focus: Vec::new(),
         hibernated_panes: HashSet::new(),
         agent_panes: HashSet::new(),
@@ -363,16 +364,19 @@ fn unchanged_presence_updates_returned_sample_without_selecting_publish() {
     assert!(!apply_presence_sample(
         &mut frame,
         (presence_sample(1, Some(1_000), 2_000), Vec::new()),
+        2_000,
     ));
     assert_eq!(frame.presence.as_ref().unwrap().sampled_at_ms, 2_000);
 
     assert!(apply_presence_sample(
         &mut frame,
         (presence_sample(2, Some(1_000), 3_000), Vec::new()),
+        3_000,
     ));
     assert!(apply_presence_sample(
         &mut frame,
         (presence_sample(2, Some(1_500), 4_000), Vec::new()),
+        4_000,
     ));
 }
 

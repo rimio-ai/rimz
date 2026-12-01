@@ -101,9 +101,12 @@ pub(crate) const EVENT_PANE_TTL: Duration = Duration::from_secs(10);
 /// last frame stops holding.
 pub(super) const FOCUS_HOLD_TTL: Duration = Duration::from_secs(EVENT_PANE_TTL.as_secs() * 2);
 
-/// How often the producer re-samples client activity and modes while a client is
+/// How often the producer refreshes client activity and modes while a client is
 /// attached, independent of the heavy pane cache TTL, so mode changes and input
-/// reach the frame within this bound on both backends.
+/// reach the frame within this bound on both backends. Healthy Zellij rooms
+/// read the pushed topology cache joined with per-client input and mode records
+/// on disk; tmux and unhealthy or withheld Zellij rooms fall back to a live
+/// backend client sample.
 pub(super) const PRESENCE_SAMPLE_TTL: Duration = Duration::from_secs(1);
 
 /// Maximum time a sibling may be carried while its root remains live but its

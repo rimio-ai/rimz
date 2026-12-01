@@ -343,6 +343,618 @@ fn reprobe_publishes_client_modes_while_reusing_fresh_topology() {
     }
 }
 
+#[test]
+fn healthy_zellij_reprobe_refreshes_presence_from_disk_without_sampling_clients() {
+    use crate::mux::zellij::pane_topology::{
+        PaneTopologyCache, PaneTopologyPane, TopologyClientView, TopologyClients, ZellijPaneId,
+        pane_topology_cache_path, write_client_input, write_client_mode,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::RuntimePaths::under(
+        crate::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    runtime.ensure_dirs().unwrap();
+    let now = unix_now_ms();
+    crate::sidebar::cache::write_presence_stamp(&runtime, MuxName::Zellij, Some("s"));
+
+    let panes = ["terminal_1", "terminal_2"].map(|raw| PaneId::from_parts(MuxName::Zellij, raw));
+    let client = MuxClientId::Zellij(1);
+    let mut prior = frame(
+        panes
+            .iter()
+            .map(|id| crate::pane::PaneRef {
+                pane_id: id.clone(),
+                ..pane(id.raw(), None, Some("/repo"))
+            })
+            .collect(),
+    );
+    prior.produced_at_ms = now + 60_000;
+    prior.client_views = vec![ClientPaneView {
+        client_id: client.clone(),
+        pane_id: panes[0].clone(),
+    }];
+    prior.viewed_panes = vec![panes[0].clone()];
+    prior.focused_pane = Some(panes[0].clone());
+    prior.client_view_fresh = true;
+    prior.presence = Some(PresenceSample {
+        client_input_ms: BTreeMap::from([(client.clone(), 1_000)]),
+        client_views: prior.client_views.clone(),
+        ..presence_sample(1, Some(1_000), 1)
+    });
+    atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &prior).unwrap();
+
+    let topo_panes = vec![
+        PaneTopologyPane {
+            id: 1,
+            is_plugin: false,
+            is_fullscreen: false,
+            is_suppressed: false,
+            is_floating: false,
+            exited: false,
+            is_held: false,
+            tab_position: 0,
+            tab_viewed: true,
+            stable_tab_id: Some(0),
+            tab_name: None,
+            pane_x: Some(0),
+            pane_columns: Some(80),
+            title: Some("pane-1".into()),
+            pane_command: Some("zsh".into()),
+            pane_cwd: Some("/repo".into()),
+            pane_pid: None,
+            terminal_command: Some("zsh".into()),
+        },
+        PaneTopologyPane {
+            id: 2,
+            is_plugin: false,
+            is_fullscreen: false,
+            is_suppressed: false,
+            is_floating: false,
+            exited: false,
+            is_held: false,
+            tab_position: 0,
+            tab_viewed: true,
+            stable_tab_id: Some(0),
+            tab_name: None,
+            pane_x: Some(80),
+            pane_columns: Some(80),
+            title: Some("pane-2".into()),
+            pane_command: Some("zsh".into()),
+            pane_cwd: Some("/repo".into()),
+            pane_pid: None,
+            terminal_command: Some("zsh".into()),
+        },
+    ];
+    let write_topology = |views: Vec<TopologyClientView>| {
+        let cache = PaneTopologyCache {
+            session_name: "s".to_owned(),
+            produced_at_ms: unix_now_ms(),
+            writer: None,
+            focused_pane: None,
+            clients: Some(TopologyClients {
+                human_clients: None,
+                viewed_panes: None,
+                views,
+            }),
+            clients_withheld: false,
+            panes: topo_panes.clone(),
+        };
+        atomic::write_temp_then_rename_cache(&pane_topology_cache_path(&runtime), &cache).unwrap();
+    };
+    write_topology(vec![TopologyClientView {
+        client_id: 1,
+        pane_id: ZellijPaneId::Terminal(2),
+    }]);
+    write_client_input(&runtime, "s", 1, 5_000).unwrap();
+    write_client_mode(&runtime, "s", 1, "tmux", 5_000).unwrap();
+
+    let mut producer = PaneProducer::seeded(&runtime, "s");
+    let first_tick = producer
+        .tick_with(
+            &runtime,
+            MuxName::Zellij,
+            "s",
+            None,
+            None,
+            &crate::diag::DiagSink::disabled(),
+            &mut |_, _| panic!("fresh prior must not list panes"),
+            &|_, _| panic!("healthy Zellij must refresh from disk without list-clients"),
+            &|_| None,
+        )
+        .unwrap();
+    let published: PaneFrame =
+        serde_json::from_slice(&std::fs::read(runtime.pane_frame_path()).unwrap()).unwrap();
+    let presence = published.presence.as_ref().expect("presence sample");
+    assert_eq!(presence.human_clients, 1);
+    assert_eq!(presence.last_input_ms, Some(5_000));
+    assert_eq!(
+        presence.client_input_ms,
+        BTreeMap::from([(client.clone(), 5_000)])
+    );
+    assert_eq!(
+        presence.client_views,
+        vec![ClientPaneView {
+            client_id: client.clone(),
+            pane_id: panes[1].clone(),
+        }]
+    );
+    assert_eq!(
+        published.client_modes,
+        vec![ClientRoomMode {
+            client_id: client,
+            mode: RoomMode::Prefix,
+        }]
+    );
+    assert_eq!(
+        published.work_panes().collect::<Vec<_>>(),
+        vec![&panes[1]],
+        "pushed client switch refreshes remembered work panes",
+    );
+    assert_eq!(
+        first_tick.presence.as_ref().unwrap().last_input_ms,
+        Some(5_000)
+    );
+
+    // A second due refresh with unchanged disk state restamps in memory without rewriting disk.
+    let bytes_before = std::fs::read(runtime.pane_frame_path()).unwrap();
+    producer.presence_probed_at_ms = None;
+    Arc::make_mut(producer.prior.as_mut().unwrap())
+        .presence
+        .as_mut()
+        .unwrap()
+        .sampled_at_ms = 1;
+    let second_tick = producer
+        .tick_with(
+            &runtime,
+            MuxName::Zellij,
+            "s",
+            None,
+            None,
+            &crate::diag::DiagSink::disabled(),
+            &mut |_, _| panic!("fresh prior must not list panes"),
+            &|_, _| panic!("idle healthy Zellij must not call list-clients"),
+            &|_| None,
+        )
+        .unwrap();
+    assert_eq!(
+        std::fs::read(runtime.pane_frame_path()).unwrap(),
+        bytes_before
+    );
+    assert!(second_tick.presence.as_ref().unwrap().sampled_at_ms > 1);
+
+    // Detach pushed as empty client list reaches frame.presence without live list-clients.
+    write_topology(Vec::new());
+    producer.presence_probed_at_ms = None;
+    Arc::make_mut(producer.prior.as_mut().unwrap())
+        .presence
+        .as_mut()
+        .unwrap()
+        .sampled_at_ms = 1;
+    let detached = producer
+        .tick_with(
+            &runtime,
+            MuxName::Zellij,
+            "s",
+            None,
+            None,
+            &crate::diag::DiagSink::disabled(),
+            &mut |_, _| panic!("fresh prior must not list panes"),
+            &|_, _| panic!("detached healthy Zellij must not call list-clients"),
+            &|_| None,
+        )
+        .unwrap();
+    assert_eq!(detached.presence.as_ref().unwrap().human_clients, 0);
+    assert!(detached.presence.as_ref().unwrap().client_views.is_empty());
+    assert!(detached.client_modes.is_empty());
+}
+
+#[test]
+fn older_cached_topology_preserves_newer_remember_focus_and_live_client_views() {
+    use crate::mux::zellij::pane_topology::{
+        PaneTopologyCache, TopologyClientView, TopologyClients, ZellijPaneId,
+        pane_topology_cache_path, write_client_input, write_client_mode,
+    };
+    use crate::pane::{ClientRoomMode, RoomMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::RuntimePaths::under(
+        crate::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    runtime.ensure_dirs().unwrap();
+    let now = unix_now_ms();
+    crate::sidebar::cache::write_presence_stamp(&runtime, MuxName::Zellij, Some("s"));
+
+    let in_tab = |raw: &str| crate::pane::PaneRef {
+        view_id: Some("tab_0".to_owned()),
+        ..pane(raw, Some("zsh"), Some("/repo"))
+    };
+    let pane_a = in_tab("terminal_1");
+    let pane_b = in_tab("terminal_2");
+    let id_a = pane_a.pane_id.clone();
+    let id_b = pane_b.pane_id.clone();
+    let client_1 = MuxClientId::Zellij(1);
+    let client_2 = MuxClientId::Zellij(2);
+
+    let mut prior = frame(vec![pane_a, pane_b]);
+    prior.produced_at_ms = now + 60_000;
+    prior.client_views = vec![ClientPaneView {
+        client_id: client_1.clone(),
+        pane_id: id_a.clone(),
+    }];
+    prior.viewed_panes = vec![id_a.clone()];
+    prior.focused_pane = Some(id_a.clone());
+    prior.client_view_fresh = true;
+    prior.presence = Some(PresenceSample {
+        client_input_ms: BTreeMap::from([(client_1.clone(), 1_000)]),
+        client_views: prior.client_views.clone(),
+        ..presence_sample(1, Some(1_000), 1)
+    });
+    atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &prior).unwrap();
+
+    let write_topology = |produced_at_ms: u64, views: Vec<TopologyClientView>, withheld: bool| {
+        let cache = PaneTopologyCache {
+            session_name: "s".to_owned(),
+            produced_at_ms,
+            writer: None,
+            focused_pane: None,
+            clients: Some(TopologyClients {
+                human_clients: None,
+                viewed_panes: None,
+                views,
+            }),
+            clients_withheld: withheld,
+            panes: Vec::new(),
+        };
+        atomic::write_temp_then_rename_cache(&pane_topology_cache_path(&runtime), &cache).unwrap();
+    };
+    let disk = crate::diag::DiagSink::disabled();
+    let mut producer = PaneProducer::seeded(&runtime, "s");
+
+    // 1. remember_focus at sent_at_ms > produced_at_ms must not be reverted by
+    //    an older pane-topology.json on the next due 1 Hz cached refresh, while
+    //    clocks and modes still refresh from disk.
+    let older_topo_ms = now.saturating_sub(2_000);
+    let focus_sent_ms = now.saturating_sub(1_000);
+    producer.remember_focus(
+        &runtime,
+        &[(focus_sent_ms, vec![id_b.clone()])],
+        None,
+        &disk,
+    );
+    write_topology(
+        older_topo_ms,
+        vec![TopologyClientView {
+            client_id: 1,
+            pane_id: ZellijPaneId::Terminal(1),
+        }],
+        false,
+    );
+    write_client_input(&runtime, "s", 1, 5_000).unwrap();
+    write_client_mode(&runtime, "s", 1, "tmux", 5_000).unwrap();
+
+    let after_focus = producer
+        .tick_with(
+            &runtime,
+            MuxName::Zellij,
+            "s",
+            None,
+            None,
+            &disk,
+            &mut |_, _| panic!("fresh prior must not list panes"),
+            &|_, _| panic!("healthy Zellij must refresh from disk"),
+            &|_| None,
+        )
+        .unwrap();
+    assert_eq!(
+        after_focus.work_panes().collect::<Vec<_>>(),
+        vec![&id_b],
+        "older topology cache must not revert newer remember_focus work pane"
+    );
+    assert_eq!(
+        after_focus.presence.as_ref().unwrap().last_input_ms,
+        Some(5_000)
+    );
+    assert_eq!(
+        after_focus.client_modes,
+        vec![ClientRoomMode {
+            client_id: client_1.clone(),
+            mode: RoomMode::Prefix,
+        }]
+    );
+
+    // 2. A live sample_presence read (when cache is withheld) records
+    //    live_presence_at_ms. A subsequent older pane-topology.json
+    //    (produced_at_ms < live_at_ms) must keep the live client_views,
+    //    human_clients, work_panes, and client_2's prior input clock while
+    //    refreshing client_1's disk clock, mode, and sampled_at_ms.
+    let live_at_ms = now;
+    write_topology(older_topo_ms, Vec::new(), true);
+    producer.presence_probed_at_ms = None;
+    Arc::make_mut(producer.prior.as_mut().unwrap())
+        .presence
+        .as_mut()
+        .unwrap()
+        .sampled_at_ms = 1;
+    let live_views = vec![
+        ClientPaneView {
+            client_id: client_1.clone(),
+            pane_id: id_b.clone(),
+        },
+        ClientPaneView {
+            client_id: client_2.clone(),
+            pane_id: id_b.clone(),
+        },
+    ];
+    let live_sample = PresenceSample {
+        human_clients: 2,
+        last_input_ms: Some(6_000),
+        client_input_ms: BTreeMap::from([(client_1.clone(), 5_500), (client_2.clone(), 6_000)]),
+        client_views: live_views.clone(),
+        sampled_at_ms: live_at_ms,
+    };
+    let after_live = producer
+        .tick_with(
+            &runtime,
+            MuxName::Zellij,
+            "s",
+            None,
+            None,
+            &disk,
+            &mut |_, _| panic!("fresh prior must not list panes"),
+            &|_, _| Some((live_sample.clone(), Vec::new())),
+            &|_| None,
+        )
+        .unwrap();
+    assert_eq!(after_live.presence.as_ref().unwrap().human_clients, 2);
+
+    // Now write an older non-withheld cache (produced_at_ms < live_at_ms) with
+    // only client_1 on pane_a, plus newer disk input/mode for client_1.
+    write_topology(
+        live_at_ms.saturating_sub(500),
+        vec![TopologyClientView {
+            client_id: 1,
+            pane_id: ZellijPaneId::Terminal(1),
+        }],
+        false,
+    );
+    write_client_input(&runtime, "s", 1, 8_000).unwrap();
+    write_client_mode(&runtime, "s", 1, "pane", 8_000).unwrap();
+    producer.presence_probed_at_ms = None;
+    Arc::make_mut(producer.prior.as_mut().unwrap())
+        .presence
+        .as_mut()
+        .unwrap()
+        .sampled_at_ms = 1;
+
+    let merged = producer
+        .tick_with(
+            &runtime,
+            MuxName::Zellij,
+            "s",
+            None,
+            None,
+            &disk,
+            &mut |_, _| panic!("fresh prior must not list panes"),
+            &|_, _| panic!("healthy Zellij must refresh from disk without live sample"),
+            &|_| None,
+        )
+        .unwrap();
+    let merged_presence = merged.presence.as_ref().unwrap();
+    assert_eq!(
+        merged_presence.client_views, live_views,
+        "older cache must preserve newer live client_views"
+    );
+    assert_eq!(merged_presence.human_clients, 2);
+    assert_eq!(
+        merged_presence.client_input_ms,
+        BTreeMap::from([(client_1.clone(), 8_000), (client_2.clone(), 6_000)]),
+        "older cache refreshes cached client input while preserving missing live client input"
+    );
+    assert_eq!(merged_presence.last_input_ms, Some(8_000));
+    assert!(merged_presence.sampled_at_ms >= live_at_ms);
+    assert_eq!(
+        merged.client_modes,
+        vec![ClientRoomMode {
+            client_id: client_1.clone(),
+            mode: RoomMode::Pane,
+        }]
+    );
+    assert_eq!(merged.work_panes().collect::<Vec<_>>(), vec![&id_b]);
+
+    // 3. A newer pane-topology.json (produced_at_ms >= live_at_ms) takes effect
+    //    and updates client_views, human_clients, and work_panes.
+    write_topology(
+        live_at_ms + 100,
+        vec![TopologyClientView {
+            client_id: 1,
+            pane_id: ZellijPaneId::Terminal(1),
+        }],
+        false,
+    );
+    producer.presence_probed_at_ms = None;
+    Arc::make_mut(producer.prior.as_mut().unwrap())
+        .presence
+        .as_mut()
+        .unwrap()
+        .sampled_at_ms = 1;
+
+    let newer = producer
+        .tick_with(
+            &runtime,
+            MuxName::Zellij,
+            "s",
+            None,
+            None,
+            &disk,
+            &mut |_, _| panic!("fresh prior must not list panes"),
+            &|_, _| panic!("healthy Zellij must refresh from disk"),
+            &|_| None,
+        )
+        .unwrap();
+    let newer_presence = newer.presence.as_ref().unwrap();
+    assert_eq!(newer_presence.human_clients, 1);
+    assert_eq!(
+        newer_presence.client_views,
+        vec![ClientPaneView {
+            client_id: client_1,
+            pane_id: id_a.clone(),
+        }]
+    );
+    assert_eq!(newer.work_panes().collect::<Vec<_>>(), vec![&id_a]);
+}
+
+#[test]
+fn zellij_presence_reprobe_falls_back_to_live_sample_when_unhealthy_or_cache_unusable() {
+    use crate::mux::zellij::pane_topology::{
+        PaneTopologyCache, TopologyClientView, TopologyClients, ZellijPaneId,
+        pane_topology_cache_path,
+    };
+    use crate::sidebar::cache::{PresenceStamp, presence_stamp_path};
+
+    enum Case {
+        Unstamped,
+        StaleStamp,
+        MissingTopology,
+        StaleTopology,
+        ClientsAbsent,
+        ClientsWithheld,
+        TmuxWithFreshStamp,
+    }
+    let cases = [
+        ("unstamped", Case::Unstamped, MuxName::Zellij),
+        ("stale_stamp", Case::StaleStamp, MuxName::Zellij),
+        ("missing_topology", Case::MissingTopology, MuxName::Zellij),
+        ("stale_topology", Case::StaleTopology, MuxName::Zellij),
+        ("clients_absent", Case::ClientsAbsent, MuxName::Zellij),
+        ("clients_withheld", Case::ClientsWithheld, MuxName::Zellij),
+        ("tmux_fresh_stamp", Case::TmuxWithFreshStamp, MuxName::Tmux),
+    ];
+    let stale_ms =
+        unix_now_ms().saturating_sub(crate::mux::PRESENCE_STAMP_FRESH.as_millis() as u64 + 10);
+    let mut results = Vec::new();
+    for (name, case, mux) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = crate::RuntimePaths::under(
+            crate::WorkspaceId::from_project_root(dir.path()),
+            dir.path(),
+        )
+        .unwrap();
+        runtime.ensure_dirs().unwrap();
+        let now = unix_now_ms();
+        match case {
+            Case::Unstamped => {}
+            Case::StaleStamp => {
+                atomic::write_temp_then_rename_cache(
+                    &presence_stamp_path(&runtime),
+                    &PresenceStamp {
+                        written_at_ms: stale_ms,
+                        mux: Some(mux),
+                        session_name: Some("s".into()),
+                    },
+                )
+                .unwrap();
+            }
+            _ => crate::sidebar::cache::write_presence_stamp(&runtime, mux, Some("s")),
+        }
+        let default_clients = Some(TopologyClients {
+            human_clients: None,
+            viewed_panes: None,
+            views: vec![TopologyClientView {
+                client_id: 1,
+                pane_id: ZellijPaneId::Terminal(1),
+            }],
+        });
+        let topology = match case {
+            Case::MissingTopology => None,
+            Case::StaleTopology => Some(PaneTopologyCache {
+                session_name: "s".into(),
+                produced_at_ms: stale_ms,
+                writer: None,
+                focused_pane: None,
+                clients: default_clients,
+                clients_withheld: false,
+                panes: Vec::new(),
+            }),
+            Case::ClientsAbsent => Some(PaneTopologyCache {
+                session_name: "s".into(),
+                produced_at_ms: now,
+                writer: None,
+                focused_pane: None,
+                clients: None,
+                clients_withheld: false,
+                panes: Vec::new(),
+            }),
+            Case::ClientsWithheld => Some(PaneTopologyCache {
+                session_name: "s".into(),
+                produced_at_ms: now,
+                writer: None,
+                focused_pane: None,
+                clients: default_clients,
+                clients_withheld: true,
+                panes: Vec::new(),
+            }),
+            _ => Some(PaneTopologyCache {
+                session_name: "s".into(),
+                produced_at_ms: now,
+                writer: None,
+                focused_pane: None,
+                clients: default_clients,
+                clients_withheld: false,
+                panes: Vec::new(),
+            }),
+        };
+        if let Some(cache) = topology {
+            atomic::write_temp_then_rename_cache(&pane_topology_cache_path(&runtime), &cache)
+                .unwrap();
+        }
+        let mut prior = frame(vec![pane("terminal_1", None, Some("/repo"))]);
+        prior.produced_at_ms = now + 60_000;
+        prior.presence = Some(presence_sample(1, Some(1_000), 1));
+        atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &prior).unwrap();
+        let mut producer = PaneProducer::seeded(&runtime, "s");
+        let calls = std::cell::Cell::new(0);
+        let live_sample = presence_sample(1, Some(9_000), now);
+        let frame = producer
+            .tick_with(
+                &runtime,
+                mux,
+                "s",
+                None,
+                None,
+                &crate::diag::DiagSink::disabled(),
+                &mut |_, _| panic!("{name}: fresh prior must not list panes"),
+                &|_, _| {
+                    calls.set(calls.get() + 1);
+                    Some((live_sample.clone(), Vec::new()))
+                },
+                &|_| None,
+            )
+            .unwrap();
+        results.push((
+            name,
+            calls.get(),
+            frame.presence.as_ref().unwrap().last_input_ms,
+        ));
+    }
+    assert_eq!(
+        results,
+        vec![
+            ("unstamped", 1, Some(9_000)),
+            ("stale_stamp", 1, Some(9_000)),
+            ("missing_topology", 1, Some(9_000)),
+            ("stale_topology", 1, Some(9_000)),
+            ("clients_absent", 1, Some(9_000)),
+            ("clients_withheld", 1, Some(9_000)),
+            ("tmux_fresh_stamp", 1, Some(9_000)),
+        ]
+    );
+}
+
 #[cfg(target_os = "linux")]
 mod terminal_typing {
     use super::*;
@@ -522,6 +1134,245 @@ mod terminal_typing {
         assert_eq!(published.focused_pane, prior.focused_pane);
         assert_eq!(published.client_view_fresh, prior.client_view_fresh);
         assert_eq!(published.topology_stamp_ms, prior.topology_stamp_ms);
+    }
+
+    #[test]
+    fn pending_advances_still_corroborate_via_live_sample_on_healthy_zellij() {
+        use crate::mux::zellij::pane_topology::{
+            PaneTopologyCache, TopologyClientView, TopologyClients, ZellijPaneId,
+            write_pane_topology_cache,
+        };
+        let mut fixture = Fixture::new();
+        let mut prior = (*fixture.producer.prior.as_ref().unwrap().as_ref()).clone();
+        prior.presence.as_mut().unwrap().sampled_at_ms = 1;
+        atomic::write_temp_then_rename_cache(&fixture.runtime.pane_frame_path(), &prior).unwrap();
+        fixture.producer = PaneProducer::seeded(&fixture.runtime, "s");
+        let now = unix_now_ms();
+        crate::sidebar::cache::write_presence_stamp(&fixture.runtime, MuxName::Zellij, Some("s"));
+        write_pane_topology_cache(
+            &fixture.runtime,
+            &PaneTopologyCache {
+                session_name: "s".to_owned(),
+                produced_at_ms: now,
+                writer: None,
+                focused_pane: None,
+                clients: Some(TopologyClients {
+                    human_clients: None,
+                    viewed_panes: None,
+                    views: vec![
+                        TopologyClientView {
+                            client_id: 1,
+                            pane_id: ZellijPaneId::Terminal(1),
+                        },
+                        TopologyClientView {
+                            client_id: 2,
+                            pane_id: ZellijPaneId::Terminal(2),
+                        },
+                    ],
+                }),
+                clients_withheld: false,
+                panes: Vec::new(),
+            },
+        )
+        .unwrap();
+        let reads = Cell::new(0);
+        let mut sample = fixture.sample.clone();
+        let refreshed = fixture.tick(&sample, &reads);
+        assert_eq!(
+            reads.get(),
+            0,
+            "due cached refresh must not invoke live sample_presence"
+        );
+        assert!(
+            refreshed.presence.as_ref().unwrap().sampled_at_ms >= now,
+            "first tick must execute the due cached refresh"
+        );
+        fixture.input(200);
+        sample.client_input_ms = sample
+            .client_views
+            .iter()
+            .map(|client| (client.client_id.clone(), 200_000))
+            .collect();
+        sample.last_input_ms = Some(200_000);
+        fixture.tick(&sample, &reads);
+        assert_eq!(
+            reads.get(),
+            1,
+            "pending tty atime advance must corroborate via live sample_presence even on healthy Zellij"
+        );
+    }
+
+    #[test]
+    fn older_cached_topology_does_not_revert_live_observe_typing_views() {
+        use crate::mux::zellij::pane_topology::{
+            PaneTopologyCache, TopologyClientView, TopologyClients, ZellijPaneId,
+            write_client_input, write_client_mode, write_pane_topology_cache,
+        };
+        use crate::pane::{ClientRoomMode, RoomMode};
+
+        let mut fixture = Fixture::new();
+        let now = unix_now_ms();
+        let older_topo_ms = now.saturating_sub(2_000);
+        let in_tab = |raw: &str| crate::pane::PaneRef {
+            view_id: Some("tab_0".to_owned()),
+            ..pane(raw, None, None)
+        };
+        let mut prior = frame(vec![in_tab("terminal_1"), in_tab("terminal_2")]);
+        prior.produced_at_ms = now + 60_000;
+        prior.client_views = fixture.sample.client_views.clone();
+        prior.viewed_panes = prior
+            .client_views
+            .iter()
+            .map(|c| c.pane_id.clone())
+            .collect();
+        prior.focused_pane = Some(prior.viewed_panes[0].clone());
+        prior.client_view_fresh = true;
+        prior.presence = Some(fixture.sample.clone());
+        atomic::write_temp_then_rename_cache(&fixture.runtime.pane_frame_path(), &prior).unwrap();
+        fixture.producer = PaneProducer::seeded(&fixture.runtime, "s");
+        let pane_1 = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+        let pane_2 = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+        let client_1 = MuxClientId::Zellij(1);
+        let client_2 = MuxClientId::Zellij(2);
+
+        crate::sidebar::cache::write_presence_stamp(&fixture.runtime, MuxName::Zellij, Some("s"));
+        write_pane_topology_cache(
+            &fixture.runtime,
+            &PaneTopologyCache {
+                session_name: "s".to_owned(),
+                produced_at_ms: older_topo_ms,
+                writer: None,
+                focused_pane: None,
+                clients: Some(TopologyClients {
+                    human_clients: None,
+                    viewed_panes: None,
+                    views: vec![TopologyClientView {
+                        client_id: 1,
+                        pane_id: ZellijPaneId::Terminal(1),
+                    }],
+                }),
+                clients_withheld: false,
+                panes: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let reads = Cell::new(0);
+        let baseline = fixture.sample.clone();
+        fixture.tick(&baseline, &reads);
+        assert_eq!(reads.get(), 0);
+
+        // Advance tty atime so observe_typing corroborates via live sample
+        // reporting both clients now on terminal_2 at sampled_at_ms > older_topo_ms.
+        fixture.input(200);
+        let live_views = vec![
+            ClientPaneView {
+                client_id: client_1.clone(),
+                pane_id: pane_2.clone(),
+            },
+            ClientPaneView {
+                client_id: client_2.clone(),
+                pane_id: pane_2.clone(),
+            },
+        ];
+        let live_sample = PresenceSample {
+            human_clients: 2,
+            last_input_ms: Some(200_000),
+            client_input_ms: BTreeMap::from([
+                (client_1.clone(), 200_000),
+                (client_2.clone(), 190_000),
+            ]),
+            client_views: live_views.clone(),
+            sampled_at_ms: now,
+        };
+        let corroborated = fixture.tick(&live_sample, &reads);
+        assert_eq!(reads.get(), 1);
+        assert_eq!(
+            corroborated.presence.as_ref().unwrap().client_views,
+            live_views
+        );
+
+        // Next due 1 Hz tick reads the still-older pane-topology.json (which
+        // only lists client 1 on terminal_1), plus refreshed disk input/mode
+        // for client 1: live client_views and work_panes must stay on terminal_2.
+        write_client_input(&fixture.runtime, "s", 1, 210_000).unwrap();
+        write_client_mode(&fixture.runtime, "s", 1, "tmux", 210_000).unwrap();
+        fixture.producer.presence_probed_at_ms = None;
+        Arc::make_mut(fixture.producer.prior.as_mut().unwrap())
+            .presence
+            .as_mut()
+            .unwrap()
+            .sampled_at_ms = 1;
+        let after_older_cache = fixture.tick(&live_sample, &reads);
+        assert_eq!(
+            reads.get(),
+            1,
+            "due cached refresh must not call live sample"
+        );
+        let presence = after_older_cache.presence.as_ref().unwrap();
+        assert_eq!(presence.client_views, live_views);
+        assert_eq!(presence.human_clients, 2);
+        assert_eq!(
+            presence.client_input_ms,
+            BTreeMap::from([(client_1.clone(), 210_000), (client_2, 190_000)])
+        );
+        assert_eq!(presence.last_input_ms, Some(210_000));
+        assert_eq!(
+            after_older_cache.client_modes,
+            vec![ClientRoomMode {
+                client_id: client_1.clone(),
+                mode: RoomMode::Prefix,
+            }]
+        );
+        assert_eq!(
+            after_older_cache.work_panes().collect::<Vec<_>>(),
+            vec![&pane_2]
+        );
+
+        // A newer pane-topology.json (produced_at_ms >= live_at_ms) takes effect.
+        write_pane_topology_cache(
+            &fixture.runtime,
+            &PaneTopologyCache {
+                session_name: "s".to_owned(),
+                produced_at_ms: now + 100,
+                writer: None,
+                focused_pane: None,
+                clients: Some(TopologyClients {
+                    human_clients: None,
+                    viewed_panes: None,
+                    views: vec![TopologyClientView {
+                        client_id: 1,
+                        pane_id: ZellijPaneId::Terminal(1),
+                    }],
+                }),
+                clients_withheld: false,
+                panes: Vec::new(),
+            },
+        )
+        .unwrap();
+        fixture.producer.presence_probed_at_ms = None;
+        Arc::make_mut(fixture.producer.prior.as_mut().unwrap())
+            .presence
+            .as_mut()
+            .unwrap()
+            .sampled_at_ms = 1;
+        let after_newer_cache = fixture.tick(&live_sample, &reads);
+        assert_eq!(reads.get(), 1);
+        assert_eq!(
+            after_newer_cache.presence.as_ref().unwrap().human_clients,
+            1
+        );
+        assert_eq!(
+            after_newer_cache.presence.as_ref().unwrap().client_views,
+            vec![ClientPaneView {
+                client_id: client_1,
+                pane_id: pane_1.clone(),
+            }]
+        );
+        assert_eq!(
+            after_newer_cache.work_panes().collect::<Vec<_>>(),
+            vec![&pane_1]
+        );
     }
 
     #[test]
@@ -771,7 +1622,8 @@ fn client_samples_are_stamped_when_the_read_starts_and_withheld_frames_ignore_th
     let mut withheld = frame(vec![in_tab("terminal_1"), in_tab("terminal_2")]);
     withheld.client_sample_withheld = true;
     withheld.tabs[0].work_pane = Some(pane_at("terminal_1"));
-    apply_presence_sample(&mut withheld, (sample, modes));
+    let sampled_at_ms = sample.sampled_at_ms;
+    apply_presence_sample(&mut withheld, (sample, modes), sampled_at_ms);
     assert_eq!(
         withheld.work_panes().collect::<Vec<_>>(),
         [&pane_at("terminal_1")],
