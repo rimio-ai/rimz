@@ -805,6 +805,53 @@ fn codex_daemon_hook_ignores_valid_inherited_pin_from_another_room() {
 }
 
 #[test]
+fn codex_hook_ignores_sibling_pin_from_another_state_world() {
+    #[cfg(not(target_os = "linux"))]
+    {
+        crate::common::skip("/proc recovery is Linux-only");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let env = Env::new();
+        let foreign = Env::new();
+        let elsewhere = env.home_root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("mkdir elsewhere");
+        env.record(&elsewhere);
+        let _foreign_sibling = spawn_sibling_codex(&foreign, &elsewhere, &[]);
+
+        let mut cmd = env.hook_command("codex");
+        cmd.current_dir(&elsewhere);
+        let output = env
+            .spawn_payload(cmd, &crate::common::codex_permission_payload())
+            .wait_with_output()
+            .expect("wait hook");
+        env.drain_hooks_for(&elsewhere);
+        env.drain_hooks_for(&foreign.project_root);
+        assert!(
+            output.status.success(),
+            "hook failed: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+
+        let local = env.state_path_for(&elsewhere);
+        let adopted = env.state_path_for(&foreign.project_root);
+        let events = read_pinned_events(
+            &local.events_log,
+            &[("foreign", &adopted.events_log)],
+            &output,
+        );
+        assert!(
+            events.contains("\"source\":\"codex\""),
+            "hook falls back to its own static ladder instead of adopting a foreign world's pin:\n{events}",
+        );
+        assert!(
+            !adopted.events_log.exists(),
+            "no store appears for the foreign state world's pinned root",
+        );
+    }
+}
+
+#[test]
 fn doctor_reports_workspace_root_class_without_room_inventory() {
     let env = Env::new();
     let nested = env.project_root.join("inner");
