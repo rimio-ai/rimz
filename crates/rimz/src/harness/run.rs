@@ -463,16 +463,18 @@ enum RecordMutation<T> {
 /// One strand check of a parked run, as the in-pane wrapper sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParkCheck {
-    /// Not parked, or still owed a wake.
+    /// Not parked, still owed a wake, or waiting on unapplied hook frames.
     Live,
-    /// Nothing owed under this `parked_at`; an identical second check settles.
+    /// Nothing owed and no pending hook frame of the run's kind under this
+    /// `parked_at`; an identical second check settles.
     Stranded(Timestamp),
     /// This check settled the run: completed a park on a withdrawn message or
     /// compaction continue, or failed any other park.
     Settled,
 }
 
-/// Settle only after two nothing-owed checks under the same park timestamp.
+/// Settle only after two nothing-owed checks under the same park timestamp,
+/// each seeing no unapplied hook ingress frame of the run's provider kind.
 /// A park on a message or a compaction continue completes with the parked
 /// turn's answer, since the prompt it waited for was withdrawn before opening a
 /// turn; any other park, or one an older binary took with no cause, fails as a
@@ -480,8 +482,12 @@ pub enum ParkCheck {
 ///
 /// The CAS protects work resuming between the read and lock: the first
 /// in-turn signal (`TurnStarted`, `ToolUsed`, or `AwaitingInput`) clears
-/// `parked_at`. A wake's turn start precedes its message becoming `Delivered`;
-/// a keepalive-opened turn clears the park at its first tool hook instead.
+/// `parked_at`. Once applied, a wake's turn start precedes its message becoming
+/// `Delivered`; a keepalive-opened turn clears the park at its first tool hook
+/// instead. While hook drain lags, the acknowledging frames (compaction start,
+/// turn start, or tool use) can sit unapplied in the ingress after a `Sent`
+/// wake's hold expires, so any unapplied frame of `record.kind` (or an ingress
+/// read error) holds the park `Live`.
 ///
 /// The second look covers producer sequences shorter than the check cadence:
 /// the digest reporter stamps child `report_message_id` fields and queues the
@@ -504,6 +510,20 @@ pub fn settle_stranded_park(
             return Ok(ParkCheck::Live);
         }
         Ok(None) => {}
+    }
+    match crate::store::ingress::peek_pending(store.paths()) {
+        Ok(frames) if frames.iter().any(|frame| frame.source == record.kind) => {
+            return Ok(ParkCheck::Live);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::debug!(
+                run_id = %record.run_id,
+                %error,
+                "could not check pending hook ingress for parked run"
+            );
+            return Ok(ParkCheck::Live);
+        }
     }
     // A reminder park waits on its own notice, which no owed wake counts; an unreadable queue
     // holds it, and a notice never queued (its queue write failed) is queued again by its id.
