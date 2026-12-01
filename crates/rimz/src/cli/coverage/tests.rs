@@ -72,7 +72,6 @@ fn coverage_pins_agent_matrix() {
             "pi",
             "opencode",
             "antigravity",
-            "cursor",
             "droid",
             "kiro",
             "qwen",
@@ -171,21 +170,6 @@ fn coverage_pins_agent_matrix() {
     assert_eq!(
         agent_labels(&matrix, "pi", MatrixCellState::Absent),
         ["perm", "plan", "bg", "bgsh", "remote"]
-    );
-
-    let cursor = agent_cells(&matrix, "cursor");
-    assert_eq!(count(&cursor, MatrixCellState::Ok), 5);
-    assert_eq!(count(&cursor, MatrixCellState::Partial), 6);
-    assert_eq!(count(&cursor, MatrixCellState::Absent), 8);
-    assert_eq!(
-        agent_labels(&matrix, "cursor", MatrixCellState::Partial),
-        ["plan", "ask", "compact", "sub", "idle", "live$"]
-    );
-    assert_eq!(
-        agent_labels(&matrix, "cursor", MatrixCellState::Absent),
-        [
-            "perm", "answer", "remind", "bg", "bgsh", "spend", "tools", "remote"
-        ]
     );
 
     let droid = agent_cells(&matrix, "droid");
@@ -323,7 +307,6 @@ fn hook_matrix_pins_lifecycle_signals() {
             "pi",
             "opencode",
             "antigravity",
-            "cursor",
             "droid",
             "kiro",
             "qwen",
@@ -349,7 +332,6 @@ fn hook_matrix_pins_lifecycle_signals() {
             MatrixCellState::Ok,      // pi
             MatrixCellState::Ok,      // opencode
             MatrixCellState::Partial, // antigravity
-            MatrixCellState::Ok,      // cursor
             MatrixCellState::Ok,      // droid
             MatrixCellState::Ok,      // kiro
             MatrixCellState::Ok,      // qwen
@@ -375,7 +357,6 @@ fn hook_matrix_pins_lifecycle_signals() {
             MatrixCellState::Ok,      // pi
             MatrixCellState::Ok,      // opencode
             MatrixCellState::Partial, // antigravity
-            MatrixCellState::Partial, // cursor
             MatrixCellState::Absent,  // droid
             MatrixCellState::Absent,  // kiro
             MatrixCellState::Ok,      // qwen
@@ -400,7 +381,6 @@ fn hook_matrix_pins_lifecycle_signals() {
             MatrixCellState::Ok,      // pi
             MatrixCellState::Ok,      // opencode
             MatrixCellState::Partial, // antigravity
-            MatrixCellState::Partial, // cursor
             MatrixCellState::Absent,  // droid
             MatrixCellState::Absent,  // kiro
             MatrixCellState::Ok,      // qwen

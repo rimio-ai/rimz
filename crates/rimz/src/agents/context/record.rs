@@ -2,8 +2,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{
-    AgentCost, AgentSpec, AgentTokenUsage, LocalContextRefresh, LocalSpendFold,
-    LocallyPricedTurnCost, TranscriptStat,
+    AgentCost, AgentSpec, AgentTokenUsage, LocalContextRefresh, LocalSpendFold, TranscriptStat,
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
@@ -44,10 +43,6 @@ pub struct AgentContextRecord {
     /// Resumable per-request pricing state for the local transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend_fold: Option<LocalSpendFold>,
-    /// Hook-priced live-session state. Private so only the idempotent merge can
-    /// advance the accumulator.
-    #[serde(default, skip_serializing_if = "LocallyPricedCostState::is_empty")]
-    locally_priced_cost: LocallyPricedCostState,
     /// The readings a mod report has carried for this session. From then on a
     /// statusline push leaves each as stored, whether it carries one or not.
     #[serde(default, skip_serializing_if = "ModReadings::is_empty")]
@@ -132,26 +127,6 @@ pub struct ModelContextLimitsKey {
     pub config: Option<TranscriptStat>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct LocallyPricedCostState {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_turn_id: Option<String>,
-    #[serde(default, skip_serializing_if = "is_zero_f64")]
-    cumulative_usd: f64,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    owns_context_cost: bool,
-}
-
-impl LocallyPricedCostState {
-    fn is_empty(&self) -> bool {
-        self.last_turn_id.is_none() && self.cumulative_usd == 0.0 && !self.owns_context_cost
-    }
-}
-
-fn is_zero_f64(value: &f64) -> bool {
-    *value == 0.0
-}
-
 impl AgentContextRecord {
     pub fn new(kind: &str, agent_id: &str, context: AgentContext) -> Self {
         Self {
@@ -164,7 +139,6 @@ impl AgentContextRecord {
             transcript_stat: None,
             model_context_limits_key: None,
             spend_fold: None,
-            locally_priced_cost: LocallyPricedCostState::default(),
             mod_readings: ModReadings::default(),
         }
     }
@@ -181,7 +155,6 @@ impl AgentContextRecord {
         self.mod_readings.keep(&self.context, &mut context);
         self.stamp_incoming_windows(&mut context, owner_started_at);
         context.account = self.stamped_account(context.account, context.observed_at);
-        let observed_cost = context.cost.is_some();
         if !turn_error_observed && context.turn_error.is_none() {
             context.turn_error.clone_from(&self.context.turn_error);
         }
@@ -216,15 +189,10 @@ impl AgentContextRecord {
             let tokens = context.tokens.get_or_insert_with(AgentTokenUsage::default);
             super::merge_session_usage(&mut tokens.session_usage, Some(prior_session_usage));
         }
-        let mut locally_priced_cost = self.locally_priced_cost.clone();
-        if observed_cost {
-            locally_priced_cost.owns_context_cost = false;
-        }
         let mut next = Self::new(kind, agent_id, context);
         next.model_context_limits_key = model_context_limits_key;
         next.transcript_path.clone_from(&self.transcript_path);
         next.spend_fold.clone_from(&self.spend_fold);
-        next.locally_priced_cost = locally_priced_cost;
         next.mod_readings = self.mod_readings;
         *self = next;
         true
@@ -339,11 +307,7 @@ impl AgentContextRecord {
     ) -> bool {
         self.context.source = definition.kind.to_owned();
         self.context.unstopped_rest_at = self.context.latest_unstopped_rest();
-        let cost_replaced = !refresh.context.cost.is_keep();
         refresh.context.apply(&mut self.context, definition);
-        if cost_replaced {
-            self.locally_priced_cost.owns_context_cost = false;
-        }
         self.context.observed_at = observed_at;
         refresh.spend_fold.apply(&mut self.spend_fold);
         self.transcript_path = refresh.transcript_path;
@@ -425,7 +389,6 @@ impl AgentContextRecord {
                 .and_then(|cost| cost.total_cost_usd);
             if prior_total_cost.is_none_or(|prior| total_cost_usd >= prior) {
                 changed |= merge_observed_cost(&mut self.context.cost, cost, total_cost_usd);
-                self.locally_priced_cost.owns_context_cost = false;
             }
         }
         if changed {
@@ -433,31 +396,6 @@ impl AgentContextRecord {
             self.context.observed_at = observed_at;
         }
         changed
-    }
-
-    pub(crate) fn apply_locally_priced_turn(
-        &mut self,
-        kind: &str,
-        priced: &LocallyPricedTurnCost,
-        observed_at: Timestamp,
-    ) -> bool {
-        if self.locally_priced_cost.last_turn_id.as_deref() == Some(priced.turn_id.as_str()) {
-            return false;
-        }
-        let cumulative = self.locally_priced_cost.cumulative_usd + priced.cost_usd;
-        if !cumulative.is_finite() || cumulative < 0.0 {
-            return false;
-        }
-        self.locally_priced_cost.last_turn_id = Some(priced.turn_id.clone());
-        self.locally_priced_cost.cumulative_usd = cumulative;
-        self.context.source = kind.to_owned();
-        self.context.observed_at = observed_at;
-        if self.locally_priced_cost.owns_context_cost || self.context.cost.is_none() {
-            self.locally_priced_cost.owns_context_cost = true;
-            let cost = self.context.cost.get_or_insert_with(AgentCost::default);
-            cost.total_cost_usd = Some(cumulative);
-        }
-        true
     }
 }
 

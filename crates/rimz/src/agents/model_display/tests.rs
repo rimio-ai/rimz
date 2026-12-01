@@ -373,7 +373,6 @@ fn home_series_declarations_match_adapter_ruling() {
         ("qwen", Some("Qwen")),
         ("pi", None),
         ("opencode", None),
-        ("cursor", None),
         ("droid", None),
         ("copilot", None),
         ("amp", None),
@@ -391,7 +390,7 @@ fn home_series_declarations_match_adapter_ruling() {
 
     // Line names lead the model name; only the adapters whose ids carry one
     // declare them.
-    let lines: [(&str, &[&str]); 18] = [
+    let lines: [(&str, &[&str]); 17] = [
         (
             "claude",
             &["Opus", "Sonnet", "Haiku", "Fable", "Mythos", "Instant"],
@@ -404,7 +403,6 @@ fn home_series_declarations_match_adapter_ruling() {
         ("qwen", &[]),
         ("pi", &[]),
         ("opencode", &[]),
-        ("cursor", &[]),
         ("droid", &[]),
         ("copilot", &[]),
         ("amp", &[]),
@@ -461,7 +459,7 @@ fn model_label_source_prefers_id_unless_versionless_id_meets_digit_label() {
             Some("claude-opus-5"),
             Some("claude-opus-5"),
         ),
-        // Cursor `auto` + versioned or digit-bearing label keeps the label.
+        // Versionless `auto` + versioned or digit-bearing label keeps the label.
         (
             Some("GPT-5.6 Sol"),
             Some("auto"),
@@ -811,7 +809,7 @@ fn parse_strips_routing_prefix_and_variant_tail_for_display_and_matching() {
             "Claude Opus 4.8",
             ("opus", Some("4.8")),
         ),
-        ("cursor/model", None, "Model", "Model", ("model", None)),
+        ("router/model", None, "Model", "Model", ("model", None)),
         (
             "minimax/MiniMax-M3.1-Flash-Preview#high",
             Some("MiniMax"),

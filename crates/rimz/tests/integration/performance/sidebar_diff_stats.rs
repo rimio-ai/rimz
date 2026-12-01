@@ -364,15 +364,15 @@ fn fixture_snapshot_never_starts_provider_account_probe() {
     let Some(fixture) = Fixture::new() else {
         return;
     };
-    let probe_log = fixture.env.project_root.join("cursor-account-probe.log");
+    let probe_log = fixture.env.project_root.join("claude-account-probe.log");
     crate::common::write_path_shim(
         &fixture.env.project_root.join("bin"),
-        "cursor-agent",
-        "printf '%s\\n' \"$*\" >> \"$RIMZ_TEST_CURSOR_PROBE_LOG\"\nexit 1",
+        "claude",
+        "printf '%s\\n' \"$*\" >> \"$RIMZ_TEST_CLAUDE_PROBE_LOG\"\nexit 1",
     );
     let output = fixture
         .snapshot_command()
-        .env("RIMZ_TEST_CURSOR_PROBE_LOG", &probe_log)
+        .env("RIMZ_TEST_CLAUDE_PROBE_LOG", &probe_log)
         .output()
         .expect("spawn fixture snapshot");
     assert!(

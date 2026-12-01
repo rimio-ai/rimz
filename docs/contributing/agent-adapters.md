@@ -42,7 +42,7 @@ Create `crates/rimz/src/agents/adapters/<kind>/` on the established anatomy:
 - `payloads.rs` — typed structs for the native wire; structured parsers, never ad-hoc `Value` digging past the classify step.
 - `spend.rs` — the read-only cost parser (step 8).
 - `account.rs`, plus `oauth_usage.rs` when the provider has a usage API (step 8).
-- The install surface: return one [`ManagedIntegration`](../../crates/rimz/src/agents/managed_source.rs) from the adapter. Use `ManagedSource` for a JSON hook merge like Claude/Droid/Qwen or a RimZ-authored whole file like Pi; implement the same interface in the adapter for TOML or multi-file transactions such as Codex, Cursor, and OpenCode (step 5).
+- The install surface: return one [`ManagedIntegration`](../../crates/rimz/src/agents/managed_source.rs) from the adapter. Use `ManagedSource` for a JSON hook merge like Claude/Droid/Qwen or a RimZ-authored whole file like Pi; implement the same interface in the adapter for TOML or multi-file transactions such as Codex and OpenCode (step 5).
 - The `tests` module (step 9); past the size gate it becomes a sibling `tests.rs` or `tests/` dir.
 
 Register the module privately in [`adapters/mod.rs`](../../crates/rimz/src/agents/adapters/mod.rs), then name one `AgentDefinition` in [`registry::BUILTINS`](../../crates/rimz/src/agents/registry.rs). Implement every capability trait on the adapter: real behavior where the agent has it, an empty `impl` where it does not. That entry is the whole hookup: kind resolution and the `<kind>-auto`/`-ask`/`-yolo`/`-plan` permission variants all derive from the definition, so no consumer grows a provider match. The one optional extra is the built-in `peer` team's layout in `default_machine_teams` in [`config/agents.rs`](../../crates/rimz/src/config/agents.rs) when the kind belongs in the zero-config room.
@@ -60,7 +60,7 @@ Two coverage declarations sit side by side and answer different questions:
 
 A concern fed by a native event is Wired even when its behavior has a gap; the gap belongs on the user capability's limit and in the adapter's Known gaps.
 
-Conformance links the two one-directionally: a **full** mark rests on wired mechanism, and an **unsupported** mark rests on unsupported mechanism. Between those ends the roll-up is your judgement — mechanism that reports still reads **partial** when the user-visible result is incomplete or arrives late. Cursor's subagent hooks exist and the children land only when the parent's turn ends. Name that limit in the mark.
+Conformance links the two one-directionally: a **full** mark rests on wired mechanism, and an **unsupported** mark rests on unsupported mechanism. Between those ends the roll-up is your judgement: mechanism that reports still reads **partial** when the user-visible result is incomplete or arrives late. Kimi derives subagents from its wire log only when a parent hook fires. Name that limit in the mark.
 
 Write the six marks in product language. `note`, `shows`, `limit`, and `reason` print verbatim to end users through `rimz coverage`, so keep each one lowercase, without a trailing period, roughly six to fourteen words, and phrased in what the card shows rather than which hook carries it. Pick the rung that already exists: [agent-support.md → What the marks mean](../reference/agent-support.md#what-the-marks-mean) defines full, partial, and unsupported, and [The six capabilities](../reference/agent-support.md#the-six-capabilities) spells out each ladder per capability.
 

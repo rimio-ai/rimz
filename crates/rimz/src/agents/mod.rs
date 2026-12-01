@@ -556,14 +556,12 @@ impl HookIngressOwner {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookIngressAcceptance {
     pub owner: HookIngressOwner,
-    pub participant_start: Option<PathBuf>,
 }
 
 impl HookIngressAcceptance {
     pub fn agent(pid: Option<u32>) -> Self {
         Self {
             owner: HookIngressOwner::agent(pid),
-            participant_start: None,
         }
     }
 }
@@ -572,13 +570,6 @@ impl HookIngressAcceptance {
 pub enum HookIngressDecision {
     Ignore(HookIngressIgnoreReason),
     Accept(HookIngressAcceptance),
-}
-
-/// One provider turn priced for a live-session accumulator.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LocallyPricedTurnCost {
-    pub turn_id: String,
-    pub cost_usd: f64,
 }
 
 #[cfg(test)]
@@ -595,13 +586,6 @@ pub struct SpendFixture {
     pub session_id: &'static str,
     pub file_name: &'static str,
     pub body: SpendFixtureBody,
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug)]
-pub struct TurnCostFixture {
-    pub event_name: &'static str,
-    pub payload: Value,
 }
 
 #[cfg(test)]
@@ -666,7 +650,6 @@ pub enum SpendFixtureBody {
 pub struct AdapterConformance {
     pub classification: Vec<ClassificationSample>,
     pub spend: Option<SpendFixture>,
-    pub hook_turn_cost: Option<TurnCostFixture>,
     pub context_cost: Option<ContextCostFixture>,
     pub context_model: Vec<ContextModelFixture>,
     pub derived_ask: Option<DerivedAskFixture>,
@@ -821,16 +804,6 @@ pub enum StatusLineChange {
     Wrapping { original: String },
     /// Re-install over an identical RimZ wrap — no change.
     Unchanged,
-}
-
-/// How an agent invokes a configured statusline command.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StatusLineInvocation {
-    /// The provider evaluates the configured command as shell text.
-    #[default]
-    Shell,
-    /// The provider splits the configured command into argv and spawns it directly.
-    DirectArgv,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

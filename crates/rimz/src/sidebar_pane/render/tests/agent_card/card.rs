@@ -202,28 +202,28 @@ fn render_agent_capability_and_window() {
 }
 
 #[test]
-fn render_cursor_normalized_model_metadata_once() {
-    let mut cursor = agent(
-        "cursor-1",
-        "cursor",
+fn render_normalized_model_metadata_once() {
+    let mut kiro = agent(
+        "kiro-1",
+        "kiro",
         AgentStatus::Running,
         Some("/repo/main"),
         Some("main"),
         Some("normalize model metadata"),
     );
     let mut context = claude_context(fixed_now());
-    context.source = "cursor".to_owned();
+    context.source = "kiro".to_owned();
     context.model_id = Some("auto".to_owned());
     context.model_display_name = Some("GPT-5.6 Sol".to_owned());
     context.effort = Some("medium".to_owned());
     context.tokens.as_mut().unwrap().context_window_size = Some(200_000);
-    cursor.context = Some(context);
+    kiro.context = Some(context);
 
-    let rendered = snapshot_to_screen(&snapshot_with(vec![cursor]), 54, 15);
+    let rendered = snapshot_to_screen(&snapshot_with(vec![kiro]), 54, 15);
 
     assert!(
         rendered.contains("GPT Sol 5.6 · medium · 200k"),
-        "the identity line separates Cursor's normalized capabilities:\n{rendered}"
+        "the identity line separates normalized capabilities:\n{rendered}"
     );
     assert!(
         !rendered.contains("272K") && !rendered.contains("272k"),
@@ -232,30 +232,26 @@ fn render_cursor_normalized_model_metadata_once() {
 }
 
 #[test]
-fn cursor_idle_session_name_keeps_the_fresh_card_thin() {
-    let mut cursor = agent(
-        "cursor-1",
-        "cursor",
+fn idle_session_name_keeps_the_fresh_card_thin() {
+    let mut kiro = agent(
+        "kiro-1",
+        "kiro",
         AgentStatus::Idle,
         Some("/repo/main"),
         Some("main"),
         None,
     );
     let mut context = codex_context(fixed_now());
-    context.source = "cursor".to_owned();
+    context.source = "kiro".to_owned();
     context.session_name = Some("provider-owned pre-prompt title".to_owned());
     context.model_id = None;
     context.model_display_name = None;
     context.effort = None;
     context.rate_limits = None;
-    cursor.context = Some(context);
+    kiro.context = Some(context);
     let theme = Theme::fixed(true);
 
-    let before_prompt = line_texts(&group_lines(
-        &snapshot_with(vec![cursor.clone()]),
-        &theme,
-        0,
-    ));
+    let before_prompt = line_texts(&group_lines(&snapshot_with(vec![kiro.clone()]), &theme, 0));
     assert_eq!(
         before_prompt.len(),
         2,
@@ -270,8 +266,8 @@ fn cursor_idle_session_name_keeps_the_fresh_card_thin() {
         before_prompt.join("\n")
     );
 
-    cursor.prompt = Some("first real prompt".to_owned());
-    let after_prompt = line_texts(&group_lines(&snapshot_with(vec![cursor]), &theme, 0));
+    kiro.prompt = Some("first real prompt".to_owned());
+    let after_prompt = line_texts(&group_lines(&snapshot_with(vec![kiro]), &theme, 0));
     assert!(
         after_prompt
             .iter()

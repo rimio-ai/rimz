@@ -1,6 +1,6 @@
 # Agent support
 
-RimZ has a built-in adapter for eighteen coding agents. Each adapter reads the agent's verified hooks, transcripts, or local files, and turns the available signals into the sidebar card, `rimz asks`, spend figures, and launch argv. The agent CLI runs stock, you answer it in its own UI, and the provider's web, desktop, and mobile apps keep working. This page answers, per agent: what the card shows, which files and flags RimZ touches, and where the gaps are. How the adapter boundary works is [the agent model](../internals/agents/model.md).
+RimZ has a built-in adapter for seventeen coding agents. Each adapter reads the agent's verified hooks, transcripts, or local files, and turns the available signals into the sidebar card, `rimz asks`, spend figures, and launch argv. The agent CLI runs stock, you answer it in its own UI, and the provider's web, desktop, and mobile apps keep working. This page answers, per agent: what the card shows, which files and flags RimZ touches, and where the gaps are. How the adapter boundary works is [the agent model](../internals/agents/model.md).
 
 Each agent sits in a support tier. The tier is how much the author runs it day to day. Every agent in every tier is wired against its documented surface and covered by tests, and an experimental agent can still carry a wide surface, as the [compatibility matrix](#the-compatibility-matrix) shows.
 
@@ -8,7 +8,7 @@ Each agent sits in a support tier. The tier is how much the author runs it day t
 | --- | --- | --- |
 | Supported | Claude Code, Codex | Wired end to end and run constantly. |
 | Alpha | Pi, OpenCode | Close behind the supported pair. |
-| Experimental | Antigravity, Copilot, Droid, Cursor, Amp, Kiro CLI, Qwen Code, Qoder, Kimi Code, Grok Build, Hermes Agent, OMP, Muse Code, MiniMax Code | Mostly works. Expect the occasional bug and [report it](https://github.com/rimio-ai/rimz/issues). |
+| Experimental | Antigravity, Copilot, Droid, Amp, Kiro CLI, Qwen Code, Qoder, Kimi Code, Grok Build, Hermes Agent, OMP, Muse Code, MiniMax Code | Mostly works. Expect the occasional bug and [report it](https://github.com/rimio-ai/rimz/issues). |
 
 RimZ tracks each agent's latest release. Where a feature needs a minimum agent version, this page names it next to the feature.
 
@@ -16,7 +16,7 @@ RimZ tracks each agent's latest release. Where a feature needs a minimum agent v
 
 `rimz coverage` prints the capability grid with the limit behind every cell, and `rimz coverage --wiring` adds the [wiring matrix](#the-wiring-matrix) and the [lifecycle hook grid](#the-lifecycle-hook-surface). Every adapter declares its own coverage, and the command renders those declarations. A test holds the [compatibility matrix](#the-compatibility-matrix) on this page to them. The command's output, flags, and JSON shape are in [check adapter coverage](./cli/maintenance.md#check-adapter-coverage).
 
-The terminal grids differ from this page in two ways. Cells print `✓` where this page shows ● or ✓, `!` where it shows ◐, and `✗` for ✗. Rows follow the adapter registry (claude, codex, amp, copilot, kimi, pi, opencode, antigravity, cursor, droid, kiro, qwen, grok, hermes, qoder, omp, muse, minimax) instead of tier order, and loaded [process plugins](#third-party-plugins) follow the built-ins.
+The terminal grids differ from this page in two ways. Cells print `✓` where this page shows ● or ✓, `!` where it shows ◐, and `✗` for ✗. Rows follow the adapter registry (claude, codex, amp, copilot, kimi, pi, opencode, antigravity, droid, kiro, qwen, grok, hermes, qoder, omp, muse, minimax) instead of tier order, and loaded [process plugins](#third-party-plugins) follow the built-ins.
 
 ## What the marks mean
 
@@ -65,7 +65,6 @@ One row per agent, in tier order. Run `rimz coverage` for the limit behind every
 | Antigravity | ● | ◐ | ◐ | ● | ◐ | ◐ |
 | Copilot | ● | ◐ | ◐ | ◐ | ● | ◐ |
 | Droid | ● | ◐ | ◐ | ✗ | ● | ✗ |
-| Cursor | ● | ◐ | ◐ | ◐ | ◐ | ◐ |
 | Amp | ● | ✗ | ✗ | ◐ | ◐ | ✗ |
 | Kiro | ◐ | ◐ | ◐ | ✗ | ◐ | ✗ |
 | Qwen | ● | ◐ | ◐ | ◐ | ● | ● |
@@ -124,13 +123,6 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - A spec-mode exit shares the tool confirmation and reads as a permission. Releases without a notification type fall back to the transcript's active `AskUser` call.
 - The locally priced session total reaches the card and live budgets. Provider dollars, historical spend, and quota are unavailable.
 - After a compaction the card can read compacting, and messages queued for it wait, for up to 90 seconds, because Droid sends no compaction-finished hook.
-
-### Cursor
-
-- Cursor's `AskQuestion` and plan-approval ("Ready to build?") prompts have no hooks. RimZ detects an open one from Cursor's local state, raises Waiting, and routes you to the pane. `rimz asks` stays empty and `rimz answer` is unsupported.
-- A later message clears a plan wait. Dismissing the plan prompt with Esc or `p` leaves the card waiting until the next turn, because Cursor records no change.
-- The installed CLI accepts `subagentStart` and `subagentStop` hooks but never fires them. RimZ reads children from the chats store when the parent's next hook fires, often at turn end.
-- RimZ prices each generation locally. The running session total counts toward agent and room [budgets](./cli/budget.md). Provider billing, account spend, and `rimz stats` dollars are unavailable.
 
 ### Kiro
 
@@ -223,7 +215,6 @@ Each built-in agent resolves a config home. RimZ reads provider settings from it
 | Antigravity | `~/.gemini/antigravity-cli` | none | `~/.gemini/config/skills` | accepted | none |
 | Copilot | `~/.copilot` | `COPILOT_HOME` | `~/.agents/skills` | accepted | none |
 | Droid | `~/.factory` | none | `~/.agents/skills` | accepted | none |
-| Cursor | `~/.cursor` | `CURSOR_CONFIG_DIR`, else `XDG_CONFIG_HOME/cursor` | `~/.agents/skills` | accepted | none |
 | Amp | `~/.config/amp` | `XDG_CONFIG_HOME` + `/amp` | `~/.agents/skills` | refused | none |
 | Kiro | `~/.kiro` | absolute `KIRO_HOME`, excluding root and ancestors of `HOME` (including itself) | `<home>/skills` | refused | none |
 | Hermes | `~/.hermes` | absolute `HERMES_HOME`, excluding root and ancestors of `HOME` (including itself) | `<home>/skills` | refused | none |
@@ -271,7 +262,6 @@ Qwen requires 0.25.1 or newer. Launch refuses an older readable version with `np
 | Antigravity | Unsupported | Unsupported |
 | Copilot | `copilot --resume` | Unsupported |
 | Droid | `droid --resume` | Unsupported |
-| Cursor | Unsupported | Unsupported |
 | Amp | Unsupported | Unsupported |
 | Kiro | Partial: `kiro-cli chat --v3 --resume-picker`, and the card binds at the first prompt | Unsupported |
 | Qwen | `qwen --resume` | Unsupported |
@@ -299,7 +289,6 @@ The recorded mode is what RimZ requested, not what the provider granted. Claude 
 | Antigravity | `--settings {"agentMode":""}` | `--mode auto` | `--mode plan` | `--dangerously-skip-permissions` |
 | Copilot | `--mode interactive` | `--autopilot` | `--plan` | `--allow-all` |
 | Droid | none | `--auto medium` | `--use-spec` | none |
-| Cursor | none | `--auto-review` | `--mode=plan` | `--force --sandbox disabled` |
 | Amp | none | none | none | none |
 | Kiro | none | none | none | `--trust-all-tools` |
 | Qwen | `--approval-mode default` | `--approval-mode auto-edit` | `--approval-mode plan` | `--approval-mode yolo` |
@@ -377,7 +366,6 @@ Set `allow-routine-rimz = false` to remove the managed file at the next hook ins
 | Antigravity | `--model <model>`, a short name such as `hydrogen` as its Gemini ID | `--effort <level>`, and levels other than `low`, `medium`, `high`, and `xhigh` are refused, except that `max` launches at the model's highest level with a warning; an Orchestrator ID (`gemini-pro-orchestrator` and its `-neon` and `-argon` variants) launches without effort, with a warning when one was set |
 | Copilot | `--model <model>` | `--reasoning-effort <level>` |
 | Droid | refused | skipped with a warning |
-| Cursor | `--model <model>` | skipped with a warning |
 | Amp | `--mode <model>` | skipped with a warning |
 | Kiro | `--model <model>` | `--effort <level>` |
 | Qwen | `--model <model>` | skipped with a warning |
@@ -402,14 +390,13 @@ The `fast` profile, kind-base, and role field asks the provider for its fast mod
 | Codex | `-c service_tier=fast -c features.fast_mode=true` | `-c service_tier=default` |
 | Amp | `--fast` | nothing: a thread without `--fast` is standard |
 | Pi | `RIMZ_LAUNCH_FAST=1`, and the RimZ extension requests `service_tier: "priority"` through `openai` / `openai-responses` or `openai-codex` / `openai-codex-responses`, on the models each route lists ([limits](../internals/agents/adapter_pi.md#fast-mode)) | nothing: the extension requests priority only on `RIMZ_LAUNCH_FAST=1` |
-| Cursor | skipped with a warning: choose a fast model ID with `--model` (for example `claude-opus-5-5-fast`) | nothing, silently |
 | Kimi | skipped with a warning: use `--model kimi-for-coding-highspeed` | nothing, silently |
 | Droid | skipped with a warning: toggle `/fast` inside the session | skipped with ``warning: `<profile>` fast off cannot be forced on droid; toggle /fast off inside the session`` |
 | Every other built-in and process plugin | skipped with a warning | nothing, silently |
 
 A definition that sets `fast: on` on a kind without a switch loads normally. Each launch warns with the alternative and records fast as `auto`. The same rule applies to role fields, `--fast`, fast cells, and loop tasks. Claude merges `fastMode` into the same settings value as RimZ's other settings, since only the last `--settings` takes effect, and a flip between on and off leaves exactly one switch on the argv. Codex also turns on its `fast_mode` feature, since a user-level `fast_mode = false` otherwise drops the tier silently. A managed feature pin still wins without an error. Amp fixes fast when a thread is created. Current Amp builds leave RimZ no local token record, so no Amp turn is priced.
 
-The fast-mode badge follows the provider's live reading: Claude's statusline `fast_mode`, and between statusline runs the newest request's `usage.speed` in its transcript, Codex's latest `thread_settings_applied` service tier, or Pi's extension envelope `fast` (whether it would request priority for the current model, not the delivered tier). An explicit live off reading clears the badge even after a fast launch. Without a live reading, including Amp and older Pi extensions, RimZ falls back to the launch record, and a launch with fast off cannot rule out the provider's saved default. Droid has no live reading or launch switch, and Cursor's fast models already name their speed.
+The fast-mode badge follows the provider's live reading: Claude's statusline `fast_mode`, and between statusline runs the newest request's `usage.speed` in its transcript, Codex's latest `thread_settings_applied` service tier, or Pi's extension envelope `fast` (whether it would request priority for the current model, not the delivered tier). An explicit live off reading clears the badge even after a fast launch. Without a live reading, including Amp and older Pi extensions, RimZ falls back to the launch record, and a launch with fast off cannot rule out the provider's saved default. Droid has no live reading or launch switch.
 
 ### Code mode
 
@@ -440,7 +427,7 @@ The profile fields `system-prompt-file` and `append-system-prompt-files` (and th
 | Droid | ✗ | Droid only appends. Pass its flag through profile `args` |
 | MiniMax Code | ✗ | appends instead: the prompt text and then the launch reminders in one `--append-system-prompt`, the prompt at most 120 KiB, so MiniMax's native prompt stays. Its replacing `--system-prompt` and `--system-prompt-file` flags require raw `args` ([mapping](../internals/agents/adapter_minimax.md#launch-and-resume)) |
 | Antigravity | ✓ | on a fresh launch, an agent file in RimZ's agy plugin selected by `--agent`, holding the prompt and the launch reminders; a resume keeps the prompt its conversation started with ([mapping](../internals/agents/adapter_antigravity.md#the-agent-file)) |
-| Copilot, Cursor, Amp, Kiro, Kimi, Grok, Qoder, Muse | ✗ | no verified replacement flag |
+| Copilot, Amp, Kiro, Kimi, Grok, Qoder, Muse | ✗ | no verified replacement flag |
 | Hermes | ✗ | its only system-text input, `HERMES_EPHEMERAL_SYSTEM_PROMPT`, discards the user's personality and `agent.system_prompt` |
 | Process plugin | declared by bundle | the composed file's path in `[launch].system-prompt-file-flag` |
 
@@ -491,7 +478,6 @@ The wiring matrix is the mechanism under the six capabilities: nineteen integrat
 | Antigravity | ✓ | ◐ | ✗ | ◐ | ✗ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✓ | ✓ | ◐ | ◐ | ✗ |
 | Copilot | ✓ | ✓ | ✗ | ✓ | ✗ | ◐ | ◐ | ✗ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✗ |
 | Droid | ✓ | ✓ | ◐ | ✓ | ✗ | ◐ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ◐ | ✓ | ✗ | ✗ | ✗ |
-| Cursor | ✓ | ✗ | ◐ | ◐ | ✗ | ◐ | ◐ | ✗ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Amp | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ◐ | ◐ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | Kiro | ✓ | ◐ | ✗ | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ◐ | ◐ | ✗ | ◐ | ✓ | ✗ | ✗ | ✗ |
 | Qwen | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✗ |
@@ -542,7 +528,6 @@ RimZ folds eleven lifecycle signals into every agent's state. The table names th
 | Antigravity | ◐ first `PreInvocation` + local discovery | `PreInvocation` | `Stop` | `PostToolUse` (file-edit tools) | ◐ statusline permission marker + transcript question | ◐ child `PreInvocation` + parent transcript | ◐ child `Stop` + parent transcript | `PreInvocation` (bare `/compact`) | `Stop` (bare `/compact`) | ◐ derived | ◐ derived |
 | Copilot | `sessionStart` | `userPromptSubmitted` | `agentStop` | `postToolUse` | `permissionRequest` | ◐ child `userPromptSubmitted` + parent transcript | ◐ child `agentStop` + parent transcript | `preCompact` | ◐ derived | `sessionEnd` | ◐ derived |
 | Droid | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `Notification` | ✗ | ✗ | `PreCompact` | ◐ derived | `SessionEnd` | ◐ derived |
-| Cursor | `sessionStart` | `beforeSubmitPrompt` | `stop` | `postToolUse` | ◐ local pending `AskQuestion` or plan proposal | ◐ chat-store child | ◐ child transcript | `preCompact` | ◐ derived | `sessionEnd` | ◐ derived |
 | Amp | `session_start` | `agent_start` | `agent_end` | `tool_result` | `permission_ask` | ✗ | ✗ | ✗ | ✗ | ◐ derived | ◐ derived |
 | Kiro | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | ◐ pending interaction | ✗ | ✗ | ✗ | ✗ | `SessionEnd` | ◐ derived |
 | Qwen | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `PermissionRequest` | `SubagentStart` | `SubagentStop` | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
@@ -573,7 +558,6 @@ Each agent's mapping doc carries its full coverage rationale, install target, re
 | Antigravity | [adapter_antigravity.md](../internals/agents/adapter_antigravity.md) | [antigravity-reference.md](../externals/agent-adapter/antigravity-reference.md) |
 | Copilot | [adapter_copilot.md](../internals/agents/adapter_copilot.md) | [copilot-reference.md](../externals/agent-adapter/copilot-reference.md) |
 | Droid | [adapter_droid.md](../internals/agents/adapter_droid.md) | [droid-reference.md](../externals/agent-adapter/droid-reference.md) |
-| Cursor | [adapter_cursor.md](../internals/agents/adapter_cursor.md) | [cursor-reference.md](../externals/agent-adapter/cursor-reference.md) |
 | Amp | [adapter_amp.md](../internals/agents/adapter_amp.md) | [amp-reference.md](../externals/agent-adapter/amp-reference.md) |
 | Kiro | [adapter_kiro.md](../internals/agents/adapter_kiro.md) | [kiro-reference.md](../externals/agent-adapter/kiro-reference.md) |
 | Qwen | [adapter_qwen.md](../internals/agents/adapter_qwen.md) | [qwen-reference.md](../externals/agent-adapter/qwen-reference.md) |

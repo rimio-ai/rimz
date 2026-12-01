@@ -1075,8 +1075,9 @@ fn stop_answers_a_satisfied_reply_client() {
     env.record(&env.project_root);
     let store = env.store();
     let mut frame = stop_frame(&env);
-    frame.source = AgentKind::new_unchecked("cursor");
-    frame.event = Some("sessionStart".into());
+    frame.source = AgentKind::new_unchecked("antigravity");
+    frame.event = Some("PreInvocation".into());
+    frame.payload = json!({"conversationId": "antigravity-stop", "invocationNum": 0}).to_string();
     let (frame, through) = append_frame(&env, frame);
     let (mut drainer, mut release) = paused_drainer(&env, "RIMZ_TEST_HOOK_DRAIN_AFTER_APPLY");
     let mut request = drainer_connection(&store, Some(&mut drainer));
@@ -1119,8 +1120,9 @@ fn late_request_claims_a_cached_reply_once() {
     env.record(&env.project_root);
     let store = env.store();
     let mut frame = stop_frame(&env);
-    frame.source = AgentKind::new_unchecked("cursor");
-    frame.event = Some("sessionStart".into());
+    frame.source = AgentKind::new_unchecked("antigravity");
+    frame.event = Some("PreInvocation".into());
+    frame.payload = json!({"conversationId": "antigravity-late", "invocationNum": 0}).to_string();
     let (frame, through) = append_frame(&env, frame);
     let mut drainer = drain_command(&env).spawn().unwrap();
     let _lease = drainer_connection(&store, Some(&mut drainer));
@@ -2159,34 +2161,6 @@ fn crash_redo_records_the_keyed_native_answer() {
 }
 
 #[test]
-fn crash_redo_merges_a_keyed_locally_priced_cursor_turn() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    rimz::agents::pricing::testkit::seed_cache(
-        &env.runtime_paths(),
-        r#"{"gpt-5.4":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000005,"cache_read_input_token_cost":0.0000002,"cache_creation_input_token_cost":0.0,"provider_specific_entry":{"fast":1.0}}}"#,
-    );
-    let mut frame = stop_frame(&env);
-    frame.source = AgentKind::new_unchecked("cursor");
-    frame.event = Some("stop".into());
-    frame.payload = json!({"conversation_id": "priced-replay", "generation_id": "gen-replay", "status": "completed", "model_id": "gpt-5.4", "input_tokens": 1000, "output_tokens": 100}).to_string();
-    append_frame(&env, frame);
-    kill_apply_after_locked_phase(&env);
-    once(&env);
-    let record = rimz::store::agent_context::read_one(
-        env.store().runtime_paths(),
-        "cursor",
-        "priced-replay",
-    );
-    assert!(
-        record
-            .as_ref()
-            .is_some_and(|record| record.context.cost.is_some()),
-        "replay must finish the cost merge keyed by generation id: {record:?}"
-    );
-}
-
-#[test]
 fn crash_redo_arms_the_registered_teams_subscription() {
     let env = Env::new();
     env.record(&env.project_root);
@@ -2416,40 +2390,6 @@ fn crash_redo_closes_the_working_span_at_the_ingress_time() {
     assert!(!records[0].active, "replay must close the working span");
     assert_eq!(records[0].last_progress, stop.ts);
     assert_eq!(records[0].credited_ms, 10_000);
-}
-
-#[test]
-fn crash_redo_does_not_repeat_an_envelopeless_cursor_transcript_entry() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    let mut frame = stop_frame(&env);
-    frame.source = AgentKind::new_unchecked("cursor");
-    frame.event = Some("afterAgentResponse".into());
-    frame.payload =
-        json!({"conversation_id": "cursor-reply", "text": "answer only once"}).to_string();
-    let (frame, _) = append_frame(&env, frame);
-    let (mut drainer, release) = paused_drainer(&env, "RIMZ_TEST_HOOK_DRAIN_AFTER_APPLY");
-    let before = rimz::transcript::read_all(env.store().paths()).unwrap();
-    assert_eq!(before.len(), 1);
-    drainer.kill().unwrap();
-    drainer.wait().unwrap();
-    drop(release);
-    once(&env);
-    let after = rimz::transcript::read_all(env.store().paths()).unwrap();
-    assert_eq!(
-        after.len(),
-        before.len(),
-        "redo must recognize a frame with no lifecycle observation"
-    );
-    assert_eq!(
-        serde_json::to_value(&after[0]).unwrap()["ingress"],
-        json!(frame.event_id),
-        "the assistant entry must carry its durable ingress key"
-    );
-    assert!(
-        derived(&env, &frame.event_id).is_empty(),
-        "a transcript-only frame must not append a marker event"
-    );
 }
 
 #[test]
@@ -2761,11 +2701,14 @@ fn drained_log_is_truncated_and_cursor_reset() {
         0o600
     );
     let mut reply_frame = stop_frame(&env);
-    reply_frame.source = AgentKind::new_unchecked("cursor");
-    reply_frame.event = Some("sessionStart".into());
-    reply_frame.payload =
-        json!({"conversation_id": "cursor-session", "workspace_roots": [&env.project_root]})
-            .to_string();
+    reply_frame.source = AgentKind::new_unchecked("antigravity");
+    reply_frame.event = Some("PreInvocation".into());
+    reply_frame.payload = json!({
+        "conversationId": "antigravity-session",
+        "workspacePaths": [&env.project_root],
+        "invocationNum": 0,
+    })
+    .to_string();
     let (reply_frame, through) = append_frame(&env, reply_frame);
     let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
     stream
@@ -3544,11 +3487,6 @@ fn post_tool_use_rung_is_answered_without_the_drainer() {
 }
 
 #[test]
-fn cursor_hook_prints_its_payload_reply_without_the_drainer() {
-    payload_reply_without_drainer("cursor", "sessionStart", json!({}));
-}
-
-#[test]
 fn leased_drainer_does_not_retain_unrequested_replies() {
     let env = Env::new();
     env.record(&env.project_root);
@@ -3563,9 +3501,10 @@ fn leased_drainer_does_not_retain_unrequested_replies() {
     });
     for _ in 0..3 {
         let mut frame = stop_frame(&env);
-        frame.source = AgentKind::new_unchecked("cursor");
-        frame.event = Some("sessionStart".into());
-        frame.payload = json!({"session_id": "unrequested-reply"}).to_string();
+        frame.source = AgentKind::new_unchecked("antigravity");
+        frame.event = Some("PreInvocation".into());
+        frame.payload =
+            json!({"conversationId": "unrequested-reply", "invocationNum": 0}).to_string();
         let (frame, end) = append_frame(&env, frame);
         rimz::harness::hook_drain::drain_through(&store, end, None, Duration::from_secs(30))
             .unwrap();
@@ -3793,13 +3732,17 @@ fn failed_inline_drain_keeps_the_durable_hook_successful() {
     env.record(&env.project_root);
     let store = env.store();
     let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-    let mut command = env.hook_command("cursor");
+    let mut command = env.hook_command("claude");
     command.env("RIMZ_BIN", env.project_root.join("missing-rimz"));
     let output = env
         .spawn_payload(
             command,
-            &json!({"hook_event_name": "sessionStart", "conversation_id": "durable-hook"})
-                .to_string(),
+            &json!({
+                "hook_event_name": "SessionStart",
+                "session_id": "durable-hook",
+                "cwd": env.project_root,
+            })
+            .to_string(),
         )
         .wait_with_output()
         .unwrap();
@@ -3807,7 +3750,7 @@ fn failed_inline_drain_keeps_the_durable_hook_successful() {
         output.status.success(),
         "a drainer error after append must not fail the hook: {output:?}"
     );
-    insta::assert_snapshot!(String::from_utf8(output.stdout).unwrap(), @"{}\n");
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("inline drain failed"),
         "{:?}",
@@ -3845,14 +3788,14 @@ fn feed_queues_the_received_bytes_but_unread_tool_output() {
     .to_string();
     // Spacing and key order a re-serialization would change.
     let stop = r#"{ "session_id": "trim-session", "hook_event_name": "Stop", "tool_response": {"b": 1, "a": 2} }"#;
-    let cursor = r#"{ "hook_event_name": "postToolUse", "conversation_id": "trim-cursor", "tool_name": "Read", "tool_response": {"b": 1, "a": 2} }"#;
+    let qwen = r#"{ "hook_event_name": "PostToolUse", "session_id": "trim-qwen", "tool_name": "Read", "tool_response": {"b": 1, "a": 2} }"#;
     assert_eq!(
         feed("claude", &read),
         "",
         "the reply the full payload gives"
     );
     feed("claude", stop);
-    feed("cursor", cursor);
+    feed("qwen", qwen);
     drop(lifetime);
     let (frames, _) = ingress::read_from_offset(store.paths(), 0).unwrap();
     let payloads: Vec<_> = frames
@@ -3863,7 +3806,7 @@ fn feed_queues_the_received_bytes_but_unread_tool_output() {
     trimmed["tool_response"] = json!({});
     assert_eq!(payloads.len(), 3, "{payloads:?}");
     assert_eq!(serde_json::from_str::<Value>(payloads[0]).unwrap(), trimmed);
-    assert_eq!(payloads[1..], [stop, cursor]);
+    assert_eq!(payloads[1..], [stop, qwen]);
 }
 
 #[test]
@@ -4633,11 +4576,12 @@ fn signal(pid: u32, signal: nix::sys::signal::Signal) {
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), signal).unwrap();
 }
 
-/// A Cursor `sessionStart` frame of the Stop frames' environment, whose apply replies `{}`.
-fn append_cursor_start(env: &Env) -> (HookIngress, u64) {
+/// An Antigravity `PreInvocation` frame of the Stop frames' environment, whose apply replies `{}`.
+fn append_antigravity_pre_invocation(env: &Env) -> (HookIngress, u64) {
     let mut frame = stop_frame(env);
-    frame.source = AgentKind::new_unchecked("cursor");
-    frame.event = Some("sessionStart".into());
+    frame.source = AgentKind::new_unchecked("antigravity");
+    frame.event = Some("PreInvocation".into());
+    frame.payload = json!({"conversationId": "antigravity-start", "invocationNum": 0}).to_string();
     append_frame(env, frame)
 }
 
@@ -4677,7 +4621,7 @@ fn a_run_child_killed_between_frames_costs_no_frame() {
     env.record(&env.project_root);
     let store = env.store();
     let first = append_stop(&env).0;
-    let (replying, through) = append_cursor_start(&env);
+    let (replying, through) = append_antigravity_pre_invocation(&env);
     let last = append_stop(&env).0;
     let (mut drainer, listener) = barrier_drainer(&env, "RIMZ_TEST_HOOK_DRAIN_AFTER_APPLY", &[]);
     let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "first frame");
@@ -4705,7 +4649,7 @@ fn a_run_child_killed_after_its_append_is_replayed_once() {
     env.record(&env.project_root);
     let store = env.store();
     let first = append_stop(&env).0;
-    let (replying, through) = append_cursor_start(&env);
+    let (replying, through) = append_antigravity_pre_invocation(&env);
     let last = append_stop(&env).0;
     let (mut drainer, listener) =
         barrier_drainer(&env, "RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY", &[]);

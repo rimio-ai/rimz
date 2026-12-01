@@ -72,7 +72,7 @@ pub fn cache_rewarm_cost_usd(
 
 /// The token counts one priced request consumed. Providers fill the fields
 /// their wire exposes and leave the rest at zero. `cache_write_1h` carries
-/// Claude's cache tier; `fast` carries Claude, Codex, and Cursor priority turns.
+/// Claude's cache tier; `fast` carries Claude and Codex priority turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TokenSplit {
     /// Fresh (uncached) input tokens.

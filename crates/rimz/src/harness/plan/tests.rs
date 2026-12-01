@@ -512,10 +512,10 @@ fn fast_override_renders_strips_stamps_and_skips_where_unsupported() {
     assert!(warnings.is_empty(), "{warnings:?}");
 
     // Off stays quiet where no saved fast mode exists; on skips with the alternative.
-    let mut layout = LayoutSpec::single(preset_cell("cursor", &[], None, None));
+    let mut layout = LayoutSpec::single(preset_cell("kimi", &[], None, None));
     let warnings = finalize(&mut layout, &off, &[]).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    let mut layout = LayoutSpec::single(preset_cell("cursor", &[], None, None));
+    let mut layout = LayoutSpec::single(preset_cell("kimi", &[], None, None));
     let warnings = finalize(&mut layout, &on, &[]).expect("unsupported fast still launches");
     let cell = layout.agent_cells().next().unwrap();
     assert_eq!(cell.launch.fast, None);
@@ -524,11 +524,11 @@ fn fast_override_renders_strips_stamps_and_skips_where_unsupported() {
     assert_eq!(warnings.len(), 1);
     let warning = warnings[0].to_string();
     assert!(
-        warning.contains("cursor") && warning.contains("fast"),
+        warning.contains("kimi") && warning.contains("fast"),
         "{warning}"
     );
     assert!(
-        warning.contains("launching without") && warning.contains("fast model id"),
+        warning.contains("launching without") && warning.contains("kimi-for-coding-highspeed"),
         "{warning}"
     );
 
@@ -592,7 +592,7 @@ fn unsupported_effort_override_warns_and_leaves_no_launch_stamp() {
         effort: Some("high".into()),
         ..Default::default()
     };
-    for kind in ["amp", "kimi", "cursor", "droid", "qwen", "minimax"] {
+    for kind in ["amp", "kimi", "droid", "qwen", "minimax"] {
         let mut layout = LayoutSpec::single(preset_cell(kind, &[], None, None));
         let warnings = finalize(&mut layout, &preset, &[]).expect("unsupported effort launches");
         assert_eq!(
@@ -655,7 +655,7 @@ fn unsupported_profile_effort_warns_and_leaves_no_launch_stamp() {
     let mut machine = MachineConfig::default();
     machine.agents.profiles.0.insert(
         "worker".into(),
-        configured_profile("cursor", None, None, Some("high"), None, None),
+        configured_profile("kimi", None, None, Some("high"), None, None),
     );
     let launch = effective_launch(&machine, dir.path());
     let mut resolved = resolve_launch(&launch, &machine.agents.commands, Some("worker"), None)
@@ -663,7 +663,7 @@ fn unsupported_profile_effort_warns_and_leaves_no_launch_stamp() {
     let warnings = finalize(&mut resolved.layout, &Default::default(), &[]).unwrap();
     assert_eq!(
         warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        ["warning: `worker` effort high is unsupported on cursor; launching without it"]
+        ["warning: `worker` effort high is unsupported on kimi; launching without it"]
     );
     let cell = resolved.layout.agent_cells().next().unwrap();
     assert_eq!(cell.launch.effort, None);
@@ -783,12 +783,6 @@ fn carried_tools_warn_for_loss_and_skip_only_where_unsupported() {
             vec![crate::harness::spec::CellNotice::DroppedTools {
                 tools: vec!["WebSearch".into()],
             }],
-        ),
-        (
-            vec!["Read"],
-            "cursor",
-            vec![],
-            vec![crate::harness::spec::CellNotice::ToolsNotApplied],
         ),
         (
             vec!["Read"],
@@ -1097,13 +1091,13 @@ fn launch_preset_validation_matches_provider_support() {
         ..Default::default()
     };
     assert!(validate_launch_preset("claude", &on).is_ok());
-    assert!(validate_launch_preset("cursor", &off).is_ok());
-    assert!(validate_launch_preset("cursor", &on).is_ok());
-    let warnings = validate_launch_preset("cursor", &effort)
+    assert!(validate_launch_preset("kimi", &off).is_ok());
+    assert!(validate_launch_preset("kimi", &on).is_ok());
+    let warnings = validate_launch_preset("kimi", &effort)
         .expect("unsupported effort is skipped with a warning");
     assert_eq!(
         warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        ["warning: `cursor` effort high is unsupported on cursor; launching without it"]
+        ["warning: `kimi` effort high is unsupported on kimi; launching without it"]
     );
     assert!(matches!(
         &warnings[..],

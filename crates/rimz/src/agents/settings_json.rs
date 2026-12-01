@@ -196,12 +196,12 @@ mod transaction_tests {
     fn second_write_failure_restores_first_file_exactly() {
         let dir = tempfile::tempdir().unwrap();
         let first_path = dir.path().join("hooks.json");
-        let second_path = dir.path().join("cli-config.json");
+        let second_path = dir.path().join("settings.json");
         let original = b"{  \"user\": true }\n";
         std::fs::write(&first_path, original).unwrap();
         let mut writes = 0;
         let error = commit_pair_with(
-            "cursor",
+            "antigravity",
             PendingWrite {
                 path: &first_path,
                 candidate: Some(b"first candidate"),
@@ -234,14 +234,14 @@ mod transaction_tests {
     fn uninstall_second_write_failure_restores_both_files_exactly() {
         let dir = tempfile::tempdir().unwrap();
         let first_path = dir.path().join("hooks.json");
-        let second_path = dir.path().join("cli-config.json");
+        let second_path = dir.path().join("settings.json");
         let first_original = b"{  \"hooks\": {\"user\": []} }\n";
         let second_original = b"{\n  \"statusLine\": \"user status\"\n}\n";
         std::fs::write(&first_path, first_original).unwrap();
         std::fs::write(&second_path, second_original).unwrap();
         let mut writes = 0;
         let error = commit_pair_with(
-            "cursor",
+            "antigravity",
             PendingWrite {
                 path: &first_path,
                 candidate: Some(b"uninstalled hooks"),
@@ -292,12 +292,12 @@ mod transaction_tests {
             first_target.as_path()
         };
         let second_target = dir.path().join("second-target.json");
-        let second_link = dir.path().join("cli-config.json");
+        let second_link = dir.path().join("settings.json");
         symlink(&second_target, &second_link).unwrap();
 
         let mut writes = 0;
         let error = commit_pair_with(
-            "cursor",
+            "antigravity",
             PendingWrite::required(&first_link, "first candidate"),
             PendingWrite::required(&second_link, "second candidate"),
             first_original,

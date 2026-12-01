@@ -428,24 +428,24 @@ fn fixed_epoch() -> Timestamp {
     Timestamp::from_second(1_750_000_000).expect("fixed timestamp")
 }
 
-fn cursor_durable_root(
+fn kiro_durable_root(
     pane: &crate::pane::PaneRef,
     session_id: &str,
     now: Timestamp,
     stall: u64,
 ) -> AgentState {
     let last_hook = now - Duration::from_secs(stall + 120);
-    let mut durable = agent("cursor", session_id, last_hook);
+    let mut durable = agent("kiro", session_id, last_hook);
     durable.pane = Some(pane.clone());
     durable.worktree_path = Some("/repo/main".to_owned());
     durable.turn_started_at = Some(last_hook);
     durable.last_activity = last_hook;
     durable.last_seen = last_hook;
-    durable.transcript_path = Some(format!("/cursor/public/{session_id}.jsonl"));
+    durable.transcript_path = Some(format!("/kiro/public/{session_id}.jsonl"));
     durable
 }
 
-fn cursor_observation(
+fn kiro_observation(
     session_id: &str,
     now: Timestamp,
     stall: u64,
@@ -455,10 +455,10 @@ fn cursor_observation(
     let wait_at = now - Duration::from_secs(stall + 100);
     LocalSessionObservation {
         login: None,
-        kind: AgentKind::new_unchecked("cursor"),
+        kind: AgentKind::new_unchecked("kiro"),
         session_id: AgentSessionId::from(session_id),
         workspace: PathBuf::from("/repo/main"),
-        transcript_path: PathBuf::from(format!("/cursor/public/{session_id}.jsonl")),
+        transcript_path: PathBuf::from(format!("/kiro/public/{session_id}.jsonl")),
         created_at,
         fresh_binding_at: None,
         first_event_at: Some(created_at),
@@ -496,39 +496,38 @@ fn agent_by_id<'a>(snapshot: &'a SidebarSnapshot, id: &str) -> &'a AgentState {
 }
 
 #[test]
-fn cursor_wait_answered_past_stall_window_restarts_silence_clock_from_producer_pass() {
+fn kiro_wait_answered_past_stall_window_restarts_silence_clock_from_producer_pass() {
     let stall = default_stall_secs();
     let at_wait = fixed_epoch();
     let at_answer = at_wait + Duration::from_secs(5);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-session", at_wait, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-session", at_wait, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
-    let wait_obs = cursor_observation("cursor-session", at_wait, stall, AgentStatus::Waiting);
+    let wait_obs = kiro_observation("kiro-session", at_wait, stall, AgentStatus::Waiting);
     let wait_at = wait_obs.last_activity;
     let waiting = rig.pass(vec![durable.clone()], vec![wait_obs], at_wait);
     assert_eq!(
-        row_by_id(&waiting, "cursor-session").status(),
+        row_by_id(&waiting, "kiro-session").status(),
         Some(AgentStatus::Waiting),
         "the open AskQuestion holds the row"
     );
-    let open_sidecar =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-session")
-            .expect("open wait writes wait_observed_at sidecar for live row");
+    let open_sidecar = crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-session")
+        .expect("open wait writes wait_observed_at sidecar for live row");
     assert_eq!(open_sidecar.context.wait_observed_at, Some(wait_at));
     assert_eq!(open_sidecar.context.wait_released_at, None);
 
-    // Once answered, Cursor emits no observation and no hook fires immediately.
+    // Once the Waiting observation disappears and no hook fires immediately.
     let answered = rig.pass(vec![durable.clone()], Vec::new(), at_answer);
     assert_eq!(
         (
-            row_by_id(&answered, "cursor-session").status(),
-            agent_by_id(&answered, "cursor-session").effective_status(answered.now),
+            row_by_id(&answered, "kiro-session").status(),
+            agent_by_id(&answered, "kiro-session").effective_status(answered.now),
         ),
         (Some(AgentStatus::Running), AgentStatus::Running),
         "(row, rollup) right after the answer, no hook since"
     );
-    let sidecar = crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-session")
+    let sidecar = crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-session")
         .expect("ended wait writes wait_released_at sidecar");
     assert_eq!(sidecar.context.wait_observed_at, None);
     assert_eq!(sidecar.context.wait_released_at, Some(at_answer));
@@ -541,7 +540,7 @@ fn cursor_wait_answered_past_stall_window_restarts_silence_clock_from_producer_p
         at_answer + Duration::from_secs(stall - 1),
     );
     assert_eq!(
-        row_by_id(&before_window, "cursor-session").status(),
+        row_by_id(&before_window, "kiro-session").status(),
         Some(AgentStatus::Running),
         "silence stays under the window until stall seconds after the release pass"
     );
@@ -552,7 +551,7 @@ fn cursor_wait_answered_past_stall_window_restarts_silence_clock_from_producer_p
         at_answer + Duration::from_secs(stall),
     );
     assert_eq!(
-        row_by_id(&at_window, "cursor-session").status(),
+        row_by_id(&at_window, "kiro-session").status(),
         Some(AgentStatus::Failed),
         "silence stalls again once a full stall window passes after the release"
     );
@@ -564,34 +563,27 @@ fn producer_pass_reads_updated_sidecar_through_parse_cache_when_wait_ends() {
     let at_wait = fixed_epoch();
     let at_answer = at_wait + Duration::from_secs(5);
     let pre_wait = at_wait - Duration::from_secs(stall + 100);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-cached", at_wait, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-cached", at_wait, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
     let existing = AgentContext {
         model_id: Some("claude-4".to_owned()),
-        ..AgentContext::new("cursor", pre_wait)
+        ..AgentContext::new("kiro", pre_wait)
     };
-    crate::store::agent_context::write(
-        &rig.runtime,
-        "cursor",
-        "cursor-cached",
-        &existing,
-        None,
-        false,
-    )
-    .unwrap();
-    let wait_obs = cursor_observation("cursor-cached", at_wait, stall, AgentStatus::Waiting);
+    crate::store::agent_context::write(&rig.runtime, "kiro", "kiro-cached", &existing, None, false)
+        .unwrap();
+    let wait_obs = kiro_observation("kiro-cached", at_wait, stall, AgentStatus::Waiting);
     let wait_at = wait_obs.last_activity;
 
     // Pass 1 records wait_observed_at while preserving existing fields and warms
     // the thread-local sidecar parse cache with the open-wait record.
     let waiting = rig.pass(vec![durable.clone()], vec![wait_obs], at_wait);
     assert_eq!(
-        row_by_id(&waiting, "cursor-cached").status(),
+        row_by_id(&waiting, "kiro-cached").status(),
         Some(AgentStatus::Waiting)
     );
-    let during = agent_by_id(&waiting, "cursor-cached")
+    let during = agent_by_id(&waiting, "kiro-cached")
         .context
         .as_ref()
         .expect("context attached during open wait");
@@ -604,11 +596,11 @@ fn producer_pass_reads_updated_sidecar_through_parse_cache_when_wait_ends() {
     // inode/stamp so the parse cache misses and the same pass reads the release.
     let answered = rig.pass(vec![durable], Vec::new(), at_answer);
     assert_eq!(
-        row_by_id(&answered, "cursor-cached").status(),
+        row_by_id(&answered, "kiro-cached").status(),
         Some(AgentStatus::Running),
         "same-pass fold must read the release stamp past the sidecar parse cache"
     );
-    let attached = agent_by_id(&answered, "cursor-cached")
+    let attached = agent_by_id(&answered, "kiro-cached")
         .context
         .as_ref()
         .expect("context attached");
@@ -623,8 +615,8 @@ fn ended_wait_sidecar_lands_before_published_projection_drops_observation() {
     let stall = default_stall_secs();
     let at_wait = fixed_epoch();
     let at_answer = at_wait + Duration::from_secs(5);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-ordered", at_wait, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-ordered", at_wait, stall);
 
     // Ordering proof: observe the sidecar synchronously from inside the failing
     // `publish_if_changed` call via its existing `tracing::debug!` event, so
@@ -647,8 +639,8 @@ fn ended_wait_sidecar_lands_before_published_projection_drops_observation() {
                     {
                         let release = crate::store::agent_context::read_one(
                             &self.runtime,
-                            "cursor",
-                            "cursor-ordered",
+                            "kiro",
+                            "kiro-ordered",
                         )
                         .and_then(|record| record.context.wait_released_at);
                         self.seen.lock().unwrap().push(release);
@@ -661,8 +653,8 @@ fn ended_wait_sidecar_lands_before_published_projection_drops_observation() {
     let mut blocked_rig = ProducerWaitRig::new(vec![pane.clone()]);
     blocked_rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-ordered",
+        vec![kiro_observation(
+            "kiro-ordered",
             at_wait,
             stall,
             AgentStatus::Waiting,
@@ -689,8 +681,8 @@ fn ended_wait_sidecar_lands_before_published_projection_drops_observation() {
     let mut rig = ProducerWaitRig::new(vec![pane.clone()]);
     rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-ordered",
+        vec![kiro_observation(
+            "kiro-ordered",
             at_wait,
             stall,
             AgentStatus::Waiting,
@@ -717,26 +709,26 @@ fn ended_wait_sidecar_lands_before_published_projection_drops_observation() {
     let consumer =
         crate::sidebar::enrich::project_local(consumer_ws, Some(&rig.retained.frame), None);
     assert_eq!(
-        row_by_id(&consumer, "cursor-ordered").status(),
+        row_by_id(&consumer, "kiro-ordered").status(),
         Some(AgentStatus::Running),
         "passive consumer reading the published projection must see the release stamp"
     );
 }
 
 #[test]
-fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_clock() {
+fn launched_kiro_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_clock() {
     let stall = default_stall_secs();
     let stall_u32 = u32::try_from(stall).unwrap();
     let at_wait = fixed_epoch();
     let at_answer = at_wait + Duration::from_secs(5);
     let parent_pane = test_support::pane("1", Some("claude"), Some("/repo/main"));
-    let child_pane = test_support::pane("2", Some("cursor-agent"), Some("/repo/main"));
+    let child_pane = test_support::pane("2", Some("kiro-cli"), Some("/repo/main"));
     let mut parent = agent("claude", "parent-session", at_wait);
     parent.status = AgentStatus::Idle;
     parent.pane = Some(parent_pane.clone());
     parent.worktree_path = Some("/repo/main".to_owned());
 
-    let mut child = cursor_durable_root(&child_pane, "cursor-child", at_wait, stall);
+    let mut child = kiro_durable_root(&child_pane, "kiro-child", at_wait, stall);
     child.name = Some("calm-lark".to_owned());
     child.parent_agent_id = Some(parent.agent_id.clone());
     child.parent_agent_kind = Some(parent.kind.clone());
@@ -756,7 +748,7 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
     run.agent_id = Some(child.agent_id.clone());
     run.agent_name = Some("calm-lark".to_owned());
 
-    let wait_obs = cursor_observation("cursor-child", at_wait, stall, AgentStatus::Waiting);
+    let wait_obs = kiro_observation("kiro-child", at_wait, stall, AgentStatus::Waiting);
     let wait_at = wait_obs.last_activity;
 
     // Pass 1: while the child's AskQuestion is open, the sidebar parent card,
@@ -769,7 +761,7 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
     let nested_during = parent_during
         .sub_agents
         .iter()
-        .find(|entry| entry.id == "cursor-child")
+        .find(|entry| entry.id == "kiro-child")
         .expect("launched child nested under parent");
     let spawner_stall = unnoticed_stall(
         &run,
@@ -807,11 +799,11 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
         (
             AgentStatus::Waiting,
             false,
-            Some("cursor-child"),
+            Some("kiro-child"),
             false,
             false,
         ),
-        "open Cursor child wait must read waiting without stalling in sidebar, parent rollup, spawner, and helper"
+        "open Kiro child wait must read waiting without stalling in sidebar, parent rollup, spawner, and helper"
     );
     assert_eq!(parent_during.status, AgentStatus::Waiting);
     assert_eq!(
@@ -823,7 +815,7 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
     // the observation list by `(kind, session_id)`, the sidecar is stamped anyway.
     let after_answer = rig.pass(vec![parent.clone(), child.clone()], Vec::new(), at_answer);
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-child")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-child")
             .and_then(|record| record.context.wait_released_at),
         Some(at_answer),
         "ended wait on an unbound child observation still stamps the child sidecar"
@@ -865,7 +857,7 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
     let nested = parent_row
         .sub_agents
         .iter()
-        .find(|entry| entry.id == "cursor-child")
+        .find(|entry| entry.id == "kiro-child")
         .expect("launched child nested under parent");
     assert_eq!(nested.status, AgentStatus::Running);
     assert!(!nested.stalled);
@@ -914,7 +906,7 @@ fn launched_cursor_child_open_wait_reads_waiting_and_ended_wait_restarts_stall_c
 }
 
 #[test]
-fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
+fn launched_kiro_child_wait_rediscovered_after_missed_probe_reads_waiting() {
     let stall = default_stall_secs();
     let stall_u32 = u32::try_from(stall).unwrap();
     let t1 = fixed_epoch();
@@ -922,13 +914,13 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
     let t3 = t2 + Duration::from_secs(5);
     let after_false_release_window = t2 + Duration::from_secs(stall + 60);
     let parent_pane = test_support::pane("1", Some("claude"), Some("/repo/main"));
-    let child_pane = test_support::pane("2", Some("cursor-agent"), Some("/repo/main"));
+    let child_pane = test_support::pane("2", Some("kiro-cli"), Some("/repo/main"));
     let mut parent = agent("claude", "parent-session", t1);
     parent.status = AgentStatus::Idle;
     parent.pane = Some(parent_pane.clone());
     parent.worktree_path = Some("/repo/main".to_owned());
 
-    let mut child = cursor_durable_root(&child_pane, "cursor-child", t1, stall);
+    let mut child = kiro_durable_root(&child_pane, "kiro-child", t1, stall);
     child.name = Some("calm-lark".to_owned());
     child.parent_agent_id = Some(parent.agent_id.clone());
     child.parent_agent_kind = Some(parent.kind.clone());
@@ -948,7 +940,7 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
     run.agent_id = Some(child.agent_id.clone());
     run.agent_name = Some("calm-lark".to_owned());
 
-    let wait_obs = cursor_observation("cursor-child", t1, stall, AgentStatus::Waiting);
+    let wait_obs = kiro_observation("kiro-child", t1, stall, AgentStatus::Waiting);
     let wait_at = wait_obs.last_activity;
 
     // Pass 1: open wait observed at `wait_at`.
@@ -966,7 +958,7 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
         .expect("parent card")
         .sub_agents
         .iter()
-        .find(|entry| entry.id == "cursor-child")
+        .find(|entry| entry.id == "kiro-child")
         .expect("launched child nested under parent");
     assert_eq!(
         (nested_miss.status, nested_miss.stalled),
@@ -996,7 +988,7 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
     let nested_rediscovered = parent_rediscovered
         .sub_agents
         .iter()
-        .find(|entry| entry.id == "cursor-child")
+        .find(|entry| entry.id == "kiro-child")
         .expect("launched child nested under parent");
     let spawner_stall = unnoticed_stall(
         &run,
@@ -1034,11 +1026,11 @@ fn launched_cursor_child_wait_rediscovered_after_missed_probe_reads_waiting() {
         (
             AgentStatus::Waiting,
             false,
-            Some("cursor-child"),
+            Some("kiro-child"),
             false,
             false,
         ),
-        "rediscovered Cursor child wait after a missed probe must read waiting without stalling in sidebar, parent rollup, spawner, and helper"
+        "rediscovered Kiro child wait after a missed probe must read waiting without stalling in sidebar, parent rollup, spawner, and helper"
     );
     assert_eq!(parent_rediscovered.status, AgentStatus::Waiting);
     assert_eq!(
@@ -1056,18 +1048,18 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
     let t0 = fixed_epoch();
     let t1 = t0 + Duration::from_secs(5);
     let t2 = t1 + Duration::from_secs(5);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let waiting_agent = cursor_durable_root(&pane, "waiting-sess", t0, stall);
-    let running_agent = cursor_durable_root(&pane, "running-sess", t0, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let waiting_agent = kiro_durable_root(&pane, "waiting-sess", t0, stall);
+    let running_agent = kiro_durable_root(&pane, "running-sess", t0, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
-    let pre = AgentContext::new("cursor", t0 - Duration::from_secs(10));
-    crate::store::agent_context::write(&rig.runtime, "cursor", "waiting-sess", &pre, None, false)
+    let pre = AgentContext::new("kiro", t0 - Duration::from_secs(10));
+    crate::store::agent_context::write(&rig.runtime, "kiro", "waiting-sess", &pre, None, false)
         .unwrap();
-    crate::store::agent_context::write(&rig.runtime, "cursor", "running-sess", &pre, None, false)
+    crate::store::agent_context::write(&rig.runtime, "kiro", "running-sess", &pre, None, false)
         .unwrap();
-    let wait_path = crate::store::agent_context::path_for(&rig.runtime, "cursor", "waiting-sess");
-    let run_path = crate::store::agent_context::path_for(&rig.runtime, "cursor", "running-sess");
+    let wait_path = crate::store::agent_context::path_for(&rig.runtime, "kiro", "waiting-sess");
+    let run_path = crate::store::agent_context::path_for(&rig.runtime, "kiro", "running-sess");
     let run_stamp = FileStamp::from_metadata(&std::fs::metadata(&run_path).unwrap());
     let wait_bytes = std::fs::read(&wait_path).unwrap();
     let run_bytes = std::fs::read(&run_path).unwrap();
@@ -1076,19 +1068,19 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
     // rowless session (`no-sidecar-wait`). Only `waiting-sess` (live row + Waiting)
     // writes `wait_observed_at`; `running-sess` and rowless `no-sidecar-wait` stay
     // untouched.
-    let waiting_obs = cursor_observation("waiting-sess", t0, stall, AgentStatus::Waiting);
+    let waiting_obs = kiro_observation("waiting-sess", t0, stall, AgentStatus::Waiting);
     let waiting_at = waiting_obs.last_activity;
     rig.pass(
         vec![waiting_agent.clone(), running_agent.clone()],
         vec![
             waiting_obs.clone(),
-            cursor_observation("no-sidecar-wait", t0, stall, AgentStatus::Waiting),
-            cursor_observation("running-sess", t0, stall, AgentStatus::Running),
+            kiro_observation("no-sidecar-wait", t0, stall, AgentStatus::Waiting),
+            kiro_observation("running-sess", t0, stall, AgentStatus::Running),
         ],
         t0,
     );
     let after_open =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "waiting-sess").unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "waiting-sess").unwrap();
     assert_eq!(after_open.context.wait_observed_at, Some(waiting_at));
     assert_eq!(after_open.context.wait_released_at, None);
     let wait_stamp_after_open = FileStamp::from_metadata(&std::fs::metadata(&wait_path).unwrap());
@@ -1100,7 +1092,7 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
         "first pass must not rewrite existing non-waiting sidecar"
     );
     assert!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait").is_none(),
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "no-sidecar-wait").is_none(),
         "first pass must not create a sidecar for a rowless waiting session"
     );
 
@@ -1110,7 +1102,7 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
         vec![waiting_agent.clone(), running_agent.clone()],
         vec![
             waiting_obs,
-            cursor_observation("no-sidecar-wait", t1, stall, AgentStatus::Waiting),
+            kiro_observation("no-sidecar-wait", t1, stall, AgentStatus::Waiting),
         ],
         t1,
     );
@@ -1127,7 +1119,7 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
     );
     assert_eq!(std::fs::read(&run_path).unwrap(), run_bytes);
     assert!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait").is_none(),
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "no-sidecar-wait").is_none(),
         "a rowless wait that stays open must not create a sidecar"
     );
 
@@ -1136,11 +1128,11 @@ fn pass_without_ended_wait_edge_leaves_sidecar_bytes_untouched() {
     // while the never-waited session stays untouched.
     rig.pass(vec![waiting_agent, running_agent], Vec::new(), t2);
     let released =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "waiting-sess").unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "waiting-sess").unwrap();
     assert_eq!(released.context.wait_observed_at, None);
     assert_eq!(released.context.wait_released_at, Some(t2));
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "no-sidecar-wait")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "no-sidecar-wait")
             .and_then(|record| record.context.wait_released_at),
         Some(t2)
     );
@@ -1156,14 +1148,14 @@ fn wait_transitioning_from_waiting_to_running_observation_records_release() {
     let stall = default_stall_secs();
     let at_wait = fixed_epoch();
     let at_answer = at_wait + Duration::from_secs(5);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-transition", at_wait, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-transition", at_wait, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
     rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-transition",
+        vec![kiro_observation(
+            "kiro-transition",
             at_wait,
             stall,
             AgentStatus::Waiting,
@@ -1173,8 +1165,8 @@ fn wait_transitioning_from_waiting_to_running_observation_records_release() {
     // Observation remains present but is no longer Waiting, with an old last_activity.
     let answered = rig.pass(
         vec![durable],
-        vec![cursor_observation(
-            "cursor-transition",
+        vec![kiro_observation(
+            "kiro-transition",
             at_wait,
             stall,
             AgentStatus::Running,
@@ -1182,12 +1174,12 @@ fn wait_transitioning_from_waiting_to_running_observation_records_release() {
         at_answer,
     );
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-transition")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-transition")
             .and_then(|record| record.context.wait_released_at),
         Some(at_answer)
     );
     assert_eq!(
-        row_by_id(&answered, "cursor-transition").status(),
+        row_by_id(&answered, "kiro-transition").status(),
         Some(AgentStatus::Running)
     );
 }
@@ -1197,14 +1189,14 @@ fn failed_wait_release_sidecar_write_warns_and_does_not_fail_producer_pass() {
     let stall = default_stall_secs();
     let at_wait = fixed_epoch();
     let at_answer = at_wait + Duration::from_secs(5);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-err", at_wait, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-err", at_wait, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
     rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-err",
+        vec![kiro_observation(
+            "kiro-err",
             at_wait,
             stall,
             AgentStatus::Waiting,
@@ -1227,7 +1219,7 @@ fn failed_wait_release_sidecar_write_warns_and_does_not_fail_producer_pass() {
 
     // The pass still completes and publishes the observation-free projection.
     assert!(
-        folded.rows().any(|row| row.id == "cursor-err"),
+        folded.rows().any(|row| row.id == "kiro-err"),
         "failed sidecar write must not drop the pass or row"
     );
     assert!(
@@ -1253,24 +1245,17 @@ fn seeded_waiting_publication_writes_no_sidecar_on_first_pass() {
     let stall = default_stall_secs();
     let at_prior = fixed_epoch();
     let at_restart = at_prior + Duration::from_secs(3600);
-    let pane_a = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let pane_b = test_support::pane("2", Some("cursor-agent"), Some("/repo/main"));
-    let with_sidecar = cursor_durable_root(&pane_a, "seeded-existing", at_restart, stall);
-    let no_sidecar = cursor_durable_root(&pane_b, "seeded-missing", at_restart, stall);
+    let pane_a = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let pane_b = test_support::pane("2", Some("kiro-cli"), Some("/repo/main"));
+    let with_sidecar = kiro_durable_root(&pane_a, "seeded-existing", at_restart, stall);
+    let no_sidecar = kiro_durable_root(&pane_b, "seeded-missing", at_restart, stall);
     let mut rig = ProducerWaitRig::new(vec![pane_a, pane_b]);
 
-    let pre = AgentContext::new("cursor", at_prior);
-    crate::store::agent_context::write(
-        &rig.runtime,
-        "cursor",
-        "seeded-existing",
-        &pre,
-        None,
-        false,
-    )
-    .unwrap();
+    let pre = AgentContext::new("kiro", at_prior);
+    crate::store::agent_context::write(&rig.runtime, "kiro", "seeded-existing", &pre, None, false)
+        .unwrap();
     let existing_path =
-        crate::store::agent_context::path_for(&rig.runtime, "cursor", "seeded-existing");
+        crate::store::agent_context::path_for(&rig.runtime, "kiro", "seeded-existing");
     let before_bytes = std::fs::read(&existing_path).unwrap();
     let before_stamp = FileStamp::from_metadata(&std::fs::metadata(&existing_path).unwrap());
 
@@ -1279,8 +1264,8 @@ fn seeded_waiting_publication_writes_no_sidecar_on_first_pass() {
         wiring: WiredAgentProjection::default(),
         inputs: LocalSessionInputs::from_panes(&rig.panes),
         observations: vec![
-            cursor_observation("seeded-existing", at_prior, stall, AgentStatus::Waiting),
-            cursor_observation("seeded-missing", at_prior, stall, AgentStatus::Waiting),
+            kiro_observation("seeded-existing", at_prior, stall, AgentStatus::Waiting),
+            kiro_observation("seeded-missing", at_prior, stall, AgentStatus::Waiting),
         ],
     };
     rig.seed_published_projection(seeded);
@@ -1297,7 +1282,7 @@ fn seeded_waiting_publication_writes_no_sidecar_on_first_pass() {
         before_stamp
     );
     assert!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "seeded-missing").is_none(),
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "seeded-missing").is_none(),
         "first pass after restart must not create a sidecar from a disk-seeded publication"
     );
 }
@@ -1308,14 +1293,14 @@ fn blocked_publish_stamps_ended_wait_once_without_restamping_later_passes() {
     let at_wait = fixed_epoch();
     let at_answer = at_wait + Duration::from_secs(5);
     let at_later = at_answer + Duration::from_secs(10);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-blocked-after", at_wait, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-blocked-after", at_wait, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
     rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-blocked-after",
+        vec![kiro_observation(
+            "kiro-blocked-after",
             at_wait,
             stall,
             AgentStatus::Waiting,
@@ -1326,11 +1311,11 @@ fn blocked_publish_stamps_ended_wait_once_without_restamping_later_passes() {
 
     rig.pass(vec![durable.clone()], Vec::new(), at_answer);
     let sidecar_path =
-        crate::store::agent_context::path_for(&rig.runtime, "cursor", "cursor-blocked-after");
+        crate::store::agent_context::path_for(&rig.runtime, "kiro", "kiro-blocked-after");
     let after_release_bytes = std::fs::read(&sidecar_path).unwrap();
     let after_release_stamp = FileStamp::from_metadata(&std::fs::metadata(&sidecar_path).unwrap());
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-blocked-after")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-blocked-after")
             .and_then(|record| record.context.wait_released_at),
         Some(at_answer)
     );
@@ -1354,7 +1339,7 @@ fn blocked_publish_stamps_ended_wait_once_without_restamping_later_passes() {
         at_answer + Duration::from_secs(stall),
     );
     assert_eq!(
-        row_by_id(&stalled, "cursor-blocked-after").status(),
+        row_by_id(&stalled, "kiro-blocked-after").status(),
         Some(AgentStatus::Failed)
     );
 }
@@ -1364,15 +1349,15 @@ fn blocked_publish_while_wait_opens_still_stamps_release_when_wait_ends() {
     let stall = default_stall_secs();
     let at_wait = fixed_epoch();
     let at_answer = at_wait + Duration::from_secs(5);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-blocked-open", at_wait, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-blocked-open", at_wait, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
     rig.block_publish();
     let waiting = rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-blocked-open",
+        vec![kiro_observation(
+            "kiro-blocked-open",
             at_wait,
             stall,
             AgentStatus::Waiting,
@@ -1380,19 +1365,19 @@ fn blocked_publish_while_wait_opens_still_stamps_release_when_wait_ends() {
         at_wait,
     );
     assert_eq!(
-        row_by_id(&waiting, "cursor-blocked-open").status(),
+        row_by_id(&waiting, "kiro-blocked-open").status(),
         Some(AgentStatus::Waiting)
     );
 
     let answered = rig.pass(vec![durable], Vec::new(), at_answer);
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-blocked-open")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-blocked-open")
             .and_then(|record| record.context.wait_released_at),
         Some(at_answer),
         "a wait watched while publishing failed must still stamp on answer"
     );
     assert_eq!(
-        row_by_id(&answered, "cursor-blocked-open").status(),
+        row_by_id(&answered, "kiro-blocked-open").status(),
         Some(AgentStatus::Running)
     );
 }
@@ -1405,18 +1390,18 @@ fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
     let t2 = t1 + Duration::from_secs(5);
     let t3 = t2 + Duration::from_secs(5);
     let t4 = t3 + Duration::from_secs(5);
-    let cursor_main = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
+    let kiro_main = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
     let claude_main = test_support::pane("2", Some("claude"), Some("/repo/main"));
-    let cursor_other = test_support::pane("3", Some("cursor-agent"), Some("/repo/other"));
+    let kiro_other = test_support::pane("3", Some("kiro-cli"), Some("/repo/other"));
 
-    let with_sidecar = cursor_durable_root(&cursor_main, "unprobed-existing", t0, stall);
-    let no_sidecar = cursor_durable_root(&cursor_main, "unprobed-missing", t0, stall);
-    let mut rig = ProducerWaitRig::new(vec![cursor_main.clone()]);
+    let with_sidecar = kiro_durable_root(&kiro_main, "unprobed-existing", t0, stall);
+    let no_sidecar = kiro_durable_root(&kiro_main, "unprobed-missing", t0, stall);
+    let mut rig = ProducerWaitRig::new(vec![kiro_main.clone()]);
 
-    let pre = AgentContext::new("cursor", t0 - Duration::from_secs(10));
+    let pre = AgentContext::new("kiro", t0 - Duration::from_secs(10));
     crate::store::agent_context::write(
         &rig.runtime,
-        "cursor",
+        "kiro",
         "unprobed-existing",
         &pre,
         None,
@@ -1424,31 +1409,31 @@ fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
     )
     .unwrap();
     let existing_path =
-        crate::store::agent_context::path_for(&rig.runtime, "cursor", "unprobed-existing");
+        crate::store::agent_context::path_for(&rig.runtime, "kiro", "unprobed-existing");
     let missing_path =
-        crate::store::agent_context::path_for(&rig.runtime, "cursor", "unprobed-missing");
+        crate::store::agent_context::path_for(&rig.runtime, "kiro", "unprobed-missing");
 
-    // Pass 1: `(cursor, /repo/main)` is probed with two open waits for live rows
+    // Pass 1: `(kiro, /repo/main)` is probed with two open waits for live rows
     // (one with an unnormalized workspace path to verify lexical normalization
     // matches). Rule 1 records `wait_observed_at` on both sidecars.
-    let mut existing_obs = cursor_observation("unprobed-existing", t0, stall, AgentStatus::Waiting);
+    let mut existing_obs = kiro_observation("unprobed-existing", t0, stall, AgentStatus::Waiting);
     let wait_at_0 = existing_obs.last_activity;
     existing_obs.workspace = PathBuf::from("/repo/main/.");
     rig.pass(
         vec![with_sidecar.clone(), no_sidecar.clone()],
         vec![
             existing_obs,
-            cursor_observation("unprobed-missing", t0, stall, AgentStatus::Waiting),
+            kiro_observation("unprobed-missing", t0, stall, AgentStatus::Waiting),
         ],
         t0,
     );
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-existing")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "unprobed-existing")
             .and_then(|record| record.context.wait_observed_at),
         Some(wait_at_0)
     );
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-missing")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "unprobed-missing")
             .and_then(|record| record.context.wait_observed_at),
         Some(wait_at_0)
     );
@@ -1459,10 +1444,10 @@ fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
     let after_pass1_missing_stamp =
         FileStamp::from_metadata(&std::fs::metadata(&missing_path).unwrap());
 
-    // Pass 2: `(cursor, /repo/main)` is no longer probed (only another kind in
-    // `/repo/main` and a Cursor pane in `/repo/other` remain). Neither wait is
+    // Pass 2: `(kiro, /repo/main)` is no longer probed (only another kind in
+    // `/repo/main` and a Kiro pane in `/repo/other` remain). Neither wait is
     // stamped or cleared.
-    rig.set_panes(vec![claude_main, cursor_other]);
+    rig.set_panes(vec![claude_main, kiro_other]);
     rig.pass(
         vec![with_sidecar.clone(), no_sidecar.clone()],
         Vec::new(),
@@ -1487,35 +1472,35 @@ fn unprobed_workspace_neither_stamps_nor_carries_watched_waits() {
         after_pass1_missing_stamp
     );
 
-    // Pass 3: `(cursor, /repo/main)` returns to inputs with the waits already gone
+    // Pass 3: `(kiro, /repo/main)` returns to inputs with the waits already gone
     // and the watched-wait memory empty. Rule 4 clears `wait_observed_at` on both
     // without stamping `wait_released_at`.
-    rig.set_panes(vec![cursor_main]);
+    rig.set_panes(vec![kiro_main]);
     rig.pass(
         vec![with_sidecar.clone(), no_sidecar.clone()],
         Vec::new(),
         t2,
     );
     let cleared_existing =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-existing").unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "unprobed-existing").unwrap();
     assert_eq!(cleared_existing.context.wait_observed_at, None);
     assert_eq!(
         cleared_existing.context.wait_released_at, None,
         "waits dropped when their workspace left inputs must not stamp a release when it returns"
     );
     let cleared_missing =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-missing").unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "unprobed-missing").unwrap();
     assert_eq!(cleared_missing.context.wait_observed_at, None);
     assert_eq!(cleared_missing.context.wait_released_at, None);
 
     // Positive control: a fresh wait observed once the workspace is probed again
     // IS stamped when it ends on the next probed pass.
-    let mut fresh_obs = cursor_observation("unprobed-existing", t3, stall, AgentStatus::Waiting);
+    let mut fresh_obs = kiro_observation("unprobed-existing", t3, stall, AgentStatus::Waiting);
     fresh_obs.workspace = PathBuf::from("/repo/sub/../main");
     rig.pass(vec![with_sidecar.clone()], vec![fresh_obs], t3);
     rig.pass(vec![with_sidecar], Vec::new(), t4);
     let released =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "unprobed-existing").unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "unprobed-existing").unwrap();
     assert_eq!(released.context.wait_observed_at, None);
     assert_eq!(released.context.wait_released_at, Some(t4));
 }
@@ -1529,8 +1514,8 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     let t3 = t2 + Duration::from_secs(5);
     let t4 = t3 + Duration::from_secs(5);
     let t5 = t4 + Duration::from_secs(5);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-wake", t0, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-wake", t0, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
     let sock_path = rig._dir.path().join("wake.sock");
@@ -1563,7 +1548,7 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     };
 
     // Pass 1: open wait for live row writes `wait_observed_at` -> one StoreDelta wake.
-    let first_obs = cursor_observation("cursor-wake", t0, stall, AgentStatus::Waiting);
+    let first_obs = kiro_observation("kiro-wake", t0, stall, AgentStatus::Waiting);
     rig.pass(vec![durable.clone()], vec![first_obs.clone()], t0);
     let open_wakes = drain(&listener);
     assert_eq!(
@@ -1613,18 +1598,13 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     let newer = t4 + Duration::from_secs(60);
     let after_newer = newer + Duration::from_secs(5);
     assert!(
-        crate::store::agent_context::record_wait_release(
-            &rig.runtime,
-            "cursor",
-            "cursor-wake",
-            newer
-        )
-        .unwrap()
+        crate::store::agent_context::record_wait_release(&rig.runtime, "kiro", "kiro-wake", newer)
+            .unwrap()
     );
     rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-wake",
+        vec![kiro_observation(
+            "kiro-wake",
             t3,
             stall,
             AgentStatus::Waiting,
@@ -1637,8 +1617,8 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     );
     rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-wake",
+        vec![kiro_observation(
+            "kiro-wake",
             t3,
             stall,
             AgentStatus::Waiting,
@@ -1657,15 +1637,15 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
         "clearing wait_observed_at under an already-newer wait_released_at still writes and wakes"
     );
     let after_clear =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-wake").unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-wake").unwrap();
     assert_eq!(after_clear.context.wait_observed_at, None);
     assert_eq!(after_clear.context.wait_released_at, Some(newer));
 
     // Monotonic no-op (rowless session already has newer wait_released_at and no wait_observed_at).
     rig.pass(
         Vec::new(),
-        vec![cursor_observation(
-            "cursor-wake",
+        vec![kiro_observation(
+            "kiro-wake",
             t3,
             stall,
             AgentStatus::Waiting,
@@ -1684,8 +1664,8 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
     let t6_after_newer = t5_after_newer + Duration::from_secs(5);
     rig.pass(
         vec![durable.clone()],
-        vec![cursor_observation(
-            "cursor-wake",
+        vec![kiro_observation(
+            "kiro-wake",
             t5,
             stall,
             AgentStatus::Waiting,
@@ -1708,8 +1688,8 @@ fn open_wait_skips_write_while_release_postdates_pass_then_records_on_later_pass
     let t0 = fixed_epoch();
     let t1 = t0 + Duration::from_secs(5);
     let t2 = t1 + Duration::from_secs(5);
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-raced-release", t0, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-raced-release", t0, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
     // A release stamped at `t1` (for example a settle-driven clear that landed
@@ -1717,18 +1697,18 @@ fn open_wait_skips_write_while_release_postdates_pass_then_records_on_later_pass
     assert!(
         crate::store::agent_context::record_wait_release(
             &rig.runtime,
-            "cursor",
-            "cursor-raced-release",
+            "kiro",
+            "kiro-raced-release",
             t1,
         )
         .unwrap()
     );
     let sidecar_path =
-        crate::store::agent_context::path_for(&rig.runtime, "cursor", "cursor-raced-release");
+        crate::store::agent_context::path_for(&rig.runtime, "kiro", "kiro-raced-release");
     let before_bytes = std::fs::read(&sidecar_path).unwrap();
     let before_stamp = FileStamp::from_metadata(&std::fs::metadata(&sidecar_path).unwrap());
 
-    let wait_obs = cursor_observation("cursor-raced-release", t0, stall, AgentStatus::Waiting);
+    let wait_obs = kiro_observation("kiro-raced-release", t0, stall, AgentStatus::Waiting);
     let wait_at = wait_obs.last_activity;
 
     // Passes at `t0 < t1` and `t1 == t1` leave `wait_observed_at` unset without
@@ -1736,7 +1716,7 @@ fn open_wait_skips_write_while_release_postdates_pass_then_records_on_later_pass
     for pass_at in [t0, t1] {
         rig.pass(vec![durable.clone()], vec![wait_obs.clone()], pass_at);
         let record =
-            crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-raced-release")
+            crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-raced-release")
                 .unwrap();
         assert_eq!(record.context.wait_observed_at, None);
         assert_eq!(record.context.wait_released_at, Some(t1));
@@ -1751,8 +1731,7 @@ fn open_wait_skips_write_while_release_postdates_pass_then_records_on_later_pass
     // records `wait_observed_at` even though `wait_at < t1`.
     rig.pass(vec![durable], vec![wait_obs], t2);
     let after =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "cursor-raced-release")
-            .unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "kiro-raced-release").unwrap();
     assert_eq!(after.context.wait_observed_at, Some(wait_at));
     assert_eq!(after.context.wait_released_at, Some(t1));
 }
@@ -1763,27 +1742,28 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
     let t0 = fixed_epoch();
     let t1 = t0 + Duration::from_secs(5);
     let t2 = t1 + Duration::from_secs(5);
-    let main_pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let other_pane = test_support::pane("2", Some("cursor-agent"), Some("/repo/other"));
+    let main_pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let other_pane = test_support::pane("2", Some("kiro-cli"), Some("/repo/other"));
 
-    let running_main = cursor_durable_root(&main_pane, "running-main", t0, stall);
-    let mut idle_main = cursor_durable_root(&main_pane, "idle-main", t0, stall);
+    let running_main = kiro_durable_root(&main_pane, "running-main", t0, stall);
+    let mut idle_main = kiro_durable_root(&main_pane, "idle-main", t0, stall);
     idle_main.status = AgentStatus::Idle;
-    let mut ended_main = cursor_durable_root(&main_pane, "ended-main", t0, stall);
+    let mut ended_main = kiro_durable_root(&main_pane, "ended-main", t0, stall);
     ended_main.ended_at = Some(t0);
-    let mut running_other = cursor_durable_root(&other_pane, "running-other", t0, stall);
+    ended_main.registered_at = Some(t0);
+    let mut running_other = kiro_durable_root(&other_pane, "running-other", t0, stall);
     running_other.worktree_path = Some("/repo/other".to_owned());
 
     let mut rig = ProducerWaitRig::new(vec![main_pane.clone()]);
 
     // Rule 1: follows a moved observation `last_activity` on a live row, skips an
     // ended row, and writes nothing on a repeated pass with the same timestamp.
-    let obs_v1 = cursor_observation("running-main", t0, stall, AgentStatus::Waiting);
+    let obs_v1 = kiro_observation("running-main", t0, stall, AgentStatus::Waiting);
     let wait_v1 = obs_v1.last_activity;
     let mut obs_v2 = obs_v1.clone();
     obs_v2.last_activity = wait_v1 + Duration::from_secs(12);
     let wait_v2 = obs_v2.last_activity;
-    let obs_ended = cursor_observation("ended-main", t0, stall, AgentStatus::Waiting);
+    let obs_ended = kiro_observation("ended-main", t0, stall, AgentStatus::Waiting);
 
     rig.pass(
         vec![running_main.clone(), ended_main.clone()],
@@ -1791,18 +1771,18 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
         t0,
     );
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "running-main")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "running-main")
             .and_then(|record| record.context.wait_observed_at),
         Some(wait_v1)
     );
     assert!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "ended-main").is_none(),
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "ended-main").is_none(),
         "ended row must not gain wait_observed_at"
     );
 
     rig.pass(vec![running_main.clone()], vec![obs_v2], t1);
     let updated =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "running-main").unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "running-main").unwrap();
     assert_eq!(updated.context.wait_observed_at, Some(wait_v2));
 
     // Seed stored `wait_observed_at` on `idle-main` and `running-other` to prove
@@ -1811,7 +1791,7 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
     assert!(
         crate::store::agent_context::record_wait_observed(
             &rig.runtime,
-            "cursor",
+            "kiro",
             "idle-main",
             Some(wait_v2),
             t1,
@@ -1821,7 +1801,7 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
     assert!(
         crate::store::agent_context::record_wait_observed(
             &rig.runtime,
-            "cursor",
+            "kiro",
             "running-other",
             Some(wait_v2),
             t1,
@@ -1841,7 +1821,7 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
         t2,
     );
     let cleared =
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "running-main").unwrap();
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "running-main").unwrap();
     assert_eq!(
         (
             cleared.context.wait_observed_at,
@@ -1852,13 +1832,13 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
         "Rule 4 clears stale wait_observed_at on a fresh producer without stamping release"
     );
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "idle-main")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "idle-main")
             .and_then(|record| record.context.wait_observed_at),
         Some(wait_v2),
         "Rule 4 leaves non-Running rows alone"
     );
     assert_eq!(
-        crate::store::agent_context::read_one(&rig.runtime, "cursor", "running-other")
+        crate::store::agent_context::read_one(&rig.runtime, "kiro", "running-other")
             .and_then(|record| record.context.wait_observed_at),
         Some(wait_v2),
         "Rule 4 leaves rows outside probed workspaces alone"
@@ -1869,8 +1849,8 @@ fn producer_wait_reconciliation_rules_cover_updates_fresh_clear_and_non_running_
 fn failed_observed_wait_sidecar_write_logs_debug_without_failing_pass() {
     let stall = default_stall_secs();
     let t0 = fixed_epoch();
-    let pane = test_support::pane("1", Some("cursor-agent"), Some("/repo/main"));
-    let durable = cursor_durable_root(&pane, "cursor-open-err", t0, stall);
+    let pane = test_support::pane("1", Some("kiro-cli"), Some("/repo/main"));
+    let durable = kiro_durable_root(&pane, "kiro-open-err", t0, stall);
     let mut rig = ProducerWaitRig::new(vec![pane]);
 
     std::fs::remove_dir_all(&rig.runtime.agent_context_dir).unwrap();
@@ -1885,8 +1865,8 @@ fn failed_observed_wait_sidecar_write_logs_debug_without_failing_pass() {
     let folded = tracing::subscriber::with_default(subscriber, || {
         rig.pass(
             vec![durable],
-            vec![cursor_observation(
-                "cursor-open-err",
+            vec![kiro_observation(
+                "kiro-open-err",
                 t0,
                 stall,
                 AgentStatus::Waiting,
@@ -1894,7 +1874,7 @@ fn failed_observed_wait_sidecar_write_logs_debug_without_failing_pass() {
             t0,
         )
     });
-    assert!(folded.rows().any(|row| row.id == "cursor-open-err"));
+    assert!(folded.rows().any(|row| row.id == "kiro-open-err"));
     let log_text = std::fs::read_to_string(logs.path()).unwrap();
     assert!(
         log_text.contains("DEBUG")

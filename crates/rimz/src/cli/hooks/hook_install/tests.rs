@@ -371,19 +371,19 @@ fn consent_and_dry_run_name_the_claude_mod_and_its_entry() {
 }
 
 #[test]
-fn dry_run_names_every_cursor_config_file() {
-    let mut cursor = preview("cursor", Some("{}\n"), "{\"hooks\": {}}\n");
-    cursor.files[0].path = cursor.files[0].path.with_file_name("hooks.json");
-    let cli_config = home_config_path("cursor").with_file_name("cli-config.json");
-    cursor.files.push(HookInstallFilePreview {
-        path: cli_config.clone(),
+fn dry_run_names_every_multi_file_config_file() {
+    let mut copilot = preview("copilot", Some("{}\n"), "{\"hooks\": {}}\n");
+    copilot.files[0].path = copilot.files[0].path.with_file_name("hooks.json");
+    let settings = home_config_path("copilot");
+    copilot.files.push(HookInstallFilePreview {
+        path: settings,
         original: None,
         candidate: "{\"statusLine\": {}}\n".to_owned(),
         existed: false,
     });
-    let rendered = strip(|out| render_dry_run(out, &[cursor]));
-    assert!(rendered.contains("~/.cursor/hooks.json"));
-    assert!(rendered.contains("~/.cursor/cli-config.json"));
+    let rendered = strip(|out| render_dry_run(out, &[copilot]));
+    assert!(rendered.contains("~/.copilot/hooks.json"));
+    assert!(rendered.contains("~/.copilot/settings.json"));
     assert_eq!(rendered.matches("@@").count(), 4);
 }
 
@@ -391,19 +391,19 @@ fn dry_run_names_every_cursor_config_file() {
 fn completed_hook_reports_render_dispositions_files_and_footer() {
     let dir = tempfile::tempdir().unwrap();
     let hooks = dir.path().join("hooks.json");
-    let cli_config = dir.path().join("cli-config.json");
+    let config_toml = dir.path().join("config.toml");
     std::fs::write(&hooks, "{}").unwrap();
-    std::fs::write(&cli_config, "{}").unwrap();
+    std::fs::write(&config_toml, "").unwrap();
     let report = HookInstallReport {
         plugin_dir: None,
-        agent: "cursor",
+        agent: "codex",
         files: vec![
             rimz::agents::HookInstallFileReport {
                 path: hooks.clone(),
                 existed: true,
             },
             rimz::agents::HookInstallFileReport {
-                path: cli_config.clone(),
+                path: config_toml.clone(),
                 existed: false,
             },
             rimz::agents::HookInstallFileReport {
@@ -422,19 +422,19 @@ fn completed_hook_reports_render_dispositions_files_and_footer() {
         let rendered = strip(|out| write_install_result(out, &report, disposition, 8));
         let mut lines = rendered.lines();
         let headline = lines.next().unwrap();
-        assert!(headline.starts_with(&format!("✓ cursor    {summary}")));
+        assert!(headline.starts_with(&format!("✓ codex     {summary}")));
         assert!(
             headline.width() <= RESULT_WIDTH,
             "headline passes 80 columns:\n{rendered}"
         );
         let path = format!(" → {}", hooks.display());
-        let named = format!("✓ cursor    {summary}{path}").width() <= RESULT_WIDTH;
+        let named = format!("✓ codex     {summary}{path}").width() <= RESULT_WIDTH;
         assert_eq!(
             headline,
             if named {
-                format!("✓ cursor    {summary}{path}")
+                format!("✓ codex     {summary}{path}")
             } else {
-                format!("✓ cursor    {summary}")
+                format!("✓ codex     {summary}")
             },
             "the headline names the first file exactly when it fits:\n{rendered}"
         );
@@ -463,7 +463,7 @@ fn completed_hook_reports_render_dispositions_files_and_footer() {
     }
     let long = HookInstallReport {
         plugin_dir: None,
-        agent: "cursor",
+        agent: "codex",
         files: vec![rimz::agents::HookInstallFileReport {
             path: PathBuf::from(format!("/{}/hooks.json", "d".repeat(80))),
             // A missing path that existed reads as removed, so this
@@ -472,11 +472,11 @@ fn completed_hook_reports_render_dispositions_files_and_footer() {
         }],
         installed_events: vec!["stop".to_owned()],
     };
-    let rendered = strip(|out| write_install_result(out, &long, InstallDisposition::Current, 6));
+    let rendered = strip(|out| write_install_result(out, &long, InstallDisposition::Current, 5));
     assert_eq!(
         rendered,
         format!(
-            "✓ cursor  hooks up to date (1)\n          config → {}\n",
+            "✓ codex  hooks up to date (1)\n         config → {}\n",
             long.files[0].path.display()
         )
     );
@@ -556,13 +556,13 @@ fn completed_hook_reports_render_dispositions_files_and_footer() {
     );
 
     let uninstall = rimz::agents::HookUninstallReport {
-        agent: "cursor",
+        agent: "codex",
         files: report.files,
         removed_events: vec!["stop".to_owned()],
     };
     let rendered = strip(|out| write_uninstall_result(out, &uninstall));
-    assert!(rendered.contains(&format!("✓ cursor  removed 1 hooks → {}", hooks.display())));
-    assert!(rendered.contains(&format!("config → {}", cli_config.display())));
+    assert!(rendered.contains(&format!("✓ codex  removed 1 hooks → {}", hooks.display())));
+    assert!(rendered.contains(&format!("config → {}", config_toml.display())));
 
     let empty = rimz::agents::HookUninstallReport {
         agent: "codex",

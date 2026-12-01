@@ -2509,8 +2509,8 @@ fn profile_fast_follows_the_chain_and_skips_where_unsupported() {
          [profiles.heir]\ndescription = 'Heir'\nagent = 'swift'\n\
          [profiles.cleared]\ndescription = 'Cleared'\nagent = 'swift'\nfast = 'auto'\n\
          [profiles.plain]\ndescription = 'Plain'\nagent = 'codex'\n\
-         [profiles.quick]\ndescription = 'Quick'\nagent = 'cursor'\nfast = 'on'\n\
-         [profiles.calm]\ndescription = 'Calm'\nagent = 'cursor'\nfast = 'off'\n",
+         [profiles.quick]\ndescription = 'Quick'\nagent = 'kimi'\nfast = 'on'\n\
+         [profiles.calm]\ndescription = 'Calm'\nagent = 'kimi'\nfast = 'off'\n",
     );
     let on = ["-c", "service_tier=fast", "-c", "features.fast_mode=true"];
     let off = ["-c", "service_tier=default"];
@@ -2926,14 +2926,14 @@ fn fast_suffix_cells_stamp_fast_on_their_base() {
         calm.args
     );
 
-    let cursor = agent_cell("cursor-fast", &no_profiles(), &no_commands());
-    assert_eq!(cursor.kind, "cursor");
+    let kimi = agent_cell("kimi-fast", &no_profiles(), &no_commands());
+    assert_eq!(kimi.kind, "kimi");
     assert_eq!(
-        cursor.launch.fast,
+        kimi.launch.fast,
         Some(true),
         "the finalizer clears it and warns"
     );
-    assert!(cursor.args.is_empty());
+    assert!(kimi.args.is_empty());
     assert!(matches!(
         parse_layout_spec("nosuch-fast", &no_profiles(), &no_commands()),
         Err(LayoutErr::UnknownCell(unknown)) if unknown.word == "nosuch-fast"
@@ -2943,7 +2943,7 @@ fn fast_suffix_cells_stamp_fast_on_their_base() {
         "claude-fast",
         "reviewer-fast",
         "codex-yolo-fast",
-        "cursor-fast",
+        "kimi-fast",
     ] {
         assert!(is_cell_word(raw, &profiles, &no_commands()), "{raw}");
     }

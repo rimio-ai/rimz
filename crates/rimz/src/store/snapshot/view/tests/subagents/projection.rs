@@ -1757,7 +1757,7 @@ fn prior_launched_children_stay_listed_with_recorded_rest_status_and_reopenable_
     };
 
     let stopped = make_launched("claude", "stopped", AgentStatus::Failed);
-    let mut reaped = make_launched("cursor", "reaped", AgentStatus::Idle);
+    let mut reaped = make_launched("droid", "reaped", AgentStatus::Idle);
     // An attached wait on an ended prior child must not lift it to Running or Sleeping.
     reaped.pending_waits.push(crate::agents::PendingWait {
         name: "@sibling".into(),
@@ -1798,7 +1798,7 @@ fn prior_launched_children_stay_listed_with_recorded_rest_status_and_reopenable_
     let reaped = by_id("reaped").expect("reaped prior launched child kept");
     assert!(reaped.prior_turn);
     assert_eq!(reaped.status, AgentStatus::Idle);
-    assert!(reaped.reopenable, "cursor answers a resume command");
+    assert!(reaped.reopenable, "droid answers a resume command");
 
     let unknown = by_id("unknown").expect("unknown-kind prior launched child kept");
     assert!(unknown.prior_turn);
@@ -2574,7 +2574,7 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
     let parent = agent("claude", "root", AgentStatus::Idle, 0).worktree("/repo/main");
     let project_wait = |ctx: AgentContext| {
         let mut child = child_state("root", "child", AgentStatus::Running, 2_400);
-        child.kind = AgentKind::new_unchecked("cursor");
+        child.kind = AgentKind::new_unchecked("kiro");
         child.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
         child.launch_depth = Some(1);
         child.name = Some("child".to_owned());
@@ -2586,7 +2586,7 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
 
     // Standalone wait_observed_at yields Refreshed at its instant.
     let wait_at = ago(100);
-    let mut standalone = AgentContext::new("cursor", wait_at);
+    let mut standalone = AgentContext::new("kiro", wait_at);
     standalone.wait_observed_at = Some(wait_at);
     assert_eq!(
         project_wait(standalone).map(|wait| wait.start),
@@ -2595,7 +2595,7 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
 
     // Same-instant or later waiting settle wins over wait_observed_at.
     let settle_at = ago(90);
-    let mut later_settle = AgentContext::new("cursor", settle_at);
+    let mut later_settle = AgentContext::new("kiro", settle_at);
     later_settle.wait_observed_at = Some(wait_at);
     later_settle.settle = Some(TurnSettle::new(settle_at, TurnSettleOutcome::NativeWait));
     assert_eq!(
@@ -2605,7 +2605,7 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
 
     // wait_released_at takes no part at read time: a stored wait_observed_at
     // still produces a delegated wait even when wait_released_at is at or after it.
-    let mut with_release = AgentContext::new("cursor", wait_at);
+    let mut with_release = AgentContext::new("kiro", wait_at);
     with_release.wait_observed_at = Some(wait_at);
     with_release.wait_released_at = Some(ago(50));
     assert_eq!(
@@ -2614,7 +2614,7 @@ fn delegated_wait_start_reads_wait_observed_at_under_marker_precedence() {
     );
 
     // Same-instant or later non-waiting settle outranks wait_observed_at.
-    let mut completed = AgentContext::new("cursor", settle_at);
+    let mut completed = AgentContext::new("kiro", settle_at);
     completed.wait_observed_at = Some(wait_at);
     completed.settle = Some(TurnSettle::new(settle_at, TurnSettleOutcome::Complete));
     assert_eq!(project_wait(completed), None);

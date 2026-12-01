@@ -43,43 +43,6 @@ fn replay_dedupe_never_opens_buckets_before_frame() {
     assert!(result.is_ok());
 }
 
-#[test]
-fn assistant_redo_never_opens_buckets_before_frame() {
-    let (_dir, store) = store();
-    let workspace = workspace();
-    let frame = conversation_frame(&workspace);
-    let store = store.for_hook_ingress(frame.event_id.clone(), frame.ts);
-    let agent = rimz::agents::definition_by_kind("cursor").unwrap();
-    let decoded = agent
-        .decode_hook(
-            "afterAgentResponse",
-            &serde_json::json!({
-                "conversation_id": "conv-1", "text": "final answer",
-            }),
-            &frame.env,
-        )
-        .unwrap();
-    for attempt in [
-        rimz::harness::hook_drain::FrameAttempt::First,
-        rimz::harness::hook_drain::FrameAttempt::Redo,
-    ] {
-        rimz::harness::hook_drain::with_frame_env(&frame, attempt, || {
-            record_assistant_response(&workspace, &store, agent, &decoded, None).unwrap();
-        });
-        std::fs::create_dir_all(store.paths().transcript_dir.join("1970-01-01.jsonl")).unwrap();
-    }
-    let lines = std::fs::read_dir(&store.paths().transcript_dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_file())
-        .map(|path| std::fs::read_to_string(path).unwrap().lines().count())
-        .sum::<usize>();
-    assert_eq!(
-        lines, 1,
-        "redo must deduplicate without reading the old bucket"
-    );
-}
-
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::TempDir::new().unwrap();
     let workspace_id =
@@ -2063,73 +2026,6 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
             user_inputs + 1
         );
     }
-}
-
-#[test]
-fn cursor_response_hook_is_the_only_assistant_text_authority() {
-    let (_dir, store) = store();
-    let workspace = workspace();
-    let opener = rimz::ids::MessageId::parse("msg_0123456789abcdef").unwrap();
-    rimz::store::agent_context::merge_turn_opened_by(
-        store.runtime_paths(),
-        "cursor",
-        "conv-1",
-        vec![opener.clone()],
-    )
-    .unwrap();
-
-    let payload = serde_json::json!({
-        "conversation_id": "conv-1",
-        "text": "  safe final  ",
-        "thinking": "must not persist"
-    });
-    let decoded = rimz::agents::definition_by_kind("cursor")
-        .unwrap()
-        .decode_hook("afterAgentResponse", &payload, &Default::default())
-        .unwrap();
-    let recorded_response = record_assistant_response(
-        &workspace,
-        &store,
-        rimz::agents::definition_by_kind("cursor").unwrap(),
-        &decoded,
-        None,
-    )
-    .expect("safe response");
-    assert_eq!(recorded_response.1, "safe final");
-
-    for signal in [
-        LifecycleSignal::TurnEnded {
-            errored: false,
-            parked_on_background: false,
-            turn_id: None,
-        },
-        LifecycleSignal::TurnEnded {
-            errored: true,
-            parked_on_background: false,
-            turn_id: None,
-        },
-        LifecycleSignal::TurnInterrupted { turn_id: None },
-    ] {
-        let mut stopped = recorded(signal);
-        stopped.observation.agent_id = Some(rimz::ids::AgentSessionId::from("conv-1"));
-        record_conversation(
-            &workspace,
-            &store,
-            rimz::agents::definition_by_kind("cursor").unwrap(),
-            &stopped,
-            conversation_input(None, &[], &[]),
-        )
-        .unwrap();
-    }
-
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(
-        entries[0].entry,
-        rimz::transcript::TranscriptKind::Assistant
-    );
-    assert_eq!(entries[0].text, "safe final");
-    assert_eq!(entries[0].reply_to, vec![opener]);
 }
 
 #[test]

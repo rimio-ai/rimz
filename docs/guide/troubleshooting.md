@@ -66,7 +66,7 @@ HOOKS
    AGENT   STATUS
 ✗  claude  not installed
 ✗  muse    blocked
-    · not found on this machine: amp, antigravity, codex, copilot, cursor, droid, grok, hermes, kimi, kiro, minimax, omp, opencode, pi, qoder, qwen
+    · not found on this machine: amp, antigravity, codex, copilot, droid, grok, hermes, kimi, kiro, minimax, omp, opencode, pi, qoder, qwen
       RimZ offers their hooks as soon as one appears
 
 FOLDER TRUST

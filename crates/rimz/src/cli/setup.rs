@@ -573,7 +573,7 @@ mod tests {
             assert!(!output.contains(gone), "{gone}: {output}");
         }
 
-        report.agents = ["antigravity", "claude", "codex", "cursor", "opencode", "pi"]
+        report.agents = ["antigravity", "claude", "codex", "hermes", "opencode", "pi"]
             .map(agent)
             .into_iter()
             .chain(["amp", "kiro"].map(|name| DetectedAgent {
@@ -587,7 +587,7 @@ mod tests {
         }
         assert!(
             output.contains(
-                "  agents       antigravity, claude, codex, cursor, opencode, pi found · 2 more\n               supported: rimz doctor\n"
+                "  agents       antigravity, claude, codex, hermes, opencode, pi found · 2 more\n               supported: rimz doctor\n"
             ),
             "{output}"
         );

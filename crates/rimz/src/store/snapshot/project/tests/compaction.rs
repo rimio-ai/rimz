@@ -867,7 +867,7 @@ fn derived_close_shows_the_reading_its_closing_signal_carries() {
             }
             raw_lifecycle(kind, params)
         };
-    for kind in ["droid", "cursor", "copilot", "unregistered-plugin"] {
+    for kind in ["droid", "copilot", "unregistered-plugin"] {
         let agent = reduce_agent_states(&[
             reading_for(
                 kind,

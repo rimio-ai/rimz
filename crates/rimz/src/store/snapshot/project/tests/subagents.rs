@@ -211,7 +211,7 @@ fn answered_parent_ask_keeps_children_from_both_sides_of_the_tool_completion() {
 #[test]
 fn same_type_children_keep_repeated_labels_and_exact_ids_through_reverse_stops() {
     let root = raw_lifecycle(
-        "cursor",
+        "kimi",
         serde_json::json!({
             "event_name": "sessionStart",
             "agent_id": "root",
@@ -221,7 +221,7 @@ fn same_type_children_keep_repeated_labels_and_exact_ids_through_reverse_stops()
     );
     let child = |id: &str| {
         raw_lifecycle(
-            "cursor",
+            "kimi",
             serde_json::json!({
                 "event_name": "subagentStart",
                 "agent_id": id,
@@ -234,7 +234,7 @@ fn same_type_children_keep_repeated_labels_and_exact_ids_through_reverse_stops()
     };
     let stop = |id: &str, errored: bool| {
         raw_lifecycle(
-            "cursor",
+            "kimi",
             serde_json::json!({
                 "event_name": "subagentStop",
                 "agent_id": id,
@@ -276,7 +276,7 @@ fn same_type_children_keep_repeated_labels_and_exact_ids_through_reverse_stops()
         BTreeMap::from([(
             "generalPurpose".to_owned(),
             (
-                AgentKind::new_unchecked("cursor"),
+                AgentKind::new_unchecked("kimi"),
                 AgentSessionId::from("root"),
             ),
         )]),
@@ -604,7 +604,7 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
 #[test]
 fn root_and_child_labels_do_not_contend_across_allocator_rebuilds() {
     let child = raw_lifecycle(
-        "cursor",
+        "kimi",
         serde_json::json!({
             "event_name": "subagentStart",
             "agent_id": "child",
@@ -629,12 +629,12 @@ fn root_and_child_labels_do_not_contend_across_allocator_rebuilds() {
     identity.names.insert(
         "shared-label".to_owned(),
         (
-            AgentKind::new_unchecked("cursor"),
+            AgentKind::new_unchecked("kimi"),
             AgentSessionId::from("child"),
         ),
     );
     let root = raw_lifecycle(
-        "cursor",
+        "kimi",
         serde_json::json!({
             "event_name": "sessionStart",
             "agent_id": "root",

@@ -332,7 +332,7 @@ pub(in crate::sidebar_pane::render) fn snapshot_with(
         let live = agent.pane.clone().unwrap_or_else(|| {
             let raw = format!("%agent-{idx}");
             // The probe's hosted kind names the provider whose program name
-            // (Cursor's `cursor-agent`) differs from its kind.
+            // (Kiro's `kiro-cli`) differs from its kind.
             crate::pane::PaneRef {
                 hosted_agent_kind: Some(agent.kind.clone()),
                 ..pane(

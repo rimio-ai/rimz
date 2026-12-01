@@ -515,10 +515,10 @@ fn resume_follow_up_waits_for_the_provider_session_under_every_unforced_policy()
 #[test]
 fn resume_follow_up_to_a_kind_whose_resume_reports_no_start_keeps_the_timed_hold() {
     let now = Timestamp::from_second(10_000).unwrap();
-    // Codex registers lazily, at its first prompt; Cursor reports nothing on resume.
+    // Codex registers lazily, at its first prompt; Droid reports nothing on resume.
     for (kind, resumed_ago, boundary_waits) in [
-        ("cursor", 0, true),
-        ("cursor", 3_600, false),
+        ("droid", 0, true),
+        ("droid", 3_600, false),
         ("codex", 0, true),
         ("codex", 3_600, false),
     ] {

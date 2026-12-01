@@ -162,7 +162,7 @@ impl LocalSessionInputs {
 
 /// Candidate identity feeds only provider-local discovery. Its observations
 /// still require an exact durable or resume binding before they can affect a
-/// card, so admitting an ambiguous basename here preserves hook-bound Cursor
+/// card, so admitting an ambiguous basename here preserves hook-bound
 /// enrichment without turning that basename into pane presence or routing.
 fn candidate_pane_agent_kind(pane: &PaneRef) -> Option<&'static str> {
     pane.command
@@ -393,7 +393,7 @@ pub(super) fn probe(
 ///    fresh producers).
 ///
 /// Matches observations by `(kind, session_id)` rather than bound rows so
-/// unbound observations (such as launched Cursor children) update their
+/// unbound observations (such as launched children) update their
 /// sidecar. Posts one `StoreDelta` wake when at least one sidecar write lands.
 pub(super) fn reconcile_observed_waits(
     runtime: &RuntimePaths,

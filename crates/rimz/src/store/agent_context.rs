@@ -30,9 +30,7 @@ use jiff::Timestamp;
 
 use crate::agents::context::record::AgentContextRecord;
 use crate::agents::context::{AgentContext, AgentTurnError};
-use crate::agents::{
-    AgentSpec, AgentState, AgentStatus, LocalContextRefresh, LocallyPricedTurnCost,
-};
+use crate::agents::{AgentSpec, AgentState, AgentStatus, LocalContextRefresh};
 use crate::disk::atomic;
 use crate::disk::parse_cache::KeyedParseCache;
 use crate::disk::paths::RuntimePaths;
@@ -289,23 +287,6 @@ pub fn merge_turn_opened_by(
         record.context.turn_opened_by = message_ids;
         record.context.observed_at = observed_at;
         true
-    })
-}
-
-/// Add one hook-priced turn to the session accumulator. Consecutive duplicate
-/// turn ids are ignored because provider hook delivery is ordered per session.
-pub fn merge_locally_priced_cost(
-    runtime: &RuntimePaths,
-    kind: &str,
-    agent_id: &str,
-    priced: &LocallyPricedTurnCost,
-) -> Result<bool, atomic::AtomicErr> {
-    if priced.turn_id.trim().is_empty() || !priced.cost_usd.is_finite() || priced.cost_usd <= 0.0 {
-        return Ok(false);
-    }
-    let observed_at = Timestamp::now();
-    update_record(runtime, kind, agent_id, observed_at, |record, _| {
-        record.apply_locally_priced_turn(kind, priced, observed_at)
     })
 }
 

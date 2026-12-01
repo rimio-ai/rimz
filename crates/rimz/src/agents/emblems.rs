@@ -18,7 +18,6 @@ const SHIPPED_LOGOS: &[(&str, &str)] = &[
     ("pi", include_str!("../../logos/pi.svg")),
     ("opencode", include_str!("../../logos/opencode.svg")),
     ("antigravity", include_str!("../../logos/antigravity.svg")),
-    ("cursor", include_str!("../../logos/cursor.svg")),
     ("droid", include_str!("../../logos/droid.svg")),
     ("kiro", include_str!("../../logos/kiro.svg")),
     ("qwen", include_str!("../../logos/qwen.svg")),

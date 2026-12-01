@@ -1106,10 +1106,6 @@ path = "crates/rimz/src/agents/adapters/copilot"
 surface-budget = 1
 
 [[module]]
-path = "crates/rimz/src/agents/adapters/cursor"
-surface-budget = 1
-
-[[module]]
 path = "crates/rimz/src/agents/adapters/kimi"
 surface-budget = 1
 
@@ -9291,17 +9287,12 @@ reason = "Kimi retains append/cursor attribution and a full-snapshot path; Qwen 
 [[verdict]]
 kind = "item"
 key = "agents::adapters::kimi::install::MANAGED_INTEGRATION"
-reason = "Kimi's additive TOML hook merger and Qwen's existing ManagedSource over JSON/statusline machinery are distinct installs. The pass-2 report_files duplication belongs to Copilot/Cursor, not these adapters (pass 19c)."
+reason = "Kimi's additive TOML hook merger and Qwen's existing ManagedSource over JSON/statusline machinery are distinct installs. The pass-2 report_files duplication belongs to Copilot/Antigravity, not these adapters (pass 19c)."
 
 [[verdict]]
 kind = "item"
 key = "agents::adapters::copilot::CopilotAdapter"
 reason = "Registry registration is the only outside-provider interface; hook payloads, usage wire, paths and install stay adapter-local (pass 20c)."
-
-[[verdict]]
-kind = "item"
-key = "agents::adapters::cursor::CursorAdapter"
-reason = "Registry registration is the only outside-provider interface; hook constants, statusline projection and the testkit discovery body live behind it (pass 20c)."
 
 [[verdict]]
 kind = "item"
@@ -9326,7 +9317,7 @@ reason = "With every AwaitingInput built through one constructor, the residual i
 [[verdict]]
 kind = "item"
 key = "agents::adapters::install_report::report_files"
-reason = "One ordered (path, existed) row builder for the multi-file installers (Copilot, Cursor, Antigravity); single-file ManagedSource installs (Grok, Droid, Qwen), Kimi's and Kiro's one-row reports, and the installer-less Pi, OpenCode and Amp gain nothing from it (pass 20c; pass 21c)."
+reason = "One ordered (path, existed) row builder for the multi-file installers (Copilot, Antigravity); single-file ManagedSource installs (Grok, Droid, Qwen), Kimi's and Kiro's one-row reports, and the installer-less Pi, OpenCode and Amp gain nothing from it (pass 20c; pass 21c)."
 
 [[verdict]]
 kind = "item"
@@ -10975,11 +10966,6 @@ reason = "The binary's subagents list joins live launched children's display con
 
 [[verdict]]
 kind = "item"
-key = "agents::adapters::cursor::statusline::deserialize_optional_object_lossy"
-reason = "Not the rule of transcript_fs's visitor: it swallows an inner error, so a current_usage spelling both a field and its alias degrades to None instead of failing the whole statusline payload (pinned by duplicate_usage_alias_drops_usage_without_losing_percentage, pass 25)."
-
-[[verdict]]
-kind = "item"
 key = "harness::auto_redeem::AutoRedeemErr"
 reason = "Error type of pub execute_auto_redeem, the detached helper's CLI entry; atlas caveat 13 (pass 23b)."
 
@@ -11266,7 +11252,7 @@ reason = "The binary's ingress frontend constructs the in-hook deadline reply wi
 [[verdict]]
 kind = "item"
 key = "agents::capabilities::HookCapability::payload_hook_reply"
-reason = "The ingress frontend answers Cursor and preserves Antigravity's native neutral JSON on a late reply; provider-reading decode stays in the apply child."
+reason = "The ingress frontend preserves Antigravity's native neutral JSON on a late reply; provider-reading decode stays in the apply child."
 
 [[verdict]]
 kind = "item"

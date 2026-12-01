@@ -2309,7 +2309,8 @@ fn set_turn_message(record: &mut RunRecord, message: String) {
     });
 }
 
-/// Store provider-declared final visible output without ending the run.
+/// Seed a run's assistant message in tests without ending the run.
+#[cfg(any(test, feature = "testkit"))]
 pub fn record_assistant_message(
     paths: &StatePaths,
     run_id: &RunId,

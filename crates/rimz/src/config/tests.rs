@@ -817,7 +817,7 @@ fn account_budget_validation_is_typed_and_lenient_load_preserves_preflight_detai
     let dir = tempdir().expect("tempdir");
     let config_path = write(
         &dir,
-        "[accounts.budget]\nclaude = \"100/day\"\ncursor = \"50/day\"\n",
+        "[accounts.budget]\nclaude = \"100/day\"\namp = \"50/day\"\n",
     );
 
     assert!(matches!(
@@ -825,7 +825,7 @@ fn account_budget_validation_is_typed_and_lenient_load_preserves_preflight_detai
         Err(ConfigErr::AccountBudget {
             source: AccountBudgetConfigError::Unsupported { kind },
             ..
-        }) if kind == "cursor"
+        }) if kind == "amp"
     ));
     let lenient = load_lenient_no_fragments(&config_path);
     assert_eq!(
@@ -833,17 +833,17 @@ fn account_budget_validation_is_typed_and_lenient_load_preserves_preflight_detai
         Some(100.0)
     );
     assert_eq!(
-        lenient.accounts.budget("cursor").map(AccountCap::as_usd),
+        lenient.accounts.budget("amp").map(AccountCap::as_usd),
         Some(50.0)
     );
 }
 
 #[test]
-fn core_parse_accepts_supported_budget_and_cursor_display_limit() {
+fn core_parse_accepts_supported_budget_and_amp_display_limit() {
     let dir = tempdir().expect("tempdir");
     let config_path = write(
         &dir,
-        "[accounts.budget]\nclaude = \"100/day\"\n[accounts.usage_limit_usd]\ncursor = 25\n",
+        "[accounts.budget]\nclaude = \"100/day\"\n[accounts.usage_limit_usd]\namp = 25\n",
     );
 
     let config = load_no_fragments(&config_path).expect("valid account config");
@@ -851,7 +851,7 @@ fn core_parse_accepts_supported_budget_and_cursor_display_limit() {
         config.accounts.budget("claude").map(AccountCap::as_usd),
         Some(100.0)
     );
-    assert_eq!(config.accounts.usage_limit("cursor"), Some(25.0));
+    assert_eq!(config.accounts.usage_limit("amp"), Some(25.0));
 }
 
 #[test]

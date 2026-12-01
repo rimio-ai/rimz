@@ -110,7 +110,7 @@ fn published_matrices_match_the_declared_capabilities() {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    const AGENTS: [(&str, &str); 18] = [
+    const AGENTS: [(&str, &str); 17] = [
         ("Claude Code", "claude"),
         ("Codex", "codex"),
         ("Pi", "pi"),
@@ -118,7 +118,6 @@ fn published_matrices_match_the_declared_capabilities() {
         ("Antigravity", "antigravity"),
         ("Copilot", "copilot"),
         ("Droid", "droid"),
-        ("Cursor", "cursor"),
         ("Amp", "amp"),
         ("Kiro", "kiro"),
         ("Qwen", "qwen"),

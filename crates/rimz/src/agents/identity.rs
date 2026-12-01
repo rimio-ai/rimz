@@ -55,8 +55,8 @@ pub(super) fn resolve_subagent_identity(
     SubagentIdentity::Quarantined
 }
 
-/// Validate the shared child/parent identity rule without logging provider-local discovery failures.
-pub(super) fn validated_subagent_identity(
+/// Validate the shared child/parent identity rule.
+fn validated_subagent_identity(
     child_id: Option<&str>,
     parent_id: Option<&str>,
 ) -> Option<(AgentSessionId, AgentSessionId)> {

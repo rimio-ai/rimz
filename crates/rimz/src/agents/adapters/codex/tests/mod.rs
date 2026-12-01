@@ -172,7 +172,6 @@ fn hook_ingress_ignores_internal_servers_and_normalizes_daemon_owners() {
                 pid: Some(42),
                 kind: crate::pane::RuntimeOwnerKind::Daemon,
             },
-            participant_start: None,
         })
     );
     assert_eq!(

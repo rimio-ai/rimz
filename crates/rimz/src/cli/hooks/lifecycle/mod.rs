@@ -261,35 +261,6 @@ pub(super) fn handle_lifecycle_frame(
     let mut run_id = (!replaced)
         .then(|| session_run_id(store, agent, agent_id.as_ref()))
         .flatten();
-    let assistant_message = if replay {
-        decoded.event_agent_id().cloned().zip(
-            decoded
-                .assistant_message()
-                .map(str::trim)
-                .filter(|message| !message.is_empty())
-                .map(ToOwned::to_owned),
-        )
-    } else {
-        record_assistant_response(workspace, store, agent, decoded, recorded.as_ref())
-    };
-    if let (Some(run_id), Some((agent_id, message)), false) =
-        (run_id.as_ref(), assistant_message, ping_edge)
-        && let Err(err) = rimz::harness::run::record_assistant_message(
-            store.paths(),
-            run_id,
-            agent.spec().kind,
-            &agent_id,
-            message,
-        )
-    {
-        warn!(
-            agent = agent.spec().kind,
-            event = %event_name,
-            run_id = %run_id,
-            error = %err,
-            "lifecycle: failed to seed supervised response",
-        );
-    }
     record_native_answer(workspace, store, agent, decoded, recorded.as_ref());
     let (model_hint, transcript_path, observed_agent_id, parent_agent_id, signal) =
         match recorded.as_ref() {
@@ -344,7 +315,6 @@ pub(super) fn handle_lifecycle_frame(
             context: LifecycleEventContext {
                 event_name: &event_name,
                 decoded,
-                payload,
                 agent_id: agent_id.as_str(),
                 parent_agent_id,
                 parent_activity_id,
@@ -742,7 +712,7 @@ fn derive_subagent_lifecycle(
         }
         let prior = find_agent(&snapshot.agents, kind, child_id);
         let event_name = match &observation.signal {
-            LifecycleSignal::SubagentStarted if prior.is_none() => "chatsStoreSubagentStart",
+            LifecycleSignal::SubagentStarted if prior.is_none() => "derivedSubagentStart",
             LifecycleSignal::SubagentStopped { .. }
                 if !prior.is_some_and(|state| {
                     matches!(
@@ -751,7 +721,7 @@ fn derive_subagent_lifecycle(
                     )
                 }) =>
             {
-                "chatsStoreSubagentStop"
+                "derivedSubagentStop"
             }
             _ => continue,
         };
@@ -875,7 +845,6 @@ struct AgentContextHook<'a> {
 struct LifecycleEventContext<'a> {
     event_name: &'a str,
     decoded: &'a mut HookOutput,
-    payload: &'a Value,
     agent_id: &'a str,
     parent_agent_id: Option<&'a str>,
     parent_activity_id: Option<&'a str>,
@@ -893,7 +862,6 @@ struct ContextSidecarInput<'a> {
     agent: &'a AgentDefinition,
     event_name: &'a str,
     decoded: &'a mut HookOutput,
-    payload: &'a Value,
     context_agent_id: &'a str,
     model_hint: Option<&'a str>,
     transcript_path: Option<&'a str>,
@@ -1121,7 +1089,6 @@ mod tests {
             context: LifecycleEventContext {
                 event_name: &event_name,
                 decoded: &mut decoded,
-                payload: &serde_json::json!({}),
                 agent_id: &agent_id,
                 parent_agent_id: None,
                 parent_activity_id: None,

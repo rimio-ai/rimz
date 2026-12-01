@@ -1481,11 +1481,11 @@ fn helper_and_producer_read_the_same_wait_released_at() {
 fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing_other_fields() {
     let (_dir, rt) = runtime();
     assert!(
-        record_wait_release(&rt, "cursor", "fresh-session", ts(300)).unwrap(),
+        record_wait_release(&rt, "kiro", "fresh-session", ts(300)).unwrap(),
         "missing sidecar should be created with the release stamp"
     );
-    let created = read_one(&rt, "cursor", "fresh-session").expect("minimal sidecar written");
-    assert_eq!(created.context.source, "cursor");
+    let created = read_one(&rt, "kiro", "fresh-session").expect("minimal sidecar written");
+    assert_eq!(created.context.source, "kiro");
     assert_eq!(created.context.observed_at, ts(300));
     assert_eq!(created.context.wait_released_at, Some(ts(300)));
     assert!(created.context.model_id.is_none());
@@ -1505,18 +1505,18 @@ fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing
                 ..Default::default()
             }],
         }),
-        ..AgentContext::new("cursor", ts(360))
+        ..AgentContext::new("kiro", ts(360))
     };
     write(
         &rt,
-        "cursor",
+        "kiro",
         "fresh-session",
         &statusline,
         Some(ts(100)),
         false,
     )
     .unwrap();
-    let merged = read_one(&rt, "cursor", "fresh-session").expect("sidecar after statusline");
+    let merged = read_one(&rt, "kiro", "fresh-session").expect("sidecar after statusline");
     assert_eq!(merged.context.wait_released_at, Some(ts(300)));
     assert_eq!(merged.context.model_id.as_deref(), Some("claude-4"));
     assert_eq!(
@@ -1534,29 +1534,29 @@ fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing
             total_cost_usd: Some(2.5),
             ..Default::default()
         }),
-        ..AgentContext::new("cursor", ts(100))
+        ..AgentContext::new("kiro", ts(100))
     };
-    write(&rt2, "cursor", "existing", &rich, None, false).unwrap();
-    let before = read_one(&rt2, "cursor", "existing").expect("pre-existing sidecar");
+    write(&rt2, "kiro", "existing", &rich, None, false).unwrap();
+    let before = read_one(&rt2, "kiro", "existing").expect("pre-existing sidecar");
 
-    assert!(record_wait_release(&rt2, "cursor", "existing", ts(300)).unwrap());
-    let after = read_one(&rt2, "cursor", "existing").expect("updated sidecar");
+    assert!(record_wait_release(&rt2, "kiro", "existing", ts(300)).unwrap());
+    let after = read_one(&rt2, "kiro", "existing").expect("updated sidecar");
     let mut expected = before.clone();
     expected.context.wait_released_at = Some(ts(300));
     assert_eq!(after, expected);
 
-    let sidecar_path = path_for(&rt2, "cursor", "existing");
+    let sidecar_path = path_for(&rt2, "kiro", "existing");
     let stamp_at_300 = crate::disk::parse_cache::FileStamp::from_metadata(
         &std::fs::metadata(&sidecar_path).unwrap(),
     );
     let bytes_at_300 = std::fs::read(&sidecar_path).unwrap();
 
     assert!(
-        !record_wait_release(&rt2, "cursor", "existing", ts(250)).unwrap(),
+        !record_wait_release(&rt2, "kiro", "existing", ts(250)).unwrap(),
         "an earlier release must not overwrite a newer stamp"
     );
     assert!(
-        !record_wait_release(&rt2, "cursor", "existing", ts(300)).unwrap(),
+        !record_wait_release(&rt2, "kiro", "existing", ts(300)).unwrap(),
         "an equal release must not rewrite the sidecar"
     );
     assert_eq!(
@@ -1567,26 +1567,26 @@ fn record_wait_release_creates_minimal_sidecar_and_is_monotonic_without_changing
     );
     assert_eq!(std::fs::read(&sidecar_path).unwrap(), bytes_at_300);
 
-    assert!(record_wait_release(&rt2, "cursor", "existing", ts(400)).unwrap());
-    let advanced = read_one(&rt2, "cursor", "existing").expect("advanced sidecar");
+    assert!(record_wait_release(&rt2, "kiro", "existing", ts(400)).unwrap());
+    let advanced = read_one(&rt2, "kiro", "existing").expect("advanced sidecar");
     expected.context.wait_released_at = Some(ts(400));
     assert_eq!(advanced, expected);
 
     // Rule 3: release clears wait_observed_at in the same write, even when
     // wait_released_at is already at or after released_at.
-    assert!(record_wait_observed(&rt2, "cursor", "existing", Some(ts(410)), ts(410)).unwrap());
+    assert!(record_wait_observed(&rt2, "kiro", "existing", Some(ts(410)), ts(410)).unwrap());
     assert!(
-        record_wait_release(&rt2, "cursor", "existing", ts(350)).unwrap(),
+        record_wait_release(&rt2, "kiro", "existing", ts(350)).unwrap(),
         "clearing wait_observed_at under an already-newer wait_released_at must still write"
     );
-    let cleared = read_one(&rt2, "cursor", "existing").expect("sidecar after clear");
+    let cleared = read_one(&rt2, "kiro", "existing").expect("sidecar after clear");
     assert_eq!(cleared.context.wait_observed_at, None);
     assert_eq!(cleared.context.wait_released_at, Some(ts(400)));
 }
 
 #[test]
 fn wait_observed_at_omits_when_empty_and_decodes_older_records() {
-    let legacy = serde_json::to_value(AgentContext::new("cursor", ts(100))).unwrap();
+    let legacy = serde_json::to_value(AgentContext::new("kiro", ts(100))).unwrap();
     assert!(
         legacy.get("wait_observed_at").is_none(),
         "empty wait_observed_at must be omitted from JSON"
@@ -1596,7 +1596,7 @@ fn wait_observed_at_omits_when_empty_and_decodes_older_records() {
 
     let populated = AgentContext {
         wait_observed_at: Some(ts(250)),
-        ..AgentContext::new("cursor", ts(250))
+        ..AgentContext::new("kiro", ts(250))
     };
     let wire = serde_json::to_value(&populated).unwrap();
     assert_eq!(
@@ -1612,22 +1612,22 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
     let (_dir, rt) = runtime();
 
     // Clearing a missing sidecar is a no-op and creates nothing.
-    assert!(!record_wait_observed(&rt, "cursor", "fresh", None, ts(200)).unwrap());
-    assert!(read_one(&rt, "cursor", "fresh").is_none());
+    assert!(!record_wait_observed(&rt, "kiro", "fresh", None, ts(200)).unwrap());
+    assert!(read_one(&rt, "kiro", "fresh").is_none());
 
     // Setting creates a minimal sidecar; repeating the same stamp is a byte-identical no-op.
-    assert!(record_wait_observed(&rt, "cursor", "fresh", Some(ts(200)), ts(200)).unwrap());
-    let created = read_one(&rt, "cursor", "fresh").expect("minimal sidecar written");
-    assert_eq!(created.context.source, "cursor");
+    assert!(record_wait_observed(&rt, "kiro", "fresh", Some(ts(200)), ts(200)).unwrap());
+    let created = read_one(&rt, "kiro", "fresh").expect("minimal sidecar written");
+    assert_eq!(created.context.source, "kiro");
     assert_eq!(created.context.observed_at, ts(200));
     assert_eq!(created.context.wait_observed_at, Some(ts(200)));
     assert_eq!(created.context.wait_released_at, None);
 
-    let path = path_for(&rt, "cursor", "fresh");
+    let path = path_for(&rt, "kiro", "fresh");
     let stamp =
         crate::disk::parse_cache::FileStamp::from_metadata(&std::fs::metadata(&path).unwrap());
     let bytes = std::fs::read(&path).unwrap();
-    assert!(!record_wait_observed(&rt, "cursor", "fresh", Some(ts(200)), ts(210)).unwrap());
+    assert!(!record_wait_observed(&rt, "kiro", "fresh", Some(ts(200)), ts(210)).unwrap());
     assert_eq!(
         crate::disk::parse_cache::FileStamp::from_metadata(&std::fs::metadata(&path).unwrap()),
         stamp
@@ -1639,24 +1639,24 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
     let rich = AgentContext {
         model_id: Some("gpt-5".to_owned()),
         wait_released_at: Some(ts(150)),
-        ..AgentContext::new("cursor", ts(100))
+        ..AgentContext::new("kiro", ts(100))
     };
-    let mut seed = AgentContextRecord::new("cursor", "existing", rich);
+    let mut seed = AgentContextRecord::new("kiro", "existing", rich);
     seed.context.wait_released_at = Some(ts(150));
     write_record(&rt2, &seed).unwrap();
-    let before = read_one(&rt2, "cursor", "existing").unwrap();
+    let before = read_one(&rt2, "kiro", "existing").unwrap();
 
     // Rule 1 exception: a pass at or before wait_released_at leaves wait_observed_at
     // untouched (both via cache and locked write), and a later pass records it even
     // when the observation's own timestamp predates wait_released_at.
-    let existing_path = path_for(&rt2, "cursor", "existing");
+    let existing_path = path_for(&rt2, "kiro", "existing");
     let existing_stamp = crate::disk::parse_cache::FileStamp::from_metadata(
         &std::fs::metadata(&existing_path).unwrap(),
     );
     let existing_bytes = std::fs::read(&existing_path).unwrap();
     for pass_at in [ts(140), ts(150)] {
         assert!(
-            !record_wait_observed(&rt2, "cursor", "existing", Some(ts(120)), pass_at).unwrap(),
+            !record_wait_observed(&rt2, "kiro", "existing", Some(ts(120)), pass_at).unwrap(),
             "pass at {pass_at} must not record wait_observed_at when wait_released_at is 150"
         );
     }
@@ -1667,19 +1667,19 @@ fn record_wait_observed_sets_updates_noops_and_clears_without_touching_other_fie
         existing_stamp
     );
     assert_eq!(std::fs::read(&existing_path).unwrap(), existing_bytes);
-    assert_eq!(read_one(&rt2, "cursor", "existing").unwrap(), before);
+    assert_eq!(read_one(&rt2, "kiro", "existing").unwrap(), before);
 
-    assert!(record_wait_observed(&rt2, "cursor", "existing", Some(ts(120)), ts(151)).unwrap());
-    let after_set = read_one(&rt2, "cursor", "existing").unwrap();
+    assert!(record_wait_observed(&rt2, "kiro", "existing", Some(ts(120)), ts(151)).unwrap());
+    let after_set = read_one(&rt2, "kiro", "existing").unwrap();
     let mut expected = before.clone();
     expected.context.wait_observed_at = Some(ts(120));
     assert_eq!(after_set, expected);
 
     // Clearing removes only wait_observed_at and leaves wait_released_at untouched.
-    assert!(record_wait_observed(&rt2, "cursor", "existing", None, ts(160)).unwrap());
-    let after_clear = read_one(&rt2, "cursor", "existing").unwrap();
+    assert!(record_wait_observed(&rt2, "kiro", "existing", None, ts(160)).unwrap());
+    let after_clear = read_one(&rt2, "kiro", "existing").unwrap();
     assert_eq!(after_clear, before);
-    assert!(!record_wait_observed(&rt2, "cursor", "existing", None, ts(160)).unwrap());
+    assert!(!record_wait_observed(&rt2, "kiro", "existing", None, ts(160)).unwrap());
 }
 
 #[test]
@@ -1833,15 +1833,15 @@ fn waiting_settle_release_clears_wait_observed_at_across_write_shapes() {
 
 #[test]
 fn later_writes_preserve_wait_observed_at_across_write_shapes() {
-    let cases: [(&str, &str, TimedSidecarWrite); 7] = [
-        ("whole_record_write", "cursor", |rt, kind, id, at| {
+    let cases: [(&str, &str, TimedSidecarWrite); 6] = [
+        ("whole_record_write", "kiro", |rt, kind, id, at| {
             let incoming = AgentContext {
                 model_id: Some("claude-4".to_owned()),
                 ..AgentContext::new(kind, at)
             };
             write(rt, kind, id, &incoming, None, false).unwrap();
         }),
-        ("merge_local_context", "cursor", |rt, kind, id, at| {
+        ("merge_local_context", "kiro", |rt, kind, id, at| {
             merge_local_context(
                 rt,
                 spec(kind),
@@ -1851,7 +1851,7 @@ fn later_writes_preserve_wait_observed_at_across_write_shapes() {
             )
             .unwrap();
         }),
-        ("merge_observed", "cursor", |rt, kind, id, at| {
+        ("merge_observed", "kiro", |rt, kind, id, at| {
             merge_observed(
                 rt,
                 kind,
@@ -1876,7 +1876,7 @@ fn later_writes_preserve_wait_observed_at_across_write_shapes() {
             )
             .unwrap();
         }),
-        ("merge_turn_error", "cursor", |rt, kind, id, _at| {
+        ("merge_turn_error", "kiro", |rt, kind, id, _at| {
             merge_turn_error(
                 rt,
                 kind,
@@ -1885,26 +1885,10 @@ fn later_writes_preserve_wait_observed_at_across_write_shapes() {
             )
             .unwrap();
         }),
-        ("merge_turn_opened_by", "cursor", |rt, kind, id, _at| {
+        ("merge_turn_opened_by", "kiro", |rt, kind, id, _at| {
             let opener = crate::ids::MessageId::parse("msg_0123456789abcdef").unwrap();
             merge_turn_opened_by(rt, kind, id, vec![opener]).unwrap();
         }),
-        (
-            "merge_locally_priced_cost",
-            "cursor",
-            |rt, kind, id, _at| {
-                merge_locally_priced_cost(
-                    rt,
-                    kind,
-                    id,
-                    &LocallyPricedTurnCost {
-                        turn_id: "turn-1".to_owned(),
-                        cost_usd: 0.25,
-                    },
-                )
-                .unwrap();
-            },
-        ),
     ];
 
     let actual: Vec<(&str, Option<Timestamp>)> = cases

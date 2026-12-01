@@ -3564,7 +3564,7 @@ fn wait_observed_at_resting_marker_precedence_and_admission() {
                 wait_observed_at: observed.map(ts),
                 wait_released_at: released.map(ts),
                 settle: settle.map(|(at, outcome)| TurnSettle::new(ts(at), outcome)),
-                ..AgentContext::new("cursor", ts(2_000))
+                ..AgentContext::new("kiro", ts(2_000))
             }
         };
 

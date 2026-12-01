@@ -430,131 +430,6 @@ fn statusline_refresh_keeps_the_local_fold_bound_to_its_transcript() {
 }
 
 #[test]
-fn locally_priced_cost_deduplicates_accumulates_and_survives_statusline_refresh() {
-    let (_dir, runtime) = runtime();
-    let first = crate::agents::LocallyPricedTurnCost {
-        turn_id: "gen-1".to_owned(),
-        cost_usd: 0.25,
-    };
-    assert!(merge_locally_priced_cost(&runtime, "cursor", "sess-1", &first).unwrap());
-    assert!(!merge_locally_priced_cost(&runtime, "cursor", "sess-1", &first).unwrap());
-
-    let mut context = ctx(Timestamp::now());
-    context.source = "cursor".to_owned();
-    context.model_id = Some("auto".to_owned());
-    write(&runtime, "cursor", "sess-1", &context, None, false).unwrap();
-    let second = crate::agents::LocallyPricedTurnCost {
-        turn_id: "gen-2".to_owned(),
-        cost_usd: 0.5,
-    };
-    assert!(merge_locally_priced_cost(&runtime, "cursor", "sess-1", &second).unwrap());
-
-    let record = read_one(&runtime, "cursor", "sess-1").unwrap();
-    assert_eq!(record.context.model_id.as_deref(), Some("auto"));
-    assert_eq!(
-        record
-            .context
-            .cost
-            .as_ref()
-            .and_then(|cost| cost.total_cost_usd),
-        Some(0.75)
-    );
-    assert_eq!(
-        record.context.cost.as_ref().map(|cost| cost.coverage),
-        Some(crate::agents::CostCoverage::Session)
-    );
-}
-
-#[test]
-fn observed_cost_ownership_wins_over_later_local_accumulation() {
-    let (_dir, runtime) = runtime();
-    let first = crate::agents::LocallyPricedTurnCost {
-        turn_id: "gen-1".to_owned(),
-        cost_usd: 0.25,
-    };
-    merge_locally_priced_cost(&runtime, "cursor", "sess-1", &first).unwrap();
-
-    let mut context = ctx(Timestamp::now());
-    context.source = "cursor".to_owned();
-    context.cost = Some(crate::agents::AgentCost {
-        total_cost_usd: Some(10.0),
-        ..Default::default()
-    });
-    write(&runtime, "cursor", "sess-1", &context, None, false).unwrap();
-    let second = crate::agents::LocallyPricedTurnCost {
-        turn_id: "gen-2".to_owned(),
-        cost_usd: 0.5,
-    };
-    assert!(merge_locally_priced_cost(&runtime, "cursor", "sess-1", &second).unwrap());
-
-    let record = read_one(&runtime, "cursor", "sess-1").unwrap();
-    assert_eq!(
-        record
-            .context
-            .cost
-            .as_ref()
-            .and_then(|cost| cost.total_cost_usd),
-        Some(10.0)
-    );
-    assert_eq!(
-        record.context.cost.as_ref().map(|cost| cost.coverage),
-        Some(crate::agents::CostCoverage::Session)
-    );
-}
-
-#[test]
-fn statusline_and_locally_priced_cost_writers_serialize_without_lost_fields() {
-    let (_dir, runtime) = runtime();
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
-    let statusline_runtime = runtime.clone();
-    let statusline_barrier = barrier.clone();
-    let statusline = std::thread::spawn(move || {
-        let mut context = ctx(Timestamp::now());
-        context.source = "cursor".to_owned();
-        context.model_display_name = Some("Auto".to_owned());
-        statusline_barrier.wait();
-        write(
-            &statusline_runtime,
-            "cursor",
-            "sess-race",
-            &context,
-            None,
-            false,
-        )
-        .unwrap();
-    });
-    let cost_runtime = runtime.clone();
-    let cost_barrier = barrier.clone();
-    let cost = std::thread::spawn(move || {
-        cost_barrier.wait();
-        merge_locally_priced_cost(
-            &cost_runtime,
-            "cursor",
-            "sess-race",
-            &crate::agents::LocallyPricedTurnCost {
-                turn_id: "gen-1".to_owned(),
-                cost_usd: 0.25,
-            },
-        )
-        .unwrap();
-    });
-    barrier.wait();
-    statusline.join().unwrap();
-    cost.join().unwrap();
-
-    let record = read_one(&runtime, "cursor", "sess-race").unwrap();
-    assert_eq!(record.context.model_display_name.as_deref(), Some("Auto"));
-    assert_eq!(
-        record
-            .context
-            .cost
-            .as_ref()
-            .and_then(|cost| cost.total_cost_usd),
-        Some(0.25)
-    );
-}
-
-#[test]
 fn old_record_is_read_liveness_gating_is_the_rollups_job() {
     let (_dir, runtime) = runtime();
     let old = Timestamp::from_second(0).unwrap();
@@ -614,7 +489,7 @@ fn turn_error_survives_unobserved_statusline_push_and_clears_when_observed() {
         "a kept marker keeps the model it was first stamped with"
     );
 
-    // An observed push carrying no marker (Claude/Cursor with a clean readable tail) clears it.
+    // An observed push carrying no marker (Claude with a clean readable tail) clears it.
     let clear_push = ctx(Timestamp::from_second(1_003).unwrap());
     write(&runtime, "antigravity", "sess-1", &clear_push, None, true).unwrap();
     assert_eq!(

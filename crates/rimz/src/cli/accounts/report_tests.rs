@@ -1321,7 +1321,7 @@ fn only_multiple_accounts_contribute_markers_and_the_legend() {
 fn a_single_login_earns_a_table_for_credits_but_not_for_logged_out_cache() {
     let now = Timestamp::from_second(1_700_000_000).unwrap();
     for reset in [false, true] {
-        let mut reports = group("cursor", vec![("default", panel("cursor"))]);
+        let mut reports = group("grok", vec![("default", panel("grok"))]);
         if reset {
             reports[0].reset_credits = Some(ResetCredits {
                 count: 1,
@@ -1976,7 +1976,6 @@ fn missing_readings_follow_the_accounts_quota_surface() {
         ("pi", Some("openai"), true, false),
         ("pi", Some("openai-codex"), false, false),
         ("grok", None, true, false),
-        ("cursor", None, true, false),
     ] {
         let mut reports = group(kind, vec![("default", panel(kind))]);
         reports[0].sub_provider = provider.map(str::to_owned);

@@ -275,9 +275,8 @@ fn local_token_patches_preserve_established_and_replace_current_usage() {
 
 #[test]
 fn authoritative_current_clears_unestablished_tokens_but_preserves_a_real_gauge() {
-    let definition =
-        crate::agents::spec_by_kind("cursor").expect("Cursor definition is registered");
-    let mut fresh = AgentContext::new("cursor", Timestamp::now());
+    let definition = crate::agents::spec_by_kind("kiro").expect("Kiro definition is registered");
+    let mut fresh = AgentContext::new("kiro", Timestamp::now());
     fresh.tokens = Some(AgentTokenUsage {
         current_usage: Some(AgentCurrentUsage::default()),
         ..AgentTokenUsage::default()

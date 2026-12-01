@@ -1,6 +1,6 @@
 # Bundled Agent Logos
 
-This directory vendors one SVG identity mark for each of RimZ's eighteen built-in agent kinds. The marks are trademarks of their respective owners. The lobe-icons MIT notice is reproduced verbatim in [LICENSE](./LICENSE); the official-site assets listed below have separate upstream provenance.
+This directory vendors one SVG identity mark for each of RimZ's seventeen built-in agent kinds. The marks are trademarks of their respective owners. The lobe-icons MIT notice is reproduced verbatim in [LICENSE](./LICENSE); the official-site assets listed below have separate upstream provenance.
 
 Every SVG has a square view box, a transparent background, no root width or height, and a small margin around the mark. The sidebar sizes and centres each mark by the part that paints, so the margin's size and centring do not change how a mark draws. Monochrome geometry uses `currentColor`; branded colours and gradients are retained. Kimi and Qoder retain their tintable geometry alongside their coloured accents. Shared processing removes root layout styles and normalizes the view box without changing path coordinates.
 
@@ -14,7 +14,6 @@ Every SVG has a square view box, a transparent background, no root width or heig
 | pi | [pi.dev/logo.svg](https://pi.dev/logo.svg) | 2026-11-13 | Removed the XML declaration and cropped the oversized view box around the three-colour symbol. | Pi's own logo asset. |
 | opencode | [opencode.svg](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/opencode.svg) | 2026-11-13 | Centered square crop; path fill made explicitly `currentColor`. | [OpenCode](https://opencode.ai/), whose inline icon uses the same rectangular opening. |
 | antigravity | [antigravity-color.svg](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/antigravity-color.svg) | 2026-11-13 | Centered square crop; coloured paths, mask, and blur filters retained. | [Google Antigravity's own SVG](https://antigravity.google/favicon.svg). |
-| cursor | [cursor.svg](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/cursor.svg) | 2026-11-13 | Centered square crop; path fill made explicitly `currentColor`. | [Cursor](https://cursor.com/), whose header and favicon use the same cube/arrow. |
 | droid | [Factory homepage](https://factory.com/) | 2026-11-13 | Kept only the Factory symbol path; discarded wordmark and invisible duplicate paths; explicit `currentColor` and square crop. | Factory's own header logo. |
 | kiro | [kiro-color.svg](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/kiro-color.svg) | 2026-11-13 | Removed the purple rounded-square tile; combined ghost and eye contours into one `currentColor` even-odd path with transparent eyes; square crop. | [Kiro's own SVG](https://kiro.dev/icon.svg). |
 | qwen | [qwen-color.svg](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/qwen-color.svg) | 2026-11-13 | Centered square crop; blue retained. | [Qwen Code's official documentation](https://qwenlm.github.io/qwen-code-docs/) and its favicon. |

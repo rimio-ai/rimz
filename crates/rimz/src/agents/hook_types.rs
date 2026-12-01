@@ -141,7 +141,6 @@ enum CanonicalHookFact {
         detail: Option<String>,
     },
     NativeAnswers(Vec<AskAnswer>),
-    AssistantOutput(String),
     FinalOutput(String),
     Error(AgentTurnError),
     Context(Box<ContextObservation>),
@@ -310,13 +309,6 @@ impl HookOutput {
         })
     }
 
-    pub fn assistant_message(&self) -> Option<&str> {
-        self.event.facts.iter().find_map(|fact| match fact {
-            CanonicalHookFact::AssistantOutput(message) => Some(message.as_str()),
-            _ => None,
-        })
-    }
-
     pub fn final_message(&self) -> Option<&str> {
         self.event.facts.iter().find_map(|fact| match fact {
             CanonicalHookFact::FinalOutput(message) => Some(message.as_str()),
@@ -437,13 +429,6 @@ impl HookOutput {
         self.replace_fact(
             |fact| matches!(fact, CanonicalHookFact::NativeAnswers(_)),
             answers.map(CanonicalHookFact::NativeAnswers),
-        );
-    }
-
-    pub(super) fn set_assistant_message(&mut self, message: Option<String>) {
-        self.replace_fact(
-            |fact| matches!(fact, CanonicalHookFact::AssistantOutput(_)),
-            message.map(CanonicalHookFact::AssistantOutput),
         );
     }
 
@@ -713,10 +698,6 @@ impl HookEventSpec {
             AgentHookClass::Unknown
         }
     }
-}
-
-pub(super) fn catalog_contains(hooks: &[HookEventSpec], event_name: &str) -> bool {
-    hooks.iter().any(|hook| hook.event == event_name)
 }
 
 #[cfg(test)]
@@ -991,8 +972,6 @@ mod tests {
         const NAMES: [&str; 4] = catalog_event_name_array(&HOOKS);
 
         assert_eq!(NAMES, ["Start", "Ask", "Permission", "Stop"]);
-        assert!(catalog_contains(&HOOKS, "Permission"));
-        assert!(!catalog_contains(&HOOKS, "Unknown"));
         assert_eq!(HOOKS[1].matcher, None);
         assert!(HOOKS[1].synchronous);
         assert_eq!(HOOKS[2].matcher, Some("shell"));

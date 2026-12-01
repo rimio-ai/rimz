@@ -1413,7 +1413,7 @@ fn metered_adapter_without_usage_source_creates_no_claim_or_helper() {
     let workspace = WorkspaceId::from_project_root(dir.path());
     let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
     runtime.ensure_dirs().unwrap();
-    let snapshot = snapshot_with_panels(workspace, vec![provider_panel("cursor", Vec::new())]);
+    let snapshot = snapshot_with_panels(workspace, vec![provider_panel("grok", Vec::new())]);
     let mut spawn_attempts = 0;
     refresh_account_usage_with(
         &snapshot,
@@ -1428,7 +1428,7 @@ fn metered_adapter_without_usage_source_creates_no_claim_or_helper() {
     assert!(
         !super::super::credits::read_credits_cache(&runtime.shared_credits_path())
             .logins
-            .contains_key(&"cursor@default".parse().unwrap())
+            .contains_key(&"grok@default".parse().unwrap())
     );
 }
 

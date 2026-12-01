@@ -435,7 +435,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
         "a kind-base --agent excludes the failed base, so the walk climbs past it"
     );
     assert_eq!(
-        run("cursor", "senior", None),
+        run("droid", "senior", None),
         Ok(("claude".to_owned(), Some("opus".to_owned()))),
         "a bare name's walk excludes the failed base"
     );
@@ -556,13 +556,13 @@ fn a_team_role_launch_applies_its_agent_to_that_role_alone() {
             spec,
             None,
             None,
-            Some("cursor"),
+            Some("copilot"),
             |_, _| None,
         )
         .map(|resolved| first_cell(resolved).kind.to_string())
         .map_err(|err| err.to_string())
     };
-    assert_eq!(resolve("crew.coder"), Ok("cursor".to_owned()));
+    assert_eq!(resolve("crew.coder"), Ok("copilot".to_owned()));
     let whole = resolve("crew").unwrap_err();
     assert!(whole.contains("reviewer"), "{whole}");
 }
@@ -3245,8 +3245,8 @@ agent = "claude"
 skills = ["not-installed"]
 
 [profiles.r14_promptless]
-description = "Prompt file on cursor."
-agent = "cursor"
+description = "Prompt file on amp."
+agent = "amp"
 system-prompt-file = "prompt.md"
 
 [profiles."r15.dot"]

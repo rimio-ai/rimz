@@ -172,7 +172,7 @@ A `<kind>-<mode>` cell requests one permission posture. RimZ maps it to a mode t
 | Cell | Available for | Launch posture |
 | --- | --- | --- |
 | `<kind>-ask` | every kind | Ask where supported; Auto for OpenCode, Yolo for Pi |
-| `<kind>-plan` | every kind | native plan mode where the CLI has a flag for it (Claude, Antigravity, Copilot, Cursor, Droid, Kimi, Qwen, Qoder); conservative tool approval for OMP; Auto for OpenCode, Yolo for Pi; no permission flags otherwise |
+| `<kind>-plan` | every kind | native plan mode where the CLI has a flag for it (Claude, Antigravity, Copilot, Droid, Kimi, Qwen, Qoder); conservative tool approval for OMP; Auto for OpenCode, Yolo for Pi; no permission flags otherwise |
 | `<kind>-auto` | built-in kinds except `amp`, `kiro`, `hermes`, and `minimax` | the adapter's automatic-approval flags; no flags for OpenCode (Auto) or Pi (Yolo) |
 | `<kind>-yolo` | built-in kinds except `droid`, `amp`, and `minimax` | the adapter's bypass flags; no flags for Pi (Yolo) |
 
@@ -188,7 +188,7 @@ A `<base>-fast` cell launches its base in the provider's fast mode, as `--fast` 
 | `<kind>-fast` | the kind, with fast on |
 | `<kind>-<mode>-fast` | the permission-mode cell, with fast on |
 
-A command, profile, `term`, or kind whose exact name ends in `-fast` wins over this reading. A base on a kind with no fast switch, such as `cursor-fast`, warns with the alternative and launches without fast rather than looking for a `cursor-fast` executable on `PATH`; the supported kinds are in [agent support](../agent-support.md#fast-mode). `--no-fast` on the same launch turns the suffix off. An inline role works as on any agent cell: `reviewer-fast:critic`. A team role's `profile`, `--agent`, and a subagent allow-list entry take an exact profile or kind name, so they refuse the `-fast` suffix as they refuse a permission-mode cell; set fast there with the role's `fast: on` or the `--fast` flag. The suffix forces fast on over a profile's or kind base's `fast: off`.
+A command, profile, `term`, or kind whose exact name ends in `-fast` wins over this reading. A base on a kind with no fast switch, such as `kimi-fast`, warns with the alternative and launches without fast rather than looking for a `kimi-fast` executable on `PATH`; the supported kinds are in [agent support](../agent-support.md#fast-mode). `--no-fast` on the same launch turns the suffix off. An inline role works as on any agent cell: `reviewer-fast:critic`. A team role's `profile`, `--agent`, and a subagent allow-list entry take an exact profile or kind name, so they refuse the `-fast` suffix as they refuse a permission-mode cell; set fast there with the role's `fast: on` or the `--fast` flag. The suffix forces fast on over a profile's or kind base's `fast: off`.
 
 ### Launch a subagent profile
 
