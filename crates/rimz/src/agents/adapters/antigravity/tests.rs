@@ -616,6 +616,13 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
         ),
         (
             "ERROR",
+            "transport error (NotFound, HTTP 404): Requested entity was not found.: \
+             RESOURCE_EXHAUSTED (code 429): Ask again next week.",
+            TurnErrorClass::PausedRateLimit,
+            "Ask again next week.",
+        ),
+        (
+            "ERROR",
             "generating: (ResourceExhausted, HTTP 429): Ask again next week.",
             TurnErrorClass::PausedRateLimit,
             "Ask again next week.",
@@ -636,6 +643,88 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
             (
                 "generating and executing: UNAVAILABLE (code 503): backend gone",
                 TurnErrorClass::PausedOverloaded,
+            ),
+            // Antigravity's generic 404 (`NotFound` / `NOT_FOUND` with "Requested entity was not
+            // found.") is a transient backend overload; any other 404 stays a failure.
+            (
+                "generating and executing: transport error (NotFound, HTTP 404): Requested entity \
+                 was not found.: NOT_FOUND (code 404): Requested entity was not found.",
+                TurnErrorClass::PausedOverloaded,
+            ),
+            (
+                "generating and executing: transport error (NotFound, HTTP 404): Requested entity \
+                 was not found.",
+                TurnErrorClass::PausedOverloaded,
+            ),
+            (
+                "transport error (NOT_FOUND, HTTP 404): Requested entity was not found.",
+                TurnErrorClass::PausedOverloaded,
+            ),
+            (
+                "generating and executing: NOT_FOUND (code 404): Requested entity was not found.",
+                TurnErrorClass::PausedOverloaded,
+            ),
+            (
+                "generating and executing: transport error (NotFound, HTTP 404): models/gemini-99 \
+                 is not found: NOT_FOUND (code 404): models/gemini-99 is not found",
+                TurnErrorClass::Failed,
+            ),
+            (
+                "NOT_FOUND (code 404): models/gemini-99 is not found",
+                TurnErrorClass::Failed,
+            ),
+            (
+                "transport error (NotFound, HTTP 404): Requested entity was not found. Check the \
+                 model id.",
+                TurnErrorClass::Failed,
+            ),
+            (
+                "transport error (HTTP 404): Requested entity was not found.",
+                TurnErrorClass::Failed,
+            ),
+            (
+                "transport error (InvalidArgument, HTTP 400): Requested entity was not found.",
+                TurnErrorClass::Failed,
+            ),
+            // Antigravity's transient `unknown model key <KEY>: model not found` error pauses as
+            // an overload (bare, wrapped in a 404 status form, or with trailing Error ID), while
+            // malformed/partial forms and non-404 codes stay failed.
+            (
+                "generating and executing: unknown model key MODEL_PLACEHOLDER_M427: model not \
+                 found",
+                TurnErrorClass::PausedOverloaded,
+            ),
+            (
+                "generating and executing: unknown model key\nMODEL_PLACEHOLDER_M427: model not \
+                 found\nError ID: 1428520e-67a5-4ac2-91c7-b3125400b03a-587",
+                TurnErrorClass::PausedOverloaded,
+            ),
+            (
+                "transport error (NotFound, HTTP 404): unknown model key MODEL_PLACEHOLDER_M427: \
+                 model not found: NOT_FOUND (code 404): unknown model key MODEL_PLACEHOLDER_M427: \
+                 model not found",
+                TurnErrorClass::PausedOverloaded,
+            ),
+            (
+                "NOT_FOUND (code 404): unknown model key MODEL_PLACEHOLDER_M427: model not found",
+                TurnErrorClass::PausedOverloaded,
+            ),
+            (
+                "transport error (InvalidArgument, HTTP 400): unknown model key \
+                 MODEL_PLACEHOLDER_M427: model not found",
+                TurnErrorClass::Failed,
+            ),
+            (
+                "unknown model key : model not found",
+                TurnErrorClass::Failed,
+            ),
+            (
+                "unknown model key two words: model not found",
+                TurnErrorClass::Failed,
+            ),
+            (
+                "unknown model key MODEL_PLACEHOLDER_M427: model not found for org",
+                TurnErrorClass::Failed,
             ),
             // So is a listed status name where the template carries no code, in either spelling.
             (
@@ -762,12 +851,12 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
             ),
         ),
         (
-            "Stop without fullyIdle",
+            "clean Stop without fullyIdle",
             with(
                 &hook_payload(),
                 [
-                    ("terminationReason", json!("ERROR")),
-                    ("error", json!("Individual quota reached")),
+                    ("terminationReason", json!("NO_TOOL_CALL")),
+                    ("error", json!("")),
                 ],
             ),
         ),
@@ -777,6 +866,65 @@ fn stop_string_errors_set_capped_turn_error_markers_classed_by_status_form() {
             decoded.turn_error().is_none(),
             "{label} must set no turn error"
         );
+    }
+
+    // A failed Stop without `fullyIdle` still ends the turn errored and sets its turn error;
+    // a clean Stop without `fullyIdle` emits neither lifecycle signal nor turn error.
+    let clean_no_idle = with(
+        &hook_payload(),
+        [
+            ("terminationReason", json!("NO_TOOL_CALL")),
+            ("error", json!("")),
+        ],
+    );
+    let clean_decoded = hook_output(&AntigravityAdapter, "Stop", &clean_no_idle);
+    assert!(clean_decoded.lifecycle().is_none());
+    assert!(clean_decoded.turn_error().is_none());
+
+    for (payload, expected_class, expected_label) in [
+        (
+            with(
+                &hook_payload(),
+                [
+                    ("terminationReason", json!("ERROR")),
+                    ("error", json!("Individual quota reached")),
+                ],
+            ),
+            TurnErrorClass::PausedRateLimit,
+            "Individual quota reached",
+        ),
+        (
+            with(
+                &hook_payload(),
+                [(
+                    "error",
+                    json!(
+                        "generating and executing: transport error (NotFound, HTTP 404): \
+                         Requested entity was not found.: NOT_FOUND (code 404): Requested entity \
+                         was not found."
+                    ),
+                )],
+            ),
+            TurnErrorClass::PausedOverloaded,
+            "generating and executing: transport error (NotFound, HTTP 404): Requested entity was \
+             not found.: NOT_FOUND (code 404): Requested entity was not found.",
+        ),
+    ] {
+        let decoded = hook_output(&AntigravityAdapter, "Stop", &payload);
+        assert_eq!(
+            decoded.lifecycle().map(|obs| &obs.signal),
+            Some(&LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: None,
+            }),
+            "failed Stop without fullyIdle must emit errored TurnEnded: {payload}"
+        );
+        let marker = decoded.turn_error().unwrap_or_else(|| {
+            panic!("failed Stop without fullyIdle must set turn_error: {payload}")
+        });
+        assert_eq!(marker.class, expected_class, "{payload}");
+        assert_eq!(marker.label.as_deref(), Some(expected_label), "{payload}");
     }
 }
 #[test]
@@ -953,6 +1101,13 @@ fn stop_termination_reasons_fail_only_on_errors_and_limits() {
                 "{reason} with /compact fullyIdle={fully_idle}"
             );
         }
+        let no_idle = with(&hook_payload(), [("terminationReason", json!(reason))]);
+        assert_eq!(
+            hook_observation(&AntigravityAdapter, "Stop", &no_idle)
+                .map(|observation| observation.signal),
+            failed.then(|| ended(true, false)),
+            "{reason} with no fullyIdle"
+        );
         let compact_no_idle = with(
             &hook_payload(),
             [
@@ -960,14 +1115,17 @@ fn stop_termination_reasons_fail_only_on_errors_and_limits() {
                 ("lastUserInput", json!("/compact")),
             ],
         );
-        let expected_no_idle = reason
-            .trim()
-            .eq_ignore_ascii_case("TERMINAL_CUSTOM_HOOK")
-            .then_some(LifecycleSignal::CompactionEnded {
+        let expected_no_idle = if reason.trim().eq_ignore_ascii_case("TERMINAL_CUSTOM_HOOK") {
+            Some(LifecycleSignal::CompactionEnded {
                 auto: Some(false),
                 failed,
                 echo: false,
-            });
+            })
+        } else if failed {
+            Some(ended(true, false))
+        } else {
+            None
+        };
         assert_eq!(
             hook_observation(&AntigravityAdapter, "Stop", &compact_no_idle)
                 .map(|observation| observation.signal),
@@ -4442,6 +4600,39 @@ fn background_shell_reports_handle_edges_guards_and_queued_post_tool_use() {
     assert_eq!(
         failed_idle.background_shells,
         Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
+    );
+
+    // Failed Stop omitting `fullyIdle` still snapshots running commands from the transcript.
+    let failed_no_idle = decode(
+        "Stop",
+        &json!({
+            "conversationId": SESSION_ID,
+            "workspacePaths": ["/workspace/project"],
+            "transcriptPath": mounted_transcript.display().to_string(),
+            "terminationReason": "ERROR",
+            "error": "boom",
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        failed_no_idle.signal,
+        LifecycleSignal::TurnEnded {
+            errored: true,
+            parked_on_background: false,
+            turn_id: None,
+        }
+    );
+    assert_eq!(
+        failed_no_idle.background_shells,
+        Some(BackgroundShellReport::Snapshot {
+            shells: vec![BackgroundShell {
+                id: format!("{SESSION_ID}/task-2"),
+                command: Some("sleep 60".to_owned()),
+                description: None,
+                started_at: AT_10.parse().unwrap(),
+            }],
+        }),
+        "failed Stop without fullyIdle must snapshot running commands from the transcript"
     );
 
     // Bare `/compact` Stop reports nothing regardless of fullyIdle.
