@@ -1,6 +1,5 @@
-//! Complete unique short paths or paths one file's outline singles out, refresh
-//! uniquely resolved hints, and insert missing ones on request, using offsets
-//! into the original notes.
+//! Complete unique short paths or paths one file's outline singles out, and
+//! refresh uniquely resolved hints, using offsets into the original notes.
 
 use super::*;
 
@@ -11,24 +10,13 @@ pub(super) struct Fix {
     pub(super) after: String,
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct Ambiguous {
-    pub(super) line: usize,
-    pub(super) text: String,
-    pub(super) candidates: Vec<Candidate>,
-    #[serde(skip)]
-    pub(super) detail: String,
-}
-
 pub(super) fn rewrite(
     source: &str,
     context: &mut Context<'_>,
-    hints: bool,
-) -> Result<(String, Vec<Fix>, Vec<Ambiguous>), query::QueryErr> {
+) -> Result<(String, Vec<Fix>), query::QueryErr> {
     let mut edits = Vec::new();
     let mut fixes = Vec::new();
-    let mut ambiguous = Vec::new();
-    for (index, mut anchor) in extract(source).into_iter().enumerate() {
+    for mut anchor in extract(source) {
         let before = anchor.text.clone();
         let mut changed = false;
         if let Some((range, full)) = defining_file(context, &anchor)? {
@@ -43,9 +31,7 @@ pub(super) fn rewrite(
         }
         let line = anchor.line;
         let mut after = anchor.text.clone();
-        if let Some((range, replacement, text)) =
-            hint_edit(source, index, context, anchor, hints, &mut ambiguous)?
-        {
+        if let Some((range, replacement, text)) = hint_edit(source, context, anchor)? {
             edits.push((range, replacement));
             after = text;
             changed = true;
@@ -62,7 +48,7 @@ pub(super) fn rewrite(
     for (range, replacement) in edits.into_iter().rev() {
         updated.replace_range(range, &replacement);
     }
-    Ok((updated, fixes, ambiguous))
+    Ok((updated, fixes))
 }
 
 /// The source range of an anchor's short path and the checkout file it
@@ -105,18 +91,14 @@ fn defining_file(
     Ok(anchor_path(&path).map(|full| (range.clone(), full.to_owned())))
 }
 
-/// The hint refresh, or with `hints` the hint insertion, for one anchor: the
-/// source range, its replacement, and the anchor text after the change.
+/// The hint refresh for one anchor: the source range, its replacement, and the
+/// anchor text after the change.
 fn hint_edit(
     source: &str,
-    index: usize,
     context: &mut Context<'_>,
     anchor: Anchor,
-    hints: bool,
-    ambiguous: &mut Vec<Ambiguous>,
 ) -> Result<Option<(std::ops::Range<usize>, String, String)>, query::QueryErr> {
-    let insert_at = anchor.span_end.filter(|_| hints && anchor.hint.is_none());
-    if anchor.hint_source.is_none() && insert_at.is_none() {
+    if anchor.hint_source.is_none() {
         return Ok(None);
     }
     let Ok((anchor, path, _)) = context.resolve(anchor) else {
@@ -133,38 +115,10 @@ fn hint_edit(
     };
     let hits = symbol_hits(&file.nodes, chain);
     let Some(node) = named(&hits, chain, anchor.hint) else {
-        if insert_at.is_some() && hits.len() > 1 {
-            let hits = hits.into_iter().cloned().collect();
-            let (candidates, detail) = candidate_details(&file.nodes, chain, hits);
-            ambiguous.push(Ambiguous {
-                line: anchor.line,
-                text: anchor.text,
-                candidates,
-                detail,
-            });
-        }
         return Ok(None);
     };
     if inside_line(&anchor, node).is_some() {
         return Ok(None);
-    }
-    if let Some(at) = insert_at {
-        let [start, end] = node.range;
-        let hint = if start == end {
-            format!("({start})")
-        } else {
-            format!("({start}-{end})")
-        };
-        let mut trial = source.to_owned();
-        trial.insert_str(at, &format!(" {hint}"));
-        let reads_back = extract(&trial).get(index).is_some_and(|read| {
-            read.hint.map(|hint| hint.lines) == Some(node.range) && read.hint_source.is_some()
-        });
-        if !reads_back {
-            return Ok(None);
-        }
-        let after = format!("{} {hint}", anchor.text);
-        return Ok(Some((at..at, format!(" {hint}"), after)));
     }
     let (Some(source_range), Some(text_range)) = (anchor.hint_source, anchor.hint_text) else {
         return Ok(None);

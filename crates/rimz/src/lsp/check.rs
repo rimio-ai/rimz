@@ -13,21 +13,13 @@ mod fix;
 mod show;
 pub use show::show;
 
-/// What `run` does to the notes before checking them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Check,
-    Fix,
-    FixHints,
-}
-
 pub fn run(
     notes: &[PathBuf],
     dir: &Path,
     root: &Path,
     entries: &[registry::Entry],
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
-    mode: Mode,
+    fix: bool,
     usage: Option<&super::usage::Log>,
 ) -> Result<Vec<Result<Report, query::QueryErr>>, query::QueryErr> {
     let mut context = Context::new(
@@ -39,7 +31,7 @@ pub fn run(
     )?;
     Ok(notes
         .iter()
-        .map(|notes| check_file(notes, dir, &mut context, mode))
+        .map(|notes| check_file(notes, dir, &mut context, fix))
         .collect())
 }
 
@@ -48,7 +40,7 @@ fn check_file(
     notes: &Path,
     dir: &Path,
     context: &mut Context<'_>,
-    mode: Mode,
+    fix: bool,
 ) -> Result<Report, query::QueryErr> {
     let root = context.checkout;
     let source = std::fs::read_to_string(dir.join(notes))
@@ -59,12 +51,11 @@ fn check_file(
             )
         })
         .map_err(LspErr::from)?;
-    let (source, fixes, ambiguous) = if mode == Mode::Check {
-        (source, None, None)
+    let (source, fixes) = if fix {
+        let (updated, fixes) = fix::rewrite(&source, context)?;
+        (updated, Some(fixes))
     } else {
-        let hints = mode == Mode::FixHints;
-        let (updated, fixes, ambiguous) = fix::rewrite(&source, context, hints)?;
-        (updated, Some(fixes), hints.then_some(ambiguous))
+        (source, None)
     };
     let mut lengths = BTreeMap::new();
     let mut verdicts = Vec::new();
@@ -112,7 +103,6 @@ fn check_file(
     }
     let mut report = Report::new(notes, root, verdicts);
     report.fixes = fixes;
-    report.ambiguous = ambiguous;
     Ok(report)
 }
 
@@ -390,7 +380,6 @@ struct Anchor {
     hint_text: Option<std::ops::Range<usize>>,
     hint_source: Option<std::ops::Range<usize>>,
     path_source: Option<std::ops::Range<usize>>,
-    span_end: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,8 +446,6 @@ pub struct Report {
     summary: Summary,
     #[serde(skip_serializing_if = "Option::is_none")]
     fixes: Option<Vec<fix::Fix>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ambiguous: Option<Vec<fix::Ambiguous>>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -495,7 +482,6 @@ impl Report {
             anchors,
             summary,
             fixes: None,
-            ambiguous: None,
         }
     }
 
@@ -517,15 +503,6 @@ impl Report {
                 fix.after
             ));
         }
-        for anchor in self.ambiguous.iter().flatten() {
-            text.push_str(&format!(
-                "{}:{}  ambiguous-symbol  {}  {}\n",
-                self.notes.display(),
-                anchor.line,
-                anchor.text,
-                anchor.detail
-            ));
-        }
         for anchor in &self.anchors {
             let status = match anchor.status {
                 Status::Ok | Status::External => continue,
@@ -544,13 +521,6 @@ impl Report {
                 anchor.text,
                 anchor.detail
             ));
-        }
-        match self.ambiguous.as_ref().map_or(0, Vec::len) {
-            0 => {}
-            1 => text.push_str("1 anchor left without a hint: several items match\n"),
-            count => text.push_str(&format!(
-                "{count} anchors left without a hint: several items match\n"
-            )),
         }
         text.push_str(&format!(
             "{} anchors in {}: {} ok, {} failed, {} unchecked, {} external\n",
@@ -608,7 +578,6 @@ fn extract(notes: &str) -> Vec<Anchor> {
         );
         let mapped = content.get(padding..content.len() - padding) == Some(code.as_ref());
         if mapped && anchor.qualifier.is_none() {
-            anchor.span_end = Some(offset.end);
             let start = offset.start + delimiter + padding;
             anchor.path_source = Some(start..start + anchor.path.len());
             anchor.hint_source = anchor
@@ -692,7 +661,6 @@ fn parse_anchor(code: &str, line: usize) -> Option<Anchor> {
         hint_text,
         hint_source: None,
         path_source: None,
-        span_end: None,
     })
 }
 

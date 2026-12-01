@@ -363,14 +363,14 @@ pub fn query(
     Ok(Answered { code, error: None })
 }
 
-/// Check the anchors in each of `files` (relative to the call's directory), fixing them per
-/// `mode`, and hand `emit` each file's report. A lone file's failure ends the answer as its
-/// `error`.
+/// Check the anchors in each of `files` (relative to the call's directory), rewriting drifted
+/// paths and hints in place when `fix` is set, and hand `emit` each file's report. A lone
+/// file's failure ends the answer as its `error`.
 pub fn check(
     context: &QueryContext,
     files: &[PathBuf],
     json: bool,
-    mode: check::Mode,
+    fix: bool,
     mut emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<Answered> {
     let reports = match check::run(
@@ -379,7 +379,7 @@ pub fn check(
         &context.root,
         &context.entries,
         &context.servers,
-        mode,
+        fix,
         context.usage.as_ref(),
     ) {
         Ok(reports) => reports,

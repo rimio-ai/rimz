@@ -222,14 +222,14 @@ fn fix_leaves_the_notes_alone_when_judging_fails() {
     let stale = "`a.rs::Type ~4-5`";
     let source = format!("{stale} `gone.txt:1`");
     std::fs::write(&notes, &source).unwrap();
-    let error = check_file(&notes, std::path::Path::new("."), &mut context(), Mode::Fix)
+    let error = check_file(&notes, std::path::Path::new("."), &mut context(), true)
         .err()
         .unwrap();
     assert_eq!(error.exit_code(), 1);
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), source);
 
     std::fs::write(&notes, stale).unwrap();
-    let report = check_file(&notes, std::path::Path::new("."), &mut context(), Mode::Fix).unwrap();
+    let report = check_file(&notes, std::path::Path::new("."), &mut context(), true).unwrap();
     assert_eq!(report.fixes.map(|fixes| fixes.len()), Some(1));
     assert_eq!(
         std::fs::read_to_string(&notes).unwrap(),
@@ -267,12 +267,12 @@ fn fix_reports_inside_hints_without_rewriting_them() {
     let source = "`a.rs::Type::method` (~15)\n`a.rs::Type::method ~4-5`\n";
     let expected = "`a.rs::Type::method` (~15)\n`a.rs::Type::method ~11-16`\n";
     std::fs::write(&notes, source).unwrap();
-    let fixed = check_file(&notes, std::path::Path::new("."), &mut context, Mode::Fix).unwrap();
+    let fixed = check_file(&notes, std::path::Path::new("."), &mut context, true).unwrap();
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), expected);
     assert_eq!(fixed.exit_code(), 7);
     assert_eq!(fixed.fixes.as_ref().unwrap().len(), 1);
     assert_eq!(fixed.fixes.as_ref().unwrap()[0].line, 2);
-    let checked = check_file(&notes, std::path::Path::new("."), &mut context, Mode::Check).unwrap();
+    let checked = check_file(&notes, std::path::Path::new("."), &mut context, false).unwrap();
     assert_eq!(checked.exit_code(), 7);
     assert_eq!(
         serde_json::to_value(&fixed.anchors).unwrap(),
@@ -282,12 +282,10 @@ fn fix_reports_inside_hints_without_rewriting_them() {
         serde_json::to_value(checked.anchors[0].status).unwrap(),
         "line-inside"
     );
-    for mode in [Mode::Fix, Mode::FixHints] {
-        let again = check_file(&notes, std::path::Path::new("."), &mut context, mode).unwrap();
-        assert_eq!(again.exit_code(), 7);
-        assert!(again.fixes.unwrap().is_empty());
-        assert_eq!(std::fs::read_to_string(&notes).unwrap(), expected);
-    }
+    let again = check_file(&notes, std::path::Path::new("."), &mut context, true).unwrap();
+    assert_eq!(again.exit_code(), 7);
+    assert!(again.fixes.unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), expected);
 }
 
 fn anchor(text: &str) -> Anchor {
@@ -295,15 +293,11 @@ fn anchor(text: &str) -> Anchor {
 }
 
 fn rewrite_hints(source: &str, dirty: bool) -> String {
-    rewrite_with(source, dirty, false).0
+    rewrite_with(source, dirty).0
 }
 
-fn rewrite_with(
-    source: &str,
-    dirty: bool,
-    hints: bool,
-) -> (String, Vec<fix::Fix>, Vec<fix::Ambiguous>) {
-    rewrite_in(source, vec![("a.rs", Some(fixed_symbols()), dirty)], hints)
+fn rewrite_with(source: &str, dirty: bool) -> (String, Vec<fix::Fix>) {
+    rewrite_in(source, vec![("a.rs", Some(fixed_symbols()), dirty)])
 }
 
 fn fixed_symbols() -> Vec<Candidate> {
@@ -316,8 +310,7 @@ fn fixed_symbols() -> Vec<Candidate> {
 fn rewrite_in(
     source: &str,
     files: Vec<(&str, Option<Vec<Candidate>>, bool)>,
-    hints: bool,
-) -> (String, Vec<fix::Fix>, Vec<fix::Ambiguous>) {
+) -> (String, Vec<fix::Fix>) {
     let servers = BTreeMap::from([(
         "rust".into(),
         serde_json::from_value(json!({
@@ -353,7 +346,7 @@ fn rewrite_in(
             })
             .collect(),
     };
-    let rewritten = fix::rewrite(source, &mut context, hints).unwrap();
+    let rewritten = fix::rewrite(source, &mut context).unwrap();
     assert_eq!(
         extract(&rewritten.0).len(),
         extract(source).len(),
@@ -365,7 +358,7 @@ fn rewrite_in(
 
 /// Three `lib.rs` files: `two/` defines `Type::method` at 11-16, `three/`
 /// (when `twice`) defines it at 201-206, and `one/` never does.
-fn complete(source: &str, dirty: [bool; 3], twice: bool, hints: bool) -> (String, Vec<fix::Fix>) {
+fn complete(source: &str, dirty: [bool; 3], twice: bool) -> (String, Vec<fix::Fix>) {
     let other = || outline(json!([node("Other", 23, 0, 2, json!([]))])).unwrap();
     let elsewhere = outline(json!([node(
         "impl Type",
@@ -384,56 +377,40 @@ fn complete(source: &str, dirty: [bool; 3], twice: bool, hints: bool) -> (String
             dirty[2],
         ),
     ];
-    let (updated, fixes, _) = rewrite_in(source, files, hints);
-    (updated, fixes)
+    rewrite_in(source, files)
 }
 
 #[test]
 fn fix_completes_a_short_path_one_file_defines() {
     let clean = [false; 3];
-    for (source, expected, hints) in [
-        (
-            "`lib.rs::Type::method`",
-            "`two/lib.rs::Type::method`",
-            false,
-        ),
+    for (source, expected) in [
+        ("`lib.rs::Type::method`", "`two/lib.rs::Type::method`"),
         (
             "`lib.rs::Type::method ~90`",
             "`two/lib.rs::Type::method ~11`",
-            false,
         ),
         (
             "`lib.rs::Type::method ~15`",
             "`two/lib.rs::Type::method ~15`",
-            false,
         ),
         (
             "`lib.rs::Type::method` (~15)",
             "`two/lib.rs::Type::method` (~15)",
-            true,
         ),
         (
             "`lib.rs::Type::method` (~90-95)",
             "`two/lib.rs::Type::method` (~11-16)",
-            true,
-        ),
-        (
-            "`lib.rs::Type::method`",
-            "`two/lib.rs::Type::method` (11-16)",
-            true,
         ),
         (
             "é `` lib.rs::Type::method `` tail\r\n",
             "é `` two/lib.rs::Type::method `` tail\r\n",
-            false,
         ),
         (
             "x\né ``lib.rs::Type::method()`` (~99-100)\n",
             "x\né ``two/lib.rs::Type::method()`` (~11-16)\n",
-            false,
         ),
     ] {
-        let (updated, fixes) = complete(source, clean, false, hints);
+        let (updated, fixes) = complete(source, clean, false);
         assert_eq!(updated, expected, "{source}");
         assert_eq!(fixes.len(), 1, "{source}");
         let fix = &fixes[0];
@@ -444,7 +421,7 @@ fn fix_completes_a_short_path_one_file_defines() {
         assert_eq!(fix.line, source.lines().count(), "{source}");
         assert_eq!(fix.before, span(source));
         assert_eq!(fix.after, span(expected));
-        let (again, fixes) = complete(expected, clean, false, hints);
+        let (again, fixes) = complete(expected, clean, false);
         assert_eq!(again, expected);
         assert!(fixes.is_empty(), "{expected}");
     }
@@ -452,29 +429,20 @@ fn fix_completes_a_short_path_one_file_defines() {
 
 #[test]
 fn fix_completes_unique_short_paths_without_a_saved_outline() {
-    for (source, expected, file, nodes, dirty, hints) in [
+    for (source, expected, file, nodes, dirty) in [
         (
             "`lib.rs::Type::method`",
             "`src/lib.rs::Type::method`",
             "src/lib.rs",
             None,
             true,
-            false,
         ),
-        (
-            "`lib.rs:~10`",
-            "`src/lib.rs:~10`",
-            "src/lib.rs",
-            None,
-            true,
-            true,
-        ),
+        ("`lib.rs:~10`", "`src/lib.rs:~10`", "src/lib.rs", None, true),
         (
             "`design.md:~1`",
             "`docs/design.md:~1`",
             "docs/design.md",
             None,
-            false,
             false,
         ),
         (
@@ -483,15 +451,13 @@ fn fix_completes_unique_short_paths_without_a_saved_outline() {
             "src/lib.rs",
             Some(fixed_symbols()),
             false,
-            false,
         ),
         (
             "`lib.rs::Type::method`",
-            "`src/lib.rs::Type::method` (11-16)",
+            "`src/lib.rs::Type::method`",
             "src/lib.rs",
             Some(fixed_symbols()),
             false,
-            true,
         ),
         (
             "`lib.rs::Type::method ~90`",
@@ -499,16 +465,15 @@ fn fix_completes_unique_short_paths_without_a_saved_outline() {
             "src/lib.rs",
             Some(fixed_symbols()),
             true,
-            false,
         ),
     ] {
         let files = vec![(file, nodes, dirty)];
-        let (updated, fixes, _) = rewrite_in(source, files.clone(), hints);
+        let (updated, fixes) = rewrite_in(source, files.clone());
         assert_eq!(updated, expected, "{source}");
         assert_eq!(fixes.len(), 1, "{source}");
         assert_eq!(fixes[0].before, extract(source)[0].text);
         assert_eq!(fixes[0].after, extract(expected)[0].text);
-        let (again, fixes, _) = rewrite_in(expected, files, hints);
+        let (again, fixes) = rewrite_in(expected, files);
         assert_eq!(again, expected);
         assert!(fixes.is_empty(), "{expected}");
     }
@@ -517,7 +482,7 @@ fn fix_completes_unique_short_paths_without_a_saved_outline() {
         ("`design.md:~1`", "docs/my notes/design.md"),
         ("`colon.txt:1`", "a:b/colon.txt"),
     ] {
-        let (updated, fixes, _) = rewrite_in(source, vec![(file, None, true)], true);
+        let (updated, fixes) = rewrite_in(source, vec![(file, None, true)]);
         assert_eq!(updated, source);
         assert!(fixes.is_empty(), "{source}");
     }
@@ -541,152 +506,10 @@ fn fix_leaves_a_short_path_no_one_file_settles() {
         ("`o/r@v1:lib.rs::Type::method`", clean, false),
         ("`lib.rs::Type::method\n`", clean, false),
     ] {
-        for hints in [false, true] {
-            let (updated, fixes) = complete(source, dirty, twice, hints);
-            assert_eq!(updated, source);
-            assert!(fixes.is_empty(), "{source}");
-        }
+        let (updated, fixes) = complete(source, dirty, twice);
+        assert_eq!(updated, source);
+        assert!(fixes.is_empty(), "{source}");
     }
-}
-
-fn insert_hints(source: &str) -> String {
-    rewrite_with(source, false, true).0
-}
-
-#[test]
-fn fix_hints_insert_the_range_of_the_one_named_item() {
-    for (source, expected) in [
-        ("`a.rs::Type::method`", "`a.rs::Type::method` (11-16)"),
-        ("`a.rs::Type`", "`a.rs::Type` (1-3)"),
-        ("`a.rs::Type::field`", "`a.rs::Type::field` (2)"),
-        ("`a.rs::load`", "`a.rs::load` (91-96)"),
-        ("`a.rs::field`", "`a.rs::field` (161-163)"),
-    ] {
-        assert_eq!(rewrite_hints(source, false), source);
-        let (updated, fixes, ambiguous) = rewrite_with(source, false, true);
-        assert_eq!(updated, expected);
-        assert_eq!(fixes.len(), 1);
-        assert_eq!(fixes[0].line, 1);
-        assert_eq!(fixes[0].before, source.trim_matches('`'));
-        assert_eq!(fixes[0].after, expected.replace('`', ""));
-        assert!(ambiguous.is_empty());
-    }
-    let source = "x\n`a.rs::duplicate` and `a.rs::Type`";
-    let (updated, fixes, ambiguous) = rewrite_with(source, false, true);
-    assert_eq!(updated, "x\n`a.rs::duplicate` and `a.rs::Type` (1-3)");
-    assert_eq!(fixes.len(), 1);
-    assert_eq!(ambiguous.len(), 1);
-    assert_eq!(
-        (ambiguous[0].line, ambiguous[0].text.as_str()),
-        (2, "a.rs::duplicate")
-    );
-    let names: Vec<_> = ambiguous[0]
-        .candidates
-        .iter()
-        .map(|node| node.name.as_str())
-        .collect();
-    assert_eq!(names, ["Foo::duplicate", "Other::duplicate"]);
-    assert_eq!(
-        ambiguous[0].detail,
-        "method Foo::duplicate is at 143-145; method Other::duplicate is at 173-175"
-    );
-}
-
-#[test]
-fn fix_hints_leave_ineligible_anchors_and_refresh_hinted_ones() {
-    assert_eq!(rewrite_with("`a.rs::Type`", true, true).0, "`a.rs::Type`");
-    let source =
-        "`o/r@v1:a.rs::Type` `a.rs:99` `a.rs::absent` `a.rs::Type::method\n` `gone.rs::Type`";
-    let (updated, fixes, ambiguous) = rewrite_with(source, false, true);
-    assert_eq!(updated, source);
-    assert!(fixes.is_empty() && ambiguous.is_empty());
-    for source in [
-        "`a.rs::Type::method ~90`",
-        "`a.rs::Type::method` (~11-16)",
-        "`a.rs::Type ~4-5`",
-        "`a.rs::load ~93`",
-        "`a.rs::load ~200`",
-        "``a.rs::Type::method()`` (~99-100)",
-    ] {
-        let (updated, fixes, ambiguous) = rewrite_with(source, false, true);
-        assert_eq!(updated, rewrite_hints(source, false), "{source}");
-        assert_eq!(fixes.len(), usize::from(updated != source));
-        assert!(ambiguous.is_empty());
-    }
-}
-
-#[test]
-fn fix_hints_land_after_the_closing_delimiter_and_read_back() {
-    for (source, expected) in [
-        (
-            "é `a.rs::Type::method` tail\r\n",
-            "é `a.rs::Type::method` (11-16) tail\r\n",
-        ),
-        (
-            "é `` a.rs::Type `` tail\n",
-            "é `` a.rs::Type `` (1-3) tail\n",
-        ),
-        ("`a.rs::Type` (see below)", "`a.rs::Type` (1-3) (see below)"),
-        ("`a.rs::Type`, then", "`a.rs::Type` (1-3), then"),
-        ("`a.rs::Type`(see)", "`a.rs::Type` (1-3)(see)"),
-        ("end `a.rs::Type`\nnext", "end `a.rs::Type` (1-3)\nnext"),
-        ("*`a.rs::Type`*", "*`a.rs::Type` (1-3)*"),
-        ("**bold `a.rs::Type`**", "**bold `a.rs::Type` (1-3)**"),
-        ("[`a.rs::Type`](x.md)", "[`a.rs::Type` (1-3)](x.md)"),
-        (
-            "| a | `a.rs::Type` |\n|---|---|\n",
-            "| a | `a.rs::Type` (1-3) |\n|---|---|\n",
-        ),
-    ] {
-        assert_eq!(insert_hints(source), expected, "{source}");
-        let (again, fixes, ambiguous) = rewrite_with(expected, false, true);
-        assert_eq!(again, expected);
-        assert!(fixes.is_empty() && ambiguous.is_empty(), "{expected}");
-        let anchors = extract(expected);
-        assert!(
-            anchors[0].hint.is_some() && anchors[0].hint_source.is_some(),
-            "{expected}"
-        );
-    }
-}
-
-#[test]
-fn reports_list_ambiguous_anchors_only_with_hints() {
-    let nodes = symbols();
-    let ambiguous = |line| fix::Ambiguous {
-        line,
-        text: "a.rs::load".into(),
-        candidates: vec![nodes[8].clone(), nodes[10].clone()],
-        detail: "function load is at 91-96".into(),
-    };
-    let mut report = Report::new(Path::new("notes.md"), Path::new("/root"), vec![]);
-    report.fixes = Some(Vec::new());
-    let text = report.render(false).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&report.render(true).unwrap()).unwrap();
-    assert!(value.get("ambiguous").is_none());
-    report.ambiguous = Some(Vec::new());
-    assert_eq!(report.render(false).unwrap(), text);
-    let value: serde_json::Value = serde_json::from_str(&report.render(true).unwrap()).unwrap();
-    assert_eq!(value["ambiguous"], json!([]));
-    report.ambiguous = Some(vec![ambiguous(4)]);
-    assert_eq!(
-        report.render(false).unwrap(),
-        format!(
-            "notes.md:4  ambiguous-symbol  a.rs::load  function load is at 91-96\n1 anchor left without a hint: several items match\n{text}"
-        )
-    );
-    let value: serde_json::Value = serde_json::from_str(&report.render(true).unwrap()).unwrap();
-    assert_eq!(
-        value["ambiguous"][0],
-        json!({"line":4,"text":"a.rs::load","candidates":[{"name":"load","kind":"function","range":[91,96]},{"name":"impl SeatLoader<'_>::load","kind":"method","range":[101,106]}]})
-    );
-    report.ambiguous = Some(vec![ambiguous(4), ambiguous(9)]);
-    assert!(
-        report
-            .render(false)
-            .unwrap()
-            .contains("notes.md:9  ambiguous-symbol  a.rs::load  function load is at 91-96\n2 anchors left without a hint: several items match\n")
-    );
 }
 
 #[test]
@@ -751,18 +574,16 @@ fn open_ended_range_hints_are_reported_and_replaced_in_place() {
             ] {
                 let checked =
                     check_symbol(extract(&source).remove(0), "a.rs".into(), &fixed_symbols());
-                for hints in [false, true] {
-                    let (updated, fixes, _) = rewrite_with(&source, false, hints);
-                    let (again, repeated, _) = rewrite_with(&updated, false, hints);
-                    actual.push((checked.status, updated, fixes.len(), again, repeated.len()));
-                    expected.push((
-                        Status::LineOutside,
-                        refreshed.clone(),
-                        1,
-                        refreshed.clone(),
-                        0,
-                    ));
-                }
+                let (updated, fixes) = rewrite_with(&source, false);
+                let (again, repeated) = rewrite_with(&updated, false);
+                actual.push((checked.status, updated, fixes.len(), again, repeated.len()));
+                expected.push((
+                    Status::LineOutside,
+                    refreshed.clone(),
+                    1,
+                    refreshed.clone(),
+                    0,
+                ));
             }
         }
     }
@@ -809,26 +630,24 @@ fn fix_keeps_inside_hints_and_refreshes_other_forms() {
             format!("é `a.rs::{name}` {before} tail\n"),
             format!("é `` a.rs::{name} {before} `` tail\n"),
         ] {
-            for hints in [false, true] {
-                let (updated, fixes, _) = rewrite_with(&source, false, hints);
-                assert_eq!(updated, source.replace(before, after), "{source}");
-                assert_eq!(fixes.is_empty(), before == after, "{source}");
-                let checked =
-                    check_symbol(extract(&updated).remove(0), "a.rs".into(), &fixed_symbols());
-                assert_eq!(
-                    serde_json::to_value(checked.status).unwrap(),
-                    if inside { "line-inside" } else { "ok" },
-                    "{source}"
-                );
-                assert_eq!(rewrite_hints(&updated, false), updated);
-            }
+            let (updated, fixes) = rewrite_with(&source, false);
+            assert_eq!(updated, source.replace(before, after), "{source}");
+            assert_eq!(fixes.is_empty(), before == after, "{source}");
+            let checked =
+                check_symbol(extract(&updated).remove(0), "a.rs".into(), &fixed_symbols());
+            assert_eq!(
+                serde_json::to_value(checked.status).unwrap(),
+                if inside { "line-inside" } else { "ok" },
+                "{source}"
+            );
+            assert_eq!(rewrite_hints(&updated, false), updated);
             assert_eq!(rewrite_hints(&source, true), source);
         }
     }
     let mut nodes = fixed_symbols();
     nodes.push(nodes[3].clone());
     let source = "`a.rs::Type::method ~15`";
-    let (updated, fixes, _) = rewrite_in(source, vec![("a.rs", Some(nodes.clone()), false)], false);
+    let (updated, fixes) = rewrite_in(source, vec![("a.rs", Some(nodes.clone()), false)]);
     assert_eq!(updated, source);
     assert!(fixes.is_empty());
     assert_eq!(
@@ -841,7 +660,7 @@ fn fix_keeps_inside_hints_and_refreshes_other_forms() {
 fn fix_skips_dirty_ambiguous_and_unmappable_anchors() {
     let source = "`a.rs::Type::method ~90`";
     assert_eq!(rewrite_hints(source, true), source);
-    let source = "`a.rs::duplicate ~200` `a.rs::absent ~99` `a.rs::Type::method` `a.rs:99` `o/r@v1:a.rs::Type::method ~99` `a.rs::Type::method\n~99`";
+    let source = "`a.rs::duplicate ~200` `a.rs::absent ~99` `a.rs::Type::method` `a.rs::Type` `a.rs:99` `o/r@v1:a.rs::Type::method ~99` `a.rs::Type::method\n~99`";
     assert_eq!(rewrite_hints(source, false), source);
     assert_eq!(
         rewrite_hints("``a.rs::Type::method()`` (~99-100)", false),
@@ -1187,7 +1006,7 @@ fn external_only_report_needs_no_server_or_checkout_path() {
         root.path(),
         &[],
         &BTreeMap::new(),
-        Mode::Check,
+        false,
         None,
     )
     .unwrap()
@@ -1244,7 +1063,7 @@ fn exact_ignored_paths_resolve_without_joining_suffix_matches() {
         root.path(),
         &[],
         &BTreeMap::new(),
-        Mode::Check,
+        false,
         None,
     )
     .unwrap()
@@ -1582,7 +1401,7 @@ fn reports_include_all_json_keys_but_only_non_ok_text_lines() {
     let mut short = verdict(anchor("b.rs:1"), Some("src/b.rs".into()), Status::ShortPath);
     short.detail = "resolves to src/b.rs".into();
     anchors.push(short);
-    let report = Report::new(Path::new("notes.md"), Path::new("/root"), anchors);
+    let mut report = Report::new(Path::new("notes.md"), Path::new("/root"), anchors);
     assert_eq!(report.exit_code(), 7);
     assert_eq!(report.summary.failed, 2);
     let text = report.render(false).unwrap();
@@ -1591,6 +1410,13 @@ fn reports_include_all_json_keys_but_only_non_ok_text_lines() {
     assert!(text.contains("notes.md:1  line-outside  a.rs:2  "));
     assert!(text.contains("notes.md:1  short-path  b.rs:1  resolves to src/b.rs\n"));
     let value: serde_json::Value = serde_json::from_str(&report.render(true).unwrap()).unwrap();
+    let report_keys: Vec<_> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(report_keys, ["anchors", "checkout", "notes", "summary"]);
     assert_eq!(value["anchors"].as_array().unwrap().len(), 4);
     assert_eq!(value["anchors"][3]["status"], "short-path");
     assert_eq!(value["anchors"][3]["path"], "src/b.rs");
@@ -1620,6 +1446,20 @@ fn reports_include_all_json_keys_but_only_non_ok_text_lines() {
         value["summary"],
         json!({"anchors":4,"ok":1,"failed":2,"unchecked":1,"external":0})
     );
+    report.fixes = Some(Vec::new());
+    let fixed_value: serde_json::Value =
+        serde_json::from_str(&report.render(true).unwrap()).unwrap();
+    let fixed_keys: Vec<_> = fixed_value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fixed_keys,
+        ["anchors", "checkout", "fixes", "notes", "summary"]
+    );
+    assert_eq!(fixed_value["fixes"], json!([]));
     assert_eq!(
         Report::new(Path::new("empty.md"), Path::new("/root"), vec![]).exit_code(),
         0
