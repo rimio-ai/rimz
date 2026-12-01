@@ -1899,15 +1899,20 @@ impl crate::agents::capabilities::ContextCapability for CodexAdapter {
                 ..SessionContextRefresh::default()
             });
         }
-        let observation = refresh_app_server_enrichment(
+        let mut observation = refresh_app_server_enrichment(
             Some(input.session_id),
             input.model,
             input.broker_socket,
             input.login_env,
         );
-        let realtime_usage = observation
-            .as_ref()
-            .map(|(identity, observation)| (identity.clone(), observation.account_usage()));
+        if let Some((_, observation)) = observation.as_mut() {
+            observation.preserve_prior_rate_limits(input.prior);
+        }
+        let realtime_usage = observation.as_ref().and_then(|(identity, observation)| {
+            observation
+                .account_usage()
+                .map(|usage| (identity.clone(), usage))
+        });
         Some(SessionContextRefresh {
             local,
             observed: observation.map(|(_, observation)| observation.context),
@@ -2065,7 +2070,9 @@ impl crate::agents::capabilities::AccountCapability for CodexAdapter {
             Some(&runtime.codex_app_server_socket_path()),
             login_env,
         )
-        .map(|(identity, observation)| (identity, observation.account_usage()))
+        .and_then(|(identity, observation)| {
+            observation.account_usage().map(|usage| (identity, usage))
+        })
     }
 }
 

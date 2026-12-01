@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,8 +16,7 @@ use crate::{RuntimePaths, WorkspaceId};
 struct CannedTransport {
     results: HashMap<&'static str, Value>,
     sequences: HashMap<&'static str, Vec<Value>>,
-    errors: HashSet<&'static str>,
-    unconfirmed: HashSet<&'static str>,
+    faults: HashMap<&'static str, fn() -> AppServerErr>,
     trace: Option<(&'static str, Trace)>,
     calls: Vec<String>,
     params: Vec<Value>,
@@ -26,21 +25,24 @@ struct CannedTransport {
 
 impl CannedTransport {
     fn new() -> Self {
-        let mut results = HashMap::new();
-        results.insert(
-            "initialize",
-            json!({
-                "userAgent": "rimz/0.135.0 (Ubuntu 25.4.0; x86_64) xterm-256color",
-                "codexHome": "/home/u/.codex",
-                "platformFamily": "unix",
-                "platformOs": "linux"
-            }),
-        );
+        let results = HashMap::from([
+            (
+                "initialize",
+                json!({
+                    "userAgent": "rimz/0.135.0 (Ubuntu 25.4.0; x86_64) xterm-256color",
+                    "codexHome": "/home/u/.codex",
+                    "platformFamily": "unix",
+                    "platformOs": "linux"
+                }),
+            ),
+            ("account/rateLimits/read", json!({})),
+            ("thread/read", json!({})),
+            ("thread/list", json!({ "data": [] })),
+        ]);
         Self {
             results,
             sequences: HashMap::new(),
-            errors: HashSet::new(),
-            unconfirmed: HashSet::new(),
+            faults: HashMap::new(),
             trace: None,
             calls: Vec::new(),
             params: Vec::new(),
@@ -58,15 +60,21 @@ impl CannedTransport {
         self
     }
 
-    fn failing(mut self, method: &'static str) -> Self {
-        self.errors.insert(method);
+    fn faulting(mut self, method: &'static str, err: fn() -> AppServerErr) -> Self {
+        self.faults.insert(method, err);
         self
     }
 
+    fn failing(self, method: &'static str) -> Self {
+        self.faulting(method, || AppServerErr::JsonRpc {
+            code: -32000,
+            message: "boom".to_owned(),
+        })
+    }
+
     /// The broker answers `method` without naming the expected child.
-    fn unconfirmed(mut self, method: &'static str) -> Self {
-        self.unconfirmed.insert(method);
-        self
+    fn unconfirmed(self, method: &'static str) -> Self {
+        self.faulting(method, || AppServerErr::Unconfirmed)
     }
 
     /// Record every request and notification as `<label>:<call>` in `trace`.
@@ -89,14 +97,8 @@ impl JsonRpcTransport for CannedTransport {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, AppServerErr> {
         self.record(method.to_owned());
         self.params.push(params);
-        if self.unconfirmed.contains(method) {
-            return Err(AppServerErr::Unconfirmed);
-        }
-        if self.errors.contains(method) {
-            return Err(AppServerErr::JsonRpc {
-                code: -32000,
-                message: "boom".to_owned(),
-            });
+        if let Some(err) = self.faults.get(method) {
+            return Err(err());
         }
         if let Some(results) = self.sequences.get_mut(method)
             && !results.is_empty()
@@ -112,6 +114,26 @@ impl JsonRpcTransport for CannedTransport {
         self.notifications.push(frame.clone());
         Ok(())
     }
+}
+
+fn observe_canned(
+    transport: CannedTransport,
+    session: Option<&str>,
+    model: Option<&str>,
+) -> AppServerObservation {
+    let mut client = CodexAppServer::new(transport);
+    client.handshake().unwrap();
+    client
+        .observe("codex", session, model, ts(), false)
+        .unwrap()
+}
+
+fn observe_rate_limits(result: Value) -> AppServerObservation {
+    observe_canned(
+        CannedTransport::new().with("account/rateLimits/read", result),
+        None,
+        None,
+    )
 }
 
 fn rate_limits_result() -> Value {
@@ -171,7 +193,7 @@ fn handshake_initializes_then_acknowledges_before_reads() {
     let mut client = CodexAppServer::new(transport);
     client.handshake().unwrap();
     let _ = client
-        .observe("codex", None, Some("gpt-5.5-codex"), ts())
+        .observe("codex", None, Some("gpt-5.5-codex"), ts(), false)
         .unwrap()
         .context;
 
@@ -205,10 +227,7 @@ fn initialize_without_ack_params_omits_the_key() {
 
 #[test]
 fn rate_limits_and_account_shapes_map_tolerantly() {
-    let transport = CannedTransport::new().with("account/rateLimits/read", rate_limits_result());
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let ctx = client.observe("codex", None, None, ts()).unwrap().context;
+    let ctx = observe_rate_limits(rate_limits_result()).context;
     let limits = ctx.rate_limits.expect("rate limits present");
     assert_eq!(limits.windows.len(), 2);
     assert_eq!(limits.windows[0].duration_mins, Some(300));
@@ -223,17 +242,14 @@ fn rate_limits_and_account_shapes_map_tolerantly() {
     assert_eq!(account.plan.as_deref(), Some("team"));
     assert_eq!(account.metered, Some(true));
 
-    let result = json!({
+    let ctx = observe_rate_limits(json!({
         "rateLimits": {
             "primary": { "usedPercent": 0, "windowDurationMins": 43800, "resetsAt": 1_783_005_867_i64 },
             "secondary": null,
             "planType": "team"
         }
-    });
-    let transport = CannedTransport::new().with("account/rateLimits/read", result);
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let ctx = client.observe("codex", None, None, ts()).unwrap().context;
+    }))
+    .context;
     let limits = ctx.rate_limits.expect("single window");
     assert_eq!(limits.windows.len(), 2);
     assert_eq!(limits.windows[0].duration_mins, Some(300));
@@ -245,31 +261,21 @@ fn rate_limits_and_account_shapes_map_tolerantly() {
         Timestamp::from_second(1_783_005_867).ok()
     );
 
-    let result = json!({
+    let limits = observe_rate_limits(json!({
         "rateLimits": {
             "primary": { "usedPercent": 250 },
             "secondary": { "usedPercent": -5 }
         }
-    });
-    let transport = CannedTransport::new().with("account/rateLimits/read", result);
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let limits = client
-        .observe("codex", None, None, ts())
-        .unwrap()
-        .context
-        .rate_limits
-        .unwrap();
+    }))
+    .context
+    .rate_limits
+    .unwrap();
     assert_eq!(limits.windows[0].used_percentage, Some(100));
     assert_eq!(limits.windows[0].duration_mins, None);
     assert_eq!(limits.windows[1].used_percentage, Some(0));
     assert_eq!(limits.windows[1].duration_mins, None);
 
-    let transport =
-        CannedTransport::new().with("account/rateLimits/read", json!({ "rateLimits": {} }));
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let ctx = client.observe("codex", None, None, ts()).unwrap().context;
+    let ctx = observe_rate_limits(json!({ "rateLimits": {} })).context;
     assert_eq!(ctx.account, None);
     assert_eq!(ctx.rate_limits, None);
 }
@@ -279,69 +285,37 @@ fn rate_limits_response_maps_credits_balance_at_root_or_inside_rate_limits() {
     for (label, result, expected) in [
         (
             "root credits",
-            json!({
-                "rateLimits": {},
-                "credits": { "balance": 12.5 }
-            }),
+            json!({ "rateLimits": {}, "credits": { "balance": 12.5 } }),
             ExtraCredits::known(None, Some(0.5), None),
         ),
         (
             "nested credits",
-            json!({
-                "rateLimits": {
-                    "credits": { "balance": "7.25" }
-                }
-            }),
+            json!({ "rateLimits": { "credits": { "balance": "7.25" } } }),
             ExtraCredits::known(None, Some(0.29), None),
         ),
         (
             "credits convert to dollars",
-            json!({
-                "rateLimits": {},
-                "credits": { "balance": 62_500 }
-            }),
+            json!({ "rateLimits": {}, "credits": { "balance": 62_500 } }),
             ExtraCredits::known(None, Some(2_500.0), None),
         ),
     ] {
-        let transport = CannedTransport::new().with("account/rateLimits/read", result);
-        let mut client = CodexAppServer::new(transport);
-        client.handshake().unwrap();
-        let observation = client.observe("codex", None, None, ts()).unwrap();
-        let credits = observation
-            .extra_credits
-            .unwrap_or_else(|| panic!("missing credits for {label}"));
-        assert_eq!(credits, expected, "{label}");
+        assert_eq!(
+            observe_rate_limits(result).extra_credits,
+            Some(expected),
+            "{label}"
+        );
     }
 
-    let transport = CannedTransport::new().with(
-        "account/rateLimits/read",
-        json!({
-            "rateLimits": {},
-            "credits": { "balance": "not money" }
-        }),
-    );
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
     assert_eq!(
-        client
-            .observe("codex", None, None, ts())
-            .unwrap()
+        observe_rate_limits(json!({ "rateLimits": {}, "credits": { "balance": "not money" } }))
             .extra_credits,
         None
     );
 
-    let transport = CannedTransport::new().with(
-        "account/rateLimits/read",
-        json!({
-            "rateLimits": {
-                "primary": { "usedPercent": 42, "windowDurationMins": 300 }
-            },
-            "credits": { "balance": true }
-        }),
-    );
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let observation = client.observe("codex", None, None, ts()).unwrap();
+    let observation = observe_rate_limits(json!({
+        "rateLimits": { "primary": { "usedPercent": 42, "windowDurationMins": 300 } },
+        "credits": { "balance": true }
+    }));
     assert_eq!(observation.extra_credits, None);
     assert_eq!(
         observation
@@ -359,93 +333,57 @@ fn rate_limits_response_maps_credit_state_fields() {
     for (label, result, expected) in [
         (
             "disabled camelCase",
-            json!({
-                "rateLimits": {},
-                "credits": { "hasCredits": false }
-            }),
+            json!({ "rateLimits": {}, "credits": { "hasCredits": false } }),
             ExtraCredits::Disabled,
         ),
         (
             "disabled snake_case",
-            json!({
-                "rateLimits": {},
-                "credits": { "has_credits": false }
-            }),
+            json!({ "rateLimits": {}, "credits": { "has_credits": false } }),
             ExtraCredits::Disabled,
         ),
         (
             "unlimited",
-            json!({
-                "rateLimits": {},
-                "credits": { "unlimited": true }
-            }),
+            json!({ "rateLimits": {}, "credits": { "unlimited": true } }),
             ExtraCredits::Unlimited,
         ),
         (
             "exhausted",
-            json!({
-                "rateLimits": {},
-                "credits": { "overageLimitReached": true, "balance": 12.5 }
-            }),
+            json!({ "rateLimits": {}, "credits": { "overageLimitReached": true, "balance": 12.5 } }),
             ExtraCredits::known(None, Some(0.0), None),
         ),
+        (
+            "nested fallback over malformed root",
+            json!({
+                "rateLimits": { "credits": { "hasCredits": false } },
+                "credits": { "balance": true }
+            }),
+            ExtraCredits::Disabled,
+        ),
     ] {
-        let transport = CannedTransport::new().with("account/rateLimits/read", result);
-        let mut client = CodexAppServer::new(transport);
-        client.handshake().unwrap();
         assert_eq!(
-            client
-                .observe("codex", None, None, ts())
-                .unwrap()
-                .extra_credits,
+            observe_rate_limits(result).extra_credits,
             Some(expected),
             "{label}"
         );
     }
-
-    let transport = CannedTransport::new().with(
-        "account/rateLimits/read",
-        json!({
-            "rateLimits": {
-                "credits": { "hasCredits": false }
-            },
-            "credits": { "balance": true }
-        }),
-    );
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    assert_eq!(
-        client
-            .observe("codex", None, None, ts())
-            .unwrap()
-            .extra_credits,
-        Some(ExtraCredits::Disabled)
-    );
 }
 
 #[test]
 fn rate_limits_response_maps_reset_credit_summary() {
-    let transport = CannedTransport::new().with(
-        "account/rateLimits/read",
-        json!({
-            "rateLimits": {},
-            "rateLimitResetCredits": {
-                "availableCount": 3,
-                "credits": [
-                    { "status": "available", "expiresAt": 1_780_000_200_i64 },
-                    { "status": "redeemed", "expiresAt": 1_780_000_100_i64 },
-                    { "status": "available", "expiresAt": 1_780_000_300_i64 }
-                ]
-            }
-        }),
-    );
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
+    let credits = observe_rate_limits(json!({
+        "rateLimits": {},
+        "rateLimitResetCredits": {
+            "availableCount": 3,
+            "credits": [
+                { "status": "available", "expiresAt": 1_780_000_200_i64 },
+                { "status": "redeemed", "expiresAt": 1_780_000_100_i64 },
+                { "status": "available", "expiresAt": 1_780_000_300_i64 }
+            ]
+        }
+    }))
+    .reset_credits;
     assert_eq!(
-        client
-            .observe("codex", None, None, ts())
-            .unwrap()
-            .reset_credits,
+        credits,
         Some(ResetCredits {
             count: 3,
             soonest_expiry: Timestamp::from_second(1_780_000_200).ok(),
@@ -458,20 +396,12 @@ fn rate_limits_response_maps_reset_credit_summary() {
         })
     );
 
-    let transport = CannedTransport::new().with(
-        "account/rateLimits/read",
-        json!({
+    assert_eq!(
+        observe_rate_limits(json!({
             "rateLimits": {},
             "rateLimitResetCredits": { "availableCount": 0, "credits": null }
-        }),
-    );
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    assert_eq!(
-        client
-            .observe("codex", None, None, ts())
-            .unwrap()
-            .reset_credits,
+        }))
+        .reset_credits,
         Some(ResetCredits {
             count: 0,
             soonest_expiry: None,
@@ -484,28 +414,26 @@ fn rate_limits_response_maps_reset_credit_summary() {
 
 #[test]
 fn context_enrichment_reads_model_thread_version_and_survives_partial_failures() {
-    let transport = CannedTransport::new().with("model/list", model_list_result());
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let ctx = client
-        .observe("codex", None, Some("gpt-5.5-codex"), ts())
-        .unwrap()
-        .context;
+    let ctx = observe_canned(
+        CannedTransport::new().with("model/list", model_list_result()),
+        None,
+        Some("gpt-5.5-codex"),
+    )
+    .context;
     assert_eq!(ctx.model_id.as_deref(), Some("gpt-5.5-codex"));
     assert_eq!(ctx.model_display_name.as_deref(), Some("GPT-5.5 Codex"));
     assert_eq!(ctx.effort, None);
     assert_eq!(ctx.agent_version.as_deref(), Some("0.135.0"));
 
-    let transport = CannedTransport::new().with(
+    let mut client = CodexAppServer::new(CannedTransport::new().with(
         "thread/read",
         json!({
             "thread": { "id": "sess-1", "preview": "Create a TUI", "name": "TUI prototype" }
         }),
-    );
-    let mut client = CodexAppServer::new(transport);
+    ));
     client.handshake().unwrap();
     let ctx = client
-        .observe("codex", Some("sess-1"), None, ts())
+        .observe("codex", Some("sess-1"), None, ts(), false)
         .unwrap()
         .context;
     assert_eq!(ctx.session_preview.as_deref(), Some("Create a TUI"));
@@ -515,75 +443,65 @@ fn context_enrichment_reads_model_thread_version_and_survives_partial_failures()
         "direct preview skips the list fallback"
     );
 
-    let transport = CannedTransport::new().with(
-        "thread/read",
-        json!({ "thread": { "id": "sess-1", "preview": "  Create a TUI \n", "name": "   " } }),
-    );
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let ctx = client
-        .observe("codex", Some("sess-1"), None, ts())
-        .unwrap()
-        .context;
+    let ctx = observe_canned(
+        CannedTransport::new().with(
+            "thread/read",
+            json!({ "thread": { "id": "sess-1", "preview": "  Create a TUI \n", "name": "   " } }),
+        ),
+        Some("sess-1"),
+        None,
+    )
+    .context;
     assert_eq!(ctx.session_preview.as_deref(), Some("Create a TUI"));
     assert_eq!(ctx.session_name, None);
 
-    let transport = CannedTransport::new()
-        .with(
-            "thread/read",
-            json!({ "thread": { "id": "sess-1", "name": "TUI prototype" } }),
-        )
-        .with(
-            "thread/list",
-            json!({
-                "data": [
-                    { "id": "older", "preview": "Ignore me" },
-                    { "id": "thread-fork", "sessionId": "sess-1", "preview": "Create a TUI" }
-                ]
-            }),
-        );
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let ctx = client
-        .observe("codex", Some("sess-1"), None, ts())
-        .unwrap()
-        .context;
+    let ctx = observe_canned(
+        CannedTransport::new()
+            .with(
+                "thread/read",
+                json!({ "thread": { "id": "sess-1", "name": "TUI prototype" } }),
+            )
+            .with(
+                "thread/list",
+                json!({
+                    "data": [
+                        { "id": "older", "preview": "Ignore me" },
+                        { "id": "thread-fork", "sessionId": "sess-1", "preview": "Create a TUI" }
+                    ]
+                }),
+            ),
+        Some("sess-1"),
+        None,
+    )
+    .context;
     assert_eq!(ctx.session_preview.as_deref(), Some("Create a TUI"));
     assert_eq!(ctx.session_name.as_deref(), Some("TUI prototype"));
 
-    let transport = CannedTransport::new()
-        .failing("account/rateLimits/read")
-        .with("model/list", model_list_result());
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    let ctx = client
-        .observe("codex", None, Some("o4-mini"), ts())
-        .unwrap()
-        .context;
-    assert_eq!(ctx.rate_limits, None);
-    assert_eq!(ctx.model_display_name.as_deref(), Some("o4-mini"));
-    assert_eq!(ctx.agent_version.as_deref(), Some("0.135.0"));
-    assert_eq!(ctx.source, "codex");
+    let obs = observe_canned(
+        CannedTransport::new()
+            .failing("account/rateLimits/read")
+            .with("model/list", model_list_result()),
+        None,
+        Some("o4-mini"),
+    );
+    assert!(obs.account_usage().is_none());
+    assert_eq!(obs.context.rate_limits, None);
+    assert_eq!(obs.context.model_display_name.as_deref(), Some("o4-mini"));
+    assert_eq!(obs.context.agent_version.as_deref(), Some("0.135.0"));
+    assert_eq!(obs.context.source, "codex");
 
-    let transport = CannedTransport::new().with("model/list", model_list_result());
-    let mut client = CodexAppServer::new(transport);
-    client.handshake().unwrap();
-    assert_eq!(
-        client
-            .observe("codex", None, Some("does-not-exist"), ts())
-            .unwrap()
+    for hint in [Some("does-not-exist"), None] {
+        assert_eq!(
+            observe_canned(
+                CannedTransport::new().with("model/list", model_list_result()),
+                None,
+                hint,
+            )
             .context
             .model_display_name,
-        None
-    );
-    assert_eq!(
-        client
-            .observe("codex", None, None, ts())
-            .unwrap()
-            .context
-            .model_display_name,
-        None
-    );
+            None
+        );
+    }
 }
 
 #[test]
@@ -1004,54 +922,25 @@ fn transcript_tokens() -> AgentTokenUsage {
 
 fn app_server_context(app_at: Timestamp) -> AgentContext {
     AgentContext {
-        model_context_limits: None,
-        last_cache_write: None,
-        recorded_request_at: None,
-        unstopped_rest_at: None,
-        post_compaction_tokens: None,
-        source: "codex".to_owned(),
         session_name: Some("TUI prototype".to_owned()),
         session_preview: Some("Create a TUI".to_owned()),
         model_id: Some("gpt-5".to_owned()),
         model_display_name: Some("GPT-5".to_owned()),
-        model_provider: None,
-        sub_provider: None,
         effort: Some("high".to_owned()),
-        fast: None,
-        thinking_enabled: None,
-        output_style: None,
-        vim_mode: None,
         agent_version: Some("1.2.3".to_owned()),
-        exceeds_200k_tokens: None,
-        cost: None,
-        tokens: None,
         rate_limits: Some(AgentRateLimits {
             windows: vec![RateLimitWindow {
                 used_percentage: Some(55),
-                resets_at: None,
                 duration_mins: Some(300),
                 ..Default::default()
             }],
         }),
-        pr: None,
         account: Some(AgentAccount {
-            profile_fingerprint: None,
-            scope: Default::default(),
             plan: Some("pro".to_owned()),
-            account_id: None,
             metered: Some(true),
-            version: None,
-            sub_provider: None,
-            credentials_updated_at_ms: None,
             ..Default::default()
         }),
-        turn_opened_by: Vec::new(),
-        turn_error: None,
-        settle: None,
-        permission_settle: None,
-        wait_observed_at: None,
-        wait_released_at: None,
-        observed_at: app_at,
+        ..AgentContext::new("codex", app_at)
     }
 }
 
@@ -1133,9 +1022,10 @@ fn plan_of(observation: &AppServerObservation) -> Option<&str> {
 
 /// Observe through `attempts`, with `make` building each attempt's canned
 /// transport; returns the result, the attempts opened, and every call served.
-fn observe_ladder(
+fn observe_ladder_with(
     attempts: Vec<ConnectAttempt>,
     session_id: Option<&str>,
+    expect_rate_limits: bool,
     make: impl Fn(&ConnectAttempt, &Trace) -> CannedTransport,
 ) -> (Result<AppServerObservation, AppServerErr>, Vec<String>) {
     let trace = Trace::default();
@@ -1146,9 +1036,18 @@ fn observe_ladder(
         session_id,
         Some("gpt-5.5-codex"),
         ts(),
+        expect_rate_limits,
     );
     let calls = trace.borrow().clone();
     (result, calls)
+}
+
+fn observe_ladder(
+    attempts: Vec<ConnectAttempt>,
+    session_id: Option<&str>,
+    make: impl Fn(&ConnectAttempt, &Trace) -> CannedTransport,
+) -> (Result<AppServerObservation, AppServerErr>, Vec<String>) {
+    observe_ladder_with(attempts, session_id, false, make)
 }
 
 fn served(label: &'static str, plan: &str, trace: &Trace) -> CannedTransport {
@@ -1253,6 +1152,7 @@ fn an_unreachable_broker_falls_through_like_before() {
         None,
         None,
         ts(),
+        false,
     );
     assert_eq!(plan_of(&result.unwrap()), Some("team"));
     assert_eq!(*opened.borrow(), ["broker", "daemon"]);
@@ -1266,9 +1166,272 @@ fn a_tolerated_failed_read_still_ends_the_ladder_at_the_first_attempt() {
         }
         _ => served("other", "wrong", trace),
     });
-    assert_eq!(plan_of(&result.unwrap()), None);
+    let observation = result.unwrap();
+    assert_eq!(plan_of(&observation), None);
+    assert!(observation.account_usage().is_none());
     assert_eq!(calls_of("broker", &calls), HANDSHAKE_AND_READS);
     assert!(calls_of("other", &calls).is_empty());
+}
+
+#[test]
+fn transport_and_protocol_failures_fall_through_the_ladder() {
+    type FaultFn = fn() -> AppServerErr;
+    let transport_faults: [(&str, FaultFn); 2] = [
+        ("timeout", || AppServerErr::Timeout),
+        ("closed", || AppServerErr::Closed),
+    ];
+    for (fault_name, fault) in transport_faults {
+        for method in [
+            "account/rateLimits/read",
+            "model/list",
+            "thread/read",
+            "thread/list",
+        ] {
+            let (result, calls) = observe_ladder(
+                all_attempts(),
+                Some("sess-1"),
+                |attempt, trace| match attempt {
+                    ConnectAttempt::Broker(_) => {
+                        served("broker", "wrong", trace).faulting(method, fault)
+                    }
+                    ConnectAttempt::DaemonWs(_) => served("daemon", "team", trace),
+                    ConnectAttempt::Spawn => served("spawn", "spawn", trace),
+                },
+            );
+            assert_eq!(
+                plan_of(&result.unwrap()),
+                Some("team"),
+                "{fault_name} on {method}"
+            );
+            assert!(
+                calls_of("broker", &calls).ends_with(&[method.to_owned()]),
+                "{fault_name} on {method}: {calls:?}"
+            );
+            assert!(calls_of("spawn", &calls).is_empty());
+        }
+    }
+
+    // Protocol errors on authoritative rate limits still fall through the ladder.
+    let protocol_fault: FaultFn = || AppServerErr::Protocol("bad wire".into());
+    let (result, calls) =
+        observe_ladder(
+            all_attempts(),
+            Some("sess-1"),
+            |attempt, trace| match attempt {
+                ConnectAttempt::Broker(_) => served("broker", "wrong", trace)
+                    .faulting("account/rateLimits/read", protocol_fault),
+                ConnectAttempt::DaemonWs(_) => served("daemon", "team", trace),
+                ConnectAttempt::Spawn => served("spawn", "spawn", trace),
+            },
+        );
+    assert_eq!(plan_of(&result.unwrap()), Some("team"));
+    assert!(calls_of("broker", &calls).ends_with(&["account/rateLimits/read".to_owned()]));
+    assert!(calls_of("spawn", &calls).is_empty());
+
+    // Protocol errors (wire/schema drift) on optional model or thread reads degrade
+    // only that optional field while keeping the warm attempt's rate limits, account,
+    // and agent version without falling through.
+    for (method, bad_body) in [
+        ("model/list", json!({"data": "not-an-array"})),
+        ("thread/read", json!("not-an-object")),
+        ("thread/list", json!({"data": "not-an-array"})),
+    ] {
+        let (result, calls) = observe_ladder(all_attempts(), Some("sess-1"), |attempt, trace| {
+            match attempt {
+                ConnectAttempt::Broker(_) => {
+                    let mut transport = served("broker", "pro", trace)
+                        .with(
+                            "thread/read",
+                            json!({"thread": {"id": "sess-1", "name": "Warm title"}}),
+                        )
+                        .with(method, bad_body.clone());
+                    if method == "thread/read" {
+                        // Also keep thread/list empty so session_name degrades to None.
+                        transport = transport.with("thread/list", json!({"data": []}));
+                    } else if method == "thread/list" {
+                        // Empty thread/read forces thread_summary to query thread/list.
+                        transport = transport.with("thread/read", json!({}));
+                    }
+                    transport
+                }
+                ConnectAttempt::DaemonWs(_) => served("daemon", "wrong-daemon", trace),
+                ConnectAttempt::Spawn => served("spawn", "wrong-spawn", trace),
+            }
+        });
+        let obs = result.expect("optional protocol drift should stay on warm attempt");
+        assert_eq!(plan_of(&obs), Some("pro"), "{method}");
+        assert!(obs.context.rate_limits.is_some(), "{method}");
+        assert_eq!(
+            obs.context.agent_version.as_deref(),
+            Some("0.135.0"),
+            "{method}"
+        );
+        if method == "model/list" {
+            assert_eq!(obs.context.model_display_name, None);
+            assert_eq!(obs.context.session_name.as_deref(), Some("Warm title"));
+        } else {
+            assert_eq!(
+                obs.context.model_display_name.as_deref(),
+                Some("GPT-5.5 Codex")
+            );
+            assert_eq!(obs.context.session_name, None, "{method}");
+        }
+        assert!(calls_of("daemon", &calls).is_empty(), "{method}: {calls:?}");
+        assert!(calls_of("spawn", &calls).is_empty(), "{method}: {calls:?}");
+    }
+}
+
+#[test]
+fn oauth_rate_limits_jsonrpc_failure_falls_through_and_preserves_prior_context() {
+    let draining = || AppServerErr::JsonRpc {
+        code: -32600,
+        message: "draining".into(),
+    };
+    let (result, calls) =
+        observe_ladder_with(all_attempts(), None, true, |attempt, trace| match attempt {
+            ConnectAttempt::Broker(_) => {
+                served("broker", "wrong", trace).faulting("account/rateLimits/read", draining)
+            }
+            ConnectAttempt::DaemonWs(_) => served("daemon", "team", trace),
+            ConnectAttempt::Spawn => served("spawn", "spawn", trace),
+        });
+    assert_eq!(plan_of(&result.unwrap()), Some("team"));
+    assert_eq!(calls_of("daemon", &calls), HANDSHAKE_AND_READS);
+
+    let (all_failed, _) = observe_ladder_with(all_attempts(), None, true, |_, trace| {
+        served("any", "wrong", trace).faulting("account/rateLimits/read", draining)
+    });
+    assert!(all_failed.is_err());
+}
+
+#[test]
+fn unqueried_rate_limits_preserve_prior_windows_and_plan_while_updating_metadata() {
+    let first_at = Timestamp::from_second(1_700_000_050).unwrap();
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "codex",
+        "sess-1",
+        AgentContext::new("codex", first_at),
+    );
+    merge_app_server_context(&mut record, &app_server_context(first_at));
+    assert_eq!(
+        record
+            .context
+            .rate_limits
+            .as_ref()
+            .and_then(|limits| limits.windows.first())
+            .and_then(|window| window.used_percentage),
+        Some(55)
+    );
+    assert_eq!(
+        record
+            .context
+            .account
+            .as_ref()
+            .and_then(|account| account.plan.as_deref()),
+        Some("pro")
+    );
+
+    // Keyring ChatGPT login (no auth.json -> expect_rate_limits = false) meets a
+    // draining child returning -32600 on account/rateLimits/read.
+    let draining = || AppServerErr::JsonRpc {
+        code: -32600,
+        message: "draining".into(),
+    };
+    let mut obs = observe_canned(
+        CannedTransport::new()
+            .with(
+                "initialize",
+                json!({"userAgent": "rimz/0.163.0 (Linux; x86_64)"}),
+            )
+            .faulting("account/rateLimits/read", draining)
+            .with("model/list", model_list_result())
+            .with(
+                "thread/read",
+                json!({"thread": {"id": "sess-1", "name": "Fresh title"}}),
+            ),
+        Some("sess-1"),
+        Some("gpt-5.5-codex"),
+    );
+    obs.preserve_prior_rate_limits(Some(&record));
+    assert!(
+        obs.account_usage().is_none(),
+        "unqueried rate limits must not publish stale realtime usage"
+    );
+    merge_app_server_context(&mut record, &obs.context);
+    assert_eq!(
+        record
+            .context
+            .rate_limits
+            .as_ref()
+            .and_then(|limits| limits.windows.first())
+            .and_then(|window| window.used_percentage),
+        Some(55)
+    );
+    assert_eq!(
+        record
+            .context
+            .account
+            .as_ref()
+            .and_then(|account| account.plan.as_deref()),
+        Some("pro")
+    );
+    assert_eq!(
+        record.context.model_display_name.as_deref(),
+        Some("GPT-5.5 Codex")
+    );
+    assert_eq!(record.context.session_name.as_deref(), Some("Fresh title"));
+    assert_eq!(record.context.agent_version.as_deref(), Some("0.163.0"));
+
+    // Contrast: a genuine Ok empty RateLimitsResponse (rate_limits_read == true)
+    // clears rate_limits and account.
+    let mut cleared = observe_canned(
+        CannedTransport::new().with("account/rateLimits/read", json!({})),
+        None,
+        None,
+    );
+    cleared.preserve_prior_rate_limits(Some(&record));
+    merge_app_server_context(&mut record, &cleared.context);
+    assert_eq!(record.context.rate_limits, None);
+    assert_eq!(record.context.account, None);
+}
+
+#[test]
+fn mixed_auth_file_with_api_key_tolerates_rate_limits_error_without_cold_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("auth.json"),
+        r#"{"OPENAI_API_KEY":"sk-123","tokens":{"access_token":"tok"}}"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([("CODEX_HOME".to_owned(), dir.path().display().to_string())]);
+    let expect_rate_limits = super::super::oauth_usage::has_oauth_credentials(&env);
+    assert!(!expect_rate_limits);
+
+    let draining = || AppServerErr::JsonRpc {
+        code: -32600,
+        message: "api key login has no rate limits".into(),
+    };
+    let (result, calls) = observe_ladder_with(
+        all_attempts(),
+        None,
+        expect_rate_limits,
+        |attempt, trace| match attempt {
+            ConnectAttempt::Broker(_) => {
+                served("broker", "unused", trace).faulting("account/rateLimits/read", draining)
+            }
+            ConnectAttempt::DaemonWs(_) => served("daemon", "wrong-daemon", trace),
+            ConnectAttempt::Spawn => served("spawn", "wrong-spawn", trace),
+        },
+    );
+    let obs = result.expect("mixed API-key auth.json should tolerate -32600 on first attempt");
+    assert_eq!(
+        obs.context.model_display_name.as_deref(),
+        Some("GPT-5.5 Codex")
+    );
+    assert!(obs.account_usage().is_none());
+    assert_eq!(calls_of("broker", &calls), HANDSHAKE_AND_READS);
+    assert!(calls_of("daemon", &calls).is_empty());
+    assert!(calls_of("spawn", &calls).is_empty());
 }
 
 #[test]

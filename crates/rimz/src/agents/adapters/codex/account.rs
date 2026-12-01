@@ -228,6 +228,8 @@ fn parse_login_status(text: &str) -> AccountProbe {
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct CodexAuth {
+    #[serde(default)]
+    pub(super) auth_mode: Option<String>,
     #[serde(default, rename = "OPENAI_API_KEY")]
     pub(super) openai_api_key: Option<String>,
     #[serde(default)]
