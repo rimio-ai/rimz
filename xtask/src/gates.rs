@@ -333,7 +333,7 @@ struct GateOptions {
 
 pub(crate) fn gate(root: &Path, args: &[String]) -> Result<()> {
     let options = parse_gate_options(args)?;
-    warn_if_behind_trunk(root);
+    let behind_warning = warn_if_behind_trunk(root);
     let invocation = gate_invocation(options);
     let fmt_step = match options.fmt {
         FmtMode::Fix => gate_fmt_fix,
@@ -388,7 +388,7 @@ pub(crate) fn gate(root: &Path, args: &[String]) -> Result<()> {
         }
         failed.push(name);
     }
-    report_gate_complete(&failed);
+    report_gate_complete(&failed, behind_warning.as_deref());
     if !failed.is_empty() {
         bail!("gate failed at {}", failed.join(", "));
     }
@@ -399,25 +399,34 @@ pub(crate) fn gate(root: &Path, args: &[String]) -> Result<()> {
     clippy::print_stderr,
     reason = "xtask prints the stale-base advisory to the operator's stderr"
 )]
-fn warn_if_behind_trunk(root: &Path) {
+fn warn_if_behind_trunk(root: &Path) -> Option<String> {
+    let warning = behind_trunk_warning(root)?;
+    eprintln!("{warning}");
+    Some(warning)
+}
+
+fn behind_trunk_warning(root: &Path) -> Option<String> {
     // Advisory only: use the fetched ref without adding network access to the gate.
-    let Ok(output) = Command::new("git")
+    let output = Command::new("git")
         .current_dir(root)
         .args(["rev-list", "--count", "HEAD..origin/main"])
         .output()
-    else {
-        return;
-    };
+        .ok()?;
     if !output.status.success() {
-        return;
+        return None;
     }
-    if let Ok(behind) = String::from_utf8_lossy(&output.stdout)
+    let behind = String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse::<u64>()
-        && behind > 0
-    {
-        eprintln!("warning: branch is {behind} commits behind origin/main; rebase first");
-    }
+        .ok()?;
+    format_behind_trunk_warning(behind)
+}
+
+fn format_behind_trunk_warning(behind: u64) -> Option<String> {
+    (behind > 0).then(|| {
+        let noun = if behind == 1 { "commit" } else { "commits" };
+        format!("warning: branch is {behind} {noun} behind origin/main; rebase first")
+    })
 }
 
 fn parse_gate_options(args: &[String]) -> Result<GateOptions> {
@@ -911,11 +920,19 @@ fn compiler_died_without_diagnostic(output: &str) -> bool {
     clippy::print_stderr,
     reason = "xtask prints compact gate completion to the operator's stderr"
 )]
-fn report_gate_complete(failed: &[&str]) {
-    if failed.is_empty() {
-        eprintln!("gate: pass");
+fn report_gate_complete(failed: &[&str], behind_warning: Option<&str>) {
+    eprintln!("{}", format_gate_complete(failed, behind_warning));
+}
+
+fn format_gate_complete(failed: &[&str], behind_warning: Option<&str>) -> String {
+    let verdict = if failed.is_empty() {
+        "gate: pass".to_owned()
     } else {
-        eprintln!("gate: fail ({})", failed.join(", "));
+        format!("gate: fail ({})", failed.join(", "))
+    };
+    match behind_warning {
+        Some(warning) => format!("{warning}\n{verdict}"),
+        None => verdict,
     }
 }
 
