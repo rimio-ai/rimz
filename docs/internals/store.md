@@ -453,14 +453,14 @@ Then the lock releases. When the mutation appended an event or forced a publish,
 
 4. Send a `store_delta` wakeup to every fresh sidebar, one per appended event.
 5. Group-sync the log with one `fdatasync`, debounced to once per `LOG_SYNC_INTERVAL` (1 second).
-6. Publish the snapshot checkpoint, when due.
-7. Reap provably dead sessions, debounced to once per `REAP_INTERVAL` (60 seconds).
+6. Publish the snapshot checkpoint, when due and host-namespace store maintenance is allowed.
+7. Reap provably dead sessions, debounced to once per `REAP_INTERVAL` (60 seconds), when host-namespace store maintenance is allowed.
 
-Steps 5 and 7 use state stamps `cache/log-sync.stamp` and `cache/dead-reap.stamp`. Step 6 uses runtime `snapshots/publish.stamp`. A missing, unreadable, or future-dated stamp reads as due, so clock and I/O uncertainty costs one redundant run instead of a skipped one. The gates are best-effort, not ceilings: the stamp check and the stamp touch are separate steps (`crates/rimz/src/store/writer/debounce.rs::claim`, `sync_log_debounced`), so two concurrent tails can both pass. One `fdatasync` flushes the inode's dirty pages whoever wrote them, so in steady state one writer per interval makes the whole fleet's appends durable.
+Steps 5 and 7 use state stamps `cache/log-sync.stamp` and `cache/dead-reap.stamp`. Step 6 uses runtime `snapshots/publish.stamp`. A missing, unreadable, or future-dated stamp reads as due, so clock and I/O uncertainty costs one redundant run instead of a skipped one. The gates are best-effort, not ceilings: the stamp check and the stamp touch are separate steps (`crates/rimz/src/store/writer/debounce.rs::claim`, `sync_log_debounced`), so two concurrent tails can both pass. One `fdatasync` flushes the inode's dirty pages whoever wrote them, so in steady state one writer per interval makes the whole fleet's appends durable. On Linux, steps 6 and 7, snapshot rebuilds in `Store::commit_boundary`, carryover pruning in `Store::prune_carryover`, and opportunistic log rotation in `Store::rotate_event_log_with` check `crates/rimz/src/workspace/record.rs::store_maintenance_allowed` before touching `dead-reap.stamp`, publishing `snapshots/latest.json`, or modifying durable carryover: maintenance runs only when the observer's `/proc/self/ns/pid` inode is readable and matches `WorkspaceRecord::host_pid_ns` (or on unowned test stores where both `host_pid_ns` and `rimz_bin` are absent), shielding host agents from private-PID-namespace callers, unreadable namespace probes, and pre-upgrade rooms whose `host_pid_ns` has not yet been stamped by host room birth (`Store::record_room_bin`, `Store::set_room_birth_settings`) or a verified same-namespace `rimz reload` (`crates/rimz/src/mux/mod.rs::live_session_shares_pid_namespace`). Commands in foreign PID namespaces still execute steps 1 through 5 so events stay durable and live host sidebars wake immediately. Ticket-writing admission gates (`crates/rimz/src/lsp/admission.rs`, `crates/rimz/src/lsp/attach.rs`, `crates/rimz/src/harness/throttle.rs`) instead check `crates/rimz/src/workspace/record.rs::workspace_id_is_foreign_pid_ns`, refusing only rooms positively stamped with another PID namespace so unstamped pre-upgrade host rooms keep admitting normally.
 
 Wakeups go out before the publish on purpose. Consumers fold the log tail from their own cursor, so checkpoint cadence tunes cold-start latency and never gates freshness.
 
-Mutations that replace, cut, or forget the active log run `Store::commit_boundary` instead. It holds the workspace lock and then the publish lock and runs the mutation. When the mutation reports a `RollupInvalidation`, it deletes `snapshots/latest.json` and the publish stamp before it touches the rollup cache. A log replacement first advances the durable generation and removes the legacy state `cache/snapshots/` directory under the same locks. A crash in between leaves readers folding for themselves instead of trusting an offset that could alias into a regrown log.
+Mutations that replace, cut, or forget the active log run `Store::commit_boundary` instead. It holds the workspace lock and then the publish lock and runs the mutation. When the mutation reports a `RollupInvalidation`, it deletes `snapshots/latest.json` and the publish stamp before it touches the rollup cache, and rebuilds only when host-namespace maintenance is allowed (otherwise leaving `snapshots/latest.json` and `publish.stamp` retracted for the next host reader). A log replacement first advances the durable generation and removes the legacy state `cache/snapshots/` directory under the same locks. A crash in between leaves readers folding for themselves instead of trusting an offset that could alias into a regrown log.
 
 | Mutation | Policy | Rollup cache | Rebuild |
 | --- | --- | --- | --- |
@@ -469,7 +469,7 @@ Mutations that replace, cut, or forget the active log run `Store::commit_boundar
 | Soft reset of an empty log | `Drop` | deleted | yes |
 | Hard reset | `Forget` | deleted. Durable generation adds one only if a log rotated | no |
 
-`Store::prune_carryover` takes the same two locks and rebuilds when it removed rows. It retracts nothing, because the log's extent did not change.
+`Store::prune_carryover` skips at entry when host-namespace store maintenance is disallowed; otherwise it takes the same two locks and rebuilds when it removed rows. It retracts nothing, because the log's extent did not change.
 
 ### Write classes
 
