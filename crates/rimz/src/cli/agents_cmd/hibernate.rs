@@ -91,23 +91,16 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         bail!("cannot hibernate {handle}: agent has no live pane");
     };
     let backend = rimz::mux::backend_for(pane_id.mux());
-    let root_pid = backend
-        .list_panes(rimz::mux::PaneListOptions {
-            session_name: Some(session_name.clone()),
-            consistency: rimz::mux::PaneReadConsistency::RequireAuthoritative,
-            ..Default::default()
-        })
-        .ok()
-        .and_then(|listing| {
-            listing
-                .panes
-                .into_iter()
-                .find(|pane| pane.pane_id == pane_id)
-                .and_then(|pane| pane.pane_pid)
-        })
-        .unwrap_or(0);
+    let root_pid_now = || pane_root_pid(backend.as_ref(), &ctx, &session_name, &pane_id);
+    let Some(root_pid) = root_pid_now() else {
+        bail!(
+            "cannot hibernate {handle}: {}",
+            hibernate::Hold::NoWrapper.reason()
+        );
+    };
     let focused = pane_is_focused(backend.as_ref(), &session_name, &pane_id);
     let config = crate::cli::machine_config();
+    let refusal = replay_refusal(&agent, &ctx.workspace.project_root, &config);
     let stage = if args.unload {
         RequestedStage::Unload
     } else {
@@ -120,6 +113,7 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         focused,
         project_root: &ctx.workspace.project_root,
         label: &handle,
+        replay_refusal: refusal.as_deref(),
     };
     let outcome = hibernate::hibernate_agent(&ctx.store, &target, &config, stage, false, || {
         let _ = rimz::harness::hook_drain::drain_through(
@@ -134,6 +128,10 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         else {
             return Ok(None);
         };
+        // A pane whose root process changed no longer hosts the wrapper the check read.
+        if root_pid_now() != Some(root_pid) {
+            return Ok(None);
+        }
         let fresh_focused = pane_is_focused(backend.as_ref(), &session_name, &pane_id);
         Ok(Some((fresh_agent.clone(), fresh_focused)))
     })
@@ -162,6 +160,43 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
     }
 }
 
+/// The pane's root process, the exec wrapper. Zellij learns a pane's pid only from the room's
+/// plugin topology cache, which the listing merges when it is given the room.
+fn pane_root_pid(
+    backend: &dyn rimz::mux::MuxBackend,
+    ctx: &super::Ctx,
+    session_name: &str,
+    pane_id: &rimz::ids::PaneId,
+) -> Option<u32> {
+    backend
+        .list_panes(rimz::mux::PaneListOptions {
+            session_name: Some(session_name.to_owned()),
+            runtime_paths: Some(ctx.runtime().clone()),
+            workspace_id: Some(ctx.workspace.workspace_id.clone()),
+            consistency: rimz::mux::PaneReadConsistency::RequireAuthoritative,
+            ..Default::default()
+        })
+        .ok()?
+        .panes
+        .into_iter()
+        .find(|pane| &pane.pane_id == pane_id)?
+        .pane_pid
+}
+
+/// Why the agent's resume would refuse to replay its recorded launch posture: an unload must
+/// not hold an agent that cannot wake.
+fn replay_refusal(
+    agent: &rimz::agents::AgentState,
+    project_root: &std::path::Path,
+    config: &rimz::config::MachineConfig,
+) -> Option<String> {
+    rimz::launcher::swap::restart_posture(agent, project_root, config)
+        .err()
+        .map(|error| error.to_string())
+}
+
+/// An unreadable client view counts as focused: a manual hibernate never acts on a pane the
+/// user may be looking at.
 fn pane_is_focused(
     backend: &dyn rimz::mux::MuxBackend,
     session_name: &str,
@@ -173,7 +208,7 @@ fn pane_is_focused(
             command_timeout: Some(std::time::Duration::from_millis(250)),
         })
         .ok()
-        .is_some_and(|view| {
+        .is_none_or(|view| {
             view.viewed_panes.contains(pane_id)
                 || view.clients.iter().any(|client| &client.pane_id == pane_id)
         })
@@ -190,12 +225,19 @@ pub(super) fn run(request: HibernateHelperRequest) -> Result<()> {
     let snapshot = reader
         .read(ctx.store.paths())
         .context("reading hibernation snapshot")?;
+    let refusal = rimz::store::snapshot::find_agent(
+        &snapshot.agents,
+        request.kind.as_str(),
+        &request.agent_id,
+    )
+    .and_then(|agent| replay_refusal(agent, &ctx.workspace.project_root, &config));
     hibernate::run_request(
         &ctx.store,
         &ctx.workspace.project_root,
         &snapshot,
         &request,
         &config,
+        refusal.as_deref(),
         || reader.read(ctx.store.paths()),
     )
     .context("hibernating idle agent")
@@ -267,5 +309,29 @@ mod tests {
             ])
             .is_err()
         );
+    }
+    #[test]
+    fn replay_refusal_carries_restarts_refusal_of_a_changed_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut agent =
+            rimz::agents::AgentState::stub("claude", "sess", rimz::agents::AgentStatus::Idle);
+        agent.profile = Some("worker".to_owned());
+        let mut config = rimz::config::MachineConfig::default();
+        for kind in ["codex", "claude"] {
+            config.agents.profiles.0.insert(
+                "worker".to_owned(),
+                toml::from_str(&format!("agent = '{kind}'")).unwrap(),
+            );
+            let refusal = super::replay_refusal(&agent, dir.path(), &config);
+            if kind == "codex" {
+                let reason = refusal.expect("a profile that names another provider refuses resume");
+                assert!(
+                    reason.contains("launch it fresh to change providers"),
+                    "{reason}"
+                );
+            } else {
+                assert_eq!(refusal, None);
+            }
+        }
     }
 }

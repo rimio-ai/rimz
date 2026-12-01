@@ -15,24 +15,32 @@ use crate::{Store, store::StoreErr};
 const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 mod execute;
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::harness) use execute::session_persistence_hold_from_argv;
 pub use execute::{
-    EnteredStage, HibernateOutcome, HibernateTarget, RequestedStage, hibernate_agent,
-    publish_unloaded_if_unloading, run_request,
+    EnteredStage, HibernateOutcome, HibernateTarget, RequestedStage, claim_unload_assist,
+    hibernate_agent, publish_unloaded_if_unloading, run_request,
 };
 mod wake;
 pub use crate::proc::cgroup::scope_prefix;
 pub use wake::{
-    ReconcileReport, RefaultHelperRequest, Thawed, Woken, reconcile, reconcile_at,
-    sample_wake_refault, thaw_pane, thaw_pane_at, wake_pane, wake_pane_at, wake_request,
+    ClosingWithdrawal, ReconcileReport, RefaultHelperRequest, Thawed, Woken, reconcile,
+    reconcile_at, sample_wake_refault, thaw_pane, thaw_pane_at, wake_pane, wake_pane_at,
+    wake_request,
 };
 pub(super) use wake::{reconcile_keeping_unloaded_at, withdraw_dead_unloaded_at};
 pub(crate) use wake::{thaw_pane_in, wake_swap_pane};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProducerAction {
+    Swap(SwapAction),
+    Unload,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwapAction {
     Freeze,
     Deepen { step: u32 },
-    Unload,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -46,7 +54,7 @@ fn plan_agent_action(
     runtime: &crate::RuntimePaths,
     now: jiff::Timestamp,
 ) -> Option<ProducerAction> {
-    if entry.is_some_and(|entry| entry.stage().is_unload()) {
+    if entry.is_some_and(|entry| entry.stage().is_unload() || entry.is_stripped_unload()) {
         return None;
     }
     if active_unload_wake_pending(runtime, pane_id, Some(agent), now).is_some() {
@@ -55,6 +63,7 @@ fn plan_agent_action(
     if admission.unload_available
         && let Some(unload_after) = policy.unload_after
         && unload_cheap_eligible(agent)
+        && !unload_refused_this_rest(runtime, agent)
         && common_holds(
             runtime,
             agent,
@@ -68,27 +77,50 @@ fn plan_agent_action(
     {
         return Some(ProducerAction::Unload);
     }
-    if admission.available
-        && let Some(schedule) = policy.swap_schedule
-    {
-        if let Some(entry) = entry {
-            return next_step(entry, schedule, now).map(|step| ProducerAction::Deepen { step });
-        }
-        if common_holds(
-            runtime,
-            agent,
-            Some(pane_id),
-            focused,
-            policy,
-            now,
-            Some(schedule.after),
-        )
-        .is_none()
-        {
-            return Some(ProducerAction::Freeze);
-        }
+    plan_swap_action(
+        agent, entry, pane_id, focused, policy, admission, runtime, now,
+    )
+    .map(ProducerAction::Swap)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_swap_action(
+    agent: &AgentState,
+    entry: Option<&crate::store::hibernate::Entry>,
+    pane_id: &PaneId,
+    focused: bool,
+    policy: &Policy,
+    admission: &Admission,
+    runtime: &crate::RuntimePaths,
+    now: jiff::Timestamp,
+) -> Option<SwapAction> {
+    if !admission.available {
+        return None;
     }
-    None
+    let schedule = policy.swap_schedule?;
+    if let Some(entry) = entry {
+        return next_step(entry, schedule, now).map(|step| SwapAction::Deepen { step });
+    }
+    common_holds(
+        runtime,
+        agent,
+        Some(pane_id),
+        focused,
+        policy,
+        now,
+        Some(schedule.after),
+    )
+    .is_none()
+    .then_some(SwapAction::Freeze)
+}
+
+/// Whether the helper refused an automatic unload on a check the planner cannot make since
+/// `agent` last came to rest: the planner then offers the swap stage instead, and the next rest
+/// tries the unload again.
+fn unload_refused_this_rest(runtime: &crate::RuntimePaths, agent: &AgentState) -> bool {
+    read_fire_record(&fire_record_path(runtime, &agent.kind, &agent.agent_id))
+        .unload_refused_at
+        .is_some_and(|refused_at| refused_at >= rested_at(agent))
 }
 
 fn unload_cheap_eligible(agent: &AgentState) -> bool {
@@ -107,7 +139,8 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn new(
+    #[cfg(test)]
+    fn new(
         config: &MachineConfig,
         keep_warm: &SeatPolicy,
     ) -> Result<Self, crate::config::HibernateScheduleErr> {
@@ -307,14 +340,18 @@ impl Hold {
     }
 }
 
+/// One swap-stage verdict composed from the holds the producer and the transaction apply, so
+/// tests can pin their order through one call.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Verdict {
+enum Verdict {
     Hibernate { idle_secs: u64 },
     Deepen { step: u32, idle_secs: u64 },
     Hold(Hold),
 }
 
-pub fn decide(
+#[cfg(test)]
+fn decide(
     store: &Store,
     agent: &AgentState,
     config: &Policy,
@@ -710,6 +747,7 @@ fn hibernate_idle_agents_with(
 struct FireRecord {
     fired_at: Option<jiff::Timestamp>,
     hold: Option<String>,
+    unload_refused_at: Option<jiff::Timestamp>,
 }
 
 fn wake_stamp_path(runtime: &crate::RuntimePaths, pane: Option<&PaneId>) -> PathBuf {
@@ -972,7 +1010,7 @@ pub fn record_unload_wake_pending(
     };
     let path = unload_wake_pending_path(runtime, pane);
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
-        tracing::debug!(%error, %pane, "failed to record unload wake pending marker");
+        tracing::warn!(%error, %pane, "failed to record unload wake pending marker");
     }
 }
 
@@ -1000,7 +1038,7 @@ pub fn stamp_unload_wake_resumed(
     };
     let path = unload_wake_pending_path(runtime, pane);
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
-        tracing::debug!(%error, %pane, "failed to stamp unload wake resumed marker");
+        tracing::warn!(%error, %pane, "failed to stamp unload wake resumed marker");
     }
 }
 
@@ -1237,33 +1275,40 @@ pub(super) fn nudge_wrapper_control_socket(
     ))
 }
 
-/// Best-effort resident memory of `root_pid` and its descendants in bytes.
-pub fn process_tree_rss_bytes(root_pid: u32) -> u64 {
-    #[cfg(target_os = "linux")]
-    {
+/// The provider tree an unload stops, sampled before its SIGTERM: each process's
+/// identity and resident bytes, so the reclaimed figure counts only the processes
+/// that exited. The SIGKILL reaches the direct child alone.
+#[derive(Debug, Default)]
+pub struct ProviderTree(Vec<(u32, Option<String>, u64)>);
+
+impl ProviderTree {
+    pub fn sample(root_pid: u32) -> Self {
         let mut seen = std::collections::BTreeSet::new();
         let mut stack = vec![root_pid];
-        let mut total = 0u64;
+        let mut members = Vec::new();
         while let Some(pid) = stack.pop() {
             if !seen.insert(pid) {
                 continue;
             }
-            if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status"))
-                && let Some(kb) = status.lines().find_map(|line| {
-                    let rest = line.strip_prefix("VmRSS:")?;
-                    rest.split_whitespace().next()?.parse::<u64>().ok()
-                })
-            {
-                total = total.saturating_add(kb.saturating_mul(1024));
-            }
             stack.extend(crate::proc::children(pid));
+            if let Some(metrics) = crate::proc::stat_metrics(pid) {
+                members.push((
+                    pid,
+                    crate::proc::process_start_token(pid),
+                    metrics.rss_kb.saturating_mul(1024),
+                ));
+            }
         }
-        total
+        Self(members)
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = root_pid;
-        0
+
+    /// Resident bytes of the sampled processes that have exited since.
+    pub fn exited_bytes(&self) -> u64 {
+        self.0
+            .iter()
+            .filter(|(pid, start, _)| !crate::proc::process_is_live(*pid, start.as_deref()))
+            .map(|&(.., bytes)| bytes)
+            .sum()
     }
 }
 

@@ -459,11 +459,11 @@ fn launch_replacement(
     for notice in notices {
         report(format!("note: {notice}"))?;
     }
-    let old_pane = match found {
-        Ok(pane) if !swap::held_by(&pane, source) => {
+    let (old_pane, withdrawal) = match found {
+        Ok((pane, _)) if !swap::held_by(&pane, source) => {
             return Err(MoltErr::WrongHolder(swap::held_elsewhere(&pane)));
         }
-        Ok(pane) => pane.pane_id,
+        Ok((pane, withdrawal)) => (pane.pane_id, withdrawal),
         Err(agent_pane::FindErr::Nowhere) => return Err(MoltErr::NoPane),
         Err(err) => return Err(MoltErr::Find(Box::new(err))),
     };
@@ -518,6 +518,7 @@ fn launch_replacement(
     )? {
         let _ = report(warning);
     }
+    withdrawal.confirm();
     if alias.is_some() {
         crate::harness::assist_log::record_tier_fallbacks(batch.identities());
     }
@@ -563,7 +564,7 @@ fn plain_molt_posture(
     if let Some(record) = source.record.as_deref_mut() {
         record.code_mode = None;
     }
-    let (mut posture, warning) = swap::restart_posture(&source, workspace, machine)?;
+    let (mut posture, warning) = swap::restart_posture(&source, &workspace.project_root, machine)?;
     if let Some(record) = posture.launch.record.as_deref_mut() {
         record.code_mode = posture.launch.code_mode;
     } else if posture.launch.code_mode.is_some() {

@@ -254,3 +254,68 @@ fn the_step_is_inside_the_login_shell_scoped_view_and_hibernation_scope() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_unload_no_session_check_reads_the_provider_argv_of_every_launch_shape() {
+    let root = tempfile::tempdir().unwrap();
+    let id = crate::WorkspaceId::from_project_root(root.path());
+    let runtime = RuntimePaths::under(id.clone(), root.path()).unwrap();
+    let state = StatePaths::under(id, root.path()).unwrap();
+    let machine = crate::config::MachineConfig::default();
+    for (kind, flag) in [
+        ("pi", "--no-session"),
+        ("omp", "--no-session"),
+        ("muse", "--no-session-log"),
+    ] {
+        for extra_args in [vec![], vec![flag.to_owned()]] {
+            let ephemeral = !extra_args.is_empty();
+            let invocation = request(kind, action_with_args("launch", extra_args));
+            for isolation in [Isolation::Host, Isolation::Scoped] {
+                for hibernate in [false, true] {
+                    for agent_shell in [None, Some(Path::new("/bin/sh"))] {
+                        let plan = compile(LaunchPlanInputs {
+                            request: &invocation,
+                            cwd: root.path(),
+                            project_root: root.path(),
+                            rimz_bin: Path::new("/bin/rimz"),
+                            runtime: &runtime,
+                            state: &state,
+                            effective: None,
+                            machine: &machine,
+                            accounts: &machine.accounts,
+                            isolation,
+                            bwrap: isolation.is_scoped().then_some(Path::new("/usr/bin/bwrap")),
+                            agents: Ok(&[]),
+                            ambient_env: &BTreeMap::new(),
+                            agent_shell,
+                            hibernate,
+                            recorded_system_prompt_digest: None,
+                            host_mnt_ns: None,
+                            host_relay: None,
+                        })
+                        .unwrap();
+                        let process = plan.process();
+                        let expected = ephemeral.then(|| {
+                            crate::harness::hibernate::Hold::SessionPersistenceDisabled {
+                                flag: flag.into(),
+                            }
+                        });
+                        // The wrapper's child reads as the whole launch argv until the session
+                        // step replaces itself with the provider.
+                        for argv in [&process.argv, &process.provider_argv] {
+                            assert_eq!(
+                                crate::harness::hibernate::session_persistence_hold_from_argv(
+                                    kind,
+                                    Some(argv)
+                                ),
+                                expected,
+                                "{isolation:?} hibernate={hibernate} shell={agent_shell:?}: {argv:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

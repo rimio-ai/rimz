@@ -2846,12 +2846,15 @@ path = "crates/rimz/src/harness"
 # Unload hibernation stage: `launch::{UnloadWakeContext, HoldUnloadedRequest, hold_unloaded_argv}`
 # and `hibernate::{RequestedStage, EnteredStage, HibernateOutcome, HibernateTarget, hibernate_agent,
 # Hold::reason, Thawed, thaw_pane, thaw_pane_at, clear_pane_closing, is_pane_marked_closing,
-# bind_wrapper_control_socket, process_tree_rss_bytes}` (+16).
+# bind_wrapper_control_socket}` (+15).
 # Unloaded-pane wake readiness and swap-only wake expose `hibernate::{UnloadWakePending,
 # PaneUnloadState, record_unload_wake_pending, stamp_unload_wake_resumed, clear_unload_wake_pending,
 # clear_unload_wake_pending_for_agent, read_unload_wake_pending, active_unload_wake_pending,
 # pane_unload_state, wake_swap_pane}` across exec, lifecycle hooks, delivery, and agent_pane (+11).
-surface-budget = 1470
+# The exec wrapper's unload reads `hibernate::{ProviderTree, claim_unload_assist}` and its resume-failure rule
+# `run::CARD_EVIDENCE_WINDOW`; restart and molt hold `hibernate::ClosingWithdrawal` until their bind; and
+# `HibernateTarget::replay_refusal` carries the caller's posture refusal into the unload preflight (+3).
+surface-budget = 1472
 
 [[verdict]]
 kind = "item"
@@ -5060,7 +5063,8 @@ path = "crates/rimz/src/store"
 # `workflow_run::Paused` records when a paused step or run timer stopped counting and which waiting step holds it (+1).
 # `store::workflow_run` stored step-fact types (`StepAgent`, `StepSeat`, `TimeoutAgentState`, `TimeoutAgent` + `from_agent`, `TimeoutChildKind`, `TimeoutChildStop`, `TimeoutChild`, `TimeoutSnapshot` + `not_registered`, `WatchLook`, `DroppedStep`), `STARTS`, `first_attempt`, `Record::step_attempts`, `is_seat_launch`, `Step` (+ `number`, `parent`), `display_calls`, and `steps` carry settled step facts, shared attempt/launch encodings, and the merged run-step view across the store/engine/CLI seam (+21).
 # `store::hibernate::{Stage, Stage::is_unload, Entry::stage}` distinguish swap-frozen, unloading, and unloaded entries (+3).
-surface-budget = 687
+# `store::hibernate::Entry::is_stripped_unload` reads an unload entry an older binary's rewrite stripped as withdrawn, for the producer, wakes, reconciliation, and the hold (+1).
+surface-budget = 688
 
 [[verdict]]
 kind = "item"

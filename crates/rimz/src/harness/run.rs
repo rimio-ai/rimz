@@ -810,10 +810,11 @@ pub enum StartupEvidence {
     Card { provisional: bool },
 }
 
-/// How soon after its spawn a provider must exit for a provisional card to
-/// count as a startup death. A lazily registering provider keeps that card
-/// until its first prompt, so past this window the card says nothing.
-const CARD_EVIDENCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+/// How soon after its spawn a provider must exit for a provisional card, or the
+/// wrapper's resume stamp, to count as a startup death. A lazily registering
+/// provider keeps that card or stamp until its first prompt, so past this window
+/// it says nothing.
+pub const CARD_EVIDENCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The wrapper's answer to one provider exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

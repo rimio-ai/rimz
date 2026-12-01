@@ -680,10 +680,10 @@ pub fn relaunch_request(
 /// and continues.
 pub fn restart_posture(
     agent: &AgentState,
-    workspace: &ResolvedWorkspace,
+    project_root: &Path,
     machine_config: &crate::config::MachineConfig,
 ) -> Result<(ResumePosture, Option<String>)> {
-    let launch = crate::config::effective::load(machine_config, &workspace.project_root)?;
+    let launch = crate::config::effective::load(machine_config, project_root)?;
     launch.block_set_failure()?;
     let scope = ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child());
     let profiles = launch.profiles_for_launch(scope, agent.profile.as_deref());

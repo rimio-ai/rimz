@@ -117,6 +117,49 @@ fn a_session_bound_to_another_pane_supersedes_the_exiting_wrapper() {
     );
 }
 
+/// A woken provider's unsuccessful exit failed its resume while its resume stamp stands: for a
+/// kind that reports its start on resume at any time, and for a kind that may report nothing
+/// until a prompt only inside the startup window.
+#[cfg(unix)]
+#[test]
+fn a_resume_failed_only_while_the_provider_never_reported() {
+    let stamped = jiff::Timestamp::from_second(1_000).expect("timestamp");
+    let resumed = |kind: &str, resumed_at: Option<jiff::Timestamp>| {
+        let mut agent = rimz::testkit::agent_state(kind, "resumed", stamped);
+        agent.resumed_at = resumed_at;
+        agent
+    };
+    let early = stamped + std::time::Duration::from_secs(5);
+    let late =
+        stamped + rimz::harness::run::CARD_EVIDENCE_WINDOW + std::time::Duration::from_secs(1);
+
+    assert!(
+        resume_failed(None, early),
+        "no row for the session never reported"
+    );
+    let claude = resumed("claude", Some(stamped));
+    assert!(resume_failed(Some(&claude), early));
+    assert!(
+        resume_failed(Some(&claude), late),
+        "a reporting kind's standing stamp proves it never reported"
+    );
+    let codex = resumed("codex", Some(stamped));
+    assert!(
+        resume_failed(Some(&codex), early),
+        "a lazy kind that exits at startup failed its resume"
+    );
+    assert!(
+        !resume_failed(Some(&codex), late),
+        "a lazy kind may stay silent until a prompt"
+    );
+    for kind in ["claude", "codex"] {
+        assert!(
+            !resume_failed(Some(&resumed(kind, None)), early),
+            "{kind}: a provider report cleared the stamp"
+        );
+    }
+}
+
 const OWN_PANE: &str = "tmux:%1";
 
 fn pane_ref(id: &str) -> rimz::pane::PaneRef {
