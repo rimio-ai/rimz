@@ -12,8 +12,8 @@ use crate::mcp::catalog::SubagentArgs;
 use crate::mcp::{Answer, Failure};
 
 /// How a subagent's result reaches the agent that launched it.
-const REPORT: &str =
-    "a SUBAGENT_REPORT message to you once every subagent you have running settles";
+const REPORT: &str = "a SUBAGENT_REPORT message to you once every subagent you have running \
+                      settles; keep working or end your turn";
 
 /// Launch the subagent in the caller's room. A call without `cwd` leaves the child's
 /// directory to the launch, as the command does: the caller's own checkout, or the profile's

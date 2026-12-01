@@ -2,4 +2,4 @@ Launch a bounded child agent in its own context and go on at once. Use for work 
 
 Make the brief self-contained: goal, relevant file paths, read-only vs editable file scope, and exact output shape. For independent reviews or second opinions, omit your conclusion and what you ruled out so the child is not anchored.
 
-Results arrive as `SUBAGENT_REPORT` once all running children settle, naming each response file; verify cited anchors and absence claims yourself before editing or stating them to the user. Use `join` only when your next step cannot start without that result, check `tasks` before relaunching, message `@<petname>` to follow up or resume the same child, and start a fresh child for a different task.
+Keep working on independent steps or end your turn: results arrive as `SUBAGENT_REPORT` once all running children settle, naming each response file (`join` is optional if you choose to block inline on one child). Verify cited anchors and absence claims yourself before editing or stating them to the user, check `tasks` before relaunching, message `@<petname>` to follow up or resume the same child, and start a fresh child for a different task.

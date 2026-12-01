@@ -96,6 +96,16 @@ impl Failure {
         self
     }
 
+    /// Append `hint` to any existing hint (separated by `"; "`), or set it when absent.
+    pub fn append_hint(mut self, hint: impl Into<String>) -> Self {
+        let hint = hint.into();
+        self.hint = Some(match self.hint {
+            Some(existing) => format!("{existing}; {hint}"),
+            None => hint,
+        });
+        self
+    }
+
     /// The failure as its result carries it: `error`, `hint` when there is
     /// one, then the extra fields.
     pub(super) fn into_value(self) -> Value {
@@ -134,6 +144,18 @@ mod tests {
         assert_eq!(
             failure.error,
             "profile 'host' cannot launch: listed skill 'issue' is marked user-only"
+        );
+    }
+
+    #[test]
+    fn append_hint_sets_absent_hint_and_joins_onto_existing() {
+        let absent = Failure::new("bad").append_hint("try later");
+        let existing = Failure::new("bad")
+            .with_hint("pass an id")
+            .append_hint("try later");
+        assert_eq!(
+            (absent.hint.as_deref(), existing.hint.as_deref()),
+            (Some("try later"), Some("pass an id; try later"))
         );
     }
 }

@@ -1395,6 +1395,11 @@ reason = "`mcps` entry marks, the serve flags, and both adapters share the load-
 
 [[verdict]]
 kind = "item"
+key = "mcp::catalog::JOIN_WAIT_REMINDER"
+reason = "The catalog's `join` parse-error hint (`mcp::catalog::JOIN_PARSE_HINT`) and `mcp_tools::join::join`'s failure hint share one wait-instead reminder string."
+
+[[verdict]]
+kind = "item"
 key = "config::keys::KeysConfig"
 reason = "Machine-only raw key settings preserve malformed bindings for individual notices."
 
