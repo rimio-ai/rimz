@@ -7,7 +7,7 @@ use super::*;
     clippy::too_many_arguments,
     reason = "the CLI's query context and flags arrive as separate borrows"
 )]
-pub fn show(
+pub(in crate::lsp) fn show(
     arguments: &[String],
     full: bool,
     root: &Path,
