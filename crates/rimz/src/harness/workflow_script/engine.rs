@@ -108,7 +108,6 @@ struct BodyMeta {
     dir: Option<PathBuf>,
     root: Option<PathBuf>,
     entry_rel: String,
-    entry_name: String,
     label: Option<String>,
 }
 
@@ -195,23 +194,21 @@ impl Resolver for ScriptResolver {
         if name == BODY_SPEC && attributes.is_none() {
             return Ok(bindings_key(body_id));
         }
-        let fail = |modules: &mut Modules, reason: String| -> rquickjs::Result<String> {
-            modules.load_error.get_or_insert_with(|| reason.clone());
-            Err(Exception::throw_message(ctx, &reason))
-        };
         let mut modules = self.modules.borrow_mut();
         let (importer, dir, cached_root, label) = {
             let Some(body) = modules.bodies.get(&body_id) else {
                 return Err(rquickjs::Error::Unknown);
             };
             let importer = if importing_rel == body.entry_rel {
-                body.entry_name.clone()
+                None
             } else {
-                modules
-                    .display
-                    .get(base)
-                    .map(|(display, _)| display.clone())
-                    .unwrap_or_else(|| importing_rel.to_owned())
+                Some(
+                    modules
+                        .display
+                        .get(base)
+                        .map(|(display, _)| display.clone())
+                        .unwrap_or_else(|| importing_rel.to_owned()),
+                )
             };
             (
                 importer,
@@ -220,26 +217,30 @@ impl Resolver for ScriptResolver {
                 body.label.clone(),
             )
         };
+        let fail = |modules: &mut Modules, detail: String| -> rquickjs::Result<String> {
+            let reason = match &importer {
+                Some(importer) => format!("{importer}: cannot import '{name}': {detail}"),
+                None => format!("cannot import '{name}': {detail}"),
+            };
+            modules.load_error.get_or_insert_with(|| reason.clone());
+            Err(Exception::throw_message(ctx, &reason))
+        };
         if attributes.is_some() {
             return fail(
                 &mut modules,
-                format!("{importer}: cannot import '{name}': import attributes are not supported"),
+                "import attributes are not supported".to_owned(),
             );
         }
         let Some(dir) = dir else {
             return fail(
                 &mut modules,
-                format!(
-                    "{importer}: cannot import '{name}': a workflow that is one file has no directory to import from"
-                ),
+                "a workflow that is one file has no directory to import from".to_owned(),
             );
         };
         if !name.starts_with("./") && !name.starts_with("../") {
             return fail(
                 &mut modules,
-                format!(
-                    "{importer}: cannot import '{name}': imports must use a relative path starting with `./` or `../`"
-                ),
+                "imports must use a relative path starting with `./` or `../`".to_owned(),
             );
         }
         let resolved_rel = match resolve_relative(importing_rel, name) {
@@ -247,16 +248,11 @@ impl Resolver for ScriptResolver {
             Err(ResolveErr::Leaves) => {
                 return fail(
                     &mut modules,
-                    format!(
-                        "{importer}: cannot import '{name}': path leaves the workflow's directory"
-                    ),
+                    "path leaves the workflow's directory".to_owned(),
                 );
             }
             Err(ResolveErr::NotFile) => {
-                return fail(
-                    &mut modules,
-                    format!("{importer}: cannot import '{name}': path is not a file"),
-                );
+                return fail(&mut modules, "path is not a file".to_owned());
             }
         };
         let root = match cached_root {
@@ -269,47 +265,32 @@ impl Resolver for ScriptResolver {
                     root
                 }
                 Err(error) => {
-                    return fail(
-                        &mut modules,
-                        format!("{importer}: cannot import '{name}': {error}"),
-                    );
+                    return fail(&mut modules, error.to_string());
                 }
             },
         };
         let full = match root.join(&resolved_rel).canonicalize() {
             Ok(full) => full,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return fail(
-                    &mut modules,
-                    format!("{importer}: cannot import '{name}': file does not exist"),
-                );
+                return fail(&mut modules, "file does not exist".to_owned());
             }
             Err(error) => {
-                return fail(
-                    &mut modules,
-                    format!("{importer}: cannot import '{name}': {error}"),
-                );
+                return fail(&mut modules, error.to_string());
             }
         };
         if !full.starts_with(&root) {
             return fail(
                 &mut modules,
-                format!("{importer}: cannot import '{name}': path leaves the workflow's directory"),
+                "path leaves the workflow's directory".to_owned(),
             );
         }
         match std::fs::metadata(&full) {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => {
-                return fail(
-                    &mut modules,
-                    format!("{importer}: cannot import '{name}': path is a directory, not a file"),
-                );
+                return fail(&mut modules, "path is a directory, not a file".to_owned());
             }
             Err(error) => {
-                return fail(
-                    &mut modules,
-                    format!("{importer}: cannot import '{name}': {error}"),
-                );
+                return fail(&mut modules, error.to_string());
             }
         }
         let target_key = module_key(body_id, &resolved_rel);
@@ -974,7 +955,6 @@ fn start_body<'js>(
                 dir: start.dir.clone(),
                 root: None,
                 entry_rel,
-                entry_name: start.name.to_owned(),
                 label: start.label.map(str::to_owned),
             },
         );

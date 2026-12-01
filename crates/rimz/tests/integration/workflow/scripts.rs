@@ -431,6 +431,74 @@ fn a_script_that_cannot_load_exits_nonzero_with_its_line() {
             );
         }
     }
+
+    // A bad import in the entry file names `workflow.js` once; one in a helper names both.
+    let flow = env.project_root.join("bad-imports");
+    fs::create_dir_all(flow.join("lib")).unwrap();
+    let entry = flow.join("workflow.js");
+    fs::write(
+        &entry,
+        "export const meta = { name: 'bad', description: 'Bad import' }\n\
+         import { x } from './missing.js'\n\
+         export default async function () { return x }\n",
+    )
+    .unwrap();
+    let entry_prefix = format!(
+        "{}: cannot import './missing.js': file does not exist",
+        entry.display()
+    );
+    for sub in ["try", "validate"] {
+        let output = env
+            .rimz()
+            .args(["workflow", sub])
+            .arg(&flow)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{sub} entry import: {stderr}"
+        );
+        assert!(
+            stderr.contains(&entry_prefix) && !stderr.contains("workflow.js: workflow.js:"),
+            "{sub} entry import expected `{entry_prefix}` once, got: {stderr}"
+        );
+    }
+    fs::write(
+        flow.join("lib/bad.js"),
+        "import { x } from './missing.js'\nexport const y = x\n",
+    )
+    .unwrap();
+    fs::write(
+        &entry,
+        "export const meta = { name: 'bad', description: 'Bad helper import' }\n\
+         import { y } from './lib/bad.js'\n\
+         export default async function () { return y }\n",
+    )
+    .unwrap();
+    let helper_prefix = format!(
+        "{}: lib/bad.js: cannot import './missing.js': file does not exist",
+        entry.display()
+    );
+    for sub in ["try", "validate"] {
+        let output = env
+            .rimz()
+            .args(["workflow", sub])
+            .arg(&flow)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{sub} helper import: {stderr}"
+        );
+        assert!(
+            stderr.contains(&helper_prefix),
+            "{sub} helper import expected `{helper_prefix}`, got: {stderr}"
+        );
+    }
 }
 
 #[test]
