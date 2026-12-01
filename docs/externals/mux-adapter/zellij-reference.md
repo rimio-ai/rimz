@@ -212,7 +212,7 @@ Terminal and plugin ids come from increasing counters within the server. Closing
 | Spawn | `terminal_command: Option<String>` (a command pane's launch command, not its live foreground command), `plugin_url: Option<String>` |
 | Per-client chrome | `index_in_pane_group: BTreeMap<ClientId, usize>`, `default_fg`, `default_bg` (color strings) |
 
-`PaneInfo` carries no pid, cwd, or live command. Read those through the `get_pane_*` commands or the `CwdChanged` and `CommandChanged` events. `is_held` means a command pane waits for input before its first run or after exit. Check `exited` to distinguish these states ([`TerminalPane::exited`](https://github.com/zellij-org/zellij/blob/v0.45.1/zellij-server/src/panes/terminal_pane.rs#L1182-L1190)). `is_focused` is a projected mark with no uniqueness guarantee: a session with one listed client has reported several `is_focused: true` terminal panes in one tab after SSH reconnect churn (observed on 0.44.3). The `(client_id, pane_id)` pairs from `list_clients()` are the per-client focus record, and they include plugin panes.
+`PaneInfo` carries no pid, cwd, or live command. Read those through the `get_pane_*` commands or the `CwdChanged` and `CommandChanged` events. `is_held` means a command pane waits for input before its first run or after exit. Check `exited` to distinguish these states ([`TerminalPane::exited`](https://github.com/zellij-org/zellij/blob/v0.45.1/zellij-server/src/panes/terminal_pane.rs#L1182-L1190)). `is_focused` is per layer (tiled and floating separately) and aggregated across clients via `ActivePanes::pane_id_is_focused` (`zellij-server/src/panes/active_panes.rs`), with no uniqueness guarantee: a session with one listed client has reported several `is_focused: true` terminal panes in one tab after SSH reconnect churn (observed on 0.44.3), toggling floating panes flips `TabInfo.are_floating_panes_visible` without changing `PaneInfo.is_focused` on either layer, and `ScreenInstruction::FocusNextPane` (`zellij-server/src/screen.rs`) updates focus without calling `Screen::log_and_report_session_state`. The `(client_id, pane_id)` pairs from `list_clients()` are the per-client focus record, and they include plugin panes.
 
 | Type | Fields (abridged) |
 | --- | --- |
@@ -509,7 +509,7 @@ Top-level KDL options are written `option_name value`. `zellij options --help` e
 | `visual_bell` | `true`, `false` | |
 | `show_startup_tips`, `show_release_notes` | `true`, `false` | |
 | `session_serialization` | `true`, `false` | See [Session serialization and resurrection](#session-serialization-and-resurrection) |
-| `serialize_pane_viewport` | `false`, `true` | The website calls the KDL key `pane_viewport_serialization`; the parser reads `serialize_pane_viewport` (`zellij-utils/src/kdl/mod.rs`) |
+| `serialize_pane_viewport` | `false`, `true` | The website calls the KDL key `pane_viewport_serialization`; the parser reads `serialize_pane_viewport` (`zellij-utils/src/kdl/mod.rs`). Gates `Grid::serialize` (`zellij-server/src/panes/grid.rs`) inside `Screen::get_layout_metadata` (`zellij-server/src/screen.rs`, including `list-clients`) and is read at session birth (`Screen::reconfigure` in `zellij-server/src/screen.rs` ignores it) |
 | `scrollback_lines_to_serialize` | integer; `0` means all | Applies only with viewport serialization |
 | `serialization_interval` | seconds; default 60 | See [Session serialization and resurrection](#session-serialization-and-resurrection) |
 | `disable_session_metadata` | `false`, `true` | Stops the once-a-second session metadata writer |
