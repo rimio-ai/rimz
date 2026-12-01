@@ -1080,6 +1080,10 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         );
         return emit_reply(&reply);
     };
+    // A hook without `RIMZ_AGENT_PID` must not adopt an ancestor from another
+    // verified room in the same state world (such as a host agent pane above
+    // `xtask sandbox in`). Clear the owner pid and `RIMZ_AGENT_PID` before
+    // building the ingress frame so replay copies neither liveness nor env.
     if matches!(resolved_agent_pid, Some(HookAgentPid::Ancestor(_)))
         && ingress_owner.kind != rimz::RuntimeOwnerKind::Daemon
         && ingress_owner.pid.is_some_and(|pid| {

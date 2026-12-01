@@ -1,5 +1,10 @@
 use super::*;
 
+/// Nearest ancestor whose `comm` matches `source` within the hook's own RimZ
+/// state world. A hook without `RIMZ_AGENT_PID` (for example, `xtask sandbox
+/// in` run from a host agent pane) must not adopt an ancestor from another
+/// state world, so [`rimz::mux::domain::ProcessDomain::same_world_as_process`]
+/// rejects foreign domains and fails closed when env is unreadable.
 pub(super) fn walk_to_agent_ancestor(source: &str) -> Option<u32> {
     let domain = rimz::mux::domain::ProcessDomain::current();
     walk_to_agent_ancestor_in(
@@ -21,7 +26,7 @@ fn walk_to_agent_ancestor_in(
     })
 }
 
-/// Whether `pid` can belong to `target_workspace_id`: false when `pid` carries a
+/// Whether `pid` can belong to `target`: false when `pid` carries a
 /// verified room pin for another workspace, true when it matches or carries no
 /// verified pin (so standalone same-domain agents without a room pin still link).
 pub(super) fn ancestor_matches_workspace(pid: u32, target: &rimz::WorkspaceId) -> bool {
