@@ -59,24 +59,29 @@ pub(super) fn matches_agent_kind(comm: &str, source: &str) -> bool {
 }
 
 /// Verified pin roots from live processes of this agent kind at the hook's
-/// cwd — the recovery source for a daemon-routed hook ([`run_feed`]). The
-/// agent spawned its hook with the session cwd, so the in-pane agent process
-/// sharing that cwd carries the pane's pin. Every declared process name is a
-/// candidate — launchers included (`node` for Codex's JS bundle), so an
-/// unrelated same-name process at the same cwd can enter the scan; the
+/// cwd in the hook's RimZ state world — the recovery source for a
+/// daemon-routed hook ([`run_feed`]). The agent spawned its hook with the
+/// session cwd, so the in-pane agent process sharing that cwd carries the
+/// pane's pin. Every declared process name is a candidate — launchers
+/// included (`node` for Codex's JS bundle), so an unrelated same-name
+/// process at the same cwd can enter the scan;
+/// [`rimz::mux::domain::ProcessDomain::same_world_as_process`] skips
+/// processes in foreign state worlds (or with unreadable env), and the
 /// per-candidate [`workspace::verify_pin`] and the resolver's all-agree rule
 /// keep a stray candidate degrading to the static ladder rather than
 /// misrouting. Predicates run cheap-first (`comm`, then the `cwd` readlink,
-/// then the two `environ` reads) so only this agent's processes pay the
+/// then the `environ` reads) so only this agent's processes pay the
 /// process-private reads; unsupported hosts yield nothing and the resolver
 /// falls back to the static ladder.
 pub(super) fn sibling_agent_pins(source: &str, cwd: &Path) -> Vec<PathBuf> {
+    let domain = rimz::mux::domain::ProcessDomain::current();
     rimz::proc::list_processes()
         .into_iter()
         .filter(|info| {
             rimz::proc::comm(info.pid).is_some_and(|comm| matches_agent_kind(&comm, source))
         })
         .filter(|info| rimz::proc::cwd(info.pid).is_some_and(|proc_cwd| proc_cwd == cwd))
+        .filter(|info| domain.same_world_as_process(info.pid))
         .filter_map(|info| {
             let id = rimz::proc::env_var(info.pid, workspace::ENV_WORKSPACE_ID)?;
             let root = rimz::proc::env_var(info.pid, workspace::ENV_PROJECT_ROOT)?;
