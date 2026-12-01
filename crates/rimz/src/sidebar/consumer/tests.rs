@@ -407,6 +407,7 @@ fn read_published_snapshot_folds_caches_without_forking() {
             root_class: crate::workspace::RootClass::Repo,
             rimz_bin: None,
             rimz_build: None,
+            host_pid_ns: None,
             pins: Default::default(),
             remote_control_off: Default::default(),
             agent_shell: None,

@@ -161,6 +161,9 @@ impl Store {
     }
 
     pub(super) fn reap_dead_sessions_if_due(&self) {
+        if !record::store_maintenance_allowed(&self.inner.paths.workspace_record) {
+            return;
+        }
         if !debounce::claim(
             &self.inner.paths.cache_dir.join(DEAD_REAP_STAMP),
             REAP_INTERVAL,

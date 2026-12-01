@@ -67,6 +67,12 @@ impl Target {
 
     /// One admission pass; the handler prints returned waits before polling again.
     pub fn admit(&self, queue: &mut admission::WaitQueue) -> Result<admission::Admitted> {
+        if crate::workspace::record::workspace_id_is_foreign_pid_ns(&self.runtime.workspace_id) {
+            return Err(LspErr::Protocol(
+                "cannot attach to a language server from a private PID namespace; rerun outside the sandbox"
+                    .into(),
+            ));
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let entries = registry::sweep()?;
@@ -124,6 +130,14 @@ pub fn bridge(
     output: impl Write + Send + 'static,
     first: &Value,
 ) -> Result<Outcome> {
+    if crate::workspace::record::project_root_is_foreign_pid_ns(
+        entry.project.as_deref().unwrap_or(&entry.root),
+    ) {
+        return Ok(Outcome::Refused(
+            "cannot attach to a language server from a private PID namespace; rerun outside the sandbox"
+                .into(),
+        ));
+    }
     let socket = registry::directory(&entry.root, &entry.server)?.join("sock");
     let stream = match UnixStream::connect(socket) {
         Ok(stream) => stream,
@@ -422,5 +436,39 @@ mod tests {
         assert!(text.contains("lsp attach --server"));
         assert_eq!(install_shim("rust", root.path()).unwrap(), path);
         assert!(install_shim("../escape", root.path()).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn target_admit_refuses_foreign_pid_ns() {
+        let current_ns = crate::proc::pid_namespace_id().expect("Linux PID namespace");
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("foreign-attach");
+        std::fs::create_dir_all(&project).unwrap();
+        let resolved = crate::workspace::WorkspaceResolver::resolve(&project, None).unwrap();
+        let paths =
+            crate::disk::paths::StatePaths::for_workspace(resolved.workspace_id.clone()).unwrap();
+        let mut rec = crate::workspace::record::WorkspaceRecord::from_resolved(&resolved);
+        rec.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
+        rec.host_pid_ns = Some(format!("{current_ns}9"));
+        crate::workspace::record::write(&paths, &rec).unwrap();
+
+        let target = Target {
+            root: project.clone(),
+            project: project.clone(),
+            server: "rust".into(),
+            servers: BTreeMap::new(),
+            policy: crate::config::LspConfig::default(),
+            runtime: crate::RuntimePaths::for_project_root(&project).unwrap(),
+        };
+        let mut queue = admission::WaitQueue::default();
+        let err = target
+            .admit(&mut queue)
+            .err()
+            .expect("foreign PID namespace must refuse lsp attach");
+        assert!(
+            matches!(&err, LspErr::Protocol(msg) if msg.contains("private PID namespace")),
+            "expected private PID namespace refusal, got {err}"
+        );
     }
 }

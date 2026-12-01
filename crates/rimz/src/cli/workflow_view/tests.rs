@@ -128,6 +128,7 @@ fn setup_room() -> (TempDir, StatePaths, PathBuf) {
         root_class: rimz::workspace::RootClass::Directory,
         rimz_bin: None,
         rimz_build: None,
+        host_pid_ns: None,
         pins: Default::default(),
         remote_control_off: Default::default(),
         agent_shell: None,

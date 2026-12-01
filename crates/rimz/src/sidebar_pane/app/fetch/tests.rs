@@ -4733,6 +4733,7 @@ fn focus_request_preserves_fresh_worktree_roots_while_merged_fresh_panes_floors_
         root_class: crate::workspace::RootClass::Repo,
         rimz_bin: None,
         rimz_build: None,
+        host_pid_ns: None,
         pins: Default::default(),
         remote_control_off: Default::default(),
         agent_shell: None,

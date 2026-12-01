@@ -980,6 +980,7 @@ fn plan_settlement(
     let Some(projection) = projection else {
         return SettlementPlan::default();
     };
+    crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
     let ended = projection
         .agents
         .iter()

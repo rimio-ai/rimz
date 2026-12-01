@@ -219,14 +219,26 @@ fn staging_sweeps_only_unreferenced_builds() {
         .set_modified(std::time::SystemTime::now() - STAGED_BUILD_GC_GRACE - Duration::from_secs(1))
         .unwrap();
     let second = stage_build_under(&second_source, dir.path()).unwrap();
-    let recorded =
-        record_live_room_bin_at(&known, &second, &paths, &runtime, &MachineConfig::default())
-            .unwrap();
+    let recorded = record_live_room_bin_at(
+        &known,
+        &second,
+        &paths,
+        &runtime,
+        &MachineConfig::default(),
+        true,
+    )
+    .unwrap();
     assert!(recorded.build_changed, "a new build is a change");
     let room_bin = recorded.bin;
-    let again =
-        record_live_room_bin_at(&known, &second, &paths, &runtime, &MachineConfig::default())
-            .unwrap();
+    let again = record_live_room_bin_at(
+        &known,
+        &second,
+        &paths,
+        &runtime,
+        &MachineConfig::default(),
+        true,
+    )
+    .unwrap();
     assert!(
         !again.build_changed,
         "recording the same build is no change"
@@ -242,6 +254,30 @@ fn staging_sweeps_only_unreferenced_builds() {
     let updated = record::read(&paths.workspace_record).unwrap();
     assert_eq!(updated.rimz_bin.as_deref(), Some(second.path.as_path()));
     assert_eq!(updated.rimz_build.as_deref(), Some(second.build.as_str()));
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut foreign_host = updated;
+        foreign_host.host_pid_ns = Some("9999999999".to_owned());
+        record::write(&paths, &foreign_host).unwrap();
+        record_live_room_bin_at(
+            &known,
+            &second,
+            &paths,
+            &runtime,
+            &MachineConfig::default(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            record::read(&paths.workspace_record)
+                .unwrap()
+                .host_pid_ns
+                .as_deref(),
+            Some("9999999999"),
+            "reload without shared PID namespace proof must preserve prior host_pid_ns"
+        );
+    }
 }
 
 #[test]

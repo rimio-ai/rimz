@@ -181,13 +181,20 @@ impl Entry {
     }
 
     pub(super) fn broker_is_alive(&self) -> bool {
-        self.broker_liveness() != crate::proc::ProcessLiveness::Dead
+        self.broker_liveness() == crate::proc::ProcessLiveness::Live
     }
 
     pub(super) fn has_live_lease_holder(&self) -> bool {
+        let foreign_observer = crate::workspace::record::project_root_is_foreign_pid_ns(
+            self.project.as_deref().unwrap_or(&self.root),
+        );
         self.leases.iter().any(|lease| {
-            crate::proc::process_liveness(lease.pid, Some(&lease.start_token))
-                != crate::proc::ProcessLiveness::Dead
+            let liveness = crate::proc::process_liveness(lease.pid, Some(&lease.start_token));
+            if foreign_observer {
+                liveness != crate::proc::ProcessLiveness::Dead
+            } else {
+                liveness == crate::proc::ProcessLiveness::Live
+            }
         })
     }
 }
@@ -401,7 +408,7 @@ pub(super) fn is_live(entry: &Entry) -> bool {
 }
 
 fn is_live_at(base: &Path, entry: &Entry) -> bool {
-    entry.broker_is_alive()
+    entry.broker_liveness() != crate::proc::ProcessLiveness::Dead
         && request_at(
             base,
             entry,
@@ -859,27 +866,102 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn sweep_preserves_foreign_namespace_broker_directory() {
+    fn sweep_keeps_live_foreign_broker_and_sweeps_dead_foreign_broker() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
         let base = tempfile::tempdir().unwrap();
         let current_ns = crate::proc::pid_namespace_id().unwrap();
         let foreign_token = format!("ns:{current_ns}9:42");
-        let mut entry = sample_entry();
-        entry.broker_pid = 999_999;
-        entry.broker_start_token = foreign_token.clone();
-        entry.leases[0].pid = 999_998;
-        entry.leases[0].start_token = foreign_token;
-        let row = directory_at(base.path(), &entry.root, &entry.server).unwrap();
-        publish_at(&row, &entry).unwrap();
 
-        assert_eq!(
-            entry.broker_liveness(),
-            crate::proc::ProcessLiveness::ForeignNamespace
-        );
-        assert!(entry.broker_is_alive());
-        assert!(entry.has_live_lease_holder());
+        // 1. A foreign-tagged broker whose Unix socket answers `hello` stays live.
+        let mut live_entry = sample_entry();
+        live_entry.root = base.path().join("live-root");
+        live_entry.broker_pid = 999_999;
+        live_entry.broker_start_token = foreign_token.clone();
+        live_entry.leases[0].pid = 999_998;
+        live_entry.leases[0].start_token = foreign_token.clone();
+        let live_row = directory_at(base.path(), &live_entry.root, &live_entry.server).unwrap();
+        publish_at(&live_row, &live_entry).unwrap();
+        let listener = UnixListener::bind(live_row.join("sock")).expect("bind fake broker sock");
+        let server_thread = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let _ = writeln!(stream, r#"{{"ok":true,"nonce":"nonce"}}"#);
+            }
+        });
 
-        let live = sweep_at(base.path()).unwrap();
-        assert_eq!(live, [entry]);
-        assert!(row.join("entry.json").exists());
+        // 2. A dead foreign-tagged broker with no live listener is swept on the host.
+        let mut dead_entry = sample_entry();
+        dead_entry.root = base.path().join("dead-root");
+        dead_entry.broker_pid = 999_997;
+        dead_entry.broker_start_token = foreign_token.clone();
+        dead_entry.leases[0].pid = 999_996;
+        dead_entry.leases[0].start_token = foreign_token.clone();
+        let dead_row = directory_at(base.path(), &dead_entry.root, &dead_entry.server).unwrap();
+        publish_at(&dead_row, &dead_entry).unwrap();
+        // Leave a stale unbound socket file behind as a killed private-ns broker does.
+        std::fs::write(dead_row.join("sock"), b"").unwrap();
+
+        // 3. A crashed host broker observed from a positively foreign room keeps its
+        //    entry while a host lease holder is present so the host can revive it.
+        let foreign_project = base.path().join("host-room-project");
+        std::fs::create_dir_all(&foreign_project).unwrap();
+        let resolved =
+            crate::workspace::WorkspaceResolver::resolve(&foreign_project, None).unwrap();
+        let ws_paths =
+            crate::disk::paths::StatePaths::for_workspace(resolved.workspace_id.clone()).unwrap();
+        let mut rec = crate::workspace::record::WorkspaceRecord::from_resolved(&resolved);
+        rec.rimz_bin = Some(PathBuf::from("/usr/bin/rimz"));
+        rec.host_pid_ns = Some(format!("{current_ns}9"));
+        crate::workspace::record::write(&ws_paths, &rec).unwrap();
+        let mut crashed_host_entry = sample_entry();
+        crashed_host_entry.root = foreign_project.clone();
+        crashed_host_entry.project = Some(foreign_project);
+        crashed_host_entry.broker_pid = 999_995;
+        crashed_host_entry.broker_start_token = foreign_token.clone();
+        crashed_host_entry.leases[0].pid = 999_994;
+        crashed_host_entry.leases[0].start_token = foreign_token;
+        let crashed_row = directory_at(
+            base.path(),
+            &crashed_host_entry.root,
+            &crashed_host_entry.server,
+        )
+        .unwrap();
+        publish_at(&crashed_row, &crashed_host_entry).unwrap();
+
+        crate::proc::with_host_pid_ns_authority(false, || {
+            assert_eq!(
+                live_entry.broker_liveness(),
+                crate::proc::ProcessLiveness::ForeignNamespace
+            );
+            assert!(
+                !dead_entry.broker_is_alive(),
+                "foreign-namespace broker must not pass same-namespace broker_is_alive"
+            );
+            assert!(
+                !dead_entry.has_live_lease_holder(),
+                "host observer must not treat dead foreign lease holder as live"
+            );
+            assert!(
+                crashed_host_entry.has_live_lease_holder(),
+                "foreign observer must preserve host lease holder so the host can revive"
+            );
+
+            let live = sweep_at(base.path()).unwrap();
+            let _ = server_thread.join();
+            assert_eq!(live, [live_entry]);
+            assert!(live_row.join("entry.json").exists());
+            assert!(
+                !dead_row.exists(),
+                "dead foreign-namespace broker directory must be swept"
+            );
+            assert!(
+                crashed_row.join("entry.json").exists(),
+                "foreign observer must keep crashed host broker row when host lease exists"
+            );
+        });
     }
 }

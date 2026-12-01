@@ -333,19 +333,40 @@ pub mod testkit {
     }
 }
 
-fn enqueue(need_bytes: u64, queue: &mut WaitQueue) -> Result<&Ticket> {
-    enqueue_at(
+fn enqueue<'a>(
+    workspace_id: &crate::ids::WorkspaceId,
+    need_bytes: u64,
+    queue: &'a mut WaitQueue,
+) -> Result<&'a Ticket> {
+    enqueue_at_checked(
         &crate::disk::paths::lsp_runtime_dir().join("queue"),
         need_bytes,
         queue,
+        !crate::workspace::record::workspace_id_is_foreign_pid_ns(workspace_id),
     )
 }
 
+#[cfg(any(test, feature = "testkit"))]
 fn enqueue_at<'a>(
     directory: &Path,
     need_bytes: u64,
     queue: &'a mut WaitQueue,
 ) -> Result<&'a Ticket> {
+    enqueue_at_checked(directory, need_bytes, queue, true)
+}
+
+fn enqueue_at_checked<'a>(
+    directory: &Path,
+    need_bytes: u64,
+    queue: &'a mut WaitQueue,
+    allow_write: bool,
+) -> Result<&'a Ticket> {
+    if !allow_write {
+        return Err(LspErr::Protocol(
+            "cannot join the language-server admission queue from a private PID namespace; rerun outside the sandbox"
+                .into(),
+        ));
+    }
     let pid = std::process::id();
     let start_token = crate::proc::process_start_token(pid)
         .ok_or_else(|| LspErr::Protocol("cannot identify queue owner".into()))?;
@@ -751,12 +772,18 @@ pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Re
             result.admitted.push(entry.clone());
             continue;
         }
+        if crate::workspace::record::workspace_id_is_foreign_pid_ns(&request.runtime.workspace_id) {
+            return Err(LspErr::Protocol(
+                "cannot start a language server broker from a private PID namespace; rerun outside the sandbox"
+                    .into(),
+            ));
+        }
         if config.policy == LspPolicy::Required {
             let shortfall =
                 measure_shortfall(&root, server, estimate_bytes, &entries, request.policy)?;
             let fits = shortfall.fits();
             if !fits || !queue_paths()?.is_empty() {
-                let ticket = enqueue(required_need, queue)?;
+                let ticket = enqueue(&request.runtime.workspace_id, required_need, queue)?;
                 let position = queue_paths()?
                     .iter()
                     .position(|path| path == &ticket.path)
@@ -811,11 +838,17 @@ pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Re
 /// memory admission and `rimz lsp status` reports it dormant. Returns whether the caller's
 /// entries are stale.
 pub(super) fn revive(request: &AdmissionRequest<'_>) -> Result<bool> {
+    if crate::workspace::record::workspace_id_is_foreign_pid_ns(&request.runtime.workspace_id) {
+        return Ok(false);
+    }
     let root = std::fs::canonicalize(request.root)?;
     let lost: Vec<String> = registry::read_entries()?
         .into_iter()
         .filter(|entry| {
-            entry.root == root && !entry.broker_is_alive() && entry.has_live_lease_holder()
+            entry.root == root
+                && !entry.broker_is_alive()
+                && !registry::is_live(entry)
+                && entry.has_live_lease_holder()
         })
         .map(|entry| entry.server)
         .filter(|server| {
@@ -863,6 +896,12 @@ fn spawn_broker(
     policy: LspPolicy,
     result: &mut Admitted,
 ) -> Result<Option<registry::Entry>> {
+    if crate::workspace::record::workspace_id_is_foreign_pid_ns(&runtime.workspace_id) {
+        return Err(LspErr::Protocol(
+            "cannot start a language server broker from a private PID namespace; rerun outside the sandbox"
+                .into(),
+        ));
+    }
     let payload = serde_json::to_string(serve)?;
     crate::disk::paths::ensure_private_runtime_dir(&runtime.shared_root)?;
     crate::child_process::spawn_detached_rimz(
@@ -960,489 +999,4 @@ fn await_startup(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn idle_timeout_validation_names_machine_key_and_units() {
-        let policy = crate::config::LspConfig {
-            idle_timeout: "tomorrow".into(),
-            ..Default::default()
-        };
-        let error = idle_timeout(&policy).unwrap_err().to_string();
-        assert!(error.contains("idle-timeout"), "{error}");
-        assert!(error.contains("s/m/h"), "{error}");
-    }
-
-    #[test]
-    fn recycle_min_validation_names_machine_key_and_units() {
-        for raw in ["lots", "2X"] {
-            let policy = serde_json::from_value(serde_json::json!({"recycle-min": raw})).unwrap();
-            let result = validate_policy(&policy);
-            assert!(result.is_err(), "invalid recycle-min must reject policy");
-            let error = result.unwrap_err().to_string();
-            assert!(error.contains("lsp.recycle-min"), "{error}");
-            assert_eq!(
-                error.matches("B/KB/KiB/MB/MiB/GB/GiB").count(),
-                1,
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
-    fn server_arms_refuse_unread_settings() {
-        for (kind, options, expected) in [
-            (
-                "ty",
-                serde_json::json!({"ty":{}}),
-                Some(
-                    "language server python: init-options key ty is not read by ty; use one of: logLevel, logFile, untrustedWorkspace, diagnosticMode, experimental, showSyntaxErrors, configuration, configurationFile, disableLanguageServices, inlayHints, completions, pythonExtension",
-                ),
-            ),
-            (
-                "ty",
-                serde_json::json!({"python":{}}),
-                Some(
-                    "language server python: init-options key python is not read by ty; use one of: logLevel, logFile, untrustedWorkspace, diagnosticMode, experimental, showSyntaxErrors, configuration, configurationFile, disableLanguageServices, inlayHints, completions, pythonExtension",
-                ),
-            ),
-            (
-                "ty",
-                serde_json::json!({"logLevel":"info","logFile":"ty.log","untrustedWorkspace":true,"diagnosticMode":"openFilesOnly","experimental":{},"showSyntaxErrors":true,"configuration":{},"configurationFile":"ty.toml","disableLanguageServices":false,"inlayHints":{},"completions":{},"pythonExtension":{}}),
-                None,
-            ),
-            (
-                "pyright",
-                serde_json::json!({"analysis":{}}),
-                Some(
-                    "language server python: init-options key analysis is not read by pyright; use one of: python, pyright",
-                ),
-            ),
-            (
-                "ruff",
-                serde_json::json!({"lineLength":100}),
-                Some(
-                    "language server python: init-options key lineLength is not read by ruff; use one of: settings, globalSettings",
-                ),
-            ),
-            (
-                "basedpyright",
-                serde_json::json!({"analysis":{}}),
-                Some(
-                    "language server python: init-options key analysis is not read by basedpyright; use one of: python, basedpyright, pyright",
-                ),
-            ),
-            (
-                "ruff",
-                serde_json::json!({"settings":{"lineLength":100}}),
-                None,
-            ),
-            (
-                "basedpyright",
-                serde_json::json!({"python":{},"basedpyright":{},"pyright":{}}),
-                None,
-            ),
-            ("rust-analyzer", serde_json::json!({"anything":true}), None),
-            ("generic", serde_json::json!({"anything":true}), None),
-        ] {
-            let config = serde_json::from_value(serde_json::json!({"kind":kind,"command":["stub"],"extensions":["py"],"root-markers":["pyproject.toml"],"init-options":options})).unwrap();
-            let error = validate_options("python", &config)
-                .err()
-                .map(|e| e.to_string());
-            match expected {
-                Some(expected) => assert!(
-                    error.as_deref().is_some_and(|e| e.contains(expected)),
-                    "{error:?}"
-                ),
-                None => assert!(error.is_none(), "{error:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn editor_check_on_save_requires_rust_analyzer() {
-        for kind in [
-            "ty",
-            "pyright",
-            "basedpyright",
-            "ruff",
-            "generic",
-            "rust-analyzer",
-        ] {
-            let config = serde_json::from_value(serde_json::json!({"kind":kind,"command":["stub"],"extensions":["rs"],"root-markers":["Cargo.toml"],"editor-check-on-save":true})).unwrap();
-            let error = validate_options("rust", &config)
-                .err()
-                .map(|e| e.to_string());
-            if kind == "rust-analyzer" {
-                assert!(error.is_none());
-            } else {
-                assert!(error.as_deref().is_some_and(|e| e.contains("language server rust: editor-check-on-save needs rust-analyzer; set kind = \"rust-analyzer\" or remove it")), "{kind}: {error:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn eviction_protects_busy_young_unready_and_own_servers_then_uses_lru() {
-        let pid = std::process::id();
-        let base: registry::Entry = serde_json::from_value(serde_json::json!({
-            "root": "/victim", "server": "rust", "nonce": "n", "broker_pid": pid,
-            "broker_start_token": crate::proc::process_start_token(pid).unwrap(),
-            "server_pid": null, "server_start_token": null, "state": "ready",
-            "started_at_ms": 0, "ready_at_ms": 100_000, "estimate_bytes": 100,
-            "settings_hash": "s", "request_count": 1, "last_request_at_ms": 480_000,
-            "peak_rss_kb": 0, "leases": []
-        }))
-        .unwrap();
-        let mut entries = vec![base; 8];
-        for (index, entry) in entries.iter_mut().enumerate() {
-            entry.server = index.to_string();
-        }
-        entries[1].last_request_at_ms = Some(480_001);
-        entries[2].ready_at_ms = Some(300_001);
-        entries[3].ready_at_ms = None;
-        entries[4].state = registry::State::Indexing;
-        entries[5].root = "/self".into();
-        entries[6].last_request_at_ms = Some(300_000);
-        entries[7].broker_start_token = "dead".into();
-        let candidates = eviction_candidates(entries, Path::new("/self"), "5", 600_000);
-        assert_eq!(
-            candidates
-                .iter()
-                .map(|entry| entry.server.as_str())
-                .collect::<Vec<_>>(),
-            ["6", "0"]
-        );
-    }
-
-    #[test]
-    fn warm_start_charges_other_starting_servers_their_remaining_growth() {
-        let pid = std::process::id();
-        let other: registry::Entry = serde_json::from_value(serde_json::json!({
-            "root": "/other", "server": "rust", "nonce": "n", "broker_pid": pid,
-            "broker_start_token": crate::proc::process_start_token(pid).unwrap(),
-            "server_pid": null, "server_start_token": null, "state": "starting",
-            "started_at_ms": 0, "ready_at_ms": null, "estimate_bytes": 1000,
-            "settings_hash": "s", "request_count": 0, "last_request_at_ms": null,
-            "peak_rss_kb": 0, "leases": []
-        }))
-        .unwrap();
-        let verdict = |entries: &[registry::Entry], rss_bytes: u64| {
-            let shortfall = Shortfall {
-                root: "/new".into(),
-                server: "rust".into(),
-                estimate_bytes: 1000,
-                available_bytes: 1500,
-                swap_free_bytes: 0,
-                reserve_bytes: 0,
-                holders: vec![Holder {
-                    root: "/other".into(),
-                    server: "rust".into(),
-                    rss_bytes,
-                }],
-            };
-            warm_verdict(&shortfall, entries).unwrap()
-        };
-        let fits =
-            |entries: &[registry::Entry], rss_bytes: u64| verdict(entries, rss_bytes).is_none();
-        assert!(fits(&[], 0), "no other server: start");
-        let deferred = verdict(std::slice::from_ref(&other), 0).expect("a fresh start: defer");
-        assert_eq!(deferred["cause"], "memory");
-        assert_eq!(deferred["pending_bytes"], 1000);
-        let mut indexing = other.clone();
-        indexing.state = registry::State::Indexing;
-        let deferred = verdict(&[indexing.clone()], 400).expect("indexing short of its estimate");
-        assert_eq!(deferred["pending_bytes"], 600);
-        assert!(fits(&[indexing], 1000), "indexing at its estimate");
-        assert!(
-            fits(std::slice::from_ref(&other), 1000),
-            "starting at its estimate"
-        );
-        let mut ready = other.clone();
-        ready.state = registry::State::Ready;
-        assert!(fits(&[ready], 0), "ready servers are not counted");
-        let mut dead = other.clone();
-        dead.broker_start_token = "dead".into();
-        assert!(fits(&[dead], 0), "a dead broker is not counted");
-        let mut own = other;
-        own.root = "/new".into();
-        assert!(fits(&[own], 0), "its own key is not counted");
-    }
-
-    #[test]
-    fn missing_publication_refuses_optional_but_errors_required_with_fix() {
-        let mut result = Admitted::default();
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("entry.json");
-        assert!(
-            await_startup(
-                root.path(),
-                "rust",
-                LspPolicy::Optional,
-                &path,
-                Duration::ZERO,
-                &mut result,
-            )
-            .unwrap()
-            .is_none()
-        );
-        assert_eq!(result.startup_refused.len(), 1);
-        assert!(result.startup_refused[0].contains("language server rust did not start within 5s"));
-        let dead = serde_json::json!({
-            "root": root.path(), "server": "rust", "nonce": "n", "broker_pid": std::process::id(),
-            "broker_start_token": "reused-pid", "server_pid": null, "server_start_token": null,
-            "state": "ready", "started_at_ms": 0, "ready_at_ms": 0, "estimate_bytes": 100,
-            "settings_hash": "s", "request_count": 0, "last_request_at_ms": null,
-            "peak_rss_kb": 0, "leases": []
-        });
-        std::fs::write(&path, serde_json::to_vec(&dead).unwrap()).unwrap();
-        let mut stale_result = Admitted::default();
-        assert!(
-            await_startup(
-                root.path(),
-                "rust",
-                LspPolicy::Optional,
-                &path,
-                Duration::ZERO,
-                &mut stale_result
-            )
-            .unwrap()
-            .is_none(),
-            "a dead publication is not a successful startup"
-        );
-        let dead: registry::Entry = serde_json::from_value(dead).unwrap();
-        assert!(
-            running_holders(&[dead]).is_empty(),
-            "a lost row must not report a stale server as a memory holder"
-        );
-        let error = await_startup(
-            root.path(),
-            "rust",
-            LspPolicy::Required,
-            &path,
-            Duration::ZERO,
-            &mut result,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("check the server command"));
-        assert!(error.contains("[lsp.servers.rust]"));
-        assert_eq!(result.startup_refused.len(), 1);
-        assert!(
-            crate::diag::lsp::recent()
-                .iter()
-                .any(|record| record.root == root.path()
-                    && record.event == "refused"
-                    && record.details["reason"] == result.startup_refused[0])
-        );
-    }
-
-    #[test]
-    fn required_queue_admits_only_the_oldest_when_memory_frees_and_times_out_with_holders() {
-        let limit = Duration::from_secs(20);
-        for position in [1, 2] {
-            assert_eq!(
-                required_decision(false, position, Duration::ZERO, limit),
-                RequiredDecision::Wait
-            );
-        }
-        assert_eq!(
-            required_decision(true, 1, Duration::from_secs(5), limit),
-            RequiredDecision::Admit
-        );
-        assert_eq!(
-            required_decision(true, 2, Duration::from_secs(5), limit),
-            RequiredDecision::Wait
-        );
-        assert_eq!(
-            required_decision(true, 1, limit, limit),
-            RequiredDecision::Timeout
-        );
-        let shortfall = Shortfall {
-            root: "/new".into(),
-            server: "rust".into(),
-            estimate_bytes: 8000,
-            available_bytes: 5000,
-            swap_free_bytes: 0,
-            reserve_bytes: 1000,
-            holders: vec![Holder {
-                root: "/held".into(),
-                server: "rust".into(),
-                rss_bytes: 6000,
-            }],
-        };
-        assert_eq!(
-            LspErr::QueueTimeout(Box::new(QueueTimeout {
-                wait_timeout: "20s".into(),
-                shortfall: shortfall.clone(),
-            }))
-            .to_string(),
-            "language server rust is required but memory stayed short for 20s: needs 8 KB, 4 KB free (5 KB available, 1 KB reserved), held by /held rust (6 KB); stop one with rimz lsp stop, or lower [lsp] reserve-percent"
-        );
-        let record = serde_json::to_value(&shortfall).unwrap();
-        assert_eq!(record["available_bytes"], 5000);
-        assert_eq!(record["reserve_bytes"], 1000);
-        assert_eq!(record["swap_free_bytes"], 0);
-        assert_eq!(record.as_object().unwrap().len(), 7);
-    }
-
-    #[test]
-    fn memory_admission_preserves_reserve_and_rejects_overflow() {
-        for (available, swap, estimate, reserve, expected) in [
-            (40, 0, 20, 20, true),
-            (39, 0, 20, 20, false),
-            (1, 0, 20, 0, false),
-            (1, 0, 2, 0, false),
-            (u64::MAX, 0, u64::MAX, 1, false),
-            (10, 30, 20, 20, true),
-            (10, 29, 20, 20, false),
-            (u64::MAX, 1, 1, 0, true),
-        ] {
-            assert_eq!(
-                Headroom {
-                    available_bytes: available,
-                    swap_free_bytes: swap,
-                    reserve_bytes: reserve
-                }
-                .fits(estimate),
-                expected
-            );
-            assert_eq!(
-                Shortfall {
-                    root: "/new".into(),
-                    server: "rust".into(),
-                    available_bytes: available,
-                    swap_free_bytes: swap,
-                    estimate_bytes: estimate,
-                    reserve_bytes: reserve,
-                    holders: vec![Holder {
-                        root: "/held".into(),
-                        server: "rust".into(),
-                        rss_bytes: 6000,
-                    }],
-                }
-                .fits(),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn headroom_fragment_uses_admission_free_and_omits_zero_swap() {
-        for (available, swap, reserve, free, fragment) in [
-            (
-                5000,
-                50_000,
-                1000,
-                54_000,
-                "54 KB free (5 KB available + 50 KB swap, 1 KB reserved)",
-            ),
-            (
-                5000,
-                0,
-                1000,
-                4000,
-                "4 KB free (5 KB available, 1 KB reserved)",
-            ),
-            (5000, 0, 6000, 0, "0 B free (5 KB available, 6 KB reserved)"),
-        ] {
-            let headroom = Headroom {
-                available_bytes: available,
-                swap_free_bytes: swap,
-                reserve_bytes: reserve,
-            };
-            assert_eq!(headroom.to_string(), fragment);
-            assert_eq!(headroom.free_bytes(), free);
-        }
-    }
-
-    #[test]
-    fn refusal_without_swap_field_deserializes_with_zero_swap() {
-        let shortfall: Shortfall = serde_json::from_value(serde_json::json!({
-            "root": "/new", "server": "rust", "estimate_bytes": 8, "available_bytes": 3,
-            "reserve_bytes": 1, "holders": []
-        }))
-        .unwrap();
-        assert_eq!(shortfall.swap_free_bytes, 0);
-    }
-
-    #[test]
-    fn queue_timeout_free_figure_counts_swap_beyond_the_reserve() {
-        let shortfall = Shortfall {
-            root: "/new".into(),
-            server: "rust".into(),
-            estimate_bytes: 90_000,
-            available_bytes: 5000,
-            swap_free_bytes: 50_000,
-            reserve_bytes: 1000,
-            holders: vec![],
-        };
-        assert_eq!(shortfall.free_bytes(), 54_000);
-        assert!(
-            LspErr::QueueTimeout(Box::new(QueueTimeout {
-                wait_timeout: "20s".into(),
-                shortfall,
-            }))
-            .to_string()
-            .contains("needs 90 KB, 54 KB free (5 KB available + 50 KB swap, 1 KB reserved)")
-        );
-    }
-
-    #[test]
-    fn policy_reserve_uses_percentage_or_minimum_and_rejects_invalid_size() {
-        let mut policy = crate::config::LspConfig {
-            reserve_percent: 10,
-            reserve_min: "8".into(),
-            ..Default::default()
-        };
-        assert_eq!(reserve_bytes(&policy, 100).unwrap(), 10);
-        policy.reserve_min = "20".into();
-        assert_eq!(reserve_bytes(&policy, 100).unwrap(), 20);
-        policy.reserve_min = "invalid".into();
-        assert!(reserve_bytes(&policy, 100).is_err());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn queue_paths_keeps_fresh_foreign_ticket_and_expires_old_foreign_ticket() {
-        let dir = tempfile::tempdir().unwrap();
-        let current_ns = crate::proc::pid_namespace_id().unwrap();
-        let foreign_token = format!("ns:{current_ns}9:42");
-        let now_ms: u64 = 2_000_000_000_000;
-        let fresh_ms = now_ms - (FOREIGN_QUEUE_MAX_AGE_MS - 1_000);
-        let expired_ms = now_ms - FOREIGN_QUEUE_MAX_AGE_MS;
-
-        let fresh_path = dir
-            .path()
-            .join(format!("{fresh_ms:020}-{}", uuid::Uuid::now_v7()));
-        let expired_path = dir
-            .path()
-            .join(format!("{expired_ms:020}-{}", uuid::Uuid::now_v7()));
-        let dead_path = dir
-            .path()
-            .join(format!("{now_ms:020}-{}", uuid::Uuid::now_v7()));
-
-        for (path, token) in [
-            (&fresh_path, foreign_token.as_str()),
-            (&expired_path, foreign_token.as_str()),
-            (&dead_path, "dead-token"),
-        ] {
-            std::fs::write(
-                path,
-                serde_json::to_vec(&QueueRecord {
-                    need_bytes: 1024,
-                    pid: 999_999,
-                    start_token: token.to_owned(),
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        }
-
-        let kept = queue_paths_at_ms(dir.path(), now_ms).unwrap();
-        assert_eq!(kept, vec![fresh_path.clone()]);
-        assert!(fresh_path.exists());
-        assert!(!expired_path.exists());
-        assert!(!dead_path.exists());
-    }
-}
+mod tests;

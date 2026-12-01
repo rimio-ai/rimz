@@ -755,7 +755,12 @@ fn upgrade_live(
     };
     let mut room = room_result(target);
     let backend = backend_for(*mux);
-    let recorded = record_live_room_bin(ws, runtime, staged, machine_config);
+    let stamp_host_ns = crate::mux::live_session_shares_pid_namespace(
+        backend.as_ref(),
+        &ws.session_name,
+        &ws.workspace_id,
+    );
+    let recorded = record_live_room_bin(ws, runtime, staged, machine_config, stamp_host_ns);
     if recorded.is_ok()
         && let Ok(paths) = StatePaths::for_project_root(&ws.project_root)
         && let Some(store) = crate::store::Store::open_existing(paths, runtime.clone())
@@ -1187,9 +1192,10 @@ fn record_live_room_bin(
     runtime: &RuntimePaths,
     staged: &StagedBuild,
     config: &MachineConfig,
+    stamp_host_ns: bool,
 ) -> Result<RecordedRoom, RecordRoomErr> {
     let paths = StatePaths::for_project_root(&ws.project_root)?;
-    record_live_room_bin_at(ws, staged, &paths, runtime, config)
+    record_live_room_bin_at(ws, staged, &paths, runtime, config, stamp_host_ns)
 }
 
 fn record_live_room_bin_at(
@@ -1198,6 +1204,7 @@ fn record_live_room_bin_at(
     paths: &StatePaths,
     runtime: &RuntimePaths,
     config: &MachineConfig,
+    stamp_host_ns: bool,
 ) -> Result<RecordedRoom, RecordRoomErr> {
     use crate::agents::runtime_control::{RuntimeControlLiveness, host_liveness};
     use crate::remote_control::{HostLoginEnvs, RemoteControlHost};
@@ -1234,7 +1241,12 @@ fn record_live_room_bin_at(
     };
     let store = crate::store::Store::open_existing(paths.clone(), runtime.clone())
         .ok_or_else(|| RecordRoomErr::Unavailable(ws.workspace_id.clone()))?;
-    store.record_room_bin(&workspace, staged.path.clone(), staged.build.clone())?;
+    store.record_room_bin_with_host_ns(
+        &workspace,
+        staged.path.clone(),
+        staged.build.clone(),
+        stamp_host_ns,
+    )?;
     Ok(RecordedRoom {
         bin: paths.room_bin.clone(),
         claude_restarts,

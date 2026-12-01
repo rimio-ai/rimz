@@ -2,7 +2,7 @@
 
 use crate::config::LspServerConfig;
 use crate::lsp::registry::{CrashCause, Entry, State};
-use crate::lsp::{LspErr, Result, admission, server};
+use crate::lsp::{LspErr, Result, admission, registry, server};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -64,7 +64,7 @@ pub fn check_startup(
                         entry.root == root
                             && entry.server == *name
                             && entry.state.is_running()
-                            && entry.broker_is_alive()
+                            && (entry.broker_is_alive() || registry::is_live(entry))
                     })
                     .map(|entry| Outcome::Running {
                         state: entry.state.clone(),

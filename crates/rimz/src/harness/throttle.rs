@@ -132,6 +132,7 @@ pub(super) trait Host: Send + Sync {
     ) -> std::result::Result<crate::harness::check_run::CheckOutcome, String>;
     fn owner(&self) -> Owner;
     fn owner_liveness(&self, owner: &Owner) -> crate::proc::ProcessLiveness;
+    fn is_foreign_pid_ns(&self, workspace: &WorkspaceId) -> bool;
     /// `Err` is the missing source, for the fail-fast message.
     fn pressure(&self, resource: Resource) -> Result<Pressure, String>;
     fn memory_available(&self) -> Result<u64, String>;
@@ -224,6 +225,10 @@ impl Host for SystemHost {
 
     fn owner_liveness(&self, owner: &Owner) -> crate::proc::ProcessLiveness {
         crate::proc::process_liveness(owner.pid, owner.start.as_deref())
+    }
+
+    fn is_foreign_pid_ns(&self, workspace: &WorkspaceId) -> bool {
+        crate::workspace::record::workspace_id_is_foreign_pid_ns(workspace)
     }
 
     fn pressure(&self, resource: Resource) -> Result<Pressure, String> {
@@ -381,6 +386,12 @@ pub(super) fn try_admit_in(
     }
     let turn = {
         let _lock = WorkspaceLock::acquire_with_timeout(&host.queue_lock(), admission_lock_wait())?;
+        if host.is_foreign_pid_ns(&run.workspace) {
+            return Err(ThrottleError::Unreadable(
+                "cannot write a loop throttle ticket from a private PID namespace; rerun outside the sandbox"
+                    .into(),
+            ));
+        }
         let now = host.now_ms();
         if let Pass::Held(hold) = pass(host.as_ref(), config, run, None, now, &mut None)? {
             return Ok(Attempt::Held(hold));

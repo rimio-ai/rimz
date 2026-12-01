@@ -783,6 +783,7 @@ fn daemon_workspace_inputs_ignore_fields_that_do_not_shape_the_view() {
         root_class: crate::workspace::RootClass::Repo,
         rimz_bin: Some(PathBuf::from("/usr/bin/rimz")),
         rimz_build: Some("build".to_owned()),
+        host_pid_ns: None,
         pins: Default::default(),
         remote_control_off: Default::default(),
         agent_shell: None,

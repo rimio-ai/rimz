@@ -1591,6 +1591,101 @@ pub(crate) fn capture_tail(raw_text: String, max_lines: Option<u16>) -> (String,
     (trimmed, lines)
 }
 
+/// Whether a live multiplexer session's host processes are visible in this
+/// process's Linux PID namespace (proving that this caller may stamp
+/// `WorkspaceRecord::host_pid_ns` on live-room re-record or attach).
+pub(crate) fn live_session_shares_pid_namespace(
+    backend: &dyn MuxBackend,
+    session_name: &str,
+    workspace_id: &crate::ids::WorkspaceId,
+) -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    if crate::config::Isolation::process_in_mount_view()
+        || crate::proc::pid_namespace_id().is_none()
+    {
+        return false;
+    }
+    let self_pid = std::process::id();
+    let pane_pids: Vec<u32> = backend
+        .list_panes(PaneListOptions {
+            session_name: Some(session_name.to_owned()),
+            workspace_id: Some(workspace_id.clone()),
+            consistency: PaneReadConsistency::PreferAuthoritative,
+            ..Default::default()
+        })
+        .map(|listing| listing.panes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|pane| pane.pane_pid)
+        .filter(|&pid| pid > 1 && pid != self_pid)
+        .collect();
+    live_session_shares_pid_namespace_for_panes(&pane_pids, session_name, workspace_id)
+}
+
+fn live_session_shares_pid_namespace_for_panes(
+    pane_pids: &[u32],
+    session_name: &str,
+    workspace_id: &crate::ids::WorkspaceId,
+) -> bool {
+    let procs = if pane_pids.is_empty() && cfg!(target_os = "linux") {
+        crate::proc::list_processes()
+    } else {
+        Vec::new()
+    };
+    live_session_shares_pid_namespace_with(
+        cfg!(target_os = "linux"),
+        crate::config::Isolation::process_in_mount_view(),
+        crate::proc::pid_namespace_id(),
+        pane_pids,
+        &procs,
+        session_name,
+        workspace_id,
+        crate::proc::own_uid(),
+        crate::proc::pid_shares_current_namespace,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure namespace-proof core with injected system probes for unit testing"
+)]
+fn live_session_shares_pid_namespace_with(
+    linux: bool,
+    in_mount_view: bool,
+    current_ns: Option<&str>,
+    pane_pids: &[u32],
+    procs: &[crate::proc::ProcInfo],
+    session_name: &str,
+    workspace_id: &crate::ids::WorkspaceId,
+    own_uid: Option<u32>,
+    pid_in_current_ns: impl Fn(u32) -> bool,
+) -> bool {
+    if !linux {
+        return true;
+    }
+    if in_mount_view || current_ns.is_none() {
+        return false;
+    }
+    if !pane_pids.is_empty() {
+        return pane_pids.iter().any(|&pid| pid_in_current_ns(pid));
+    }
+    if zellij::zellij_server_pid(procs, session_name, own_uid).is_some_and(&pid_in_current_ns) {
+        return true;
+    }
+    let Some(own_uid) = own_uid else {
+        return false;
+    };
+    let ws = workspace_id.as_str();
+    procs.iter().any(|proc| {
+        proc.real_uid == own_uid
+            && proc.cmdline.contains("sidebar")
+            && (proc.cmdline.contains(ws) || proc.cmdline.contains(session_name))
+            && pid_in_current_ns(proc.pid)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1806,5 +1901,230 @@ mod tests {
             .collect();
         assert_eq!(rendered, expected);
         assert!(!rendered[0].contains("0s"), "{}", rendered[0]);
+    }
+
+    #[test]
+    fn live_session_shares_pid_namespace_verifies_pane_and_server_processes() {
+        let ws = crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/ns-check"));
+        let session = "rimz-ns-check";
+        let zellij_proc = crate::proc::ProcInfo {
+            pid: 500,
+            ppid: 1,
+            real_uid: 1000,
+            cmdline: format!("zellij --server /tmp/zellij-1000/0.41/{session}"),
+        };
+        let sidebar_proc = crate::proc::ProcInfo {
+            pid: 600,
+            ppid: 1,
+            real_uid: 1000,
+            cmdline: format!("rimz sidebar host --workspace {ws} --session {session}"),
+        };
+        let unrelated = crate::proc::ProcInfo {
+            pid: 700,
+            ppid: 1,
+            real_uid: 1000,
+            cmdline: "sleep 60".into(),
+        };
+
+        // Non-Linux always allows stamping.
+        assert!(live_session_shares_pid_namespace_with(
+            false,
+            true,
+            None,
+            &[],
+            &[],
+            session,
+            &ws,
+            Some(1000),
+            |_| false,
+        ));
+        // Inside a RimZ mount view never stamps `host_pid_ns`.
+        assert!(!live_session_shares_pid_namespace_with(
+            true,
+            true,
+            Some("4026531836"),
+            &[42],
+            std::slice::from_ref(&zellij_proc),
+            session,
+            &ws,
+            Some(1000),
+            |_| true,
+        ));
+        // Pane PID visible in current PID namespace proves same namespace (tmux).
+        assert!(live_session_shares_pid_namespace_with(
+            true,
+            false,
+            Some("4026531836"),
+            &[42],
+            &[],
+            session,
+            &ws,
+            Some(1000),
+            |pid| pid == 42,
+        ));
+        // Pane PID absent/foreign in `/proc` refuses stamping (private PID ns).
+        assert!(!live_session_shares_pid_namespace_with(
+            true,
+            false,
+            Some("4026531836"),
+            &[42],
+            &[],
+            session,
+            &ws,
+            Some(1000),
+            |_| false,
+        ));
+        // Zellij (no pane_pids): matching zellij server in current ns proves host.
+        assert!(live_session_shares_pid_namespace_with(
+            true,
+            false,
+            Some("4026531836"),
+            &[],
+            &[unrelated.clone(), zellij_proc],
+            session,
+            &ws,
+            Some(1000),
+            |pid| pid == 500,
+        ));
+        // Zellij fallback: live room sidebar host in current ns proves host.
+        assert!(live_session_shares_pid_namespace_with(
+            true,
+            false,
+            Some("4026531836"),
+            &[],
+            &[unrelated.clone(), sidebar_proc],
+            session,
+            &ws,
+            Some(1000),
+            |pid| pid == 600,
+        ));
+        // Private PID ns with no visible server or sidebar refuses stamping.
+        assert!(!live_session_shares_pid_namespace_with(
+            true,
+            false,
+            Some("4026531836"),
+            &[],
+            &[unrelated],
+            session,
+            &ws,
+            Some(1000),
+            |_| true,
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_private_pid_namespace_cannot_prove_host_session_and_preserves_host_pid_ns() {
+        const CHILD_ENV: &str = "RIMZ_TEST_IN_BWRAP_PID_NS";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let host_ns = std::env::var("RIMZ_TEST_HOST_NS").expect("host ns");
+            let host_pid: u32 = std::env::var("RIMZ_TEST_HOST_PID")
+                .expect("host pid")
+                .parse()
+                .expect("numeric host pid");
+            let dir = std::path::PathBuf::from(std::env::var("RIMZ_TEST_DIR").expect("dir"));
+            let project = dir.join("project");
+            let bin = dir.join("rimz-bin");
+            let child_ns = crate::proc::pid_namespace_id().expect("child ns");
+            assert_ne!(child_ns, host_ns, "bwrap must run in a distinct PID ns");
+
+            let workspace = crate::workspace::WorkspaceResolver::resolve(&project, None).unwrap();
+            let paths = crate::disk::paths::StatePaths::under(workspace.workspace_id.clone(), &dir)
+                .unwrap();
+            let runtime =
+                crate::disk::paths::RuntimePaths::under(workspace.workspace_id.clone(), &dir)
+                    .unwrap();
+            let shares_ns = live_session_shares_pid_namespace_for_panes(
+                &[host_pid],
+                &workspace.session_name,
+                &workspace.workspace_id,
+            );
+            assert!(
+                !shares_ns,
+                "private PID namespace must not see host pane pid as sharing its namespace"
+            );
+            let store = crate::store::Store::open(paths.clone(), runtime).unwrap();
+            store
+                .record_room_bin_with_host_ns(&workspace, bin, "build-bwrap".into(), shares_ns)
+                .expect("record room bin");
+            let updated = crate::workspace::record::read(&paths.workspace_record).unwrap();
+            assert_eq!(
+                updated.host_pid_ns.as_deref(),
+                Some(host_ns.as_str()),
+                "re-recording from a private PID namespace must preserve host_pid_ns"
+            );
+            return;
+        }
+
+        let probe = std::process::Command::new("bwrap")
+            .args([
+                "--dev-bind",
+                "/",
+                "/",
+                "--unshare-pid",
+                "--proc",
+                "/proc",
+                "/bin/true",
+            ])
+            .status();
+        if !matches!(probe, Ok(status) if status.success()) {
+            return;
+        }
+
+        let host_ns = crate::proc::pid_namespace_id().expect("host ns");
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let bin = dir.path().join("rimz-bin");
+        std::fs::write(&bin, b"rimz").unwrap();
+        let workspace = crate::workspace::WorkspaceResolver::resolve(&project, None).unwrap();
+        let paths =
+            crate::disk::paths::StatePaths::under(workspace.workspace_id.clone(), dir.path())
+                .unwrap();
+        let runtime =
+            crate::disk::paths::RuntimePaths::under(workspace.workspace_id.clone(), dir.path())
+                .unwrap();
+        let store = crate::store::Store::open(paths.clone(), runtime).unwrap();
+        store
+            .record_room_bin(&workspace, bin, "build-host".into())
+            .unwrap();
+        assert_eq!(
+            crate::workspace::record::read(&paths.workspace_record)
+                .unwrap()
+                .host_pid_ns
+                .as_deref(),
+            Some(host_ns)
+        );
+
+        let output = std::process::Command::new("bwrap")
+            .args([
+                "--dev-bind",
+                "/",
+                "/",
+                "--unshare-pid",
+                "--proc",
+                "/proc",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mux::tests::bwrap_private_pid_namespace_cannot_prove_host_session_and_preserves_host_pid_ns",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .env("RIMZ_TEST_HOST_NS", host_ns)
+            .env("RIMZ_TEST_HOST_PID", std::process::id().to_string())
+            .env("RIMZ_TEST_DIR", dir.path())
+            .output()
+            .expect("run bwrap child test");
+        assert!(
+            output.status.success(),
+            "bwrap child test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let after = crate::workspace::record::read(&paths.workspace_record).unwrap();
+        assert_eq!(after.host_pid_ns.as_deref(), Some(host_ns));
+        assert_eq!(after.rimz_build.as_deref(), Some("build-bwrap"));
     }
 }

@@ -753,6 +753,7 @@ fn fold_delta(
 pub(crate) fn catch_up_rollup(
     paths: &StatePaths,
 ) -> Result<(Arc<RollupCache>, AgentRollup, Vec<ResumeOutcome>)> {
+    crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
     thread_local! {
         static THREAD_ROLLUP: Cell<Option<ThreadRollup>> = const { Cell::new(None) };
     }

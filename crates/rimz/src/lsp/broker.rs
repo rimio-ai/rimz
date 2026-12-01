@@ -315,7 +315,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
         if previous.root != root || previous.server != request.server {
             return Err(LspErr::Protocol("registry key does not match entry".into()));
         }
-        if !previous.broker_is_alive() {
+        if should_replace_previous_socket(&previous) {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -963,6 +963,10 @@ fn record_stop(entry: &Entry, peak_rss_kb: u64, dormant_ms: Option<u64>) {
     }
 }
 
+fn should_replace_previous_socket(previous: &Entry) -> bool {
+    !previous.broker_is_alive() && !registry::is_live(previous)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1161,5 +1165,66 @@ mod tests {
             },
             "serve has yet to record the crash while the lifetime tears down"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn broker_replaces_dead_foreign_socket_and_preserves_live_foreign_socket() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let current_ns = crate::proc::pid_namespace_id().unwrap();
+        let foreign_token = format!("ns:{current_ns}9:42");
+
+        let root = tempfile::tempdir().unwrap();
+        let mut dead = Entry {
+            nonce: "dead".into(),
+            root: root.path().join("dead-repo"),
+            project: None,
+            server: "rust".into(),
+            kind: None,
+            editor_check_on_save: None,
+            broker_pid: 999_999,
+            broker_start_token: foreign_token.clone(),
+            server_pid: None,
+            server_start_token: None,
+            state: State::Ready,
+            started_at_ms: 1,
+            ready_at_ms: Some(2),
+            estimate_bytes: 1,
+            settings_hash: "h".into(),
+            request_count: 0,
+            last_request_at_ms: None,
+            peak_rss_kb: 0,
+            restarts: 0,
+            last_crash: None,
+            leases: Vec::new(),
+            attached: Vec::new(),
+        };
+        crate::proc::with_host_pid_ns_authority(false, || {
+            assert!(
+                should_replace_previous_socket(&dead),
+                "dead foreign broker socket must be unlinked so a host broker can bind"
+            );
+
+            // Live foreign broker answering `hello` must NOT have its socket unlinked.
+            dead.root = root.path().join("live-repo");
+            let dir = registry::directory(&dead.root, &dead.server).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let listener = UnixListener::bind(dir.join("sock")).expect("bind fake broker");
+            let thread = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    let _ = writeln!(stream, r#"{{"ok":true,"nonce":"dead"}}"#);
+                }
+            });
+            assert!(
+                !should_replace_previous_socket(&dead),
+                "live foreign broker answering hello must keep its socket intact"
+            );
+            let _ = thread.join();
+        });
     }
 }

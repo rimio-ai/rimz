@@ -59,6 +59,7 @@ fn inventory_preview_preserves_records_and_eviction_repairs_them() {
             root_class: RootClass::Repo,
             rimz_bin: None,
             rimz_build: None,
+            host_pid_ns: None,
             pins: Default::default(),
             remote_control_off: Default::default(),
             agent_shell: None,
