@@ -305,7 +305,7 @@ fn pane_fields_deserialize_legacy_payload_without_pid() {
     assert_eq!(decoded.pane_pid, None);
 }
 
-// --- PokePolicy: immediate change, duplicate floor, settle, keepalive ---
+// --- PokePolicy: immediate change, duplicate floor, keepalive ---
 
 #[test]
 fn explicit_signal_pokes_immediately_without_a_manifest_baseline() {
@@ -316,19 +316,23 @@ fn explicit_signal_pokes_immediately_without_a_manifest_baseline() {
 }
 
 #[test]
-fn change_pokes_once_more_after_the_settle_window() {
+fn change_pokes_once_without_a_follow_up_settle_poke() {
     let mut policy = PokePolicy::new(0);
     policy.on_signal(10);
 
     assert_eq!(policy.due(10), vec![Poke::Changed]);
     assert_eq!(
         policy.next_wake_at(),
-        10 + SETTLE_POKE_MS,
-        "the post-change settle poke is armed after the immediate one",
+        KEEPALIVE_MS,
+        "a single change arms no follow-up settle poke before keepalive",
     );
-    assert_eq!(policy.due(10 + SETTLE_POKE_MS - 1), Vec::<Poke>::new());
-    assert_eq!(policy.due(10 + SETTLE_POKE_MS), vec![Poke::Changed]);
-    assert_eq!(policy.due(10 + SETTLE_POKE_MS + 1), Vec::<Poke>::new());
+    assert_eq!(policy.due(260), Vec::<Poke>::new());
+    assert_eq!(policy.due(1_000), Vec::<Poke>::new());
+
+    // A later real change outside POKE_FLOOR_MS fires immediately without
+    // being held behind a settle poke's last_changed_poke stamp.
+    policy.on_signal(1_010);
+    assert_eq!(policy.due(1_010), vec![Poke::Changed]);
 }
 
 #[test]
@@ -351,10 +355,10 @@ fn duplicate_changes_inside_the_floor_defer_once_and_never_drop() {
     assert_eq!(policy.due(200), vec![Poke::Changed]);
     assert_eq!(
         policy.next_wake_at(),
-        200 + SETTLE_POKE_MS,
-        "the duplicate-burst poke gets its own settled read",
+        KEEPALIVE_MS,
+        "the duplicate-burst poke arms no follow-up settle poke",
     );
-    assert_eq!(policy.due(201), Vec::<Poke>::new());
+    assert_eq!(policy.due(450), Vec::<Poke>::new());
 }
 
 #[test]

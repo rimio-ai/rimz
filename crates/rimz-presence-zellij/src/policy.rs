@@ -13,12 +13,6 @@ use serde::{Deserialize, Serialize};
 /// deferred, never dropped.
 pub const POKE_FLOOR_MS: u64 = 100;
 
-/// Follow-up after a pane-changing poke. Zellij can deliver `CommandChanged`
-/// before the manifest has converged on the new foreground command; this second
-/// poke forces one settled frame instead of letting the stretched event-mode
-/// pane TTL carry the pre-change command.
-pub const SETTLE_POKE_MS: u64 = 250;
-
 /// Settle window after a tab switch before a fresh client observation confirms
 /// whether the destination needs focus repair.
 pub const FOCUS_SETTLE_MS: u64 = 250;
@@ -320,9 +314,6 @@ pub struct PokePolicy {
     /// floor lifts and then pokes once for the burst.
     pending_since: Option<u64>,
     last_changed_poke: Option<u64>,
-    /// One post-change settle poke. A fresh real change before it fires
-    /// supersedes the old settle and arms a new one after that change's poke.
-    settle_due_at: Option<u64>,
     next_keepalive: u64,
 }
 
@@ -331,7 +322,6 @@ impl PokePolicy {
         Self {
             pending_since: None,
             last_changed_poke: None,
-            settle_due_at: None,
             next_keepalive: now_ms + KEEPALIVE_MS,
         }
     }
@@ -353,7 +343,6 @@ impl PokePolicy {
     /// fires on its own cadence regardless of change traffic.
     pub fn due(&mut self, now_ms: u64) -> Vec<Poke> {
         let mut pokes = Vec::new();
-        let mut fired_pending_change = false;
         if let Some(since) = self.pending_since {
             let due_at = match self.last_changed_poke {
                 Some(at) => since.max(at.saturating_add(POKE_FLOOR_MS)),
@@ -362,15 +351,8 @@ impl PokePolicy {
             if now_ms >= due_at {
                 self.pending_since = None;
                 self.last_changed_poke = Some(now_ms);
-                self.settle_due_at = Some(now_ms + SETTLE_POKE_MS);
-                fired_pending_change = true;
                 pokes.push(Poke::Changed);
             }
-        }
-        if !fired_pending_change && self.settle_due_at.is_some_and(|due_at| now_ms >= due_at) {
-            self.settle_due_at = None;
-            self.last_changed_poke = Some(now_ms);
-            pokes.push(Poke::Changed);
         }
         if now_ms >= self.next_keepalive {
             self.next_keepalive = now_ms + KEEPALIVE_MS;
@@ -388,7 +370,7 @@ impl PokePolicy {
                 Some(at) => since.max(at.saturating_add(POKE_FLOOR_MS)),
                 None => since,
             });
-        [change_at, self.settle_due_at, Some(self.next_keepalive)]
+        [change_at, Some(self.next_keepalive)]
             .into_iter()
             .flatten()
             .min()

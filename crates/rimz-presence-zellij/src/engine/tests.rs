@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::policy::{self, KEEPALIVE_MS, POKE_FLOOR_MS, SETTLE_POKE_MS};
+use crate::policy::{self, KEEPALIVE_MS, POKE_FLOOR_MS};
 
 #[derive(Clone)]
 struct FakeHost {
@@ -1212,7 +1212,19 @@ fn pregrant_unknown_patch_is_retained_until_the_manifest_arrives() {
         &host,
     );
     assert!(run_commands(&effects).is_empty());
-    let effects = engine.on_dump_topology_pipe(40, &host);
+    assert!(
+        has_timeout(&effects, POKE_FLOOR_MS - 10),
+        "first manifest with held pre-grant overlay queues a floor-deferred publish: {effects:?}",
+    );
+    let effects = engine.on_timer(20 + POKE_FLOOR_MS, &host);
+    assert_eq!(reasons(&effects), vec!["panes-changed"]);
+    let topology = topology_json(run_commands(&effects)[0]);
+    assert_eq!(topology["panes"][0]["pane_command"], "codex");
+    assert!(
+        run_commands(&engine.on_timer(20 + POKE_FLOOR_MS + 250, &host)).is_empty(),
+        "no follow-up settle poke fires after publishing the bootstrap overlay",
+    );
+    let effects = engine.on_dump_topology_pipe(400, &host);
     let topology = topology_json(run_commands(&effects)[0]);
     assert_eq!(topology["panes"][0]["pane_command"], "codex");
 
@@ -1573,7 +1585,6 @@ fn closing_a_pane_clears_survivor_rectangles_in_that_tab_and_next_manifest_refil
         let before = initial();
         let before_hash = raw_hash(&before);
         seed_manifest(&mut engine, before.clone(), 20, &host);
-        let _ = engine.on_timer(20 + SETTLE_POKE_MS, &host);
 
         let effects = engine.on_pane_closed(closed, 500, &host);
         assert_eq!(reasons(&effects), vec!["panes-changed"], "{kind}");
@@ -1645,7 +1656,6 @@ fn closing_a_manifestless_pane_clears_every_tabs_rectangles_and_same_hash_manife
         50,
         &host,
     );
-    let _ = engine.on_timer(50 + SETTLE_POKE_MS, &host);
 
     let effects = engine.on_pane_closed(ProjectedPaneId::Terminal(99), 500, &host);
     assert_eq!(reasons(&effects), vec!["panes-changed"]);
@@ -1687,7 +1697,6 @@ fn closing_an_unknown_pane_clears_nothing_and_publishes_nothing() {
         20,
         &host,
     );
-    let _ = engine.on_timer(20 + SETTLE_POKE_MS, &host);
 
     let effects = engine.on_pane_closed(ProjectedPaneId::Terminal(999), 500, &host);
     assert!(
@@ -2430,7 +2439,6 @@ fn focus_moving_user_actions_schedule_settled_client_query_for_any_client_or_cli
     let other_due = engine.on_timer(3_000 + policy::ACTION_FOCUS_SETTLE_MS, &host);
     assert!(other_due.contains(&Effect::ListClients), "{other_due:?}");
     let _ = engine.on_list_clients(vec![client(18, ProjectedPaneId::Terminal(2))], 3_060, &host);
-    let _ = engine.on_timer(3_060 + policy::SETTLE_POKE_MS, &host);
 
     // CLI-sourced focus action skips input tracking and queries after 50 ms.
     let cli = engine.on_user_action(17, Some(2), false, true, 4_000, &host);
@@ -2728,7 +2736,7 @@ fn roster_and_tab_switch_omit_clients_until_the_settled_sample() {
 }
 
 #[test]
-fn roster_settle_poke_keeps_clients_omitted_without_a_reply() {
+fn roster_change_omits_clients_without_a_reply_or_settle_poke() {
     let host = FakeHost::default();
     let mut engine = Engine::new(0, config());
     grant(&mut engine, 10, &host);
@@ -2745,22 +2753,16 @@ fn roster_settle_poke_keeps_clients_omitted_without_a_reply() {
         1000,
         &host,
     );
-    assert!(
-        has_timeout(&effects, SETTLE_POKE_MS),
-        "only the ordinary settle deadline is needed"
-    );
-    let effects = engine.on_timer(1000 + SETTLE_POKE_MS, &host);
     assert_eq!(reasons(&effects), vec!["panes-changed"]);
     assert!(
-        topology_json(run_commands(&effects)[0])
-            .get("clients")
-            .is_none()
+        !has_timeout(&effects, 250),
+        "no follow-up settle timer is armed after a roster change: {effects:?}",
     );
-    assert!(
-        topology_json(run_commands(&effects)[0])
-            .get("focused_pane")
-            .is_none()
-    );
+    let topology = topology_json(run_commands(&effects)[0]);
+    assert!(topology.get("clients").is_none());
+    assert!(topology.get("focused_pane").is_none());
+    assert_eq!(topology["clients_withheld"], true);
+    assert!(run_commands(&engine.on_timer(1250, &host)).is_empty());
     assert!(run_commands(&engine.on_timer(1500, &host)).is_empty());
     let effects = engine.on_dump_topology_pipe(2000, &host);
     assert!(
@@ -3111,7 +3113,7 @@ fn session_update_and_keepalive_request_client_sample() {
 
     let effects = engine.on_timer(KEEPALIVE_MS, &host);
     assert!(effects.contains(&Effect::ListClients));
-    assert_eq!(reasons(&effects), vec!["panes-changed", "alive"]);
+    assert_eq!(reasons(&effects), vec!["alive"]);
 }
 
 #[test]
@@ -3511,7 +3513,7 @@ fn accepted_topology_unmutes_and_runs_queued_work_immediately() {
 }
 
 /// Mutes a copy whose dump publication is still in flight, lets `absorb` reduce an
-/// observation and the settle poke lapse while muted, then accepts that publication.
+/// observation while muted, then accepts that publication.
 fn publication_on_unmute(
     absorb: impl FnOnce(&mut Engine, &FakeHost) -> Vec<Effect>,
 ) -> serde_json::Value {
@@ -3670,7 +3672,13 @@ fn timers_arm_once_supersede_earlier_deadlines_and_dispatch_due_pokes() {
         100,
         &host,
     );
-    assert!(has_timeout(&effects, SETTLE_POKE_MS));
+    assert_eq!(reasons(&effects), vec!["panes-changed"]);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SetTimeout(_))),
+        "immediate publish arms no settle timer while keepalive is already armed: {effects:?}",
+    );
 
     let effects = engine.on_command_changed(
         ProjectedPaneId::Terminal(1),
@@ -3683,6 +3691,10 @@ fn timers_arm_once_supersede_earlier_deadlines_and_dispatch_due_pokes() {
 
     let effects = engine.on_timer(100 + POKE_FLOOR_MS, &host);
     assert_eq!(reasons(&effects), vec!["panes-changed"]);
+    assert!(
+        run_commands(&engine.on_timer(100 + POKE_FLOOR_MS + 250, &host)).is_empty(),
+        "no follow-up settle poke fires after the floor-deferred publish",
+    );
 }
 
 #[test]
