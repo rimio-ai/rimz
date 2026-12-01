@@ -411,3 +411,31 @@ fn a_guide_answers_for_a_served_group_and_lists_the_served_guides_otherwise() {
     assert!(has_guides(Capability::Control));
     assert!(!has_guides(Capability::Lsp));
 }
+
+#[test]
+fn workflow_wording_points_at_rimz_commands_without_pack_references() {
+    let wording = Wording::built_in();
+    let description = wording.description(tool("workflow")).text();
+    let debugging = wording
+        .guide(&[Capability::Workflow], "rimz-workflow/debugging")
+        .expect("workflow debugging guide");
+    for (label, text) in [("workflow.md", description), ("debugging.md", debugging)] {
+        for forbidden in ["skill(rimz-workflow-write)", "ralph", "steward"] {
+            assert!(
+                !text.contains(forbidden),
+                "{label} must not mention `{forbidden}`: {text}"
+            );
+        }
+        for required in [
+            "rimz workflow types",
+            "rimz workflow validate",
+            "rimz workflow try",
+        ] {
+            assert!(
+                text.contains(required),
+                "{label} must mention `{required}`: {text}"
+            );
+        }
+    }
+    assert_eq!(wording.breaches(), Vec::<String>::new());
+}
