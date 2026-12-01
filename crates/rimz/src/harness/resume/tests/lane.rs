@@ -639,6 +639,46 @@ fn lane_focus_uses_freshest_live_member_after_pane_dedupe() {
 }
 
 #[test]
+fn lane_focus_accepts_ended_straggler_without_stored_pane_binding() {
+    let mut straggler = agent("claude", "straggler", "/lane", 1);
+    straggler.ended_at = Some(Timestamp::UNIX_EPOCH);
+    straggler.pane = None;
+    straggler.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Agent,
+        "straggler",
+        77,
+        Some("12345".to_owned()),
+    ));
+    let action = LaneCase::new(
+        LaneResumeSelector::Current,
+        std::slice::from_ref(&straggler),
+    )
+    .current_root("/lane")
+    .liveness(|_| AgentLiveness::Live { pid: 77 })
+    .restore(|| panic!("focus must not load restore config"))
+    .run()
+    .expect("ended live straggler without stored pane should still reach Focus handling");
+    assert!(matches!(
+        action,
+        LaneResumeAction::Focus { kind, launch, .. }
+            if kind == "claude" && launch == "straggler"
+    ));
+
+    let mut unended_no_pane = agent("claude", "unended", "/lane", 1);
+    unended_no_pane.pane = None;
+    let err = LaneCase::new(
+        LaneResumeSelector::Current,
+        std::slice::from_ref(&unended_no_pane),
+    )
+    .current_root("/lane")
+    .liveness(live)
+    .restore(|| panic!("focus must not load restore config"))
+    .run()
+    .unwrap_err();
+    assert_eq!(err, LaneResumeError::LiveNoPane);
+}
+
+#[test]
 fn lane_partial_resume_targets_live_pane_and_only_seeds_closed_members() {
     let agents = [
         agent_on_pane("claude", "live", "/lane", 1, "live-pane"),

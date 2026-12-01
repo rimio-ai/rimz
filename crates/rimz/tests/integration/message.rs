@@ -7099,6 +7099,249 @@ esac
     process.wait().unwrap();
 }
 
+/// Hosted and unhosted ended-but-OS-live stragglers:
+/// - `agents focus @name` reaches a hosted straggler pane by containment without exposing ended
+///   rows in normal `agents list`.
+/// - `agents stop @name` and `agents stop <pane_id>` close hosted straggler panes and end their
+///   processes.
+/// - `agents stop @name` on an unhosted straggler sends token-verified SIGTERM and succeeds,
+///   while an unended unhosted agent still refuses without signaling.
+#[cfg(unix)]
+#[test]
+fn straggler_agents_stop_and_focus_by_name_and_pane_id_hosted_and_unhosted() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    let workspace = env.resolve_workspace(&env.project_root);
+
+    let mut hosted_by_name = dummy_agent_process();
+    let mut hosted_by_pane = dummy_agent_process();
+    let mut unhosted_straggler = dummy_agent_process();
+    let mut unended_unhosted = dummy_agent_process();
+
+    // Register all four agents, then end the first three so they become live stragglers.
+    for (id, pane, proc) in [
+        ("hosted-name", "terminal_3", &hosted_by_name),
+        ("hosted-pane", "terminal_4", &hosted_by_pane),
+        ("unhosted-strag", "terminal_9", &unhosted_straggler),
+        ("unended-live", "terminal_10", &unended_unhosted),
+    ] {
+        register_stop_agent(&env, id, pane, Some(agent_owner(id, proc)));
+    }
+    for (id, proc) in [
+        ("hosted-name", &hosted_by_name),
+        ("hosted-pane", &hosted_by_pane),
+        ("unhosted-strag", &unhosted_straggler),
+    ] {
+        append_lifecycle(
+            &env,
+            "claude",
+            "SessionEnd",
+            id,
+            LifecycleSignal::Ended,
+            |observation| {
+                observation.runtime_owner = Some(agent_owner(id, proc));
+            },
+        );
+    }
+
+    // Seed topology with `pane_pid` containment for panes 3 and 4 only; panes 9 and 10 are absent.
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        vec![
+            serde_json::from_value(json!({
+                "id": 3,
+                "tab_id": 1,
+                "pane_command": "claude",
+                "pane_pid": hosted_by_name.id(),
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": 4,
+                "tab_id": 1,
+                "pane_command": "claude",
+                "pane_pid": hosted_by_pane.id(),
+            }))
+            .unwrap(),
+        ],
+    );
+    let panes = list_stop_panes(&env, &[3, 4]);
+
+    // 1. Ended stragglers stay invisible in `agents list`.
+    let listed = stop_command(&env, &panes, 200)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .args(["agents", "list"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let listed_out = String::from_utf8_lossy(&listed.stdout);
+    assert!(
+        !listed_out.contains("hosted-name")
+            && !listed_out.contains("hosted-pane")
+            && !listed_out.contains("unhosted-strag"),
+        "ended stragglers must remain hidden from normal agents list:\n{listed_out}"
+    );
+
+    // 2. `agents focus @hosted-name` falls back to containment-matched pane `terminal_3`.
+    let focus = stop_command(&env, &panes, 200)
+        .args(["agents", "focus", "@hosted-name"])
+        .output()
+        .unwrap();
+    assert!(focus.status.success(), "{focus:?}");
+    let trace = std::fs::read_to_string(env.project_root.join("stop-trace.log")).unwrap();
+    assert!(
+        trace.contains("focus-pane-id\tterminal_3"),
+        "focus must reach straggler pane terminal_3:\n{trace}"
+    );
+
+    // 3. `agents stop @hosted-name` closes terminal_3 and ends its process.
+    let stop_name = stop_command(&env, &panes, 200)
+        .args(["agents", "stop", "@hosted-name"])
+        .output()
+        .unwrap();
+    assert!(stop_name.status.success(), "{stop_name:?}");
+    assert_eq!(closed_stop_panes(&env), ["terminal_3"], "{stop_name:?}");
+    assert!(
+        hosted_by_name.try_wait().unwrap().is_some(),
+        "hosted straggler process must exit after stop"
+    );
+
+    // 4. `agents stop zellij:terminal_4` resolves the straggler by pane id, closes it, and ends it.
+    let stop_pane = stop_command(&env, &panes, 200)
+        .args(["agents", "stop", "zellij:terminal_4"])
+        .output()
+        .unwrap();
+    assert!(stop_pane.status.success(), "{stop_pane:?}");
+    assert_eq!(
+        closed_stop_panes(&env),
+        ["terminal_3", "terminal_4"],
+        "{stop_pane:?}"
+    );
+    assert!(
+        hosted_by_pane.try_wait().unwrap().is_some(),
+        "pane-id targeted straggler process must exit after stop"
+    );
+
+    // 5. Unhosted straggler receives token-verified SIGTERM and succeeds.
+    let stop_unhosted = stop_command(&env, &panes, 200)
+        .args(["agents", "stop", "@unhosted-strag"])
+        .output()
+        .unwrap();
+    assert!(stop_unhosted.status.success(), "{stop_unhosted:?}");
+    assert!(
+        unhosted_straggler.try_wait().unwrap().is_some(),
+        "unhosted straggler process must be signaled and dead"
+    );
+
+    // 6. Unended unhosted agent keeps existing no-signal refusal behavior.
+    let stop_unended = stop_command(&env, &panes, 200)
+        .args(["agents", "stop", "@unended-live"])
+        .output()
+        .unwrap();
+    assert!(!stop_unended.status.success(), "{stop_unended:?}");
+    assert!(
+        String::from_utf8_lossy(&stop_unended.stderr).contains(&format!(
+            "RimZ found no pane for it in this room and did not signal its process {}",
+            unended_unhosted.id()
+        )),
+        "{stop_unended:?}"
+    );
+    assert!(
+        unended_unhosted.try_wait().unwrap().is_none(),
+        "unended unhosted process must not be signaled"
+    );
+
+    for child in [
+        &mut hosted_by_name,
+        &mut hosted_by_pane,
+        &mut unhosted_straggler,
+        &mut unended_unhosted,
+    ] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// A same-PID `/clear` predecessor (including bare legacy `<ticks>` vs tagged `ns:<ino>:<ticks>`
+/// across a reload) is never classified as a straggler by `agents stop` and never signals the
+/// live successor process.
+#[cfg(unix)]
+#[test]
+fn same_pid_clear_successor_is_never_classified_as_straggler_or_signaled() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    let workspace = env.resolve_workspace(&env.project_root);
+
+    let mut process = dummy_agent_process();
+    let tagged_owner = agent_owner("cleared-new", &process);
+    let tagged_start = tagged_owner
+        .process_start
+        .clone()
+        .expect("tagged start token");
+    let bare_ticks = tagged_start
+        .rsplit_once(':')
+        .map_or(tagged_start.as_str(), |(_, ticks)| ticks)
+        .to_owned();
+    let bare_owner = rimz::pane::RuntimeOwner {
+        process_start: Some(bare_ticks),
+        ..tagged_owner.clone()
+    };
+
+    // Old session ended on `/clear` with bare start token; new session is unended with tagged token.
+    register_stop_agent(&env, "cleared-old", "terminal_3", Some(bare_owner.clone()));
+    append_lifecycle(
+        &env,
+        "claude",
+        "SessionEnd",
+        "cleared-old",
+        LifecycleSignal::Ended,
+        |observation| {
+            observation.runtime_owner = Some(bare_owner);
+        },
+    );
+    register_stop_agent(&env, "cleared-new", "terminal_3", Some(tagged_owner));
+
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        vec![
+            serde_json::from_value(json!({
+                "id": 3,
+                "tab_id": 1,
+                "pane_command": "claude",
+                "pane_pid": process.id(),
+            }))
+            .unwrap(),
+        ],
+    );
+    let panes = list_stop_panes(&env, &[3]);
+
+    let stop = stop_command(&env, &panes, 200)
+        .args(["agents", "stop", "@cleared-old"])
+        .output()
+        .unwrap();
+    assert!(
+        !stop.status.success(),
+        "stopping a /clear predecessor must refuse rather than targeting the live successor: {stop:?}"
+    );
+    assert!(
+        closed_stop_panes(&env).is_empty(),
+        "pane hosting the /clear successor must stay open"
+    );
+    assert!(
+        process.try_wait().unwrap().is_none(),
+        "the shared OS process of the live /clear successor must never be signaled"
+    );
+
+    let _ = process.kill();
+    let _ = process.wait();
+}
+
 /// An idle stop re-reads its request once the stop's first hosting read is in: a request
 /// withdrawn while that read ran closes nothing and records no assist.
 #[test]

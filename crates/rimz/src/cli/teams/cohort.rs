@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 
 use anyhow::{Result, bail};
@@ -36,16 +36,96 @@ fn resolve<'a>(
     Ok((cohort, teams))
 }
 
+fn resolve_cohorts<'a>(
+    target: Target<'_>,
+    teams: Option<rimz::config::TeamsConfig>,
+    current_channel: Option<&rimz::ids::LaneName>,
+    cohorts: Vec<TeamCohort<'a>>,
+    globals: &GlobalFlags,
+) -> Result<(TeamCohort<'a>, rimz::config::TeamsConfig)> {
+    let cohort = select_from_cohorts(target, current_channel, cohorts)?;
+    let teams = match teams {
+        Some(teams) => teams,
+        None => super::ensure_defined(cohort.team(), globals)?,
+    };
+    Ok((cohort, teams))
+}
+
 pub(super) fn select<'a>(
     target: Target<'_>,
     current_channel: Option<&rimz::ids::LaneName>,
     agents: &'a [AgentState],
 ) -> Result<TeamCohort<'a>> {
+    select_from_cohorts(target, current_channel, rimz::address::team_cohorts(agents))
+}
+
+/// Live team cohorts merged with ended-but-OS-live root straggler members from `audit_agents`.
+///
+/// Includes both mixed cohorts (unended members alongside live stragglers) and straggler-only
+/// cohorts, deduplicating multiple ended stragglers that share one OS process per cohort.
+fn cohorts_with_stragglers<'a>(
+    live_agents: &'a [AgentState],
+    audit_agents: &'a [AgentState],
+) -> Vec<TeamCohort<'a>> {
+    let mut grouped: BTreeMap<rimz::ids::TeamInstanceId, Vec<&'a AgentState>> = BTreeMap::new();
+    let mut seen_keys: HashSet<(&'a rimz::ids::AgentKind, &'a rimz::ids::AgentSessionId)> =
+        HashSet::new();
+    for cohort in rimz::address::team_cohorts(live_agents) {
+        for member in &cohort.members {
+            seen_keys.insert((&member.kind, &member.agent_id));
+        }
+        grouped.insert(cohort.instance, cohort.members);
+    }
+    let holders = rimz::agents::state::LaunchHolders::new(audit_agents);
+    let mut stragglers: Vec<&'a AgentState> = audit_agents
+        .iter()
+        .filter(|agent| {
+            agent.parent_agent_id.is_none()
+                && !agent.is_provider_subagent()
+                && !seen_keys.contains(&(&agent.kind, &agent.agent_id))
+                && rimz::store::runtime::is_live_straggler(audit_agents, &holders, agent)
+        })
+        .collect();
+    stragglers.sort_by(|left, right| {
+        right
+            .last_activity
+            .cmp(&left.last_activity)
+            .then_with(|| right.agent_id.cmp(&left.agent_id))
+    });
+    for straggler in stragglers {
+        let Some(instance) = straggler.team_instance() else {
+            continue;
+        };
+        let entry = grouped.entry(instance).or_default();
+        let duplicate_process = straggler.runtime_owner.as_ref().is_some_and(|owner| {
+            entry.iter().any(|existing| {
+                existing.ended_at.is_some()
+                    && existing
+                        .runtime_owner
+                        .as_ref()
+                        .is_some_and(|other| rimz::store::runtime::same_owner_process(owner, other))
+            })
+        });
+        if !duplicate_process {
+            entry.push(straggler);
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(instance, members)| TeamCohort { instance, members })
+        .collect()
+}
+
+fn select_from_cohorts<'a>(
+    target: Target<'_>,
+    current_channel: Option<&rimz::ids::LaneName>,
+    all_cohorts: Vec<TeamCohort<'a>>,
+) -> Result<TeamCohort<'a>> {
     let (team, worktree) = match target {
         Target::Team { team, lane } => (team, lane),
-        Target::Lane(lane) => return select_in_lane(lane, agents),
+        Target::Lane(lane) => return select_in_lane_from_cohorts(lane, all_cohorts),
     };
-    let team_cohorts = rimz::address::team_cohorts(agents)
+    let team_cohorts = all_cohorts
         .into_iter()
         .filter(|cohort| cohort.team() == team)
         .collect::<Vec<_>>();
@@ -86,8 +166,7 @@ pub(super) fn select<'a>(
 }
 
 /// The one team cohort live in `lane`, whatever its team.
-fn select_in_lane<'a>(lane: &str, agents: &'a [AgentState]) -> Result<TeamCohort<'a>> {
-    let all = rimz::address::team_cohorts(agents);
+fn select_in_lane_from_cohorts<'a>(lane: &str, all: Vec<TeamCohort<'a>>) -> Result<TeamCohort<'a>> {
     let mut cohorts = all
         .iter()
         .filter(|cohort| matches_worktree(cohort, lane))
@@ -148,8 +227,18 @@ pub(super) fn stop(
 ) -> Result<()> {
     let ctx = Ctx::open(globals)?;
     let snapshot = ctx.alive_snapshot()?;
-    let (cohort, _) = resolve(target, teams, ctx.channel(), &snapshot.agents, globals)?;
-    let peers = rimz::address::addressable_agents(&snapshot);
+    let audit = ctx.store.runtime_projection(rimz::RuntimeScope::Audit)?;
+    let cohorts = cohorts_with_stragglers(&snapshot.agents, &audit.agents);
+    let (cohort, _) = resolve_cohorts(target, teams, ctx.channel(), cohorts, globals)?;
+    let mut peers = rimz::address::addressable_agents(&snapshot);
+    for member in &cohort.members {
+        if !peers
+            .iter()
+            .any(|peer| peer.kind == member.kind && peer.agent_id == member.agent_id)
+        {
+            peers.push(member);
+        }
+    }
     let stops = agents_cmd::stop_resolved(&ctx, globals, &snapshot, &cohort.members)?;
     let mut out = render::out();
     let members = cohort.members.len();
@@ -202,7 +291,24 @@ pub(super) fn focus(
 ) -> Result<()> {
     let ctx = Ctx::open(globals)?;
     let snapshot = ctx.alive_snapshot()?;
-    let (cohort, teams) = resolve(target, teams, ctx.channel(), &snapshot.agents, globals)?;
+    let audit;
+    let (cohort, teams) = match resolve(
+        target,
+        teams.clone(),
+        ctx.channel(),
+        &snapshot.agents,
+        globals,
+    ) {
+        Ok(resolved) => resolved,
+        Err(live_err) => {
+            audit = ctx.store.runtime_projection(rimz::RuntimeScope::Audit)?;
+            let cohorts = cohorts_with_stragglers(&snapshot.agents, &audit.agents);
+            match resolve_cohorts(target, teams, ctx.channel(), cohorts, globals) {
+                Ok(resolved) => resolved,
+                Err(_) => return Err(live_err),
+            }
+        }
+    };
     let leader = teams
         .0
         .get(cohort.team())
@@ -452,5 +558,69 @@ mod tests {
             rimz::address::agent_handle(peers[0], &peers, true),
             "@codex-1#feat-x"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cohorts_with_stragglers_merges_mixed_and_straggler_only_cohorts_and_excludes_same_pid_clear()
+    {
+        let owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "straggler",
+        );
+
+        // Mixed cohort: one unended member + one live straggler in `forge#feat`.
+        let mut live_reviewer = agent("reviewer-live", "forge", "feat");
+        live_reviewer.role = Some("reviewer".to_owned());
+        let mut straggler_coder = agent("coder-straggler", "forge", "feat");
+        straggler_coder.role = Some("coder".to_owned());
+        straggler_coder.ended_at = Some(jiff::Timestamp::UNIX_EPOCH);
+        straggler_coder.runtime_owner = Some(owner.clone());
+
+        // Straggler-only cohort in `forge#solo-straggler`.
+        let mut lonely_straggler = agent("lonely-coder", "forge", "solo-straggler");
+        lonely_straggler.role = Some("coder".to_owned());
+        lonely_straggler.ended_at = Some(jiff::Timestamp::UNIX_EPOCH);
+        lonely_straggler.runtime_owner = Some(owner.clone());
+
+        // Same-PID `/clear` predecessor in `forge#cleared` must NOT be added as a straggler.
+        let mut cleared_old = agent("cleared-old", "forge", "cleared");
+        cleared_old.role = Some("coder".to_owned());
+        cleared_old.ended_at = Some(jiff::Timestamp::UNIX_EPOCH);
+        cleared_old.runtime_owner = Some(owner.clone());
+        let mut cleared_new = agent("cleared-new", "forge", "cleared");
+        cleared_new.role = Some("coder".to_owned());
+        cleared_new.runtime_owner = Some(owner);
+
+        // Test mixed + straggler-only without the same-PID unended row first.
+        let live = vec![live_reviewer.clone()];
+        let audit = vec![
+            live_reviewer.clone(),
+            straggler_coder.clone(),
+            lonely_straggler.clone(),
+        ];
+        let cohorts = cohorts_with_stragglers(&live, &audit);
+        let feat = select_from_cohorts(team("forge", Some("feat")), None, cohorts.clone())
+            .expect("mixed cohort resolves");
+        let feat_ids: Vec<_> = feat
+            .members
+            .iter()
+            .map(|member| member.agent_id.as_str())
+            .collect();
+        assert_eq!(feat_ids, ["reviewer-live", "coder-straggler"]);
+
+        let solo = select_from_cohorts(team("forge", Some("solo-straggler")), None, cohorts)
+            .expect("straggler-only cohort resolves");
+        assert_eq!(solo.members.len(), 1);
+        assert_eq!(solo.members[0].agent_id.as_str(), "lonely-coder");
+
+        // Now with the same-PID unended successor present, cleared_old is excluded.
+        let live_cleared = vec![cleared_new.clone()];
+        let audit_cleared = vec![cleared_old, cleared_new];
+        let cohorts = cohorts_with_stragglers(&live_cleared, &audit_cleared);
+        let cleared = select_from_cohorts(team("forge", Some("cleared")), None, cohorts)
+            .expect("cleared cohort resolves");
+        assert_eq!(cleared.members.len(), 1);
+        assert_eq!(cleared.members[0].agent_id.as_str(), "cleared-new");
     }
 }

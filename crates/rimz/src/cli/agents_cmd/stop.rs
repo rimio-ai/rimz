@@ -148,13 +148,45 @@ pub(super) fn stop_agent(
     let snapshot = ctx.cached_snapshot()?;
     let current_channel = &ctx.address_context();
     if all && reference != "@me" {
-        let selected = rimz::address::resolve_many(&snapshot, &reference, None, current_channel)?
-            .into_iter()
-            .map(|agent| select::Selected {
-                address: rimz::address::paste_address(agent, &snapshot, current_channel),
-                agent: Some((agent.kind.clone(), agent.agent_id.clone())),
-            })
+        let live_result = rimz::address::resolve_many(&snapshot, &reference, None, current_channel);
+        let straggler_matches =
+            resolve_stragglers_many(&ctx, globals, &reference, current_channel)?;
+        let mut selected = match live_result {
+            Ok(matches) => matches
+                .into_iter()
+                .map(|agent| select::Selected {
+                    address: rimz::address::paste_address(agent, &snapshot, current_channel),
+                    agent: Some((agent.kind.clone(), agent.agent_id.clone())),
+                })
+                .collect::<Vec<_>>(),
+            Err(err)
+                if matches!(
+                    err,
+                    rimz::address::TargetErr::NoMatch { .. }
+                        | rimz::address::TargetErr::NoMatchInChannel { .. }
+                        | rimz::address::TargetErr::PaneUnbound { .. }
+                ) && !straggler_matches.is_empty() =>
+            {
+                Vec::new()
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let mut seen: HashSet<_> = selected
+            .iter()
+            .filter_map(|item| item.agent.clone())
             .collect();
+        let live_peers = rimz::address::addressable_agents(&snapshot);
+        for straggler in straggler_matches {
+            let key = (straggler.kind.clone(), straggler.agent_id.clone());
+            if seen.insert(key.clone()) {
+                let mut peers = live_peers.clone();
+                peers.push(&straggler);
+                selected.push(select::Selected {
+                    address: rimz::address::agent_handle(&straggler, &peers, true),
+                    agent: Some(key),
+                });
+            }
+        }
         return stop_selected(&ctx, globals, selected);
     }
     let live_agent_result =
@@ -169,34 +201,32 @@ pub(super) fn stop_agent(
     let live_agent = live_agent_result.as_ref().ok().copied();
     if let Some(live_agent) = live_agent {
         let peers = rimz::address::addressable_agents(&snapshot);
-        let name = live_agent.name.as_deref();
         let label = rimz::address::handle_with_name(
             &rimz::address::paste_address(live_agent, &snapshot, current_channel),
-            name,
+            live_agent.name.as_deref(),
         );
+        let error_label = rimz::address::named_handle(live_agent, &peers, true);
         let stop = stop_resolved(&ctx, globals, &snapshot, &[live_agent])?.remove(0);
-        let mut out = render::out();
-        report_children(&stop, &mut out)?;
-        if stop.error().is_some() {
-            return stop.into_result(&rimz::address::named_handle(live_agent, &peers, true));
-        }
-        let mut receipt = format!("stopped {label} ({})", live_agent.kind);
-        if offers_resume(live_agent) {
-            let name = live_agent
-                .name
-                .as_deref()
-                .unwrap_or(live_agent.agent_id.as_str());
-            let args = resume_command(
-                &format!("@{name}"),
-                live_agent.team.as_deref().zip(live_agent.role.as_deref()),
-                resume_worktree_name(workspace, live_agent),
-            );
-            let command =
-                shlex::try_join(std::iter::once("rimz").chain(args.iter().map(String::as_str)))?;
-            receipt.push_str(&format!("; resume: {command}"));
-        }
-        writeln!(out, "{receipt}")?;
-        return Ok(());
+        return finish_single_stop(workspace, live_agent, &label, &error_label, stop);
+    }
+    if let Err(live_err) = &live_agent_result
+        && crate::cli::resolution_missed(live_err)
+        && let Some(ResolvedStraggler {
+            agent: straggler,
+            read,
+        }) = resolve_straggler_one(&ctx, globals, &reference, current_channel, Some("stop"))?
+    {
+        let mut peers = rimz::address::addressable_agents(&snapshot);
+        peers.push(&straggler);
+        let label = rimz::address::named_handle(&straggler, &peers, true);
+        let terms = StopTerms {
+            read,
+            ..Default::default()
+        };
+        let stop = stop_resolved_with(&ctx, globals, &snapshot, &[&straggler], terms)?
+            .expect("StopTerms without still_due always runs")
+            .remove(0);
+        return finish_single_stop(workspace, &straggler, &label, &label, stop);
     }
     if let Some(run) =
         newest_run_by_ref(store, &reference, live_agent)?.filter(|run| run.peer.is_none())
@@ -212,6 +242,232 @@ pub(super) fn stop_agent(
         return Ok(());
     }
     live_agent_result.map(|_| ())
+}
+
+fn finish_single_stop(
+    workspace: &rimz::ResolvedWorkspace,
+    agent: &AgentState,
+    label: &str,
+    error_label: &str,
+    stop: TreeStop,
+) -> Result<()> {
+    let mut out = render::out();
+    report_children(&stop, &mut out)?;
+    if stop.error().is_some() {
+        return stop.into_result(error_label);
+    }
+    let mut receipt = format!("stopped {label} ({})", agent.kind);
+    if offers_resume(agent) {
+        let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
+        let args = resume_command(
+            &format!("@{name}"),
+            agent.team.as_deref().zip(agent.role.as_deref()),
+            resume_worktree_name(workspace, agent),
+        );
+        let command =
+            shlex::try_join(std::iter::once("rimz").chain(args.iter().map(String::as_str)))?;
+        receipt.push_str(&format!("; resume: {command}"));
+    }
+    writeln!(out, "{receipt}")?;
+    Ok(())
+}
+
+/// A live straggler resolved from `Audit` or containment-only pane lookup, with any hosting read
+/// already taken so the caller can reuse it without listing panes twice.
+pub(super) struct ResolvedStraggler {
+    pub(super) agent: AgentState,
+    pub(super) read: Option<rimz::sidebar::produce::hosting::HostingRead>,
+}
+
+/// Live non-provider-subagent stragglers in `Audit`, newest-first and deduplicated by OS process
+/// so two ended rows from the same process never collide ambiguously.
+fn live_stragglers_in_audit(store: &rimz::Store) -> Result<Vec<AgentState>> {
+    let audit = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .context("reading audit agent rollup")?;
+    let holders = rimz::agents::state::LaunchHolders::new(&audit.agents);
+    let mut stragglers: Vec<AgentState> = audit
+        .agents
+        .iter()
+        .filter(|agent| rimz::store::runtime::is_live_straggler(&audit.agents, &holders, agent))
+        .cloned()
+        .collect();
+    stragglers.sort_by(|left, right| {
+        right
+            .last_activity
+            .cmp(&left.last_activity)
+            .then_with(|| right.agent_id.cmp(&left.agent_id))
+    });
+    let mut deduped: Vec<AgentState> = Vec::with_capacity(stragglers.len());
+    for candidate in stragglers {
+        let duplicate_process = candidate.runtime_owner.as_ref().is_some_and(|owner| {
+            deduped.iter().any(|existing| {
+                existing
+                    .runtime_owner
+                    .as_ref()
+                    .is_some_and(|other| rimz::store::runtime::same_owner_process(owner, other))
+            })
+        });
+        if !duplicate_process {
+            deduped.push(candidate);
+        }
+    }
+    Ok(deduped)
+}
+
+fn resolve_straggler_pane(
+    ctx: &Ctx,
+    globals: &GlobalFlags,
+    trimmed: &str,
+) -> Result<Option<ResolvedStraggler>> {
+    let Ok(pane_id) = rimz::ids::PaneId::parse(trimmed) else {
+        return Ok(None);
+    };
+    let read = match rimz::sidebar::produce::hosting::read_hosting(
+        &ctx.workspace,
+        &ctx.store,
+        globals.mux,
+    ) {
+        Ok(read) => read,
+        Err(mut err) => {
+            let _ = render::room::print_notices(std::mem::take(&mut err.notices));
+            return Err(err.into());
+        }
+    };
+    let holders = rimz::agents::state::LaunchHolders::new(read.agents());
+    let owner = match read.pane_owner(&pane_id) {
+        Ok(Some(owner))
+            if rimz::store::runtime::is_live_straggler(read.agents(), &holders, owner) =>
+        {
+            Some(owner.clone())
+        }
+        Ok(_) | Err(_) => None,
+    };
+    Ok(owner.map(|agent| ResolvedStraggler {
+        agent,
+        read: Some(read),
+    }))
+}
+
+fn select_straggler_one(
+    snapshot: &rimz::store::snapshot::SidebarSnapshot,
+    reference: &str,
+    context: &rimz::address::AddressContext,
+    offer_all: Option<&'static str>,
+) -> Result<Option<AgentState>> {
+    let matches = match rimz::address::resolve_many(snapshot, reference, None, context) {
+        Ok(matches) => matches,
+        Err(
+            rimz::address::TargetErr::NoMatch { .. }
+            | rimz::address::TargetErr::NoMatchInChannel { .. },
+        ) => {
+            if context.channel.is_none() {
+                return Ok(None);
+            }
+            let unscoped = crate::cli::CurrentChannel::Unscoped.address_context();
+            match rimz::address::resolve_many(snapshot, reference, None, &unscoped) {
+                Ok(matches) => matches,
+                Err(
+                    rimz::address::TargetErr::NoMatch { .. }
+                    | rimz::address::TargetErr::NoMatchInChannel { .. },
+                ) => return Ok(None),
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if matches.len() > 1 {
+        let mut ambiguity =
+            render::AmbiguousAgents::new(reference, &matches, snapshot, context, true);
+        if let Some(verb) = offer_all {
+            ambiguity.offer_all(verb);
+        }
+        return Err(ambiguity.into());
+    }
+    Ok(matches.first().map(|agent| (*agent).clone()))
+}
+
+/// Resolve one live straggler by `@name`/id/role or by `<pane_id>` (via `HostingRead`'s
+/// containment-only lookup). Returns `Ok(None)` when no straggler matches. Pass
+/// `offer_all: Some("stop")` only for verbs that accept `--all`.
+pub(super) fn resolve_straggler_one(
+    ctx: &Ctx,
+    globals: &GlobalFlags,
+    reference: &str,
+    context: &rimz::address::AddressContext,
+    offer_all: Option<&'static str>,
+) -> Result<Option<ResolvedStraggler>> {
+    let stragglers = live_stragglers_in_audit(&ctx.store)?;
+    if stragglers.is_empty() {
+        return Ok(None);
+    }
+    let trimmed = reference.trim();
+    if trimmed.contains(':') {
+        return resolve_straggler_pane(ctx, globals, trimmed);
+    }
+    let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+        ctx.workspace.workspace_id.clone(),
+        stragglers,
+        jiff::Timestamp::now(),
+    )
+    .with_agent_context(rimz::store::agent_context::read_all(ctx.runtime()));
+    Ok(
+        select_straggler_one(&snapshot, reference, context, offer_all)?
+            .map(|agent| ResolvedStraggler { agent, read: None }),
+    )
+}
+
+fn resolve_stragglers_many(
+    ctx: &Ctx,
+    globals: &GlobalFlags,
+    reference: &str,
+    context: &rimz::address::AddressContext,
+) -> Result<Vec<AgentState>> {
+    let stragglers = live_stragglers_in_audit(&ctx.store)?;
+    if stragglers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let trimmed = reference.trim();
+    if trimmed.contains(':') {
+        return Ok(resolve_straggler_pane(ctx, globals, trimmed)?
+            .map(|found| vec![found.agent])
+            .unwrap_or_default());
+    }
+    let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+        ctx.workspace.workspace_id.clone(),
+        stragglers,
+        jiff::Timestamp::now(),
+    )
+    .with_agent_context(rimz::store::agent_context::read_all(ctx.runtime()));
+    match rimz::address::resolve_many(&snapshot, reference, None, context) {
+        Ok(matches) => Ok(matches.into_iter().cloned().collect()),
+        Err(
+            rimz::address::TargetErr::NoMatch { .. }
+            | rimz::address::TargetErr::NoMatchInChannel { .. }
+            | rimz::address::TargetErr::PaneUnbound { .. },
+        ) => Ok(Vec::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn reread_straggler_by_key(
+    store: &rimz::Store,
+    kind: &rimz::ids::AgentKind,
+    agent_id: &rimz::ids::AgentSessionId,
+) -> Result<Option<AgentState>> {
+    let audit = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .context("reading audit agent rollup")?;
+    let holders = rimz::agents::state::LaunchHolders::new(&audit.agents);
+    Ok(audit
+        .agents
+        .iter()
+        .find(|row| {
+            &row.kind == kind
+                && &row.agent_id == agent_id
+                && rimz::store::runtime::is_live_straggler(&audit.agents, &holders, row)
+        })
+        .cloned())
 }
 
 /// Stop the run a stdin line names, as a positional reference falls back to
@@ -251,35 +507,56 @@ fn stop_selected(
             continue;
         }
         let snapshot = ctx.cached_snapshot()?;
-        let agent = match select::reread(ctx, &snapshot, target) {
-            Ok(agent) => agent,
+        let (agent, read) = match select::reread(ctx, &snapshot, target) {
+            Ok(agent) => (agent.clone(), None),
             Err(err) => {
-                let stopped = match target.agent {
-                    Some(_) => Err(err),
-                    None => stop_run_line(ctx, globals, &target.address)
-                        .map_err(|run_err| run_err.unwrap_or(err)),
+                let straggler = match &target.agent {
+                    Some((kind, id)) => reread_straggler_by_key(&ctx.store, kind, id)?
+                        .map(|agent| ResolvedStraggler { agent, read: None }),
+                    None => resolve_straggler_one(
+                        ctx,
+                        globals,
+                        &target.address,
+                        &ctx.address_context(),
+                        None,
+                    )?,
                 };
-                match stopped {
-                    Ok(stop) => {
-                        closed.extend(stop.reached().iter().cloned());
-                        report_children(&stop, &mut out)?;
-                        match stop.error() {
-                            None => writeln!(out, "stopped {} (run)", target.address)?,
-                            Some(error) => {
-                                writeln!(out, "error {}: {error}", target.address)?;
-                                failed += 1;
+                if let Some(ResolvedStraggler { agent, read }) = straggler {
+                    (agent, read)
+                } else {
+                    let stopped = match target.agent {
+                        Some(_) => Err(err),
+                        None => stop_run_line(ctx, globals, &target.address)
+                            .map_err(|run_err| run_err.unwrap_or(err)),
+                    };
+                    match stopped {
+                        Ok(stop) => {
+                            closed.extend(stop.reached().iter().cloned());
+                            report_children(&stop, &mut out)?;
+                            match stop.error() {
+                                None => writeln!(out, "stopped {} (run)", target.address)?,
+                                Some(error) => {
+                                    writeln!(out, "error {}: {error}", target.address)?;
+                                    failed += 1;
+                                }
                             }
                         }
+                        Err(err) => {
+                            writeln!(out, "error {}: {err:#}", target.address)?;
+                            failed += 1;
+                        }
                     }
-                    Err(err) => {
-                        writeln!(out, "error {}: {err:#}", target.address)?;
-                        failed += 1;
-                    }
+                    continue;
                 }
-                continue;
             }
         };
-        let stop = stop_resolved(ctx, globals, &snapshot, &[agent])?.remove(0);
+        let terms = StopTerms {
+            read,
+            ..Default::default()
+        };
+        let stop = stop_resolved_with(ctx, globals, &snapshot, &[&agent], terms)?
+            .expect("StopTerms without still_due always runs")
+            .remove(0);
         closed.extend(stop.reached().iter().cloned());
         let label = rimz::address::handle_with_name(&target.address, agent.name.as_deref());
         if report_stop(&stop, &mut out, &label)? {
@@ -519,4 +796,48 @@ pub(super) fn stop_run_tree(
     // The stop has acted, so a notice stderr cannot take does not fail it.
     let _ = render::room::print_notices(notices);
     stop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn straggler_ambiguity_offers_all_only_when_requested() {
+        let mut first = rimz::testkit::agent_state("claude", "sess-a", jiff::Timestamp::UNIX_EPOCH);
+        first.name = Some("alpha-one".into());
+        first.role = Some("coder".into());
+        let mut second =
+            rimz::testkit::agent_state("claude", "sess-b", jiff::Timestamp::UNIX_EPOCH);
+        second.name = Some("beta-two".into());
+        second.role = Some("coder".into());
+        let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+            rimz::ids::WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap(),
+            vec![first, second],
+            jiff::Timestamp::UNIX_EPOCH,
+        );
+        let context = crate::cli::CurrentChannel::Unscoped.address_context();
+
+        let stop_err = select_straggler_one(&snapshot, "@coder", &context, Some("stop"))
+            .expect_err("ambiguous stop target");
+        let stop_rendered = crate::cli::render::format_report_for_test(
+            &stop_err,
+            &["rimz", "agents", "stop", "@coder"],
+        );
+        assert!(
+            stop_rendered.contains("or stop every match: rimz agents stop @coder --all"),
+            "stop ambiguity should offer --all: {stop_rendered}"
+        );
+
+        let focus_err = select_straggler_one(&snapshot, "@coder", &context, None)
+            .expect_err("ambiguous focus target");
+        let focus_rendered = crate::cli::render::format_report_for_test(
+            &focus_err,
+            &["rimz", "agents", "focus", "@coder"],
+        );
+        assert!(
+            !focus_rendered.contains("--all"),
+            "focus ambiguity must not offer --all: {focus_rendered}"
+        );
+    }
 }

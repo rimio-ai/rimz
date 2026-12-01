@@ -4656,3 +4656,85 @@ fn restore_routed_cells_routes_each_seat_on_its_own_login_availability() {
         );
     }
 }
+
+#[test]
+fn cohort_resume_blocks_on_live_straggler_and_foreign_namespace_but_ignores_same_pid_clear() {
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+
+    let mut straggler = in_lane(
+        team_agent("claude", "coder-1", "coder", "/repo/feat", 1),
+        "feat",
+    );
+    straggler.ended_at = Some(Timestamp::UNIX_EPOCH);
+    straggler.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "coder-1",
+        7001,
+        Some("ns:100:555".to_owned()),
+    ));
+
+    // 1. Live ended straggler blocks cohort resume as MembersStillLive.
+    let err = cohort_with(
+        std::slice::from_ref(&straggler),
+        &[cohort_cell("claude", Some("coder"))],
+        Some("forge"),
+        |_| AgentLiveness::Live { pid: 7001 },
+        |_| true,
+        |_| true,
+    )
+    .expect_err("live straggler must block cohort resume");
+    assert_eq!(
+        err,
+        CohortResumeErr::MembersStillLive {
+            labels: vec!["claude:coder-1".to_owned()],
+        }
+    );
+
+    // 2. ForeignNamespace ended straggler fails closed with MembersForeignNamespace.
+    let err = cohort_with(
+        std::slice::from_ref(&straggler),
+        &[cohort_cell("claude", Some("coder"))],
+        Some("forge"),
+        |_| AgentLiveness::ForeignNamespace,
+        |_| true,
+        |_| true,
+    )
+    .expect_err("foreign-namespace ended row must fail closed");
+    assert_eq!(
+        err,
+        CohortResumeErr::MembersForeignNamespace {
+            labels: vec!["claude:coder-1".to_owned()],
+        }
+    );
+
+    // 3. Ended row superseded by a same-PID unended row (bare vs tagged across reload) does NOT
+    //    block resuming another session that matched that ended row.
+    let mut bare_old = straggler.clone();
+    bare_old.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "coder-1",
+        7001,
+        Some("555".to_owned()),
+    ));
+    let mut clear_successor = in_lane(
+        team_agent("claude", "other-role", "reviewer", "/repo/feat", 0),
+        "feat",
+    );
+    clear_successor.ended_at = None;
+    clear_successor.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "other-role",
+        7001,
+        Some("ns:100:555".to_owned()),
+    ));
+    let plan = cohort_with(
+        &[bare_old, clear_successor],
+        &[cohort_cell("claude", Some("coder"))],
+        Some("forge"),
+        |_| AgentLiveness::Live { pid: 7001 },
+        |_| true,
+        |_| true,
+    )
+    .expect("ended row superseded by same-PID unended row must not block resume");
+    assert_eq!(plan.seeds.len(), 1);
+}

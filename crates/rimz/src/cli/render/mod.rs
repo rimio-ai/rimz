@@ -187,6 +187,14 @@ fn invocation_args() -> Vec<String> {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn format_report_for_test(error: &anyhow::Error, argv: &[&str]) -> String {
+    let args: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+    let mut buf = Vec::new();
+    let _ = write_report_with_args(&mut buf, error, &args);
+    String::from_utf8(buf).expect("UTF-8 CLI error report")
+}
+
 fn write_report_with_args(
     w: &mut impl Write,
     error: &anyhow::Error,

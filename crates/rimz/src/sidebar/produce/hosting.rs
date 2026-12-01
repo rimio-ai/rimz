@@ -157,18 +157,57 @@ impl HostingRead {
         }
     }
 
+    /// Where a live straggler session `(kind, agent_id)` is hosted, strictly by process
+    /// containment (`owner.pid == pane.pane_pid` or `owner.ancestors.contains(&pane.pane_pid)`
+    /// in the observer's PID namespace) against listed work panes not bound to any unended row.
+    ///
+    /// Returns [`Hosting::Nowhere`] for non-stragglers (unended rows, replaced epochs, dead or
+    /// foreign-namespace owners, non-agent owners, or ended rows superseded by a same-PID
+    /// unended session).
+    pub fn straggler_hosting(&self, kind: &AgentKind, agent_id: &AgentSessionId) -> Hosting {
+        let Some(agent) = self.agent(kind, agent_id) else {
+            return Hosting::Nowhere;
+        };
+        let holders = crate::agents::state::LaunchHolders::new(&self.audit);
+        if !crate::store::runtime::is_live_straggler(&self.audit, &holders, agent) {
+            return Hosting::Nowhere;
+        }
+        let Some(owner) = agent.runtime_owner.as_ref() else {
+            return Hosting::Nowhere;
+        };
+        let pane = self
+            .panes
+            .iter()
+            .filter(|pane| {
+                !pane.is_rimz_sidebar()
+                    && !crate::pane::pane_runs_daemon_host(pane)
+                    && !self.pane_bound_to_unended(&pane.pane_id)
+            })
+            .filter_map(|pane| owner_containment_depth(owner, pane).map(|depth| (depth, pane)))
+            .min_by_key(|(depth, _)| *depth)
+            .map(|(_, pane)| pane);
+        match pane {
+            Some(pane) => Hosting::Pane {
+                pane_id: pane.pane_id.clone(),
+                session_name: self.session_name.clone(),
+            },
+            None => Hosting::Nowhere,
+        }
+    }
+
     /// The agent a close of `pane` acts on, by this read alone: the holder of the session
-    /// the pane binder ties to `pane` (a launched child's own session included), or `None`
-    /// for a listed pane no session holds, which closes as a raw pane. A pane this read does
-    /// not list is refused.
+    /// the pane binder ties to `pane` (a launched child's own session included), else a live
+    /// straggler strictly contained in `pane`'s process tree when no unended row holds `pane`,
+    /// or `None` for a listed pane no session holds, which closes as a raw pane. A pane this
+    /// read does not list is refused.
     pub fn pane_owner(&self, pane: &PaneId) -> Result<Option<&AgentState>, PaneUnlisted> {
-        if self.listed(pane).is_none() {
+        let Some(listed) = self.listed(pane) else {
             return Err(PaneUnlisted {
                 pane: pane.clone(),
                 session: self.session_name.clone(),
             });
-        }
-        Ok(self
+        };
+        if let Some(holder) = self
             .snapshot
             .agent_panes
             .iter()
@@ -176,7 +215,46 @@ impl HostingRead {
             .find_map(|bound| {
                 self.agent_hosting_of_session(&bound.kind, bound.agent_id.as_ref()?)
                     .holder
-            }))
+            })
+        {
+            return Ok(Some(holder));
+        }
+        if listed.is_rimz_sidebar()
+            || crate::pane::pane_runs_daemon_host(listed)
+            || self.pane_bound_to_unended(pane)
+        {
+            return Ok(None);
+        }
+        let holders = crate::agents::state::LaunchHolders::new(&self.audit);
+        Ok(self
+            .audit
+            .iter()
+            .filter(|agent| crate::store::runtime::is_live_straggler(&self.audit, &holders, agent))
+            .filter_map(|agent| {
+                let owner = agent.runtime_owner.as_ref()?;
+                let depth = owner_containment_depth(owner, listed)?;
+                Some((depth, agent))
+            })
+            .min_by(|(left_depth, left), (right_depth, right)| {
+                left_depth
+                    .cmp(right_depth)
+                    .then_with(|| right.last_activity.cmp(&left.last_activity))
+                    .then_with(|| right.agent_id.cmp(&left.agent_id))
+            })
+            .map(|(_, agent)| agent))
+    }
+
+    /// Whether `pane` is currently bound in the runtime fold to an unended agent row.
+    /// Sessionless lazy cards (`agent_id: None`) do not count, since a live straggler's
+    /// foreground command can still produce one after its row ends.
+    fn pane_bound_to_unended(&self, pane: &PaneId) -> bool {
+        self.snapshot.agent_panes.iter().any(|bound| {
+            &bound.pane_id == pane
+                && bound.agent_id.as_ref().is_some_and(|id| {
+                    self.agent(&bound.kind, id)
+                        .is_some_and(|agent| agent.ended_at.is_none())
+                })
+        })
     }
 
     /// The agent row as this read found it in the store.
@@ -483,6 +561,28 @@ fn fold(
         snapshot,
         panes,
     }
+}
+
+/// Depth from `owner` up to `pane.pane_pid` (`0` when equal, `i + 1` when `pane_pid` sits at
+/// `owner.ancestors[i]`), or `None` when `owner` lacks a start token, belongs to another PID
+/// namespace, or is not contained in `pane`.
+fn owner_containment_depth(owner: &crate::pane::RuntimeOwner, pane: &PaneRef) -> Option<usize> {
+    if !owner
+        .process_start
+        .as_deref()
+        .is_some_and(crate::proc::token_in_current_namespace)
+    {
+        return None;
+    }
+    let root = pane.pane_pid?;
+    if owner.pid == root {
+        return Some(0);
+    }
+    owner
+        .ancestors
+        .iter()
+        .position(|&ancestor| ancestor == root)
+        .map(|idx| idx + 1)
 }
 
 #[cfg(test)]

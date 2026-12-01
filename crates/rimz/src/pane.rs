@@ -319,19 +319,24 @@ pub enum RuntimeOwnerKind {
     Script,
 }
 
-/// Process identity for read-time runtime projection.
+/// Process identity for read-time runtime projection and straggler lookup.
 ///
-/// Durable records remain on disk after the owner exits. Runtime views include
-/// them only while this process identity is still alive. `process_start` is
-/// the Linux `/proc/<pid>/stat` start-time token when available; it defeats PID
-/// reuse without becoming a cross-platform requirement.
+/// Durable records remain on disk after the owner exits. Runtime views hide a
+/// row whose owner is proven dead in the observer's PID namespace (keeping
+/// unknown and foreign-namespace owners visible). `process_start` is the
+/// platform start-time token when available: `ns:<inode>:<ticks>` on Linux when
+/// `/proc/self/ns/pid` is readable (bare `<ticks>` otherwise, matched
+/// compatibly across reloads), and `start:<secs>` on macOS. It defeats PID
+/// reuse and identifies owners from a different Linux PID namespace.
 ///
 /// `ancestors` is the owner process's parents at the instant the owner was
 /// built, nearest first, without the owner and without pid 1. It is recorded
 /// only from a whole walk over a process whose start token held across it, and
-/// is empty otherwise: empty means not known, never "no parents". The pane
-/// binder reads it to prove or disprove that a pane's root process holds this
-/// owner. Ancestor pids carry no start token.
+/// is empty otherwise: empty means not known, never "no parents". Both the pane
+/// binder and containment-only straggler lookup read it (only when
+/// `process_start` belongs to the observer's current PID namespace) to prove or
+/// disprove that a pane's root process holds this owner. Ancestor pids carry no
+/// start token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeOwner {
     pub kind: RuntimeOwnerKind,

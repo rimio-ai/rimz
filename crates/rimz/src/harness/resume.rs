@@ -892,6 +892,7 @@ pub enum CohortResumeErr {
     NothingToResume { spec: String },
     SessionNotResumable { label: String },
     MembersStillLive { labels: Vec<String> },
+    MembersForeignNamespace { labels: Vec<String> },
     MultipleAccountKinds { kinds: Vec<AgentKind> },
     Login(RelaunchLoginErr),
 }
@@ -1481,11 +1482,9 @@ pub fn plan_lane_resume(
         });
     }
     let candidates = current_lane_candidates(request.agents, &lane);
+    let holders = crate::agents::state::LaunchHolders::new(request.agents);
     let (live, closed): (Vec<_>, Vec<_>) = candidates.iter().cloned().partition(|agent| {
-        matches!(
-            liveness(agent),
-            AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
-        )
+        row_blocking_liveness(request.agents, &holders, agent, &liveness) != RowBlocking::None
     });
     if request.fresh {
         if !live.is_empty() {
@@ -1529,8 +1528,12 @@ pub fn plan_lane_resume(
         );
     }
     if closed.is_empty() {
-        let agent = live.first().ok_or(LaneResumeError::LiveNoFocus)?;
-        if agent.pane.is_none() {
+        let agent = live
+            .iter()
+            .find(|agent| agent.ended_at.is_none() && agent.pane.is_some())
+            .or_else(|| live.first())
+            .ok_or(LaneResumeError::LiveNoFocus)?;
+        if agent.pane.is_none() && agent.ended_at.is_none() {
             return Err(LaneResumeError::LiveNoPane);
         }
         return Ok(LaneResumeAction::Focus {
@@ -1925,10 +1928,8 @@ fn plan_live_lane_split(
         });
     }
     let target_pane_id = live
-        .first()
-        .ok_or(LaneResumeError::LiveNoFocus)?
-        .pane
-        .as_ref()
+        .iter()
+        .find_map(|agent| agent.pane.as_ref())
         .ok_or(LaneResumeError::LiveNoPane)?
         .pane_id
         .clone();
@@ -2096,24 +2097,22 @@ fn lane_summaries(
             .or_default()
             .push(agent.clone());
     }
+    let holders = crate::agents::state::LaunchHolders::new(agents);
     let mut summaries = groups
         .into_iter()
-        .filter_map(|((path, channel), agents)| {
+        .filter_map(|((path, channel), lane_agents)| {
             let lane = ResolvedLane {
                 display: String::new(),
                 worktree_name: path_label(&path),
                 path,
                 channel,
             };
-            let candidates = current_lane_candidates(&agents, &lane);
+            let candidates = current_lane_candidates(&lane_agents, &lane);
             let freshest = candidates.first()?.last_activity;
             let live = candidates
                 .iter()
                 .filter(|agent| {
-                    matches!(
-                        liveness(agent),
-                        AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
-                    )
+                    row_blocking_liveness(agents, &holders, agent, &liveness) != RowBlocking::None
                 })
                 .count();
             Some(LaneSummary {
@@ -2370,17 +2369,15 @@ fn plan_team_restore_tabs(
             }
         };
         let cells = cohort_cells(&layout);
+        let roster_holders = crate::agents::state::LaunchHolders::new(roster);
         let present = roster
             .iter()
-            .filter(|agent| cohort_admits(agent, &liveness))
+            .filter(|agent| cohort_admits(roster, &roster_holders, agent, &liveness))
             .filter(|agent| agent.team.as_deref() == Some(team.as_str()))
             .filter(|agent| normalized_agent_worktree(agent).as_deref() == Some(cwd.as_path()))
-            .filter(|agent| agent.ended_at.is_none())
             .filter(|agent| {
-                matches!(
-                    liveness(agent),
-                    AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
-                )
+                row_blocking_liveness(roster, &roster_holders, agent, &liveness)
+                    != RowBlocking::None
             })
             .collect::<Vec<_>>();
         if !present.is_empty() {
@@ -3240,7 +3237,8 @@ fn plan_cohort_members(
     session_backed: impl Fn(&AgentState) -> bool,
 ) -> Result<CohortResumePlan, CohortResumeErr> {
     let spec = cohort_spec_label(cells, team);
-    let candidates = cohort_candidates(agents, &liveness, worktree_exists);
+    let holders = crate::agents::state::LaunchHolders::new(agents);
+    let candidates = cohort_candidates(agents, &holders, &liveness, worktree_exists);
     let matches = match_cohort(&candidates, cells, team);
 
     let matched_any = matches.iter().any(Option::is_some);
@@ -3248,20 +3246,20 @@ fn plan_cohort_members(
         return Err(CohortResumeErr::NothingToResume { spec });
     }
 
-    let live = matches
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|agent| {
-            matches!(
-                liveness(agent),
-                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
-            )
-        })
-        .map(cohort_agent_label)
-        .collect::<Vec<_>>();
+    let mut live = Vec::new();
+    let mut foreign = Vec::new();
+    for agent in matches.iter().flatten().copied() {
+        match row_blocking_liveness(agents, &holders, agent, &liveness) {
+            RowBlocking::Live => live.push(cohort_agent_label(agent)),
+            RowBlocking::ForeignNamespace => foreign.push(cohort_agent_label(agent)),
+            RowBlocking::None => {}
+        }
+    }
     if !live.is_empty() {
         return Err(CohortResumeErr::MembersStillLive { labels: live });
+    }
+    if !foreign.is_empty() {
+        return Err(CohortResumeErr::MembersForeignNamespace { labels: foreign });
     }
 
     let newest = matches
@@ -3302,17 +3300,14 @@ fn plan_cohort_members(
     let chosen_lane = (normalized_agent_worktree(newest), newest.lane_name());
     let matching_lanes = lanes
         .iter()
-        .filter(|(lane, agents)| {
+        .filter(|(lane, lane_agents)| {
             if **lane == chosen_lane {
                 return true;
             }
-            let matches = match_cohort(agents, cells, team);
+            let matches = match_cohort(lane_agents, cells, team);
             matches.iter().any(Option::is_some)
                 && matches.iter().flatten().all(|agent| {
-                    !matches!(
-                        liveness(agent),
-                        AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
-                    )
+                    row_blocking_liveness(agents, &holders, agent, &liveness) == RowBlocking::None
                 })
         })
         .count();
@@ -3807,17 +3802,47 @@ fn cohort_spec_label(cells: &[CohortCell], team: Option<&str>) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowBlocking {
+    None,
+    Live,
+    ForeignNamespace,
+}
+
+/// Whether a cohort or lane row blocks reopening: unended rows block on `Live` or
+/// `ForeignNamespace`; ended unreplaced rows block only when the shared straggler
+/// predicate reports `Live` or `ForeignNamespace`.
+fn row_blocking_liveness(
+    audit_rows: &[AgentState],
+    holders: &crate::agents::state::LaunchHolders<'_>,
+    agent: &AgentState,
+    liveness: impl Fn(&AgentState) -> AgentLiveness,
+) -> RowBlocking {
+    if agent.ended_at.is_none() {
+        return match liveness(agent) {
+            AgentLiveness::Live { .. } => RowBlocking::Live,
+            AgentLiveness::ForeignNamespace => RowBlocking::ForeignNamespace,
+            AgentLiveness::Dead | AgentLiveness::Unknown => RowBlocking::None,
+        };
+    }
+    match crate::store::runtime::straggler_liveness_with(audit_rows, holders, agent, liveness) {
+        crate::store::runtime::StragglerLiveness::Live { .. } => RowBlocking::Live,
+        crate::store::runtime::StragglerLiveness::ForeignNamespace => RowBlocking::ForeignNamespace,
+        crate::store::runtime::StragglerLiveness::None => RowBlocking::None,
+    }
+}
+
 fn cohort_candidates<'a>(
     agents: &'a [AgentState],
+    holders: &crate::agents::state::LaunchHolders<'_>,
     liveness: &impl Fn(&AgentState) -> AgentLiveness,
     worktree_exists: impl Fn(&Path) -> bool,
 ) -> Vec<&'a AgentState> {
     // Holders are read over every row before narrowing: a failed bound
     // replacement that the liveness filter drops still replaces its session.
-    let holders = crate::agents::state::LaunchHolders::new(agents);
     agents
         .iter()
-        .filter(|agent| !holders.replaced(agent) && cohort_admits(agent, liveness))
+        .filter(|agent| !holders.replaced(agent) && cohort_admits(agents, holders, agent, liveness))
         .filter(|agent| {
             agent.checkout.is_some()
                 || agent_worktree(agent).is_some_and(|path| worktree_exists(&path))
@@ -3825,15 +3850,17 @@ fn cohort_candidates<'a>(
         .collect()
 }
 
-// An unadopted placeholder has nothing to resume; only a live one needs protection.
-fn cohort_admits(agent: &AgentState, liveness: impl Fn(&AgentState) -> AgentLiveness) -> bool {
+// An unadopted placeholder has nothing to resume; only a live or straggler one needs protection.
+fn cohort_admits(
+    agents: &[AgentState],
+    holders: &crate::agents::state::LaunchHolders<'_>,
+    agent: &AgentState,
+    liveness: impl Fn(&AgentState) -> AgentLiveness,
+) -> bool {
     agent.parent_agent_id.is_none()
         && !agent.agent_id.is_empty()
         && (!agent.agent_id.is_provisional()
-            || matches!(
-                liveness(agent),
-                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
-            ))
+            || row_blocking_liveness(agents, holders, agent, liveness) != RowBlocking::None)
 }
 
 /// Match one launch layout to its newest prior cohort.
@@ -3965,7 +3992,12 @@ pub fn inspect_cohort_relaunch(
         .iter()
         .filter(|agent| {
             !holders.replaced(agent)
-                && cohort_admits(agent, crate::store::runtime::agent_liveness)
+                && cohort_admits(
+                    agents,
+                    &holders,
+                    agent,
+                    crate::store::runtime::agent_liveness,
+                )
                 && agent.lane_path().is_some_and(|path| {
                     crate::utils::path::normalize_path_lexical(Path::new(path)) == target
                 })
@@ -4395,15 +4427,13 @@ pub fn closed_cohort_specs(
     agents: &[AgentState],
     liveness: impl Fn(&AgentState) -> AgentLiveness,
 ) -> Vec<String> {
+    let holders = crate::agents::state::LaunchHolders::new(agents);
     let mut members = agents
         .iter()
         .filter(|agent| agent.parent_agent_id.is_none())
         .filter(|agent| !agent.agent_id.is_empty())
         .filter(|agent| {
-            !matches!(
-                liveness(agent),
-                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
-            )
+            row_blocking_liveness(agents, &holders, agent, &liveness) == RowBlocking::None
         })
         .filter(|agent| agent.resumable())
         .filter(|agent| !launches_only_from_its_workflow(agent))
