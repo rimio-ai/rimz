@@ -21,8 +21,8 @@ use crate::agents::local_session_cache::{
 };
 use crate::agents::{
     AgentStatus, BackgroundShell, LocalSessionObservation, LocalSessionProjection,
-    LocalSessionState, SpawnedSubagent, TranscriptMessage, TranscriptRole, read_transcript_tail,
-    read_transcript_tail_with_status, sanitize_user_prompt,
+    LocalSessionState, SpawnedSubagent, TranscriptMessage, TranscriptRole, non_empty_trimmed,
+    read_transcript_tail, read_transcript_tail_with_status, sanitize_user_prompt,
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
@@ -31,8 +31,18 @@ pub(super) const HOME_ENV: &str = "RIMZ_ANTIGRAVITY_HOME";
 /// The shared account's own directory in a login's environment, holding only
 /// its login files while history and settings live in the default directory.
 pub(super) const LOGIN_HOME_ENV: &str = "RIMZ_ANTIGRAVITY_LOGIN_HOME";
+pub(super) const BRAIN_DIR: &str = "brain";
+pub(super) const GENERATED_DIR: &str = ".system_generated";
+pub(super) const LOGS_DIR: &str = "logs";
+const LOGS_REL_PATH: &str = ".system_generated/logs";
+pub(super) const FULL_TRANSCRIPT: &str = "transcript_full.jsonl";
+pub(super) const SOURCE_MODEL: &str = "MODEL";
+pub(super) const SOURCE_SYSTEM: &str = "SYSTEM";
+pub(super) const TYPE_PLANNER_RESPONSE: &str = "PLANNER_RESPONSE";
+pub(super) const TYPE_CHECKPOINT: &str = "CHECKPOINT";
+pub(super) const TYPE_GENERIC: &str = "GENERIC";
 const MAX_DISCOVERED_SESSIONS: usize = 512;
-const TRANSCRIPT_BASENAMES: [&str; 2] = ["transcript_full.jsonl", "transcript.jsonl"];
+const TRANSCRIPT_BASENAMES: [&str; 2] = [FULL_TRANSCRIPT, "transcript.jsonl"];
 
 #[derive(Deserialize)]
 struct TranscriptRecord {
@@ -261,7 +271,7 @@ impl DiscoveryCacheHarness {
 /// Every validated conversation directory under the CLI's `brain` store, with
 /// its preferred and fallback transcript paths resolved.
 fn enumerate_conversations(home: &Path, topology: &mut StampedPaths) -> Vec<ConversationCandidate> {
-    let brain = home.join("brain");
+    let brain = home.join(BRAIN_DIR);
     topology.record_exact(brain.clone());
     let readable = topology
         .iter()
@@ -282,8 +292,8 @@ fn enumerate_conversations(home: &Path, topology: &mut StampedPaths) -> Vec<Conv
                 return None;
             }
             let session_dir = entry.path();
-            let generated_dir = session_dir.join(".system_generated");
-            let logs_dir = generated_dir.join("logs");
+            let generated_dir = session_dir.join(GENERATED_DIR);
+            let logs_dir = generated_dir.join(LOGS_DIR);
             Some(ConversationCandidate {
                 id,
                 session_dir,
@@ -512,7 +522,7 @@ pub(super) fn messages(lines: &str) -> Vec<TranscriptMessage> {
                     UserRowPrompt::Prompt(text) => text,
                 },
                 TranscriptRole::Steering => normalize_user_content(Some(content))?,
-                TranscriptRole::Assistant => normalized(Some(content))?,
+                TranscriptRole::Assistant => non_empty_trimmed(content)?,
             };
             Some(TranscriptMessage {
                 role,
@@ -521,6 +531,15 @@ pub(super) fn messages(lines: &str) -> Vec<TranscriptMessage> {
             })
         })
         .collect()
+}
+
+pub(super) fn last_assistant_message_under(
+    home: &Path,
+    path: &Path,
+    session_id: &str,
+) -> Option<String> {
+    valid_transcript_under(home, path, session_id).then_some(())?;
+    last_assistant_message(path)
 }
 
 pub(super) fn last_assistant_message(path: &Path) -> Option<String> {
@@ -547,7 +566,7 @@ fn newest_assistant(lines: &str) -> (Option<String>, bool) {
             }
         } else if record.status == "DONE"
             && visible_role(&record) == Some(TranscriptRole::Assistant)
-            && let Some(text) = normalized(record.content.as_deref())
+            && let Some(text) = record.content.as_deref().and_then(non_empty_trimmed)
         {
             answer = Some(text);
         }
@@ -623,6 +642,31 @@ pub(super) fn latest_prompt_under(home: &Path, path: &Path, session_id: &str) ->
     fold(&lines).latest_prompt
 }
 
+fn read_prompt_tail_or_full(
+    home: &Path,
+    path: &Path,
+    session_id: &str,
+    whole_file_miss: PromptEvidence,
+    classify: impl Fn(&str, bool) -> Option<PromptEvidence>,
+) -> PromptEvidence {
+    if !valid_transcript_under(home, path, session_id) {
+        return PromptEvidence::Unread;
+    }
+    let Some(tail) = read_transcript_tail_with_status(path) else {
+        return PromptEvidence::Unread;
+    };
+    if let Some(evidence) = classify(&tail.text, tail.whole_file) {
+        return evidence;
+    }
+    if tail.whole_file {
+        return whole_file_miss;
+    }
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|lines| classify(&lines, true))
+        .unwrap_or(PromptEvidence::Unread)
+}
+
 /// The newest user row after the newest answer below `bound`, the `initialNumSteps` of an
 /// `invocationNum: 0` opener. A fresh prompt and a message drained at a turn's end sit just below
 /// the bound when the opener fires, while a continuation (a background command's or a subagent's
@@ -630,22 +674,16 @@ pub(super) fn latest_prompt_under(home: &Path, path: &Path, session_id: &str) ->
 /// Only rows below the bound count, and the whole file is read when the tail does not reach back
 /// over the interval, so a frame applied late reads what one applied on time does.
 fn prompt_opened_under(home: &Path, path: &Path, session_id: &str, bound: u64) -> PromptEvidence {
-    if bound == 0 || !valid_transcript_under(home, path, session_id) {
+    if bound == 0 {
         return PromptEvidence::Unread;
     }
-    let Some(tail) = read_transcript_tail_with_status(path) else {
-        return PromptEvidence::Unread;
-    };
-    if let Some(evidence) = prompt_opened_in(&tail.text, bound, tail.whole_file) {
-        return evidence;
-    }
-    if tail.whole_file {
-        return PromptEvidence::Unread;
-    }
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|lines| prompt_opened_in(&lines, bound, true))
-        .unwrap_or(PromptEvidence::Unread)
+    read_prompt_tail_or_full(
+        home,
+        path,
+        session_id,
+        PromptEvidence::Unread,
+        |lines, whole| prompt_opened_in(lines, bound, whole),
+    )
 }
 
 /// The opener's evidence when `lines` cover its interval, from the answer, checkpoint, or
@@ -668,7 +706,7 @@ fn prompt_opened_in(lines: &str, bound: u64, from_file_start: bool) -> Option<Pr
         if is_compact
             || matches!(
                 record.record_type.as_str(),
-                "PLANNER_RESPONSE" | "CHECKPOINT"
+                TYPE_PLANNER_RESPONSE | TYPE_CHECKPOINT
             )
         {
             interval_started = true;
@@ -699,22 +737,13 @@ fn prompt_opened_in(lines: &str, bound: u64, from_file_start: bool) -> Option<Pr
 /// `CHECKPOINT` closing a bare `/compact`, the read reports `QueuedBehindCompact` so the hook
 /// emits a `TurnStarted` edge instead of a state snapshot.
 fn taken_in_under(home: &Path, path: &Path, session_id: &str, from_step: u64) -> PromptEvidence {
-    if !valid_transcript_under(home, path, session_id) {
-        return PromptEvidence::Unread;
-    }
-    let Some(tail) = read_transcript_tail_with_status(path) else {
-        return PromptEvidence::Unread;
-    };
-    if let Some(evidence) = taken_in_in(&tail.text, from_step, tail.whole_file) {
-        return evidence;
-    }
-    if tail.whole_file {
-        return PromptEvidence::NoPrompt;
-    }
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|lines| taken_in_in(&lines, from_step, true))
-        .unwrap_or(PromptEvidence::Unread)
+    read_prompt_tail_or_full(
+        home,
+        path,
+        session_id,
+        PromptEvidence::NoPrompt,
+        |lines, whole| taken_in_in(lines, from_step, whole),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -739,7 +768,7 @@ fn taken_in_in(lines: &str, from_step: u64, from_file_start: bool) -> Option<Pro
         if record.step_index < from_step {
             if record.step_index + 1 == from_step {
                 checkpoint_before_bound =
-                    record.source == "SYSTEM" && record.record_type == "CHECKPOINT";
+                    record.source == SOURCE_SYSTEM && record.record_type == TYPE_CHECKPOINT;
             } else if is_turn_start(&record) {
                 before_checkpoint = if matches!(
                     user_row_prompt(record.content.as_deref()),
@@ -749,17 +778,17 @@ fn taken_in_in(lines: &str, from_step: u64, from_file_start: bool) -> Option<Pro
                 } else {
                     BeforeCheckpoint::Other
                 };
-            } else if !(matches!(record.source.as_str(), "SYSTEM" | "SYSTEM_SDK")
+            } else if !(matches!(record.source.as_str(), SOURCE_SYSTEM | "SYSTEM_SDK")
                 && record.record_type == "SYSTEM_MESSAGE")
             {
                 before_checkpoint = BeforeCheckpoint::Other;
             }
             continue;
         }
-        if record.record_type == "PLANNER_RESPONSE" {
+        if record.record_type == TYPE_PLANNER_RESPONSE {
             break;
         }
-        if record.source == "SYSTEM" && record.record_type == "CHECKPOINT" {
+        if record.source == SOURCE_SYSTEM && record.record_type == TYPE_CHECKPOINT {
             saw_checkpoint = true;
             break;
         }
@@ -899,8 +928,8 @@ fn spawned_subagents_in(
         .into_iter()
         .map(|pair| SpawnedSubagent {
             child_agent_id: AgentSessionId::from(pair.result.conversation_id.trim()),
-            agent_name: normalized(Some(&pair.spec.type_name)),
-            role: normalized(Some(&pair.spec.role)),
+            agent_name: non_empty_trimmed(&pair.spec.type_name),
+            role: non_empty_trimmed(&pair.spec.role),
             prompt: sanitize_user_prompt(Some(&pair.spec.prompt)),
             model: None,
             usage: Default::default(),
@@ -926,8 +955,8 @@ fn validated_subagents_in(
     let mut validated = Vec::new();
     for line in tail.text.lines().filter(|line| !line.trim().is_empty()) {
         let record = serde_json::from_str::<CorrelationRecord>(line).ok()?;
-        if record.source == "MODEL"
-            && record.record_type == "PLANNER_RESPONSE"
+        if record.source == SOURCE_MODEL
+            && record.record_type == TYPE_PLANNER_RESPONSE
             && record.status == "DONE"
         {
             for (offset, call) in record.tool_calls.into_iter().enumerate() {
@@ -945,7 +974,7 @@ fn validated_subagents_in(
             }
             continue;
         }
-        if record.source != "MODEL" {
+        if record.source != SOURCE_MODEL {
             continue;
         }
         let (body, finished) = match record.record_type.as_str() {
@@ -953,7 +982,7 @@ fn validated_subagents_in(
                 (record.status == "DONE").then_some(())?;
                 (record.content.as_deref()?, true)
             }
-            "GENERIC" => {
+            TYPE_GENERIC => {
                 if let Some(body) = record
                     .content
                     .as_deref()
@@ -1191,9 +1220,9 @@ pub(super) fn transcript_for_session_under(home: &Path, session_id: &str) -> Opt
 }
 
 fn transcript_path(home: &Path, session_id: &str, basename: &str) -> PathBuf {
-    home.join("brain")
+    home.join(BRAIN_DIR)
         .join(session_id)
-        .join(".system_generated/logs")
+        .join(LOGS_REL_PATH)
         .join(basename)
 }
 
@@ -1201,7 +1230,7 @@ pub(super) fn valid_transcript_under(home: &Path, path: &Path, session_id: &str)
     if !valid_conversation_id(session_id) || !regular_file(path) {
         return false;
     }
-    let brain = home.join("brain");
+    let brain = home.join(BRAIN_DIR);
     let session = brain.join(session_id);
     if !regular_dir(&brain) || !regular_dir(&session) {
         return false;
@@ -1216,12 +1245,9 @@ pub(super) fn valid_transcript_under(home: &Path, path: &Path, session_id: &str)
         return false;
     };
     canonical_session.parent() == Some(canonical_brain.as_path())
-        && TRANSCRIPT_BASENAMES.iter().any(|basename| {
-            canonical_path
-                == canonical_session
-                    .join(".system_generated/logs")
-                    .join(basename)
-        })
+        && TRANSCRIPT_BASENAMES
+            .iter()
+            .any(|basename| canonical_path == canonical_session.join(LOGS_REL_PATH).join(basename))
 }
 
 /// Background commands the validated transcript shows still running at the time of a parked
@@ -1328,43 +1354,29 @@ fn fold(lines: &str) -> FoldedSession {
         };
         folded.first_event_at.get_or_insert(at);
         folded.last_activity = Some(at);
+        folded.native_prompt_detail = None;
+        folded.waiting_since = None;
         if record.status == "ERROR" {
-            folded.status = AgentStatus::Failed;
-            folded.phase = TurnPhase::Idle;
-            folded.native_prompt_detail = None;
-            folded.waiting_since = None;
+            (folded.status, folded.phase) = (AgentStatus::Failed, TurnPhase::Idle);
             continue;
         }
         match role {
             TranscriptRole::Steering => continue,
             TranscriptRole::User => {
-                folded.native_prompt_detail = None;
-                folded.waiting_since = None;
-                folded.status = AgentStatus::Running;
-                folded.phase = TurnPhase::Reasoning;
+                (folded.status, folded.phase) = (AgentStatus::Running, TurnPhase::Reasoning);
                 folded.latest_prompt = user_prompt;
             }
             TranscriptRole::Assistant => {
                 if let Some(question) = native_question(&record) {
-                    folded.status = AgentStatus::Waiting;
-                    folded.phase = TurnPhase::Idle;
+                    (folded.status, folded.phase) = (AgentStatus::Waiting, TurnPhase::Idle);
                     folded.native_prompt_detail = Some(question);
                     folded.waiting_since = Some(at);
                 } else if !record.tool_calls.is_empty() {
-                    folded.status = AgentStatus::Running;
-                    folded.phase = TurnPhase::Reasoning;
-                    folded.native_prompt_detail = None;
-                    folded.waiting_since = None;
+                    (folded.status, folded.phase) = (AgentStatus::Running, TurnPhase::Reasoning);
                 } else if !background_tasks.is_empty() {
-                    folded.status = AgentStatus::Running;
-                    folded.phase = TurnPhase::Parked;
-                    folded.native_prompt_detail = None;
-                    folded.waiting_since = None;
+                    (folded.status, folded.phase) = (AgentStatus::Running, TurnPhase::Parked);
                 } else {
-                    folded.status = AgentStatus::Success;
-                    folded.phase = TurnPhase::Idle;
-                    folded.native_prompt_detail = None;
-                    folded.waiting_since = None;
+                    (folded.status, folded.phase) = (AgentStatus::Success, TurnPhase::Idle);
                 }
             }
         }
@@ -1375,7 +1387,7 @@ fn fold(lines: &str) -> FoldedSession {
 /// A `MODEL` / `GENERIC` row that moved a tool to the background (agy 1.5.14).
 /// The row keeps its `RUNNING` status after the task ends.
 fn background_task_started(record: &TranscriptRecord) -> Option<RunningTask> {
-    if (record.source.as_str(), record.record_type.as_str()) != ("MODEL", "GENERIC")
+    if (record.source.as_str(), record.record_type.as_str()) != (SOURCE_MODEL, TYPE_GENERIC)
         || record.status != "RUNNING"
     {
         return None;
@@ -1392,7 +1404,7 @@ fn background_task_started(record: &TranscriptRecord) -> Option<RunningTask> {
                 .split_once("\nTask logs are available at:")
                 .map_or(after_desc, |(desc, _)| desc)
         })
-        .and_then(|desc| normalized(Some(desc)));
+        .and_then(non_empty_trimmed);
     let started_at = record.created_at.parse::<Timestamp>().ok();
     Some(RunningTask {
         id,
@@ -1405,7 +1417,7 @@ fn background_task_started(record: &TranscriptRecord) -> Option<RunningTask> {
 /// row (agy 1.5.14). Anchoring to the header prevents a periodic still-running notice whose
 /// command text quotes a finish or restart phrase from matching.
 fn system_message_body(record: &TranscriptRecord) -> Option<&str> {
-    if (record.source.as_str(), record.record_type.as_str()) != ("SYSTEM", "SYSTEM_MESSAGE") {
+    if (record.source.as_str(), record.record_type.as_str()) != (SOURCE_SYSTEM, "SYSTEM_MESSAGE") {
         return None;
     }
     let (_, after_open) = record
@@ -1441,7 +1453,7 @@ fn is_turn_start(record: &TranscriptRecord) -> bool {
 fn visible_role(record: &TranscriptRecord) -> Option<TranscriptRole> {
     match (record.source.as_str(), record.record_type.as_str()) {
         ("USER_EXPLICIT", "USER_INPUT") => Some(TranscriptRole::User),
-        ("MODEL", "PLANNER_RESPONSE") => Some(TranscriptRole::Assistant),
+        (SOURCE_MODEL, TYPE_PLANNER_RESPONSE) => Some(TranscriptRole::Assistant),
         _ => None,
     }
 }
@@ -1627,13 +1639,6 @@ where
         .filter_map(|question| ToolQuestion::deserialize(question).ok())
         .filter(|question| !question.question.trim().is_empty())
         .collect())
-}
-
-fn normalized(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
 }
 
 fn regular_file(path: &Path) -> bool {

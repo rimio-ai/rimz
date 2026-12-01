@@ -3398,6 +3398,13 @@ fn an_antigravity_rest_report_finishes_a_parked_turn_and_completes_its_run() {
     let home = tempfile::tempdir().unwrap();
     let transcript = write_antigravity_transcript(home.path(), "parked-shell", "parked reply");
     let run = create_antigravity_child_run(&store, "parked-shell");
+    let env = std::collections::BTreeMap::from([
+        ("RIMZ_RUN_ID".to_owned(), run.run_id.to_string()),
+        (
+            "HOME".to_owned(),
+            home.path().to_string_lossy().into_owned(),
+        ),
+    ]);
 
     start_antigravity_turn(&store, "parked-shell");
     let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
@@ -3405,7 +3412,7 @@ fn an_antigravity_rest_report_finishes_a_parked_turn_and_completes_its_run() {
     stop["fullyIdle"] = serde_json::json!(false);
     stop["terminationReason"] = serde_json::json!("model_stop");
     stop["transcriptPath"] = serde_json::json!(transcript.display().to_string());
-    feed_antigravity(&store, adapter, "Stop", stop);
+    feed_antigravity_in(&store, adapter, "Stop", stop, &env, jiff::Timestamp::now());
     park_antigravity_with_shell(&store, "parked-shell", "task-1", "sleep 60");
     let before = antigravity_row(&store, "parked-shell");
     assert_eq!(
@@ -3417,13 +3424,6 @@ fn an_antigravity_rest_report_finishes_a_parked_turn_and_completes_its_run() {
         )
     );
 
-    let env = std::collections::BTreeMap::from([
-        ("RIMZ_RUN_ID".to_owned(), run.run_id.to_string()),
-        (
-            "HOME".to_owned(),
-            home.path().to_string_lossy().into_owned(),
-        ),
-    ]);
     let frames = feed_antigravity_statusline_at(
         &store,
         "parked-shell",

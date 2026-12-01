@@ -94,14 +94,7 @@ impl PostToolPayload {
     }
 
     pub(super) fn failed(&self) -> bool {
-        match self.error.as_ref() {
-            None | Some(Value::Null) => false,
-            Some(Value::String(value)) => !value.trim().is_empty(),
-            Some(Value::Bool(false)) => false,
-            Some(Value::Array(values)) => !values.is_empty(),
-            Some(Value::Object(values)) => !values.is_empty(),
-            Some(_) => true,
-        }
+        value_is_error(self.error.as_ref())
     }
 
     /// The background task id this tool completion ended, if any: `run_command` finishes its
@@ -185,9 +178,7 @@ impl StopPayload {
             .any(|failed| failed.eq_ignore_ascii_case(reason))
             || value_is_error(self.error.as_ref())
     }
-}
 
-impl StopPayload {
     /// The spent quota a failed stop names: a string `error` holding one of
     /// `QUOTA_STATUSES` whole, as agy 1.5.17 sends for a spent quota. The label is
     /// the provider's sentence once, without the transport prefix or its `Resets in` clause,
@@ -267,18 +258,6 @@ fn value_is_error(value: Option<&Value>) -> bool {
     }
 }
 
-pub(super) fn parse_invocation(payload: &Value) -> Option<InvocationPayload> {
-    Deserialize::deserialize(payload).ok()
-}
-
-pub(super) fn parse_common(payload: &Value) -> Option<CommonPayload> {
-    Deserialize::deserialize(payload).ok()
-}
-
-pub(super) fn parse_post_tool(payload: &Value) -> Option<PostToolPayload> {
-    Deserialize::deserialize(payload).ok()
-}
-
-pub(super) fn parse_stop(payload: &Value) -> Option<StopPayload> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(payload: &Value) -> Option<T> {
     Deserialize::deserialize(payload).ok()
 }

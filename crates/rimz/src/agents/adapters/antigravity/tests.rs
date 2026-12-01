@@ -232,6 +232,10 @@ fn bare_compact_hooks_bracket_a_manual_compaction() {
         .join("\n"),
     );
     let common = with(&hook_payload(), [("transcriptPath", json!(transcript))]);
+    let login_env = BTreeMap::from([(
+        session::HOME_ENV.to_owned(),
+        dir.path().display().to_string(),
+    )]);
     let closed = |failed| LifecycleSignal::CompactionEnded {
         auto: Some(false),
         failed,
@@ -317,7 +321,9 @@ fn bare_compact_hooks_bracket_a_manual_compaction() {
                 Some("noted."),
             ),
         ] {
-            let decoded = hook_output(&AntigravityAdapter, "Stop", &stop);
+            let decoded = AntigravityAdapter
+                .decode_hook("Stop", &stop, &login_env)
+                .unwrap();
             assert_eq!(
                 decoded.lifecycle().map(|observation| &observation.signal),
                 Some(&expected),
@@ -327,18 +333,64 @@ fn bare_compact_hooks_bracket_a_manual_compaction() {
             assert_eq!(decoded.json_reply().cloned(), Some(json!({"decision": ""})));
         }
     }
-    let ended = hook_output(
-        &AntigravityAdapter,
-        "Stop",
-        &with(
-            &common,
-            [
-                ("terminationReason", json!("NO_TOOL_CALL")),
-                ("fullyIdle", json!(true)),
-            ],
-        ),
+    let clean_stop = with(
+        &common,
+        [
+            ("terminationReason", json!("NO_TOOL_CALL")),
+            ("fullyIdle", json!(true)),
+        ],
     );
+    let ended = AntigravityAdapter
+        .decode_hook("Stop", &clean_stop, &login_env)
+        .unwrap();
     assert_eq!(ended.final_message(), Some("noted."));
+
+    // Unvalidated Stop transcript paths yield no final message.
+    let other_home = tempfile::tempdir().unwrap();
+    let other_env = BTreeMap::from([(
+        session::HOME_ENV.to_owned(),
+        other_home.path().display().to_string(),
+    )]);
+    let other_session = "22222222-2222-4222-8222-222222222222";
+    let other_transcript = write_transcript_named(
+        dir.path(),
+        other_session,
+        "transcript_full.jsonl",
+        &record(1, "MODEL", "PLANNER_RESPONSE", "DONE", AT_10, "secret.").to_string(),
+    );
+    let symlink_session = "33333333-3333-4333-8333-333333333333";
+    let symlink_path = dir
+        .path()
+        .join("brain")
+        .join(symlink_session)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(symlink_path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&transcript, &symlink_path).unwrap();
+    for (label, payload, env) in [
+        ("empty env", clean_stop.clone(), BTreeMap::new()),
+        ("wrong home", clean_stop.clone(), other_env),
+        (
+            "wrong conversation id",
+            with(&clean_stop, [("transcriptPath", json!(other_transcript))]),
+            login_env.clone(),
+        ),
+        (
+            "symlinked transcript",
+            with(
+                &clean_stop,
+                [
+                    ("conversationId", json!(symlink_session)),
+                    ("transcriptPath", json!(symlink_path)),
+                ],
+            ),
+            login_env,
+        ),
+    ] {
+        let output = AntigravityAdapter
+            .decode_hook("Stop", &payload, &env)
+            .unwrap();
+        assert_eq!(output.final_message(), None, "{label}");
+    }
 }
 
 #[test]
@@ -1440,31 +1492,44 @@ fn a_complete_plugin_beside_a_surviving_global_handler_is_not_installed() {
 
 #[test]
 fn a_user_rimz_hook_in_the_global_file_stays_untouched() {
-    let home = AgyHome::new();
-    std::fs::write(
-        &home.paths.hooks,
-        r#"{"rimz":{"Stop":[{"type":"command","command":"user-command"}]}}"#,
-    )
-    .unwrap();
-    let before = std::fs::read(&home.paths.hooks).unwrap();
-    let managed = home.integration();
-    assert!(
-        managed
-            .outdated_files(&env(), Default::default())
-            .is_empty()
-    );
-    let preview = managed.preview(&env(), Default::default()).unwrap();
-    assert!(
-        preview
-            .files
-            .iter()
-            .all(|file| file.path != home.paths.hooks)
-    );
-    managed.install(&env(), Default::default()).unwrap();
-    assert_eq!(std::fs::read(&home.paths.hooks).unwrap(), before);
-    assert!(managed.installed(&env()));
-    managed.uninstall(&env()).unwrap();
-    assert_eq!(std::fs::read(&home.paths.hooks).unwrap(), before);
+    for (label, contents) in [
+        (
+            "user rimz hook",
+            r#"{"rimz":{"Stop":[{"type":"command","command":"user-command"}]}}"#,
+        ),
+        (
+            "marker outside handler position",
+            r#"{"notes":{"command":"rimz hooks feed --source antigravity"},"user":{"Stop":[{"type":"command","command":"user-command","meta":{"command":"rimz hooks feed --source antigravity"}}]}}"#,
+        ),
+    ] {
+        let home = AgyHome::new();
+        std::fs::write(&home.paths.hooks, contents).unwrap();
+        let before = std::fs::read(&home.paths.hooks).unwrap();
+        let managed = home.integration();
+        assert!(!managed.managed_artifacts_present(&env()), "{label}");
+        assert!(
+            managed
+                .outdated_files(&env(), Default::default())
+                .is_empty(),
+            "{label}"
+        );
+        let report = managed.uninstall(&env()).unwrap();
+        assert!(report.removed_events.is_empty(), "{label}: {report:?}");
+        assert_eq!(std::fs::read(&home.paths.hooks).unwrap(), before, "{label}");
+        let preview = managed.preview(&env(), Default::default()).unwrap();
+        assert!(
+            preview
+                .files
+                .iter()
+                .all(|file| file.path != home.paths.hooks),
+            "{label}"
+        );
+        managed.install(&env(), Default::default()).unwrap();
+        assert_eq!(std::fs::read(&home.paths.hooks).unwrap(), before, "{label}");
+        assert!(managed.installed(&env()), "{label}");
+        managed.uninstall(&env()).unwrap();
+        assert_eq!(std::fs::read(&home.paths.hooks).unwrap(), before, "{label}");
+    }
 }
 
 #[test]
@@ -2132,6 +2197,58 @@ fn statusline_projects_model_account_and_context_usage() {
             .settle
             .is_none()
     );
+
+    // Mistyped or null optional fields drop only themselves instead of the whole sample.
+    let partial = AntigravityAdapter
+        .observe_context(
+            "antigravity",
+            &json!({
+                "conversation_id": SESSION_ID,
+                "version": 123,
+                "model": {"id": 99, "display_name": "Gemini 3.5 Flash (Medium)", "effort": false},
+                "plan_tier": ["ultra"],
+                "email": "user@example.com",
+                "tool_confirmation_pending": "true",
+                "task_count": "0",
+                "agent_state": "idle",
+                "context_window": {
+                    "context_window_size": "big",
+                    "used_percentage": 25,
+                    "remaining_percentage": false,
+                    "current_usage": {"input_tokens": "bad", "output_tokens": 40}
+                }
+            }),
+        )
+        .unwrap();
+    assert!(!partial.provider_at_rest);
+    assert!(partial.context.settle.is_none());
+    assert_eq!(partial.context.agent_version, None);
+    assert_eq!(partial.context.model_id, None);
+    assert_eq!(partial.context.model_display_name.as_deref(), Some(FLASH));
+    assert_eq!(partial.context.effort.as_deref(), Some("medium"));
+    let account = partial.context.account.unwrap();
+    assert_eq!(
+        (account.plan, account.account_id.as_deref()),
+        (None, Some("user@example.com"))
+    );
+    let tokens = partial.context.tokens.unwrap();
+    assert_eq!(
+        (
+            tokens.context_window_size,
+            tokens.used_percentage,
+            tokens.remaining_percentage,
+            tokens.current_usage.as_ref().and_then(|u| u.input_tokens),
+            tokens.current_usage.as_ref().and_then(|u| u.output_tokens),
+        ),
+        (None, Some(25), None, None, Some(40))
+    );
+    let null_nested = AntigravityAdapter
+        .observe_context(
+            "antigravity",
+            &json!({"conversation_id": SESSION_ID, "model": null, "context_window": "bad", "version": "1.5.14"}),
+        )
+        .unwrap();
+    assert_eq!(null_nested.context.agent_version.as_deref(), Some("1.5.14"));
 }
 #[test]
 fn statusline_splits_reasoning_qualifiers_off_model_id_and_display_name() {
@@ -2293,6 +2410,26 @@ fn statusline_reports_rest_only_when_idle_with_no_background_work() {
         ("working", json!({"agent_state": "working"}), false),
         ("an unknown state", json!({"agent_state": "resting"}), false),
         ("no state", json!({}), false),
+        (
+            "null task_count and confirmation",
+            json!({"agent_state": "idle", "task_count": null, "tool_confirmation_pending": null}),
+            true,
+        ),
+        (
+            "mistyped task_count",
+            json!({"agent_state": "idle", "task_count": "0"}),
+            false,
+        ),
+        (
+            "mistyped confirmation",
+            json!({"agent_state": "idle", "tool_confirmation_pending": "false"}),
+            false,
+        ),
+        (
+            "mistyped non-rest fields",
+            json!({"agent_state": "idle", "model": null, "context_window": 7, "version": []}),
+            true,
+        ),
         (
             "a pending confirmation",
             json!({"agent_state": "idle", "tool_confirmation_pending": true}),
@@ -2471,6 +2608,18 @@ fn statusline_reports_rest_scope_without_reading_transcript() {
             "pending confirmation",
             json!({"agent_state": "idle", "tool_confirmation_pending": true}),
         ),
+        (
+            "mistyped task_count",
+            json!({"agent_state": "idle", "task_count": "0"}),
+        ),
+        (
+            "mistyped confirmation",
+            json!({"agent_state": "idle", "tool_confirmation_pending": "true"}),
+        ),
+        (
+            "mistyped model beside idle",
+            json!({"agent_state": "idle", "model": null, "context_window": "bad", "workspacePaths": 42}),
+        ),
     ];
     let observed: Vec<_> = cases
         .into_iter()
@@ -2486,6 +2635,11 @@ fn statusline_reports_rest_scope_without_reading_transcript() {
                     &BTreeMap::new(),
                 )
                 .unwrap();
+            assert_eq!(
+                decoded.context_agent_id().map(AgentSessionId::as_str),
+                Some(SESSION_ID),
+                "{label}"
+            );
             (label, context.provider_at_rest, decoded.provider_rest())
         })
         .collect();
@@ -2521,6 +2675,13 @@ fn statusline_reports_rest_scope_without_reading_transcript() {
             ("background task present", false, None),
             ("working", false, None),
             ("pending confirmation", false, None),
+            ("mistyped task_count", false, None),
+            ("mistyped confirmation", false, None),
+            (
+                "mistyped model beside idle",
+                true,
+                Some(ProviderRest::Complete)
+            ),
         ]
     );
 
@@ -2600,14 +2761,22 @@ fn statusline_reports_rest_scope_without_reading_transcript() {
     );
 }
 
-fn statusline_fixture(source: &str) -> statusline::StatuslinePayload {
-    serde_json::from_str(source).unwrap()
+fn statusline_context(
+    source: &str,
+    observed_at: Timestamp,
+) -> crate::agents::context::AgentContext {
+    let value: Value = serde_json::from_str(source).unwrap();
+    statusline::StatuslinePayload::from_value(&value)
+        .unwrap()
+        .into_context("antigravity", observed_at)
 }
 #[test]
 fn statusline_quota_yields_only_the_gemini_windows() {
     let observed_at: Timestamp = "2026-11-19T19:42:27Z".parse().unwrap();
-    let context = statusline_fixture(include_str!("tests/fixtures/statusline_full.json"))
-        .into_context("antigravity", observed_at);
+    let context = statusline_context(
+        include_str!("tests/fixtures/statusline_full.json"),
+        observed_at,
+    );
     let windows: Vec<_> = context
         .rate_limits
         .expect("the gemini buckets are a reading")
@@ -2652,26 +2821,27 @@ fn statusline_quota_yields_only_the_gemini_windows() {
         (Some("Google AI Ultra"), Some("user@example.com"))
     );
 
-    let initializing =
-        statusline_fixture(include_str!("tests/fixtures/statusline_initializing.json"))
-            .into_context("antigravity", observed_at);
+    let initializing = statusline_context(
+        include_str!("tests/fixtures/statusline_initializing.json"),
+        observed_at,
+    );
     assert!(initializing.rate_limits.is_none(), "no quota is no reading");
     assert_eq!(initializing.account.unwrap().plan, None);
 
-    let only_third_party = statusline_fixture(
+    let only_third_party = statusline_context(
         r#"{"quota":{"3p-5h":{"remaining_fraction":0,"reset_time":"2026-11-20T00:42:16Z"},"3p-weekly":{"remaining_fraction":"bad"}}}"#,
-    )
-    .into_context("antigravity", observed_at);
+        observed_at,
+    );
     assert!(only_third_party.rate_limits.is_none());
 }
 
 #[test]
 fn a_statusline_quota_that_is_no_map_keeps_the_rest_of_the_reading() {
     let observed_at: Timestamp = "2026-11-19T19:42:27Z".parse().unwrap();
-    let context = statusline_fixture(
+    let context = statusline_context(
         r#"{"quota":"unavailable","plan_tier":"Google AI Ultra","model":{"id":"gemini-4"}}"#,
-    )
-    .into_context("antigravity", observed_at);
+        observed_at,
+    );
     assert!(context.rate_limits.is_none());
     assert_eq!(context.model_id.as_deref(), Some("gemini-4"));
     assert_eq!(
@@ -2683,13 +2853,13 @@ fn a_statusline_quota_that_is_no_map_keeps_the_rest_of_the_reading() {
 #[test]
 fn an_expired_gemini_bucket_drops_only_its_own_window() {
     let observed_at: Timestamp = "2026-11-19T19:42:27Z".parse().unwrap();
-    let context = statusline_fixture(
+    let context = statusline_context(
         r#"{"quota":{
             "gemini-5h":{"remaining_fraction":0,"reset_time":"2026-11-19T19:42:00Z"},
             "gemini-weekly":{"remaining_fraction":0.5,"reset_time":"2026-11-26T08:37:04Z"}
         }}"#,
-    )
-    .into_context("antigravity", observed_at);
+        observed_at,
+    );
     let windows: Vec<_> = context
         .rate_limits
         .expect("the weekly bucket is a reading")
@@ -3895,12 +4065,10 @@ fn a_pending_tool_call_reads_running_and_its_native_prompt_reads_waiting() {
     (agent.status, agent.phase) = (local.status, local.phase);
     let now = AT_12.parse().unwrap();
     assert_eq!(agent.effective_status(now), AgentStatus::Running);
-    agent.context = Some(
-        statusline_fixture(
-            &json!({"conversation_id": SESSION_ID, "tool_confirmation_pending": true}).to_string(),
-        )
-        .into_context("antigravity", AT_11.parse().unwrap()),
-    );
+    agent.context = Some(statusline_context(
+        &json!({"conversation_id": SESSION_ID, "tool_confirmation_pending": true}).to_string(),
+        AT_11.parse().unwrap(),
+    ));
     assert_eq!(
         agent.effective_status(now),
         AgentStatus::Waiting,
@@ -7932,6 +8100,8 @@ mod usage_probe {
         // agy 1.5.14 under GEMINI_API_KEY with modelProvider "gemini", verbatim.
         let api_key = r#"{"conversation_id":"","status":"ERROR","response":"","error":"/usage failed: not available with a Gemini API key; see https://aistudio.google.com/usage for the key's usage","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}"#;
         let signed_out = r#"{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}"#;
+        let expired = r#"{"status":"ERROR","error":"Authentication expired. Please log back in."}"#;
+        let ambiguous_auth = r#"{"status":"ERROR","error":"authentication required"}"#;
         let api_key_account = format!(
             "{:?}",
             AccountProbe::Found(AgentAccount {
@@ -7997,7 +8167,35 @@ mod usage_probe {
                 Some(1),
                 signed_out.to_owned(),
                 format!("{:?}", AccountProbe::LoggedOut),
+                no_credentials.clone(),
+            ),
+            (
+                "expired sign-in on 1.3.3",
+                Some(1),
+                expired.to_owned(),
+                format!("{:?}", AccountProbe::LoggedOut),
                 no_credentials,
+            ),
+            (
+                "ambiguous authentication error",
+                Some(1),
+                ambiguous_auth.to_owned(),
+                unavailable(AccountProbeError::SourceUnavailable),
+                failed.clone(),
+            ),
+            (
+                "signed out text at exit 0",
+                Some(0),
+                signed_out.to_owned(),
+                unavailable(AccountProbeError::SourceUnavailable),
+                failed.clone(),
+            ),
+            (
+                "signed out text at exit 2",
+                Some(2),
+                signed_out.to_owned(),
+                unavailable(AccountProbeError::SourceUnavailable),
+                failed.clone(),
             ),
             (
                 "another error at exit 2",
@@ -8108,6 +8306,18 @@ mod usage_probe {
         );
         std::fs::write(&token, r#"{"id_token_email":""}"#).unwrap();
         assert_eq!(found(read.account(Some(dir.path()))), (None, None));
+        let real_token = dir.path().join("outside-token");
+        std::fs::write(&real_token, r#"{"id_token_email":"sym@example.com"}"#).unwrap();
+        std::fs::remove_file(&token).unwrap();
+        std::os::unix::fs::symlink(&real_token, &token).unwrap();
+        assert_eq!(
+            found(read.account(Some(dir.path()))),
+            (
+                Some("sym@example.com".to_owned()),
+                crate::agents::account::file_mtime_ms(&token)
+            ),
+            "default unmounted login follows a symlinked dotfile token"
+        );
         assert!(matches!(
             Read::LoggedOut.account(Some(dir.path())),
             AccountProbe::LoggedOut
@@ -8252,28 +8462,118 @@ mod usage_probe {
         let reads = Default::default();
         let start = Instant::now();
         let home = Some(PathBuf::from("/home/a/.gemini/antigravity-cli"));
-        let mut runs = 0;
-        let mut read = |key: &Option<PathBuf>, at: Duration, answer: Read| {
-            usage::read_with(&reads, key.clone(), start + at, || {
-                runs += 1;
+        let runs = std::cell::Cell::new(0);
+        let read = |key: &Option<PathBuf>, state: u8, at: Duration, answer: Read| {
+            usage::read_with(&reads, key.clone(), state, start + at, || {
+                runs.set(runs.get() + 1);
                 answer
             })
         };
         let failed = Read::Failed(AccountProbeError::TimedOut);
-        assert_eq!(read(&home, Duration::ZERO, failed.clone()), failed);
+        assert_eq!(read(&home, 0, Duration::ZERO, failed.clone()), failed);
         assert_eq!(
-            read(&home, Duration::from_secs(59), Read::LoggedOut),
+            read(&home, 0, Duration::from_secs(59), Read::LoggedOut),
             failed
         );
         assert_eq!(
-            read(&None, Duration::from_secs(59), Read::LoggedOut),
+            read(&None, 0, Duration::from_secs(59), Read::LoggedOut),
             Read::LoggedOut
         );
         assert_eq!(
-            read(&home, Duration::from_secs(61), Read::LoggedOut),
+            read(&home, 0, Duration::from_secs(61), Read::LoggedOut),
             Read::LoggedOut
         );
-        assert_eq!(runs, 3, "a second home and an expired read each spawn once");
+        assert_eq!(
+            runs.get(),
+            3,
+            "a second home and an expired read each spawn once"
+        );
+
+        // Changing credential state replaces the cached entry, so returning to an earlier state
+        // within 60 s probes fresh rather than reusing the superseded reading.
+        let revisit = Some(PathBuf::from("/home/revisit/.gemini/antigravity-cli"));
+        assert_eq!(
+            read(&revisit, 0, Duration::from_secs(70), failed),
+            Read::Failed(AccountProbeError::TimedOut)
+        );
+        assert_eq!(
+            read(&revisit, 1, Duration::from_secs(75), Read::ApiKey),
+            Read::ApiKey
+        );
+        assert_eq!(
+            read(&revisit, 0, Duration::from_secs(80), Read::LoggedOut),
+            Read::LoggedOut
+        );
+        assert_eq!(runs.get(), 6);
+    }
+    #[test]
+    fn read_with_releases_the_lock_while_a_probe_runs() {
+        let reads = std::sync::Arc::new(Default::default());
+        let now = Instant::now();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let slow_reads = std::sync::Arc::clone(&reads);
+        let slow = std::thread::spawn(move || {
+            usage::read_with(&slow_reads, Some(PathBuf::from("/slow")), (), now, || {
+                entered_tx.send(()).unwrap();
+                let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                Read::LoggedOut
+            })
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("slow probe entered run");
+        let (fast_tx, fast_rx) = std::sync::mpsc::channel();
+        let fast_reads = std::sync::Arc::clone(&reads);
+        let fast = std::thread::spawn(move || {
+            let answer =
+                usage::read_with(&fast_reads, Some(PathBuf::from("/fast")), (), now, || {
+                    Read::ApiKey
+                });
+            let _ = fast_tx.send(answer);
+        });
+        let fast_result = fast_rx.recv_timeout(Duration::from_secs(1));
+        let _ = release_tx.send(());
+        assert_eq!(slow.join().unwrap(), Read::LoggedOut);
+        fast.join().unwrap();
+        assert_eq!(
+            fast_result.expect("unrelated key must not block behind a running probe"),
+            Read::ApiKey
+        );
+
+        // A slower earlier caller finishing after a newer caller on the same key must not
+        // overwrite the newer cached verdict.
+        let same_key = Some(PathBuf::from("/same"));
+        let (old_entered_tx, old_entered_rx) = std::sync::mpsc::channel();
+        let (old_release_tx, old_release_rx) = std::sync::mpsc::channel();
+        let old_reads = std::sync::Arc::clone(&reads);
+        let old_key = same_key.clone();
+        let older = std::thread::spawn(move || {
+            usage::read_with(&old_reads, old_key, (), now, || {
+                old_entered_tx.send(()).unwrap();
+                let _ = old_release_rx.recv_timeout(Duration::from_secs(2));
+                Read::Failed(AccountProbeError::TimedOut)
+            })
+        });
+        old_entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("older probe entered run");
+        let newer = now + Duration::from_secs(1);
+        assert_eq!(
+            usage::read_with(&reads, same_key.clone(), (), newer, || Read::LoggedOut),
+            Read::LoggedOut
+        );
+        let _ = old_release_tx.send(());
+        assert_eq!(
+            older.join().unwrap(),
+            Read::Failed(AccountProbeError::TimedOut)
+        );
+        assert_eq!(
+            usage::read_with(&reads, same_key, (), newer + Duration::from_secs(1), || {
+                panic!("cached newer verdict must serve without re-running")
+            }),
+            Read::LoggedOut
+        );
     }
     #[test]
     fn only_gemini_buckets_count_and_third_party_ones_cannot_fail_the_read() {
@@ -8483,9 +8783,19 @@ fn an_empty_credential_file_is_not_a_credential_and_shared_probe_reads_own_login
     std::fs::create_dir_all(&account_dir).unwrap();
     std::fs::create_dir_all(&other_dir).unwrap();
 
-    // Empty token file never counts as a credential (standalone or shared).
+    // Empty or symlinked token files never count as credentials (standalone or shared).
     std::fs::write(account_dir.join("antigravity-oauth-token"), "").unwrap();
     assert!(!usage::holds_credential(&account_dir));
+    let sym_dir = dir.path().join("accounts/sym");
+    std::fs::create_dir_all(&sym_dir).unwrap();
+    let outside_token = dir.path().join("outside-oauth-token");
+    std::fs::write(&outside_token, r#"{"id_token_email":"sym@example.com"}"#).unwrap();
+    std::os::unix::fs::symlink(&outside_token, sym_dir.join("antigravity-oauth-token")).unwrap();
+    assert!(!usage::holds_credential(&sym_dir));
+    assert_eq!(
+        usage::own_login(usage::Read::Usage(usage::Quota::Absent), &sym_dir),
+        usage::Read::ForeignLogin
+    );
     assert_eq!(
         usage::own_login(usage::Read::Usage(usage::Quota::Absent), &account_dir),
         usage::Read::ForeignLogin
@@ -8664,7 +8974,7 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
               printf '%s\\n' '{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[]}}}'\n\
               exit 0\n\
             fi\n\
-            printf '%s\\n' '{\"status\":\"ERROR\",\"error\":\"authentication required\"}'\n\
+            printf '%s\\n' '{\"status\":\"ERROR\",\"error\":\"authentication failed or timed out\"}'\n\
             exit 1\n";
         std::fs::write(&fake_agy, body).unwrap();
         std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -8852,7 +9162,8 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
     assert!(!absent_account_2.exists());
     assert!(!default_token.exists());
 
-    // 5. Symlinked default token destination => probe fails cleanly and foreign_login refuses.
+    // 5. Symlinked default token destination => probe fails cleanly and foreign_login refuses;
+    //    removing and restoring that target symlink invalidates the 60 s cache on the same account.
     let sym_target = dir.path().join("elsewhere-token");
     std::fs::write(&sym_target, "{}").unwrap();
     let _ = std::fs::remove_file(&default_token);
@@ -8866,6 +9177,76 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
         crate::agents::account::AccountProbe::Unavailable(_)
     ));
     assert!(AntigravityAdapter.foreign_login(&sym_env).is_some());
+    std::fs::remove_file(&default_token).unwrap();
+    assert_eq!(AntigravityAdapter.foreign_login(&sym_env), None);
+    assert!(matches!(
+        AntigravityAdapter.probe_account(&sym_env),
+        crate::agents::account::AccountProbe::LoggedOut
+    ));
+    symlink(&sym_target, &default_token).unwrap();
+    assert!(matches!(
+        AntigravityAdapter.probe_account(&sym_env),
+        crate::agents::account::AccountProbe::Unavailable(_)
+    ));
+    assert!(AntigravityAdapter.foreign_login(&sym_env).is_some());
+    std::fs::remove_file(&default_token).unwrap();
+
+    // 6. Token creation, modification, and removal invalidate the 60 s cache, while an empty
+    //    0600 placeholder shares the missing-token key for a single-spawn cache hit.
+    let cache_home = dir.path().join("cache-home");
+    let cache_dir = cache_home.join(".gemini/antigravity-cli");
+    let cache_token = cache_dir.join("antigravity-oauth-token");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let cache_env = BTreeMap::from([("HOME".to_owned(), cache_home.display().to_string())]);
+    let spawns = crate::proc::testkit::spawn_count();
+    assert!(matches!(
+        AntigravityAdapter.probe_account(&cache_env),
+        crate::agents::account::AccountProbe::LoggedOut
+    ));
+    assert_eq!(crate::proc::testkit::spawn_count(), spawns + 1);
+    std::fs::write(&cache_token, "").unwrap();
+    assert!(matches!(
+        AntigravityAdapter.probe_account_usage(&cache_env),
+        crate::agents::AccountUsageProbe::NoCredentials(_)
+    ));
+    assert_eq!(
+        crate::proc::testkit::spawn_count(),
+        spawns + 1,
+        "empty placeholder shares the absent-token cache entry"
+    );
+    std::fs::write(&cache_token, r#"{"id_token_email":"first@example.com"}"#).unwrap();
+    let crate::agents::account::AccountProbe::Found(first) =
+        AntigravityAdapter.probe_account(&cache_env)
+    else {
+        panic!("token creation must invalidate cached LoggedOut within 60 s");
+    };
+    assert_eq!(first.account_id.as_deref(), Some("first@example.com"));
+    assert_eq!(crate::proc::testkit::spawn_count(), spawns + 2);
+    std::fs::write(
+        &cache_token,
+        r#"{"id_token_email":"second-longer@example.com"}"#,
+    )
+    .unwrap();
+    let crate::agents::account::AccountProbe::Found(second) =
+        AntigravityAdapter.probe_account(&cache_env)
+    else {
+        panic!("token modification must invalidate cached read within 60 s");
+    };
+    assert_eq!(
+        second.account_id.as_deref(),
+        Some("second-longer@example.com")
+    );
+    assert_eq!(crate::proc::testkit::spawn_count(), spawns + 3);
+    std::fs::remove_file(&cache_token).unwrap();
+    assert!(matches!(
+        AntigravityAdapter.probe_account(&cache_env),
+        crate::agents::account::AccountProbe::LoggedOut
+    ));
+    assert_eq!(
+        crate::proc::testkit::spawn_count(),
+        spawns + 4,
+        "removing token back to absent state must probe fresh rather than reuse old empty entry"
+    );
 }
 
 #[test]

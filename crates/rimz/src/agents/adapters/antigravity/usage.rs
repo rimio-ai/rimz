@@ -4,7 +4,7 @@
 //! turn. A logged-out agy waits 60 s for a sign-in and opens a browser unless its
 //! environment carries an SSH session variable and its stdin answers the code
 //! prompt, so every run carries both and a deadline that kills its process group.
-//! A read is reused for 60 s per credential home, whichever probe asked.
+//! A read is reused for 60 s while its home, mount, and token inputs match.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -34,10 +34,34 @@ pub(super) const SSH_SESSION_VALUE: &str = "127.0.0.1 0 127.0.0.1 0";
 const CREDENTIAL_FILE: &str = "antigravity-oauth-token";
 const FIVE_HOURS_MINS: u32 = 300;
 const WEEK_MINS: u32 = 7 * 24 * 60;
+/// `/usage` error sentences that prove the login is signed out (captured on agy 1.5.12/1.5.14;
+/// 1.3.3 reference).
+const SIGNED_OUT_ERRORS: [&str; 2] = [
+    "authentication failed or timed out",
+    "authentication expired. please log back in.",
+];
 
-type Reads = Mutex<BTreeMap<Option<PathBuf>, (Instant, Read)>>;
+type Reads<K, S = ()> = Mutex<BTreeMap<K, (Instant, S, Read)>>;
+type ReadKey = (Option<PathBuf>, Option<String>);
 
-static READS: Reads = Mutex::new(BTreeMap::new());
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenStamp {
+    Empty,
+    Present(u64, Option<SystemTime>),
+    Invalid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MountState {
+    Default,
+    Directory(bool),
+    /// Account dir exists plus default target token (`Ok(true)` non-empty, `Ok(false)` absent or
+    /// empty placeholder, `Err(())` symlink or non-regular).
+    Shared(bool, Result<bool, ()>),
+}
+
+type ReadState = (MountState, TokenStamp);
+static READS: Reads<ReadKey, ReadState> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Read {
@@ -107,37 +131,75 @@ impl Read {
 /// The read for `provider_home`, run with the login's `HOME` when it has one, inside a mount of
 /// the account's login files (shared) or whole directory (standalone) for a named login. While
 /// account-usage fetches are offline, agy is never started.
-pub(super) fn read(
-    provider_home: Option<PathBuf>,
-    login_env: &std::collections::BTreeMap<String, String>,
-) -> Read {
+pub(super) fn read(provider_home: Option<PathBuf>, login_env: &BTreeMap<String, String>) -> Read {
     if crate::agents::credits::oauth_usage_offline() {
         return Read::Failed(AccountProbeError::SourceUnavailable);
     }
     let login_home = login_env.get("HOME").map(String::as_str);
     let binary = crate::agents::locate_binary(&super::ANTIGRAVITY_DESCRIPTOR);
-    let Some(mount) = super::session::account_mount(login_env) else {
-        return read_with(&READS, provider_home, Instant::now(), || {
-            run(binary, login_home, DEADLINE)
-        });
+    let mount = super::session::account_mount(login_env);
+    let mount_state = match &mount {
+        None => MountState::Default,
+        Some(super::session::AccountMount::Directory { source, .. }) => {
+            MountState::Directory(source.is_dir())
+        }
+        Some(super::session::AccountMount::LoginFiles { account, target }) => MountState::Shared(
+            account.is_dir(),
+            token_file_len(&target.join(CREDENTIAL_FILE))
+                .map(|len| len.unwrap_or(0) > 0)
+                .map_err(drop),
+        ),
     };
-    read_with(&READS, provider_home, Instant::now(), || {
-        let Some(binary) = binary else {
-            return Read::Failed(AccountProbeError::SpawnFailed);
-        };
-        let command = match &mount {
-            super::session::AccountMount::Directory { source, target } => {
-                mounted_command(source, target, binary, login_home)
+    let token = match &mount {
+        Some(mount) => token_stamp(mount.account(), false),
+        None => provider_home
+            .as_deref()
+            .map_or(TokenStamp::Empty, |home| token_stamp(home, true)),
+    };
+    let key = (provider_home, login_home.map(ToOwned::to_owned));
+    read_with(
+        &READS,
+        key,
+        (mount_state, token),
+        Instant::now(),
+        || match mount {
+            None => run(binary, login_home, DEADLINE),
+            Some(mount) => {
+                let Some(binary) = binary else {
+                    return Read::Failed(AccountProbeError::SpawnFailed);
+                };
+                let command = match &mount {
+                    super::session::AccountMount::Directory { source, target } => {
+                        mounted_command(source, target, binary, login_home)
+                    }
+                    super::session::AccountMount::LoginFiles { account, target } => {
+                        match prepare_login_probe_command(account, target, binary, login_home) {
+                            Ok(prepared) => prepared,
+                            Err(cause) => return Read::Failed(cause),
+                        }
+                    }
+                };
+                own_login(run_command(command, DEADLINE), mount.account())
             }
-            super::session::AccountMount::LoginFiles { account, target } => {
-                match prepare_login_probe_command(account, target, binary, login_home) {
-                    Ok(prepared) => prepared,
-                    Err(cause) => return Read::Failed(cause),
-                }
-            }
-        };
-        own_login(run_command(command, DEADLINE), mount.account())
-    })
+        },
+    )
+}
+
+fn token_stamp(home: &Path, follow_symlinks: bool) -> TokenStamp {
+    let path = home.join(CREDENTIAL_FILE);
+    let meta = if follow_symlinks {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    match meta {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => {
+            TokenStamp::Present(meta.len(), meta.modified().ok())
+        }
+        Ok(meta) if meta.is_file() => TokenStamp::Empty,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => TokenStamp::Empty,
+        Ok(_) | Err(_) => TokenStamp::Invalid,
+    }
 }
 
 /// `read`, unless it found a login while `account` holds no credential file of its own.
@@ -166,25 +228,40 @@ impl Read {
     }
 }
 
-pub(super) fn holds_credential(account: &Path) -> bool {
-    std::fs::metadata(account.join(CREDENTIAL_FILE))
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+fn token_file_len(path: &Path) -> Result<Option<u64>, AccountProbeError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(_) | Err(_) => Err(AccountProbeError::SourceUnavailable),
+    }
 }
 
-pub(super) fn read_with(
-    reads: &Reads,
-    provider_home: Option<PathBuf>,
+pub(super) fn holds_credential(account: &Path) -> bool {
+    token_file_len(&account.join(CREDENTIAL_FILE)).is_ok_and(|len| len.unwrap_or(0) > 0)
+}
+
+pub(super) fn read_with<K: Ord, S: PartialEq>(
+    reads: &Reads<K, S>,
+    key: K,
+    state: S,
     now: Instant,
     run: impl FnOnce() -> Read,
 ) -> Read {
-    let mut reads = reads.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((at, read)) = reads.get(&provider_home)
-        && now.saturating_duration_since(*at) < REUSE
     {
-        return read.clone();
+        let reads = reads.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, cached_state, read)) = reads.get(&key)
+            && *cached_state == state
+            && now.saturating_duration_since(*at) < REUSE
+        {
+            return read.clone();
+        }
     }
     let read = run();
-    reads.insert(provider_home, (now, read.clone()));
+    let mut reads = reads.lock().unwrap_or_else(PoisonError::into_inner);
+    reads.retain(|_, (at, _, _)| now.saturating_duration_since(*at) < REUSE);
+    if reads.get(&key).is_none_or(|(at, _, _)| *at <= now) {
+        reads.insert(key, (now, state, read.clone()));
+    }
     read
 }
 
@@ -196,7 +273,10 @@ fn credential_email(provider_home: &Path) -> Option<(String, Option<u64>)> {
     }
     let path = provider_home.join(CREDENTIAL_FILE);
     let credential: Credential = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-    let email = trimmed(credential.id_token_email)?;
+    let email = credential
+        .id_token_email
+        .as_deref()
+        .and_then(crate::agents::non_empty_trimmed)?;
     Some((email, crate::agents::account::file_mtime_ms(&path)))
 }
 
@@ -283,25 +363,17 @@ pub(super) fn prepare_login_probe_command(
         return Err(AccountProbeError::SourceUnavailable);
     }
     let target_token = target.join(CREDENTIAL_FILE);
-    let target_exists = match std::fs::symlink_metadata(&target_token) {
-        Ok(meta) if meta.is_file() => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Ok(_) | Err(_) => return Err(AccountProbeError::SourceUnavailable),
-    };
+    let target_exists = token_file_len(&target_token)?.is_some();
     let account_token = account.join(CREDENTIAL_FILE);
-    let (account_token_present, has_credential) = match std::fs::symlink_metadata(&account_token) {
-        Ok(meta) if meta.is_file() => (true, meta.len() > 0),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (false, false),
-        Ok(_) | Err(_) => return Err(AccountProbeError::SourceUnavailable),
-    };
-    if !target_exists && !has_credential {
+    let account_len = token_file_len(&account_token)?;
+    if !target_exists && account_len.unwrap_or(0) == 0 {
         return Ok(command(binary, login_home));
     }
     if !target_exists {
         crate::agents::create_empty_provider_file(&target_token, 0o600)
             .map_err(|_| AccountProbeError::SourceUnavailable)?;
     }
-    if !account_token_present {
+    if account_len.is_none() {
         crate::agents::create_empty_provider_file(&account_token, 0o600)
             .map_err(|_| AccountProbeError::SourceUnavailable)?;
     }
@@ -391,7 +463,8 @@ pub(super) fn classify(code: Option<i32>, stdout: &[u8], observed_at: Timestamp)
         if error.contains("not available with a Gemini API key") {
             return Read::ApiKey;
         }
-        return if error.to_ascii_lowercase().contains("authentication") {
+        let normalized = error.trim().to_ascii_lowercase();
+        return if code == Some(1) && SIGNED_OUT_ERRORS.contains(&normalized.as_str()) {
             Read::LoggedOut
         } else {
             Read::Failed(AccountProbeError::SourceUnavailable)
@@ -440,7 +513,7 @@ fn fold(data: Option<Value>, observed_at: Timestamp) -> Quota {
     if buckets.is_empty() {
         return Quota::Absent;
     }
-    let gemini = buckets.into_iter().filter_map(|bucket| {
+    let gemini = buckets.iter().filter_map(|bucket| {
         let period = gemini_period(bucket.get("id")?.as_str()?)?;
         Some((period, bucket))
     });
@@ -450,33 +523,37 @@ fn fold(data: Option<Value>, observed_at: Timestamp) -> Quota {
 
 /// The Gemini quota windows in a status line's `quota` map, keyed by bucket id.
 /// A map with no valid Gemini bucket, or a `quota` that is no map, is no reading.
-pub(super) fn statusline_windows(quota: Value, observed_at: Timestamp) -> Option<AgentRateLimits> {
+pub(super) fn statusline_windows(quota: &Value, observed_at: Timestamp) -> Option<AgentRateLimits> {
     let Value::Object(quota) = quota else {
         return None;
     };
     let gemini = quota
-        .into_iter()
-        .filter_map(|(id, bucket)| Some((gemini_period(&id)?, bucket)));
+        .iter()
+        .filter_map(|(id, bucket)| Some((gemini_period(id)?, bucket)));
     rate_limits(gemini, observed_at, WindowSource::BestEffort)
 }
 
 /// The period a Gemini bucket id names (`gemini-5h`, `gemini-weekly`). Every
 /// other bucket, the "Claude and GPT models" `3p-` ones included, is ignored.
 fn gemini_period(id: &str) -> Option<Period> {
-    Period::from_suffix(id.trim().strip_prefix("gemini-")?)
+    match id.trim().strip_prefix("gemini-")? {
+        "5h" => Some(Period::FiveHours),
+        "weekly" => Some(Period::Week),
+        _ => None,
+    }
 }
 
 /// The strictest bucket per period: least remaining, then the later reset.
 /// A selected bucket of the wrong shape invalidates the whole reading.
-fn rate_limits(
-    buckets: impl Iterator<Item = (Period, Value)>,
+fn rate_limits<'a>(
+    buckets: impl Iterator<Item = (Period, &'a Value)>,
     observed_at: Timestamp,
     source: WindowSource,
 ) -> Option<AgentRateLimits> {
     let mut periods = [PeriodBuckets::default(), PeriodBuckets::default()];
     for (period, bucket) in buckets {
-        let bucket = serde_json::from_value::<Bucket>(bucket).ok()?;
-        let period_buckets = &mut periods[period.index()];
+        let bucket = Bucket::deserialize(bucket).ok()?;
+        let period_buckets = &mut periods[period as usize];
         period_buckets.recognized = true;
         if bucket.disabled {
             continue;
@@ -502,7 +579,7 @@ fn rate_limits(
 
     let mut windows = Vec::new();
     for period in [Period::FiveHours, Period::Week] {
-        let buckets = &mut periods[period.index()];
+        let buckets = &mut periods[period as usize];
         if !buckets.recognized {
             continue;
         }
@@ -527,26 +604,11 @@ fn rate_limits(
 
 #[derive(Clone, Copy)]
 enum Period {
-    FiveHours,
-    Week,
+    FiveHours = 0,
+    Week = 1,
 }
 
 impl Period {
-    fn from_suffix(suffix: &str) -> Option<Self> {
-        match suffix {
-            "5h" => Some(Self::FiveHours),
-            "weekly" => Some(Self::Week),
-            _ => None,
-        }
-    }
-
-    const fn index(self) -> usize {
-        match self {
-            Self::FiveHours => 0,
-            Self::Week => 1,
-        }
-    }
-
     const fn duration_mins(self) -> u32 {
         match self {
             Self::FiveHours => FIVE_HOURS_MINS,
@@ -566,11 +628,4 @@ fn used_percentage(remaining: f64) -> u8 {
         return 100;
     }
     ((1.0 - remaining) * 100.0).round().clamp(0.0, 99.0) as u8
-}
-
-fn trimmed(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        let value = value.trim();
-        (!value.is_empty()).then(|| value.to_owned())
-    })
 }

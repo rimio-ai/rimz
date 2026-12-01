@@ -31,7 +31,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde::Deserialize;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -277,7 +276,7 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             model: Some(super::StaticPresetMatcher::Flag(&["--model"])),
             effort: Some(super::StaticPresetMatcher::ValueFlag {
                 flags: &["--effort"],
-                values: &["low", "medium", "high", "xhigh"],
+                values: PRESET_EFFORT_LEVELS,
             }),
             system_prompt_file: Some(super::StaticPresetMatcher::AgentFile(
                 agent_file::AGENT_FLAG,
@@ -566,13 +565,24 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
         payload: &Value,
         login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
-        let payload = &*session::payload_on_host(payload, login_env);
-        let home = session::login_home(login_env);
         let mut decoded = decode_catalog_hook(
             ANTIGRAVITY_HOOKS.iter().map(|entry| &entry.hook),
             event_name,
             None,
         );
+        if event_name == PROVIDER_REST_EVENT {
+            if let Some(statusline) = statusline::StatuslinePayload::from_value(payload)
+                && let Some(agent_id) = statusline.conversation_id()
+            {
+                decoded.set_routing(HookRouting::session(Some(agent_id.into())));
+                if let Some(rest) = statusline.provider_rest() {
+                    decoded.set_provider_rest(rest);
+                }
+            }
+            return Ok(decoded);
+        }
+        let payload = &*session::payload_on_host(payload, login_env);
+        let home = session::login_home(login_env);
         decoded.set_reply(self.payload_hook_reply(event_name, payload));
         let mut fields = decode_lifecycle_fields(event_name, payload, |path, id, read| {
             home.as_deref().map_or(PromptEvidence::Unread, |home| {
@@ -583,41 +593,31 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
             HookRouting::session(fields.agent_id.map(Into::into))
                 .with_worktree(fields.worktree_path),
         );
-        if event_name == PROVIDER_REST_EVENT
-            && let Ok(statusline) = statusline::StatuslinePayload::deserialize(payload)
-            && let Some(rest) = statusline.provider_rest()
-        {
-            decoded.set_provider_rest(rest);
-        }
-        if event_name == "PreInvocation"
-            && payloads::parse_invocation(payload)
-                .is_some_and(|invocation| invocation.opens_native_subagent())
-        {
+        if fields.opens_native_subagent {
             decoded.set_native_subagent_opener();
         }
         if let Some(observation) = fields.lifecycle.as_mut()
             && matches!(observation.signal, LifecycleSignal::TurnEnded { .. })
+            && let (Some(home), Some(path), Some(id)) = (
+                home.as_deref(),
+                observation.transcript_path.as_deref(),
+                observation.agent_id.as_ref(),
+            )
         {
-            decoded.set_final_message(
-                observation
-                    .transcript_path
-                    .as_deref()
-                    .and_then(|path| session::last_assistant_message(Path::new(path))),
-            );
+            let path = Path::new(path);
+            decoded.set_final_message(session::last_assistant_message_under(
+                home,
+                path,
+                id.as_str(),
+            ));
             if observation.background_shells.is_none() {
-                observation.background_shells = home
-                    .as_deref()
-                    .zip(observation.transcript_path.as_deref())
-                    .zip(observation.agent_id.as_ref())
-                    .and_then(|((home, path), id)| {
-                        session::running_background_shells_under(
-                            home,
-                            Path::new(path),
-                            id.as_str(),
-                            Timestamp::now(),
-                        )
-                    })
-                    .map(|shells| BackgroundShellReport::Snapshot { shells });
+                observation.background_shells = session::running_background_shells_under(
+                    home,
+                    path,
+                    id.as_str(),
+                    Timestamp::now(),
+                )
+                .map(|shells| BackgroundShellReport::Snapshot { shells });
             }
         }
         decoded.set_turn_error(fields.turn_error);
@@ -938,11 +938,8 @@ impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
     }
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
-        if !payload.is_object() {
-            return None;
-        }
-        let parsed = statusline::StatuslinePayload::deserialize(payload).ok()?;
-        let agent_id = parsed.conversation_id.clone()?;
+        let parsed = statusline::StatuslinePayload::from_value(payload)?;
+        let agent_id = parsed.conversation_id()?;
         let at_rest = parsed.at_rest();
         let mut observation = super::ContextObservation::new(
             agent_id,
@@ -960,7 +957,7 @@ impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
         // A hook may name `transcript.jsonl`, which repeats the rows spend reads.
         let is_source = |path: &Path| {
             path.file_name()
-                .is_some_and(|name| name == spend::SOURCE_TRANSCRIPT)
+                .is_some_and(|name| name == session::FULL_TRANSCRIPT)
         };
         let hint = ctx
             .current_transcript_path
@@ -1044,6 +1041,8 @@ fn mcp_allow_rule() -> String {
 
 /// The effort levels agy appends to a model slug (`gemini-4-neon-high`).
 const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// `--effort` preset values: `LaunchSpec::lower_max_effort` lowers `max` before preset matching.
+const PRESET_EFFORT_LEVELS: &[&str] = EFFORT_LEVELS.split_at(4).0;
 
 /// A model slug split into its base id and the effort agy appends to it. Hook `modelName`
 /// and transcript `model` carry the suffixed form; RimZ keeps only the base id.
@@ -1063,6 +1062,7 @@ struct DecodedLifecycleFields {
     worktree_path: Option<String>,
     lifecycle: Option<AgentLifecycleObservation>,
     turn_error: Option<AgentTurnError>,
+    opens_native_subagent: bool,
 }
 
 /// The marker for a string `Stop.error`. A stop naming a spent quota is a rate limit,
@@ -1205,11 +1205,13 @@ fn decode_lifecycle_fields(
     let mut prompt_read = None;
     let mut background_shells = None;
     let mut turn_error = None;
+    let mut opens_native_subagent = false;
     let (common, signal) = match event_name {
         "PreInvocation" => {
-            let Some(invocation) = payloads::parse_invocation(payload) else {
+            let Some(invocation) = payloads::parse::<payloads::InvocationPayload>(payload) else {
                 return DecodedLifecycleFields::default();
             };
+            opens_native_subagent = invocation.opens_native_subagent();
             let signal = match invocation.invocation_num {
                 Some(0) => {
                     if let Some(bound) = invocation.initial_num_steps {
@@ -1231,7 +1233,7 @@ fn decode_lifecycle_fields(
         // behind a bare `/compact` (`TurnStarted` edge). Later invocations begin past it, so each
         // prompt is reported once.
         "PostInvocation" => {
-            let Some(invocation) = payloads::parse_invocation(payload) else {
+            let Some(invocation) = payloads::parse::<payloads::InvocationPayload>(payload) else {
                 return DecodedLifecycleFields::default();
             };
             prompt_read = invocation.initial_num_steps.map(PromptRead::TakenInFrom);
@@ -1239,7 +1241,7 @@ fn decode_lifecycle_fields(
             (invocation.common, signal)
         }
         "PostToolUse:edit" | "PostToolUse:mutating" | "PostToolUse:observed" => {
-            let Some(tool) = payloads::parse_post_tool(payload) else {
+            let Some(tool) = payloads::parse::<payloads::PostToolPayload>(payload) else {
                 return DecodedLifecycleFields::default();
             };
             let failed = tool.failed();
@@ -1252,9 +1254,8 @@ fn decode_lifecycle_fields(
             background_shells = tool
                 .common
                 .conversation_id()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .and_then(|id| tool.finished_task_id(id))
+                .and_then(non_empty_trimmed)
+                .and_then(|id| tool.finished_task_id(&id))
                 .map(|id| BackgroundShellReport::Finished { ids: vec![id] });
             (
                 tool.common,
@@ -1267,7 +1268,7 @@ fn decode_lifecycle_fields(
             )
         }
         "Stop" => {
-            let Some(stop) = payloads::parse_stop(payload) else {
+            let Some(stop) = payloads::parse::<payloads::StopPayload>(payload) else {
                 return DecodedLifecycleFields::default();
             };
             let failed = stop.failed();
@@ -1307,20 +1308,22 @@ fn decode_lifecycle_fields(
             (stop.common, signal)
         }
         _ => {
-            let Some(common) = payloads::parse_common(payload) else {
+            let Some(common) = payloads::parse::<payloads::CommonPayload>(payload) else {
                 return DecodedLifecycleFields::default();
             };
             (common, None)
         }
     };
-    observation_with_prompt_reader(
+    let mut fields = observation_with_prompt_reader(
         common,
         signal,
         prompt_read,
         background_shells,
         turn_error,
         prompt_reader,
-    )
+    );
+    fields.opens_native_subagent = opens_native_subagent;
+    fields
 }
 
 fn observation_with_prompt_reader(
@@ -1331,12 +1334,7 @@ fn observation_with_prompt_reader(
     turn_error: Option<AgentTurnError>,
     prompt_reader: impl FnOnce(&Path, &str, PromptRead) -> PromptEvidence,
 ) -> DecodedLifecycleFields {
-    let Some(agent_id) = common
-        .conversation_id()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(ToOwned::to_owned)
-    else {
+    let Some(agent_id) = common.conversation_id().and_then(non_empty_trimmed) else {
         return DecodedLifecycleFields::default();
     };
     let runs_compact = common.runs_compact_command();
@@ -1348,8 +1346,7 @@ fn observation_with_prompt_reader(
         return DecodedLifecycleFields {
             agent_id: Some(agent_id),
             worktree_path,
-            lifecycle: None,
-            turn_error: None,
+            ..DecodedLifecycleFields::default()
         };
     };
     let transcript_path = common
@@ -1400,8 +1397,7 @@ fn observation_with_prompt_reader(
             return DecodedLifecycleFields {
                 agent_id: Some(agent_id),
                 worktree_path,
-                lifecycle: None,
-                turn_error: None,
+                ..DecodedLifecycleFields::default()
             };
         }
     };
@@ -1423,6 +1419,7 @@ fn observation_with_prompt_reader(
         worktree_path,
         lifecycle: Some(observation),
         turn_error,
+        opens_native_subagent: false,
     }
 }
 
