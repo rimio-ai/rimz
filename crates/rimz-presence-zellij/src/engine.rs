@@ -724,12 +724,13 @@ impl Engine {
         if !stable_unchanged {
             let projected = project(&self.tab_names);
             let baseline = !self.room.has_manifest();
+            let had_premanifest_state = !self.room.panes.is_empty();
             let roster = self.room.roster();
             let changed = self.room.apply_manifest(projected, host);
             if roster != self.room.roster() && (!baseline || self.focus.client_sample.is_some()) {
                 self.focus.invalidate_client_sample(now);
             }
-            if changed && !baseline {
+            if changed && (!baseline || had_premanifest_state) {
                 self.signal_change(now);
             }
         }
