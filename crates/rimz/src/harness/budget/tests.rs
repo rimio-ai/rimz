@@ -40,6 +40,79 @@ fn held_ledger_projection_keeps_raw_values_until_checked_again() {
 }
 
 #[test]
+fn project_park_matches_project_parks_without_consulting_or_pruning_memo() {
+    let (_dir, runtime) = split_shared_roots();
+    let state = state_paths(&runtime);
+    let config: MachineConfig =
+        toml::from_str("timezone = 'UTC'\n[harness]\nbudget = '10/day'\n").unwrap();
+    let now: Timestamp = "2026-06-02T12:00:00Z".parse().unwrap();
+
+    let mut held = agent(5.0, AgentStatus::Running, Some(now));
+    held.agent_id = AgentSessionId::from("sess-held");
+    let mut other = agent(2.0, AgentStatus::Running, Some(now));
+    other.agent_id = AgentSessionId::from("sess-other");
+
+    // Missing ledger returns None.
+    assert_eq!(
+        project_park(&held, &runtime, Some(&state), &config, now),
+        None
+    );
+
+    // Unparked ledger returns None.
+    let unparked = BudgetLedger::new("4".parse().unwrap());
+    write_ledger(&runtime, &held.kind, &held.agent_id, &unparked).unwrap();
+    assert_eq!(
+        project_park(&held, &runtime, Some(&state), &config, now),
+        None
+    );
+
+    // Parked ledger matches `project_parks` exactly.
+    let mut parked = unparked.clone();
+    parked.parked = Some(BudgetParkStamp {
+        at_cost: 5.0,
+        at: now,
+    });
+    write_ledger(&runtime, &held.kind, &held.agent_id, &parked).unwrap();
+    let mut snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![held.clone()], now);
+    project_parks(|_| false, &mut snapshot, &runtime, Some(&state), &config);
+    let expected_park = snapshot.agents[0].budget_park.clone();
+    assert!(expected_park.is_some());
+    assert_eq!(
+        project_park(&held, &runtime, Some(&state), &config, now),
+        expected_park
+    );
+
+    // Clear `held`'s ledger on disk and park `other`: `project_park` reads disk directly (sees
+    // None for `held` and Some for `other`) without consulting or pruning `held`'s entry in
+    // `PROJECTED_LEDGERS`.
+    write_ledger(&runtime, &held.kind, &held.agent_id, &unparked).unwrap();
+    let mut other_parked = BudgetLedger::new("1".parse().unwrap());
+    other_parked.parked = Some(BudgetParkStamp {
+        at_cost: 2.0,
+        at: now,
+    });
+    write_ledger(&runtime, &other.kind, &other.agent_id, &other_parked).unwrap();
+    assert_eq!(
+        project_park(&held, &runtime, Some(&state), &config, now),
+        None
+    );
+    assert!(project_park(&other, &runtime, Some(&state), &config, now).is_some());
+
+    // A deferred sidebar pass for `held` still observes its memoized park in `PROJECTED_LEDGERS`.
+    let mut deferred_snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![held], now);
+    project_parks(
+        |_| true,
+        &mut deferred_snapshot,
+        &runtime,
+        Some(&state),
+        &config,
+    );
+    assert_eq!(deferred_snapshot.agents[0].budget_park, expected_park);
+}
+
+#[test]
 fn deferred_enforcement_preserves_agent_bytes_but_refreshes_global_scopes() {
     let (_dir, runtime) = split_shared_roots();
     let config: MachineConfig =

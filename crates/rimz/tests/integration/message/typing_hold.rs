@@ -2118,3 +2118,103 @@ fn ceiling_compact_typing_hold_withdraws_its_pair_and_records_held_assist() {
     assert_eq!(events[0]["delivered"], false);
     assert!(events[0]["error"].is_string(), "{stats}");
 }
+
+#[test]
+fn steer_withdraws_cold_hand_off_compaction_on_budget_parked_running_row() {
+    let fixture = Fixture::bare("claude");
+    let now = jiff::Timestamp::now();
+    let turn_start = now - Duration::from_secs(70 * 60);
+    let settle_at = turn_start + Duration::from_secs(60);
+    let touch_at = settle_at + Duration::from_secs(1);
+    let cold_reason = "agent's prompt cache went cold before the compaction was typed";
+
+    fixture.seed_lifecycle(true, turn_start, None);
+    let mut context = rimz::agents::AgentContext::new("claude", now);
+    context.tokens = Some(rimz::agents::AgentTokenUsage {
+        context_window_size: Some(200_000),
+        current_usage: Some(rimz::agents::AgentCurrentUsage {
+            input_tokens: Some(150_000),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    context.settle = Some(rimz::agents::TurnSettle {
+        outcome: rimz::agents::TurnSettleOutcome::Interrupted,
+        at: settle_at,
+    });
+    context.recorded_request_at = Some(touch_at);
+    let record =
+        rimz::agents::context::record::AgentContextRecord::new("claude", "typing-session", context);
+    rimz::store::agent_context::write_record(&fixture.env.runtime_paths(), &record).unwrap();
+    fixture.touch_activity(true, touch_at);
+
+    let mut ledger = rimz::harness::budget::BudgetLedger::new(rimz::harness::budget::BudgetSpec {
+        cap_usd: 1.0,
+        window: rimz::agents::BudgetWindow::Session,
+    });
+    ledger.parked = Some(rimz::harness::budget::BudgetParkStamp {
+        at_cost: 2.0,
+        at: settle_at,
+    });
+    ledger.last_interrupt_at = Some(settle_at);
+    rimz::harness::budget::write_ledger(
+        &fixture.env.runtime_paths(),
+        &AgentKind::new_unchecked("claude"),
+        &AgentSessionId::from("typing-session"),
+        &ledger,
+    )
+    .unwrap();
+    fixture.clear_input();
+
+    let store = fixture.env.store();
+    let row = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == "typing-session")
+        .cloned()
+        .unwrap();
+    let mut compact = MessageRecord::new(
+        fixture.env.workspace_id.clone(),
+        &row,
+        "/compact".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_body(MessageBody::Command)
+    .with_sender(MessageSender::System);
+    compact
+        .premises
+        .push(rimz::store::message::Premise::OverHandOffLimit { threshold: 100_000 });
+    store.queue_message(&compact, "rimz-test").unwrap();
+
+    let output = fixture
+        .command()
+        .args(["message", "steer", compact.message_id.as_str()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fixture.writes(),
+        0,
+        "steer must type no /compact onto a cold budget-parked receiver; stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let history = store
+        .list_message_history()
+        .unwrap()
+        .into_iter()
+        .find(|record| record.message_id == compact.message_id);
+    assert_eq!(
+        history.as_ref().map(|record| record.status),
+        Some(MessageStatus::Canceled),
+        "cold hand-off compaction must end Canceled; live={:?} history={history:?}",
+        store.list_messages().unwrap()
+    );
+    assert_eq!(
+        history
+            .as_ref()
+            .and_then(|record| record.last_error.as_deref()),
+        Some(cold_reason),
+        "{history:?}"
+    );
+}

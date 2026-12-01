@@ -508,8 +508,9 @@ fn write_live(
         return Err(err);
     }
     let peers = crate::address::addressable_agents(snapshot);
-    // `agent` carries the under-lock heartbeat and sign-in, so whole-row equality against
-    // `snapshot`'s peers misses; resolve the peer by card identity to match the sidebar handle.
+    // `agent` carries the under-lock heartbeat, sign-in, and budget park, so whole-row equality
+    // against `snapshot`'s peers misses; resolve the peer by card identity to match the sidebar
+    // handle.
     let handle_agent = peers
         .iter()
         .copied()
@@ -808,13 +809,14 @@ fn decide_now(
         return Ok(Decided::Stop(Receipt::ClaimLost { compacted }));
     }
     let enrich_judged = |fresh: &mut Option<AgentState>| -> Option<AgentState> {
+        let now = Timestamp::now();
         if let Some(row) = fresh.as_mut() {
-            super::attach_delivery_sign_in(workspace, store, row);
+            super::attach_delivery_judgments(workspace, store, row, now);
             None
         } else {
             bound
                 .cloned()
-                .map(|row| super::delivery_row(workspace, store, row))
+                .map(|row| super::delivery_row(workspace, store, row, now))
         }
     };
     let mut fresh = row_under_lock(store, head)?;
