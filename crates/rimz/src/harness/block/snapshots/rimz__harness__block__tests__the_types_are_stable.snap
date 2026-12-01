@@ -302,10 +302,10 @@ declare function workflow(block: Workflow): Promise<any>;
 interface Workflow {
   /**
    * What `value` is: an installed workflow's `name`, a workflow directory or file's
-   * `path`, a `script`'s text, or an ended `run`'s id to run again.
+   * `path`, or a `script`'s text.
    */
   source: "name" | "path" | "script";
-  /** The workflow's name, path, script text, or run id. */
+  /** The workflow's name, path, or script text. */
   value: string;
   /** Any JSON value, which the script reads as the global `args`. */
   args?: unknown;

@@ -204,7 +204,7 @@ fn callee(
         WorkflowSource::Name => {
             installed(value).ok_or_else(|| format!("no installed workflow is named `{value}`"))?
         }
-        WorkflowSource::Path | WorkflowSource::Run => match calling_dir {
+        WorkflowSource::Path => match calling_dir {
             _ if Path::new(value).is_absolute() => PathBuf::from(value),
             Some(base) => base.join(value),
             None => {

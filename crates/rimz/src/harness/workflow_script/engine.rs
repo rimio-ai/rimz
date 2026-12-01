@@ -1807,7 +1807,7 @@ fn start_called<'js>(
                 trimmed
             })
         }
-        WorkflowSource::Script | WorkflowSource::Run => None,
+        WorkflowSource::Script => None,
     };
     let body = match start_body(
         ctx,

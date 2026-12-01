@@ -141,14 +141,6 @@ fn declare_block<B: Block>(out: &mut String) {
         .and_then(Value::as_object_mut)
     {
         properties.retain(|field, _| !B::SCRIPT_REFUSED.contains(&field.as_str()));
-        for (field, refused) in B::SCRIPT_REFUSED_VALUES {
-            if let Some(Value::Array(values)) = properties
-                .get_mut(*field)
-                .and_then(|property| property.get_mut("enum"))
-            {
-                values.retain(|value| value != refused);
-            }
-        }
     }
     let result_schema = schema::<B::Result>();
     let result = if result_schema.get("properties").is_some() {
