@@ -22,7 +22,7 @@ The adapter lives in [`crates/rimz/src/agents/adapters/grok/`](../../../crates/r
 
 `rimz hooks install grok` writes one hook block per event in `GROK_HOOKS`, each running `rimz hooks feed --source grok` with a 4-second timeout (`crates/rimz/src/agents/adapters/grok/install.rs::SPEC`). The catalog is every event in the mapping table below. It omits `PreToolUse`, Grok's blocking decision channel, and `PermissionDenied`. Install keeps unrelated hooks in the file and reclaims any older entry whose command carries the same marker. Uninstall removes RimZ's entries and writes back the rest. A relative `GROK_HOME` refuses the install, and `RIMZ_GROK_HOOKS` overrides the hook file path for tests (`crates/rimz/src/agents/adapters/grok/paths.rs::hooks_path`).
 
-The command sets no `RIMZ_AGENT_PID`, so the feed finds its agent by walking up to 32 ancestors for a process whose `comm` is in the spec's `process_names` (`crates/rimz/src/cli/hooks/proctree.rs::walk_to_agent_ancestor`). Those names are `grok` for official installs and `xai-grok-pager` for a source build. A name missing from `process_names` leaves hooks from that binary without an owning agent.
+The command sets no `RIMZ_AGENT_PID`, so the feed finds its agent by walking up to 32 ancestors for a process in the same RimZ state world whose `comm` is in the spec's `process_names` (`crates/rimz/src/cli/hooks/proctree.rs::walk_to_agent_ancestor`, [instances.md](./instances.md#session-death)). Those names are `grok` for official installs and `xai-grok-pager` for a source build. A name missing from `process_names` leaves hooks from that binary without an owning agent.
 
 ### Managed-hooks policy
 
