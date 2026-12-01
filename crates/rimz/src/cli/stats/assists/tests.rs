@@ -234,6 +234,7 @@ fn deepenings(stats: &AssistStats) -> usize {
                 event,
                 AssistEvent::Hibernate {
                     frozen: false,
+                    unloaded: false,
                     reclaimed_bytes: Some(1..),
                     ..
                 }
@@ -253,6 +254,7 @@ fn assert_effect_counts(stats: &AssistStats) {
             event,
             AssistEvent::Hibernate {
                 frozen: false,
+                unloaded: false,
                 reclaimed_bytes: Some(0),
                 ..
             }
@@ -568,6 +570,7 @@ fn hibernation_stats_sum_reclaim_and_keep_the_last_hold_per_agent() {
             label: "@coder".into(),
             idle_secs: 600,
             frozen,
+            unloaded: false,
             reclaimed_bytes: hold.is_none().then_some(2048),
             hold: hold.map(str::to_owned),
             error: None,
@@ -624,6 +627,7 @@ fn hibernation_zero_reclaim_deepening_is_neither_effective_nor_held() {
             label: "@coder".into(),
             idle_secs: 600,
             frozen,
+            unloaded: false,
             reclaimed_bytes,
             hold: hold.map(str::to_owned),
             error: None,
@@ -642,6 +646,123 @@ fn hibernation_zero_reclaim_deepening_is_neither_effective_nor_held() {
     assert_eq!(older, 0);
     assert_eq!(stats.timeline(0, true).0.len(), 4);
     assert_effect_counts(&stats);
+}
+
+#[test]
+fn hibernation_stats_count_and_render_automatic_unloads() {
+    let legacy: AssistRecord = serde_json::from_value(serde_json::json!({
+        "at": "2026-01-01T00:00:00Z",
+        "assist": "hibernate",
+        "kind": "claude",
+        "agent_id": "legacy",
+        "label": "@legacy",
+        "idle_secs": 1800,
+        "frozen": true,
+        "reclaimed_bytes": 1024
+    }))
+    .expect("legacy hibernate assist without unloaded field must decode");
+    assert!(matches!(
+        legacy.assist,
+        Assist::Hibernate {
+            frozen: true,
+            unloaded: false,
+            ..
+        }
+    ));
+
+    let records = vec![
+        AssistRecord {
+            at: Timestamp::from_second(1).unwrap(),
+            assist: Assist::Hibernate {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "linux-agent".into(),
+                label: "@coder".into(),
+                idle_secs: 1_800,
+                frozen: true,
+                unloaded: false,
+                reclaimed_bytes: Some(1_024),
+                hold: None,
+                error: None,
+            },
+        },
+        AssistRecord {
+            at: Timestamp::from_second(2).unwrap(),
+            assist: Assist::Hibernate {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "linux-agent".into(),
+                label: "@coder".into(),
+                idle_secs: 3_600,
+                frozen: false,
+                unloaded: false,
+                reclaimed_bytes: Some(0),
+                hold: None,
+                error: None,
+            },
+        },
+        AssistRecord {
+            at: Timestamp::from_second(3).unwrap(),
+            assist: Assist::Hibernate {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "linux-agent".into(),
+                label: "@coder".into(),
+                idle_secs: 21_600,
+                frozen: false,
+                unloaded: true,
+                reclaimed_bytes: Some(4_096),
+                hold: None,
+                error: None,
+            },
+        },
+        AssistRecord {
+            at: Timestamp::from_second(4).unwrap(),
+            assist: Assist::Hibernate {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "mac-agent".into(),
+                label: "@mac".into(),
+                idle_secs: 21_600,
+                frozen: false,
+                unloaded: true,
+                reclaimed_bytes: Some(0),
+                hold: None,
+                error: None,
+            },
+        },
+        AssistRecord {
+            at: Timestamp::from_second(5).unwrap(),
+            assist: Assist::Hibernate {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "manual".into(),
+                label: "@manual".into(),
+                idle_secs: 21_600,
+                frozen: false,
+                unloaded: false,
+                reclaimed_bytes: None,
+                hold: Some("NoWrapper".into()),
+                error: None,
+            },
+        },
+    ];
+    let stats = AssistStats::from_records("all", records);
+    assert_eq!(stats.rollup.hibernations, 3);
+    assert_eq!(stats.rollup.hibernate_reclaimed_bytes, 5_120);
+    assert_eq!(stats.rollup.held["hibernations"], 1);
+    assert_effect_counts(&stats);
+
+    let (lines, older) = timeline_lines(&stats, 0, false, &jiff::tz::TimeZone::UTC);
+    assert_eq!(older, 0);
+    let rendered = lines.join("\n");
+    assert!(
+        rendered.contains("@coder unloaded, 4 KB reclaimed"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("@mac unloaded, 0 B reclaimed"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("@coder hibernated, 1 KB reclaimed"),
+        "{rendered}"
+    );
 }
 
 #[test]

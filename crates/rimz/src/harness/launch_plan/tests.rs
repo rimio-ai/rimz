@@ -5359,6 +5359,8 @@ fn exec_scope_requires_cached_admission_even_when_explicitly_enabled() {
                 &super::super::hibernate::Admission {
                     available,
                     reason: None,
+                    unload_available: false,
+                    unload_reason: None,
                 },
             )
             .unwrap();

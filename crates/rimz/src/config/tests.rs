@@ -4209,3 +4209,59 @@ fn validate_agents_file_rejects_command_in_subagent_allowlist() {
     assert!(!tokens.contains(&"vim"), "{tokens:?}");
     assert!(!tokens.contains(&"caller"), "{tokens:?}");
 }
+
+#[test]
+fn hibernate_unload_after_defaults_and_validates_range_and_off() {
+    let defaults = HibernateConfig::default();
+    assert_eq!(defaults.unload_after, "6h");
+    assert_eq!(
+        defaults.unload_after().unwrap(),
+        Some(std::time::Duration::from_secs(6 * 3600))
+    );
+
+    for (raw, expected) in [
+        ("off", None),
+        (" off ", None),
+        ("0s", Some(std::time::Duration::ZERO)),
+        ("10m", Some(std::time::Duration::from_secs(600))),
+        ("6h", Some(std::time::Duration::from_secs(6 * 3600))),
+        ("30d", Some(std::time::Duration::from_secs(30 * 86_400))),
+    ] {
+        let config = HibernateConfig {
+            unload_after: raw.into(),
+            ..Default::default()
+        };
+        assert_eq!(config.unload_after().unwrap(), expected, "{raw}");
+        assert!(config.schedule().is_ok(), "{raw}");
+    }
+
+    // No ordering rule between unload_after and after/deep_after.
+    let shorter = HibernateConfig {
+        after: "30m".into(),
+        deep_after: "120m".into(),
+        unload_after: "5m".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        shorter.unload_after().unwrap(),
+        Some(std::time::Duration::from_secs(300))
+    );
+    assert!(shorter.schedule().is_ok());
+
+    for bad in ["31d", "721h", "oops", "", "10"] {
+        let config = HibernateConfig {
+            unload_after: bad.into(),
+            ..Default::default()
+        };
+        let err = config.unload_after().unwrap_err().to_string();
+        assert!(
+            err.contains("agents.hibernate.unload_after"),
+            "{bad}: {err}"
+        );
+        assert!(
+            err.contains("\"off\"") && err.contains("30d"),
+            "{bad}: {err}"
+        );
+        assert!(config.schedule().is_err(), "{bad}");
+    }
+}

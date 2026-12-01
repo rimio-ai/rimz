@@ -1,5 +1,5 @@
 //! Hibernation admission, read-only selection, pacing, and record projection.
-//! Detached freeze/reclaim writes live in the helper module; the exec wrapper stays live.
+//! Detached freeze, reclaim, and unload writes live in the helper module; the exec wrapper stays live.
 
 use crate::config::HibernateConfig;
 use crate::ids::WorkspaceId;
@@ -27,8 +27,79 @@ pub use wake::{
 };
 pub(crate) use wake::{thaw_pane_in, wake_swap_pane};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProducerAction {
+    Freeze,
+    Deepen { step: u32 },
+    Unload,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_agent_action(
+    agent: &AgentState,
+    entry: Option<&crate::store::hibernate::Entry>,
+    pane_id: &PaneId,
+    focused: bool,
+    policy: &Policy,
+    admission: &Admission,
+    runtime: &crate::RuntimePaths,
+    now: jiff::Timestamp,
+) -> Option<ProducerAction> {
+    if entry.is_some_and(|entry| entry.stage().is_unload()) {
+        return None;
+    }
+    if active_unload_wake_pending(runtime, pane_id, Some(agent), now).is_some() {
+        return None;
+    }
+    if admission.unload_available
+        && let Some(unload_after) = policy.unload_after
+        && unload_cheap_eligible(agent)
+        && common_holds(
+            runtime,
+            agent,
+            Some(pane_id),
+            focused,
+            policy,
+            now,
+            Some(unload_after),
+        )
+        .is_none()
+    {
+        return Some(ProducerAction::Unload);
+    }
+    if admission.available
+        && let Some(schedule) = policy.swap_schedule
+    {
+        if let Some(entry) = entry {
+            return next_step(entry, schedule, now).map(|step| ProducerAction::Deepen { step });
+        }
+        if common_holds(
+            runtime,
+            agent,
+            Some(pane_id),
+            focused,
+            policy,
+            now,
+            Some(schedule.after),
+        )
+        .is_none()
+        {
+            return Some(ProducerAction::Freeze);
+        }
+    }
+    None
+}
+
+fn unload_cheap_eligible(agent: &AgentState) -> bool {
+    !agent.agent_id.is_provisional()
+        && agent.turn_ended_at.is_some()
+        && !agent.is_child_session()
+        && crate::agents::registry::session_resumable(agent.kind.as_str(), &agent.agent_id)
+}
+
 pub struct Policy {
-    schedule: crate::config::Schedule,
+    swap_schedule: Option<crate::config::Schedule>,
+    unload_after: Option<std::time::Duration>,
     remote_control: RemoteControlConfig,
     harness: crate::config::HarnessConfig,
     keep_warm: SeatPolicy,
@@ -39,12 +110,28 @@ impl Policy {
         config: &MachineConfig,
         keep_warm: &SeatPolicy,
     ) -> Result<Self, crate::config::HibernateScheduleErr> {
+        let schedule = config.agents.hibernate.schedule()?;
         Ok(Self {
-            schedule: config.agents.hibernate.schedule()?,
+            swap_schedule: Some(schedule),
+            unload_after: schedule.unload_after,
             remote_control: config.remote_control.clone(),
             harness: config.harness.clone(),
             keep_warm: keep_warm.clone(),
         })
+    }
+
+    fn lenient(config: &MachineConfig, keep_warm: &SeatPolicy) -> Self {
+        Self {
+            swap_schedule: config.agents.hibernate.swap_schedule().ok(),
+            unload_after: config.agents.hibernate.unload_after().ok().flatten(),
+            remote_control: config.remote_control.clone(),
+            harness: config.harness.clone(),
+            keep_warm: keep_warm.clone(),
+        }
+    }
+
+    fn any_configured(&self) -> bool {
+        self.swap_schedule.is_some() || self.unload_after.is_some()
     }
 }
 
@@ -233,11 +320,14 @@ pub fn decide(
     now: jiff::Timestamp,
     scope: &ScopeView,
 ) -> Result<Verdict, StoreErr> {
+    let Some(schedule) = config.swap_schedule else {
+        return Ok(Verdict::Hold(Hold::Disabled));
+    };
     if let Some(entry) = crate::store::hibernate::read(store.paths())
         .iter()
         .find(|entry| entry.kind == agent.kind && entry.agent_id == agent.agent_id)
     {
-        return Ok(next_step(entry, config.schedule, now).map_or(
+        return Ok(next_step(entry, schedule, now).map_or(
             Verdict::Hold(Hold::AlreadyHibernating),
             |step| Verdict::Deepen {
                 step,
@@ -253,7 +343,7 @@ pub fn decide(
         scope,
         config,
         now,
-        Some(config.schedule.after),
+        Some(schedule.after),
     )? {
         return Ok(Verdict::Hold(hold));
     }
@@ -283,6 +373,11 @@ pub(super) fn common_holds(
 ) -> Option<Hold> {
     if let Err(hold) = super::idle_stop::resting(agent, now) {
         return Some(shared_hold(hold));
+    }
+    if let Some(pane) = pane_id
+        && active_unload_wake_pending(runtime, pane, Some(agent), now).is_some()
+    {
+        return Some(Hold::WakeClock);
     }
     if let Some(after) = clock
         && now.duration_since(rested_at(agent)).as_nanos() < after.as_nanos() as i128
@@ -414,34 +509,6 @@ pub fn rested_at(agent: &AgentState) -> jiff::Timestamp {
     super::idle_stop::rested_since(agent, jiff::Timestamp::MIN)
 }
 
-fn cheap_hold(
-    agent: &AgentState,
-    config: &Policy,
-    now: jiff::Timestamp,
-    focused: bool,
-) -> Option<Hold> {
-    if let Err(hold) = super::idle_stop::resting(agent, now) {
-        return Some(shared_hold(hold));
-    }
-    if now.duration_since(rested_at(agent)).as_nanos() < config.schedule.after.as_nanos() as i128 {
-        return Some(Hold::Clock);
-    }
-    if focused {
-        return Some(Hold::Focused);
-    }
-    if config.remote_control.enabled_for(agent.kind.as_str()) {
-        return Some(Hold::RemoteControl);
-    }
-    if config
-        .keep_warm
-        .holding(agent, &config.harness, now)
-        .is_some()
-    {
-        return Some(Hold::KeepWarm);
-    }
-    None
-}
-
 fn scoped_provider(
     mut root_pid: u32,
     workspace: &WorkspaceId,
@@ -563,26 +630,18 @@ fn hibernate_idle_agents_with(
             wake,
         );
     }
-    if !cfg!(target_os = "linux")
-        || !config.agents.hibernate.enabled()
-        || !Admission::read(runtime).available
-    {
+    let admission = Admission::read(runtime);
+    if !config.agents.hibernate.enabled() || !admission.any_available() {
         return;
     }
-    let policy = match Policy::new(config, keep_warm) {
-        Ok(policy) => policy,
-        Err(error) => {
-            tracing::warn!(%error, "hibernation disabled for this pass");
-            return;
-        }
-    };
+    let policy = Policy::lenient(config, keep_warm);
+    if !policy.any_configured() {
+        return;
+    }
     for agent in snapshot.agents.iter() {
         let entry = entries
             .iter()
             .find(|entry| entry.kind == agent.kind && entry.agent_id == agent.agent_id);
-        if entry.is_some_and(|entry| next_step(entry, policy.schedule, snapshot.now).is_none()) {
-            continue;
-        }
         let Some(pane) = snapshot.agent_panes.iter().find(|pane| {
             pane.kind == agent.kind && pane.agent_id.as_ref() == Some(&agent.agent_id)
         }) else {
@@ -591,20 +650,18 @@ fn hibernate_idle_agents_with(
         let Some(root_pid) = pane.pane_pid else {
             continue;
         };
-        if entry.is_none()
-            && (cheap_hold(
-                agent,
-                &policy,
-                snapshot.now,
-                snapshot.focused_pane.as_ref() == Some(&pane.pane_id),
-            )
-            .is_some()
-                || wake_stamp_holds(
-                    runtime,
-                    Some(&pane.pane_id),
-                    policy.schedule.after,
-                    snapshot.now,
-                ))
+        let focused = snapshot.focused_pane.as_ref() == Some(&pane.pane_id);
+        if plan_agent_action(
+            agent,
+            entry,
+            &pane.pane_id,
+            focused,
+            &policy,
+            &admission,
+            runtime,
+            snapshot.now,
+        )
+        .is_none()
         {
             continue;
         }
@@ -1208,6 +1265,10 @@ pub struct Check {
 pub struct PreflightReport {
     pub enabled: bool,
     pub skipped: Option<String>,
+    pub unload_after: String,
+    pub unload_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unload_skipped: Option<String>,
     pub checks: Vec<Check>,
 }
 
@@ -1215,9 +1276,17 @@ pub struct PreflightReport {
 pub struct Admission {
     pub available: bool,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub unload_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unload_reason: Option<String>,
 }
 
 impl Admission {
+    fn any_available(&self) -> bool {
+        self.available || self.unload_available
+    }
+
     pub(crate) fn publish(&self, runtime: &crate::RuntimePaths) -> Result<(), HibernateErr> {
         crate::disk::atomic::write_temp_then_rename_cache(
             &runtime.live_path("hibernate").join("admission.json"),
@@ -1233,6 +1302,8 @@ impl Admission {
             .unwrap_or_else(|| Self {
                 available: false,
                 reason: Some("admission unavailable; run rimz start".into()),
+                unload_available: false,
+                unload_reason: Some("admission unavailable; run rimz start".into()),
             })
     }
 }
@@ -1242,20 +1313,19 @@ pub fn admit(config: &HibernateConfig) -> Result<Admission, HibernateErr> {
 }
 
 fn admit_with(config: &HibernateConfig, host: &impl Host) -> Result<Admission, HibernateErr> {
-    if let Err(error) = config.schedule() {
-        return Ok(Admission {
-            available: false,
-            reason: Some(error.to_string()),
-        });
-    }
     let report = inspect_with(config, host);
     Ok(Admission {
         available: report.enabled && report.skipped.is_none(),
         reason: report.skipped,
+        unload_available: report.unload_active,
+        unload_reason: report.unload_skipped,
     })
 }
 
 trait Host {
+    fn is_linux(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
     fn systemd_run(&self) -> bool;
     fn manager(&self) -> bool;
     fn app_slice(&self) -> Result<PathBuf, String>;
@@ -1298,9 +1368,12 @@ fn inspect_with(config: &HibernateConfig, host: &impl Host) -> PreflightReport {
     let mut report = PreflightReport {
         enabled: config.enabled(),
         skipped: None,
+        unload_after: config.unload_after.clone(),
+        unload_active: false,
+        unload_skipped: None,
         checks: Vec::new(),
     };
-    if let Err(error) = config.schedule() {
+    if let Err(error) = config.swap_schedule() {
         report.skipped = Some(error.to_string());
         report.checks.push(Check {
             name: "schedule",
@@ -1309,9 +1382,33 @@ fn inspect_with(config: &HibernateConfig, host: &impl Host) -> PreflightReport {
             status: CheckStatus::Error,
             detail: error.to_string(),
         });
+    }
+    match config.unload_after() {
+        Err(error) => {
+            report.unload_skipped = Some(error.to_string());
+            report.checks.push(Check {
+                name: "unload_after",
+                summary: None,
+                fix: None,
+                status: CheckStatus::Error,
+                detail: error.to_string(),
+            });
+        }
+        Ok(None) => {
+            report.unload_skipped = Some(if config.enabled() { "off" } else { "disabled" }.into());
+        }
+        Ok(Some(_)) => {
+            if config.enabled() {
+                report.unload_active = true;
+            } else {
+                report.unload_skipped = Some("disabled".into());
+            }
+        }
+    }
+    if report.skipped.is_some() {
         return report;
     }
-    if !cfg!(target_os = "linux") {
+    if !host.is_linux() {
         report.skipped = Some("Linux cgroup freezing is unavailable".into());
         return report;
     }

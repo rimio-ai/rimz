@@ -626,7 +626,7 @@ pub(super) fn render_activity_section(
             let final_step = crate::cli::machine_config()
                 .agents
                 .hibernate
-                .schedule()
+                .swap_schedule()
                 .map(|schedule| schedule.final_step().to_string())
                 .unwrap_or_else(|_| "?".into());
             format!(

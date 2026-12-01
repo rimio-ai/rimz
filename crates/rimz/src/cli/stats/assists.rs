@@ -361,6 +361,8 @@ pub(super) enum AssistEvent {
         label: String,
         idle_secs: u64,
         frozen: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unloaded: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         reclaimed_bytes: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -523,10 +525,11 @@ impl AssistStats {
                 AssistEvent::IdleStopWithdrawn { .. } => rollup.idle_stop_withdrawals += 1,
                 AssistEvent::Hibernate {
                     frozen,
+                    unloaded,
                     reclaimed_bytes,
                     ..
                 } => {
-                    rollup.hibernations += usize::from(*frozen);
+                    rollup.hibernations += usize::from(*frozen || *unloaded);
                     rollup.hibernate_reclaimed_bytes += reclaimed_bytes.unwrap_or(0);
                 }
                 AssistEvent::LaunchRetry { .. } => rollup.launch_retries += 1,
@@ -596,13 +599,16 @@ impl AssistEvent {
             Self::IdleStop { stopped, .. } => *stopped,
             Self::Hibernate {
                 frozen,
+                unloaded,
                 reclaimed_bytes,
                 ..
             } => {
-                return match (frozen, reclaimed_bytes) {
-                    (true, _) | (false, Some(1..)) => AssistOutcome::TookEffect,
-                    (false, Some(0)) => AssistOutcome::Unchanged,
-                    (false, None) => AssistOutcome::Held,
+                return match (frozen, unloaded, reclaimed_bytes) {
+                    (true, _, _) | (_, true, _) | (false, false, Some(1..)) => {
+                        AssistOutcome::TookEffect
+                    }
+                    (false, false, Some(0)) => AssistOutcome::Unchanged,
+                    (false, false, None) => AssistOutcome::Held,
                 };
             }
             Self::LaunchRetry { relaunched, .. } => *relaunched,
@@ -1098,6 +1104,7 @@ impl AssistEvent {
                 label,
                 idle_secs,
                 frozen,
+                unloaded,
                 reclaimed_bytes,
                 hold,
                 error,
@@ -1108,6 +1115,7 @@ impl AssistEvent {
                 label,
                 idle_secs,
                 frozen,
+                unloaded,
                 reclaimed_bytes,
                 hold,
                 error,
@@ -1419,6 +1427,7 @@ enum RepeatSubject<'a> {
 enum RepeatKey<'a> {
     Plain,
     Hibernated,
+    Unloaded,
     Deepened,
     Held,
     /// Whether the run's last ping was capped, and whether the ping was forced.
@@ -1505,6 +1514,7 @@ impl AssistEvent {
 
     fn repeat_key(&self) -> Option<(AssistOutcome, RepeatKey<'_>)> {
         let key = match self {
+            Self::Hibernate { unloaded: true, .. } => RepeatKey::Unloaded,
             Self::Hibernate { frozen: true, .. } => RepeatKey::Hibernated,
             Self::Hibernate {
                 reclaimed_bytes: Some(_),
@@ -2258,12 +2268,18 @@ fn row_benefit_line(
         AssistEvent::Hibernate {
             label,
             frozen,
+            unloaded,
             reclaimed_bytes,
             hold,
             error,
             ..
         } => {
-            if *frozen {
+            if *unloaded {
+                format!(
+                    "{time} {label} unloaded, {} reclaimed",
+                    render::fmt_bytes(reclaimed_bytes.unwrap_or(0))
+                )
+            } else if *frozen {
                 format!(
                     "{time} {label} hibernated, {} reclaimed",
                     render::fmt_bytes(reclaimed_bytes.unwrap_or(0))

@@ -64,13 +64,22 @@ pub fn hibernate_agent(
         return Ok(HibernateOutcome::Refused(Hold::Disabled));
     }
     let keep_warm = SeatPolicy::load(config, Some(target.project_root));
-    let policy = Policy::new(config, &keep_warm)?;
+    let policy = Policy::lenient(config, &keep_warm);
     let use_swap = matches!(stage, RequestedStage::Auto)
         && swap_admitted(store.runtime_paths(), &config.agents.hibernate);
     if use_swap {
-        hibernate_swap_agent(store, target, &policy, apply_clock, &mut recheck)
+        let schedule = config.agents.hibernate.swap_schedule()?;
+        hibernate_swap_agent(store, target, &policy, schedule, apply_clock, &mut recheck)
     } else {
-        hibernate_unload_agent(store, target, config, &policy, apply_clock, &mut recheck)
+        let clock = if apply_clock {
+            let Some(unload_after) = config.agents.hibernate.unload_after()? else {
+                return Ok(HibernateOutcome::Refused(Hold::Disabled));
+            };
+            Some(unload_after)
+        } else {
+            None
+        };
+        hibernate_unload_agent(store, target, config, &policy, clock, &mut recheck)
     }
 }
 
@@ -95,7 +104,7 @@ fn check_swap_holds(
     scope: &ScopeView,
     policy: &Policy,
     now: jiff::Timestamp,
-    apply_clock: bool,
+    clock: Option<std::time::Duration>,
 ) -> Result<Option<Hold>, HibernateErr> {
     if crate::store::hibernate::read(store.paths())
         .iter()
@@ -110,7 +119,7 @@ fn check_swap_holds(
         scope,
         policy,
         now,
-        apply_clock.then_some(policy.schedule.after),
+        clock,
     )?)
 }
 
@@ -118,9 +127,11 @@ fn hibernate_swap_agent(
     store: &Store,
     target: &HibernateTarget<'_>,
     policy: &Policy,
+    schedule: crate::config::Schedule,
     apply_clock: bool,
     recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
 ) -> Result<HibernateOutcome, HibernateErr> {
+    let clock = apply_clock.then_some(schedule.after);
     let scope = ScopeView::probe(
         &target.agent.kind,
         &store.paths().workspace_id,
@@ -134,7 +145,7 @@ fn hibernate_swap_agent(
         &scope,
         policy,
         jiff::Timestamp::now(),
-        apply_clock,
+        clock,
     )? {
         return Ok(HibernateOutcome::Refused(hold));
     }
@@ -164,7 +175,7 @@ fn hibernate_swap_agent(
         store.paths(),
         entry,
         path,
-        policy.schedule,
+        schedule,
         || {
             let Some((fresh_agent, fresh_focused)) = recheck()? else {
                 refused = Some(Hold::Ended);
@@ -188,7 +199,7 @@ fn hibernate_swap_agent(
                 &fresh_scope,
                 policy,
                 jiff::Timestamp::now(),
-                apply_clock,
+                clock,
             )? {
                 refused = Some(hold);
                 return Ok(false);
@@ -214,7 +225,7 @@ fn check_unload_holds(
     focused: bool,
     config: &MachineConfig,
     policy: &Policy,
-    apply_clock: bool,
+    clock: Option<std::time::Duration>,
 ) -> Result<Option<Hold>, HibernateErr> {
     let now = jiff::Timestamp::now();
     if crate::store::hibernate::read(store.paths())
@@ -234,7 +245,7 @@ fn check_unload_holds(
         focused,
         policy,
         now,
-        apply_clock.then_some(policy.schedule.after),
+        clock,
     ) {
         return Ok(Some(hold));
     }
@@ -447,7 +458,7 @@ fn hibernate_unload_agent(
     target: &HibernateTarget<'_>,
     config: &MachineConfig,
     policy: &Policy,
-    apply_clock: bool,
+    clock: Option<std::time::Duration>,
     recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
 ) -> Result<HibernateOutcome, HibernateErr> {
     if let Some(hold) = check_unload_holds(
@@ -457,7 +468,7 @@ fn hibernate_unload_agent(
         target.focused,
         config,
         policy,
-        apply_clock,
+        clock,
     )? {
         return Ok(HibernateOutcome::Refused(hold));
     }
@@ -476,7 +487,7 @@ fn hibernate_unload_agent(
         fresh_focused,
         config,
         policy,
-        apply_clock,
+        clock,
     )? {
         return Ok(HibernateOutcome::Refused(hold));
     }
@@ -604,19 +615,56 @@ pub fn publish_unloaded_if_unloading(
 
 pub fn run_request(
     store: &Store,
+    project_root: &Path,
+    snapshot: &crate::store::snapshot::SidebarSnapshot,
+    request: &HibernateHelperRequest,
+    config: &MachineConfig,
+    refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
+) -> Result<(), HibernateErr> {
+    run_request_with(
+        store,
+        Some(project_root),
+        snapshot,
+        request,
+        config,
+        refresh,
+        |record| {
+            crate::harness::assist_log::append(&record);
+        },
+    )
+}
+
+fn resolve_room_project_root(explicit: Option<&Path>, store: &Store) -> Option<PathBuf> {
+    explicit
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            crate::workspace::record::read_optional(&store.paths().workspace_record)
+                .ok()
+                .flatten()
+                .map(|record| record.project_root)
+                .filter(|path| !path.as_os_str().is_empty())
+        })
+}
+
+pub(super) fn run_request_with(
+    store: &Store,
+    project_root: Option<&Path>,
     snapshot: &crate::store::snapshot::SidebarSnapshot,
     request: &HibernateHelperRequest,
     config: &MachineConfig,
     mut refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
+    mut append_assist: impl FnMut(AssistRecord),
 ) -> Result<(), HibernateErr> {
-    if !cfg!(target_os = "linux")
-        || !config.agents.hibernate.enabled()
-        || !Admission::read(store.runtime_paths()).available
-    {
+    let admission = Admission::read(store.runtime_paths());
+    if !config.agents.hibernate.enabled() || !admission.any_available() {
         return Ok(());
     }
-    let keep_warm = SeatPolicy::load(config, snapshot.project_root.as_deref());
-    let policy = Policy::new(config, &keep_warm)?;
+    let Some(project_root) = resolve_room_project_root(project_root, store) else {
+        return Ok(());
+    };
+    let keep_warm = SeatPolicy::load(config, Some(&project_root));
+    let policy = Policy::lenient(config, &keep_warm);
     let Some(agent) =
         crate::store::snapshot::find_agent(&snapshot.agents, &request.kind, &request.agent_id)
     else {
@@ -630,133 +678,230 @@ pub fn run_request(
     }) {
         return Ok(());
     }
-    let scope = ScopeView::probe(
-        &agent.kind,
-        &store.paths().workspace_id,
-        request.root_pid,
-        pane_focused(store.runtime_paths(), snapshot, &request.pane_id),
-    );
-    let verdict = decide(store, agent, &policy, jiff::Timestamp::now(), &scope)?;
-    let frozen = matches!(verdict, Verdict::Hibernate { .. });
-    let idle_secs = match verdict {
-        Verdict::Deepen { idle_secs, .. } | Verdict::Hibernate { idle_secs } => idle_secs,
-        Verdict::Hold(hold @ (Hold::NoScope | Hold::ForeignProcess { .. })) => {
-            report_hold(store.runtime_paths(), request, &format!("{hold:?}"), None);
-            return Ok(());
-        }
-        Verdict::Hold(_) => return Ok(()),
+    let entries = crate::store::hibernate::read(store.paths());
+    let entry = entries
+        .iter()
+        .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id);
+    let focused = pane_focused(store.runtime_paths(), snapshot, &request.pane_id);
+    let now = jiff::Timestamp::now();
+    let Some(action) = plan_agent_action(
+        agent,
+        entry,
+        &request.pane_id,
+        focused,
+        &policy,
+        &admission,
+        store.runtime_paths(),
+        now,
+    ) else {
+        return Ok(());
     };
-    let result = if frozen {
-        // The Hibernate verdict proves that scope resolution and membership succeeded.
-        let path = scope
-            .scope
-            .as_ref()
-            .expect("Hibernate verdict requires a scope");
-        let provider_pid = scope.provider_pid;
-        let entry = Entry {
-            kind: request.kind.clone(),
-            agent_id: request.agent_id.clone(),
-            pane_id: request.pane_id.clone(),
-            scope: path.as_path().to_owned(),
-            provider_pid: scope.provider_pid,
-            frozen_at: jiff::Timestamp::now(),
-            anon_at_freeze: 0,
-            step: 0,
-            wake_error: None,
-            reclaimed_bytes: 0,
-            stage: Stage::Swap,
-            unloaded_at: None,
-            wrapper_pid: None,
-            wrapper_start: None,
-        };
-        freeze_and_record_with(
-            store.paths(),
-            entry,
-            path,
-            policy.schedule,
-            || {
-                let fresh = refresh().map_err(StoreErr::from)?;
-                let Some(agent) = crate::store::snapshot::find_agent(
-                    &fresh.agents,
-                    &request.kind,
-                    &request.agent_id,
-                ) else {
-                    return Ok(false);
-                };
-                let scope = ScopeView::probe(
-                    &agent.kind,
-                    &store.paths().workspace_id,
-                    request.root_pid,
-                    pane_focused(store.runtime_paths(), &fresh, &request.pane_id),
-                );
-                if scope.scope.as_ref() != Some(path) || scope.provider_pid != provider_pid {
-                    return Ok(false);
-                }
-                Ok(matches!(
-                    decide(store, agent, &policy, jiff::Timestamp::now(), &scope)?,
-                    Verdict::Hibernate { .. }
-                ))
-            },
-            |bytes| cgroup::reclaim(path, bytes),
-        )
-    } else {
-        let Some(entry) = crate::store::hibernate::read(store.paths())
-            .into_iter()
-            .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id)
+    let target = HibernateTarget {
+        agent,
+        pane_id: &request.pane_id,
+        root_pid: request.root_pid,
+        focused,
+        project_root: &project_root,
+        label: &request.label,
+    };
+    let mut recheck = || {
+        let fresh = refresh().map_err(StoreErr::from)?;
+        let Some(fresh_agent) =
+            crate::store::snapshot::find_agent(&fresh.agents, &request.kind, &request.agent_id)
         else {
-            return Ok(());
+            return Ok(None);
         };
-        let path = super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)?;
-        deepen_and_record_with(
-            store.paths(),
-            &entry,
-            &path,
-            policy.schedule,
-            jiff::Timestamp::now(),
-            |bytes| cgroup::reclaim(&path, bytes),
-        )
+        if !fresh.agent_panes.iter().any(|pane| {
+            pane.kind == request.kind
+                && pane.agent_id.as_ref() == Some(&request.agent_id)
+                && pane.pane_id == request.pane_id
+                && pane.pane_pid == Some(request.root_pid)
+        }) {
+            return Ok(None);
+        }
+        let fresh_focused = pane_focused(store.runtime_paths(), &fresh, &request.pane_id);
+        Ok(Some((fresh_agent.clone(), fresh_focused)))
     };
-    match result {
-        Ok(None) => Ok(()),
-        Ok(Some(report)) => {
-            let record_path =
-                fire_record_path(store.runtime_paths(), &request.kind, &request.agent_id);
-            let mut pacing = read_fire_record(&record_path);
-            pacing.hold = None;
-            if let Err(error) =
-                crate::disk::atomic::write_temp_then_rename_cache(&record_path, &pacing)
-            {
-                tracing::debug!(%error, "failed to clear hibernation hold pacing");
+    let idle_secs = now.duration_since(rested_at(agent)).as_secs().max(0) as u64;
+    match action {
+        ProducerAction::Unload => {
+            let prior_reclaimed = entry.map_or(0, |entry| entry.reclaimed_bytes);
+            match hibernate_agent(
+                store,
+                &target,
+                config,
+                RequestedStage::Unload,
+                true,
+                recheck,
+            ) {
+                Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { reclaimed_bytes })) => {
+                    clear_hold_pacing(store.runtime_paths(), &request.kind, &request.agent_id);
+                    append_assist(AssistRecord {
+                        at: jiff::Timestamp::now(),
+                        assist: Assist::Hibernate {
+                            kind: request.kind.clone(),
+                            agent_id: request.agent_id.clone(),
+                            label: request.label.clone(),
+                            idle_secs,
+                            frozen: false,
+                            unloaded: true,
+                            reclaimed_bytes: Some(reclaimed_bytes.saturating_sub(prior_reclaimed)),
+                            hold: None,
+                            error: None,
+                        },
+                    });
+                    Ok(())
+                }
+                Ok(HibernateOutcome::Entered(EnteredStage::Swap { .. })) => Ok(()),
+                Ok(HibernateOutcome::Refused(
+                    hold @ (Hold::NoWrapper
+                    | Hold::SessionPersistenceDisabled { .. }
+                    | Hold::SupervisedRun
+                    | Hold::ResumePreflight { .. }),
+                )) => {
+                    report_hold_with(
+                        store.runtime_paths(),
+                        request,
+                        &hold.reason(),
+                        None,
+                        &mut append_assist,
+                    );
+                    Ok(())
+                }
+                Ok(HibernateOutcome::Refused(_)) => Ok(()),
+                Err(error) => {
+                    report_hold_with(
+                        store.runtime_paths(),
+                        request,
+                        &error.to_string(),
+                        Some(error.to_string()),
+                        &mut append_assist,
+                    );
+                    Err(error)
+                }
             }
-            crate::harness::assist_log::append(&AssistRecord {
-                at: jiff::Timestamp::now(),
-                assist: Assist::Hibernate {
-                    kind: request.kind.clone(),
-                    agent_id: request.agent_id.clone(),
-                    label: request.label.clone(),
-                    idle_secs,
-                    frozen,
-                    reclaimed_bytes: Some(report.before.saturating_sub(report.after)),
-                    hold: None,
-                    error: None,
-                },
-            });
-            Ok(())
         }
-        Err(error) => {
-            let reason = if matches!(error, HibernateErr::Cgroup(CgroupErr::FreezeTimeout)) {
-                "FreezeTimeout".into()
-            } else {
-                error.to_string()
+        ProducerAction::Freeze => {
+            let Some(schedule) = policy.swap_schedule else {
+                return Ok(());
             };
-            report_hold(
-                store.runtime_paths(),
-                request,
-                &reason,
-                Some(error.to_string()),
-            );
-            Err(error)
+            match hibernate_swap_agent(store, &target, &policy, schedule, true, &mut recheck) {
+                Ok(HibernateOutcome::Entered(EnteredStage::Swap { reclaimed_bytes })) => {
+                    clear_hold_pacing(store.runtime_paths(), &request.kind, &request.agent_id);
+                    append_assist(AssistRecord {
+                        at: jiff::Timestamp::now(),
+                        assist: Assist::Hibernate {
+                            kind: request.kind.clone(),
+                            agent_id: request.agent_id.clone(),
+                            label: request.label.clone(),
+                            idle_secs,
+                            frozen: true,
+                            unloaded: false,
+                            reclaimed_bytes: Some(reclaimed_bytes),
+                            hold: None,
+                            error: None,
+                        },
+                    });
+                    Ok(())
+                }
+                Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { .. })) => Ok(()),
+                Ok(HibernateOutcome::Refused(
+                    hold @ (Hold::NoScope | Hold::ForeignProcess { .. }),
+                )) => {
+                    report_hold_with(
+                        store.runtime_paths(),
+                        request,
+                        &format!("{hold:?}"),
+                        None,
+                        &mut append_assist,
+                    );
+                    Ok(())
+                }
+                Ok(HibernateOutcome::Refused(_)) => Ok(()),
+                Err(error) => {
+                    let reason = if matches!(error, HibernateErr::Cgroup(CgroupErr::FreezeTimeout))
+                    {
+                        "FreezeTimeout".into()
+                    } else {
+                        error.to_string()
+                    };
+                    report_hold_with(
+                        store.runtime_paths(),
+                        request,
+                        &reason,
+                        Some(error.to_string()),
+                        &mut append_assist,
+                    );
+                    Err(error)
+                }
+            }
         }
+        ProducerAction::Deepen { .. } => {
+            let Some(schedule) = policy.swap_schedule else {
+                return Ok(());
+            };
+            let Some(entry) = crate::store::hibernate::read(store.paths())
+                .into_iter()
+                .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id)
+            else {
+                return Ok(());
+            };
+            let path = super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)?;
+            let result = deepen_and_record_with(
+                store.paths(),
+                &entry,
+                &path,
+                schedule,
+                jiff::Timestamp::now(),
+                |bytes| cgroup::reclaim(&path, bytes),
+            );
+            match result {
+                Ok(None) => Ok(()),
+                Ok(Some(report)) => {
+                    clear_hold_pacing(store.runtime_paths(), &request.kind, &request.agent_id);
+                    append_assist(AssistRecord {
+                        at: jiff::Timestamp::now(),
+                        assist: Assist::Hibernate {
+                            kind: request.kind.clone(),
+                            agent_id: request.agent_id.clone(),
+                            label: request.label.clone(),
+                            idle_secs,
+                            frozen: false,
+                            unloaded: false,
+                            reclaimed_bytes: Some(report.before.saturating_sub(report.after)),
+                            hold: None,
+                            error: None,
+                        },
+                    });
+                    Ok(())
+                }
+                Err(error) => {
+                    let reason = if matches!(error, HibernateErr::Cgroup(CgroupErr::FreezeTimeout))
+                    {
+                        "FreezeTimeout".into()
+                    } else {
+                        error.to_string()
+                    };
+                    report_hold_with(
+                        store.runtime_paths(),
+                        request,
+                        &reason,
+                        Some(error.to_string()),
+                        &mut append_assist,
+                    );
+                    Err(error)
+                }
+            }
+        }
+    }
+}
+
+fn clear_hold_pacing(runtime: &crate::RuntimePaths, kind: &AgentKind, agent_id: &AgentSessionId) {
+    let record_path = fire_record_path(runtime, kind, agent_id);
+    let mut pacing = read_fire_record(&record_path);
+    pacing.hold = None;
+    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&record_path, &pacing) {
+        tracing::debug!(%error, "failed to clear hibernation hold pacing");
     }
 }
 
@@ -765,26 +910,20 @@ fn pane_focused(
     snapshot: &crate::store::snapshot::SidebarSnapshot,
     pane: &PaneId,
 ) -> bool {
-    snapshot.focused_pane.as_ref() == Some(pane)
-        || crate::mux::focus_anchor::load(runtime).is_some_and(|anchor| {
-            &anchor.pane_id == pane
-                && crate::mux::focus_anchor::is_fresh(
-                    anchor.applied_at_ms.unwrap_or(anchor.issued_at_ms),
-                    crate::utils::time::unix_now_ms(),
-                )
-        })
+    snapshot.focused_pane.as_ref() == Some(pane) || pane_focus_anchor_active(runtime, pane)
 }
 
-fn report_hold(
+fn report_hold_with(
     runtime: &crate::RuntimePaths,
     request: &HibernateHelperRequest,
     reason: &str,
     error: Option<String>,
+    append_assist: &mut impl FnMut(AssistRecord),
 ) {
     if !hold_changed(runtime, request, reason) {
         return;
     }
-    crate::harness::assist_log::append(&AssistRecord {
+    append_assist(AssistRecord {
         at: jiff::Timestamp::now(),
         assist: Assist::Hibernate {
             kind: request.kind.clone(),
@@ -792,6 +931,7 @@ fn report_hold(
             label: request.label.clone(),
             idle_secs: request.idle_secs,
             frozen: false,
+            unloaded: false,
             reclaimed_bytes: None,
             hold: Some(reason.into()),
             error,

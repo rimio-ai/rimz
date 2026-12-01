@@ -240,6 +240,7 @@ pub struct HibernateConfig {
     pub enabled: Option<bool>,
     pub after: String,
     pub deep_after: String,
+    pub unload_after: String,
 }
 
 impl Default for HibernateConfig {
@@ -248,6 +249,7 @@ impl Default for HibernateConfig {
             enabled: None,
             after: "30m".into(),
             deep_after: "120m".into(),
+            unload_after: "6h".into(),
         }
     }
 }
@@ -261,7 +263,39 @@ impl HibernateConfig {
         self.enabled == Some(true)
     }
 
-    pub fn schedule(&self) -> Result<Schedule, HibernateScheduleErr> {
+    pub(crate) fn parse_unload_after(
+        value: &str,
+    ) -> Result<Option<Duration>, HibernateScheduleErr> {
+        use crate::utils::time::{DurationUnit, parse_duration_units};
+        if value.trim() == "off" {
+            return Ok(None);
+        }
+        let refuse = |reason: String| HibernateScheduleErr {
+            key: "unload_after",
+            value: value.into(),
+            reason,
+        };
+        let duration = parse_duration_units(
+            value,
+            &[
+                DurationUnit::Second,
+                DurationUnit::Minute,
+                DurationUnit::Hour,
+                DurationUnit::Day,
+            ],
+        )
+        .map_err(|error| refuse(error.to_string()))?;
+        if duration > UNLOAD_CEILING {
+            return Err(refuse("longer than 30d".into()));
+        }
+        Ok(Some(duration))
+    }
+
+    pub(crate) fn unload_after(&self) -> Result<Option<Duration>, HibernateScheduleErr> {
+        Self::parse_unload_after(&self.unload_after)
+    }
+
+    pub fn swap_schedule(&self) -> Result<Schedule, HibernateScheduleErr> {
         use crate::utils::time::{DurationUnit, parse_duration_units};
         let parse = |key, value: &str| {
             let refuse = |reason: String| HibernateScheduleErr {
@@ -279,7 +313,7 @@ impl HibernateConfig {
                 ],
             )
             .map_err(|error| refuse(error.to_string()))?;
-            if duration > Duration::from_secs(24 * 60 * 60) {
+            if duration > SWAP_CEILING {
                 return Err(refuse("longer than 24h".into()));
             }
             Ok(duration)
@@ -293,7 +327,17 @@ impl HibernateConfig {
                 reason: "must be at least agents.hibernate.after".into(),
             });
         }
-        Ok(Schedule { after, deep_after })
+        Ok(Schedule {
+            after,
+            deep_after,
+            unload_after: None,
+        })
+    }
+
+    pub fn schedule(&self) -> Result<Schedule, HibernateScheduleErr> {
+        let mut schedule = self.swap_schedule()?;
+        schedule.unload_after = self.unload_after()?;
+        Ok(schedule)
     }
 }
 
@@ -301,6 +345,7 @@ impl HibernateConfig {
 pub struct Schedule {
     pub(crate) after: Duration,
     deep_after: Duration,
+    pub(crate) unload_after: Option<Duration>,
 }
 
 impl Schedule {
@@ -325,32 +370,46 @@ impl Schedule {
 }
 
 const STEP: Duration = Duration::from_secs(30 * 60);
+const SWAP_CEILING: Duration = Duration::from_secs(24 * 60 * 60);
+const UNLOAD_CEILING: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const FLOOR_FRACTION: (u128, u128) = (1, 2);
 
 #[derive(Debug, thiserror::Error)]
-#[error("invalid agents.hibernate.{key} `{value}`: {reason}; use a duration from 0s through 24h")]
+#[error("invalid agents.hibernate.{key} `{value}`: {reason}; {}", self.usage())]
 pub struct HibernateScheduleErr {
     key: &'static str,
     value: String,
     reason: String,
 }
 
+impl HibernateScheduleErr {
+    fn usage(&self) -> &'static str {
+        if self.key == "unload_after" {
+            "use \"off\" or a duration from 0s through 30d"
+        } else {
+            "use a duration from 0s through 24h"
+        }
+    }
+}
+
 impl From<HibernateScheduleErr> for crate::blocker::Blocker {
     fn from(error: HibernateScheduleErr) -> Self {
         use crate::blocker::Surface;
         let defaults = HibernateConfig::default();
+        let guidance = if error.key == "unload_after" {
+            "Use \"off\" or a duration from 0s through 30d"
+        } else {
+            "Use durations from 0s through 24h, with deep_after at least after"
+        };
         let mut blocker = Self::new(format!(
             "invalid agents.hibernate.{} `{}`: {}",
             error.key, error.value, error.reason
         ))
-        .with_fix(
-            "Use durations from 0s through 24h, with deep_after at least after",
-            None,
-            Surface::Plain,
-        );
+        .with_fix(guidance, None, Surface::Plain);
         for (key, value) in [
             ("after", defaults.after),
             ("deep_after", defaults.deep_after),
+            ("unload_after", defaults.unload_after),
         ] {
             blocker = blocker.with_fix(
                 format!("Restore the default agents.hibernate.{key}"),
