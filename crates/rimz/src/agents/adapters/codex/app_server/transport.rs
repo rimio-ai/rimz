@@ -27,7 +27,7 @@ use crate::agents::capabilities::LaunchCapability;
 /// file, so tests point it at a stub or at a missing path. Unset or empty, the
 /// binary is the first `codex` on `PATH`. Agent launch does not read it.
 const CODEX_BIN_ENV: &str = "RIMZ_CODEX_BIN";
-const MAX_FRAME_BYTES: u64 = 4 * 1024 * 1024;
+pub(in crate::agents::adapters::codex) const MAX_FRAME_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AppServerErr {
@@ -53,8 +53,8 @@ pub(crate) enum AppServerErr {
     },
 }
 
-/// Top-level member a broker adds beside `result` on every successful response
-/// frame, naming the child that produced it.
+/// Top-level member a broker adds on every child-produced response frame
+/// (result or error), naming the child that produced it.
 const SERVED_BY_MEMBER: &str = "rimzServedBy";
 
 /// The identity of a Codex app-server child: the canonical provider home it
@@ -111,9 +111,6 @@ impl AppServerErr {
     }
 }
 
-/// One JSON-RPC round-trip surface. The production impl spawns `codex
-/// app-server`; tests feed canned responses so the mapping is exercised without
-/// a process.
 pub(crate) trait JsonRpcTransport {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, AppServerErr>;
     fn notify_frame(&mut self, frame: &Value) -> Result<(), AppServerErr>;
@@ -204,10 +201,16 @@ pub(crate) fn write_frame(writer: &mut dyn Write, frame: &Value) -> Result<(), A
     writer.flush().map_err(AppServerErr::Io)
 }
 
+fn remaining_budget(deadline: Instant) -> Result<Duration, AppServerErr> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or(AppServerErr::Timeout)
+}
+
 /// Wait for the response frame matching `id`, skipping late responses until
-/// `deadline`. With an `expected` identity, a successful response that does not
-/// name it is [`AppServerErr::Unconfirmed`]; an error frame carries no data and
-/// passes through.
+/// `deadline`. With an `expected` identity, every response frame — success or
+/// error — must name it, else the read fails as [`AppServerErr::Unconfirmed`].
 fn recv_response(
     rx: &Receiver<Value>,
     deadline: Instant,
@@ -215,19 +218,17 @@ fn recv_response(
     expected: Option<&ServedBy>,
 ) -> Result<Value, AppServerErr> {
     loop {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or(AppServerErr::Timeout)?;
-        let value = rx.recv_timeout(remaining).map_err(|err| match err {
-            RecvTimeoutError::Timeout => AppServerErr::Timeout,
-            RecvTimeoutError::Disconnected => AppServerErr::Closed,
-        })?;
+        let value = rx
+            .recv_timeout(remaining_budget(deadline)?)
+            .map_err(|err| match err {
+                RecvTimeoutError::Timeout => AppServerErr::Timeout,
+                RecvTimeoutError::Disconnected => AppServerErr::Closed,
+            })?;
         let Some(response) = response_for(&value, id) else {
             continue;
         };
-        let confirmed = expected.is_none_or(|expected| {
-            response.is_err() || ServedBy::from_frame(&value).as_ref() == Some(expected)
-        });
+        let confirmed =
+            expected.is_none_or(|expected| ServedBy::from_frame(&value).as_ref() == Some(expected));
         return if confirmed {
             response
         } else {
@@ -297,22 +298,43 @@ fn map_ws_handshake_err(err: HandshakeError<ClientHandshake<UnixStream>>) -> App
     }
 }
 
+enum FramedWriter {
+    Pipe(std::process::ChildStdin),
+    Socket(UnixStream),
+}
+
+impl Write for FramedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Pipe(stdin) => stdin.write(buf),
+            Self::Socket(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Pipe(stdin) => stdin.flush(),
+            Self::Socket(stream) => stream.flush(),
+        }
+    }
+}
+
 /// Newline-framed JSON-RPC over one byte stream, with a reader thread draining
 /// frames so each request can wait with its remaining deadline. Backs two
 /// sources: a spawned `codex` child (cold-spawn) and a [`UnixStream`] to the
-/// per-session broker ([`crate::agents::adapters::codex::broker`]). Only the child case
-/// owns a process to reap.
+/// per-session broker ([`crate::agents::adapters::codex::broker`]). Only the
+/// child case owns a process to reap.
 pub(crate) struct FramedTransport {
-    writer: Box<dyn Write + Send>,
+    writer: FramedWriter,
     rx: Receiver<Value>,
     next_id: i64,
     deadline: Instant,
-    /// The identity every successful response must name; set for a broker
-    /// connection only.
+    /// The identity every response frame (result or error) must name; set for a
+    /// broker connection only.
     expected: Option<ServedBy>,
     /// `Some` when we spawned a `codex` child — killed and reaped on drop. `None`
-    /// for a unix-socket connection (dropping `writer` closes it; the broker
-    /// reaps the client on EOF).
+    /// for a unix-socket connection (`Drop` calls `shutdown(Both)` so the broker
+    /// worker and cloned reader thread see immediate EOF).
     child: Option<Child>,
 }
 
@@ -393,7 +415,7 @@ impl FramedTransport {
             .ok_or_else(|| AppServerErr::Protocol("app-server stdout unavailable".to_owned()))?;
         let rx = spawn_frame_reader(BufReader::new(stdout));
         Ok(Self {
-            writer: Box::new(stdin),
+            writer: FramedWriter::Pipe(stdin),
             rx,
             next_id: 1,
             deadline,
@@ -408,7 +430,7 @@ impl FramedTransport {
 
     pub(in crate::agents::adapters::codex) fn stop_child(&mut self) {
         // Kill+reap a spawned child so no wedged server lingers. A unix-socket
-        // connection has no child; dropping `writer` closes it.
+        // connection has no child; `Drop` shuts the socket down in both directions.
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -426,8 +448,8 @@ impl FramedTransport {
 
     /// Connect to the per-session broker socket at `path`, giving the handshake +
     /// reads `total` wall-clock. The broker is warm, so this is the fast path.
-    /// Every successful response must name `expected`, else the request fails
-    /// as [`AppServerErr::Unconfirmed`].
+    /// Every response frame must name `expected`, else the request fails as
+    /// [`AppServerErr::Unconfirmed`].
     pub(super) fn connect(
         path: &Path,
         total: Duration,
@@ -438,7 +460,7 @@ impl FramedTransport {
         let reader = stream.try_clone().map_err(AppServerErr::Io)?;
         let rx = spawn_frame_reader(BufReader::new(reader));
         Ok(Self {
-            writer: Box::new(stream),
+            writer: FramedWriter::Socket(stream),
             rx,
             next_id: 1,
             deadline,
@@ -500,14 +522,9 @@ impl WsTransport {
     }
 
     fn send_value(&mut self, value: &Value) -> Result<(), AppServerErr> {
-        let remaining = self
-            .deadline
-            .checked_duration_since(Instant::now())
-            .filter(|remaining| !remaining.is_zero())
-            .ok_or(AppServerErr::Timeout)?;
         self.ws
             .get_ref()
-            .set_write_timeout(Some(remaining))
+            .set_write_timeout(Some(remaining_budget(self.deadline)?))
             .map_err(AppServerErr::Io)?;
         self.ws
             .send(Message::Text(encode_frame(value)?.into()))
@@ -521,14 +538,9 @@ impl JsonRpcTransport for WsTransport {
         self.next_id += 1;
         self.send_value(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
         loop {
-            let remaining = self
-                .deadline
-                .checked_duration_since(Instant::now())
-                .filter(|remaining| !remaining.is_zero())
-                .ok_or(AppServerErr::Timeout)?;
             self.ws
                 .get_ref()
-                .set_read_timeout(Some(remaining))
+                .set_read_timeout(Some(remaining_budget(self.deadline)?))
                 .map_err(AppServerErr::Io)?;
             match self.ws.read().map_err(map_ws_err)? {
                 Message::Text(text) => {
@@ -552,6 +564,11 @@ impl JsonRpcTransport for WsTransport {
 
 impl Drop for FramedTransport {
     fn drop(&mut self) {
+        if let FramedWriter::Socket(stream) = &self.writer {
+            // Wake both the broker worker and the detached frame-reader thread
+            // with immediate EOF so a finished client never holds a worker slot.
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
         self.stop_child();
     }
 }
@@ -829,9 +846,11 @@ mod tests {
         handle.join().unwrap();
     }
 
-    /// A listener that answers one request with `{}` plus `member` under the
-    /// broker's identity key, as a broker (`Some`) or a pre-identity one (`None`).
-    fn fake_broker(path: &Path, member: Option<Value>) -> thread::JoinHandle<()> {
+    fn fake_broker(
+        path: &Path,
+        body: (&'static str, Value),
+        member: Option<Value>,
+    ) -> thread::JoinHandle<()> {
         let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
         thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -839,9 +858,10 @@ mod tests {
             let mut line = String::new();
             BufReader::new(stream).read_line(&mut line).unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
-            let mut frame = json!({"jsonrpc": "2.0", "id": request["id"], "result": {}});
-            if let Some(member) = &member {
-                frame[SERVED_BY_MEMBER] = member.clone();
+            let mut frame = json!({"jsonrpc": "2.0", "id": request["id"]});
+            frame[body.0] = body.1;
+            if let Some(member) = member {
+                frame[SERVED_BY_MEMBER] = member;
             }
             write_frame(&mut writer, &frame).unwrap();
         })
@@ -855,19 +875,27 @@ mod tests {
         .unwrap()
     }
 
-    fn request_through(
+    fn request_through_with(
         expected: &ServedBy,
+        body: (&'static str, Value),
         reported: Option<Value>,
     ) -> Result<Value, AppServerErr> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("broker.sock");
-        let broker = fake_broker(&path, reported);
+        let broker = fake_broker(&path, body, reported);
         let mut transport =
             FramedTransport::connect(&path, Duration::from_secs(2), expected.clone()).unwrap();
         let result = transport.request("account/rateLimits/read", Value::Null);
         drop(transport);
         broker.join().unwrap();
         result
+    }
+
+    fn request_through(
+        expected: &ServedBy,
+        reported: Option<Value>,
+    ) -> Result<Value, AppServerErr> {
+        request_through_with(expected, ("result", json!({})), reported)
     }
 
     #[test]
@@ -879,8 +907,7 @@ mod tests {
         let home = mine.canonicalize().unwrap();
         let named =
             |home: &Path, stamp: Value| Some(json!({"codexHome": home, "authStamp": stamp}));
-        let expected = served_by_at(&mine, Some(7));
-        let unstamped = served_by_at(&mine, None);
+        let (expected, unstamped) = (served_by_at(&mine, Some(7)), served_by_at(&mine, None));
 
         assert_eq!(
             request_through(&expected, named(&home, json!(7))).unwrap(),
@@ -890,7 +917,7 @@ mod tests {
             request_through(&unstamped, named(&home, Value::Null)).unwrap(),
             json!({})
         );
-        let unconfirmed = [
+        for (expected, reported) in [
             (&expected, None),
             (&expected, named(&other.canonicalize().unwrap(), json!(7))),
             (&expected, named(&home, json!(8))),
@@ -903,8 +930,7 @@ mod tests {
             ),
             (&expected, Some(json!({"authStamp": 7}))),
             (&expected, Some(json!("mine"))),
-        ];
-        for (expected, reported) in unconfirmed {
+        ] {
             let result = request_through(expected, reported.clone());
             assert!(
                 matches!(result, Err(AppServerErr::Unconfirmed)),
@@ -914,31 +940,94 @@ mod tests {
     }
 
     #[test]
-    fn a_broker_error_frame_needs_no_identity() {
+    fn a_broker_error_frame_still_requires_the_expected_identity() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("broker.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let broker = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut writer = stream.try_clone().unwrap();
-            let mut line = String::new();
-            BufReader::new(stream).read_line(&mut line).unwrap();
-            let request: Value = serde_json::from_str(&line).unwrap();
-            let frame = json!({"jsonrpc": "2.0", "id": request["id"],
-                "error": {"code": -32000, "message": "child gone"}});
-            write_frame(&mut writer, &frame).unwrap();
-        });
-        let mut transport = FramedTransport::connect(
-            &path,
-            Duration::from_secs(2),
-            served_by_at(dir.path(), None),
+        let (mine, other) = (dir.path().join("mine"), dir.path().join("other"));
+        std::fs::create_dir(&mine).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let expected = served_by_at(&mine, Some(7));
+        let send_error = |member| {
+            request_through_with(
+                &expected,
+                ("error", json!({"code": -32600, "message": "child error"})),
+                member,
+            )
+        };
+        for bad in [
+            None,
+            Some(json!({"codexHome": other.canonicalize().unwrap(), "authStamp": 7})),
+            Some(json!({"codexHome": mine.canonicalize().unwrap(), "authStamp": 8})),
+        ] {
+            let result = send_error(bad.clone());
+            assert!(
+                matches!(result, Err(AppServerErr::Unconfirmed)),
+                "{bad:?}: {result:?}"
+            );
+        }
+        let ok = send_error(Some(
+            json!({"codexHome": mine.canonicalize().unwrap(), "authStamp": 7}),
+        ));
+        assert!(
+            matches!(ok, Err(AppServerErr::JsonRpc { code: -32600, ref message }) if message == "child error"),
+            "{ok:?}"
+        );
+    }
+
+    #[test]
+    fn back_to_back_broker_reads_exceeding_worker_pool_release_immediately() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::agents::adapters::codex::broker::{TEST_BROKER_WORKERS, serve_for_test};
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("codex");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nrequest_id=0\nwhile read -r line; do\ncase \"$line\" in *'\"id\"'*) request_id=$((request_id + 1)); printf '{\"id\":%s,\"result\":{}}\\n' \"$request_id\";; esac\ndone\n",
         )
         .unwrap();
-        let result = transport.request("account/rateLimits/read", Value::Null);
-        broker.join().unwrap();
-        assert!(
-            matches!(result, Err(AppServerErr::JsonRpc { .. })),
-            "{result:?}"
-        );
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = dir.path().join("work");
+        std::fs::create_dir(&home).unwrap();
+        let login = crate::agents::ProviderLogin::named(
+            crate::ids::AgentKind::new_unchecked("codex"),
+            "work".parse().unwrap(),
+            home.clone(),
+        )
+        .unwrap();
+        let expected = served_by_at(&home, None);
+        let sock = dir.path().join("broker.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = AtomicBool::new(false);
+        struct StopOnDrop<'a>(&'a AtomicBool);
+        impl Drop for StopOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                serve_for_test(listener, &program, &login, || stop.load(Ordering::SeqCst))
+            });
+            let _stop_guard = StopOnDrop(&stop);
+            let started = Instant::now();
+            for i in 0..TEST_BROKER_WORKERS + 2 {
+                let mut transport =
+                    FramedTransport::connect(&sock, Duration::from_secs(2), expected.clone())
+                        .unwrap_or_else(|err| panic!("connect #{i}: {err}"));
+                initialize(&mut transport, Some(json!({})))
+                    .unwrap_or_else(|err| panic!("initialize #{i}: {err}"));
+            }
+            let elapsed = started.elapsed();
+            drop(_stop_guard);
+            server.join().unwrap().unwrap();
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "back-to-back broker reads held workers past drop: {elapsed:?}"
+            );
+        });
     }
 }
