@@ -236,7 +236,9 @@ pub(crate) fn prompt_context_stdout(kind: &str, prompt_event: &str) -> String {
     decoded.json_reply().unwrap().to_string()
 }
 
-/// Decode one native hook payload, asserting the adapter accepted it.
+/// Decode one native hook payload with an empty login environment, asserting the adapter
+/// accepted it. Adapter reads keyed on a provider home resolve nothing here; tests exercising
+/// them call [`HookCapability::decode_hook`] with an env naming the tempdir home.
 pub(crate) fn hook_output(
     adapter: &impl HookCapability,
     event: &str,
