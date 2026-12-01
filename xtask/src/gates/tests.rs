@@ -810,3 +810,31 @@ fn nextest_command_drops_build_flags_only_for_an_archive() {
     assert_eq!(nextest_command("run", &archive), ["nextest", "run"]);
     assert_eq!(nextest_command("list", &profile), nextest_args("list"));
 }
+
+#[test]
+fn behind_trunk_warning_repeats_beside_gate_completion_verdict() {
+    assert_eq!(format_behind_trunk_warning(0), None);
+    assert_eq!(
+        format_behind_trunk_warning(1).as_deref(),
+        Some("warning: branch is 1 commit behind origin/main; rebase first")
+    );
+    let seven = format_behind_trunk_warning(7).unwrap();
+    assert_eq!(
+        seven,
+        "warning: branch is 7 commits behind origin/main; rebase first"
+    );
+
+    assert_eq!(format_gate_complete(&[], None), "gate: pass");
+    assert_eq!(
+        format_gate_complete(&["lint", "test"], None),
+        "gate: fail (lint, test)"
+    );
+    assert_eq!(
+        format_gate_complete(&[], Some(&seven)),
+        format!("{seven}\ngate: pass")
+    );
+    assert_eq!(
+        format_gate_complete(&["test"], Some(&seven)),
+        format!("{seven}\ngate: fail (test)")
+    );
+}
