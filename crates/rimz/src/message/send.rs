@@ -572,7 +572,7 @@ fn row_under_lock(store: &Store, head: &MessageRecord) -> Result<Option<AgentSta
 /// The agent moved off the claim's pane while the write waited, or a launch record's agent has
 /// no live holder yet: the record goes back to its queue for the holder's pane. A record an
 /// older binary wrote, without a launch, is checked the same way against a holder of a launch,
-/// the only rows a swap replaces; a hand-launched agent's records never carry one.
+/// the only rows a swap replaces; a hand-started root's records carry no launch id.
 fn claim_moved(
     head: &MessageRecord,
     fresh: Option<&AgentState>,

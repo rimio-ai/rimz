@@ -2570,3 +2570,277 @@ fn stale_identity_state_does_not_block_reused_launch_name() {
     assert_eq!(agent.agent_id.as_str(), "launch_a");
     assert_eq!(agent.name.as_deref(), Some("lucid-atlas"));
 }
+
+#[test]
+fn hand_started_clear_links_successor_chains_and_guards_process_and_subagent() {
+    let tune_event = |secs: i64, id: &str, value: &str| {
+        let mut event = EventEnvelope::new(
+            workspace(),
+            "session",
+            "codex",
+            "agent",
+            "agent.tune",
+            serde_json::to_value(crate::store::event::AgentTunePayload {
+                agent_id: AgentSessionId::from(id),
+                setting: crate::agents::state::TuneSetting::SmartCompact,
+                value: Some(value.to_owned()),
+                by: None,
+            })
+            .expect("tune payload"),
+        );
+        event.timestamp = Timestamp::from_second(epoch().as_second() + secs).unwrap();
+        event
+    };
+    let ended = |secs: i64, id: &str| {
+        raw_lifecycle_at(
+            "codex",
+            secs,
+            json!({ "agent_id": id, "signal": { "signal": "ended" } }),
+        )
+    };
+    let subagent = raw_lifecycle_at(
+        "codex",
+        6,
+        json!({
+            "agent_id": "sub-1",
+            "parent_agent_id": "hand-1",
+            "signal": { "signal": "registered" },
+            "pane_id": "tmux:%1",
+            "pane_process_start": "pane-start",
+            "runtime_owner": {
+                "kind": "agent",
+                "subject_id": "sub-1",
+                "pid": 41,
+                "process_start": "agent-start",
+            },
+        }),
+    );
+
+    let events = [
+        same_process_registration("hand-1", "hand-card-1", 1, "tmux:%1", 41),
+        tune_event(2, "hand-1", "120k"),
+        ended(3, "hand-1"),
+        same_process_registration("hand-2", "hand-card-2", 4, "tmux:%1", 41),
+        tune_event(5, "hand-2", "180k"),
+        subagent,
+        ended(7, "hand-2"),
+        same_process_registration("hand-3", "hand-card-3", 8, "tmux:%1", 41),
+        same_process_registration("other-proc", "other-card", 9, "tmux:%1", 42),
+    ];
+
+    let agents = reduce_agent_states(&events);
+    let row = |id: &str| {
+        agents
+            .iter()
+            .find(|agent| agent.agent_id == id)
+            .unwrap_or_else(|| panic!("row {id} missing from {agents:#?}"))
+    };
+
+    assert_eq!(row("hand-1").launch_id, None, "root stays unstamped");
+    assert_eq!(
+        row("hand-1")
+            .tune
+            .smart_compact
+            .as_ref()
+            .map(|entry| entry.value),
+        Some(crate::config::FlipCompact::Threshold(
+            crate::config::AutoCompact::Tokens(120_000)
+        ))
+    );
+    assert_eq!(row("hand-2").launch_id.as_deref(), Some("hand-1"));
+    assert_eq!(
+        row("hand-2")
+            .tune
+            .smart_compact
+            .as_ref()
+            .map(|entry| entry.value),
+        Some(crate::config::FlipCompact::Threshold(
+            crate::config::AutoCompact::Tokens(180_000)
+        ))
+    );
+    assert_eq!(
+        row("hand-3").launch_id.as_deref(),
+        Some("hand-1"),
+        "a chain of clears keeps the first root's session id"
+    );
+    assert_eq!(
+        row("hand-3")
+            .tune
+            .smart_compact
+            .as_ref()
+            .map(|entry| entry.value),
+        Some(crate::config::FlipCompact::Threshold(
+            crate::config::AutoCompact::Tokens(180_000)
+        )),
+        "a chained clear inherits the latest predecessor's tune"
+    );
+    assert_eq!(
+        row("sub-1").launch_id,
+        None,
+        "provider subagents never inherit a root launch id"
+    );
+    assert_eq!(
+        row("other-proc").launch_id,
+        None,
+        "a later process in the same pane stays unlinked"
+    );
+    let members: Vec<_> = crate::agents::state::launch_members(
+        &agents,
+        &AgentKind::new_unchecked("codex"),
+        &AgentSessionId::from("hand-1"),
+    )
+    .into_iter()
+    .map(|agent| agent.agent_id.as_str())
+    .collect();
+    assert_eq!(members, vec!["hand-1", "hand-2", "hand-3"]);
+
+    // A root that ends after its successor registered (a provider with no end
+    // hook at /clear) is not handed its own session id back by that successor.
+    let late_end = [
+        same_process_registration("hand-1", "hand-card-1", 1, "tmux:%1", 41),
+        same_process_registration("hand-2", "hand-card-2", 2, "tmux:%1", 41),
+        ended(3, "hand-1"),
+    ];
+    let agents = reduce_agent_states(&late_end);
+    let launch_of = |id: &str| {
+        agents
+            .iter()
+            .find(|agent| agent.agent_id == id)
+            .unwrap_or_else(|| panic!("row {id} missing from {agents:#?}"))
+            .launch_id
+            .as_deref()
+    };
+    assert_eq!(launch_of("hand-2"), Some("hand-1"));
+    assert_eq!(launch_of("hand-1"), None, "root stays unstamped");
+}
+
+#[test]
+fn stamped_predecessor_wins_over_earlier_unstamped_root_on_same_instance() {
+    let mut seed = BTreeMap::new();
+    let mut unstamped = indexed_launch_agent("early-root", "tmux:%1", 50, None);
+    unstamped.registered_at = Some(Timestamp::from_second(epoch().as_second() + 1).unwrap());
+    let mut stamped = indexed_launch_agent("launched-root", "tmux:%1", 50, Some("launch_real"));
+    stamped.registered_at = Some(Timestamp::from_second(epoch().as_second() + 2).unwrap());
+    stamped.role = Some("coder".to_owned());
+    seed.insert(
+        (unstamped.kind.clone(), unstamped.agent_id.clone()),
+        unstamped,
+    );
+    seed.insert((stamped.kind.clone(), stamped.agent_id.clone()), stamped);
+
+    let successor = same_process_registration("next-session", "next-card", 3, "tmux:%1", 50);
+    let agents = reduce_agent_states_seeded(seed, &[successor]);
+    let next = agents
+        .get(&(
+            AgentKind::new_unchecked("codex"),
+            AgentSessionId::from("next-session"),
+        ))
+        .expect("successor row");
+
+    assert_eq!(next.launch_id.as_deref(), Some("launch_real"));
+    assert_eq!(next.role.as_deref(), Some("coder"));
+}
+
+#[test]
+fn stamped_successor_blocks_mismatched_session_id_link_and_allows_matching_stamp() {
+    let mut events = resumed_fork_events("tmux:%1");
+    // Drop the provider-owned attach and single fork from `resumed_fork_events`
+    // so two forks register on the provider pid before the provider attach lands.
+    let provider_attach = events.remove(4);
+    let _single_fork = events.pop().expect("fork");
+    let stamped_fork = |secs: i64, id: &str, name: &str| {
+        raw_lifecycle_at(
+            "codex",
+            secs,
+            json!({
+                "agent_id": id,
+                "agent_name": name,
+                "launch_id": "launch_coder",
+                "origin": "forked",
+                "signal": { "signal": "registered" },
+                "pane_id": "tmux:%1",
+                "runtime_owner": {
+                    "kind": "agent",
+                    "subject_id": id,
+                    "pid": 43,
+                    "process_start": "agent-start",
+                },
+            }),
+        )
+    };
+    events.push(stamped_fork(4, "fork-1", "fork-card-1"));
+    events.push(stamped_fork(5, "fork-2", "fork-card-2"));
+
+    let before_attach = reduce_agent_states(&events);
+    fn row_in<'a>(rows: &'a [AgentState], id: &str) -> &'a AgentState {
+        rows.iter()
+            .find(|agent| agent.agent_id == id)
+            .unwrap_or_else(|| panic!("row {id} missing from {rows:#?}"))
+    }
+    assert_eq!(row_in(&before_attach, "fork-1").launch_id, None);
+    assert_eq!(
+        row_in(&before_attach, "fork-2").launch_id,
+        None,
+        "a fork stamped with another launch must not latch onto fork-1's session id"
+    );
+
+    let mut provider_attach = provider_attach;
+    provider_attach.timestamp = Timestamp::from_second(epoch().as_second() + 6).unwrap();
+    events.push(provider_attach);
+    events.push(raw_lifecycle_at(
+        "codex",
+        7,
+        json!({
+            "agent_id": "fork-1",
+            "launch_id": "launch_coder",
+            "signal": { "signal": "turn_started" },
+        }),
+    ));
+    events.push(raw_lifecycle_at(
+        "codex",
+        8,
+        json!({
+            "agent_id": "fork-2",
+            "launch_id": "launch_coder",
+            "signal": { "signal": "turn_started" },
+        }),
+    ));
+
+    let after_attach = reduce_agent_states(&events);
+    for id in ["fork-1", "fork-2"] {
+        let fork = row_in(&after_attach, id);
+        assert_eq!(fork.launch_id.as_deref(), Some("launch_coder"), "{id}");
+        assert_eq!(fork.role.as_deref(), Some("coder"), "{id}");
+        assert_eq!(fork.team.as_deref(), Some("forge"), "{id}");
+    }
+
+    // A resumed hand-started session whose hooks carry its own session id as
+    // the launch stamp still links its /clear successor to that root.
+    let hand_events = [
+        same_process_registration("hand-root", "hand-card", 1, "tmux:%2", 60),
+        raw_lifecycle_at(
+            "codex",
+            2,
+            json!({
+                "agent_id": "hand-clear",
+                "agent_name": "hand-clear-card",
+                "launch_id": "hand-root",
+                "signal": { "signal": "registered" },
+                "pane_id": "tmux:%2",
+                "pane_process_start": "pane-start",
+                "runtime_owner": {
+                    "kind": "agent",
+                    "subject_id": "hand-clear",
+                    "pid": 60,
+                    "process_start": "agent-start",
+                },
+            }),
+        ),
+    ];
+    let hand_agents = reduce_agent_states(&hand_events);
+    assert_eq!(
+        row_in(&hand_agents, "hand-clear").launch_id.as_deref(),
+        Some("hand-root")
+    );
+    assert_eq!(row_in(&hand_agents, "hand-root").launch_id, None);
+}
