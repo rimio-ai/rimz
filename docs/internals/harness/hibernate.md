@@ -231,7 +231,7 @@ The sidebar import graph cannot write the store, so it never wakes synchronously
 - A producer pass that sees a focused pane with an entry. This repairs a lost event, or focus that arrived before the entry was published.
 - A sidebar card click (`crates/rimz/src/sidebar_pane/app/focus.rs::spawn_pane_focus`), before the focus request.
 
-The first two paths share a per-pane pacing of two seconds in `live/hibernate/wake.json` and spawn only for a pane with an entry. A card click spawns on every click, unpaced, and the helper returns at once for a pane without an entry. Sidebar toggle and pane zoom are browsing actions: they wake nothing directly, and the focus change reaches the helper through the room host or the producer repair. A command that names its target wakes synchronously instead ([Synchronous wake](#synchronous-wake)).
+The first two paths share a per-pane pacing of two seconds in `live/hibernate/wake.json` and spawn only for a pane with an entry. A card click spawns unpaced when it runs on the focus worker (dropping superseded queued clicks before spawning), and the helper returns at once for a pane without an entry. Sidebar toggle and pane zoom are browsing actions: they wake nothing directly, and the focus change reaches the helper through the room host or the producer repair. A command that names its target wakes synchronously instead ([Synchronous wake](#synchronous-wake)).
 
 The helper waits for a dwell so that a passing glance does not thaw an agent. A pane without an entry needs no dwell and writes no stamp. For a pane with an entry, `focus_dwell` measures time from the request's `requested_at_ms`, or from helper start when it is absent:
 

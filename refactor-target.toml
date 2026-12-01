@@ -9104,7 +9104,7 @@ reason = "The mux: Option<MuxName> parameter is real: seven callers pass five di
 [[verdict]]
 kind = "item"
 key = "sidebar::produce::hosting"
-reason = "The point-of-use agent lookup: the mux's own required-authoritative listing at call time, folded over a fresh store rollup, never a stored, cached, carried, or held pane."
+reason = "The point-of-use agent lookup: read_hosting always takes the mux's required-authoritative listing over a single-pass Audit store rollup (never a stored, cached, carried, or held pane), while read_card_focus_hosting_with_cursor adds a non-destructive Zellij fresh-topology fast path that confirms at RequireAuthoritative before refusal."
 
 [[verdict]]
 kind = "item"
@@ -9129,7 +9129,7 @@ reason = "A failed lookup names the mux failure and carries the backend pick's n
 [[verdict]]
 kind = "item"
 key = "sidebar::produce::hosting::read_hosting"
-reason = "The lookup's entry for the CLI stop and its callers; later slices route restart, focus, and delivery through it."
+reason = "The authoritative lookup's entry for CLI stop, restart, focus, capture, molt, and delivery."
 
 [[verdict]]
 kind = "item"

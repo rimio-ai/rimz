@@ -1184,8 +1184,8 @@ fn zellij_room_shows_agent_and_holds_width_keys() {
 
     // Reproduce the real startup ordering: the presence feed can publish the
     // sidebar before the rest of the layout. That one-pane extent must remain
-    // unknown rather than becoming the room's viewport basis. The plugin's settle
-    // replaces that feed within a moment, and this fixture replaces it well inside
+    // unknown rather than becoming the room's viewport basis. The plugin's next
+    // accepted PaneUpdate replaces that feed within a moment, and this fixture replaces it well inside
     // the 5 s self-close confirm window: a sidebar that reads no siblings for that
     // long self-closes and re-attaches, and the re-attached width controller
     // proves a topology written before it started only through a pane-count

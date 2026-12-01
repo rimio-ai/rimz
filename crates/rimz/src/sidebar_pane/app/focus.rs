@@ -321,21 +321,26 @@ fn spawn_focus_worker() -> std::io::Result<(Sender<FocusWorkerMsg>, JoinHandle<(
 /// `/proc` repair (confirming once authoritatively when absent/stale or before
 /// refusing a runtime-visible agent). An automatic Zellij repair keeps live
 /// `list-clients` sampling and re-samples a mismatching fence until its strand
-/// deadline. Errors return to the attachment for selection rollback and a
-/// recovered health notice. A superseded dispatch releases its input without a
-/// failure alert. A cross-tab user request pushes the stored anchor to the host
-/// attachments that own its target in the host's fold and waits for the
-/// destination's frame until click + 500 ms before mux dispatch; request work
-/// and any stale tmux fit spend that same budget, without resetting it. The
-/// source arms its click-ordered lease before the input paint. Attachments
-/// offered no push go on with room work and user input; the destination
-/// consumes the priority push first. Checkpoints fence older requests before
-/// store, after fitting, and under the focus-anchor lock before each mux
-/// dispatch attempt. The lease is released before error rollback, on return,
-/// and on unwinding. Same-tab requests keep a lease without pushing or waiting;
-/// automatic repairs have none. The durable request also wakes renderers
-/// outside the push path; command acceptance applies it, and later native
-/// observations confirm or supersede it.
+/// deadline. Errors return to the attachment via non-blocking `try_send` for
+/// selection rollback and a recovered health notice. A superseded request or
+/// dispatch releases its input without a failure alert. A cross-tab user
+/// request pushes the stored anchor to the host attachments that own its target
+/// in the host's fold and waits for the destination's frame until click + 500 ms
+/// before mux dispatch; request work and any stale tmux fit spend that same
+/// budget, without resetting it. Late `PushHandshake` diagnostic reports detach
+/// off `"rimz-focus"` once the lease releases so a held peer never stalls the
+/// next click. The source arms its click-ordered lease before the input paint.
+/// Attachments offered no push keep painting and handling room work and user
+/// input without waiting on the jump lease; only offered destination owners
+/// hold ordinary paints until the pushed nonce folds or the lease expires, and
+/// the destination consumes the priority push first. `focus-dispatch.lock`
+/// serializes client sampling, anchor storage, and mux dispatches around the
+/// brief `focus-anchor.lock`, with lease checkpoints before store, after
+/// fitting, and before each mux dispatch attempt. The lease is released before
+/// error rollback, on return, and on unwinding. Same-tab requests keep a lease
+/// without pushing or waiting; automatic repairs have none. The durable request
+/// also wakes renderers outside the push path; command acceptance applies it,
+/// and later native observations confirm or supersede it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_pane_focus(
     clock: &super::clock::LoopClock,
@@ -497,8 +502,8 @@ fn run_focus_job(job: FocusJob, cursor: &mut RollupCursor) {
                 .dispatch(anchor, clicked, vet, dispatch)
                 .unwrap_or(Ok(false))
         } else if let Some(peers) = &peers {
-            // Another intent replaced this one: the dispatch under the anchor lock
-            // finds it gone and ends superseded, so no read is due.
+            // Another intent replaced this one: the brief anchor-lock check in
+            // dispatch finds it gone and ends superseded, so no read is due.
             peers.trace_stage("anchor_changed");
             let result = peers.request(dispatch).unwrap_or(Ok(false));
             peers.release();
