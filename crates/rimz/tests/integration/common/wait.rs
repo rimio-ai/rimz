@@ -109,6 +109,15 @@ pub fn wait_for_workflow_run_to_exit(env: &Env, run: &str) {
     wait_for_commands_to_exit(env, &["workflow", run]);
 }
 
+/// Waits until no process in `env`'s sandbox runs `rimz agents subagent-digest`. A call timeout
+/// or a peer's turn end spawns that helper detached and exits before it runs, and the helper
+/// claims a report before it queues it: a digest run in between finds nothing to send, so a
+/// read of the report waits for the helper's exit.
+#[cfg(target_os = "linux")]
+pub fn wait_for_digest_helpers_to_exit(env: &Env) {
+    wait_for_commands_to_exit(env, &["agents", "subagent-digest"]);
+}
+
 /// Waits until no process in `env`'s sandbox has every one of `words` in its argv.
 #[cfg(target_os = "linux")]
 fn wait_for_commands_to_exit(env: &Env, words: &[&str]) {

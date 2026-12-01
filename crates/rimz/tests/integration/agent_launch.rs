@@ -2114,6 +2114,9 @@ fn default_persistent_peer_launch_sends_no_report_on_launch_or_follow_up_after_g
     hook("Stop", "", "first answer");
 
     let agent_reports = || {
+        // A peer's turn end spawns a detached digest helper, which would queue a report late.
+        #[cfg(target_os = "linux")]
+        crate::common::wait::wait_for_digest_helpers_to_exit(&env);
         store
             .list_messages()
             .unwrap()

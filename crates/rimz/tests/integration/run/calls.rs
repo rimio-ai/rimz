@@ -202,7 +202,10 @@ fn digest(env: &Env) -> Vec<rimz::store::message::MessageRecord> {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    // A report the helper's own digest queued may already have moved to history.
+    // A detached helper that claimed the report first queues it after this digest found nothing
+    // to send, and its report may already have moved to history.
+    #[cfg(target_os = "linux")]
+    crate::common::wait::wait_for_digest_helpers_to_exit(env);
     let (queued, history) = env.store().list_messages_and_history().unwrap();
     queued
         .into_iter()
