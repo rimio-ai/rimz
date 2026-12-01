@@ -865,8 +865,9 @@ fn check_symbol(anchor: Anchor, path: PathBuf, nodes: &[Candidate]) -> Verdict {
     // Symbol checks are only called for extracted nonempty chains.
     let chain = anchor.symbol.as_ref().expect("symbol anchor has a chain");
     let hits = symbol_hits(nodes, chain);
-    if let Some(node) = named(&hits, chain, anchor.hint)
-        && let Some(line) = inside_line(&anchor, node)
+    if let Some(hint) = anchor.hint
+        && let Some(node) = named(&hits, chain, hint)
+        && let Some(line) = inside_line(hint, node)
     {
         let detail = format!(
             "line {line} is inside {} {} at {}-{}; cite it as {}:~{line}",
@@ -987,23 +988,16 @@ fn hinted<'a>(hits: &[&'a Candidate], hint: Option<Hint>) -> Vec<&'a Candidate> 
         .collect()
 }
 
-/// The one item an anchor names. A hinted anchor names the single hit its hint
-/// overlaps, else the sole hit. A hintless anchor, or a hinted one whose hint
-/// overlaps no hit, names its sole hit, or the one hit whose own name is the
-/// anchor's last segment when every other hit matched only through its last
-/// token, as impl blocks of a type do. A hint overlapping only an impl block
-/// keeps naming that block: it may point there on purpose.
-fn named<'a>(
-    hits: &[&'a Candidate],
-    chain: &[String],
-    hint: Option<Hint>,
-) -> Option<&'a Candidate> {
-    if hint.is_some() {
-        match (hinted(hits, hint).as_slice(), hits) {
-            ([node], _) | (_, [node]) => return Some(*node),
-            ([], _) => {}
-            _ => return None,
-        }
+/// The one item a hinted anchor names. It names the single hit its hint
+/// overlaps, else the sole hit; when its hint overlaps no hit, it names the one
+/// hit whose own name is the anchor's last segment when every other hit matched
+/// only through its last token, as impl blocks of a type do. A hint overlapping
+/// only an impl block keeps naming that block: it may point there on purpose.
+fn named<'a>(hits: &[&'a Candidate], chain: &[String], hint: Hint) -> Option<&'a Candidate> {
+    match (hinted(hits, Some(hint)).as_slice(), hits) {
+        ([node], _) | (_, [node]) => return Some(*node),
+        ([], _) => {}
+        _ => return None,
     }
     let wanted = chain.last()?;
     let mut direct = hits.iter().copied().filter(|node| {
@@ -1011,15 +1005,13 @@ fn named<'a>(
             .last()
             .is_some_and(|name| query::without_generics(name) == *wanted)
     });
-    match (hits, direct.next(), direct.next()) {
-        ([node], _, _) => Some(*node),
-        (_, Some(node), None) => Some(node),
+    match (direct.next(), direct.next()) {
+        (Some(node), None) => Some(node),
         _ => None,
     }
 }
 
-fn inside_line(anchor: &Anchor, node: &Candidate) -> Option<u32> {
-    let hint = anchor.hint?;
+fn inside_line(hint: Hint, node: &Candidate) -> Option<u32> {
     let [line, _] = hint.lines;
     (hint.form == HintForm::Single
         && line > node.range[0].saturating_add(LINE_SLACK)
