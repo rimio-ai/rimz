@@ -19,7 +19,7 @@ Read the shape before a subsystem. [DESIGN.md](../../DESIGN.md) states the atten
 | [providers.md](./agents/providers.md) | Provider accounts and balances: the account model, the out-of-band probe, window fusion and its caches, refresh cadences, spent windows and paused rows, auto-redeem and auto-continue, which kinds may carry day or month account caps, the per-provider mapping, and adding a provider. |
 | [logins.md](./agents/logins.md) | Logins and account homes: which login a room and each agent run on, the default login's exported homes, login sets, agent stamps, and the account-link reconciler. |
 | [plans.md](./agents/plans.md) | Subscription plan keys, provider-specific weekly units and capacity tables, raw readings and labels, and lifted 5h windows. |
-| [spending.md](./agents/spending.md) | Spend and token pricing: live cost coverage, the cost-history walk and its incremental cache, one walk per namespace, the price table, and the shared role, effort, and closed-day spend ledgers. |
+| [spending.md](./agents/spending.md) | Spend and token pricing: live cost coverage, the cost-history walk and its incremental cache, one walk per namespace, the price table, and the shared role, effort, closed-day spend, and quota ledgers. |
 
 ## The harness
 

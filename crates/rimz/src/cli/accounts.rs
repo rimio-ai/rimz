@@ -12,18 +12,18 @@ use clap::{Args, Subcommand};
 use jiff::Timestamp;
 use rimz::RuntimePaths;
 use rimz::agents::account::RedemptionCode;
+use rimz::agents::spending::quota::RedeemTrigger;
 use rimz::agents::{
     LoginCatalog, ProviderLogin, RateLimitWindow, RedeemEffect, ResetCredits, ResetGrant,
 };
 use rimz::config::{AccountHistory, AccountsConfig, ConfigEditor, MachineConfig, NamedAccount};
-use rimz::harness::assist_log::{Assist, AssistRecord};
-use rimz::harness::auto_redeem::{RedeemReport, prepare_manual_redeem, supports_kind};
+use rimz::harness::auto_redeem::{prepare_manual_redeem, supports_kind};
 use rimz::ids::{AgentKind, LoginKey, LoginName, RoomLogins};
 use rimz::store::snapshot::RedeemForecast;
 use rimz::utils::path::normalize_path_lexical;
 use rimz::utils::time::format_local_timestamp;
 
-use super::{GlobalFlags, render};
+use super::{GlobalFlags, RedeemAttempt, record_redeem_attempt, render};
 
 mod report;
 
@@ -276,17 +276,34 @@ fn redeem(
         Ok(redeemed) => redeemed,
         Err(error) => {
             if let Some(report) = error.attempted_report() {
-                append_manual_report(&key, request_id, report, Some(error.to_string()));
+                record_redeem_attempt(RedeemAttempt {
+                    runtime: &runtime,
+                    login: &key,
+                    resolved_login: Some(&login),
+                    ambient: &ambient,
+                    request_id,
+                    trigger: RedeemTrigger::Manual,
+                    report,
+                    usage: None,
+                    error: Some(error.to_string()),
+                });
             }
             return Err(error).with_context(|| format!("redeeming {} reset credit", key.kind));
         }
     };
-    if let Some((identity, snapshot)) = redeemed.usage {
-        rimz::sidebar::refresh::publish_account_usage_snapshot(
-            &runtime, &key, identity, snapshot, read_at_ms,
-        );
-    }
-    append_manual_report(&key, request_id, &redeemed.report, None);
+    record_redeem_attempt(RedeemAttempt {
+        runtime: &runtime,
+        login: &key,
+        resolved_login: Some(&login),
+        ambient: &ambient,
+        request_id,
+        trigger: RedeemTrigger::Manual,
+        report: &redeemed.report,
+        usage: redeemed
+            .usage
+            .map(|(identity, snapshot)| (identity, snapshot, read_at_ms)),
+        error: None,
+    });
     if in_room && redeemed.report.outcome == Some(RedemptionCode::Reset) {
         let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
     }
@@ -470,35 +487,6 @@ fn grant_label(grant: &ResetGrant) -> String {
         .as_deref()
         .and_then(rimz::agents::single_line_description)
         .unwrap_or_else(|| "unlabelled grant".to_owned())
-}
-
-fn append_manual_report(
-    login: &LoginKey,
-    request_id: uuid::Uuid,
-    report: &RedeemReport,
-    error: Option<String>,
-) {
-    let outcome = if error.is_none() {
-        report.outcome.map(|outcome| outcome.as_str().to_owned())
-    } else {
-        None
-    };
-    rimz::harness::assist_log::append(&AssistRecord {
-        at: Timestamp::now(),
-        assist: Assist::AutoRedeem {
-            kind: login.kind.to_string(),
-            login: Some(login.name.clone()),
-            reason: report.reason,
-            request_id: request_id.to_string(),
-            credits: report.credits,
-            soonest_expiry: report.soonest_expiry,
-            natural_reset: report.natural_reset,
-            outcome,
-            windows_reset: report.windows_reset,
-            window_resets: report.window_resets.clone(),
-            error,
-        },
-    });
 }
 
 fn add(

@@ -371,6 +371,7 @@ fn entitlement_projection_overrides_cached_max_and_fresh_windows_only_for_its_lo
     crate::sidebar::refresh::usage::publish_account_usage_snapshot(
         &runtime,
         &key,
+        None,
         Default::default(),
         crate::agents::AccountUsageSnapshot {
             rate_limits: Some(crate::agents::AgentRateLimits {

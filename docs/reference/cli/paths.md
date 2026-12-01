@@ -62,7 +62,7 @@ builds            /home/me/.rimz/builds
 | `runtime root` | `$XDG_RUNTIME_DIR/rimz`, else `/tmp/rimz-<uid>/rimz`. `home/run` links here once a room is born, and a birth under another runtime root repoints it. RimZ itself never reads through the link. The tmux server RimZ rooms run on has its socket here, at `<runtime root>/tmux/server`, which is the `-S` argument for reaching a room's server by hand. |
 | `handoffs` | Reserved for agent hand-off notes. RimZ names the directory and the skills that write the notes own it. |
 | `notes` | The note store [`rimz notes`](./notes.md) writes, `notes/<kind>/<YYYYMMDD>/<slug>.md`. No RimZ command removes this tree. |
-| `accounts` | Provider homes RimZ placed for named accounts, `accounts/<kind>/<name>/`, and shared role, effort, and closed-day spend history under `.history/`. No RimZ command removes this tree. |
+| `accounts` | Provider homes RimZ placed for named accounts, `accounts/<kind>/<name>/`, and shared role, effort, closed-day spend, and quota history under `.history/`. No RimZ command removes this tree. |
 | `logs` | Machine-wide JSONL logs: assists, focus repairs, loop runs, and user inputs. |
 | `loops` | Loop arming and strike overlays, the start throttle queue, and their locks. |
 | `web` | `rimz web` ttyd and share records, their locks, and the Zellij web config. |

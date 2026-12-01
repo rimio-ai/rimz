@@ -148,12 +148,15 @@ fn a_usage_answer_merged_after_a_limit_marker_confirms_only_if_requested_after_i
             ..window
         })
         .into();
-        assert!(merge_account_rate_limits(
-            &runtime,
-            &login(),
-            Default::default(),
-            AgentRateLimits { windows },
-        ));
+        assert!(
+            merge_account_rate_limits(
+                &runtime,
+                &login(),
+                Default::default(),
+                AgentRateLimits { windows },
+            )
+            .is_some()
+        );
         pass(&runtime, &agents, now);
     };
 

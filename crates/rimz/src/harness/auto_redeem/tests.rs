@@ -810,6 +810,7 @@ fn stamp_round_trips_atomically() {
 
 fn manual_report() -> RedeemReport {
     RedeemReport {
+        attempted_at: ts(1_700_000_000),
         reason: RedeemReason::Manual,
         credits: 1,
         soonest_expiry: None,
@@ -817,6 +818,7 @@ fn manual_report() -> RedeemReport {
         outcome: None,
         windows_reset: false,
         window_resets: Vec::new(),
+        before: None,
     }
 }
 
@@ -1372,6 +1374,7 @@ fn redeem_keeps_a_live_old_login_continues_idle_once_it_ends_and_cancels_an_unde
 #[test]
 fn attempted_errors_retain_the_redeem_decision_report() {
     let report = RedeemReport {
+        attempted_at: ts(100),
         reason: RedeemReason::BlockedGain,
         credits: 2,
         soonest_expiry: Some(ts(300)),
@@ -1379,6 +1382,7 @@ fn attempted_errors_retain_the_redeem_decision_report() {
         outcome: None,
         windows_reset: false,
         window_resets: Vec::new(),
+        before: None,
     };
 
     let error = attempted_error(&report, AutoRedeemErr::Provider("offline".to_owned()));
@@ -1398,6 +1402,7 @@ fn failed_reservation_never_consumes_a_credit() {
         outcome: None,
     };
     let report = RedeemReport {
+        attempted_at: ts(1_700_000_000),
         reason: RedeemReason::BlockedGain,
         credits: 1,
         soonest_expiry: None,
@@ -1405,6 +1410,7 @@ fn failed_reservation_never_consumes_a_credit() {
         outcome: None,
         windows_reset: false,
         window_resets: Vec::new(),
+        before: None,
     };
     let consumed = std::cell::Cell::new(false);
 
@@ -1909,9 +1915,11 @@ fn the_assist_report_records_the_expiry_the_verdict_judged() {
     let pair = claude_pair(now, Duration::from_secs(5 * 60));
     assert_eq!(
         redemption_report(
+            now,
             RedeemReason::ExpiryRescue,
             &AgentKind::new_unchecked("claude"),
             &pair,
+            None,
             None
         )
         .soonest_expiry,
@@ -1921,9 +1929,11 @@ fn the_assist_report_records_the_expiry_the_verdict_judged() {
     let pooled = credits(now, Some(Duration::from_secs(600)));
     assert_eq!(
         redemption_report(
+            now,
             RedeemReason::ExpiryRescue,
             &AgentKind::new_unchecked(CODEX_KIND),
             &pooled,
+            None,
             None
         )
         .soonest_expiry,

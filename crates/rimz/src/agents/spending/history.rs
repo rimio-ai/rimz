@@ -72,7 +72,8 @@ impl Maintenance {
     pub(super) fn maintain(&self, now_secs: u64) -> Result<(), AtomicErr> {
         super::session_roles::prune_segments(self, now_secs)?;
         super::session_effort::maintain(self, now_secs)?;
-        super::closed_days::expire(self, now_secs)
+        super::closed_days::expire(self, now_secs)?;
+        super::quota::maintain(self, now_secs)
     }
 }
 
@@ -300,8 +301,14 @@ mod tests {
         let old = paths.effort("2026-05-01".parse().unwrap());
         let expired = paths.effort("2024-01-01".parse().unwrap());
         let old_role = paths.roles(2024);
+        let kept_quota = paths.quota("2026-05-01".parse().unwrap());
+        let expired_quota = paths.quota("2024-01-01".parse().unwrap());
+        let unknown_quota = paths.quota_dir().join("notes.jsonl");
         write_record(&old, &effort("2026-05-01T12:00:00Z"));
         write_record(&expired, &effort("2024-01-01T12:00:00Z"));
+        provider_file::write_bytes(&kept_quota, b"{\"v\":1}\n").unwrap();
+        provider_file::write_bytes(&expired_quota, b"{\"v\":1}\n").unwrap();
+        provider_file::write_bytes(&unknown_quota, b"keep unknown quota files\n").unwrap();
         write_record(
             &old_role,
             &SessionRoleRecord {
@@ -326,6 +333,9 @@ mod tests {
             assert_eq!(std::fs::read(&old).unwrap(), raw);
             assert!(expired.exists());
             assert!(old_role.exists());
+            assert!(kept_quota.exists());
+            assert!(expired_quota.exists());
+            assert!(unknown_quota.exists());
             let at = Timestamp::now();
             let allowed = SessionRoleRecord {
                 kind: AgentKind::new_unchecked("claude"),
@@ -379,9 +389,15 @@ mod tests {
         hold.maintain(now).unwrap();
         assert!(!expired.exists(), "expired effort must be removed");
         assert!(!old_role.exists(), "expired role years must be removed");
+        assert!(!expired_quota.exists(), "expired quota must be removed");
+        assert!(kept_quota.exists(), "recent quota must be retained");
         assert!(
             unknown.exists(),
             "unrecognized segment names must never be removed"
+        );
+        assert!(
+            unknown_quota.exists(),
+            "unrecognized quota filenames must never be removed"
         );
         assert!(matches!(
             session_effort::read_segment(&old)[0].event,
@@ -549,6 +565,10 @@ mod tests {
         )
         .unwrap();
         session_effort::record(&runtime, &effort("2026-05-01T12:00:00Z")).unwrap();
+        let quota_file = runtime
+            .spending_history
+            .quota("2026-05-01".parse().unwrap());
+        append(&runtime.spending_history, &quota_file, b"{}\n").unwrap();
         assert!(
             runtime.spending_history.roles_dir().is_dir(),
             "hook appends must use shared history"
@@ -562,7 +582,12 @@ mod tests {
         let paths = &runtime.spending_history;
         let hold = try_maintain(paths).unwrap().unwrap();
         hold.maintain(now).unwrap();
-        for directory in [&paths.history_root, &paths.roles_dir(), &paths.effort_dir()] {
+        for directory in [
+            &paths.history_root,
+            &paths.roles_dir(),
+            &paths.effort_dir(),
+            &paths.quota_dir(),
+        ] {
             assert_eq!(
                 std::fs::metadata(directory).unwrap().permissions().mode() & 0o7777,
                 0o2775

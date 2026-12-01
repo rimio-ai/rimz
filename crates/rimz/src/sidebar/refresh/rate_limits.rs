@@ -212,22 +212,21 @@ fn reset_spotted(
 /// Detached authoritative writers wait for the producer's short critical
 /// section so an accepted OAuth observation is published before its ten-minute
 /// attempt throttle advances. Used by the detached `rimz agents refresh-usage`
-/// helper, never on the per-tick path. True once the merge is saved; a lock
-/// failure, a failed write, or a read whose every window predates the login's
-/// identity floor is false.
+/// helper, never on the per-tick path. Returns the accepted incoming reading
+/// (stamped, identity floor applied, without synthesized `lifted` markers) once
+/// the merge is saved; a lock failure, a failed write, or a read whose every
+/// window predates the login's identity floor returns `None`.
 pub(super) fn merge_account_rate_limits(
     runtime: &RuntimePaths,
     key: &LoginKey,
     identity: AccountUsageIdentity,
     windows: AgentRateLimits,
-) -> bool {
+) -> Option<AgentRateLimits> {
     let path = RateLimitsCache::shared_path(runtime);
-    let Some(_guard) = acquire_rate_limits_cache_lock(
+    let _guard = acquire_rate_limits_cache_lock(
         &RateLimitsCache::shared_lock(runtime),
         "cache.rate_limits_merge_lock",
-    ) else {
-        return false;
-    };
+    )?;
     let mut cache = read_rate_limits_cache(&path);
     cache.refreshed_at_ms = unix_now_ms();
     // Keep each probe's request stamp. The merge clock supplies missing stamps
@@ -238,8 +237,9 @@ pub(super) fn merge_account_rate_limits(
     let read = !windows.windows.is_empty();
     retain_since(&mut windows, floor);
     if read && windows.windows.is_empty() {
-        return false;
+        return None;
     }
+    let accepted = windows.clone();
     let key = AccountUsageKey::new(key.clone(), identity.scope.clone());
     let prior_entry = cache
         .entries
@@ -277,7 +277,9 @@ pub(super) fn merge_account_rate_limits(
             unknown_since_ms,
         },
     );
-    write_rate_limits_cache(&path, &cache).is_ok()
+    write_rate_limits_cache(&path, &cache)
+        .is_ok()
+        .then_some(accepted)
 }
 
 /// Drop one credential's windows after the local OAuth account key

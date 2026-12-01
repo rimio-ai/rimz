@@ -79,7 +79,11 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
     }
     let logins: Vec<_> = rimz::agents::known_kinds()
         .flat_map(|kind| {
-            let mut logins = vec![ProviderLogin::default_for(AgentKind::new_unchecked(kind))];
+            let kind_id = AgentKind::new_unchecked(kind);
+            let default = catalog
+                .select(&kind_id, &LoginName::default_login())
+                .unwrap_or_else(|_| ProviderLogin::default_for(kind_id));
+            let mut logins = vec![default];
             logins.extend(
                 catalog
                     .all()
@@ -918,10 +922,7 @@ fn account_rows(
             let mut row = row(
                 login.kind(),
                 login.name(),
-                login
-                    .home()
-                    .map(std::path::Path::to_path_buf)
-                    .or_else(|| login.home_dir(ambient)),
+                rimz::agents::spending::quota::credential_home(login, ambient),
                 login.health(ambient).err(),
             );
             row.read(readings.get(&login.key()), || {

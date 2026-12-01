@@ -22,6 +22,7 @@ mod effort;
 mod engine;
 mod history;
 mod publish;
+pub mod quota;
 mod rebuild;
 mod refresh;
 pub mod service;
