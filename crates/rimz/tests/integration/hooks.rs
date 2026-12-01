@@ -88,6 +88,199 @@ fn hermes_hook_attributes_only_a_hermes_parent() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_hook_without_agent_pid_ignores_foreign_domain_agent_ancestor() {
+    use std::io::{BufRead as _, BufReader};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let foreign = tempfile::tempdir().unwrap();
+    let payload = env.home_root.join("hook.json");
+    std::fs::write(
+        &payload,
+        json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "sess-foreign",
+            "cwd": env.project_root,
+            "source": "startup"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let base = env.rimz();
+    let mut command = Command::new("sh");
+    for (key, value) in base.get_envs() {
+        match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    let child_home = env.home_root.display().to_string();
+    let child_rimz_home = env.rimz_home().display().to_string();
+    let child_runtime = env.runtime_root.display().to_string();
+    let mut parent = command
+        .current_dir(&env.project_root)
+        .env_remove("RIMZ_AGENT_PID")
+        .env("HOME", foreign.path())
+        .env("RIMZ_HOME", foreign.path().join(".rimz"))
+        .env("XDG_RUNTIME_DIR", foreign.path().join("runtime"))
+        .env("RIMZ_AGENT_NAME", "grand-trace")
+        .env("RIMZ_AGENT_ROLE", "triager")
+        .env("RIMZ_AGENT_MODEL", "Opus")
+        .env("RIMZ_AGENT_EFFORT", "high")
+        .args([
+            "-c",
+            "printf '%s' \"$1\" > /proc/$$/comm; \
+             env -u RIMZ_AGENT_NAME -u RIMZ_AGENT_ROLE -u RIMZ_AGENT_MODEL -u RIMZ_AGENT_EFFORT \
+               HOME=\"$2\" RIMZ_HOME=\"$3\" XDG_RUNTIME_DIR=\"$4\" \
+               \"$5\" hooks feed --source claude < \"$6\" || exit; \
+             echo ready; read release",
+            "claude-parent",
+            "claude",
+            &child_home,
+            &child_rimz_home,
+            &child_runtime,
+        ])
+        .arg(env.rimz_bin())
+        .arg(payload)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(parent.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    let drain = env
+        .rimz()
+        .args(["hooks", "drain", "--project-root"])
+        .arg(&env.project_root)
+        .arg("--once")
+        .output()
+        .unwrap();
+    assert!(drain.status.success(), "{drain:?}");
+    let snapshot = env.store().snapshot().unwrap();
+    let agent = snapshot
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "sess-foreign")
+        .unwrap();
+    parent
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"release\n")
+        .unwrap();
+    let output = parent.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(agent.runtime_owner, None);
+    assert_ne!(agent.name.as_deref(), Some("grand-trace"));
+    assert_eq!(agent.role, None);
+    assert_eq!(agent.model, None);
+    assert_eq!(agent.effort, None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_hook_without_agent_pid_ignores_same_domain_other_room_agent_ancestor() {
+    use std::io::{BufRead as _, BufReader};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let room_b = env.home_root.join("room-b");
+    env.write_config(&room_b, "");
+    env.record(&room_b);
+    let payload = env.home_root.join("hook.json");
+    std::fs::write(
+        &payload,
+        json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "sess-room-b",
+            "cwd": room_b,
+            "source": "startup"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let base = env.rimz();
+    let mut command = Command::new("sh");
+    for (key, value) in base.get_envs() {
+        match value {
+            Some(value) => {
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    let mut parent = command
+        .current_dir(&env.project_root)
+        .env_remove("RIMZ_AGENT_PID")
+        .envs(rimz::workspace::pin_env(&env.workspace_id, &env.project_root))
+        .env("RIMZ_AGENT_NAME", "grand-trace")
+        .env("RIMZ_AGENT_ROLE", "triager")
+        .env("RIMZ_AGENT_MODEL", "Opus")
+        .env("RIMZ_AGENT_EFFORT", "high")
+        .args([
+            "-c",
+            "printf '%s' \"$1\" > /proc/$$/comm; \
+             sh -c 'cd \"$1\" && exec env -u RIMZ_WORKSPACE_ID -u RIMZ_PROJECT_ROOT -u RIMZ_AGENT_NAME -u RIMZ_AGENT_ROLE -u RIMZ_AGENT_MODEL -u RIMZ_AGENT_EFFORT \"$2\" hooks feed --source claude < \"$3\"' _ \"$2\" \"$3\" \"$4\" || exit; \
+             echo ready; read release",
+            "claude-parent",
+            "claude",
+        ])
+        .arg(&room_b)
+        .arg(env.rimz_bin())
+        .arg(payload)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(parent.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    let drain = env
+        .rimz()
+        .args(["hooks", "drain", "--project-root"])
+        .arg(&room_b)
+        .arg("--once")
+        .output()
+        .unwrap();
+    assert!(drain.status.success(), "{drain:?}");
+    let snapshot = env.store_for(&room_b).snapshot().unwrap();
+    let agent = snapshot
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "sess-room-b")
+        .unwrap();
+    parent
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"release\n")
+        .unwrap();
+    let output = parent.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(agent.runtime_owner, None);
+    assert_ne!(agent.name.as_deref(), Some("grand-trace"));
+    assert_eq!(agent.role, None);
+    assert_eq!(agent.model, None);
+    assert_eq!(agent.effort, None);
+}
+
 #[test]
 fn hermes_child_stop_for_an_unknown_session_does_not_create_a_row() {
     let env = Env::new();
