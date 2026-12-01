@@ -545,13 +545,14 @@ fn complete_direct_account_usage(
     CreditsWrite::Saved(())
 }
 
-/// Publish one normalized realtime snapshot. Credits and optional windows keep
-/// their owning locks and no provider call runs while either lock is held.
-/// This is the one entry through which any caller publishes a normalized
-/// account-usage snapshot, harness-originated redemptions included. True when
-/// the credits merge or the windows merge was saved; a busy credits lock or a
-/// failed write counts as not saved. `read_at_ms` is when the read that
-/// produced the snapshot started, the instant its plan is stamped with.
+/// Publish one normalized realtime or redeem snapshot. Credits and optional
+/// windows keep their owning locks and no provider call runs while either lock
+/// is held. Realtime and harness-originated redeem snapshots publish here,
+/// direct account-usage reads join at `publish_account_usage_windows`, and live
+/// fusion writes through `refresh_rate_limits`. True when the credits merge or
+/// the windows merge was saved; a busy credits lock or a failed write counts as
+/// not saved. `read_at_ms` is when the read that produced the snapshot started,
+/// the instant its plan is stamped with.
 pub fn publish_account_usage_snapshot(
     runtime: &RuntimePaths,
     key: &LoginKey,
