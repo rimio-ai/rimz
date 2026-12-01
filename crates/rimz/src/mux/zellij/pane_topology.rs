@@ -219,13 +219,8 @@ impl PaneTopologyCache {
             panes,
             ..
         } = self;
-        let client_view = clients.map(|clients| {
-            let mut view = clients.into_client_view(|id| {
-                runtime.and_then(|runtime| read_client_input_ms(runtime, &cache_session, id))
-            });
-            view.presence.client_modes = read_client_modes(runtime, &cache_session, &view.clients);
-            view
-        });
+        let client_view =
+            clients.map(|clients| clients.into_client_view_with_runtime(runtime, &cache_session));
         let session_focus = project_session_focus(&panes, client_view.as_ref(), focused_pane);
         PaneListing {
             authoritative,
@@ -308,6 +303,18 @@ pub struct TopologyClients {
 }
 
 impl TopologyClients {
+    fn into_client_view_with_runtime(
+        self,
+        runtime: Option<&RuntimePaths>,
+        session: &str,
+    ) -> ClientView {
+        let mut view = self.into_client_view(|id| {
+            runtime.and_then(|runtime| read_client_input_ms(runtime, session, id))
+        });
+        view.presence.client_modes = read_client_modes(runtime, session, &view.clients);
+        view
+    }
+
     fn into_client_view(self, mut input_ms: impl FnMut(u32) -> Option<u64>) -> ClientView {
         let human_clients = self.human_clients.map_or_else(
             || {
@@ -612,6 +619,46 @@ pub fn read_pane_topology_cache(
     (cache.session_name == session).then_some(cache)
 }
 
+#[derive(Deserialize)]
+struct PaneTopologyClientsOnly {
+    session_name: String,
+    produced_at_ms: u64,
+    #[serde(default)]
+    clients: Option<TopologyClients>,
+    #[serde(default)]
+    clients_withheld: bool,
+}
+
+fn produced_at_is_fresh(produced_at_ms: u64, now_ms: u64, min_produced_at_ms: Option<u64>) -> bool {
+    let fresh = now_ms.saturating_sub(produced_at_ms) <= PRESENCE_STAMP_FRESH.as_millis() as u64;
+    let new_enough = min_produced_at_ms.is_none_or(|min| produced_at_ms >= min);
+    fresh && new_enough
+}
+
+/// Read only the pushed client view and `produced_at_ms` from
+/// `pane-topology.json`, skipping pane-roster deserialization, and join
+/// per-client input and mode records when fresh and not withheld.
+pub(super) fn read_fresh_cached_client_view(
+    runtime: &RuntimePaths,
+    session: &str,
+    now_ms: u64,
+) -> Option<(u64, ClientView)> {
+    #[cfg(test)]
+    READS.with(|reads| reads.set(reads.get() + 1));
+    let bytes = std::fs::read(pane_topology_cache_path(runtime)).ok()?;
+    let cache: PaneTopologyClientsOnly = serde_json::from_slice(&bytes).ok()?;
+    if cache.session_name != session
+        || cache.clients_withheld
+        || !produced_at_is_fresh(cache.produced_at_ms, now_ms, None)
+    {
+        return None;
+    }
+    let view = cache
+        .clients?
+        .into_client_view_with_runtime(Some(runtime), &cache.session_name);
+    Some((cache.produced_at_ms, view))
+}
+
 /// Whether a same-session plugin topology payload is young enough to use as
 /// Zellij's roster. The window matches the presence liveness window so one
 /// normal keepalive jitter does not fail a read. Normal verification pulls use
@@ -624,10 +671,7 @@ pub fn pane_topology_cache_is_fresh(
     now_ms: u64,
     min_produced_at_ms: Option<u64>,
 ) -> bool {
-    let fresh =
-        now_ms.saturating_sub(cache.produced_at_ms) <= PRESENCE_STAMP_FRESH.as_millis() as u64;
-    let new_enough = min_produced_at_ms.is_none_or(|min| cache.produced_at_ms >= min);
-    fresh && new_enough
+    produced_at_is_fresh(cache.produced_at_ms, now_ms, min_produced_at_ms)
 }
 
 #[cfg(test)]
@@ -959,5 +1003,142 @@ mod tests {
             view.viewed_panes,
             vec![PaneId::from(ZellijPaneId::Terminal(7))]
         );
+    }
+
+    #[test]
+    fn cached_client_view_joins_attached_clients_and_rejects_withheld_or_stale_cache() {
+        use std::collections::BTreeMap;
+
+        use super::super::ZellijBackend;
+        use crate::mux::MuxBackend;
+
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = WorkspaceId::from_project_root(dir.path());
+        let runtime = RuntimePaths::under(workspace, dir.path()).unwrap();
+        runtime.ensure_dirs().unwrap();
+        let now = unix_now_ms();
+        let panes = vec![test_pane(7, 0, "zsh"), test_pane(8, 0, "zsh")];
+        for (id, stamp) in [(1, 1_000), (2, 2_000), (99, 99_000)] {
+            write_client_input(&runtime, "rimz-test", id, stamp).unwrap();
+            write_client_mode(&runtime, "rimz-test", id, "tmux", stamp).unwrap();
+        }
+        let backend = ZellijBackend::default();
+
+        assert!(backend.cached_client_view(&runtime, "rimz-test").is_none());
+
+        let mut cache = PaneTopologyCache {
+            session_name: "rimz-test".to_owned(),
+            produced_at_ms: now,
+            writer: None,
+            focused_pane: None,
+            clients: Some(TopologyClients {
+                human_clients: None,
+                viewed_panes: None,
+                views: vec![
+                    TopologyClientView {
+                        client_id: 1,
+                        pane_id: ZellijPaneId::Terminal(7),
+                    },
+                    TopologyClientView {
+                        client_id: 2,
+                        pane_id: ZellijPaneId::Terminal(8),
+                    },
+                ],
+            }),
+            clients_withheld: false,
+            panes,
+        };
+        write_pane_topology_cache(&runtime, &cache).unwrap();
+
+        let _ = take_reads();
+        let (produced_at_ms, view) = backend
+            .cached_client_view(&runtime, "rimz-test")
+            .expect("fresh non-withheld cache produces a client view");
+        assert_eq!(take_reads(), 1);
+        assert_eq!(produced_at_ms, now);
+        assert_eq!(view.presence.human_clients, 2);
+        assert_eq!(
+            view.presence.client_input_ms,
+            BTreeMap::from([
+                (MuxClientId::Zellij(1), 1_000),
+                (MuxClientId::Zellij(2), 2_000),
+            ])
+        );
+        assert_eq!(
+            view.presence.client_modes,
+            BTreeMap::from([
+                (MuxClientId::Zellij(1), crate::pane::RoomMode::Prefix),
+                (MuxClientId::Zellij(2), crate::pane::RoomMode::Prefix),
+            ])
+        );
+        assert!(
+            backend
+                .cached_client_view(&runtime, "other-session")
+                .is_none()
+        );
+        assert!(
+            crate::mux::tmux::TmuxBackend::default()
+                .cached_client_view(&runtime, "rimz-test")
+                .is_none()
+        );
+
+        cache.clients = Some(TopologyClients {
+            human_clients: None,
+            viewed_panes: None,
+            views: Vec::new(),
+        });
+        write_pane_topology_cache(&runtime, &cache).unwrap();
+        let (detached_at, detached) = backend
+            .cached_client_view(&runtime, "rimz-test")
+            .expect("empty attached-client list stays Some");
+        assert_eq!(detached_at, now);
+        assert_eq!(detached.presence.human_clients, 0);
+        assert!(detached.clients.is_empty());
+
+        cache.clients = None;
+        write_pane_topology_cache(&runtime, &cache).unwrap();
+        assert!(backend.cached_client_view(&runtime, "rimz-test").is_none());
+
+        cache.clients = Some(TopologyClients {
+            human_clients: None,
+            viewed_panes: None,
+            views: vec![TopologyClientView {
+                client_id: 1,
+                pane_id: ZellijPaneId::Terminal(7),
+            }],
+        });
+        cache.clients_withheld = true;
+        write_pane_topology_cache(&runtime, &cache).unwrap();
+        assert!(backend.cached_client_view(&runtime, "rimz-test").is_none());
+
+        cache.clients_withheld = false;
+        cache.produced_at_ms = now.saturating_sub(PRESENCE_STAMP_FRESH.as_millis() as u64 + 1);
+        write_pane_topology_cache(&runtime, &cache).unwrap();
+        assert!(backend.cached_client_view(&runtime, "rimz-test").is_none());
+
+        // Clients-only deserialization skips `panes`: even malformed pane
+        // entries still produce `(produced_at_ms, ClientView)` and count one
+        // topology cache read.
+        crate::disk::atomic::write_temp_then_rename_cache(
+            &pane_topology_cache_path(&runtime),
+            &serde_json::json!({
+                "session_name": "rimz-test",
+                "produced_at_ms": now,
+                "clients": {
+                    "views": [
+                        {"client_id": 1, "pane_id": {"kind": "terminal", "id": 7}}
+                    ]
+                },
+                "panes": [{"not_a_pane": true}]
+            }),
+        )
+        .unwrap();
+        let _ = take_reads();
+        let (clients_only_at, clients_only_view) = backend
+            .cached_client_view(&runtime, "rimz-test")
+            .expect("clients-only cached read must skip deserializing panes");
+        assert_eq!(take_reads(), 1);
+        assert_eq!(clients_only_at, now);
+        assert_eq!(clients_only_view.presence.human_clients, 1);
     }
 }

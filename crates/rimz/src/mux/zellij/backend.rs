@@ -1135,6 +1135,18 @@ impl MuxBackend for ZellijBackend {
         })
     }
 
+    fn cached_client_view(
+        &self,
+        runtime: &RuntimePaths,
+        session: &str,
+    ) -> Option<(u64, ClientView)> {
+        super::pane_topology::read_fresh_cached_client_view(
+            runtime,
+            session,
+            crate::utils::time::unix_now_ms(),
+        )
+    }
+
     fn list_panes(&self, opts: PaneListOptions) -> Result<PaneListing> {
         let timeout = opts
             .command_timeout
