@@ -29,7 +29,7 @@ A bare scene's refusal puts the list command on line 1, since a truncated read k
 
 ## Actions report what they hit and the next command
 
-A verb that changes something prints the target it acted on, by address, and the command a person would run next. A prompt delivered to a live cohort prints the shared dispatch receipt (`crates/rimz/src/cli/send.rs::report_dispatch`) plus the line saying the cohort was already running; stop and restart head with `stopped forge#lane (N members)`; a stop that leaves a pending board names its stage and the addressed resume and `flip ... Done` commands. A refusal that preserves the user's input carries it into the suggested command, quoted with `crates/rimz/src/cli/usage.rs::shell_command`.
+A verb that changes something prints the target it acted on, by address, and the command a person would run next. A flag that moves where the verb acts (an account, a lane) is confirmed on that receipt line, in the words its sibling verbs already use. A prompt delivered to a live cohort prints the shared dispatch receipt (`crates/rimz/src/cli/send.rs::report_dispatch`) plus the line saying the cohort was already running; stop and restart head with `stopped forge#lane (N members)`; a stop that leaves a pending board names its stage and the addressed resume and `flip ... Done` commands. A refusal that preserves the user's input carries it into the suggested command, quoted with `crates/rimz/src/cli/usage.rs::shell_command`.
 
 Progress for a long wait goes to stderr in both human and `--json` modes, so stdout stays the result.
 
