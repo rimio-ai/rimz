@@ -320,3 +320,602 @@ fn snapshot_lookup_spans_utc_midnight_to_previous_day_segment() {
     );
     assert!(!paths.quota("2026-06-02".parse().unwrap()).exists());
 }
+
+fn snapshot_record(
+    identity: &QuotaIdentity,
+    at: Timestamp,
+    account_id: Option<&str>,
+    windows: Vec<RateLimitWindow>,
+) -> QuotaRecord {
+    QuotaRecord {
+        v: VERSION,
+        body: QuotaRecordBody::Snapshot(QuotaSnapshot {
+            at,
+            identity: identity.clone(),
+            account_id: account_id.map(str::to_owned),
+            plan: None,
+            plan_key: None,
+            capacity: None,
+            windows,
+        }),
+    }
+}
+
+fn redeem_record(
+    identity: &QuotaIdentity,
+    at: Timestamp,
+    request_id: &str,
+    outcome: Option<&str>,
+    windows_reset: bool,
+    window_resets: Vec<QuotaWindowReset>,
+) -> QuotaRecord {
+    QuotaRecord {
+        v: VERSION,
+        body: QuotaRecordBody::Redeem(QuotaRedeem {
+            at,
+            provider: identity.provider.clone(),
+            home: identity.home.clone(),
+            request_id: request_id.to_owned(),
+            trigger: RedeemTrigger::Manual,
+            reason: "manual".to_owned(),
+            credits: 1,
+            outcome: outcome.map(str::to_owned),
+            windows_reset,
+            window_resets,
+            soonest_expiry: None,
+            natural_reset: None,
+            error: None,
+            before: None,
+            after: None,
+        }),
+    }
+}
+
+#[test]
+fn read_records_spans_days_filters_range_skips_corrupt_and_sorts_oldest_first() {
+    let (_dir, paths) = fixture();
+    let id = QuotaIdentity {
+        provider: AgentKind::new_unchecked("claude"),
+        home: PathBuf::from("claude/work"),
+        scope: None,
+    };
+    let t1 = ts("2026-06-01T22:00:00Z");
+    let t2 = ts("2026-06-01T23:30:00Z");
+    let t3 = ts("2026-06-02T01:00:00Z");
+    let t4 = ts("2026-06-03T05:00:00Z");
+
+    // Deliberately write out of order inside 2026-06-01 plus corrupt, unknown-key, and v2 lines.
+    let seg1 = paths.quota("2026-06-01".parse().unwrap());
+    std::fs::create_dir_all(seg1.parent().unwrap()).unwrap();
+    let r2 = serde_json::to_string(&snapshot_record(
+        &id,
+        t2,
+        Some("a"),
+        vec![auth_window(
+            300,
+            Some(30),
+            Some(t2 + SignedDuration::from_hours(3)),
+            t2,
+        )],
+    ))
+    .unwrap();
+    let mut r1_val = serde_json::to_value(snapshot_record(
+        &id,
+        t1,
+        Some("a"),
+        vec![auth_window(
+            300,
+            Some(10),
+            Some(t1 + SignedDuration::from_hours(4)),
+            t1,
+        )],
+    ))
+    .unwrap();
+    r1_val
+        .as_object_mut()
+        .unwrap()
+        .insert("future_key".to_owned(), serde_json::json!(true));
+    let mut v2_val = serde_json::to_value(snapshot_record(
+        &id,
+        t2,
+        Some("a"),
+        vec![auth_window(
+            300,
+            Some(99),
+            Some(t2 + SignedDuration::from_hours(3)),
+            t2,
+        )],
+    ))
+    .unwrap();
+    v2_val["v"] = serde_json::json!(2);
+    std::fs::write(&seg1, format!("{r2}\nnot-json\n{}\n{}\n", r1_val, v2_val)).unwrap();
+
+    append_record(
+        &paths,
+        &snapshot_record(
+            &id,
+            t3,
+            Some("a"),
+            vec![auth_window(
+                300,
+                Some(40),
+                Some(t3 + SignedDuration::from_hours(2)),
+                t3,
+            )],
+        ),
+    )
+    .unwrap();
+    append_record(
+        &paths,
+        &snapshot_record(
+            &id,
+            t4,
+            Some("a"),
+            vec![auth_window(
+                300,
+                Some(50),
+                Some(t4 + SignedDuration::from_hours(2)),
+                t4,
+            )],
+        ),
+    )
+    .unwrap();
+
+    let records = read_records(&paths, t1, t3).unwrap();
+    let stamps: Vec<Timestamp> = records.iter().map(QuotaRecord::at).collect();
+    assert_eq!(stamps, vec![t1, t2, t3]);
+    assert!(read_records(&paths, t4, t1).unwrap().is_empty());
+}
+
+#[test]
+fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
+    let id = QuotaIdentity {
+        provider: AgentKind::new_unchecked("claude"),
+        home: PathBuf::from("claude/work"),
+        scope: None,
+    };
+    let t = |iso: &str| ts(iso);
+
+    // 1. Natural reset (reset passed before `at`, wide unpolled gap carried in after/at).
+    let prev_at = t("2026-06-01T10:00:00Z");
+    let prev_reset = t("2026-06-01T14:00:00Z");
+    let curr_at = t("2026-06-02T09:00:00Z");
+    let next_reset = t("2026-06-02T13:00:00Z");
+    let natural = derive_events(&[
+        snapshot_record(
+            &id,
+            prev_at,
+            Some("a1"),
+            vec![auth_window(300, Some(60), Some(prev_reset), prev_at)],
+        ),
+        snapshot_record(
+            &id,
+            curr_at,
+            Some("a1"),
+            vec![auth_window(300, Some(10), Some(next_reset), curr_at)],
+        ),
+    ]);
+    assert_eq!(
+        natural,
+        vec![QuotaEvent {
+            kind: QuotaEventKind::Reset,
+            at: curr_at,
+            after: prev_at,
+            identity: id.clone(),
+            duration_mins: 300,
+            cause: QuotaEventCause::Natural,
+            request_id: None,
+            early: false,
+            percentage: None,
+        }]
+    );
+
+    // 2. Early external reset (reset still ahead at `at`, no redeem).
+    let early_at = t("2026-06-01T12:00:00Z");
+    let early_next = t("2026-06-01T17:00:00Z");
+    let early = derive_events(&[
+        snapshot_record(
+            &id,
+            prev_at,
+            Some("a1"),
+            vec![auth_window(300, Some(80), Some(prev_reset), prev_at)],
+        ),
+        snapshot_record(
+            &id,
+            early_at,
+            Some("a1"),
+            vec![auth_window(300, Some(5), Some(early_next), early_at)],
+        ),
+    ]);
+    assert_eq!(
+        early,
+        vec![QuotaEvent {
+            kind: QuotaEventKind::Reset,
+            at: early_at,
+            after: prev_at,
+            identity: id.clone(),
+            duration_mins: 300,
+            cause: QuotaEventCause::External,
+            request_id: None,
+            early: true,
+            percentage: None,
+        }]
+    );
+
+    // 3. Started -> ready transition is a reset (early when prior reset was ahead at `at`).
+    let became_ready = derive_events(&[
+        snapshot_record(
+            &id,
+            prev_at,
+            Some("a1"),
+            vec![auth_window(300, Some(40), Some(prev_reset), prev_at)],
+        ),
+        snapshot_record(
+            &id,
+            early_at,
+            Some("a1"),
+            vec![auth_window(300, Some(0), None, early_at)],
+        ),
+    ]);
+    assert_eq!(became_ready.len(), 1);
+    assert_eq!(became_ready[0].kind, QuotaEventKind::Reset);
+    assert!(became_ready[0].early);
+    assert_eq!(became_ready[0].cause, QuotaEventCause::External);
+
+    // 4. Redeem-bracketed reset with request_id (and does not also emit unbracketed fallback).
+    let redeem_at = t("2026-06-01T11:30:00Z");
+    let bracketed = derive_events(&[
+        snapshot_record(
+            &id,
+            prev_at,
+            Some("a1"),
+            vec![auth_window(
+                10_080,
+                Some(90),
+                Some(t("2026-06-05T10:00:00Z")),
+                prev_at,
+            )],
+        ),
+        redeem_record(
+            &id,
+            redeem_at,
+            "req-1",
+            Some("reset"),
+            true,
+            vec![QuotaWindowReset {
+                duration_mins: Some(10_080),
+                resets_at: Some(t("2026-06-08T11:30:00Z")),
+            }],
+        ),
+        snapshot_record(
+            &id,
+            early_at,
+            Some("a1"),
+            vec![auth_window(
+                10_080,
+                Some(0),
+                Some(t("2026-06-08T11:30:00Z")),
+                early_at,
+            )],
+        ),
+    ]);
+    assert_eq!(
+        bracketed,
+        vec![QuotaEvent {
+            kind: QuotaEventKind::Reset,
+            at: early_at,
+            after: prev_at,
+            identity: id.clone(),
+            duration_mins: 10_080,
+            cause: QuotaEventCause::Redeem,
+            request_id: Some("req-1".to_owned()),
+            early: true,
+            percentage: None,
+        }]
+    );
+
+    // 5. Refill at exactly 2 points (and Claude keeps-schedule redeem-bracketed refill) vs 1 point drop (none).
+    let week_reset = t("2026-06-05T10:00:00Z");
+    let t_a = t("2026-06-01T10:00:00Z");
+    let t_b = t("2026-06-01T11:00:00Z");
+    let t_c = t("2026-06-01T12:00:00Z");
+    let t_d = t("2026-06-01T13:00:00Z");
+    let refills = derive_events(&[
+        snapshot_record(
+            &id,
+            t_a,
+            Some("a1"),
+            vec![auth_window(10_080, Some(50), Some(week_reset), t_a)],
+        ),
+        // 1-point drop: no event
+        snapshot_record(
+            &id,
+            t_b,
+            Some("a1"),
+            vec![auth_window(
+                10_080,
+                Some(49),
+                Some(week_reset + SignedDuration::from_secs(30)),
+                t_b,
+            )],
+        ),
+        // 2-point drop within 60s reset tolerance: external refill of 2
+        snapshot_record(
+            &id,
+            t_c,
+            Some("a1"),
+            vec![auth_window(
+                10_080,
+                Some(47),
+                Some(week_reset - SignedDuration::from_secs(30)),
+                t_c,
+            )],
+        ),
+        // Redeem-bracketed keeps-schedule refill of 47
+        redeem_record(
+            &id,
+            t("2026-06-01T12:30:00Z"),
+            "req-refill",
+            Some("reset"),
+            true,
+            vec![],
+        ),
+        snapshot_record(
+            &id,
+            t_d,
+            Some("a1"),
+            vec![auth_window(10_080, Some(0), Some(week_reset), t_d)],
+        ),
+    ]);
+    assert_eq!(
+        refills,
+        vec![
+            QuotaEvent {
+                kind: QuotaEventKind::Refill,
+                at: t_c,
+                after: t_b,
+                identity: id.clone(),
+                duration_mins: 10_080,
+                cause: QuotaEventCause::External,
+                request_id: None,
+                early: false,
+                percentage: Some(2),
+            },
+            QuotaEvent {
+                kind: QuotaEventKind::Refill,
+                at: t_d,
+                after: t_c,
+                identity: id.clone(),
+                duration_mins: 10_080,
+                cause: QuotaEventCause::Redeem,
+                request_id: Some("req-refill".to_owned()),
+                early: false,
+                percentage: Some(47),
+            },
+        ]
+    );
+
+    // 6. No event from an unstarted prior.
+    let unstarted = derive_events(&[
+        snapshot_record(
+            &id,
+            t_a,
+            Some("a1"),
+            vec![auth_window(
+                300,
+                Some(0),
+                Some(t_a + SignedDuration::from_hours(5)),
+                t_a,
+            )],
+        ),
+        snapshot_record(
+            &id,
+            t_b,
+            Some("a1"),
+            vec![auth_window(
+                300,
+                Some(0),
+                Some(t_b + SignedDuration::from_hours(5)),
+                t_b,
+            )],
+        ),
+        snapshot_record(
+            &id,
+            t_c,
+            Some("a1"),
+            vec![auth_window(
+                300,
+                Some(15),
+                Some(t_c + SignedDuration::from_hours(4)),
+                t_c,
+            )],
+        ),
+    ]);
+    assert!(
+        unstarted.is_empty(),
+        "unstarted prior must not emit events: {unstarted:?}"
+    );
+
+    // 7. Carried reading across unknown, absent, and lifted snapshots.
+    let mut lifted_win = auth_window(300, Some(0), Some(prev_reset), t_b);
+    lifted_win.lifted = true;
+    let carried = derive_events(&[
+        snapshot_record(
+            &id,
+            prev_at,
+            Some("a1"),
+            vec![auth_window(300, Some(50), Some(prev_reset), prev_at)],
+        ),
+        snapshot_record(
+            &id,
+            t_b,
+            Some("a1"),
+            vec![auth_window(300, None, None, t_b)],
+        ),
+        snapshot_record(&id, t_c, Some("a1"), vec![]),
+        snapshot_record(&id, t_d, Some("a1"), vec![lifted_win]),
+        snapshot_record(
+            &id,
+            curr_at,
+            Some("a1"),
+            vec![auth_window(300, Some(5), Some(next_reset), curr_at)],
+        ),
+    ]);
+    assert_eq!(carried.len(), 1);
+    assert_eq!(carried[0].after, prev_at);
+    assert_eq!(carried[0].at, curr_at);
+    assert_eq!(carried[0].cause, QuotaEventCause::Natural);
+
+    // 8. Break across a change between two known account_ids (and no break when one side is None).
+    let broken = derive_events(&[
+        snapshot_record(
+            &id,
+            prev_at,
+            Some("acct-old"),
+            vec![auth_window(300, Some(80), Some(prev_reset), prev_at)],
+        ),
+        snapshot_record(
+            &id,
+            early_at,
+            Some("acct-new"),
+            vec![auth_window(300, Some(5), Some(early_next), early_at)],
+        ),
+    ]);
+    assert!(
+        broken.is_empty(),
+        "account_id change must break derivation: {broken:?}"
+    );
+    let one_unknown_id = derive_events(&[
+        snapshot_record(
+            &id,
+            prev_at,
+            Some("acct-old"),
+            vec![auth_window(300, Some(80), Some(prev_reset), prev_at)],
+        ),
+        snapshot_record(
+            &id,
+            early_at,
+            None,
+            vec![auth_window(300, Some(5), Some(early_next), early_at)],
+        ),
+    ]);
+    assert_eq!(one_unknown_id.len(), 1);
+
+    // An account_id change on a skipped (unknown) snapshot still breaks derivation
+    // even when the following known reading omits account_id.
+    let refill_at = t("2026-06-01T11:00:00Z");
+    let hidden_switch = derive_events(&[
+        snapshot_record(
+            &id,
+            prev_at,
+            Some("acct-old"),
+            vec![auth_window(300, Some(80), Some(prev_reset), prev_at)],
+        ),
+        snapshot_record(
+            &id,
+            t("2026-06-01T10:30:00Z"),
+            Some("acct-new"),
+            vec![auth_window(
+                300,
+                None,
+                Some(prev_reset),
+                t("2026-06-01T10:30:00Z"),
+            )],
+        ),
+        snapshot_record(
+            &id,
+            refill_at,
+            None,
+            vec![auth_window(300, Some(10), Some(prev_reset), refill_at)],
+        ),
+    ]);
+    assert!(
+        hidden_switch.is_empty(),
+        "account_id change behind a skipped snapshot must break derivation: {hidden_switch:?}"
+    );
+
+    // Duplicate same-duration unscoped windows pick last-wins (matching windows_differ and window_of_span).
+    let twin_prev = vec![auth_window(300, Some(80), Some(prev_reset), prev_at)];
+    let twin_curr = vec![
+        auth_window(300, Some(90), Some(prev_reset), refill_at),
+        auth_window(300, Some(10), Some(prev_reset), refill_at),
+    ];
+    assert!(windows_differ(&twin_prev, prev_at, &twin_curr, refill_at));
+    let twin_events = derive_events(&[
+        snapshot_record(&id, prev_at, None, twin_prev),
+        snapshot_record(&id, refill_at, None, twin_curr),
+    ]);
+    assert_eq!(
+        twin_events,
+        vec![QuotaEvent {
+            kind: QuotaEventKind::Refill,
+            at: refill_at,
+            after: prev_at,
+            identity: id.clone(),
+            duration_mins: 300,
+            cause: QuotaEventCause::External,
+            request_id: None,
+            early: false,
+            percentage: Some(70),
+        }]
+    );
+
+    // 9. Unbracketed redeem that reset windows emits one reset per window_resets entry; non-reset emits none.
+    let unbracketed = derive_events(&[
+        redeem_record(
+            &id,
+            redeem_at,
+            "req-unbracketed",
+            Some("reset"),
+            true,
+            vec![
+                QuotaWindowReset {
+                    duration_mins: Some(300),
+                    resets_at: Some(t("2026-06-01T16:30:00Z")),
+                },
+                QuotaWindowReset {
+                    duration_mins: Some(10_080),
+                    resets_at: Some(t("2026-06-08T11:30:00Z")),
+                },
+            ],
+        ),
+        redeem_record(
+            &id,
+            t("2026-06-01T12:00:00Z"),
+            "req-noop",
+            Some("nothing_to_reset"),
+            false,
+            vec![QuotaWindowReset {
+                duration_mins: Some(300),
+                resets_at: None,
+            }],
+        ),
+    ]);
+    assert_eq!(
+        unbracketed,
+        vec![
+            QuotaEvent {
+                kind: QuotaEventKind::Reset,
+                at: redeem_at,
+                after: redeem_at,
+                identity: id.clone(),
+                duration_mins: 300,
+                cause: QuotaEventCause::Redeem,
+                request_id: Some("req-unbracketed".to_owned()),
+                early: false,
+                percentage: None,
+            },
+            QuotaEvent {
+                kind: QuotaEventKind::Reset,
+                at: redeem_at,
+                after: redeem_at,
+                identity: id.clone(),
+                duration_mins: 10_080,
+                cause: QuotaEventCause::Redeem,
+                request_id: Some("req-unbracketed".to_owned()),
+                early: false,
+                percentage: None,
+            },
+        ]
+    );
+}

@@ -1,6 +1,6 @@
 # Accounts CLI
 
-`rimz accounts` compares provider accounts, plans, usage left, and launch health; it is the same as `rimz accounts list` and exits 0. `show` expands account details. The other subcommands select, declare, redeem reset credits for, and remove named accounts. A named account is a separate provider home: RimZ launches Claude with `CLAUDE_CONFIG_DIR`, Codex with `CODEX_HOME`, and Pi with `PI_CODING_AGENT_DIR`, set to that home. agy reads no such variable, so RimZ runs a named Antigravity account inside a bubblewrap mount over `~/.gemini/antigravity-cli`, which needs Linux and a working `bwrap`, and leaves `HOME` as it is: a `shared` account binds its `antigravity-oauth-token` (and `installation_id` when both homes hold one) over the default directory's files, while a `standalone` account binds its whole directory over `~/.gemini/antigravity-cli`. Credentials stay apart; for Claude, Codex, and Pi, `add` and every launch link the rest of a `shared` account, or the settings of a `standalone` one, to the provider's own home. The `default` account is the provider's own home, resolved the way the provider CLI resolves it, and is never declared.
+`rimz accounts` compares provider accounts, plans, usage left, and launch health; it is the same as `rimz accounts list` and exits 0. `show` expands account details. `history` inspects the durable shared quota ledger as JSON. The other subcommands select, declare, redeem reset credits for, and remove named accounts. A named account is a separate provider home: RimZ launches Claude with `CLAUDE_CONFIG_DIR`, Codex with `CODEX_HOME`, and Pi with `PI_CODING_AGENT_DIR`, set to that home. agy reads no such variable, so RimZ runs a named Antigravity account inside a bubblewrap mount over `~/.gemini/antigravity-cli`, which needs Linux and a working `bwrap`, and leaves `HOME` as it is: a `shared` account binds its `antigravity-oauth-token` (and `installation_id` when both homes hold one) over the default directory's files, while a `standalone` account binds its whole directory over `~/.gemini/antigravity-cli`. Credentials stay apart; for Claude, Codex, and Pi, `add` and every launch link the rest of a `shared` account, or the settings of a `standalone` one, to the provider's own home. The `default` account is the provider's own home, resolved the way the provider CLI resolves it, and is never declared.
 
 The commands work inside or outside a room, except bare `use` and `use --reset`, which require running inside one. Bare `use` pins only the current room's account for that provider, leaving running agents and machine and project configuration unchanged. `--reset` removes that pin. An unpinned provider follows the trusted project's selection, then the machine's, then `default`, live on each launch ([Accounts at start](./getting-started.md#accounts)). `add`, `use --global`, and `remove` write the machine `config.toml`; `add` also writes into the account home. A machine selection reaches new rooms and existing rooms following that default, not pinned providers. Inside the multiplexer session of a room that is already running, `start --account` refuses and names `accounts use` instead. The workflow is in the [accounts guide](../../guide/accounts.md).
 
@@ -13,6 +13,7 @@ rimz accounts use --global codex personal            # machine default for new a
 rimz accounts list                                   # every account, its usage left, and whether a room can use it
 rimz accounts list --json
 rimz accounts show codex                             # one provider's account details
+rimz accounts history --json                         # durable quota snapshots, redeems, and derived events
 rimz accounts redeem codex personal --dry-run        # preview without spending
 rimz accounts remove claude work                     # forget the entry; the home stays on disk
 ```
@@ -300,6 +301,7 @@ Every key below is present, with `null` when unknown, except `problem`, `probe_e
 | `account_scope` | `{"kind":"kind_wide"}` or `{"kind":"sub_provider","provider":…,"variant":…}`. |
 | `version`, `metered` | CLI version; whether the account has subscription windows (`null` when unknown). |
 | `windows` | Every reported window, including named quotas and model sub-caps; `[]` without readings. Fields below. |
+| `quota_week` | `{"started_at":TS,"resets_at":TS,"observed_from":TS,"refilled_percentage":N,"events":[...]}`, summarizing the row's unscoped 10080-minute (7-day) window from the shared quota ledger, or `null` unless that window's `state` is `active` or `spent` and the ledger holds a snapshot of this credential inside `[started_at, now]`. `started_at` is `resets_at` minus seven days, `observed_from` is the earliest snapshot inside the week, `events` are the derived 10080-minute events after `started_at` in the [`history`](#history) event shape, and `refilled_percentage` sums their refill percentages. Text `rimz accounts` never reads the ledger. |
 | `extra_credits` | `"disabled"` or `{"known":{…}}` with known `used_usd`, `remaining_usd`, `limit_usd`, or `unlimited:true`. |
 | `reset_credits` | `{"count":N,"effect":…}`, plus `soonest_expiry` and sorted `expiries` when known, and for Claude `grants`: one object per provider grant, ordered by expiry with undated grants last, holding `count` and, when reported, `expiry`, the provider's `label` verbatim, its `clears` window tokens untranslated, `paused: true`, `starts_at`, and the provider's claim facts: `selected: true` on the grant its next redemption claims, `cooldown_until` (the account's claim cooldown, on the selected grant), `usable_now: true` when the provider would accept it at the read, and `use_requires_limit: true` when it accepts it only while the account is at its limit. Effect is `restarts_window` for Codex or `keeps_schedule` for Claude. |
 | `spend_step` | `subscription` (capacity available or unknown), `paid_credit` (usable paid credit next), `reset_credit` (auto-redeem would spend a reset), or `spent` (neither). `null` without a reading. |
@@ -325,7 +327,32 @@ Window fields are omitted when unknown, except `state`, which is always present:
 
 `spending.today` is spend since local midnight in the configured `timezone`, or `null` when publication was for another local day. `headline` follows the sidebar setting; sibling `window` names `session`, `24h`, or `today`. `week`, `month`, and `year` cover the last 7, 30, and 364 local calendar days, including today. Each holds `usd`, `tokens`, `input`, `output`, `cache_write`, `cache_read`, and `sessions`, plus `tool_calls` and a `tools` name-to-count map when recorded.
 
-`plan_key`, `capacity`, `agent_states`, `awake_agents`, and `auto_redeem` appear only in JSON.
+`plan_key`, `capacity`, `agent_states`, `awake_agents`, `auto_redeem`, and `quota_week` appear only in JSON.
+
+## `history`
+
+```sh
+rimz accounts history --json [KIND[@NAME]] [--kind snapshot|redeem]... [--since DUR|TS] [--until TS]
+```
+
+Reads the durable shared quota ledger under `accounts/.history/quota/` for this home's declared logins (each resolved to its cross-home credential identity) and prints a JSON envelope. The command is read-only and makes no provider call. Running `rimz accounts history` without `--json` refuses with exit 2 and asks for `--json`.
+
+| Argument or flag | Effect |
+| --- | --- |
+| `KIND[@NAME]` | Restrict records and derived events to one provider kind or one declared account. |
+| `--json` | Required. Emit the JSON envelope below. |
+| `--kind <snapshot\|redeem>` | Repeatable. Filter the returned `records` array by record kind; `events` still derive from all matching records. |
+| `--since <DUR\|TS>` | Start of the inclusive time window: a compact duration (`7d`, `24h`, `30m`, `60s`) measured back from `--until`, or an RFC 3339 timestamp. Defaults to `7d`. |
+| `--until <TS>` | End of the inclusive time window as an RFC 3339 timestamp. Defaults to now. Must not precede `--since`. |
+
+The JSON envelope is `{"as_of":TS,"since":TS,"until":TS,"records":[...],"events":[...]}`. `records` and `events` are ordered oldest first by `at`. Undecodable lines and foreign credential identities not declared in this home are excluded. Each record is the stored ledger object (`snapshot` or `redeem`) with `"account":"<kind>@<name>"` added for this home's matching login.
+
+Each derived event has the shape `{"kind":"reset"|"refill","at":TS,"after":TS,"account":"<kind>@<name>","duration_mins":N,"cause":"redeem"|"natural"|"external"}` plus optional `"request_id"` (when `cause` is `"redeem"`), `"early":true` (on a reset whose earlier `resets_at` was still ahead at `at`), and `"percentage":N` (on a refill). Events are derived per identity and per unscoped duration window between consecutive known readings:
+
+- `reset`: a started window's `resets_at` advanced by more than 60 seconds, or a started window became `ready`.
+- `refill`: `resets_at` stayed within 60 seconds and `used_percentage` fell by 2 points or more.
+- An unstarted earlier reading emits no event. Snapshots where the window is unknown, lifted, or absent are skipped and carry the prior known reading forward. A change between two known `account_id` values breaks derivation.
+- `cause` is `"redeem"` with `request_id` when a redeem record of the same identity that reset windows falls inside `[after, at]`, else `"natural"` for a non-early reset, else `"external"`. A redeem that reset windows and is not bracketed by any derived event emits one `"reset"` event per entry of its `window_resets` with `after` and `at` both equal to the redeem's `at`.
 
 ## `redeem`
 

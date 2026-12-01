@@ -1,4 +1,4 @@
-//! Provider accounts at the command line: `rimz accounts add|use|list|show|redeem|remove`,
+//! Provider accounts at the command line: `rimz accounts add|use|list|show|history|redeem|remove`,
 //! and the `--account <kind>@<name>` selection `rimz start` and `rimz reset`
 //! pass to a room's birth.
 
@@ -25,6 +25,7 @@ use rimz::utils::time::format_local_timestamp;
 
 use super::{GlobalFlags, RedeemAttempt, record_redeem_attempt, render};
 
+mod history;
 mod report;
 
 const PACE_HELP: &str = "A window cell reads what's left, then the time to reset, then the pace. Pace is the used share ÷ the elapsed share; 1.0x lasts exactly to the reset.";
@@ -78,6 +79,24 @@ enum AccountsSubcmd {
         /// Bypass account and usage refresh TTLs.
         #[arg(long)]
         refresh: bool,
+    },
+    /// Inspect durable quota snapshots, redeems, and derived resets or refills (JSON only).
+    History {
+        /// Provider kind, optionally followed by @name.
+        #[arg(value_name = "KIND[@NAME]")]
+        account: Option<String>,
+        /// Emit the history envelope as JSON (required).
+        #[arg(long)]
+        json: bool,
+        /// Filter returned records by kind (repeatable); events still derive from all records.
+        #[arg(long = "kind", value_enum)]
+        kinds: Vec<history::HistoryRecordKind>,
+        /// Start of window: compact duration (e.g. 7d, 24h) or RFC 3339 timestamp [default: 7d].
+        #[arg(long, value_name = "DUR|TS")]
+        since: Option<String>,
+        /// End of window: RFC 3339 timestamp [default: now].
+        #[arg(long, value_name = "TS")]
+        until: Option<String>,
     },
     /// Pin this room's launch account, or change the live machine default with --global.
     Use {
@@ -157,6 +176,19 @@ pub fn run(args: AccountsArgs, globals: &GlobalFlags) -> Result<()> {
             },
             Some(&account),
             globals,
+        ),
+        AccountsSubcmd::History {
+            account,
+            json,
+            kinds,
+            since,
+            until,
+        } => history::run(
+            account.as_deref(),
+            json,
+            &kinds,
+            since.as_deref(),
+            until.as_deref(),
         ),
         AccountsSubcmd::Redeem {
             kind,

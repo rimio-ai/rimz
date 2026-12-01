@@ -6,7 +6,7 @@
 //! data-synced JSONL lines without a lock; maintenance removes whole daily
 //! segments older than 366 days under the shared maintenance lock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -223,6 +223,258 @@ impl QuotaRecord {
             QuotaRecordBody::Redeem(redeem) => redeem.identity(),
         }
     }
+}
+
+/// Kind of transition derived from consecutive quota ledger readings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaEventKind {
+    Reset,
+    Refill,
+}
+
+/// Attributed cause of a derived quota event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaEventCause {
+    Redeem,
+    Natural,
+    External,
+}
+
+/// One reset or refill derived from quota ledger snapshots and redeems.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaEvent {
+    pub kind: QuotaEventKind,
+    pub at: Timestamp,
+    pub after: Timestamp,
+    pub identity: QuotaIdentity,
+    pub duration_mins: u32,
+    pub cause: QuotaEventCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub early: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percentage: Option<u8>,
+}
+
+/// Read all valid v1 quota ledger records whose `at` falls within `[since, until]`
+/// inclusive, ordered oldest first.
+pub fn read_records(
+    paths: &SpendingHistoryPaths,
+    since: Timestamp,
+    until: Timestamp,
+) -> Result<Vec<QuotaRecord>, AtomicErr> {
+    if since > until {
+        return Ok(Vec::new());
+    }
+    let start_date = since.to_zoned_datetime(TimeZone::UTC).date();
+    let end_date = until.to_zoned_datetime(TimeZone::UTC).date();
+    let mut records = Vec::new();
+    for path in super::history::segments(&paths.quota_dir())? {
+        let Some(date) = super::history::segment_date(&path) else {
+            continue;
+        };
+        if date < start_date || date > end_date {
+            continue;
+        }
+        for record in read_segment_checked(&path)? {
+            let at = record.at();
+            if at >= since && at <= until {
+                records.push(record);
+            }
+        }
+    }
+    records.sort_by_key(QuotaRecord::at);
+    Ok(records)
+}
+
+struct KnownReading {
+    at: Timestamp,
+    used: u8,
+    resets_at: Option<Timestamp>,
+    started: bool,
+}
+
+/// Derive quota reset and refill events from snapshots and redeems, ordered
+/// oldest first.
+pub fn derive_events(records: &[QuotaRecord]) -> Vec<QuotaEvent> {
+    let mut snapshots_by_id: BTreeMap<QuotaIdentity, Vec<&QuotaSnapshot>> = BTreeMap::new();
+    let mut redeems_by_id: BTreeMap<QuotaIdentity, Vec<&QuotaRedeem>> = BTreeMap::new();
+    for record in records {
+        match &record.body {
+            QuotaRecordBody::Snapshot(snapshot) => {
+                snapshots_by_id
+                    .entry(snapshot.identity.clone())
+                    .or_default()
+                    .push(snapshot);
+            }
+            QuotaRecordBody::Redeem(redeem) if redeem.reset_windows() => {
+                redeems_by_id
+                    .entry(redeem.identity())
+                    .or_default()
+                    .push(redeem);
+            }
+            QuotaRecordBody::Redeem(_) => {}
+        }
+    }
+
+    let mut identities: BTreeSet<QuotaIdentity> = snapshots_by_id.keys().cloned().collect();
+    identities.extend(redeems_by_id.keys().cloned());
+
+    let mut events = Vec::new();
+    for identity in identities {
+        let mut snapshots = snapshots_by_id.remove(&identity).unwrap_or_default();
+        snapshots.sort_by_key(|snapshot| snapshot.at);
+        let mut redeems = redeems_by_id.remove(&identity).unwrap_or_default();
+        redeems.sort_by_key(|redeem| redeem.at);
+        let mut bracketed = vec![false; redeems.len()];
+
+        let durations: BTreeSet<u32> = snapshots
+            .iter()
+            .flat_map(|snapshot| snapshot.windows.iter())
+            .filter(|window| window.scope.is_none())
+            .filter_map(|window| window.duration_mins)
+            .collect();
+
+        for duration_mins in durations {
+            let mut prev: Option<KnownReading> = None;
+            let mut last_known_account_id: Option<&str> = None;
+            for snapshot in &snapshots {
+                if let Some(curr_id) = snapshot.account_id.as_deref() {
+                    if last_known_account_id.is_some_and(|prev_id| prev_id != curr_id) {
+                        prev = None;
+                    }
+                    last_known_account_id = Some(curr_id);
+                }
+                let Some(window) = snapshot.windows.iter().rfind(|window| {
+                    window.scope.is_none() && window.duration_mins == Some(duration_mins)
+                }) else {
+                    continue;
+                };
+                if window.lifted {
+                    continue;
+                }
+                let Some(used) = window.used_percentage else {
+                    continue;
+                };
+                let curr = KnownReading {
+                    at: snapshot.at,
+                    used,
+                    resets_at: window.resets_at,
+                    started: window_is_started(window, snapshot.at),
+                };
+                if let Some(prior) = prev.as_ref()
+                    && prior.started
+                    && let Some(event) = derive_transition(
+                        &identity,
+                        duration_mins,
+                        prior,
+                        &curr,
+                        &redeems,
+                        &mut bracketed,
+                    )
+                {
+                    events.push(event);
+                }
+                prev = Some(curr);
+            }
+        }
+
+        for (redeem, was_bracketed) in redeems.into_iter().zip(bracketed) {
+            if was_bracketed {
+                continue;
+            }
+            for reset in &redeem.window_resets {
+                let Some(duration_mins) = reset
+                    .duration_mins
+                    .and_then(|mins| u32::try_from(mins).ok())
+                else {
+                    continue;
+                };
+                events.push(QuotaEvent {
+                    kind: QuotaEventKind::Reset,
+                    at: redeem.at,
+                    after: redeem.at,
+                    identity: identity.clone(),
+                    duration_mins,
+                    cause: QuotaEventCause::Redeem,
+                    request_id: Some(redeem.request_id.clone()),
+                    early: false,
+                    percentage: None,
+                });
+            }
+        }
+    }
+
+    events.sort_by(|a, b| {
+        a.at.cmp(&b.at)
+            .then_with(|| a.after.cmp(&b.after))
+            .then_with(|| a.identity.cmp(&b.identity))
+            .then_with(|| a.duration_mins.cmp(&b.duration_mins))
+            .then_with(|| a.kind.cmp(&b.kind))
+    });
+    events
+}
+
+fn derive_transition(
+    identity: &QuotaIdentity,
+    duration_mins: u32,
+    prior: &KnownReading,
+    curr: &KnownReading,
+    redeems: &[&QuotaRedeem],
+    bracketed: &mut [bool],
+) -> Option<QuotaEvent> {
+    let reset_advanced = match (prior.resets_at, curr.resets_at) {
+        (Some(prev_reset), Some(curr_reset)) => {
+            curr_reset.duration_since(prev_reset) > RESET_TOLERANCE
+        }
+        _ => false,
+    };
+    let became_ready = !curr.started;
+    let (kind, early, percentage) = if reset_advanced || became_ready {
+        let early = prior.resets_at.is_some_and(|reset| reset > curr.at);
+        (QuotaEventKind::Reset, early, None)
+    } else {
+        let reset_unmoved = match (prior.resets_at, curr.resets_at) {
+            (Some(prev_reset), Some(curr_reset)) => {
+                curr_reset.duration_since(prev_reset).abs() <= RESET_TOLERANCE
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if reset_unmoved && prior.used >= curr.used.saturating_add(2) {
+            (QuotaEventKind::Refill, false, Some(prior.used - curr.used))
+        } else {
+            return None;
+        }
+    };
+
+    let matched_redeem = redeems
+        .iter()
+        .enumerate()
+        .find(|(_, redeem)| prior.at <= redeem.at && redeem.at <= curr.at);
+    let (cause, request_id) = match matched_redeem {
+        Some((idx, redeem)) => {
+            bracketed[idx] = true;
+            (QuotaEventCause::Redeem, Some(redeem.request_id.clone()))
+        }
+        None if kind == QuotaEventKind::Reset && !early => (QuotaEventCause::Natural, None),
+        None => (QuotaEventCause::External, None),
+    };
+
+    Some(QuotaEvent {
+        kind,
+        at: curr.at,
+        after: prior.at,
+        identity: identity.clone(),
+        duration_mins,
+        cause,
+        request_id,
+        early,
+        percentage,
+    })
 }
 
 /// Inputs for recording one authoritative window reading.
