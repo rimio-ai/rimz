@@ -430,13 +430,13 @@ fn attach_delivery_activity(runtime: &crate::RuntimePaths, row: &mut AgentState)
 fn attach_delivery_sign_in(
     workspace: &crate::ResolvedWorkspace,
     store: &crate::Store,
+    config: &crate::config::MachineConfig,
     row: &mut AgentState,
 ) {
-    let config = crate::config::MachineConfig::load_lenient();
     let logins = crate::agents::RoomLoginSet::resolve(
         &store.paths().workspace_record,
         Some(&workspace.project_root),
-        &config,
+        config,
     )
     .with_agents(std::slice::from_ref(row));
     let accounts =
@@ -447,15 +447,47 @@ fn attach_delivery_sign_in(
         .and_then(crate::agents::AgentAccount::sign_in);
 }
 
-/// Enrich a live receiver row for delivery's decision checks with both its runtime activity
-/// heartbeat and its resolved account sign-in, matching the sidebar fold's inputs.
+/// Stamp this row's displayed budget park straight from the budget ledgers by the same per-row
+/// rule [`crate::harness::budget::project_parks`] applies, without consulting or pruning the
+/// sidebar's deferred-read memo. A missing or unparked ledger leaves `budget_park` unset (`None`).
+fn attach_delivery_budget_park(
+    store: &crate::Store,
+    config: &crate::config::MachineConfig,
+    row: &mut AgentState,
+    now: Timestamp,
+) {
+    row.budget_park = crate::harness::budget::project_park(
+        row,
+        store.runtime_paths(),
+        Some(store.paths()),
+        config,
+        now,
+    );
+}
+
+/// Stamp the judgment-only fields (`sign_in` and `budget_park`) onto a live receiver row that
+/// already carries its context and activity heartbeat.
+fn attach_delivery_judgments(
+    workspace: &crate::ResolvedWorkspace,
+    store: &crate::Store,
+    row: &mut AgentState,
+    now: Timestamp,
+) {
+    let config = crate::config::MachineConfig::load_lenient();
+    attach_delivery_sign_in(workspace, store, &config, row);
+    attach_delivery_budget_park(store, &config, row, now);
+}
+
+/// Enrich a live receiver row for delivery's decision checks with its runtime activity heartbeat,
+/// resolved account sign-in, and displayed budget park, matching the sidebar fold's inputs.
 fn delivery_row(
     workspace: &crate::ResolvedWorkspace,
     store: &crate::Store,
     mut row: AgentState,
+    now: Timestamp,
 ) -> AgentState {
     attach_delivery_activity(store.runtime_paths(), &mut row);
-    attach_delivery_sign_in(workspace, store, &mut row);
+    attach_delivery_judgments(workspace, store, &mut row, now);
     row
 }
 

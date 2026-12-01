@@ -822,8 +822,10 @@ fn evaluate(
     BudgetVerdict::Park { spend_usd, cap_usd }
 }
 
-/// Stamp ledger park projections onto agent state for producer and consumer
-/// folds. This reads runtime caches and standing fleet choices without writing either.
+/// Stamp ledger park projections onto every agent in `snapshot` for producer and consumer folds.
+/// This reads runtime caches and standing fleet choices without writing either; single-row
+/// delivery reads use `project_park` to share the per-row rule without touching
+/// `PROJECTED_LEDGERS`.
 pub fn project_parks(
     mut deferred: impl FnMut(&AgentState) -> bool,
     snapshot: &mut SidebarSnapshot,
@@ -847,41 +849,113 @@ pub fn project_parks(
     let catalog = account_catalog(config);
     let mut accounts = BTreeMap::new();
     for agent in std::sync::Arc::make_mut(&mut snapshot.agents) {
-        let agent_park =
-            ledger_for_projection(agent, projected_ledger(runtime, agent, deferred(agent)))
-                .and_then(|ledger| agent_scope_park(agent, &ledger, now, &zone));
-        let turn_park = config.harness.turn_budget.and_then(|cap| {
-            turn_scope_park(
-                agent,
-                scope_state.turn.get(&scope_agent_key(agent))?,
-                cap.as_usd(),
-            )
-        });
-        let mut parks = [agent_park, turn_park, None, None];
-        if !active_scope_waiver(agent, &scope_state)
-            && pause_applies(agent, scope_interrupted(&scope_state, agent))
-        {
-            parks[2] = daily_scope_park(&fleet_scope, &fleet, runtime, config, &provider, now);
-            let scope = DailyBudgetScope::account(&catalog, &agent.login_key());
-            let account = accounts
-                .entry(scope.clone())
-                .or_insert_with(|| scope.cached_ledger(runtime, state));
-            parks[3] = daily_scope_park(&scope, account, runtime, config, &provider, now);
-        }
-        let reset = parks
-            .iter()
-            .flatten()
-            .filter_map(|park| Some((park.resets_at?, park.window)))
-            .max_by_key(|(at, _)| *at);
-        agent.budget_park = parks.into_iter().flatten().next();
-        if let Some(park) = agent.budget_park.as_mut()
-            && park.resets_at.is_some()
-            && let Some((at, window)) = reset
-        {
-            park.resets_at = Some(at);
-            park.reset_window = (window != park.window).then_some(window);
-        }
+        agent.budget_park = project_row_park(
+            agent,
+            projected_ledger(runtime, agent, deferred(agent)),
+            &scope_state,
+            &catalog,
+            config,
+            now,
+            &zone,
+            |account_scope| {
+                let fleet_park =
+                    daily_scope_park(&fleet_scope, &fleet, runtime, config, &provider, now);
+                let account = accounts
+                    .entry(account_scope.clone())
+                    .or_insert_with(|| account_scope.cached_ledger(runtime, state));
+                let account_park =
+                    daily_scope_park(account_scope, account, runtime, config, &provider, now);
+                [fleet_park, account_park]
+            },
+        );
     }
+}
+
+/// Project one agent row's displayed budget park straight from disk by the same per-row rule
+/// [`project_parks`] applies, without consulting or pruning `PROJECTED_LEDGERS` or the sidebar's
+/// thread-local parse caches. Missing or unparked ledgers return `None`.
+pub(crate) fn project_park(
+    agent: &AgentState,
+    runtime: &RuntimePaths,
+    state: Option<&crate::StatePaths>,
+    config: &MachineConfig,
+    now: Timestamp,
+) -> Option<BudgetPark> {
+    let zone = config.time_zone();
+    let scope_state = read_scope_state(runtime);
+    let catalog = account_catalog(config);
+    project_row_park(
+        agent,
+        read_ledger(runtime, &agent.kind, &agent.agent_id),
+        &scope_state,
+        &catalog,
+        config,
+        now,
+        &zone,
+        |account_scope| {
+            let fleet_scope = DailyBudgetScope::Fleet;
+            let fleet = fleet_scope.read_ledger(runtime, state);
+            let account = account_scope.read_ledger(runtime, state);
+            let provider = if fleet.parked.is_some() || account.parked.is_some() {
+                crate::agents::spending::read_provider_spending_cache(
+                    &runtime.shared_provider_spending_path(),
+                )
+            } else {
+                Default::default()
+            };
+            [
+                daily_scope_park(&fleet_scope, &fleet, runtime, config, &provider, now),
+                daily_scope_park(account_scope, &account, runtime, config, &provider, now),
+            ]
+        },
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one shared per-row projection rule for snapshot and single-row callers"
+)]
+fn project_row_park(
+    agent: &AgentState,
+    raw_agent_ledger: Option<BudgetLedger>,
+    scope_state: &BudgetScopeState,
+    catalog: &LoginCatalog,
+    config: &MachineConfig,
+    now: Timestamp,
+    zone: &TimeZone,
+    daily_parks: impl FnOnce(&DailyBudgetScope) -> [Option<BudgetPark>; 2],
+) -> Option<BudgetPark> {
+    let agent_park = ledger_for_projection(agent, raw_agent_ledger)
+        .and_then(|ledger| agent_scope_park(agent, &ledger, now, zone));
+    let turn_park = config.harness.turn_budget.and_then(|cap| {
+        turn_scope_park(
+            agent,
+            scope_state.turn.get(&scope_agent_key(agent))?,
+            cap.as_usd(),
+        )
+    });
+    let mut parks = [agent_park, turn_park, None, None];
+    if !active_scope_waiver(agent, scope_state)
+        && pause_applies(agent, scope_interrupted(scope_state, agent))
+    {
+        let account_scope = DailyBudgetScope::account(catalog, &agent.login_key());
+        let [fleet_park, account_park] = daily_parks(&account_scope);
+        parks[2] = fleet_park;
+        parks[3] = account_park;
+    }
+    let reset = parks
+        .iter()
+        .flatten()
+        .filter_map(|park| Some((park.resets_at?, park.window)))
+        .max_by_key(|(at, _)| *at);
+    let mut park = parks.into_iter().flatten().next()?;
+    if park.resets_at.is_some()
+        && let Some((at, window)) = reset
+    {
+        park.resets_at = Some(at);
+        park.reset_window = (window != park.window).then_some(window);
+    }
+    Some(park)
 }
 
 fn turn_scope_park(agent: &AgentState, entry: &TurnScopeEntry, cap_usd: f64) -> Option<BudgetPark> {

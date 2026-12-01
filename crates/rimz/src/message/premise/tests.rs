@@ -468,6 +468,169 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
     );
 }
 
+#[test]
+fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() {
+    use crate::agents::context::record::AgentContextRecord;
+    use crate::agents::{
+        AgentContext, AgentCurrentUsage, AgentLifecycleObservation, AgentTokenUsage, BudgetWindow,
+        LifecycleSignal, TurnSettle, TurnSettleOutcome,
+    };
+    use crate::harness::budget::{
+        BudgetLedger, BudgetParkStamp, BudgetSpec, project_parks, write_ledger,
+    };
+    use crate::ids::{AgentKind, AgentSessionId};
+    use crate::store::event::EventEnvelope;
+    use std::time::Duration;
+
+    let now = Timestamp::now();
+    let turn_start = now - Duration::from_secs(70 * 60);
+    let settle_at = turn_start + Duration::from_secs(60);
+    let touch_at = settle_at + Duration::from_secs(1);
+    let cold_reason = "agent's prompt cache went cold before the compaction was typed";
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = WorkspaceId::parse("ws_000000000000000000000000").unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id: workspace_id.clone(),
+        project_root: dir.path().into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: dir.path().into(),
+        worktree_branch: None,
+        session_name: "room".into(),
+        mux_hint: None,
+    };
+    let store = Store::open(
+        crate::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        crate::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+    )
+    .unwrap();
+    let append = |signal: LifecycleSignal, at: Timestamp| {
+        let mut event = EventEnvelope::agent_lifecycle(
+            workspace_id.clone(),
+            "room",
+            "claude",
+            "test",
+            &AgentLifecycleObservation::new(Some("sess".into()), signal),
+        );
+        event.timestamp = at;
+        store.append_event(&event).unwrap();
+    };
+    append(LifecycleSignal::Registered, turn_start);
+    append(LifecycleSignal::TurnStarted { turn_id: None }, turn_start);
+
+    let mut context = AgentContext::new("claude", now);
+    context.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(200_000),
+        current_usage: Some(AgentCurrentUsage {
+            input_tokens: Some(150_000),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    context.settle = Some(TurnSettle {
+        outcome: TurnSettleOutcome::Interrupted,
+        at: settle_at,
+    });
+    context.recorded_request_at = Some(touch_at);
+    let record = AgentContextRecord::new("claude", "sess", context);
+    crate::store::agent_context::write_record(store.runtime_paths(), &record).unwrap();
+
+    crate::agent_activity::touch(
+        store.runtime_paths(),
+        "claude",
+        "sess",
+        crate::agent_activity::ToolRun::Reset,
+        true,
+        touch_at,
+    )
+    .unwrap();
+
+    let mut ledger = BudgetLedger::new(BudgetSpec {
+        cap_usd: 1.0,
+        window: BudgetWindow::Session,
+    });
+    ledger.parked = Some(BudgetParkStamp {
+        at_cost: 2.0,
+        at: settle_at,
+    });
+    ledger.last_interrupt_at = Some(settle_at);
+    write_ledger(
+        store.runtime_paths(),
+        &AgentKind::new_unchecked("claude"),
+        &AgentSessionId::from("sess"),
+        &ledger,
+    )
+    .unwrap();
+
+    // Confirm the sidebar's fold parks this exact Running row and reads it at rest.
+    let mut sidebar_snapshot = store.snapshot_cached().unwrap();
+    sidebar_snapshot.now = now;
+    sidebar_snapshot = sidebar_snapshot
+        .with_agent_activity(&crate::agent_activity::read_all(store.runtime_paths()));
+    project_parks(
+        |_| false,
+        &mut sidebar_snapshot,
+        store.runtime_paths(),
+        Some(store.paths()),
+        &crate::config::MachineConfig::default(),
+    );
+    assert!(
+        sidebar_snapshot.agents[0].budget_park.is_some(),
+        "sidebar fold must park the row"
+    );
+    assert!(
+        !sidebar_snapshot.agents[0].holds_open_turn(),
+        "sidebar fold must read the parked row as at rest"
+    );
+
+    let row = store.audit_rows().unwrap().iter().next().unwrap().clone();
+    let mut compact = MessageRecord::new(
+        workspace_id,
+        &row,
+        "/compact".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_body(crate::store::message::MessageBody::Command);
+    compact
+        .premises
+        .push(Premise::OverHandOffLimit { threshold: 100_000 });
+    store.queue_message(&compact, "room").unwrap();
+
+    // Confirm the sidebar's own row withdraws the cold hand-off compaction.
+    assert_eq!(
+        compact
+            .lapsed_hand_off(
+                &sidebar_snapshot.agents[0],
+                |row| crate::config::MachineConfig::default()
+                    .harness
+                    .prompt_cache_lifetime(row),
+                now,
+            )
+            .as_deref(),
+        Some(cold_reason),
+        "sidebar fold row must withdraw the cold hand-off compaction"
+    );
+
+    let withdrawn = withdraw_before_candidacy(&workspace, &store, &compact).unwrap();
+    let history = store
+        .list_message_history()
+        .unwrap()
+        .into_iter()
+        .find(|record| record.message_id == compact.message_id);
+    assert!(
+        withdrawn,
+        "head check must withdraw the cold hand-off compaction on a budget-parked Running row"
+    );
+    assert_eq!(
+        history
+            .as_ref()
+            .and_then(|record| record.last_error.as_deref()),
+        Some(cold_reason),
+        "{history:?}"
+    );
+}
+
 /// Missing or corrupt sidecars, out-of-catalog logins, older/newer touches, and TTL precedence all
 /// follow the sidebar's rules without failing delivery.
 #[test]
@@ -501,13 +664,14 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
     let mut base = AgentState::stub("codex", "sess", AgentStatus::Idle);
     base.last_activity = base_at;
 
-    // 1. Missing heartbeat, missing accounts cache, and absent workspace_record leave the row
-    // untouched.
-    let missing = super::super::delivery_row(&workspace, &store, base.clone());
+    // 1. Missing heartbeat, missing accounts cache, missing budget ledger, and absent
+    // workspace_record leave the row untouched.
+    let missing = super::super::delivery_row(&workspace, &store, base.clone(), base_at);
     assert_eq!(missing.last_activity, base_at);
     assert_eq!(missing.last_tool_at, None);
     assert_eq!(missing.tool_repeat, None);
     assert_eq!(missing.sign_in, None);
+    assert_eq!(missing.budget_park, None);
 
     // 2. A touch older than `last_activity` sets `last_tool_at` and leaves `last_activity` and
     // `tool_repeat` untouched; a newer touch advances all three.
@@ -524,7 +688,7 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
         older,
     )
     .unwrap();
-    let with_older = super::super::delivery_row(&workspace, &store, base.clone());
+    let with_older = super::super::delivery_row(&workspace, &store, base.clone(), base_at);
     assert_eq!(with_older.last_tool_at, Some(older));
     assert_eq!(with_older.last_activity, base_at);
     assert_eq!(with_older.tool_repeat, None);
@@ -542,7 +706,7 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
         newer,
     )
     .unwrap();
-    let with_newer = super::super::delivery_row(&workspace, &store, base.clone());
+    let with_newer = super::super::delivery_row(&workspace, &store, base.clone(), base_at);
     assert_eq!(with_newer.last_tool_at, Some(newer));
     assert_eq!(with_newer.last_activity, newer);
     assert_eq!(
@@ -587,10 +751,10 @@ fn delivery_row_handles_missing_inputs_and_precedence() {
 
     let mut uncataloged = base.clone();
     uncataloged.login = Some("work".parse::<LoginName>().unwrap());
-    let uncataloged = super::super::delivery_row(&workspace, &store, uncataloged);
+    let uncataloged = super::super::delivery_row(&workspace, &store, uncataloged, base_at);
     assert_eq!(uncataloged.sign_in, None);
 
-    let default_sub = super::super::delivery_row(&workspace, &store, base.clone());
+    let default_sub = super::super::delivery_row(&workspace, &store, base.clone(), base_at);
     assert_eq!(default_sub.sign_in, Some(SignIn::Subscription));
     assert_eq!(
         HarnessConfig::default().prompt_cache_lifetime(&default_sub),

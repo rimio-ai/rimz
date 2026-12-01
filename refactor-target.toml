@@ -2814,7 +2814,8 @@ path = "crates/rimz/src/harness"
 # resume::LaneRestorePlan::{discovered_logins, pin_fresh_logins} expose discovered session logins and pin fresh refill accounts for lane preflight (replacing removed resume_login, ResumeLogin, park_notice::refill_ahead, and report::ResumeAccount).
 # plan::LaunchAvailability::{read_for, unavailable_for} and resume::{cohort_seat_login, account_move_hint, with_account_move_hint} share per-login availability routing and the `--account <other>` move-hint predicate (+3 net).
 # `workflow_run::{StepFacts, can_resume}` carry off-lock step facts across the `Room` seam and expose resume's read-only liveness gate (+2).
-surface-budget = 1438
+# budget::project_park projects one receiver row's budget park for delivery's head and write checks (+1).
+surface-budget = 1439
 
 [[verdict]]
 kind = "item"
@@ -3738,6 +3739,8 @@ upward-dependencies = [
     "harness::ancestry",
     "harness::assist_log",
     "harness::auto_continue",
+    # Delivery stamps each judged receiver row's budget park by the sidebar's per-row rule.
+    "harness::budget",
     "harness::deadline",
     "harness::hibernate",
     "harness::run",
