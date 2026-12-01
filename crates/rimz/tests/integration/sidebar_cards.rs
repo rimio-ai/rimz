@@ -2231,7 +2231,8 @@ fn publish_tab_room_frame(env: &Env) {
 
 /// A `zellij` wrapper around `zellij-trace` that creates `mux-started` and waits for
 /// `mux-release` before execing the first mux invocation, so a test can observe wire events
-/// emitted before any mux command runs.
+/// emitted before any mux command runs. The shim releases itself after 30 s, past
+/// `wait_for_file`'s deadline, so a test that panics before its release leaves no child waiting.
 fn gated_zellij_shim(gate_dir: &std::path::Path) -> PathBuf {
     std::fs::create_dir_all(gate_dir).unwrap();
     let started = gate_dir.join("mux-started");
@@ -2243,7 +2244,7 @@ fn gated_zellij_shim(gate_dir: &std::path::Path) -> PathBuf {
             "if [ ! -f {started} ]; then\n\
              \t: > {started}\n\
              \ti=0\n\
-             \twhile [ ! -f {release} ] && [ $i -lt 500 ]; do\n\
+             \twhile [ ! -f {release} ] && [ $i -lt 3000 ]; do\n\
              \t\tsleep 0.01\n\
              \t\ti=$((i + 1))\n\
              \tdone\n\
