@@ -7717,7 +7717,7 @@ reason = "Asking-cell proof is an ordered exec and wait protocol: the last pre-a
 [[verdict]]
 kind = "item"
 key = "agents::adapters::codex::app_server::wire::parse_loaded_threads"
-reason = "Ordered aliases, tolerant entries, trusted-empty versus unreadable, and pagination are observable cases; a defaulting typed decode brings back the mass reap ffc8f946d fixed, and an equivalent typed model grows the code (pass 33g)."
+reason = "Ordered aliases, fail-closed entry and cursor validation, trusted-empty versus unreadable, and pagination are observable cases; a defaulting typed decode brings back the mass reap ffc8f946d fixed, and an equivalent typed model grows the code (pass 33g)."
 
 [[verdict]]
 kind = "item"

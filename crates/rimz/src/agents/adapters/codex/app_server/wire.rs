@@ -169,7 +169,7 @@ pub(super) fn parse_loaded_threads(
     const ID_LIST_KEYS: [&str; 5] = ["data", "threadIds", "threads", "loadedThreadIds", "ids"];
     for key in ID_LIST_KEYS {
         if let Some(array) = result.get(key).and_then(Value::as_array) {
-            return Ok((ids_from_array(array)?, next_cursor(result)));
+            return Ok((ids_from_array(array)?, next_cursor(result)?));
         }
     }
     if let Some(array) = result.as_array() {
@@ -180,27 +180,31 @@ pub(super) fn parse_loaded_threads(
     ))
 }
 
-fn next_cursor(result: &Value) -> Option<String> {
-    result
-        .get("nextCursor")
-        .and_then(Value::as_str)
-        .filter(|cursor| !cursor.is_empty())
-        .map(ToOwned::to_owned)
+fn next_cursor(result: &Value) -> Result<Option<String>, AppServerErr> {
+    match result.get("nextCursor") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(cursor)) if !cursor.is_empty() => Ok(Some(cursor.clone())),
+        Some(_) => Err(AppServerErr::Protocol(
+            "thread/loaded/list: malformed nextCursor".to_owned(),
+        )),
+    }
 }
 
 /// Map a recognized id array to its ids. An empty array is a trusted "zero
-/// loaded" — every daemon session is reapable against it. A *non-empty* array we
-/// could read no id from is a wire-shape drift, not zero, so it is **untrusted**:
-/// error rather than hand the caller an empty set that would mass-reap every
-/// daemon session against a list it never actually read.
+/// loaded" — every daemon session is reapable against it. Any unreadable or
+/// empty entry fails closed so a partial shape drift never silently omits live
+/// threads and causes the caller to reap active daemon sessions.
 fn ids_from_array(array: &[Value]) -> Result<Vec<String>, AppServerErr> {
-    let ids: Vec<String> = array.iter().filter_map(extract_thread_id).collect();
-    if ids.is_empty() && !array.is_empty() {
-        return Err(AppServerErr::Protocol(
-            "thread/loaded/list: array entries carry no recognized thread id".to_owned(),
-        ));
-    }
-    Ok(ids)
+    array
+        .iter()
+        .map(|value| {
+            extract_thread_id(value).ok_or_else(|| {
+                AppServerErr::Protocol(
+                    "thread/loaded/list: array entry carries no recognized thread id".to_owned(),
+                )
+            })
+        })
+        .collect()
 }
 
 /// One loaded-thread entry: a bare string id, or an object carrying it under a

@@ -607,8 +607,8 @@ fn loaded_thread_parser_accepts_known_shapes_and_errors_on_drift() {
         (json!({ "threadIds": ["a", "b"] }), vec!["a", "b"]),
         (json!({ "threads": ["a"] }), vec!["a"]),
         (
-            json!({ "threadIds": [{ "id": "a" }, { "threadId": "b" }, ""] }),
-            vec!["a", "b"],
+            json!({ "threadIds": [{ "id": "a" }, { "threadId": "b" }, { "thread_id": "c" }] }),
+            vec!["a", "b", "c"],
         ),
         (json!(["a", "b"]), vec!["a", "b"]),
     ] {
@@ -633,8 +633,15 @@ fn loaded_thread_parser_accepts_known_shapes_and_errors_on_drift() {
         json!({}),
         Value::Null,
         json!({ "threadIds": [{ "sessionId": "x" }] }),
+        json!({ "threadIds": [{ "id": "a" }, ""] }),
+        json!({ "threadIds": ["a", { "sessionId": "x" }] }),
         json!({ "threadIds": [""] }),
         json!([{ "weird": 1 }]),
+        json!({ "data": ["a"], "nextCursor": "" }),
+        json!({ "data": ["a"], "nextCursor": 123 }),
+        json!({ "data": ["a"], "nextCursor": true }),
+        json!({ "data": ["a"], "nextCursor": [] }),
+        json!({ "data": ["a"], "nextCursor": {} }),
     ] {
         assert!(parse_loaded_threads(&payload).is_err(), "{payload}");
     }
@@ -655,6 +662,22 @@ fn loaded_threads_follows_next_cursor_pages() {
     assert_eq!(client.loaded_threads().unwrap(), ["a", "b"]);
     assert_eq!(client.transport.params[1], json!({}));
     assert_eq!(client.transport.params[2], json!({ "cursor": "page-2" }));
+
+    for bad_second in [
+        json!({ "data": ["b", ""], "nextCursor": null }),
+        json!({ "data": ["b"], "nextCursor": 42 }),
+    ] {
+        let transport = CannedTransport::new().with_sequence(
+            "thread/loaded/list",
+            vec![
+                json!({ "data": ["a"], "nextCursor": "page-2" }),
+                bad_second.clone(),
+            ],
+        );
+        let mut client = CodexAppServer::new(transport);
+        client.handshake().unwrap();
+        assert!(client.loaded_threads().is_err(), "{bad_second}");
+    }
 }
 
 fn assert_spawn(attempt: &ConnectAttempt) {
