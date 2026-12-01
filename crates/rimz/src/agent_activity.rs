@@ -2,14 +2,18 @@
 //!
 //! A latency hint, not store truth. Named or mutating tool observations can enter the durable log;
 //! anonymous progress need not. Hooks touch this heartbeat on every progress-proving event, and
-//! snapshots fold the freshest touch into `last_activity`. The separate `tool_at` clock records
-//! root tool observations and survives turn-boundary touches, providing a best-effort request
-//! anchor for cache timers. Two decisions read the tool clock: message delivery's cache-warmth
-//! checks (`message/send.rs`, `message/premise.rs`) fold the receiver's heartbeat so they agree
-//! with the keepalive producer, where a lost touch can read a warm cache as cold and cost a cache
-//! write; and the auto-continue progress test in `harness/auto_continue.rs` grants a nudged turn a
-//! fresh retry allowance only when a root tool observation follows the nudge, where a lost touch
-//! fails toward the cap and never causes endless nudging.
+//! snapshots and message delivery fold the freshest touch onto the row via
+//! `AgentState::apply_activity`. The separate `tool_at` clock records root tool observations and
+//! survives turn-boundary touches, feeding `AgentState::last_tool_at`. Readers of the tool clock
+//! include the cache-timer request anchor in `agents/state.rs` (shared by keepalive, idle
+//! compaction, sidebar cache clocks, and message delivery's cache-warmth checks in
+//! `message/send.rs` and `message/premise.rs`, where a lost touch can read a warm cache as cold
+//! and cost a cache write), the no-request alert in `agents/state.rs` (`unrequested_turn_alert`,
+//! which counts a root tool since turn start as progress, so a lost touch only leaves the alert
+//! raised until another progress signal lands), and the auto-continue progress test in
+//! `harness/auto_continue.rs` (which grants a nudged turn a fresh retry allowance only when a root
+//! tool observation follows the nudge, where a lost touch fails toward the cap and never causes
+//! endless nudging).
 //!
 //! Both `at` and `tool_at` use the caller's observation time (hook ingress, not apply time).
 //! Out-of-order observations never move either clock backward, so delayed hook application cannot
