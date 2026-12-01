@@ -107,7 +107,7 @@ fn terminal_clear_answers_the_cursor_query_without_a_tty_round_trip() {
     Write::flush(terminal.backend_mut()).unwrap();
 
     let written = pty.drain();
-    assert!(written.starts_with(b"\x1b[2J"), "{written:?}");
+    assert!(written.starts_with(b"\x1b[2J\x1b[3J"), "{written:?}");
     assert!(
         !written.windows(4).any(|bytes| bytes == b"\x1b[6n"),
         "no cursor report was requested: {written:?}"
@@ -124,6 +124,61 @@ fn terminal_clear_answers_the_cursor_query_without_a_tty_round_trip() {
         terminal.backend_mut().get_cursor_position().unwrap(),
         Position::new(3, 4)
     );
+}
+
+#[test]
+fn whole_pane_clear_emits_clear_all_then_purge_and_non_all_skips_purge() {
+    use ratatui::backend::ClearType;
+
+    // Direct attach clear outside a frame emits 2J immediately followed by 3J.
+    let mut pty = Pty::open(40, 12);
+    let mut backend = PaneBackend::for_fd(pty.slave()).unwrap();
+    backend.clear_region(ClearType::All).unwrap();
+    assert_eq!(pty.drain(), b"\x1b[2J\x1b[3J");
+
+    // Partial clears leave scrollback untouched (no 3J).
+    for clear_type in [
+        ClearType::AfterCursor,
+        ClearType::BeforeCursor,
+        ClearType::CurrentLine,
+        ClearType::UntilNewLine,
+    ] {
+        backend.clear_region(clear_type).unwrap();
+        let bytes = pty.drain();
+        assert!(
+            !bytes.is_empty(),
+            "{clear_type:?} must emit its erase sequence"
+        );
+        assert!(
+            !bytes.windows(4).any(|window| window == b"\x1b[3J"),
+            "{clear_type:?} must not purge scrollback: {bytes:?}",
+        );
+    }
+
+    // Both explicit clear and implicit resize clear inside a frame emit 2J3J inside one bracket.
+    for resize in [false, true] {
+        let mut pty = Pty::open(60, 24);
+        let mut terminal = Terminal::new(PaneBackend::for_fd(pty.slave()).unwrap()).unwrap();
+        terminal.backend_mut().begin_frame();
+        if resize {
+            pty.resize(45, 24);
+        } else {
+            terminal.clear().unwrap();
+        }
+        let area = terminal
+            .draw(|frame| {
+                frame.buffer_mut()[(0, 0)].set_symbol("x");
+            })
+            .unwrap()
+            .area;
+        terminal.backend_mut().end_frame(false, area.width).unwrap();
+        let bytes = pty.drain();
+        assert!(
+            bytes.windows(8).any(|window| window == b"\x1b[2J\x1b[3J"),
+            "resize={resize} must emit 2J then 3J: {bytes:?}",
+        );
+        assert_eq!(sync_pairs(&bytes), (1, 1), "resize={resize}: {bytes:?}");
+    }
 }
 
 #[test]

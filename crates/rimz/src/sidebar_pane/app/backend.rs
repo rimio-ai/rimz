@@ -326,10 +326,17 @@ impl Backend for PaneBackend {
         if !self.sized.get() {
             return Ok(());
         }
-        if clear_type == ClearType::All
-            && let Some(frame) = &mut self.frame
-        {
-            frame.cleared = true;
+        if clear_type == ClearType::All {
+            if let Some(frame) = &mut self.frame {
+                frame.cleared = true;
+            }
+            // Sidebars render on the main screen, where `CSI 2 J` pushes rows and Kitty graphic
+            // placements into scrollback; `CSI 3 J` purges scrollback on every whole-pane clear.
+            return ratatui::crossterm::execute!(
+                self,
+                ratatui::crossterm::terminal::Clear(ratatui::crossterm::terminal::ClearType::All),
+                ratatui::crossterm::terminal::Clear(ratatui::crossterm::terminal::ClearType::Purge),
+            );
         }
         CrosstermBackend::new(self).clear_region(clear_type)
     }

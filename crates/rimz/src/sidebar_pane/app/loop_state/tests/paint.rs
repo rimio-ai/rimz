@@ -432,8 +432,8 @@ fn ctrl_l_clears_the_pane_and_repaints_an_unchanged_frame_whole() {
     rig.state.paint_now(&mut rig.terminal, now).unwrap();
     let bytes = written_since(&file, &mut seen);
     assert!(
-        bytes.windows(4).any(|window| window == b"\x1b[2J"),
-        "the pane is cleared"
+        bytes.windows(8).any(|window| window == b"\x1b[2J\x1b[3J"),
+        "the pane is cleared and scrollback purged: {bytes:?}"
     );
     assert_eq!(screen_of(&bytes), first, "every cell is written again");
 }
