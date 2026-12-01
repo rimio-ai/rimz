@@ -662,8 +662,9 @@ impl Room {
                 format!("tmux:{}", pane.id)
             );
             assert_eq!(agent.runtime_owner.as_ref().unwrap().pid, pane.pid);
-            assert!(
-                rimz::proc::process_is_live(pane.pid, None),
+            assert_eq!(
+                rimz::proc::process_liveness(pane.pid, None),
+                rimz::proc::ProcessLiveness::Live,
                 "P2: {id} owner died"
             );
             assert_eq!(
@@ -1076,7 +1077,7 @@ impl Room {
     fn finish(mut self) {
         self.stop_muxes();
         wait_for("host returned after its last attachment", || {
-            !rimz::proc::process_is_live(self.host, None)
+            rimz::proc::process_liveness(self.host, None) == rimz::proc::ProcessLiveness::Dead
         });
         for child in &mut self.children {
             assert!(child.wait().unwrap().success());

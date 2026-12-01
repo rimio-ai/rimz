@@ -126,7 +126,7 @@ fn content_supervisor_follows_room_build_without_overlapping_children() {
         "old child was not reaped"
     );
     assert!(
-        !rimz::proc::process_is_live(first_grandchild, None),
+        rimz::proc::process_liveness(first_grandchild, None) == rimz::proc::ProcessLiveness::Dead,
         "old slot grandchild {first_grandchild} survived the build move",
     );
     std::thread::sleep(Duration::from_millis(300));
@@ -337,7 +337,7 @@ fn host_build_move(ignore_hangup: bool) {
         "old host was not reaped"
     );
     assert!(
-        !rimz::proc::process_is_live(first_grandchild, None),
+        rimz::proc::process_liveness(first_grandchild, None) == rimz::proc::ProcessLiveness::Dead,
         "old host grandchild {first_grandchild} survived the build move",
     );
     if ignore_hangup {

@@ -494,7 +494,7 @@ fn signal_child(pid: u32, signal: ChildSignal) {
 
 /// SIGTERM a process only while its durable start token still identifies it.
 pub fn signal_process_term(pid: u32, expected_start: Option<&str>) -> bool {
-    if !crate::proc::process_is_live(pid, expected_start) {
+    if crate::proc::process_liveness(pid, expected_start) != crate::proc::ProcessLiveness::Live {
         return false;
     }
     #[cfg(unix)]

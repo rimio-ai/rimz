@@ -30,11 +30,20 @@ pub(crate) fn host(
     super::step::advance(&run)
 }
 
+fn same_process(left: &Process, right: &Process) -> bool {
+    left.pid == right.pid
+        && match (left.start.as_deref(), right.start.as_deref()) {
+            (Some(a), Some(b)) => crate::proc::start_tokens_compatible(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
 fn mine(record: &store::Record, number: u64, attempt: u32, me: &Process) -> bool {
     record.ended.is_none()
         && record.open.get(&number).is_some_and(|open| {
             open.attempt == attempt
-                && matches!(&open.work, Work::Command { host, .. } if host == me)
+                && matches!(&open.work, Work::Command { host, .. } if same_process(host, me))
         })
 }
 
@@ -57,7 +66,7 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
         let open = change.next.open.get_mut(&number)?;
         let free = match &open.work {
             Work::Starting { .. } => true,
-            Work::Command { host, child, .. } => *host == me && child.is_none(),
+            Work::Command { host, child, .. } => same_process(host, &me) && child.is_none(),
             _ => false,
         };
         if open.attempt != attempt || !free {

@@ -112,11 +112,14 @@ fn a_command_past_its_timeout_is_killed_with_its_group() {
         .parse()
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while crate::proc::process_is_live(pid, None) && std::time::Instant::now() < deadline {
+    while crate::proc::process_liveness(pid, None) == crate::proc::ProcessLiveness::Live
+        && std::time::Instant::now() < deadline
+    {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    assert!(
-        !crate::proc::process_is_live(pid, None),
+    assert_eq!(
+        crate::proc::process_liveness(pid, None),
+        crate::proc::ProcessLiveness::Dead,
         "the group's background child survived"
     );
 }

@@ -302,8 +302,9 @@ fn companion_stack_preserves_processes_sidebar_and_focus_until_full() {
             rimz::proc::process_start_token(pid).expect("process start"),
         ));
         for (pid, start) in &identities {
-            assert!(
-                rimz::proc::process_is_live(*pid, Some(start)),
+            assert_eq!(
+                rimz::proc::process_liveness(*pid, Some(start)),
+                rimz::proc::ProcessLiveness::Live,
                 "process {pid} replaced"
             );
         }

@@ -387,7 +387,11 @@ fn stop_receipt_names_the_cohort_and_held_board() {
             "{receipt}"
         );
         assert!(!receipt.contains("board at"), "{receipt}");
-        assert!(rimz::proc::process_is_live(owner, None), "{receipt}");
+        assert_eq!(
+            rimz::proc::process_liveness(owner, None),
+            rimz::proc::ProcessLiveness::Live,
+            "{receipt}"
+        );
 
         let started = Instant::now();
         let receipt = success(

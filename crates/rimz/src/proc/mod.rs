@@ -23,12 +23,14 @@ pub(crate) use command::{
     command_program_basename, program_label, rimz_exec_worktree_path, sole_agent_child,
 };
 
-#[cfg(target_os = "linux")]
-use std::collections::BTreeSet;
 use std::collections::HashSet;
+#[cfg(target_os = "linux")]
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 #[cfg(all(target_os = "linux", any(test, feature = "testkit")))]
 use crate::testkit::host_pass::{Counter, count};
@@ -61,6 +63,154 @@ pub fn boot_id() -> Option<String> {
         .clone()
 }
 
+/// Observer's Linux `/proc/self/ns/pid` inode as a decimal string, cached once
+/// per process. Returns `None` off Linux or when the namespace link cannot be
+/// read.
+pub fn pid_namespace_id() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        static PID_NS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        PID_NS
+            .get_or_init(|| {
+                std::fs::metadata("/proc/self/ns/pid")
+                    .ok()
+                    .map(|meta| meta.ino().to_string())
+            })
+            .as_deref()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Tri-state process liveness relative to the observer's PID namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessLiveness {
+    /// Confirmed running in the observer's PID namespace (and matching any
+    /// expected start token).
+    Live,
+    /// Confirmed absent, zombie/dead, or replaced by a different incarnation in
+    /// the observer's PID namespace.
+    Dead,
+    /// The expected start token names a different Linux PID namespace, so this
+    /// observer cannot judge whether the process is alive or dead.
+    ForeignNamespace,
+}
+
+fn split_ns_token(token: &str) -> (Option<&str>, &str) {
+    let Some(rest) = token.strip_prefix("ns:") else {
+        return (None, token);
+    };
+    let Some((ns, payload)) = rest.split_once(':') else {
+        return (None, token);
+    };
+    if ns.is_empty() || payload.is_empty() || !ns.bytes().all(|b| b.is_ascii_digit()) {
+        return (None, token);
+    }
+    (Some(ns), payload)
+}
+
+/// Whether two start tokens can name the same process incarnation. Two tokens
+/// are compatible iff their start payloads match and neither carries a
+/// conflicting `ns:<ino>:` tag (matching pre-upgrade bare `<ticks>` against
+/// `ns:<ino>:<ticks>`, while rejecting distinct namespaces).
+pub(crate) fn start_tokens_compatible(a: &str, b: &str) -> bool {
+    let (ns_a, payload_a) = split_ns_token(a);
+    let (ns_b, payload_b) = split_ns_token(b);
+    if payload_a != payload_b {
+        return false;
+    }
+    match (ns_a, ns_b) {
+        (Some(ns_a), Some(ns_b)) => ns_a == ns_b,
+        _ => true,
+    }
+}
+
+/// Whether `token` belongs to the observer's current PID namespace (or carries
+/// no namespace tag).
+pub(crate) fn token_in_current_namespace(token: &str) -> bool {
+    token_in_namespace(token, pid_namespace_id())
+}
+
+#[cfg(target_os = "linux")]
+static HOST_PID_NS_AUTHORITY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static TEST_HOST_PID_NS_AUTHORITY: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Record that this process runs in a room's host Linux PID namespace and can
+/// therefore judge foreign-tagged child PID namespaces against `/proc`.
+pub(crate) fn mark_current_ns_is_host() {
+    #[cfg(target_os = "linux")]
+    HOST_PID_NS_AUTHORITY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether this process holds host Linux PID-namespace authority.
+pub(crate) fn has_host_pid_ns_authority() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(test)]
+        if let Some(override_val) = TEST_HOST_PID_NS_AUTHORITY.with(std::cell::Cell::get) {
+            return override_val;
+        }
+        HOST_PID_NS_AUTHORITY.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Whether `pid` currently exists in `/proc` and shares this process's Linux
+/// PID namespace inode.
+#[cfg(target_os = "linux")]
+pub(crate) fn pid_shares_current_namespace(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let Some(current_ns) = pid_namespace_id().and_then(|ns| ns.parse::<u64>().ok()) else {
+        return false;
+    };
+    std::fs::metadata(format!("/proc/{pid}/ns/pid"))
+        .ok()
+        .is_some_and(|meta| meta.ino() == current_ns)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn pid_shares_current_namespace(_pid: u32) -> bool {
+    true
+}
+
+fn token_in_namespace(token: &str, current_ns: Option<&str>) -> bool {
+    match (split_ns_token(token).0, current_ns) {
+        (Some(token_ns), Some(current_ns)) => token_ns == current_ns,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn token_is_foreign_namespace(token: &str, current_ns: Option<&str>) -> bool {
+    matches!(
+        (split_ns_token(token).0, current_ns),
+        (Some(token_ns), Some(cur)) if token_ns != cur
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn format_start_token(ticks: u64, ns: Option<&str>) -> String {
+    match ns {
+        Some(ns) => format!("ns:{ns}:{ticks}"),
+        None => ticks.to_string(),
+    }
+}
+
 /// Stable per-device identity carried to the remote attach so a replacement
 /// can retire an orphaned predecessor before entering the multiplexer.
 pub const REMOTE_LINEAGE_ENV: &str = "RIMZ_REMOTE_LINEAGE";
@@ -83,7 +233,7 @@ pub fn tail_output(bytes: &[u8], cap: usize) -> String {
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    argv, children, clk_tck, comm, comm_and_ppid, cwd, env_var, list_processes, process_is_live,
+    argv, children, clk_tck, comm, comm_and_ppid, cwd, env_var, list_processes, process_liveness,
     process_start_token, write_bytes,
 };
 #[cfg(target_os = "macos")]
@@ -373,7 +523,7 @@ pub(crate) fn process_group_has_env(pgid: u32, key: &str, value: &str) -> bool {
         let member = Pid::from_raw(raw);
         getpgid(Some(member)) == Ok(group)
             && env_var(pid, key).as_deref() == Some(value)
-            && process_is_live(pid, None)
+            && process_liveness(pid, None) == ProcessLiveness::Live
             // Membership may change while reading the environment and liveness.
             && getpgid(Some(member)) == Ok(group)
     })
@@ -383,10 +533,12 @@ pub(crate) fn process_group_has_env(pgid: u32, key: &str, value: &str) -> bool {
 /// the process its start token `start` names, or, where no start token can be read, when a live
 /// member of its group carries the environment marker `key=value`.
 pub(crate) fn kill_owned_group(pid: u32, start: Option<&str>, (key, value): (&str, &str)) {
-    let owns_group = match process_start_token(pid) {
-        Some(token) => start == Some(token.as_str()),
-        None => process_group_has_env(pid, key, value),
-    };
+    let owns_group = kill_owned_group_allows(
+        pid_namespace_id(),
+        start,
+        || process_start_token(pid),
+        || process_group_has_env(pid, key, value),
+    );
     if owns_group && let Ok(pid) = i32::try_from(pid) {
         use nix::sys::signal::{Signal, kill, killpg};
 
@@ -395,6 +547,21 @@ pub(crate) fn kill_owned_group(pid: u32, start: Option<&str>, (key, value): (&st
         if killpg(pid, Signal::SIGKILL) == Err(nix::errno::Errno::ESRCH) {
             let _ = kill(pid, Signal::SIGKILL);
         }
+    }
+}
+
+fn kill_owned_group_allows(
+    current_ns: Option<&str>,
+    start: Option<&str>,
+    actual_token: impl FnOnce() -> Option<String>,
+    env_fallback: impl FnOnce() -> bool,
+) -> bool {
+    if start.is_some_and(|token| !token_in_namespace(token, current_ns)) {
+        return false;
+    }
+    match actual_token() {
+        Some(token) => start.is_some_and(|expected| start_tokens_compatible(&token, expected)),
+        None => env_fallback(),
     }
 }
 
@@ -742,12 +909,15 @@ pub(crate) fn process_start(_pid: u32) -> Option<jiff::Timestamp> {
     None
 }
 
-/// Opaque per-platform start token for pid-reuse checks. Linux returns the
-/// persisted `/proc/<pid>/stat` field 22 string unchanged; macOS tags the
-/// process start timestamp because tokens compare only on the same host.
+/// Opaque per-platform start token for pid-reuse checks. Linux tags the
+/// `/proc/<pid>/stat` field 22 ticks with the observer's cached
+/// `/proc/self/ns/pid` inode (`ns:<ino>:<ticks>`, falling back to bare
+/// `<ticks>` only when `/proc/self/ns/pid` is unreadable); macOS tags the
+/// process start timestamp (`start:<secs>`).
 #[cfg(target_os = "linux")]
 pub fn process_start_token(pid: u32) -> Option<String> {
-    memo::text(Some(pid), "stat", parse_starttime_ticks).map(|ticks| ticks.to_string())
+    memo::text(Some(pid), "stat", parse_starttime_ticks)
+        .map(|ticks| format_start_token(ticks, pid_namespace_id()))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -755,25 +925,254 @@ pub fn process_start_token(_pid: u32) -> Option<String> {
     None
 }
 
-/// Whether `pid` still names the expected live process. The optional start
-/// token comes from [`process_start_token`] and rejects pid reuse where the
-/// platform exposes process identity.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_host_pid_ns_authority<T>(authorized: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_HOST_PID_NS_AUTHORITY.with(|cell| cell.set(self.0));
+        }
+    }
+    let _reset = Reset(TEST_HOST_PID_NS_AUTHORITY.with(|cell| cell.replace(Some(authorized))));
+    f()
+}
+
+/// Tri-state liveness of `pid` relative to the observer's PID namespace. The
+/// optional start token comes from [`process_start_token`] and rejects pid
+/// reuse where the platform exposes process identity. On Linux, an
+/// `expected_start` tagged with another PID namespace returns
+/// [`ProcessLiveness::ForeignNamespace`] immediately without reading `/proc`
+/// when this process lacks host PID-namespace authority; when host authority is
+/// held, a cached descendant-namespace `/proc` check resolves absent or retired
+/// namespaces to [`ProcessLiveness::Dead`] while still returning
+/// [`ProcessLiveness::ForeignNamespace`] for a live process in a child
+/// namespace so host signalers never target an inner PID number.
 #[cfg(target_os = "linux")]
-pub fn process_is_live(pid: u32, expected_start: Option<&str>) -> bool {
-    let Some(metrics) = stat_metrics(pid) else {
+pub fn process_liveness(pid: u32, expected_start: Option<&str>) -> ProcessLiveness {
+    process_liveness_in(
+        pid_namespace_id(),
+        has_host_pid_ns_authority(),
+        pid,
+        expected_start,
+        || stat_metrics(pid),
+        child_ns_process_is_live,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn process_liveness_in(
+    current_ns: Option<&str>,
+    host_authority: bool,
+    pid: u32,
+    expected_start: Option<&str>,
+    read_metrics: impl FnOnce() -> Option<StatMetrics>,
+    child_ns_live: impl FnOnce(&str, u32, u64) -> bool,
+) -> ProcessLiveness {
+    if let Some(expected) = expected_start {
+        let (token_ns, payload) = split_ns_token(expected);
+        if let Some(token_ns) = token_ns
+            && current_ns.is_some_and(|cur| token_ns != cur)
+        {
+            if !host_authority {
+                return ProcessLiveness::ForeignNamespace;
+            }
+            let Ok(ticks) = payload.parse::<u64>() else {
+                return ProcessLiveness::Dead;
+            };
+            return if child_ns_live(token_ns, pid, ticks) {
+                ProcessLiveness::ForeignNamespace
+            } else {
+                ProcessLiveness::Dead
+            };
+        }
+    }
+    let Some(metrics) = read_metrics() else {
+        return ProcessLiveness::Dead;
+    };
+    stat_metrics_liveness(metrics, expected_start, current_ns)
+}
+
+#[cfg(target_os = "linux")]
+const FOREIGN_NS_CACHE_TTL: Duration = Duration::from_millis(500);
+
+#[cfg(target_os = "linux")]
+struct ForeignNsCache {
+    scanned_at: Instant,
+    scan_floor_ticks: Option<u64>,
+    entries: HashMap<(u64, u32, u64), u32>,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_nspid_innermost(status: &str) -> Option<u32> {
+    status.lines().find_map(|line| {
+        line.strip_prefix("NSpid:")?
+            .split_whitespace()
+            .last()?
+            .parse::<u32>()
+            .ok()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn proc_uptime_floor_ticks() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/uptime").ok()?;
+    let secs: f64 = text.split_whitespace().next()?.parse().ok()?;
+    if !secs.is_finite() || secs < 0.0 {
+        return None;
+    }
+    let hz = clk_tck();
+    let ticks = (secs * (hz as f64)).floor() as u64;
+    Some(ticks.saturating_sub(hz))
+}
+
+#[cfg(target_os = "linux")]
+fn verify_host_pid_in_ns(
+    host_pid: u32,
+    target_ino: u64,
+    inner_pid: u32,
+    expected_ticks: u64,
+) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    if !std::fs::metadata(format!("/proc/{host_pid}/ns/pid"))
+        .ok()
+        .is_some_and(|meta| meta.ino() == target_ino)
+    {
+        return false;
+    }
+    let Some(stat) = std::fs::read_to_string(format!("/proc/{host_pid}/stat")).ok() else {
         return false;
     };
-    stat_metrics_is_live(metrics, expected_start)
+    let Some(metrics) = parse_stat_metrics(&stat, page_size_kb()) else {
+        return false;
+    };
+    if matches!(metrics.state, 'Z' | 'X') || metrics.start_ticks != expected_ticks {
+        return false;
+    }
+    std::fs::read_to_string(format!("/proc/{host_pid}/status"))
+        .ok()
+        .and_then(|status| parse_nspid_innermost(&status))
+        == Some(inner_pid)
+}
+
+#[cfg(target_os = "linux")]
+fn scan_foreign_ns_processes(current_ns_ino: u64) -> HashMap<(u64, u32, u64), u32> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let mut entries = HashMap::new();
+    let Ok(proc_dir) = std::fs::read_dir("/proc") else {
+        return entries;
+    };
+    let page_kb = page_size_kb();
+    for entry in proc_dir.flatten() {
+        let Some(host_pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(ns_meta) = std::fs::metadata(format!("/proc/{host_pid}/ns/pid")) else {
+            continue;
+        };
+        let ns_ino = ns_meta.ino();
+        if ns_ino == current_ns_ino {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{host_pid}/stat")) else {
+            continue;
+        };
+        let Some(metrics) = parse_stat_metrics(&stat, page_kb) else {
+            continue;
+        };
+        if matches!(metrics.state, 'Z' | 'X') {
+            continue;
+        }
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{host_pid}/status")) else {
+            continue;
+        };
+        let Some(inner_pid) = parse_nspid_innermost(&status) else {
+            continue;
+        };
+        entries.insert((ns_ino, inner_pid, metrics.start_ticks), host_pid);
+    }
+    entries
+}
+
+#[cfg(target_os = "linux")]
+fn child_ns_process_is_live(target_ns: &str, inner_pid: u32, expected_ticks: u64) -> bool {
+    static CACHE: std::sync::Mutex<Option<ForeignNsCache>> = std::sync::Mutex::new(None);
+
+    let Ok(target_ino) = target_ns.parse::<u64>() else {
+        return false;
+    };
+    let Some(current_ns_ino) = pid_namespace_id().and_then(|ns| ns.parse::<u64>().ok()) else {
+        return false;
+    };
+    let key = (target_ino, inner_pid, expected_ticks);
+
+    if let Some(entries) = memo::foreign_ns_entries(|| scan_foreign_ns_processes(current_ns_ino)) {
+        return entries.contains_key(&key);
+    }
+
+    let cached_hit = {
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cache) = guard.as_ref() {
+            if let Some(&host_pid) = cache.entries.get(&key) {
+                Some(Ok(host_pid))
+            } else if cache.scanned_at.elapsed() < FOREIGN_NS_CACHE_TTL
+                && cache
+                    .scan_floor_ticks
+                    .is_some_and(|floor| expected_ticks < floor)
+            {
+                Some(Err(()))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    match cached_hit {
+        Some(Ok(host_pid)) => {
+            if verify_host_pid_in_ns(host_pid, target_ino, inner_pid, expected_ticks) {
+                return true;
+            }
+            let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cache) = guard.as_mut() {
+                cache.entries.remove(&key);
+            }
+            false
+        }
+        Some(Err(())) => false,
+        None => {
+            let floor = proc_uptime_floor_ticks();
+            let entries = scan_foreign_ns_processes(current_ns_ino);
+            let found = entries.contains_key(&key);
+            let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(ForeignNsCache {
+                scanned_at: Instant::now(),
+                scan_floor_ticks: floor,
+                entries,
+            });
+            found
+        }
+    }
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-pub fn process_is_live(pid: u32, _expected_start: Option<&str>) -> bool {
-    unix_kill_probe(pid)
+pub fn process_liveness(pid: u32, _expected_start: Option<&str>) -> ProcessLiveness {
+    if unix_kill_probe(pid) {
+        ProcessLiveness::Live
+    } else {
+        ProcessLiveness::Dead
+    }
 }
 
 #[cfg(not(unix))]
-pub fn process_is_live(_pid: u32, _expected_start: Option<&str>) -> bool {
-    true
+pub fn process_liveness(_pid: u32, _expected_start: Option<&str>) -> ProcessLiveness {
+    ProcessLiveness::Live
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -1140,11 +1539,26 @@ fn parse_stat_metrics(stat: &str, page_kb: u64) -> Option<StatMetrics> {
 }
 
 #[cfg(target_os = "linux")]
-fn stat_metrics_is_live(metrics: StatMetrics, expected_start: Option<&str>) -> bool {
-    if matches!(metrics.state, 'Z' | 'X') {
-        return false;
+fn stat_metrics_liveness(
+    metrics: StatMetrics,
+    expected_start: Option<&str>,
+    current_ns: Option<&str>,
+) -> ProcessLiveness {
+    if expected_start.is_some_and(|expected| token_is_foreign_namespace(expected, current_ns)) {
+        return ProcessLiveness::ForeignNamespace;
     }
-    expected_start.is_none_or(|expected| metrics.start_ticks.to_string() == expected)
+    if matches!(metrics.state, 'Z' | 'X') {
+        return ProcessLiveness::Dead;
+    }
+    let live = expected_start.is_none_or(|expected| {
+        let actual = format_start_token(metrics.start_ticks, current_ns);
+        start_tokens_compatible(&actual, expected)
+    });
+    if live {
+        ProcessLiveness::Live
+    } else {
+        ProcessLiveness::Dead
+    }
 }
 
 /// The system page size in KiB, for scaling stat's `rss` page count. An

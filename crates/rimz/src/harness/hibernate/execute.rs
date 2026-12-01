@@ -628,7 +628,8 @@ fn hibernate_unload_agent(
             }
             Some(entry) if entry.stage() == Stage::Unloading => {
                 if let Some(pid) = entry.wrapper_pid
-                    && !crate::proc::process_is_live(pid, entry.wrapper_start.as_deref())
+                    && crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
+                        == crate::proc::ProcessLiveness::Dead
                 {
                     let _lock = crate::disk::lock::WorkspaceLock::acquire(
                         &store.paths().lock_path("hibernate.lock"),

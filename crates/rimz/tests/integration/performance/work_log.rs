@@ -139,8 +139,9 @@ fn drain_queued(
         .collect();
     for row in &rows {
         let pid = row["pid"].as_u64().unwrap() as u32;
-        assert!(
-            !rimz::proc::process_is_live(pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(pid, None),
+            rimz::proc::ProcessLiveness::Dead,
             "no apply child outlives the drain: {row}"
         );
     }

@@ -179,8 +179,9 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
             .unwrap_or_else(|| panic!("{session}: no hibernation entry: {entries:?}"));
         assert_eq!(entry.pane_id, pane_id);
         if unload {
-            assert!(
-                !rimz::proc::process_is_live(provider_pid, None),
+            assert_eq!(
+                rimz::proc::process_liveness(provider_pid, None),
+                rimz::proc::ProcessLiveness::Dead,
                 "{session}: the unload must stop the provider"
             );
         } else if stdout.contains("(swap") {

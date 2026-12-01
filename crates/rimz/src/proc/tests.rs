@@ -561,8 +561,22 @@ Uid:\t1000\t1000\t1000\t1000
                 start_ticks: 100,
             }
         );
-        assert!(stat_metrics_is_live(metrics, Some("100")));
-        assert!(!stat_metrics_is_live(metrics, Some("101")));
+        assert_eq!(
+            stat_metrics_liveness(metrics, Some("100"), Some("4026531836")),
+            ProcessLiveness::Live
+        );
+        assert_eq!(
+            stat_metrics_liveness(metrics, Some("ns:4026531836:100"), Some("4026531836")),
+            ProcessLiveness::Live
+        );
+        assert_eq!(
+            stat_metrics_liveness(metrics, Some("ns:4026532983:100"), Some("4026531836")),
+            ProcessLiveness::ForeignNamespace
+        );
+        assert_eq!(
+            stat_metrics_liveness(metrics, Some("101"), Some("4026531836")),
+            ProcessLiveness::Dead
+        );
     }
 
     #[test]
@@ -574,11 +588,27 @@ Uid:\t1000\t1000\t1000\t1000
         let running = parse_stat_metrics(&stat('S'), 4).expect("running stat");
         let zombie = parse_stat_metrics(&stat('Z'), 4).expect("zombie stat");
         let dead = parse_stat_metrics(&stat('X'), 4).expect("dead stat");
-        assert!(stat_metrics_is_live(running, None));
+        assert_eq!(
+            stat_metrics_liveness(running, None, Some("4026531836")),
+            ProcessLiveness::Live
+        );
         let frozen = parse_stat_metrics(&stat('D'), 4).expect("frozen stat");
-        assert!(stat_metrics_is_live(frozen, Some("100")));
-        assert!(!stat_metrics_is_live(zombie, Some("100")));
-        assert!(!stat_metrics_is_live(dead, Some("100")));
+        assert_eq!(
+            stat_metrics_liveness(frozen, Some("100"), Some("4026531836")),
+            ProcessLiveness::Live
+        );
+        assert_eq!(
+            stat_metrics_liveness(zombie, Some("100"), Some("4026531836")),
+            ProcessLiveness::Dead
+        );
+        assert_eq!(
+            stat_metrics_liveness(dead, Some("100"), Some("4026531836")),
+            ProcessLiveness::Dead
+        );
+        assert_eq!(
+            stat_metrics_liveness(zombie, Some("ns:4026532983:100"), Some("4026531836")),
+            ProcessLiveness::ForeignNamespace
+        );
     }
 
     #[test]
@@ -904,4 +934,329 @@ fn sample_subtrees_reads_a_spawned_child_tree() {
     let sample = found.expect("sample_subtrees did not observe spawned sleep child");
     assert!(sample.live_count >= 1, "{sample:?}");
     assert!(!sample.all_stopped, "{sample:?}");
+}
+
+#[test]
+fn start_tokens_compatible_matches_bare_and_same_ns_and_rejects_foreign_ns() {
+    let cases = [
+        ("bare match", "100", "100", true),
+        ("bare mismatch", "100", "101", false),
+        ("bare vs tagged match", "100", "ns:4026531836:100", true),
+        ("tagged vs bare match", "ns:4026531836:100", "100", true),
+        ("bare vs tagged mismatch", "100", "ns:4026531836:101", false),
+        (
+            "same-ns tagged match",
+            "ns:4026531836:100",
+            "ns:4026531836:100",
+            true,
+        ),
+        (
+            "same-ns tagged mismatch",
+            "ns:4026531836:100",
+            "ns:4026531836:101",
+            false,
+        ),
+        (
+            "cross-ns same ticks",
+            "ns:4026531836:100",
+            "ns:4026532983:100",
+            false,
+        ),
+        (
+            "cross-ns diff ticks",
+            "ns:4026531836:100",
+            "ns:4026532983:101",
+            false,
+        ),
+        ("macos match", "start:1700000000", "start:1700000000", true),
+        (
+            "macos mismatch",
+            "start:1700000000",
+            "start:1700000001",
+            false,
+        ),
+        ("linux vs macos", "ns:4026531836:100", "start:100", false),
+        ("malformed empty ns", "ns::100", "100", false),
+        ("malformed non-digit ns", "ns:abc:100", "100", false),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(label, a, b, _)| (*label, start_tokens_compatible(a, b)))
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(label, _, _, ok)| (*label, *ok))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn token_in_namespace_distinguishes_current_bare_and_foreign() {
+    let cases = [
+        ("same ns", "ns:4026531836:100", Some("4026531836"), true),
+        ("foreign ns", "ns:4026532983:100", Some("4026531836"), false),
+        ("bare on linux", "100", Some("4026531836"), true),
+        ("macos token", "start:1700000000", None, true),
+        ("linux tagged off linux", "ns:4026531836:100", None, false),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(label, token, cur, _)| (*label, token_in_namespace(token, *cur)))
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(label, _, _, ok)| (*label, *ok))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn process_start_token_tags_linux_pid_namespace_and_liveness_detects_foreign_ns() {
+    let ns = pid_namespace_id().expect("Linux PID namespace inode");
+    assert!(
+        !ns.is_empty() && ns.bytes().all(|b| b.is_ascii_digit()),
+        "{ns}"
+    );
+
+    let pid = std::process::id();
+    let token = process_start_token(pid).expect("own start token");
+    let prefix = format!("ns:{ns}:");
+    let bare_ticks = token
+        .strip_prefix(&prefix)
+        .unwrap_or_else(|| panic!("expected `{prefix}<ticks>`, got `{token}`"));
+    let ticks: u64 = bare_ticks
+        .parse()
+        .unwrap_or_else(|err| panic!("expected numeric ticks in `{token}`: {err}"));
+    assert!(token_in_current_namespace(&token));
+
+    let foreign_ns = ns.parse::<u64>().unwrap().wrapping_add(1);
+    let foreign_token = format!("ns:{foreign_ns}:{ticks}");
+    assert!(!token_in_current_namespace(&foreign_token));
+
+    let wrong_same_ns = format!("ns:{ns}:{}", ticks.wrapping_add(1));
+    assert_eq!(
+        [
+            process_liveness(pid, Some(&token)),
+            process_liveness(pid, Some(bare_ticks)),
+            process_liveness(pid, Some(&wrong_same_ns)),
+            process_liveness(pid, Some(&foreign_token)),
+            process_liveness(u32::MAX, Some(&foreign_token)),
+            process_liveness(u32::MAX, None),
+        ],
+        [
+            ProcessLiveness::Live,
+            ProcessLiveness::Live,
+            ProcessLiveness::Dead,
+            ProcessLiveness::ForeignNamespace,
+            ProcessLiveness::ForeignNamespace,
+            ProcessLiveness::Dead,
+        ]
+    );
+}
+
+#[test]
+fn kill_owned_group_refuses_foreign_token_without_env_fallback() {
+    let mut fallback_called = false;
+    let allowed = kill_owned_group_allows(
+        Some("4026531836"),
+        Some("ns:4026532983:100"),
+        || None,
+        || {
+            fallback_called = true;
+            true
+        },
+    );
+    assert!(!allowed);
+    assert!(
+        !fallback_called,
+        "foreign-namespace token must never fall through to env-group fallback"
+    );
+
+    assert!(kill_owned_group_allows(
+        Some("4026531836"),
+        Some("100"),
+        || Some("ns:4026531836:100".to_owned()),
+        || panic!("token present must not call env fallback"),
+    ));
+    assert!(kill_owned_group_allows(
+        Some("4026531836"),
+        Some("ns:4026531836:100"),
+        || None,
+        || true,
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn foreign_namespace_token_resolves_dead_under_host_authority_and_live_child_ns_stays_foreign() {
+    let current_ns = pid_namespace_id().expect("Linux PID namespace inode");
+    let pid = std::process::id();
+    let own_token = process_start_token(pid).expect("own start token");
+    let bare_ticks = own_token
+        .strip_prefix(&format!("ns:{current_ns}:"))
+        .expect("tagged Linux start token");
+    let retired_ns = current_ns.parse::<u64>().unwrap().wrapping_add(77);
+    let retired_token = format!("ns:{retired_ns}:{bare_ticks}");
+
+    // Without host authority (private sandbox observer), an unseen foreign tag
+    // stays `ForeignNamespace`.
+    assert_eq!(
+        with_host_pid_ns_authority(false, || process_liveness(pid, Some(&retired_token))),
+        ProcessLiveness::ForeignNamespace,
+    );
+    // Under host authority, a retired/unmatched namespace tag resolves `Dead`.
+    assert_eq!(
+        with_host_pid_ns_authority(true, || process_liveness(pid, Some(&retired_token))),
+        ProcessLiveness::Dead,
+    );
+
+    // If `bwrap --unshare-pid` works on this host, verify a live process in a
+    // child PID namespace reads `ForeignNamespace` under host authority while
+    // running and flips immediately to `Dead` once it exits.
+    let probe = std::process::Command::new("bwrap")
+        .args([
+            "--dev-bind",
+            "/",
+            "/",
+            "--unshare-pid",
+            "--proc",
+            "/proc",
+            "/bin/true",
+        ])
+        .status();
+    if !matches!(probe, Ok(status) if status.success()) {
+        return;
+    }
+
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("bwrap")
+        .args([
+            "--dev-bind",
+            "/",
+            "/",
+            "--die-with-parent",
+            "--unshare-pid",
+            "--proc",
+            "/proc",
+            "/bin/sh",
+            "-c",
+            "echo \"$$ $(readlink /proc/$$/ns/pid)\"; cat /proc/$$/stat; read _",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn bwrap child");
+    let child_stdin = child.stdin.take().expect("bwrap stdin");
+    let mut reader = BufReader::new(child.stdout.take().expect("bwrap stdout"));
+    let mut header = String::new();
+    let mut stat_line = String::new();
+    reader.read_line(&mut header).expect("read child header");
+    reader.read_line(&mut stat_line).expect("read child stat");
+    let mut parts = header.split_whitespace();
+    let inner_pid: u32 = parts
+        .next()
+        .expect("inner pid")
+        .parse()
+        .expect("numeric inner pid");
+    let child_ns_link = parts.next().expect("child ns link");
+    let child_ns = child_ns_link
+        .trim()
+        .strip_prefix("pid:[")
+        .and_then(|s| s.strip_suffix(']'))
+        .expect("parse child ns");
+    assert_ne!(child_ns, current_ns, "bwrap must enter a new PID namespace");
+    let ticks = parse_starttime_ticks(&stat_line).expect("parse child starttime ticks");
+    let child_token = format!("ns:{child_ns}:{ticks}");
+
+    let live_verdict =
+        with_host_pid_ns_authority(true, || process_liveness(inner_pid, Some(&child_token)));
+    drop(child_stdin);
+    let _ = child.wait();
+
+    assert_eq!(
+        live_verdict,
+        ProcessLiveness::ForeignNamespace,
+        "live child-namespace process must read ForeignNamespace on host so host signalers never target inner_pid"
+    );
+    assert_eq!(
+        with_host_pid_ns_authority(true, || process_liveness(inner_pid, Some(&child_token))),
+        ProcessLiveness::Dead,
+        "exited child-namespace process must read Dead on host immediately after exit"
+    );
+    assert_eq!(
+        with_host_pid_ns_authority(false, || process_liveness(inner_pid, Some(&child_token))),
+        ProcessLiveness::ForeignNamespace,
+        "observer without host authority must still read ForeignNamespace"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn parse_nspid_innermost_and_process_liveness_in_skip_foreign_scan_in_steady_state() {
+    assert_eq!(
+        parse_nspid_innermost("Name:\tsleep\nNSpid:\t12345\t42\t1\nNSpgid:\t12345\t42\t1\n"),
+        Some(1)
+    );
+    assert_eq!(parse_nspid_innermost("Name:\tsleep\nPid:\t12345\n"), None);
+
+    let running = StatMetrics {
+        state: 'S',
+        num_threads: 1,
+        cpu_ticks: 0,
+        child_cpu_ticks: 0,
+        rss_kb: 4,
+        start_ticks: 100,
+    };
+    // Same-namespace steady state never triggers descendant-ns scans.
+    assert_eq!(
+        process_liveness_in(
+            Some("4026531836"),
+            true,
+            42,
+            Some("ns:4026531836:100"),
+            || Some(running),
+            |_, _, _| panic!("same-ns token must never scan child namespaces"),
+        ),
+        ProcessLiveness::Live,
+    );
+    // Without host authority, foreign-tagged token never scans child namespaces.
+    assert_eq!(
+        process_liveness_in(
+            Some("4026531836"),
+            false,
+            42,
+            Some("ns:4026532983:100"),
+            || panic!("foreign token must not read local /proc/<pid>/stat"),
+            |_, _, _| panic!("private observer must not scan child namespaces"),
+        ),
+        ProcessLiveness::ForeignNamespace,
+    );
+    // With host authority, foreign-tagged token consults child_ns_live and maps
+    // live -> ForeignNamespace, absent -> Dead.
+    assert_eq!(
+        process_liveness_in(
+            Some("4026531836"),
+            true,
+            1,
+            Some("ns:4026532983:100"),
+            || panic!("foreign token must not read local /proc/<pid>/stat"),
+            |ns, inner_pid, ticks| ns == "4026532983" && inner_pid == 1 && ticks == 100,
+        ),
+        ProcessLiveness::ForeignNamespace,
+    );
+    assert_eq!(
+        process_liveness_in(
+            Some("4026531836"),
+            true,
+            1,
+            Some("ns:4026532983:100"),
+            || panic!("foreign token must not read local /proc/<pid>/stat"),
+            |_, _, _| false,
+        ),
+        ProcessLiveness::Dead,
+    );
 }

@@ -179,7 +179,8 @@ fn hosted_check_keeps_an_exited_childs_status_when_the_interrupt_is_due() {
             interrupted: &|| true,
             spawned: &mut |pid| {
                 let deadline = Instant::now() + Duration::from_secs(5);
-                while crate::proc::process_is_live(pid, None) {
+                while crate::proc::process_liveness(pid, None) == crate::proc::ProcessLiveness::Live
+                {
                     assert!(Instant::now() < deadline, "child {pid} did not exit");
                     std::thread::sleep(CHECK_POLL_INTERVAL);
                 }
@@ -226,7 +227,10 @@ fn hosted_check_interrupt_kills_the_group_without_a_timeout() {
     assert!(output.interrupted);
     assert!(!output.timed_out);
     assert!(!output.passed);
-    assert!(!crate::proc::process_is_live(published.unwrap(), None));
+    assert_eq!(
+        crate::proc::process_liveness(published.unwrap(), None),
+        crate::proc::ProcessLiveness::Dead
+    );
     let descendant = std::fs::read_to_string(dir.path().join("descendant.pid"))
         .unwrap()
         .trim()
@@ -310,7 +314,10 @@ fn hosted_check_publication_error_kills_the_group_and_returns_the_error() {
         "hosted checks must call the publication hook"
     );
     assert!(output.is_err_and(|error| format!("{error:#}").contains("publication refused")));
-    assert!(!crate::proc::process_is_live(published.unwrap(), None));
+    assert_eq!(
+        crate::proc::process_liveness(published.unwrap(), None),
+        crate::proc::ProcessLiveness::Dead
+    );
     let descendant = std::fs::read_to_string(dir.path().join("descendant.pid"))
         .unwrap()
         .trim()
@@ -478,7 +485,7 @@ fn pipe_forward_buffers_partial_lines_and_terminates_the_tail() {
 /// Whether `pid` exits within `grace`, polled as the scheduler's stop ladder polls a holder.
 fn wait_for_process_exit(pid: u32, grace: Duration) -> bool {
     let deadline = Instant::now() + grace;
-    while crate::proc::process_is_live(pid, None) {
+    while crate::proc::process_liveness(pid, None) == crate::proc::ProcessLiveness::Live {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return false;

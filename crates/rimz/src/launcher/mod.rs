@@ -2223,7 +2223,12 @@ fn team_resume_error(
                         .filter(|agent| {
                             agent.parent_agent_id.is_none() && agent.team.as_deref() == Some(spec)
                         })
-                        .filter(|agent| matches!(liveness(agent), AgentLiveness::Live { .. }))
+                        .filter(|agent| {
+                            matches!(
+                                liveness(agent),
+                                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+                            )
+                        })
                         .filter_map(AgentState::lane_name),
                 )
                 .collect::<HashSet<_>>();

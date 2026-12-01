@@ -5789,10 +5789,10 @@ fn lsp_warm_launch_short_on_memory_stays_dormant_without_evicting_or_refusing() 
         .unwrap()["state"],
         "ready"
     );
-    assert!(rimz::proc::process_is_live(
-        victim_broker.id(),
-        Some(&victim.broker_start_token)
-    ));
+    assert_eq!(
+        rimz::proc::process_liveness(victim_broker.id(), Some(&victim.broker_start_token)),
+        rimz::proc::ProcessLiveness::Live
+    );
     victim_broker.kill().unwrap();
     victim_broker.wait().unwrap();
     let output = env.rimz().args(["doctor", "--json"]).output().unwrap();

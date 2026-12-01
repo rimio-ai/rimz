@@ -961,7 +961,7 @@ fn loop_show_lists_a_running_launch_child_and_loop_stop_ends_it() {
         .unwrap();
     assert!(stopped.status.success(), "{stopped:?}");
     let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
-    while rimz::proc::process_is_live(pid, None) {
+    while rimz::proc::process_liveness(pid, None) == rimz::proc::ProcessLiveness::Live {
         assert!(
             Instant::now() < deadline,
             "the launch child outlived the stop"
@@ -1179,7 +1179,7 @@ fn an_agent_print_fire_returns_at_its_run_and_records_its_launch_alone() {
     )
     .ok();
     let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
-    while rimz::proc::process_is_live(child, None) {
+    while rimz::proc::process_liveness(child, None) == rimz::proc::ProcessLiveness::Live {
         assert!(
             Instant::now() < deadline,
             "the launch child outlived SIGKILL"
@@ -1372,7 +1372,7 @@ fn a_dead_fire_with_nothing_stamped_settles_as_an_error() {
         nix::sys::signal::Signal::SIGKILL,
     )
     .unwrap();
-    while rimz::proc::process_is_live(child, None) {
+    while rimz::proc::process_liveness(child, None) == rimz::proc::ProcessLiveness::Live {
         assert!(
             Instant::now() < deadline,
             "the launch child outlived SIGKILL"
@@ -1445,7 +1445,7 @@ fn the_tick_settles_a_dead_fire_in_a_room_nothing_else_names() {
         nix::sys::signal::Signal::SIGKILL,
     )
     .unwrap();
-    while rimz::proc::process_is_live(child, None) {
+    while rimz::proc::process_liveness(child, None) == rimz::proc::ProcessLiveness::Live {
         assert!(
             Instant::now() < deadline,
             "the launch child outlived SIGKILL"

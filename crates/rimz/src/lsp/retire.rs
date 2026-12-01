@@ -21,7 +21,7 @@ pub(crate) fn run() -> Outcome {
             return outcome;
         }
     };
-    entries.retain(Entry::broker_is_alive);
+    entries.retain(|entry| entry.broker_liveness() == crate::proc::ProcessLiveness::Live);
     if entries.is_empty() {
         return outcome;
     }
@@ -36,7 +36,7 @@ pub(crate) fn run() -> Outcome {
         ))) else {
             continue;
         };
-        if build == installed || !entry.broker_is_alive() {
+        if build == installed || entry.broker_liveness() != crate::proc::ProcessLiveness::Live {
             continue;
         }
         let exiting = registry::request(
@@ -92,7 +92,12 @@ fn kill_legacy(previous: &Entry) -> Result<Fallback> {
     };
     let current: Entry = serde_json::from_slice(&bytes)?;
     let children = crate::proc::children(current.broker_pid);
-    let decision = fallback_decision(previous, &current, previous.broker_is_alive(), &children);
+    let decision = fallback_decision(
+        previous,
+        &current,
+        previous.broker_liveness() == crate::proc::ProcessLiveness::Live,
+        &children,
+    );
     if decision != Fallback::Killed {
         return Ok(decision);
     }
@@ -105,10 +110,12 @@ fn kill_legacy(previous: &Entry) -> Result<Fallback> {
         Err(error) => return Err(std::io::Error::from(error).into()),
     }
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(3) && current.broker_is_alive() {
+    while started.elapsed() < Duration::from_secs(3)
+        && current.broker_liveness() == crate::proc::ProcessLiveness::Live
+    {
         std::thread::sleep(Duration::from_millis(10));
     }
-    if current.broker_is_alive() {
+    if current.broker_liveness() == crate::proc::ProcessLiveness::Live {
         return Ok(Fallback::Kept);
     }
     match std::fs::remove_file(directory.join("sock")) {
@@ -132,7 +139,10 @@ fn fallback_decision(previous: &Entry, current: &Entry, alive: bool, children: &
     }
     if previous.nonce == current.nonce
         && previous.broker_pid == current.broker_pid
-        && previous.broker_start_token == current.broker_start_token
+        && crate::proc::start_tokens_compatible(
+            &previous.broker_start_token,
+            &current.broker_start_token,
+        )
         && matches!(current.state, State::Dormant { .. })
         && current.server_pid.is_none()
         && current.attached.is_empty()

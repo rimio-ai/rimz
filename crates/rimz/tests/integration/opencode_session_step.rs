@@ -192,10 +192,15 @@ fn hidden_step_creates_or_switches_then_execs_without_changing_environment() {
             .parse()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
-        while rimz::proc::process_is_live(worker, None) && Instant::now() < deadline {
+        while rimz::proc::process_liveness(worker, None) == rimz::proc::ProcessLiveness::Live
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(!rimz::proc::process_is_live(worker, None));
+        assert_eq!(
+            rimz::proc::process_liveness(worker, None),
+            rimz::proc::ProcessLiveness::Dead
+        );
         let helper_env = std::fs::read_to_string(env.home_root.join("helper-env")).unwrap();
         assert!(
             !helper_env
@@ -424,8 +429,9 @@ fn killing_the_step_closes_the_helpers_stdin_lease() {
         .trim()
         .parse()
         .unwrap();
-    assert!(
-        rimz::proc::process_is_live(pid, None),
+    assert_eq!(
+        rimz::proc::process_liveness(pid, None),
+        rimz::proc::ProcessLiveness::Live,
         "the helper must hold its stdin lease during the request"
     );
     child.kill().unwrap();
@@ -433,10 +439,15 @@ fn killing_the_step_closes_the_helpers_stdin_lease() {
     release.send(()).unwrap();
     server.join().unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    while rimz::proc::process_is_live(pid, None) && Instant::now() < deadline {
+    while rimz::proc::process_liveness(pid, None) == rimz::proc::ProcessLiveness::Live
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(!rimz::proc::process_is_live(pid, None));
+    assert_eq!(
+        rimz::proc::process_liveness(pid, None),
+        rimz::proc::ProcessLiveness::Dead
+    );
     assert_eq!(
         std::fs::read_to_string(env.home_root.join("closed")).unwrap(),
         "closed\n"

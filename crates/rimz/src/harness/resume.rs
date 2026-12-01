@@ -1481,10 +1481,12 @@ pub fn plan_lane_resume(
         });
     }
     let candidates = current_lane_candidates(request.agents, &lane);
-    let (live, closed): (Vec<_>, Vec<_>) = candidates
-        .iter()
-        .cloned()
-        .partition(|agent| matches!(liveness(agent), AgentLiveness::Live { .. }));
+    let (live, closed): (Vec<_>, Vec<_>) = candidates.iter().cloned().partition(|agent| {
+        matches!(
+            liveness(agent),
+            AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+        )
+    });
     if request.fresh {
         if !live.is_empty() {
             let peers = candidates.iter().collect::<Vec<_>>();
@@ -2107,7 +2109,12 @@ fn lane_summaries(
             let freshest = candidates.first()?.last_activity;
             let live = candidates
                 .iter()
-                .filter(|agent| matches!(liveness(agent), AgentLiveness::Live { .. }))
+                .filter(|agent| {
+                    matches!(
+                        liveness(agent),
+                        AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+                    )
+                })
                 .count();
             Some(LaneSummary {
                 path: lane.path.clone(),
@@ -2369,7 +2376,12 @@ fn plan_team_restore_tabs(
             .filter(|agent| agent.team.as_deref() == Some(team.as_str()))
             .filter(|agent| normalized_agent_worktree(agent).as_deref() == Some(cwd.as_path()))
             .filter(|agent| agent.ended_at.is_none())
-            .filter(|agent| matches!(liveness(agent), AgentLiveness::Live { .. }))
+            .filter(|agent| {
+                matches!(
+                    liveness(agent),
+                    AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+                )
+            })
             .collect::<Vec<_>>();
         if !present.is_empty() {
             let parked = group
@@ -3240,7 +3252,12 @@ fn plan_cohort_members(
         .iter()
         .flatten()
         .copied()
-        .filter(|agent| matches!(liveness(agent), AgentLiveness::Live { .. }))
+        .filter(|agent| {
+            matches!(
+                liveness(agent),
+                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+            )
+        })
         .map(cohort_agent_label)
         .collect::<Vec<_>>();
     if !live.is_empty() {
@@ -3291,10 +3308,12 @@ fn plan_cohort_members(
             }
             let matches = match_cohort(agents, cells, team);
             matches.iter().any(Option::is_some)
-                && matches
-                    .iter()
-                    .flatten()
-                    .all(|agent| !matches!(liveness(agent), AgentLiveness::Live { .. }))
+                && matches.iter().flatten().all(|agent| {
+                    !matches!(
+                        liveness(agent),
+                        AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+                    )
+                })
         })
         .count();
     let launch_group = newest
@@ -3811,7 +3830,10 @@ fn cohort_admits(agent: &AgentState, liveness: impl Fn(&AgentState) -> AgentLive
     agent.parent_agent_id.is_none()
         && !agent.agent_id.is_empty()
         && (!agent.agent_id.is_provisional()
-            || matches!(liveness(agent), AgentLiveness::Live { .. }))
+            || matches!(
+                liveness(agent),
+                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+            ))
 }
 
 /// Match one launch layout to its newest prior cohort.
@@ -4013,7 +4035,7 @@ fn cohort_member_is_present(agent: &AgentState) -> bool {
         return false;
     }
     match crate::store::runtime::agent_liveness(agent) {
-        AgentLiveness::Live { .. } => true,
+        AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace => true,
         AgentLiveness::Unknown => agent.pane.is_some(),
         AgentLiveness::Dead => false,
     }
@@ -4377,7 +4399,12 @@ pub fn closed_cohort_specs(
         .iter()
         .filter(|agent| agent.parent_agent_id.is_none())
         .filter(|agent| !agent.agent_id.is_empty())
-        .filter(|agent| !matches!(liveness(agent), AgentLiveness::Live { .. }))
+        .filter(|agent| {
+            !matches!(
+                liveness(agent),
+                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+            )
+        })
         .filter(|agent| agent.resumable())
         .filter(|agent| !launches_only_from_its_workflow(agent))
         .collect::<Vec<_>>();

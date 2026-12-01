@@ -90,7 +90,12 @@ impl Store {
                 }) || worktree_branch
                     .is_some_and(|branch| agent.worktree_branch.as_deref() == Some(branch))
             })
-            .filter(|agent| !matches!(runtime::agent_liveness(agent), AgentLiveness::Live { .. }))
+            .filter(|agent| {
+                !matches!(
+                    runtime::agent_liveness(agent),
+                    AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+                )
+            })
             .map(|agent| EndedSession::of(agent, "WorktreeRemoved"))
             .collect::<Vec<_>>();
         self.append_ended_sessions(&victims)

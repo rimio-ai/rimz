@@ -234,7 +234,9 @@ impl Router {
             Some("broker is shutting down".to_owned())
         } else if let State::Stopped { reason, .. } = model.entry.state {
             Some(reason.to_string())
-        } else if !crate::proc::process_is_live(pid, Some(&start_token)) {
+        } else if crate::proc::process_liveness(pid, Some(&start_token))
+            != crate::proc::ProcessLiveness::Live
+        {
             Some("lease process is not live".into())
         } else if self.connections.len() >= 8 {
             Some("editor limit reached".into())

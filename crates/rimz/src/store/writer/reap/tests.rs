@@ -1222,3 +1222,45 @@ fn a_derived_end_carries_the_launch_and_epoch_observed_on_its_row() {
     assert_eq!(end.observation.launch_id.as_deref(), Some("launch_a"));
     assert_eq!(end.observation.launch.epoch, Some(2));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn retire_worktree_sessions_preserves_foreign_namespace_agent() {
+    let (_dir, store, workspace_id) = store();
+    let current_ns = crate::proc::pid_namespace_id().unwrap();
+    let mut event = worktree_lifecycle(
+        &workspace_id,
+        "foreign-root",
+        Some(999_999),
+        None,
+        "/r/a",
+        "a",
+        LifecycleSignal::Registered,
+    );
+    let mut params = event.params_value();
+    params["runtime_owner"] = serde_json::to_value(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Agent,
+        "foreign-root",
+        999_999,
+        Some(format!("ns:{current_ns}9:42")),
+    ))
+    .unwrap();
+    event.params = serde_json::value::to_raw_value(&params).unwrap();
+    event_log::append(&store.paths().events_log, &event).expect("append lifecycle");
+
+    assert_eq!(
+        store
+            .retire_worktree_sessions(Path::new("/r/a"), Some("a"))
+            .expect("retire worktree sessions"),
+        0
+    );
+    let audit = store
+        .runtime_projection(RuntimeScope::Audit)
+        .expect("audit projection");
+    assert!(
+        audit
+            .agents
+            .iter()
+            .any(|agent| agent.agent_id == "foreign-root" && agent.ended_at.is_none())
+    );
+}

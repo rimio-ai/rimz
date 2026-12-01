@@ -295,7 +295,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{run_bounded_output, run_bounded_output_interruptible};
-    use crate::proc::process_is_live;
+    use crate::proc::{ProcessLiveness, process_liveness};
 
     fn probe_thread_id() -> u64 {
         let id = spawn(|| thread::current().id())
@@ -455,11 +455,12 @@ mod tests {
             .parse::<u32>()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
-        while process_is_live(pid, None) && Instant::now() < deadline {
+        while process_liveness(pid, None) == ProcessLiveness::Live && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            !process_is_live(pid, None),
+        assert_ne!(
+            process_liveness(pid, None),
+            ProcessLiveness::Live,
             "interrupted descendant survived"
         );
     }

@@ -189,12 +189,20 @@ struct QueueRecord {
     start_token: String,
 }
 
+/// Upper bound on keeping a queue ticket owned by a process in another PID namespace.
+/// Cross-namespace observers cannot verify whether that PID exited, so age bounds cleanup.
+const FOREIGN_QUEUE_MAX_AGE_MS: u64 = 15 * 60 * 1_000;
+
 fn queue_paths() -> Result<Vec<PathBuf>> {
     let directory = crate::disk::paths::lsp_runtime_dir().join("queue");
     queue_paths_at(&directory)
 }
 
 fn queue_paths_at(directory: &Path) -> Result<Vec<PathBuf>> {
+    queue_paths_at_ms(directory, crate::utils::time::unix_now_ms())
+}
+
+fn queue_paths_at_ms(directory: &Path, now_ms: u64) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -207,8 +215,10 @@ fn queue_paths_at(directory: &Path) -> Result<Vec<PathBuf>> {
         let Some((time, nonce)) = name.to_str().and_then(|name| name.split_once('-')) else {
             continue;
         };
+        let Ok(created_ms) = time.parse::<u64>() else {
+            continue;
+        };
         if time.len() != 20
-            || time.parse::<u64>().is_err()
             || uuid::Uuid::parse_str(nonce).is_err()
             || !entry.file_type()?.is_file()
         {
@@ -221,7 +231,14 @@ fn queue_paths_at(directory: &Path) -> Result<Vec<PathBuf>> {
             Err(error) => return Err(error.into()),
         };
         let record: QueueRecord = serde_json::from_slice(&bytes)?;
-        if crate::proc::process_is_live(record.pid, Some(&record.start_token)) {
+        let keep = match crate::proc::process_liveness(record.pid, Some(&record.start_token)) {
+            crate::proc::ProcessLiveness::Live => true,
+            crate::proc::ProcessLiveness::ForeignNamespace => {
+                now_ms.saturating_sub(created_ms) < FOREIGN_QUEUE_MAX_AGE_MS
+            }
+            crate::proc::ProcessLiveness::Dead => false,
+        };
+        if keep {
             paths.push(path);
         } else {
             match std::fs::remove_file(path) {
@@ -484,6 +501,10 @@ fn running_holders(entries: &[registry::Entry]) -> Vec<Holder> {
 fn tree_rss_bytes(entry: &registry::Entry) -> u64 {
     entry
         .server_pid
+        .filter(|pid| {
+            crate::proc::process_liveness(*pid, entry.server_start_token.as_deref())
+                == crate::proc::ProcessLiveness::Live
+        })
         .and_then(crate::proc::tree_totals)
         .map_or(0, |totals| totals.rss_kb.saturating_mul(1024))
 }
@@ -1379,5 +1400,49 @@ mod tests {
         assert_eq!(reserve_bytes(&policy, 100).unwrap(), 20);
         policy.reserve_min = "invalid".into();
         assert!(reserve_bytes(&policy, 100).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn queue_paths_keeps_fresh_foreign_ticket_and_expires_old_foreign_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let current_ns = crate::proc::pid_namespace_id().unwrap();
+        let foreign_token = format!("ns:{current_ns}9:42");
+        let now_ms: u64 = 2_000_000_000_000;
+        let fresh_ms = now_ms - (FOREIGN_QUEUE_MAX_AGE_MS - 1_000);
+        let expired_ms = now_ms - FOREIGN_QUEUE_MAX_AGE_MS;
+
+        let fresh_path = dir
+            .path()
+            .join(format!("{fresh_ms:020}-{}", uuid::Uuid::now_v7()));
+        let expired_path = dir
+            .path()
+            .join(format!("{expired_ms:020}-{}", uuid::Uuid::now_v7()));
+        let dead_path = dir
+            .path()
+            .join(format!("{now_ms:020}-{}", uuid::Uuid::now_v7()));
+
+        for (path, token) in [
+            (&fresh_path, foreign_token.as_str()),
+            (&expired_path, foreign_token.as_str()),
+            (&dead_path, "dead-token"),
+        ] {
+            std::fs::write(
+                path,
+                serde_json::to_vec(&QueueRecord {
+                    need_bytes: 1024,
+                    pid: 999_999,
+                    start_token: token.to_owned(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        }
+
+        let kept = queue_paths_at_ms(dir.path(), now_ms).unwrap();
+        assert_eq!(kept, vec![fresh_path.clone()]);
+        assert!(fresh_path.exists());
+        assert!(!expired_path.exists());
+        assert!(!dead_path.exists());
     }
 }

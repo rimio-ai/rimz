@@ -49,7 +49,9 @@ fn env_drop_stops_an_unguarded_real_tmux_server() {
         use std::time::{Duration, Instant};
 
         let deadline = Instant::now() + Duration::from_secs(12);
-        while rimz::proc::process_is_live(server_pid, server_start.as_deref()) {
+        while rimz::proc::process_liveness(server_pid, server_start.as_deref())
+            == rimz::proc::ProcessLiveness::Live
+        {
             assert!(
                 Instant::now() < deadline,
                 "tmux server did not exit within 12s of its fixture's drop"

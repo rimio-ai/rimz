@@ -558,7 +558,8 @@ impl Room for WorkflowRoom {
     }
 
     fn alive(&self, process: &Process) -> bool {
-        crate::proc::process_is_live(process.pid, process.start.as_deref())
+        crate::proc::process_liveness(process.pid, process.start.as_deref())
+            != crate::proc::ProcessLiveness::Dead
     }
 
     fn admit(

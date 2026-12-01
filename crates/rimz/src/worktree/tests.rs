@@ -3383,6 +3383,28 @@ fn runtime_protection_includes_realtime_process_cwd() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn runtime_protection_preserves_foreign_namespace_worktree_under_both_occupancies() {
+    let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let current_ns = crate::proc::pid_namespace_id().unwrap();
+    let worktree = Path::new("/repo-worktrees/foreign");
+    let mut foreign = agent("foreign", Some("/repo-worktrees/foreign"), None, now);
+    foreign.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::RuntimeOwnerKind::Agent,
+        "foreign",
+        999_999,
+        Some(format!("ns:{current_ns}9:42")),
+    ));
+    for occupancy in [Occupancy::Unproven, Occupancy::ProvenLive] {
+        assert!(
+            protection_set_from_runtime(&[], std::slice::from_ref(&foreign), None, occupancy)
+                .protects(worktree),
+            "{occupancy:?}: foreign-namespace agent worktree must stay protected"
+        );
+    }
+}
+
 fn pane(raw: &str, command: Option<&str>, cwd: Option<&Path>) -> PaneRef {
     PaneRef {
         command: command.map(ToOwned::to_owned),

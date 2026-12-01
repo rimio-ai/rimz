@@ -46,11 +46,9 @@ pub fn tmp_inventory(
         let Some(handle) = temp_owner(agent, agents) else {
             continue;
         };
-        let hold = if agent
-            .runtime_owner
-            .as_ref()
-            .is_some_and(crate::store::runtime::owner_is_live)
-        {
+        let hold = if agent.runtime_owner.as_ref().is_some_and(|owner| {
+            crate::store::runtime::owner_liveness(owner) != crate::proc::ProcessLiveness::Dead
+        }) {
             TmpHold::Live
         } else {
             agent.ended_at.map_or(TmpHold::Open, TmpHold::Ended)

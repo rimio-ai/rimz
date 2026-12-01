@@ -1089,10 +1089,9 @@ fn retain_carryover_agents(agents: Vec<AgentState>, older_than: Duration) -> Vec
         .into_iter()
         .filter(|agent| {
             agent.last_seen >= cutoff
-                || agent
-                    .runtime_owner
-                    .as_ref()
-                    .is_some_and(runtime::owner_is_live)
+                || agent.runtime_owner.as_ref().is_some_and(|owner| {
+                    runtime::owner_liveness(owner) != crate::proc::ProcessLiveness::Dead
+                })
         })
         .collect()
 }

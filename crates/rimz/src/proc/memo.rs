@@ -11,6 +11,7 @@ use std::sync::Arc;
 use super::StdioTerminal;
 
 type FileReads = HashMap<(Option<u32>, &'static str), Option<Arc<[u8]>>>;
+pub(super) type ForeignNsMap = HashMap<(u64, u32, u64), u32>;
 
 #[derive(Default)]
 struct Reads {
@@ -18,6 +19,7 @@ struct Reads {
     cwds: HashMap<u32, Option<PathBuf>>,
     children: HashMap<u32, Vec<u32>>,
     stdio: HashMap<u32, StdioTerminal>,
+    foreign_ns_entries: Option<Arc<ForeignNsMap>>,
 }
 
 thread_local! {
@@ -104,6 +106,24 @@ pub(super) fn children(pid: u32, read: impl FnOnce() -> Vec<u32>) -> Vec<u32> {
 
 pub(super) fn stdio_terminal(pid: u32, read: impl FnOnce() -> StdioTerminal) -> StdioTerminal {
     cached(pid, |reads| &mut reads.stdio, read)
+}
+
+pub(super) fn foreign_ns_entries(scan: impl FnOnce() -> ForeignNsMap) -> Option<Arc<ForeignNsMap>> {
+    let active_or_cached = READS.with(|reads| {
+        let slot = reads.borrow();
+        let reads = slot.as_ref()?;
+        Some(reads.foreign_ns_entries.clone())
+    })?;
+    if let Some(entries) = active_or_cached {
+        return Some(entries);
+    }
+    let entries = Arc::new(scan());
+    READS.with(|reads| {
+        if let Some(reads) = reads.borrow_mut().as_mut() {
+            reads.foreign_ns_entries = Some(Arc::clone(&entries));
+        }
+    });
+    Some(entries)
 }
 
 #[cfg(test)]

@@ -1024,10 +1024,10 @@ fn assert_producer_releases_profile_tab(count: usize) {
         }
         if index + 1 < count {
             let (remaining, remaining_pid) = &agents[index + 1];
-            assert!(rimz::proc::process_is_live(
-                remaining_pid.parse().expect("remaining pid"),
-                None
-            ));
+            assert_eq!(
+                rimz::proc::process_liveness(remaining_pid.parse().expect("remaining pid"), None),
+                rimz::proc::ProcessLiveness::Live
+            );
             assert_eq!(
                 server.display(remaining.raw(), "#{@rimz_title}"),
                 pane_title(remaining)
@@ -1278,7 +1278,9 @@ fn wait_for_wrapper_cleanup(spec: &SandboxSpec, wrappers: &[u32]) {
         let live_wrappers = wrappers
             .iter()
             .copied()
-            .filter(|pid| rimz::proc::process_is_live(*pid, None))
+            .filter(|pid| {
+                rimz::proc::process_liveness(*pid, None) == rimz::proc::ProcessLiveness::Live
+            })
             .map(|pid| (pid, rimz::proc::argv(pid)))
             .collect::<Vec<_>>();
         let mut cleanup = sandbox_commands(spec, ["worktree", "cleanup"]);
@@ -1551,7 +1553,7 @@ fn resumed_lazy_agent_is_addressable_before_provider_registration() {
     server.tmux(&["kill-server"]);
     // kill-server sends SIGTERM but does not wait for server shutdown.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while rimz::proc::process_is_live(server_pid, None) {
+    while rimz::proc::process_liveness(server_pid, None) == rimz::proc::ProcessLiveness::Live {
         assert!(
             Instant::now() < deadline,
             "pre-crash tmux server {server_pid} did not exit"
@@ -2126,13 +2128,14 @@ fn default_restart_resumes_the_agent_through_the_real_wrapper() {
     poll_for(
         "the old wrapper did not exit",
         Duration::from_secs(15),
-        || match rimz::proc::process_is_live(old_wrapper, None) {
-            true => Err(format!("{old_wrapper} {:?}", rimz::proc::argv(old_wrapper))),
-            false => Ok(()),
+        || match rimz::proc::process_liveness(old_wrapper, None) {
+            rimz::proc::ProcessLiveness::Dead => Ok(()),
+            _ => Err(format!("{old_wrapper} {:?}", rimz::proc::argv(old_wrapper))),
         },
     );
-    assert!(
-        !rimz::proc::process_is_live(old_pid, None),
+    assert_eq!(
+        rimz::proc::process_liveness(old_pid, None),
+        rimz::proc::ProcessLiveness::Dead,
         "the old stand-in outlived its pane: {old_pid}"
     );
 

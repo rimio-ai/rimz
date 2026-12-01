@@ -5243,7 +5243,7 @@ impl HostedChild {
             "{trace}"
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while rimz::proc::process_is_live(self.pid, None) {
+        while rimz::proc::process_liveness(self.pid, None) == rimz::proc::ProcessLiveness::Live {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the child's process outlived the reclaim"
@@ -14619,7 +14619,7 @@ fn a_canceled_run_ends_its_provider(keep: bool) {
     rimz::harness::run::cancel_and_wake(&store, &run.run_id).expect("cancel the run");
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while rimz::proc::process_is_live(provider, None) {
+    while rimz::proc::process_liveness(provider, None) == rimz::proc::ProcessLiveness::Live {
         if std::time::Instant::now() >= deadline {
             let _ = wrapper.kill();
             panic!("the canceled run's provider {provider} still runs (keep={keep})");

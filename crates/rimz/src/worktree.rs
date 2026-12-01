@@ -642,7 +642,9 @@ pub fn protection_set_from_runtime(
                 stored_path: agent.working_path().map(PathBuf::from),
                 process_cwd: match liveness {
                     AgentLiveness::Live { pid } => crate::proc::cwd(pid),
-                    AgentLiveness::Dead | AgentLiveness::Unknown => None,
+                    AgentLiveness::Dead
+                    | AgentLiveness::Unknown
+                    | AgentLiveness::ForeignNamespace => None,
                 },
             }
         })
@@ -735,7 +737,7 @@ impl ProtectionSet {
                     && match agent.liveness {
                         AgentLiveness::Dead => false,
                         AgentLiveness::Unknown => occupancy == Occupancy::Unproven,
-                        AgentLiveness::Live { .. } => true,
+                        AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace => true,
                     }
             })
             .collect::<Vec<_>>();

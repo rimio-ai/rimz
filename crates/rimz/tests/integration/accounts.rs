@@ -2943,6 +2943,9 @@ fn accounts_add_refuses_a_history_switch_only_while_the_codex_daemon_has_session
             "bootId": rimz::proc::boot_id().expect("Linux boot identity"),
             "startTicks": rimz::proc::process_start_token(daemon.id())
                 .expect("Linux process start token")
+                .rsplit(':')
+                .next()
+                .expect("Linux start ticks suffix")
                 .parse::<u64>()
                 .expect("numeric Linux start ticks"),
         });

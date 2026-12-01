@@ -837,7 +837,8 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
         model
             .lifecycle
             .retain(&mut model.entry.leases, shared.elapsed(), |lease| {
-                crate::proc::process_is_live(lease.pid, Some(&lease.start_token))
+                crate::proc::process_liveness(lease.pid, Some(&lease.start_token))
+                    == crate::proc::ProcessLiveness::Live
             });
         let reading = model
             .entry
@@ -980,13 +981,21 @@ mod tests {
         let token = crate::proc::process_start_token(child).unwrap();
         drop(server);
         for _ in 0..100 {
-            if !crate::proc::process_is_live(child, Some(&token)) {
+            if crate::proc::process_liveness(child, Some(&token))
+                != crate::proc::ProcessLiveness::Live
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(!crate::proc::process_is_live(pid, None));
-        assert!(!crate::proc::process_is_live(child, Some(&token)));
+        assert_eq!(
+            crate::proc::process_liveness(pid, None),
+            crate::proc::ProcessLiveness::Dead
+        );
+        assert_eq!(
+            crate::proc::process_liveness(child, Some(&token)),
+            crate::proc::ProcessLiveness::Dead
+        );
     }
 
     fn dormant_model(reason: Option<StopReason>) -> Model {

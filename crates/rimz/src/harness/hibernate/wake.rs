@@ -766,9 +766,10 @@ pub(in crate::harness) fn withdraw_dead_unloaded_at(
         {
             continue;
         }
-        let live = entry
-            .wrapper_pid
-            .is_some_and(|pid| crate::proc::process_is_live(pid, entry.wrapper_start.as_deref()));
+        let live = entry.wrapper_pid.is_some_and(|pid| {
+            crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
+                != crate::proc::ProcessLiveness::Dead
+        });
         if !live {
             withdrawn += usize::from(crate::store::hibernate::withdraw(
                 paths,
@@ -815,7 +816,8 @@ fn reconcile_in_keeping(
         match entry.stage() {
             Stage::Unloaded => {
                 let live = entry.wrapper_pid.is_some_and(|pid| {
-                    crate::proc::process_is_live(pid, entry.wrapper_start.as_deref())
+                    crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
+                        != crate::proc::ProcessLiveness::Dead
                 });
                 if !live && !keep_unloaded.contains(&(entry.kind.clone(), entry.agent_id.clone())) {
                     report.withdrawn += usize::from(crate::store::hibernate::withdraw(
@@ -829,7 +831,8 @@ fn reconcile_in_keeping(
                 // Keep an Unloading entry whose wrapper is still live and finishing
                 // its drain; withdraw only entries whose wrapper is dead or unknown.
                 let live = entry.wrapper_pid.is_some_and(|pid| {
-                    crate::proc::process_is_live(pid, entry.wrapper_start.as_deref())
+                    crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
+                        != crate::proc::ProcessLiveness::Dead
                 });
                 if !live {
                     report.withdrawn += usize::from(crate::store::hibernate::withdraw(

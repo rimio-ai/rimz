@@ -437,7 +437,10 @@ pub(crate) fn kill_pids(targets: &[u32], grace: Duration) -> KillOutcome {
 fn wait_for_exit(targets: &mut Vec<(u32, Option<String>)>, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
-        targets.retain(|(pid, start)| crate::proc::process_is_live(*pid, start.as_deref()));
+        targets.retain(|(pid, start)| {
+            crate::proc::process_liveness(*pid, start.as_deref())
+                == crate::proc::ProcessLiveness::Live
+        });
         if targets.is_empty() || Instant::now() >= deadline {
             return;
         }

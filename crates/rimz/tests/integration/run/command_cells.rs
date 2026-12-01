@@ -165,8 +165,9 @@ fn terminal_run_terminates_the_command_group_then_kills_after_grace() {
         std::thread::sleep(Duration::from_millis(25));
     }
     for pid in std::iter::once(group).chain(descendants) {
-        assert!(
-            !rimz::proc::process_is_live(pid, None),
+        assert_eq!(
+            rimz::proc::process_liveness(pid, None),
+            rimz::proc::ProcessLiveness::Dead,
             "command group member {pid} survived"
         );
     }

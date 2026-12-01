@@ -1237,7 +1237,7 @@ impl Stopper<'_> {
                                         && row.agent_id.is_provisional()
                                         && row.runtime_owner.is_none()))
                         }
-                        AgentLiveness::Dead => false,
+                        AgentLiveness::Dead | AgentLiveness::ForeignNamespace => false,
                     }
                 })
             });
@@ -1428,6 +1428,11 @@ fn unhosted_verdict(
         AgentLiveness::Unknown if agent.ended_at.is_some() => Ok(()),
         AgentLiveness::Unknown if failed_unbound_launch(agent) => Ok(()),
         AgentLiveness::Unknown => unconfirmed(),
+        AgentLiveness::ForeignNamespace => Err(
+            "RimZ cannot confirm whether its process is gone from a private PID namespace; \
+             run stop from the host room"
+                .to_owned(),
+        ),
     }
 }
 
