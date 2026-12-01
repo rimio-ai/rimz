@@ -1242,6 +1242,7 @@ impl Fixture {
             ("harness.keep_warm", "2h"),
             ("harness.keep_warm_min_ttl", "off"),
             ("harness.prompt_cache_margin", "3m"),
+            ("harness.prompt_cache_ttl.antigravity", "1h"),
         ] {
             run_success(
                 fixture.command().args(["config", "set", key, value]),
