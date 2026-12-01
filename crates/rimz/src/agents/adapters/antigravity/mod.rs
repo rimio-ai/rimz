@@ -928,11 +928,13 @@ impl crate::agents::capabilities::TranscriptCapability for AntigravityAdapter {
 }
 
 impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
+    /// No fixed lifetime: the cache is dynamic, missing as early as 3 minutes and holding past
+    /// 45, so no ping or idle compaction can be timed against it.
     fn prompt_cache_ttl(
         &self,
         _sign_in: Option<crate::agents::context::SignIn>,
-    ) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(60 * 60))
+    ) -> Option<Option<std::time::Duration>> {
+        Some(None)
     }
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {

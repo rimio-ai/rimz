@@ -622,7 +622,7 @@ impl HarnessConfig {
             .and_then(|adapter| adapter.prompt_cache_ttl(sign_in))
         {
             return ConfiguredLifetime {
-                ttl: Some(ttl),
+                ttl,
                 source: LifetimeSource::Default,
             };
         }

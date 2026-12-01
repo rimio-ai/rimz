@@ -280,8 +280,9 @@ fn head_check_judges_a_premise_on_the_holder_not_the_replaced_session() {
 }
 
 /// The head check's hand-off cache check reads both the activity heartbeat (`last_tool_at`)
-/// and the published accounts cache (`sign_in`): a tool-bearing Antigravity turn and a Codex
-/// subscription receiver resting past 30m hold while warm and withdraw once cold.
+/// and the published accounts cache (`sign_in`): a tool-bearing Claude turn and a Codex
+/// subscription receiver resting past 30m hold while warm and withdraw once cold, and an
+/// Antigravity receiver, which declares no lifetime, holds past an hour.
 #[test]
 fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
     use crate::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
@@ -424,9 +425,9 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
     let rest_12h5m = now - Duration::from_secs(12 * 3600 + 5 * 60);
     let results = vec![
         (
-            "antigravity-warm",
+            "claude-warm",
             run(
-                "antigravity",
+                "claude",
                 warm_start,
                 Some(warm_start + Duration::from_secs(4 * 60)),
                 warm_start + Duration::from_secs(4 * 60 + 10),
@@ -434,7 +435,17 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
             ),
         ),
         (
-            "antigravity-cold",
+            "claude-cold",
+            run(
+                "claude",
+                cold_start,
+                Some(cold_start + Duration::from_secs(4 * 60)),
+                cold_start + Duration::from_secs(4 * 60 + 10),
+                None,
+            ),
+        ),
+        (
+            "antigravity-past-an-hour",
             run(
                 "antigravity",
                 cold_start,
@@ -459,8 +470,9 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
     assert_eq!(
         results,
         vec![
-            ("antigravity-warm", (false, None)),
-            ("antigravity-cold", (true, Some(cold_reason.to_owned()))),
+            ("claude-warm", (false, None)),
+            ("claude-cold", (true, Some(cold_reason.to_owned()))),
+            ("antigravity-past-an-hour", (false, None)),
             ("codex-sub-warm-45m", (false, None)),
             ("codex-sub-cold-12h5m", (true, Some(cold_reason.to_owned()))),
             ("codex-api-cold-45m", (true, Some(cold_reason.to_owned()))),

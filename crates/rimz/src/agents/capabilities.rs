@@ -1411,12 +1411,13 @@ pub trait TranscriptCapability: CoreCapability {
 
 #[doc(hidden)]
 pub trait ContextCapability: CoreCapability {
-    /// Provider default for this sign-in, below observations and harness settings.
-    /// Providers without a default use the harness fallback.
+    /// Provider default for this sign-in, below observations and harness settings:
+    /// `Some(Some(ttl))` a fixed lifetime, `Some(None)` no fixed lifetime (as a setting of
+    /// `off`), and `None` no default, so the harness fallback applies.
     fn prompt_cache_ttl(
         &self,
         _sign_in: Option<super::context::SignIn>,
-    ) -> Option<std::time::Duration> {
+    ) -> Option<Option<std::time::Duration>> {
         None
     }
 

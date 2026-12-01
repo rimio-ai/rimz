@@ -1476,8 +1476,8 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
     fn prompt_cache_ttl(
         &self,
         _sign_in: Option<crate::agents::context::SignIn>,
-    ) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(60 * 60))
+    ) -> Option<Option<std::time::Duration>> {
+        Some(Some(std::time::Duration::from_secs(60 * 60)))
     }
 
     fn context_window_for_model(&self, model: &str, prices: &PriceBook) -> Option<u64> {

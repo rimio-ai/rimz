@@ -272,20 +272,20 @@ fn prompt_cache_lifetimes_are_provider_defaults() {
     assert_eq!(
         actual,
         [
-            [Some(Duration::from_secs(3600)); 3],
+            [Some(Some(Duration::from_secs(3600))); 3],
             [
-                Some(Duration::from_secs(43200)),
-                Some(Duration::from_secs(1800)),
-                Some(Duration::from_secs(1800))
+                Some(Some(Duration::from_secs(43200))),
+                Some(Some(Duration::from_secs(1800))),
+                Some(Some(Duration::from_secs(1800)))
             ],
-            [Some(Duration::from_secs(3600)); 3],
+            [Some(None); 3],
             [None; 3],
         ]
     );
     for definition in all_definitions() {
         for ttl in sign_ins
             .into_iter()
-            .filter_map(|sign_in| definition.prompt_cache_ttl(sign_in))
+            .filter_map(|sign_in| definition.prompt_cache_ttl(sign_in).flatten())
         {
             assert!(
                 crate::config::HarnessConfig::default().prompt_cache_margin < ttl,
