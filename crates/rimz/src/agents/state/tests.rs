@@ -3653,3 +3653,86 @@ fn wait_observed_at_resting_marker_precedence_and_admission() {
         );
     }
 }
+
+#[test]
+fn launch_members_is_symmetric_for_a_session_id_launch() {
+    let claude = AgentKind::new_unchecked("claude");
+    let codex = AgentKind::new_unchecked("codex");
+    let root = AgentState::stub("claude", "sess-1", AgentStatus::Idle);
+    let mut clear = AgentState::stub("claude", "sess-2", AgentStatus::Idle);
+    clear.launch_id = Some("sess-1".into());
+    let mut second_clear = AgentState::stub("claude", "sess-3", AgentStatus::Idle);
+    second_clear.launch_id = Some("sess-1".into());
+    let mut molt = AgentState::stub("codex", "codex-1", AgentStatus::Idle);
+    molt.launch_id = Some("sess-1".into());
+    let mut rebound = AgentState::stub("claude", "sess-rebound", AgentStatus::Idle);
+    rebound.launch_id = Some("launch_new".into());
+    rebound.prior_launch_ids = vec!["sess-1".into()];
+    let mut subagent = AgentState::stub("claude", "sub-1", AgentStatus::Idle);
+    subagent.parent_agent_id = Some("sess-1".into());
+    subagent.launch_id = Some("sess-1".into());
+    let other_kind_root = AgentState::stub("codex", "sess-1", AgentStatus::Idle);
+    let unrelated = AgentState::stub("claude", "other", AgentStatus::Idle);
+
+    let agents = [
+        root,
+        clear,
+        second_clear,
+        molt,
+        rebound,
+        subagent,
+        other_kind_root,
+        unrelated,
+    ];
+    let member_keys = |kind: &AgentKind, id: &str| {
+        let mut keys: Vec<_> = launch_members(&agents, kind, &id.into())
+            .into_iter()
+            .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str()))
+            .collect();
+        keys.sort_unstable();
+        keys
+    };
+
+    let launch = vec![
+        ("claude", "sess-1"),
+        ("claude", "sess-2"),
+        ("claude", "sess-3"),
+        ("codex", "codex-1"),
+    ];
+    assert_eq!(member_keys(&claude, "sess-2"), launch);
+    assert_eq!(member_keys(&claude, "sess-3"), launch);
+    let mut with_prior_holder = launch.clone();
+    with_prior_holder.insert(3, ("claude", "sess-rebound"));
+    assert_eq!(
+        member_keys(&claude, "sess-1"),
+        with_prior_holder,
+        "a row that held the launch before a revive answers to the launch id alone"
+    );
+    assert!(
+        member_keys(&claude, "sub-1").is_empty(),
+        "provider subagents are never members or aliases"
+    );
+    assert_eq!(
+        member_keys(&codex, "sess-1"),
+        vec![
+            ("claude", "sess-2"),
+            ("claude", "sess-3"),
+            ("codex", "codex-1"),
+            ("codex", "sess-1"),
+        ],
+        "session ids stay kind-scoped while current launch ids span kinds"
+    );
+
+    let mut picked_root = agents[0].clone();
+    picked_root.launch_id = Some("launch_picked".into());
+    let agents = [picked_root, agents[1].clone()];
+    let by_clear: Vec<_> = launch_members(&agents, &claude, &"sess-2".into())
+        .into_iter()
+        .map(|agent| agent.agent_id.as_str())
+        .collect();
+    assert_eq!(
+        by_clear,
+        ["sess-2"],
+        "a root that took a launch of its own is no member by its successor's session id"
+    );
+}

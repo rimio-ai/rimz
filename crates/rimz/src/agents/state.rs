@@ -2050,12 +2050,14 @@ pub(crate) enum TransitionMode {
     Snapshot,
 }
 
-/// Rows of the launch that `id` names: same-kind rows that answer to it as a
-/// session or launch id, plus rows of any kind whose current launch is it or
-/// is the launch of the same-kind session `id` names. Launch ids are unique
-/// across kinds; session ids are kind-scoped. Provider-native children are
-/// never members. `address::launch_members` and `harness::fleet::LaunchRows`
-/// read this rule.
+/// Rows of the launch that `id` names: same-kind rows that answer to it, plus
+/// rows whose launch key is the launch of the same-kind session it names, of
+/// any kind where that key is a `launch_id` and of the same kind where it is
+/// the session id of a row holding none (a hand-started root). A row that held
+/// a launch before a revive answers to that launch id alone, never to a
+/// member's session id. Launch ids are unique across kinds; session ids are
+/// kind-scoped. Provider-native children are never members.
+/// `address::launch_members` and `harness::fleet::LaunchRows` read this rule.
 pub fn launch_members<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     kind: &AgentKind,
@@ -2070,7 +2072,9 @@ pub fn launch_members<'a>(
         .into_iter()
         .filter(|agent| {
             !agent.is_provider_subagent()
-                && ((&agent.kind == kind && agent.answers_to(id))
+                && ((&agent.kind == kind
+                    && (agent.answers_to(id)
+                        || alias.is_some_and(|alias| agent.launch_key() == alias)))
                     || agent
                         .launch_id
                         .as_ref()

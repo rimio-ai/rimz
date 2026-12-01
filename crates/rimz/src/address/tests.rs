@@ -2689,6 +2689,40 @@ fn parent_launch_selects_the_live_occupant_and_keeps_legacy_children() {
     assert_eq!(parent.ended_at, agents[1].ended_at);
 }
 
+#[test]
+fn launch_row_by_a_session_id_skips_a_prior_holder_of_its_launch() {
+    let mut root = agent("claude", "sess-1", None, "terminal_1");
+    root.ended_at = Some(Timestamp::from_second(1_000).unwrap());
+    let mut clear = agent("claude", "sess-2", None, "terminal_1");
+    clear.launch_id = Some("sess-1".into());
+    clear.last_activity = Timestamp::from_second(2_000).unwrap();
+    let mut rebound = agent("claude", "sess-rebound", None, "terminal_2");
+    rebound.launch_id = Some("launch-new".into());
+    rebound.prior_launch_ids = vec!["sess-1".into()];
+    rebound.last_activity = Timestamp::from_second(3_000).unwrap();
+    let agents = [root, clear, rebound];
+
+    for id in ["sess-1", "sess-2"] {
+        assert_eq!(
+            launch_row(&agents, &agents[0].kind, &AgentSessionId::from(id))
+                .unwrap()
+                .agent_id,
+            "sess-2",
+            "asked by {id}"
+        );
+    }
+    assert_eq!(
+        launch_row(
+            &agents,
+            &agents[0].kind,
+            &AgentSessionId::from("launch-new")
+        )
+        .unwrap()
+        .agent_id,
+        "sess-rebound"
+    );
+}
+
 /// The two rows of the incident lane: a registered reviewer with a bound pane,
 /// and a launch card from an earlier launch that died in `starting` —
 /// provisional id, no pane, no process, same role.
