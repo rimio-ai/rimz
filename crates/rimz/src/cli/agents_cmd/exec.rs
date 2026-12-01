@@ -973,7 +973,7 @@ fn settle_after_exit(
     let abrupt = child_exit_abrupt || cleanup_signal_received();
     // A failed resume's follow-up is archived before the end stamp, so no sweep can read the
     // receiver ended while the follow-up is still open and archive it to be resumed again.
-    let (deliberate, ended_session) = stamp_own_end_if_deliberate(
+    let (deliberate, ended_session) = resolve_deliberate_end(
         invocation,
         request,
         abrupt,
@@ -984,60 +984,69 @@ fn settle_after_exit(
             }
         },
     );
-    // The end stamp above is a durable end no hook will ever report, and a
+    // The end stamp below is a durable end no hook will ever report, and a
     // failed replacement can end an agent whose old session ended first: either
     // settles what the agent was owed here rather than waiting for gc. A
     // wrapper whose session has moved to another pane stamps nothing and so
     // reaches none of this (`resolve_own_agent_end_trace`).
-    if let Some(ended) = &ended_session {
-        settle_ended_agent(
-            invocation,
-            &ended.kind,
-            &ended.agent_id,
-            ended.name.as_deref(),
-        );
-    } else if startup_failure && let Some(identity) = launch_identity {
-        settle_ended_agent(
-            invocation,
-            &identity.kind,
-            &identity.agent_id,
-            Some(&identity.name),
-        );
-    }
-    let unbound_pick = matches!(
-        request.action,
-        rimz::harness::launch::ExecAction::Pick { .. }
-    ) && launch_identity
-        .is_some_and(|identity| !picker_session_bound(invocation, identity).unwrap_or(false));
-    if !unbound_pick && should_print_exit_hint(request, abrupt) {
-        // An unreadable cwd means the directory went away under the agent: hint a relaunch.
-        let resumable =
-            std::env::current_dir().is_ok() && exited_session_resumable(ended_session.as_ref());
-        let hint = exit_hint(
-            request,
-            &status,
-            startup_failure,
-            resumable,
-            ended_session
-                .as_ref()
-                .and_then(|ended| ended.name.as_deref()),
-            ended_session.as_ref().map(|ended| &ended.agent_id),
-        );
-        let _ = write!(std::io::stderr().lock(), "{hint}");
-    }
-    if should_drop_to_shell(request, abrupt) {
-        // The trace above stamps the agent ended; gc reclaims any worktree later.
-        drop_to_shell_after_agent_exit();
-    }
-    if let Some(path) = entered_worktree
-        && deliberate
-        && let Err(err) = cleanup_worktree_via_ondisk(path, globals, !abrupt, abrupt)
-    {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "rimz: worktree cleanup did not complete: {err}"
-        );
-    }
+    let stamp_target = ended_session
+        .as_ref()
+        .map(|ended| (&ended.kind, &ended.agent_id, "agent exit end stamp"));
+    let settle_target = ended_session
+        .as_ref()
+        .map(|ended| (&ended.kind, &ended.agent_id, ended.name.as_deref()))
+        .or_else(|| {
+            (startup_failure)
+                .then_some(launch_identity)
+                .flatten()
+                .map(|identity| {
+                    (
+                        &identity.kind,
+                        &identity.agent_id,
+                        Some(identity.name.as_str()),
+                    )
+                })
+        });
+    finish_session_end(
+        invocation,
+        globals,
+        SessionEndTail {
+            identity: &request.identity,
+            stamp_target,
+            settle_target,
+            worktree: deliberate.then_some(entered_worktree).flatten(),
+            keep_dirty: !abrupt,
+            force_remove: abrupt,
+        },
+        || {
+            let unbound_pick = matches!(
+                request.action,
+                rimz::harness::launch::ExecAction::Pick { .. }
+            ) && launch_identity.is_some_and(|identity| {
+                !picker_session_bound(invocation, identity).unwrap_or(false)
+            });
+            if !unbound_pick && should_print_exit_hint(request, abrupt) {
+                // An unreadable cwd means the directory went away under the agent: hint a relaunch.
+                let resumable = std::env::current_dir().is_ok()
+                    && exited_session_resumable(ended_session.as_ref());
+                let hint = exit_hint(
+                    request,
+                    &status,
+                    startup_failure,
+                    resumable,
+                    ended_session
+                        .as_ref()
+                        .and_then(|ended| ended.name.as_deref()),
+                    ended_session.as_ref().map(|ended| &ended.agent_id),
+                );
+                let _ = write!(std::io::stderr().lock(), "{hint}");
+            }
+            if should_drop_to_shell(request, abrupt) {
+                // The trace above stamps the agent ended; gc reclaims any worktree later.
+                drop_to_shell_after_agent_exit();
+            }
+        },
+    );
     let close_pane = if request.subagent {
         !(keep && cleanup_signal_received())
     } else {
@@ -1117,10 +1126,51 @@ struct EndedSession {
     is_child_session: bool,
 }
 
-/// Whether this exit closes the agent deliberately, and the session it then
-/// stamped ended, after running `before_end` on that session. A request that
-/// records no end stamps nothing and runs nothing.
-fn stamp_own_end_if_deliberate(
+struct SessionEndTail<'a> {
+    identity: &'a rimz::harness::launch::ExecIdentity,
+    stamp_target: Option<(&'a AgentKind, &'a AgentSessionId, &'static str)>,
+    settle_target: Option<(&'a AgentKind, &'a AgentSessionId, Option<&'a str>)>,
+    worktree: Option<&'a Path>,
+    keep_dirty: bool,
+    force_remove: bool,
+}
+
+fn finish_session_end(
+    invocation: &ExecInvocationContext<'_>,
+    globals: &GlobalFlags,
+    tail: SessionEndTail<'_>,
+    after_settle: impl FnOnce(),
+) {
+    if let Some((kind, agent_id, context)) = tail.stamp_target {
+        append_agent_lifecycle_trace(
+            invocation,
+            tail.identity,
+            kind.clone(),
+            agent_id.clone(),
+            rimz::agents::LifecycleSignal::Ended,
+            AGENT_ENDED_EVENT,
+            context,
+        );
+    }
+    if let Some((kind, agent_id, name)) = tail.settle_target {
+        settle_ended_agent(invocation, kind, agent_id, name);
+    }
+    after_settle();
+    if let Some(path) = tail.worktree
+        && let Err(err) =
+            cleanup_worktree_via_ondisk(path, globals, tail.keep_dirty, tail.force_remove)
+    {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "rimz: worktree cleanup did not complete: {err}"
+        );
+    }
+}
+
+/// Whether this exit closes the agent deliberately, and the session to stamp
+/// ended, after running `before_end` on that session. A request that records
+/// no end resolves nothing and runs nothing.
+fn resolve_deliberate_end(
     invocation: &ExecInvocationContext<'_>,
     request: &rimz::harness::launch::ExecRequest,
     abrupt: bool,
@@ -1131,8 +1181,56 @@ fn stamp_own_end_if_deliberate(
         own_agent_pending_recovery(invocation, request)
     });
     let ended_session = (deliberate && should_record_end_trace(request))
-        .then(|| record_own_agent_end_trace(invocation, request, before_end))
+        .then(|| match resolve_own_agent_end_trace(invocation, request) {
+            Ok(Some(ended)) => {
+                before_end(&ended);
+                Some(ended)
+            }
+            Ok(None) => {
+                tracing::debug!("agent exit produced no pane binding to stamp ended");
+                None
+            }
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    "could not resolve agent exit end stamp",
+                );
+                None
+            }
+        })
         .flatten();
+    (deliberate, ended_session)
+}
+
+/// Whether this exit closes the agent deliberately, and the session it then
+/// stamped ended, after running `before_end` on that session. A request that
+/// records no end stamps nothing and runs nothing.
+#[cfg(test)]
+fn stamp_own_end_if_deliberate(
+    invocation: &ExecInvocationContext<'_>,
+    request: &rimz::harness::launch::ExecRequest,
+    abrupt: bool,
+    session_accepts_close: impl FnOnce() -> bool,
+    before_end: impl FnOnce(&EndedSession),
+) -> (bool, Option<EndedSession>) {
+    let (deliberate, ended_session) = resolve_deliberate_end(
+        invocation,
+        request,
+        abrupt,
+        session_accepts_close,
+        before_end,
+    );
+    if let Some(ended) = &ended_session {
+        append_agent_lifecycle_trace(
+            invocation,
+            &request.identity,
+            ended.kind.clone(),
+            ended.agent_id.clone(),
+            rimz::agents::LifecycleSignal::Ended,
+            AGENT_ENDED_EVENT,
+            "agent exit end stamp",
+        );
+    }
     (deliberate, ended_session)
 }
 
@@ -2092,41 +2190,6 @@ fn settle_ended_agent(
     }
 }
 
-/// Stamp this wrapper's session ended, running `before_end` on it first, while no reader can
-/// see the end yet.
-fn record_own_agent_end_trace(
-    invocation: &ExecInvocationContext<'_>,
-    request: &rimz::harness::launch::ExecRequest,
-    before_end: impl FnOnce(&EndedSession),
-) -> Option<EndedSession> {
-    match resolve_own_agent_end_trace(invocation, request) {
-        Ok(Some(ended)) => {
-            before_end(&ended);
-            append_agent_lifecycle_trace(
-                invocation,
-                &request.identity,
-                ended.kind.clone(),
-                ended.agent_id.clone(),
-                rimz::agents::LifecycleSignal::Ended,
-                AGENT_ENDED_EVENT,
-                "agent exit end stamp",
-            );
-            Some(ended)
-        }
-        Ok(None) => {
-            tracing::debug!("agent exit produced no pane binding to stamp ended");
-            None
-        }
-        Err(err) => {
-            tracing::debug!(
-                error = %err,
-                "could not resolve agent exit end stamp",
-            );
-            None
-        }
-    }
-}
-
 fn own_agent_pending_recovery(
     invocation: &ExecInvocationContext<'_>,
     request: &rimz::harness::launch::ExecRequest,
@@ -2908,7 +2971,6 @@ fn run_hold_unloaded(
         )?;
         match exit {
             supervisor::HoldExit::Close => {
-                let _ = rimz::store::hibernate::withdraw(&paths, &request.kind, &request.agent_id);
                 rimz::harness::hibernate::clear_pane_closing(&paths, &own_pane);
                 drop(control_sock);
                 settle_closed_unloaded_hold(&request, &own_pane, globals);
@@ -3126,6 +3188,7 @@ fn settle_closed_unloaded_hold(
     if !deliberate {
         return;
     }
+    let _ = rimz::store::hibernate::withdraw(store.paths(), &request.kind, &request.agent_id);
     let identity = rimz::harness::launch::ExecIdentity {
         launch_id: request.launch_id.as_ref().map(ToString::to_string),
         name: request.name.clone(),
@@ -3135,29 +3198,23 @@ fn settle_closed_unloaded_hold(
         },
         ..rimz::harness::launch::ExecIdentity::default()
     };
-    append_agent_lifecycle_trace(
+    finish_session_end(
         &invocation,
-        &identity,
-        request.kind.clone(),
-        request.agent_id.clone(),
-        rimz::agents::LifecycleSignal::Ended,
-        AGENT_ENDED_EVENT,
-        "unloaded hold close end stamp",
+        globals,
+        SessionEndTail {
+            identity: &identity,
+            stamp_target: Some((
+                &request.kind,
+                &request.agent_id,
+                "unloaded hold close end stamp",
+            )),
+            settle_target: Some((&request.kind, &request.agent_id, request.name.as_deref())),
+            worktree: request.entered_worktree.as_deref(),
+            keep_dirty: false,
+            force_remove: true,
+        },
+        || {},
     );
-    settle_ended_agent(
-        &invocation,
-        &request.kind,
-        &request.agent_id,
-        request.name.as_deref(),
-    );
-    if let Some(path) = request.entered_worktree.as_deref()
-        && let Err(err) = cleanup_worktree_via_ondisk(path, globals, false, true)
-    {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "rimz: worktree cleanup did not complete: {err}"
-        );
-    }
 }
 
 #[cfg(unix)]

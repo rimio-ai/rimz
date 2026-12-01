@@ -25,6 +25,7 @@ pub use wake::{
     ReconcileReport, RefaultHelperRequest, Thawed, Woken, reconcile, reconcile_at,
     sample_wake_refault, thaw_pane, thaw_pane_at, wake_pane, wake_pane_at, wake_request,
 };
+pub(super) use wake::{reconcile_keeping_unloaded_at, withdraw_dead_unloaded_at};
 pub(crate) use wake::{thaw_pane_in, wake_swap_pane};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1006,6 +1007,55 @@ pub fn stamp_unload_wake_resumed(
 /// Remove any wake-in-progress marker for `pane`.
 pub fn clear_unload_wake_pending(runtime: &crate::RuntimePaths, pane: &PaneId) {
     let _ = std::fs::remove_file(unload_wake_pending_path(runtime, pane));
+}
+
+/// Remove every wake-in-progress marker belonging to `(kind, agent_id)`, regardless of pane id
+/// or stamp (used on rebirth when the prior incarnation's pane is gone).
+pub(super) fn clear_unload_wake_pending_for_session(
+    runtime: &crate::RuntimePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+) {
+    let dir = unload_wake_pending_dir(runtime);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(pending) = serde_json::from_slice::<UnloadWakePending>(&bytes) else {
+            continue;
+        };
+        if pending.kind == *kind && pending.agent_id == *agent_id {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Remove wake-in-progress markers whose wrapper process is no longer alive (used on rebirth
+/// boundaries to sweep stale markers left by a crash mid-wake).
+pub(super) fn clear_dead_unload_wake_pending(runtime: &crate::RuntimePaths) {
+    let dir = unload_wake_pending_dir(runtime);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(pending) = serde_json::from_slice::<UnloadWakePending>(&bytes) else {
+            continue;
+        };
+        let live = pending
+            .wrapper_pid
+            .is_some_and(|pid| crate::proc::process_is_live(pid, pending.wrapper_start.as_deref()));
+        if !live {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// Clear any stamped wake-in-progress marker for `(kind, agent_id)` once a lifecycle event at `at`

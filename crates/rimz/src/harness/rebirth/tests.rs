@@ -3547,3 +3547,406 @@ fn team_machine() -> MachineConfig {
     );
     machine
 }
+
+fn decode_hold_unloaded_argv(
+    argv: &[String],
+) -> Option<crate::harness::launch::HoldUnloadedRequest> {
+    let path = argv
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--hold-unloaded").then_some(pair[1].as_str()))?;
+    let bytes = std::fs::read(path).expect("read hold unloaded request");
+    Some(serde_json::from_slice(&bytes).expect("decode hold unloaded request"))
+}
+
+fn unloaded_hibernate_entry(
+    kind: &str,
+    id: &str,
+    pane: &str,
+    frozen_at: Timestamp,
+    unloaded_at: Timestamp,
+    reclaimed_bytes: u64,
+    wake_error: Option<&str>,
+) -> crate::store::hibernate::Entry {
+    crate::store::hibernate::Entry {
+        kind: AgentKind::new_unchecked(kind),
+        agent_id: AgentSessionId::from(id),
+        pane_id: pane.parse().unwrap(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at,
+        reclaimed_bytes,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: wake_error.map(str::to_owned),
+        stage: crate::store::hibernate::Stage::Unloaded,
+        unloaded_at: Some(unloaded_at),
+        wrapper_pid: Some(999_999_999),
+        wrapper_start: Some("1".to_owned()),
+    }
+}
+
+#[test]
+fn rebirth_recovers_unloaded_flat_root_into_hold_and_clears_old_wake_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let unloaded_wt = root.path().join("wt-unloaded");
+    let active_wt = root.path().join("wt-active");
+    let swap_wt = root.path().join("wt-swap");
+    let fixture = Fixture::new(&[
+        ("unloaded-root", &unloaded_wt, true),
+        ("active-root", &active_wt, true),
+        ("swap-root", &swap_wt, true),
+    ]);
+    for id in ["unloaded-root", "active-root", "swap-root"] {
+        fixture.conversation(id);
+    }
+
+    let frozen_at = Timestamp::from_second(1_700_000_000).unwrap();
+    let unloaded_at = Timestamp::from_second(1_700_000_600).unwrap();
+    let unloaded_entry = unloaded_hibernate_entry(
+        "claude",
+        "unloaded-root",
+        "tmux:%unloaded-root",
+        frozen_at,
+        unloaded_at,
+        65_536,
+        Some("prior login expired"),
+    );
+    crate::store::hibernate::record(&fixture.paths, unloaded_entry.clone()).unwrap();
+    let old_pane: PaneId = "tmux:%unloaded-root".parse().unwrap();
+    crate::harness::hibernate::record_unload_wake_pending(
+        &fixture.runtime,
+        &old_pane,
+        &AgentKind::new_unchecked("claude"),
+        &AgentSessionId::from("unloaded-root"),
+        Some(999_999_999),
+        Some("1".to_owned()),
+    );
+    #[cfg(unix)]
+    let uid = nix::unistd::Uid::current().as_raw();
+    #[cfg(not(unix))]
+    let uid = 0u32;
+    let swap_scope = PathBuf::from(format!(
+        "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}swap-test.scope",
+        crate::proc::cgroup::scope_prefix(&fixture.paths.workspace_id)
+    ));
+    let swap_entry = crate::store::hibernate::Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: AgentSessionId::from("swap-root"),
+        pane_id: "tmux:%swap-root".parse().unwrap(),
+        scope: swap_scope,
+        provider_pid: 999_999_998,
+        frozen_at,
+        reclaimed_bytes: 16_384,
+        anon_at_freeze: 32_768,
+        step: 1,
+        wake_error: None,
+        stage: crate::store::hibernate::Stage::Swap,
+        unloaded_at: None,
+        wrapper_pid: None,
+        wrapper_start: None,
+    };
+    crate::store::hibernate::record(&fixture.paths, swap_entry).unwrap();
+
+    let plan = fixture.inspect(false);
+    assert_eq!(plan.preview().pane_count(), 3);
+    park_roster(&fixture.paths).unwrap();
+    let seeded = plan.settle(RebirthDisposition::RecoverKeep, "rimz-reborn");
+    assert_eq!(seeded.tabs().len(), 3);
+
+    let tab_for = |cwd: &Path| {
+        seeded
+            .tabs()
+            .iter()
+            .find(|tab| tab.cwd == cwd)
+            .expect("tab for cwd")
+    };
+    let unloaded_argv = &tab_for(&unloaded_wt).layout.columns[0].panes[0].argv;
+    let hold_req = decode_hold_unloaded_argv(unloaded_argv)
+        .expect("unloaded root must relaunch with --hold-unloaded argv, not a provider Resume");
+    assert!(hold_req.attach_on_start);
+    assert!(hold_req.close_pane_on_exit);
+    assert_eq!(hold_req.kind, AgentKind::new_unchecked("claude"));
+    assert_eq!(hold_req.agent_id, AgentSessionId::from("unloaded-root"));
+    assert_eq!(hold_req.session_name, "rimz-reborn");
+    assert_eq!(hold_req.workspace_id, fixture.paths.workspace_id);
+    assert_eq!(hold_req.project_root, fixture.project);
+    assert_eq!(hold_req.frozen_at, Some(frozen_at));
+    assert_eq!(hold_req.unloaded_at, Some(unloaded_at));
+    assert_eq!(hold_req.reclaimed_bytes, 65_536);
+    assert_eq!(hold_req.wake_error.as_deref(), Some("prior login expired"));
+
+    for (label, wt) in [("active", &active_wt), ("swap", &swap_wt)] {
+        let argv = &tab_for(wt).layout.columns[0].panes[0].argv;
+        assert!(
+            decode_hold_unloaded_argv(argv).is_none(),
+            "{label} root must recover as a provider Resume, not --hold-unloaded"
+        );
+        assert!(
+            argv.iter().any(|arg| arg == "--request-file"),
+            "{label} root must carry a normal exec request"
+        );
+    }
+
+    assert!(
+        crate::harness::hibernate::read_unload_wake_pending(&fixture.runtime, &old_pane).is_none(),
+        "rebirth must clear any stale UnloadWakePending marker for the old pane"
+    );
+    let entries = crate::store::hibernate::read(&fixture.paths);
+    assert_eq!(
+        entries,
+        [unloaded_entry],
+        "rebirth settlement must keep the recovered unloaded entry shielded while withdrawing dead swap entries"
+    );
+
+    // Wrapper attach while seeded waits for confirmation, then confirmation clears pending.
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+    store
+        .attach_agent_pane(
+            &AgentKind::new_unchecked("claude"),
+            &AgentSessionId::from("unloaded-root"),
+            None,
+            &crate::ids::LoginName::default(),
+            "rimz-reborn",
+            &"tmux:%99".parse().unwrap(),
+            crate::pane::RuntimeOwner::new(
+                crate::pane::RuntimeOwnerKind::Agent,
+                "unloaded-root",
+                std::process::id(),
+                None,
+            ),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(
+        pending(&fixture).contains(&key("unloaded-root")),
+        "seeded unloaded attachment must wait for tab confirmation"
+    );
+    seeded.confirm(|_, _| Ok::<_, &str>(()));
+    assert!(pending(&fixture).is_empty());
+}
+
+#[test]
+fn rebirth_recovers_unloaded_team_seat_into_hold_in_team_layout() {
+    let root = tempfile::tempdir().unwrap();
+    let wt = root.path().join("team-wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    let fixture = Fixture::new(&[]);
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+
+    for (kind, id, role, profile) in [
+        ("claude", "plan-1", "planner", "claude-plan"),
+        ("codex", "code-1", "coder", "codex-code"),
+    ] {
+        let transcript = fixture.project.join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let mut obs = AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(id)),
+            LifecycleSignal::Registered,
+        );
+        obs.agent_name = Some(id.to_owned());
+        obs.launch.team = Some("forge".to_owned());
+        obs.launch.role = Some(role.to_owned());
+        obs.launch.profile = Some(profile.to_owned());
+        obs.worktree_path = Some(wt.display().to_string());
+        obs.transcript_path = Some(transcript.display().to_string());
+        obs.pane_id = Some(PaneId::from_parts(MuxName::Tmux, format!("%{id}")));
+        store
+            .append_event(&crate::EventEnvelope::agent_lifecycle(
+                fixture.paths.workspace_id.clone(),
+                "rimz-test",
+                kind,
+                "SessionStart",
+                &obs,
+            ))
+            .unwrap();
+    }
+    live_roster::publish(
+        &fixture.paths.live_roster,
+        BTreeSet::from([
+            (AgentKind::new_unchecked("claude"), "plan-1".into()),
+            (AgentKind::new_unchecked("codex"), "code-1".into()),
+        ]),
+    )
+    .unwrap();
+
+    let frozen_at = Timestamp::from_second(1_700_001_000).unwrap();
+    let unloaded_at = Timestamp::from_second(1_700_001_500).unwrap();
+    let coder_entry = unloaded_hibernate_entry(
+        "codex",
+        "code-1",
+        "tmux:%code-1",
+        frozen_at,
+        unloaded_at,
+        4096,
+        None,
+    );
+    crate::store::hibernate::record(&fixture.paths, coder_entry.clone()).unwrap();
+    let old_coder_pane: PaneId = "tmux:%code-1".parse().unwrap();
+    crate::harness::hibernate::record_unload_wake_pending(
+        &fixture.runtime,
+        &old_coder_pane,
+        &AgentKind::new_unchecked("codex"),
+        &AgentSessionId::from("code-1"),
+        Some(999_999_999),
+        Some("1".to_owned()),
+    );
+
+    let plan = fixture.inspect_with(&team_machine(), false);
+    assert_eq!(plan.preview().pane_count(), 2);
+    let resumed = materialize(plan, RebirthDisposition::RecoverKeep, "rimz-team-reborn");
+    assert_eq!(resumed.tabs.len(), 1);
+    let columns = &resumed.tabs[0].layout.columns;
+    assert_eq!(
+        columns.len(),
+        2,
+        "forge team layout has planner,coder columns"
+    );
+
+    let planner_argv = &columns[0].panes[0].argv;
+    assert!(
+        decode_hold_unloaded_argv(planner_argv).is_none(),
+        "active planner seat must recover as provider Resume"
+    );
+    let coder_argv = &columns[1].panes[0].argv;
+    let hold_req = decode_hold_unloaded_argv(coder_argv)
+        .expect("unloaded coder team seat must recover into --hold-unloaded");
+    assert!(hold_req.attach_on_start);
+    assert_eq!(hold_req.kind, AgentKind::new_unchecked("codex"));
+    assert_eq!(hold_req.agent_id, AgentSessionId::from("code-1"));
+    assert_eq!(hold_req.session_name, "rimz-team-reborn");
+    assert_eq!(hold_req.reclaimed_bytes, 4096);
+    assert!(
+        crate::harness::hibernate::read_unload_wake_pending(&fixture.runtime, &old_coder_pane)
+            .is_none(),
+        "old team seat UnloadWakePending marker must be cleared"
+    );
+    assert_eq!(crate::store::hibernate::read(&fixture.paths), [coder_entry]);
+}
+
+#[test]
+fn rebirth_withdraws_unloaded_entries_not_recovered_or_unconfirmed() {
+    let frozen_at = Timestamp::from_second(1_700_002_000).unwrap();
+    let unloaded_at = Timestamp::from_second(1_700_002_300).unwrap();
+
+    // 1. Decline and Defer withdraw every dead-wrapper unloaded entry.
+    for disposition in [RebirthDisposition::Decline, RebirthDisposition::Defer] {
+        let root = tempfile::tempdir().unwrap();
+        let wt = root.path().join("wt");
+        let fixture = Fixture::new(&[("u1", &wt, true)]);
+        fixture.conversation("u1");
+        crate::store::hibernate::record(
+            &fixture.paths,
+            unloaded_hibernate_entry(
+                "claude",
+                "u1",
+                "tmux:%u1",
+                frozen_at,
+                unloaded_at,
+                1024,
+                None,
+            ),
+        )
+        .unwrap();
+        let plan = fixture.inspect(false);
+        materialize(plan, disposition, "rimz-test");
+        assert!(
+            crate::store::hibernate::read(&fixture.paths).is_empty(),
+            "{disposition:?} must withdraw unrecovered dead-wrapper unloaded entries"
+        );
+    }
+
+    // 2. RecoverKeep keeps only recovered unloaded entries and withdraws skipped/orphan ones.
+    let root = tempfile::tempdir().unwrap();
+    let keep_wt = root.path().join("keep");
+    let gone_wt = root.path().join("gone");
+    let fixture = Fixture::new(&[("keep-me", &keep_wt, true), ("gone-wt", &gone_wt, false)]);
+    fixture.conversation("keep-me");
+    let keep_entry = unloaded_hibernate_entry(
+        "claude",
+        "keep-me",
+        "tmux:%keep-me",
+        frozen_at,
+        unloaded_at,
+        2048,
+        None,
+    );
+    let gone_entry = unloaded_hibernate_entry(
+        "claude",
+        "gone-wt",
+        "tmux:%gone-wt",
+        frozen_at,
+        unloaded_at,
+        1024,
+        None,
+    );
+    let orphan_entry = unloaded_hibernate_entry(
+        "claude",
+        "orphan",
+        "tmux:%orphan",
+        frozen_at,
+        unloaded_at,
+        512,
+        None,
+    );
+    for entry in [&keep_entry, &gone_entry, &orphan_entry] {
+        crate::store::hibernate::record(&fixture.paths, entry.clone()).unwrap();
+    }
+    let plan = fixture.inspect(false);
+    materialize(plan, RebirthDisposition::RecoverKeep, "rimz-test");
+    assert_eq!(
+        crate::store::hibernate::read(&fixture.paths),
+        [keep_entry],
+        "unrecovered worktree-gone and orphan unloaded entries must be withdrawn"
+    );
+
+    // 3. Unconfirmed tab withdraws its dead-wrapper unloaded entry on confirm.
+    let root = tempfile::tempdir().unwrap();
+    let wt_a = root.path().join("a");
+    let wt_b = root.path().join("b");
+    let fixture = Fixture::new(&[("unloaded-a", &wt_a, true), ("unloaded-b", &wt_b, true)]);
+    fixture.conversation("unloaded-a");
+    fixture.conversation("unloaded-b");
+    let entry_a = unloaded_hibernate_entry(
+        "claude",
+        "unloaded-a",
+        "tmux:%unloaded-a",
+        frozen_at,
+        unloaded_at,
+        100,
+        None,
+    );
+    let entry_b = unloaded_hibernate_entry(
+        "claude",
+        "unloaded-b",
+        "tmux:%unloaded-b",
+        frozen_at,
+        unloaded_at,
+        200,
+        None,
+    );
+    crate::store::hibernate::record(&fixture.paths, entry_a.clone()).unwrap();
+    crate::store::hibernate::record(&fixture.paths, entry_b.clone()).unwrap();
+    let plan = fixture.inspect(false);
+    park_roster(&fixture.paths).unwrap();
+    let seeded = plan.settle(RebirthDisposition::RecoverKeep, "rimz-test");
+    assert_eq!(seeded.tabs().len(), 2);
+    let confirmed_entry = if seeded.tabs()[0].cwd == wt_a {
+        entry_a
+    } else {
+        entry_b
+    };
+    seeded.confirm(|index, _| {
+        if index == 0 {
+            Ok(())
+        } else {
+            Err("tab failed to open")
+        }
+    });
+    assert_eq!(
+        crate::store::hibernate::read(&fixture.paths),
+        [confirmed_entry],
+        "unconfirmed tab's dead-wrapper unloaded entry must be withdrawn on confirm"
+    );
+}

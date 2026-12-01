@@ -906,6 +906,8 @@ enum ResumeTabIdentity {
 pub(super) struct PlannedResumeTab {
     identity: ResumeTabIdentity,
     tab: ResumeTab,
+    /// Session identity of each pane in `tab.layout.columns[0].panes`, in pane order.
+    pane_keys: Vec<(AgentKind, AgentSessionId)>,
     freshest: Timestamp,
     resumed: BTreeSet<(AgentKind, AgentSessionId)>,
 }
@@ -1130,7 +1132,32 @@ impl RecoveryPlan {
         };
         for entry in self.entries {
             match entry {
-                RecoveryEntry::Flat(planned) => {
+                RecoveryEntry::Flat(mut planned) => {
+                    if let Some(hold) = materializer.hold_unloaded()
+                        && let Some(column) = planned.tab.layout.columns.first_mut()
+                    {
+                        let panes = std::mem::take(&mut column.panes);
+                        for (mut pane, key) in panes.into_iter().zip(planned.pane_keys) {
+                            match hold(&key, &planned.tab.cwd) {
+                                Some(Ok(argv)) => {
+                                    pane.argv = argv;
+                                    column.panes.push(pane);
+                                }
+                                Some(Err(err)) => {
+                                    planned.resumed.remove(&key);
+                                    resume.resumed.remove(&key);
+                                    resume.warnings.push(format!(
+                                        "could not prepare unloaded hold for {} {}: {err:#}",
+                                        key.0, key.1
+                                    ));
+                                }
+                                None => column.panes.push(pane),
+                            }
+                        }
+                        if planned.tab.pane_count() == 0 {
+                            continue;
+                        }
+                    }
                     tab_agents.push(RecoveryTabAgents {
                         resumed: planned.resumed,
                         refilled: BTreeSet::new(),
@@ -1141,7 +1168,13 @@ impl RecoveryPlan {
                     let Some(store) = materializer.store() else {
                         continue;
                     };
-                    match materialize_team_restore_tab(store, session_name, &self.teams, &planned) {
+                    match materialize_team_restore_tab(
+                        store,
+                        session_name,
+                        &self.teams,
+                        &planned,
+                        materializer.hold_unloaded(),
+                    ) {
                         Ok((tab, batch)) => {
                             tab_agents.push(RecoveryTabAgents {
                                 refilled: planned.cohort.refilled.clone(),
@@ -1183,11 +1216,15 @@ impl RecoveryPlan {
     }
 }
 
+type HoldUnloadedHook<'a> =
+    &'a dyn Fn(&(AgentKind, AgentSessionId), &Path) -> Option<anyhow::Result<Vec<String>>>;
+
 pub(super) enum RecoveryMaterializer<'a> {
     Strict(&'a Store),
     BestEffort {
         store: Option<&'a Store>,
         workspace_id: &'a crate::ids::WorkspaceId,
+        hold_unloaded: Option<HoldUnloadedHook<'a>>,
     },
 }
 
@@ -1196,6 +1233,13 @@ impl<'a> RecoveryMaterializer<'a> {
         match self {
             Self::Strict(store) => Some(store),
             Self::BestEffort { store, .. } => *store,
+        }
+    }
+
+    fn hold_unloaded(&self) -> Option<HoldUnloadedHook<'a>> {
+        match self {
+            Self::Strict(_) => None,
+            Self::BestEffort { hold_unloaded, .. } => *hold_unloaded,
         }
     }
 }
@@ -1707,7 +1751,10 @@ fn current_lane_candidates(agents: &[AgentState], lane: &ResolvedLane) -> Vec<Ag
     candidates
 }
 
-/// No resume path plans a row with a parent; the parent relaunches what it still needs.
+/// Root-recovery planner predicate: excludes RimZ-launched children and
+/// provider-native subagents from rebirth, cohort, lane, and recorded root
+/// resume. Ended RimZ-launched children reopen only through explicit child
+/// resume or a live parent message (`launcher::child_resume`).
 fn root_session(agent: &AgentState) -> bool {
     agent.parent_agent_id.is_none()
         && !agent.agent_id.is_empty()
@@ -2112,6 +2159,7 @@ fn materialize_team_restore_tab(
     session_name: &str,
     teams: &TeamsConfig,
     planned: &PlannedTeamTab,
+    hold_unloaded: Option<HoldUnloadedHook<'_>>,
 ) -> anyhow::Result<(ResumeTab, Option<crate::store::writer::AgentLaunchBatch>)> {
     use anyhow::Context;
 
@@ -2169,7 +2217,7 @@ fn materialize_team_restore_tab(
     let identities = batch
         .as_ref()
         .map_or(&[] as &[_], |batch| batch.identities());
-    let layout = compile_layout_panes(
+    let mut layout = compile_layout_panes(
         &planned.layout,
         LayoutPaneParams {
             pick_session: false,
@@ -2201,6 +2249,31 @@ fn materialize_team_restore_tab(
             let _ = store.fail_agent_launch_batch(batch);
         }
     })?;
+    if let Some(hold) = hold_unloaded {
+        let mut agent_index = 0usize;
+        for (spec_col, out_col) in planned.layout.columns.iter().zip(&mut layout.columns) {
+            for (cell, pane) in spec_col.rows.iter().zip(&mut out_col.panes) {
+                if !matches!(cell, crate::harness::spec::Cell::Agent(_)) {
+                    continue;
+                }
+                if let Some(CohortSeed::Resume(agent)) = planned.cohort.seeds.get(agent_index) {
+                    let key = (agent.kind.clone(), agent.agent_id.clone());
+                    if let Some(result) = hold(&key, &planned.cwd) {
+                        match result {
+                            Ok(argv) => pane.argv = argv,
+                            Err(err) => {
+                                if let Some(batch) = &batch {
+                                    let _ = store.fail_agent_launch_batch(batch);
+                                }
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
+                agent_index = agent_index.saturating_add(1);
+            }
+        }
+    }
     Ok((
         ResumeTab {
             label: planned.label.clone(),
@@ -2998,6 +3071,7 @@ fn plan_resume_candidates_detailed(
                     argv: command,
                     name: Some(pane_name),
                 });
+                tab.pane_keys.push(resumed_key.clone());
                 tab.resumed.insert(resumed_key.clone());
                 plan.resumed.insert(resumed_key);
             }
@@ -3026,6 +3100,7 @@ fn plan_resume_candidates_detailed(
                         focused_pane: 0,
                     },
                 },
+                pane_keys: vec![resumed_key.clone()],
                 freshest: candidate.last_activity,
                 resumed,
             });

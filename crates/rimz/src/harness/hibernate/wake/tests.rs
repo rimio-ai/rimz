@@ -955,6 +955,98 @@ fn wake_pane_on_unloaded_records_pending_marker_and_second_wake_keeps_resuming()
 }
 
 #[test]
+fn reconcile_keeping_unloaded_shields_only_listed_dead_unloaded_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+
+    let live_unloaded = Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "live-unloaded".into(),
+        pane_id: "tmux:%20".parse().unwrap(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 0,
+        stage: crate::store::hibernate::Stage::Unloaded,
+        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let shielded_dead = Entry {
+        agent_id: "shielded-dead".into(),
+        pane_id: "tmux:%21".parse().unwrap(),
+        wrapper_pid: Some(999_999_999),
+        wrapper_start: Some("1".to_owned()),
+        ..live_unloaded.clone()
+    };
+    let unshielded_dead = Entry {
+        agent_id: "unshielded-dead".into(),
+        pane_id: "tmux:%22".parse().unwrap(),
+        ..shielded_dead.clone()
+    };
+    let stranded_unloading = Entry {
+        agent_id: "stranded-unloading".into(),
+        pane_id: "tmux:%23".parse().unwrap(),
+        stage: crate::store::hibernate::Stage::Unloading,
+        unloaded_at: None,
+        ..shielded_dead.clone()
+    };
+    let uid = nix::unistd::Uid::current().as_raw();
+    let swap_scope = dir.path().join(format!(
+        "user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}swap-1.scope",
+        crate::proc::cgroup::scope_prefix(&id)
+    ));
+    let dead_swap = Entry {
+        agent_id: "dead-swap".into(),
+        pane_id: "tmux:%24".parse().unwrap(),
+        scope: swap_scope,
+        provider_pid: 999_999_998,
+        stage: crate::store::hibernate::Stage::Swap,
+        unloaded_at: None,
+        wrapper_pid: None,
+        wrapper_start: None,
+        ..live_unloaded.clone()
+    };
+    for entry in [
+        &live_unloaded,
+        &shielded_dead,
+        &unshielded_dead,
+        &stranded_unloading,
+        &dead_swap,
+    ] {
+        hibernate::record(&paths, entry.clone()).unwrap();
+    }
+
+    let keep = std::collections::BTreeSet::from([
+        (shielded_dead.kind.clone(), shielded_dead.agent_id.clone()),
+        (
+            stranded_unloading.kind.clone(),
+            stranded_unloading.agent_id.clone(),
+        ),
+        (dead_swap.kind.clone(), dead_swap.agent_id.clone()),
+    ]);
+    let report = reconcile_in_keeping(&paths, &id, dir.path(), &keep).unwrap();
+    assert_eq!(
+        report.withdrawn, 3,
+        "unshielded dead unloaded, stranded unloading, and dead swap must all be withdrawn"
+    );
+    let remaining = hibernate::read(&paths);
+    assert!(
+        remaining.contains(&live_unloaded),
+        "live unloaded wrapper must remain"
+    );
+    assert!(
+        remaining.contains(&shielded_dead),
+        "shielded dead unloaded entry must remain for rebirth"
+    );
+    assert_eq!(remaining.len(), 2);
+}
+
+#[test]
 fn wake_swap_pane_grants_wake_grace_against_immediate_refreeze() {
     let (dir, paths, _, swap_entry) = fixture();
     let runtime =
