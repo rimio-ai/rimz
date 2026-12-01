@@ -947,6 +947,9 @@ fn a_booked_agent_and_team_launch_with_no_report_flag_reports_to_its_booker() {
                 "subagent-digest failed: {}",
                 String::from_utf8_lossy(&digested.stderr)
             );
+            // The `Stop` hook's detached digest helper may have claimed the report first.
+            #[cfg(target_os = "linux")]
+            crate::common::wait::wait_for_digest_helpers_to_exit(&env);
             let reports: Vec<_> = env
                 .store()
                 .list_messages()
