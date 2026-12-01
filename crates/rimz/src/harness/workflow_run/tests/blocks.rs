@@ -972,9 +972,9 @@ fn a_workflow_folder_with_a_helper_is_sealed_and_runs_and_missing_helper_refuses
     let err = create(&h.state, &h.room, h.input(Origin::Path(broken)))
         .unwrap_err()
         .to_string();
-    assert!(
-        err.contains("workflow.js") && err.contains("./missing.js"),
-        "expected missing helper refusal at start: {err}"
+    assert_eq!(
+        err,
+        "the workflow's script does not load: cannot import './missing.js': file does not exist"
     );
 }
 

@@ -2571,13 +2571,13 @@ fn static_import_resolution_and_refusals() {
         .unwrap_err()
     };
 
-    // Non-relative specifier.
+    // Non-relative specifier: entry file omits its own name so callers print it once.
     let bare = refuse_in(
         &format!("{META}import x from 'lodash'\nexport default () => x\n"),
         Some(dir.path()),
     );
     assert!(
-        bare.contains("workflow.js") && bare.contains("lodash"),
+        !bare.contains("workflow.js") && bare.starts_with("cannot import 'lodash':"),
         "bare specifier refusal: {bare}"
     );
 
@@ -2587,7 +2587,7 @@ fn static_import_resolution_and_refusals() {
         Some(dir.path()),
     );
     assert!(
-        leaves.contains("workflow.js") && leaves.contains("../secret.js"),
+        !leaves.contains("workflow.js") && leaves.starts_with("cannot import '../secret.js':"),
         "leaving folder refusal: {leaves}"
     );
 
@@ -2599,7 +2599,7 @@ fn static_import_resolution_and_refusals() {
             Some(dir.path()),
         );
         assert!(
-            link.contains("workflow.js") && link.contains("./escape.js"),
+            !link.contains("workflow.js") && link.starts_with("cannot import './escape.js':"),
             "symlink escape refusal: {link}"
         );
     }
@@ -2615,7 +2615,7 @@ fn static_import_resolution_and_refusals() {
         Some(dir.path()),
     );
     assert!(
-        missing.contains("lib/bad.js") && missing.contains("./missing.js"),
+        missing.starts_with("lib/bad.js: cannot import './missing.js':"),
         "missing file refusal: {missing}"
     );
 
@@ -2625,10 +2625,40 @@ fn static_import_resolution_and_refusals() {
         None,
     );
     assert!(
-        no_dir.contains("workflow.js")
-            && no_dir.contains("./common.js")
+        !no_dir.contains("workflow.js")
+            && no_dir.starts_with("cannot import './common.js':")
             && no_dir.contains("one file has no directory"),
         "single-file import refusal: {no_dir}"
+    );
+
+    // A called workflow whose entry file fails an import still names that file once.
+    let child_dir = dir.path().to_path_buf();
+    let child_reader: Rc<Reader> = Rc::new(move |_: &Calling<'_>| {
+        Ok(Called {
+            name: "child.js".to_owned(),
+            text: format!(
+                "{META}import {{ nope }} from './missing.js'\nexport default () => nope\n"
+            ),
+            dir: Some(child_dir.clone()),
+        })
+    });
+    let caller_text = format!(
+        "{META}export default async function () {{ await workflow({{ source: 'name', value: 'child' }}) }}\n"
+    );
+    let called = replay(&Pass {
+        reader: Some(child_reader),
+        ..pass(&caller_text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    let End::Failed(failure) = called.end else {
+        panic!(
+            "expected called workflow import failure, got {:?}",
+            called.end
+        );
+    };
+    assert_eq!(
+        failure.reason,
+        "child.js: cannot import './missing.js': file does not exist"
     );
 
     // Dynamic import() rejects when it runs.
