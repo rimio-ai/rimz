@@ -122,6 +122,7 @@ fn room_card_uses_live_roles_and_snapshot_owner() {
     let record = RoomRecord {
         mux: "tmux".into(),
         session: "private".into(),
+        workspace_id: "ws_000000000000000000000000".into(),
         repo: "/room".into(),
         worktree: "/room-worktrees/probe".into(),
         stub_dir: "/bin".into(),
@@ -203,6 +204,7 @@ esac
     let record = RoomRecord {
         mux: "tmux".into(),
         session: "private".into(),
+        workspace_id: "ws_000000000000000000000000".into(),
         repo: cwd.clone(),
         worktree: cwd.clone(),
         stub_dir: cwd.clone(),
