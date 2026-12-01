@@ -1106,52 +1106,154 @@ fn recent_agent_transcript(
 pub(super) fn focus_agent(reference: String, globals: &GlobalFlags) -> Result<()> {
     let ctx = Ctx::open(globals)?;
     let snapshot = ctx.cached_snapshot()?;
-    let agent = crate::cli::resolve_agent_one(
+    let current_channel = ctx.address_context();
+    let (agent, from_live, straggler_read) = match crate::cli::resolve_agent_one(
         &ctx.store,
         &snapshot,
         &reference,
         None,
-        &ctx.address_context(),
-    )?;
-    focus_resolved(&ctx, agent)?;
-    writeln!(
-        render::out(),
-        "focused {}",
+        &current_channel,
+    ) {
+        Ok(agent) => (agent.clone(), true, None),
+        Err(err) if crate::cli::resolution_missed(&err) => {
+            match super::stop::resolve_straggler_one(
+                &ctx,
+                globals,
+                &reference,
+                &current_channel,
+                None,
+            )? {
+                Some(found) => (found.agent, false, found.read),
+                None => return Err(err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
+    focus_resolved_with_read(&ctx, &agent, straggler_read)?;
+    let label = if from_live {
         rimz::address::handle_with_name(
-            &rimz::address::paste_address(agent, &snapshot, &ctx.address_context()),
+            &rimz::address::paste_address(&agent, &snapshot, &current_channel),
             agent.name.as_deref(),
         )
+    } else {
+        let mut peers = rimz::address::addressable_agents(&snapshot);
+        peers.push(&agent);
+        rimz::address::named_handle(&agent, &peers, true)
+    };
+    writeln!(render::out(), "focused {label}")?;
+    Ok(())
+}
+
+/// Focus the pane the hosting lookup finds `agent` in, woken and read again first; falls back to
+/// containment-only straggler lookup for an ended-but-live straggler; refuses and focuses nothing
+/// when the agent has no pane or moved during the wake.
+pub(in crate::cli) fn focus_resolved(ctx: &Ctx, agent: &AgentState) -> Result<()> {
+    focus_resolved_with_read(ctx, agent, None)
+}
+
+fn focus_resolved_with_read(
+    ctx: &Ctx,
+    agent: &AgentState,
+    read: Option<rimz::sidebar::produce::hosting::HostingRead>,
+) -> Result<()> {
+    let pane = if read.is_none() {
+        let mut notices = Vec::new();
+        let found = rimz::launcher::agent_pane::find(
+            &ctx.workspace,
+            &ctx.store,
+            ctx.mux(),
+            &agent.kind,
+            agent.launch_key(),
+            &mut notices,
+        );
+        render::room::print_notices(notices)?;
+        match found {
+            Ok(pane) => Some(pane),
+            Err(rimz::launcher::agent_pane::FindErr::Nowhere) if agent.ended_at.is_some() => None,
+            Err(rimz::launcher::agent_pane::FindErr::Nowhere) => {
+                bail!("agent {} has no bound pane", agent_name(agent))
+            }
+            Err(err) => bail!("agent {}: {err}; nothing was focused", agent_name(agent)),
+        }
+    } else {
+        None
+    };
+    let (pane_id, session_name) = match pane {
+        Some(pane) => (pane.pane_id, pane.session_name),
+        None => find_straggler_pane(ctx, agent, read)?,
+    };
+    rimz::mux::focus_anchor::execute_action(
+        rimz::mux::backend_for(pane_id.mux()).as_ref(),
+        ctx.runtime(),
+        &session_name,
+        pane_id,
     )?;
     Ok(())
 }
 
-/// Focus the pane the hosting lookup finds `agent` in, woken and read again first; refuses
-/// and focuses nothing when the agent has no pane or moved during the wake.
-pub(in crate::cli) fn focus_resolved(ctx: &Ctx, agent: &AgentState) -> Result<()> {
-    let mut notices = Vec::new();
-    let found = rimz::launcher::agent_pane::find(
-        &ctx.workspace,
-        &ctx.store,
-        ctx.mux(),
-        &agent.kind,
-        agent.launch_key(),
-        &mut notices,
-    );
-    render::room::print_notices(notices)?;
-    let pane = match found {
-        Ok(pane) => pane,
-        Err(rimz::launcher::agent_pane::FindErr::Nowhere) => {
-            bail!("agent {} has no bound pane", agent_name(agent))
-        }
-        Err(err) => bail!("agent {}: {err}; nothing was focused", agent_name(agent)),
+fn find_straggler_pane(
+    ctx: &Ctx,
+    agent: &AgentState,
+    read: Option<rimz::sidebar::produce::hosting::HostingRead>,
+) -> Result<(rimz::ids::PaneId, String)> {
+    find_straggler_pane_in(&ctx.workspace, &ctx.store, ctx.mux(), agent, read)?
+        .ok_or_else(|| anyhow::anyhow!("agent {} has no bound pane", agent_name(agent)))
+}
+
+/// Locate a live straggler's pane by strict same-namespace containment, wake it, and re-read
+/// unconditionally so a pane that moved during wake is never focused. Returns `Ok(None)` when
+/// no listed pane contains the straggler.
+pub(super) fn find_straggler_pane_in(
+    workspace: &rimz::ResolvedWorkspace,
+    store: &rimz::Store,
+    mux: Option<rimz::ids::MuxName>,
+    agent: &AgentState,
+    read: Option<rimz::sidebar::produce::hosting::HostingRead>,
+) -> Result<Option<(rimz::ids::PaneId, String)>> {
+    use rimz::sidebar::produce::hosting::{Hosting, read_hosting};
+
+    let read = match read {
+        Some(read) => Ok(read),
+        None => read_hosting(workspace, store, mux),
     };
-    rimz::mux::focus_anchor::execute_action(
-        rimz::mux::backend_for(pane.pane_id.mux()).as_ref(),
-        ctx.runtime(),
-        &pane.session_name,
-        pane.pane_id,
-    )?;
-    Ok(())
+    let mut read = match read {
+        Ok(read) => read,
+        Err(mut err) => {
+            render::room::print_notices(std::mem::take(&mut err.notices))?;
+            bail!("agent {}: {err}; nothing was focused", agent_name(agent));
+        }
+    };
+    render::room::print_notices(read.take_notices())?;
+    let Hosting::Pane {
+        pane_id,
+        session_name,
+    } = read.straggler_hosting(&agent.kind, &agent.agent_id)
+    else {
+        return Ok(None);
+    };
+    let _ = rimz::harness::hibernate::wake_pane(store, &pane_id).map_err(|err| {
+        anyhow::anyhow!("agent {}: {err}; nothing was focused", agent_name(agent))
+    })?;
+    let mut reread = match read_hosting(workspace, store, Some(read.mux())) {
+        Ok(read) => read,
+        Err(mut err) => {
+            render::room::print_notices(std::mem::take(&mut err.notices))?;
+            bail!("agent {}: {err}; nothing was focused", agent_name(agent));
+        }
+    };
+    render::room::print_notices(reread.take_notices())?;
+    if reread.straggler_hosting(&agent.kind, &agent.agent_id)
+        != (Hosting::Pane {
+            pane_id: pane_id.clone(),
+            session_name: session_name.clone(),
+        })
+    {
+        bail!(
+            "agent {} moved while waking; nothing was focused",
+            agent_name(agent)
+        );
+    }
+    Ok(Some((pane_id, session_name)))
 }
 
 #[cfg(test)]

@@ -789,6 +789,7 @@ fn read_hosting_always_queries_authoritative_list_panes_and_skips_latest_and_dou
         root_class: crate::workspace::RootClass::Repo,
         rimz_bin: None,
         rimz_build: None,
+        host_pid_ns: None,
         pins: Default::default(),
         remote_control_off: Default::default(),
         agent_shell: None,
@@ -933,5 +934,192 @@ fn read_hosting_always_queries_authoritative_list_panes_and_skips_latest_and_dou
     assert!(
         read_delta <= log_len,
         "read_hosting must fold the event log at most once (read {read_delta} bytes for {log_len}-byte log)"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn straggler_hosting_matches_strictly_by_containment_without_exposing_ended_rows_in_fold() {
+    let fixture = Fixture::new();
+    let owner = crate::store::runtime::current_process_owner(
+        crate::pane::RuntimeOwnerKind::Agent,
+        "straggler",
+    );
+    let parent_pid = std::os::unix::process::parent_id();
+
+    // Ended live straggler: invisible in `fold` / `session_hosting`, matched strictly by containment.
+    let mut straggler = fixture.agent("claude", "straggler", Some("terminal_1"));
+    straggler.ended_at = Some(Timestamp::UNIX_EPOCH);
+    straggler.runtime_owner = Some(owner.clone());
+
+    let mut direct_pane = test_support::pane("terminal_1", Some("claude"), Some("/repo/main"));
+    direct_pane.pane_pid = Some(owner.pid);
+    let mut ancestor_pane = test_support::pane("terminal_2", Some("zsh"), Some("/repo/main"));
+    ancestor_pane.pane_pid = Some(parent_pid);
+    let mut unrelated_pane = test_support::pane("terminal_3", Some("claude"), Some("/repo/main"));
+    unrelated_pane.pane_pid = Some(u32::MAX);
+
+    // 1. Exact `pane_pid == owner.pid` matches even when fold created a lazy sessionless card.
+    let read = fixture.read(
+        vec![straggler.clone()],
+        vec![direct_pane.clone(), unrelated_pane.clone()],
+    );
+    let (kind, id) = key("claude", "straggler");
+    assert!(
+        read.snapshot.agents.is_empty(),
+        "ended straggler must stay hidden from normal fold snapshot"
+    );
+    assert_eq!(read.session_hosting(&kind, &id), Hosting::Nowhere);
+    assert_eq!(
+        read.straggler_hosting(&kind, &id),
+        Hosting::Pane {
+            pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_1"),
+            session_name: "room".to_owned(),
+        }
+    );
+
+    // 2. Ancestor containment `owner.ancestors.contains(&pane_pid)` matches when `pane_pid` is ancestor.
+    let read = fixture.read(
+        vec![straggler.clone()],
+        vec![ancestor_pane.clone(), unrelated_pane.clone()],
+    );
+    assert_eq!(
+        read.straggler_hosting(&kind, &id),
+        Hosting::Pane {
+            pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_2"),
+            session_name: "room".to_owned(),
+        }
+    );
+
+    // 3. Stored `pane_id` alone without `pane_pid` containment never matches.
+    let no_pid_pane = test_support::pane("terminal_1", Some("claude"), Some("/repo/main"));
+    let read = fixture.read(vec![straggler.clone()], vec![no_pid_pane]);
+    assert_eq!(read.straggler_hosting(&kind, &id), Hosting::Nowhere);
+
+    // 4. A pane already bound to an unended row is never claimed by a straggler.
+    let mut live_occupant = fixture.agent("claude", "live-occupant", Some("terminal_2"));
+    live_occupant.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Agent,
+        "live-occupant",
+        parent_pid,
+        crate::proc::process_start_token(parent_pid),
+    ));
+    let read = fixture.read(
+        vec![straggler.clone(), live_occupant],
+        vec![ancestor_pane.clone()],
+    );
+    assert_eq!(
+        read.straggler_hosting(&kind, &id),
+        Hosting::Nowhere,
+        "a pane bound to an unended row must never match a straggler"
+    );
+
+    // 5. Same-PID `/clear` successor suppresses straggler hosting completely.
+    let mut successor = fixture.agent("claude", "successor", Some("terminal_3"));
+    successor.runtime_owner = Some(owner.clone());
+    let read = fixture.read(
+        vec![straggler.clone(), successor],
+        vec![direct_pane.clone(), unrelated_pane],
+    );
+    assert_eq!(read.straggler_hosting(&kind, &id), Hosting::Nowhere);
+
+    // 6. Sidebar panes never match as straggler hosts.
+    let mut sidebar_pane = test_support::pane(
+        "terminal_9",
+        Some(crate::pane::SIDEBAR_CHROME_TITLE),
+        Some("/repo/main"),
+    );
+    sidebar_pane.pane_pid = Some(owner.pid);
+    let read = fixture.read(vec![straggler], vec![sidebar_pane]);
+    assert_eq!(read.straggler_hosting(&kind, &id), Hosting::Nowhere);
+}
+
+#[cfg(unix)]
+#[test]
+fn pane_owner_resolves_contained_straggler_when_no_unended_row_owns_the_pane() {
+    let fixture = Fixture::new();
+    let owner = crate::store::runtime::current_process_owner(
+        crate::pane::RuntimeOwnerKind::Agent,
+        "straggler",
+    );
+    let mut straggler = fixture.agent("claude", "straggler", Some("terminal_1"));
+    straggler.ended_at = Some(Timestamp::UNIX_EPOCH);
+    straggler.runtime_owner = Some(owner.clone());
+
+    let mut held_pane = test_support::pane("terminal_1", Some("claude"), Some("/repo/main"));
+    held_pane.pane_pid = Some(owner.pid);
+    let mut raw_pane = test_support::pane("terminal_2", Some("zsh"), Some("/repo/main"));
+    raw_pane.pane_pid = Some(u32::MAX);
+
+    let read = fixture.read(vec![straggler.clone()], vec![held_pane.clone(), raw_pane]);
+    assert_eq!(
+        owner_id(&read, "terminal_1"),
+        Ok(Some("straggler".to_owned()))
+    );
+    assert_eq!(owner_id(&read, "terminal_2"), Ok(None));
+
+    // When an unended row holds the pane (e.g. same-PID `/clear`), pane_owner returns the unended row.
+    let mut successor = fixture.agent("claude", "successor", Some("terminal_1"));
+    successor.runtime_owner = Some(owner);
+    let read = fixture.read(vec![straggler, successor], vec![held_pane]);
+    assert_eq!(
+        owner_id(&read, "terminal_1"),
+        Ok(Some("successor".to_owned()))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn straggler_hosting_ignores_foreign_namespace_tokens_even_on_pid_collision() {
+    let fixture = Fixture::new();
+    let ns = crate::proc::pid_namespace_id().expect("Linux PID namespace");
+    let foreign_ns = ns.parse::<u64>().unwrap().wrapping_add(1);
+    let pid = std::process::id();
+
+    let mut foreign = fixture.agent("claude", "foreign", Some("terminal_1"));
+    foreign.ended_at = Some(Timestamp::UNIX_EPOCH);
+    foreign.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Agent,
+        "foreign",
+        pid,
+        Some(format!("ns:{foreign_ns}:99999")),
+    ));
+    let mut pane = test_support::pane("terminal_1", Some("claude"), Some("/repo/main"));
+    pane.pane_pid = Some(pid);
+
+    let read = fixture.read(vec![foreign], vec![pane]);
+    let (kind, id) = key("claude", "foreign");
+    assert_eq!(read.straggler_hosting(&kind, &id), Hosting::Nowhere);
+    assert_eq!(owner_id(&read, "terminal_1"), Ok(None));
+}
+
+#[cfg(unix)]
+#[test]
+fn straggler_hosting_and_pane_owner_reject_missing_process_start_token() {
+    let fixture = Fixture::new();
+    let pid = std::process::id();
+
+    let mut no_start = fixture.agent("claude", "no-start", Some("terminal_1"));
+    no_start.ended_at = Some(Timestamp::UNIX_EPOCH);
+    no_start.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Agent,
+        "no-start",
+        pid,
+        None,
+    ));
+    let mut pane = test_support::pane("terminal_1", Some("claude"), Some("/repo/main"));
+    pane.pane_pid = Some(pid);
+
+    let read = fixture.read(vec![no_start], vec![pane]);
+    let (kind, id) = key("claude", "no-start");
+    assert_eq!(
+        read.straggler_hosting(&kind, &id),
+        Hosting::Nowhere,
+        "containment lookup must require a process_start token"
+    );
+    assert_eq!(
+        owner_id(&read, "terminal_1"),
+        Ok(None),
+        "pane_owner must not claim a pane for an ended row lacking process_start"
     );
 }

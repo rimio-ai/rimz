@@ -3731,6 +3731,590 @@ mod agent_ref {
         assert!(stderr.contains("keeps its history apart"), "{stderr}");
         ended_fixture.assert_no_placement();
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_keep_held_pane_straggler_refuses_resume_and_reclaims_via_stop_by_name_and_pane() {
+        let mut solo_proc = std::process::Command::new("sleep")
+            .arg("347")
+            .spawn()
+            .expect("spawn kept solo wrapper stand-in");
+        let mut child_proc = std::process::Command::new("sleep")
+            .arg("347")
+            .spawn()
+            .expect("spawn kept child wrapper stand-in");
+
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let store = fixture.env.store();
+
+        let solo_owner = rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            SESSION,
+            solo_proc.id(),
+        );
+        // Attach the live wrapper owner onto the ended solo session and record a completed kept run.
+        let mut solo_end =
+            AgentLifecycleObservation::new(Some(SESSION.into()), LifecycleSignal::Ended);
+        solo_end.runtime_owner = Some(solo_owner);
+        solo_end.transcript_path = Some(fixture.transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &solo_end,
+            ))
+            .unwrap();
+        let mut solo_run = rimz::store::run::RunRecord::new(
+            workspace.workspace_id.clone(),
+            AgentKind::new_unchecked("claude"),
+            PermissionMode::Auto,
+            "inspect".into(),
+            fixture.cwd.clone(),
+        );
+        solo_run.agent_id = Some(SESSION.into());
+        solo_run.agent_name = Some(NAME.to_owned());
+        solo_run.keep = true;
+        solo_run.status = rimz::store::run::RunStatus::Completed;
+        rimz::harness::run::create(store.paths(), &solo_run).unwrap();
+
+        // Also seed an ended launched child with a kept run and a live wrapper in terminal_5.
+        let child_owner = rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "kept-child-sess",
+            child_proc.id(),
+        );
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "kept-child-sess".into(),
+                    launch_id: Some("kept-child-launch".into()),
+                    agent_name: "kept-kid".into(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        profile: Some("worker".into()),
+                        lane: Some(crate::common::wait::stamped_lane(
+                            &fixture.env,
+                            &fixture.cwd,
+                            "saved",
+                        )),
+                        parent_agent_id: Some("parent-live".into()),
+                        launch_depth: Some(1),
+                        mode: Some(PermissionMode::Auto),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(PaneId::from_parts(MuxName::Zellij, "terminal_5")),
+                    runtime_owner: Some(child_owner.clone()),
+                    worktree_path: Some(fixture.cwd.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let mut child_end =
+            AgentLifecycleObservation::new(Some("kept-child-sess".into()), LifecycleSignal::Ended);
+        child_end.runtime_owner = Some(child_owner);
+        child_end.transcript_path = Some(fixture.transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &child_end,
+            ))
+            .unwrap();
+        let mut child_run = rimz::store::run::RunRecord::new(
+            workspace.workspace_id.clone(),
+            AgentKind::new_unchecked("claude"),
+            PermissionMode::Auto,
+            "subtask".into(),
+            fixture.cwd.clone(),
+        );
+        child_run.agent_id = Some("kept-child-sess".into());
+        child_run.agent_name = Some("kept-kid".to_owned());
+        child_run.keep = true;
+        child_run.subagent = true;
+        child_run.status = rimz::store::run::RunStatus::Completed;
+        rimz::harness::run::create(store.paths(), &child_run).unwrap();
+
+        seed_live_zellij_room(
+            &fixture.env.runtime_paths(),
+            &workspace.session_name,
+            vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": 2,
+                    "tab_id": 1,
+                    "pane_command": "rimz",
+                    "pane_pid": solo_proc.id(),
+                }))
+                .unwrap(),
+                serde_json::from_value(serde_json::json!({
+                    "id": 5,
+                    "tab_id": 1,
+                    "pane_command": "rimz",
+                    "pane_pid": child_proc.id(),
+                }))
+                .unwrap(),
+            ],
+        );
+        let panes_file = fixture.env.project_root.join("kept-panes.json");
+        std::fs::write(
+            &panes_file,
+            serde_json::json!([
+                {"id": 2, "is_plugin": false, "tab_id": 1, "title": "sh", "pane_command": "rimz"},
+                {"id": 5, "is_plugin": false, "tab_id": 1, "title": "sh", "pane_command": "rimz"},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+
+        // 1. `agents resume @bright-otter` and `@kept-kid` both refuse naming `rimz agents stop`.
+        let solo_resume = fixture.output("@bright-otter");
+        assert!(!solo_resume.status.success(), "{solo_resume:?}");
+        let solo_err = String::from_utf8_lossy(&solo_resume.stderr);
+        assert!(
+            solo_err.contains("rimz agents stop @bright-otter"),
+            "kept solo straggler resume must name stop: {solo_err}"
+        );
+
+        let child_resume = fixture.output("@kept-kid");
+        assert!(!child_resume.status.success(), "{child_resume:?}");
+        let child_err = String::from_utf8_lossy(&child_resume.stderr);
+        assert!(
+            child_err.contains("rimz agents stop @kept-kid"),
+            "kept child straggler resume must name stop: {child_err}"
+        );
+        fixture.assert_no_placement();
+
+        // 2. `agents stop @bright-otter` reclaims the solo held pane.
+        let stop_solo = fixture
+            .command_args(&["stop", "@bright-otter"])
+            .env_remove("RIMZ_TEST_ZELLIJ_LIST_PANES")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", &panes_file)
+            .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "200")
+            .bounded_output()
+            .unwrap();
+        assert!(stop_solo.status.success(), "{stop_solo:?}");
+        assert!(
+            solo_proc.try_wait().unwrap().is_some(),
+            "kept solo wrapper must exit after stop"
+        );
+
+        // 3. `agents stop zellij:terminal_5` reclaims the child held pane by pane id.
+        let stop_child = fixture
+            .command_args(&["stop", "zellij:terminal_5"])
+            .env_remove("RIMZ_TEST_ZELLIJ_LIST_PANES")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", &panes_file)
+            .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "200")
+            .bounded_output()
+            .unwrap();
+        assert!(stop_child.status.success(), "{stop_child:?}");
+        assert!(
+            child_proc.try_wait().unwrap().is_some(),
+            "kept child wrapper must exit after stop by pane id"
+        );
+
+        let trace = fixture.trace();
+        assert!(
+            trace.contains("close-pane\t--pane-id\tterminal_2")
+                && trace.contains("close-pane\t--pane-id\tterminal_5"),
+            "both kept panes must be closed:\n{trace}"
+        );
+
+        let _ = solo_proc.kill();
+        let _ = solo_proc.wait();
+        let _ = child_proc.kill();
+        let _ = child_proc.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_pid_clear_predecessor_can_resume_without_straggler_refusal() {
+        let mut proc = std::process::Command::new("sleep")
+            .arg("347")
+            .spawn()
+            .expect("spawn shared process stand-in");
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let store = fixture.env.store();
+
+        let tagged_owner = rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "clear-successor",
+            proc.id(),
+        );
+        let tagged_start = tagged_owner.process_start.clone().expect("start token");
+        let bare_ticks = tagged_start
+            .rsplit_once(':')
+            .map_or(tagged_start.as_str(), |(_, ticks)| ticks)
+            .to_owned();
+        let bare_owner = rimz::pane::RuntimeOwner {
+            process_start: Some(bare_ticks),
+            ..tagged_owner.clone()
+        };
+
+        // Predecessor ended with bare start token; unended successor shares the PID with tagged token.
+        let mut old_end =
+            AgentLifecycleObservation::new(Some(SESSION.into()), LifecycleSignal::Ended);
+        old_end.runtime_owner = Some(bare_owner);
+        old_end.transcript_path = Some(fixture.transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &old_end,
+            ))
+            .unwrap();
+        let mut successor_start = AgentLifecycleObservation::new(
+            Some("clear-successor".into()),
+            LifecycleSignal::Registered,
+        );
+        successor_start.agent_name = Some("fresh-clear".into());
+        successor_start.runtime_owner = Some(tagged_owner);
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionStart",
+                &successor_start,
+            ))
+            .unwrap();
+
+        let output = fixture.output("@bright-otter");
+        assert!(
+            output.status.success(),
+            "same-PID /clear predecessor must resume without straggler refusal: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(fixture.trace().contains("action\tnew-tab"));
+        assert!(
+            proc.try_wait().unwrap().is_none(),
+            "successor process must remain running"
+        );
+
+        let _ = proc.kill();
+        let _ = proc.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn team_straggler_lifecycle_resume_refusal_mixed_and_straggler_only_stop_focus_and_resume() {
+        let mut planner_proc = std::process::Command::new("sleep")
+            .arg("347")
+            .spawn()
+            .expect("spawn planner process");
+        let mut coder_proc = std::process::Command::new("sleep")
+            .arg("347")
+            .spawn()
+            .expect("spawn mixed coder straggler process");
+
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("forge".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "forge",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: worker\n    owns: [Build]",
+            "Forge.",
+        );
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let store = fixture.env.store();
+
+        let planner_owner = rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "planner-sess",
+            planner_proc.id(),
+        );
+        let coder_owner = rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "coder-sess",
+            coder_proc.id(),
+        );
+
+        let lane_a = crate::common::wait::stamped_lane(&fixture.env, &fixture.cwd, "feat-a");
+        // Seed mixed cohort `forge#feat-a`: planner is unended live, coder is an ended straggler.
+        for (id, name, role, pane, owner, ended) in [
+            (
+                "planner-sess",
+                "bright-planner",
+                "planner",
+                "terminal_3",
+                planner_owner,
+                false,
+            ),
+            (
+                "coder-sess",
+                "whole-comet",
+                "coder",
+                "terminal_4",
+                coder_owner,
+                true,
+            ),
+        ] {
+            store
+                .append_event(&EventEnvelope::agent_launched(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    &AgentKind::new_unchecked("claude"),
+                    AgentLaunchPayload {
+                        system_prompt_digest: None,
+                        agent_id: id.into(),
+                        launch_id: Some(format!("launch-{id}").into()),
+                        agent_name: name.into(),
+                        agent_name_explicit: true,
+                        launch: LaunchParams {
+                            profile: Some("worker".into()),
+                            team: Some("forge".into()),
+                            role: Some(role.into()),
+                            lane: Some(lane_a.clone()),
+                            mode: Some(PermissionMode::Auto),
+                            isolation: Some(rimz::config::Isolation::Host),
+                            ..Default::default()
+                        },
+                        state: AgentLaunchState::Bound,
+                        run_id: None,
+                        pane_id: Some(PaneId::from_parts(MuxName::Zellij, pane)),
+                        runtime_owner: Some(owner.clone()),
+                        worktree_path: Some(fixture.cwd.display().to_string()),
+                        worktree_branch: None,
+                        prompt: None,
+                        description: None,
+                    },
+                ))
+                .unwrap();
+            let mut obs = AgentLifecycleObservation::new(
+                Some(id.into()),
+                if ended {
+                    LifecycleSignal::Ended
+                } else {
+                    LifecycleSignal::Registered
+                },
+            );
+            obs.runtime_owner = Some(owner);
+            obs.transcript_path = Some(fixture.transcript.display().to_string());
+            store
+                .append_event(&EventEnvelope::agent_lifecycle(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    "claude",
+                    if ended { "SessionEnd" } else { "SessionStart" },
+                    &obs,
+                ))
+                .unwrap();
+        }
+
+        // Also seed a straggler-only cohort `forge#feat-b`: zero unended rows, one live straggler.
+        let mut solo_strag_proc = std::process::Command::new("sleep")
+            .arg("347")
+            .spawn()
+            .expect("spawn straggler-only coder process");
+        let solo_strag_owner = rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "solo-strag-coder",
+            solo_strag_proc.id(),
+        );
+        let cwd_b = fixture.env.project_root.join("checkout-b");
+        std::fs::create_dir_all(&cwd_b).unwrap();
+        let lane_b = crate::common::wait::stamped_lane(&fixture.env, &cwd_b, "feat-b");
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "solo-strag-coder".into(),
+                    launch_id: Some("launch-solo-strag".into()),
+                    agent_name: "lone-comet".into(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        profile: Some("worker".into()),
+                        team: Some("forge".into()),
+                        role: Some("coder".into()),
+                        lane: Some(lane_b),
+                        mode: Some(PermissionMode::Auto),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(PaneId::from_parts(MuxName::Zellij, "terminal_6")),
+                    runtime_owner: Some(solo_strag_owner.clone()),
+                    worktree_path: Some(cwd_b.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let mut solo_strag_end =
+            AgentLifecycleObservation::new(Some("solo-strag-coder".into()), LifecycleSignal::Ended);
+        solo_strag_end.runtime_owner = Some(solo_strag_owner);
+        solo_strag_end.transcript_path = Some(fixture.transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &solo_strag_end,
+            ))
+            .unwrap();
+
+        seed_live_zellij_room(
+            &fixture.env.runtime_paths(),
+            &workspace.session_name,
+            vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": 3, "tab_id": 1, "pane_command": "claude", "pane_pid": planner_proc.id(),
+                }))
+                .unwrap(),
+                serde_json::from_value(serde_json::json!({
+                    "id": 4, "tab_id": 1, "pane_command": "claude", "pane_pid": coder_proc.id(),
+                }))
+                .unwrap(),
+                serde_json::from_value(serde_json::json!({
+                    "id": 6, "tab_id": 2, "pane_command": "claude", "pane_pid": solo_strag_proc.id(),
+                }))
+                .unwrap(),
+            ],
+        );
+        let panes_file = fixture.env.project_root.join("team-straggler-panes.json");
+        std::fs::write(
+            &panes_file,
+            serde_json::json!([
+                {"id": 3, "is_plugin": false, "tab_id": 1, "title": "sh", "pane_command": "claude"},
+                {"id": 4, "is_plugin": false, "tab_id": 1, "title": "sh", "pane_command": "claude"},
+                {"id": 6, "is_plugin": false, "tab_id": 2, "title": "sh", "pane_command": "claude"},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+
+        // --- Scenario A: Mixed cohort (`forge#feat-a`) ---
+        // 1. `teams resume forge#feat-a` refuses naming `rimz teams stop 'forge#feat-a'`.
+        let resume_mixed = fixture
+            .teams_args(&["resume", "forge#feat-a"])
+            .bounded_output()
+            .unwrap();
+        assert!(!resume_mixed.status.success(), "{resume_mixed:?}");
+        let mixed_err = String::from_utf8_lossy(&resume_mixed.stderr);
+        assert!(
+            mixed_err.contains("still live")
+                && mixed_err.contains("rimz teams stop 'forge#feat-a'"),
+            "{mixed_err}"
+        );
+
+        // 2. `teams stop forge#feat-a` stops BOTH the unended planner AND the ended straggler coder.
+        let stop_mixed = fixture
+            .teams_args(&["stop", "forge#feat-a"])
+            .env_remove("RIMZ_TEST_ZELLIJ_LIST_PANES")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", &panes_file)
+            .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "200")
+            .bounded_output()
+            .unwrap();
+        assert!(stop_mixed.status.success(), "{stop_mixed:?}");
+        let stop_mixed_out = String::from_utf8_lossy(&stop_mixed.stdout);
+        assert!(
+            stop_mixed_out.contains("2 members"),
+            "mixed stop must stop both live and straggler members:\n{stop_mixed_out}"
+        );
+        assert!(planner_proc.try_wait().unwrap().is_some());
+        assert!(coder_proc.try_wait().unwrap().is_some());
+
+        // 3. Subsequent `teams resume forge#feat-a` succeeds!
+        let resume_mixed_ok = fixture
+            .teams_args(&["resume", "forge#feat-a"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            resume_mixed_ok.status.success(),
+            "resume after mixed stop must succeed: {}",
+            String::from_utf8_lossy(&resume_mixed_ok.stderr)
+        );
+        assert!(fixture.trace().contains("action\tnew-tab"));
+
+        // --- Scenario B: Straggler-only cohort (`forge#feat-b`) ---
+        // 1. `teams resume forge#feat-b` refuses naming `rimz teams stop 'forge#feat-b'`.
+        let resume_solo = fixture
+            .teams_args(&["resume", "forge#feat-b"])
+            .bounded_output()
+            .unwrap();
+        assert!(!resume_solo.status.success(), "{resume_solo:?}");
+        let solo_err = String::from_utf8_lossy(&resume_solo.stderr);
+        assert!(
+            solo_err.contains("still live") && solo_err.contains("rimz teams stop 'forge#feat-b'"),
+            "{solo_err}"
+        );
+
+        // 2. `teams focus forge#feat-b` reaches the hosted straggler pane `terminal_6`.
+        let focus_solo = fixture
+            .teams_args(&["focus", "forge#feat-b"])
+            .env_remove("RIMZ_TEST_ZELLIJ_LIST_PANES")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", &panes_file)
+            .bounded_output()
+            .unwrap();
+        assert!(
+            focus_solo.status.success(),
+            "teams focus on straggler-only cohort must succeed: {}",
+            String::from_utf8_lossy(&focus_solo.stderr)
+        );
+        assert!(
+            fixture.trace().contains("focus-pane-id\tterminal_6"),
+            "teams focus must reach straggler pane terminal_6:\n{}",
+            fixture.trace()
+        );
+
+        // 3. `teams stop forge#feat-b` resolves and stops the straggler-only cohort.
+        let stop_solo = fixture
+            .teams_args(&["stop", "forge#feat-b"])
+            .env_remove("RIMZ_TEST_ZELLIJ_LIST_PANES")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", &panes_file)
+            .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "200")
+            .bounded_output()
+            .unwrap();
+        assert!(stop_solo.status.success(), "{stop_solo:?}");
+        assert!(solo_strag_proc.try_wait().unwrap().is_some());
+
+        // 4. Subsequent `teams resume forge#feat-b` succeeds!
+        let resume_solo_ok = fixture
+            .teams_args(&["resume", "forge#feat-b"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            resume_solo_ok.status.success(),
+            "resume after straggler-only stop must succeed: {}",
+            String::from_utf8_lossy(&resume_solo_ok.stderr)
+        );
+
+        let _ = planner_proc.kill();
+        let _ = planner_proc.wait();
+        let _ = coder_proc.kill();
+        let _ = coder_proc.wait();
+        let _ = solo_strag_proc.kill();
+        let _ = solo_strag_proc.wait();
+    }
 }
 
 #[test]

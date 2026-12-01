@@ -68,11 +68,36 @@ pub(crate) fn audit_rows(paths: &crate::StatePaths) -> crate::store::snapshot::R
 
 /// Process liveness for an agent session record relative to the observer's PID
 /// namespace.
+///
+/// - [`AgentLiveness::Live`]: the recorded non-daemon owner is verified live in the
+///   observer's PID namespace (same PID and compatible start token).
+/// - [`AgentLiveness::Dead`]: the recorded owner is proven dead in the observer's PID
+///   namespace.
+/// - [`AgentLiveness::Unknown`]: no owner is recorded, or the owner is a shared
+///   [`RuntimeOwnerKind::Daemon`] whose process is not proven dead.
+/// - [`AgentLiveness::ForeignNamespace`]: the recorded non-daemon owner carries a
+///   PID-namespace tag from a different Linux PID namespace, so this observer cannot
+///   prove whether the process is still running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentLiveness {
     Live { pid: u32 },
     Dead,
     Unknown,
+    ForeignNamespace,
+}
+
+/// Whether an ended, unreplaced agent session still has a live (or unverifiable
+/// foreign-namespace) process that no unended session has superseded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StragglerLiveness {
+    /// Not a straggler (unended, replaced, non-agent owner, dead/unknown owner, or
+    /// superseded by an unended row sharing the same OS process).
+    None,
+    /// Ended, unreplaced `RuntimeOwnerKind::Agent` row whose process is verified live
+    /// in the observer's PID namespace and not held by any unended row.
+    Live { pid: u32 },
+    /// Ended, unreplaced `RuntimeOwnerKind::Agent` row whose process lives in another
+    /// PID namespace and is not held by any unended row; resume paths fail closed.
     ForeignNamespace,
 }
 
@@ -341,7 +366,7 @@ pub fn process_owner(
 
 /// Tri-state liveness of `owner`'s process relative to the observer's PID
 /// namespace.
-pub fn owner_liveness(owner: &RuntimeOwner) -> ProcessLiveness {
+pub(crate) fn owner_liveness(owner: &RuntimeOwner) -> ProcessLiveness {
     crate::proc::process_liveness(owner.pid, owner.process_start.as_deref())
 }
 
@@ -359,6 +384,86 @@ pub fn agent_liveness(agent: &AgentState) -> AgentLiveness {
         };
     }
     AgentLiveness::Unknown
+}
+
+/// Whether two owners refer to the same OS process: equal PIDs and compatible start
+/// tokens (matching bare `<ticks>` against `ns:<ino>:<ticks>` across a reload, or
+/// either side omitting `process_start`).
+pub fn same_owner_process(left: &RuntimeOwner, right: &RuntimeOwner) -> bool {
+    if left.pid != right.pid {
+        return false;
+    }
+    match (
+        left.process_start.as_deref(),
+        right.process_start.as_deref(),
+    ) {
+        (Some(a), Some(b)) => crate::proc::start_tokens_compatible(a, b),
+        _ => true,
+    }
+}
+
+/// Classify whether `agent` is an ended-but-still-live straggler in `audit_rows`,
+/// probing process liveness through `liveness`.
+///
+/// Provider-native subagents never classify as stragglers and never suppress
+/// their parent's straggler status, even while unended (a `SubagentStopped`
+/// subagent keeps `ended_at: None` while sharing its parent's `RuntimeOwner`).
+/// Replaced unended rows never suppress a straggler, and owners lacking
+/// `process_start` never classify as stragglers so bare PID reuse cannot prove
+/// an ended process is still alive.
+pub(crate) fn straggler_liveness_with(
+    audit_rows: &[AgentState],
+    holders: &LaunchHolders<'_>,
+    agent: &AgentState,
+    liveness: impl FnOnce(&AgentState) -> AgentLiveness,
+) -> StragglerLiveness {
+    if agent.ended_at.is_none() || agent.is_provider_subagent() || holders.replaced(agent) {
+        return StragglerLiveness::None;
+    }
+    let Some(owner) = agent
+        .runtime_owner
+        .as_ref()
+        .filter(|owner| owner.kind == RuntimeOwnerKind::Agent && owner.process_start.is_some())
+    else {
+        return StragglerLiveness::None;
+    };
+    if audit_rows.iter().any(|other| {
+        other.ended_at.is_none()
+            && !other.is_provider_subagent()
+            && !holders.replaced(other)
+            && other
+                .runtime_owner
+                .as_ref()
+                .is_some_and(|other_owner| same_owner_process(owner, other_owner))
+    }) {
+        return StragglerLiveness::None;
+    }
+    match liveness(agent) {
+        AgentLiveness::Live { pid } => StragglerLiveness::Live { pid },
+        AgentLiveness::ForeignNamespace => StragglerLiveness::ForeignNamespace,
+        AgentLiveness::Dead | AgentLiveness::Unknown => StragglerLiveness::None,
+    }
+}
+
+/// Classify whether `agent` is an ended-but-still-live straggler in `audit_rows`.
+pub fn straggler_liveness(
+    audit_rows: &[AgentState],
+    holders: &LaunchHolders<'_>,
+    agent: &AgentState,
+) -> StragglerLiveness {
+    straggler_liveness_with(audit_rows, holders, agent, agent_liveness)
+}
+
+/// Whether `agent` is a proven live straggler in the observer's PID namespace.
+pub fn is_live_straggler(
+    audit_rows: &[AgentState],
+    holders: &LaunchHolders<'_>,
+    agent: &AgentState,
+) -> bool {
+    matches!(
+        straggler_liveness(audit_rows, holders, agent),
+        StragglerLiveness::Live { .. }
+    )
 }
 
 /// How long stops and boundary inspections wait for departing agent processes:

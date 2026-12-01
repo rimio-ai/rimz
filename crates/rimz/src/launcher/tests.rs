@@ -879,6 +879,53 @@ fn agents_resume_refusal_wording_stays_in_the_agents_scene() {
     }
 }
 
+#[test]
+fn foreign_namespace_cohort_resume_errors_fail_closed_without_suggesting_stop() {
+    use crate::harness::resume::CohortResumeErr;
+
+    let team_err = team_resume_error(
+        CohortResumeErr::MembersForeignNamespace {
+            labels: vec!["@coder".into()],
+        },
+        "forge",
+        Some("review"),
+        &[],
+        &[],
+        &crate::config::TeamsConfig::default(),
+        |_| true,
+        crate::store::runtime::agent_liveness,
+    )
+    .to_string();
+    assert!(
+        team_err.contains("private PID namespace")
+            && team_err.contains("@coder")
+            && team_err.contains("host room"),
+        "{team_err}"
+    );
+    assert!(
+        !team_err.contains("rimz teams stop"),
+        "foreign-ns refusal must not suggest stop from inside a private PID namespace: {team_err}"
+    );
+
+    let cohort_err = cohort_resume_error(
+        CohortResumeErr::MembersForeignNamespace {
+            labels: vec!["@coder".into()],
+        },
+        "claude",
+        Some("review"),
+        &[],
+        &Default::default(),
+    )
+    .to_string();
+    assert!(
+        cohort_err.contains("private PID namespace")
+            && cohort_err.contains("@coder")
+            && cohort_err.contains("host room"),
+        "{cohort_err}"
+    );
+    assert!(!cohort_err.contains("rimz agents stop"), "{cohort_err}");
+}
+
 fn test_agent(id: &str) -> AgentState {
     crate::testkit::agent_state("codex", id, jiff::Timestamp::UNIX_EPOCH)
 }

@@ -538,3 +538,289 @@ fn foreign_namespace_owners_stay_visible_and_never_report_dead() {
         assert!(projection.expelled.is_empty());
     });
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn straggler_liveness_matrix_and_same_pid_clear_exclusion() {
+    let pid = std::process::id();
+    let current_owner = current_process_owner(RuntimeOwnerKind::Agent, "straggler");
+    let current_start = current_owner
+        .process_start
+        .clone()
+        .expect("current process start token");
+    #[cfg(target_os = "linux")]
+    let bare_ticks = current_start
+        .strip_prefix("ns:")
+        .and_then(|rest| rest.split_once(':'))
+        .map_or(current_start.as_str(), |(_, ticks)| ticks)
+        .to_owned();
+    #[cfg(not(target_os = "linux"))]
+    let bare_ticks = current_start.clone();
+
+    let mut ended_live = agent(Some(current_owner.clone()));
+    ended_live.agent_id = AgentSessionId::from("sess-ended-live");
+    ended_live.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+    let mut unended_live = agent(Some(current_owner.clone()));
+    unended_live.agent_id = AgentSessionId::from("sess-unended");
+
+    let mut daemon_ended = agent(Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Daemon,
+        "daemon",
+        pid,
+        Some(current_start.clone()),
+    )));
+    daemon_ended.agent_id = AgentSessionId::from("sess-daemon");
+    daemon_ended.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+    let mut script_ended = agent(Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Script,
+        "script",
+        pid,
+        Some(current_start.clone()),
+    )));
+    script_ended.agent_id = AgentSessionId::from("sess-script");
+    script_ended.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+    let mut dead_ended = agent(Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "dead",
+        u32::MAX,
+        Some("1".to_owned()),
+    )));
+    dead_ended.agent_id = AgentSessionId::from("sess-dead");
+    dead_ended.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+    // Standalone ended live Agent owner -> Live straggler.
+    let single = [ended_live.clone()];
+    let holders = LaunchHolders::new(&single);
+    assert_eq!(
+        straggler_liveness(&single, &holders, &single[0]),
+        StragglerLiveness::Live { pid }
+    );
+    assert!(is_live_straggler(&single, &holders, &single[0]));
+
+    // Unended, Daemon, Script, and Dead rows are never stragglers.
+    let non_stragglers = [unended_live.clone(), daemon_ended, script_ended, dead_ended];
+    let holders = LaunchHolders::new(&non_stragglers);
+    for row in &non_stragglers {
+        assert_eq!(
+            straggler_liveness(&non_stragglers, &holders, row),
+            StragglerLiveness::None,
+            "{}",
+            row.agent_id
+        );
+        assert!(!is_live_straggler(&non_stragglers, &holders, row));
+    }
+
+    // Replaced epoch is never a straggler.
+    let mut old_epoch = ended_live.clone();
+    old_epoch.launch_id = Some("launch-swap".into());
+    let mut new_epoch = agent(None);
+    new_epoch.agent_id = AgentSessionId::from("sess-new-epoch");
+    new_epoch.launch_id = Some("launch-swap".into());
+    new_epoch.epoch = 1;
+    new_epoch.launch_bound = true;
+    let swapped = [old_epoch, new_epoch];
+    let holders = LaunchHolders::new(&swapped);
+    assert_eq!(
+        straggler_liveness(&swapped, &holders, &swapped[0]),
+        StragglerLiveness::None
+    );
+
+    // Same-PID `/clear` successor (exact token match) excludes predecessor.
+    let clear_same = [ended_live.clone(), unended_live.clone()];
+    let holders = LaunchHolders::new(&clear_same);
+    assert_eq!(
+        straggler_liveness(&clear_same, &holders, &clear_same[0]),
+        StragglerLiveness::None
+    );
+
+    // Same-PID `/clear` successor across reload: bare `<ticks>` vs `ns:<ino>:<ticks>`.
+    let mut bare_ended = ended_live.clone();
+    bare_ended.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "bare",
+        pid,
+        Some(bare_ticks.clone()),
+    ));
+    let clear_reload = [bare_ended, unended_live.clone()];
+    let holders = LaunchHolders::new(&clear_reload);
+    assert_eq!(
+        straggler_liveness(&clear_reload, &holders, &clear_reload[0]),
+        StragglerLiveness::None,
+        "bare legacy start token matches tagged successor in same process"
+    );
+
+    // Same-PID unended row with `process_start: None` conservatively excludes predecessor.
+    let mut no_start_unended = unended_live.clone();
+    no_start_unended.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "none-start",
+        pid,
+        None,
+    ));
+    let clear_none = [ended_live.clone(), no_start_unended];
+    let holders = LaunchHolders::new(&clear_none);
+    assert_eq!(
+        straggler_liveness(&clear_none, &holders, &clear_none[0]),
+        StragglerLiveness::None
+    );
+
+    // Same PID with mismatched start token does NOT suppress a live straggler.
+    let mut other_start_unended = unended_live;
+    other_start_unended.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "other-start",
+        pid,
+        Some(format!("{bare_ticks}999")),
+    ));
+    let mismatched = [ended_live, other_start_unended];
+    let holders = LaunchHolders::new(&mismatched);
+    assert_eq!(
+        straggler_liveness(&mismatched, &holders, &mismatched[0]),
+        StragglerLiveness::Live { pid }
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn straggler_liveness_reports_foreign_namespace_unless_superseded_or_replaced() {
+    let ns = crate::proc::pid_namespace_id().expect("Linux PID namespace");
+    let foreign_ns = ns.parse::<u64>().unwrap().wrapping_add(1);
+    let token = format!("ns:{foreign_ns}:12345");
+    let pid = std::process::id();
+
+    let mut foreign_ended = agent(Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "foreign-ended",
+        pid,
+        Some(token.clone()),
+    )));
+    foreign_ended.agent_id = AgentSessionId::from("sess-foreign-ended");
+    foreign_ended.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+    let solo = [foreign_ended.clone()];
+    let holders = LaunchHolders::new(&solo);
+    assert_eq!(
+        straggler_liveness(&solo, &holders, &solo[0]),
+        StragglerLiveness::ForeignNamespace
+    );
+    assert!(!is_live_straggler(&solo, &holders, &solo[0]));
+
+    // Superseded by a same-PID unended row with compatible foreign token -> None.
+    let mut foreign_unended = agent(Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "foreign-unended",
+        pid,
+        Some(token),
+    )));
+    foreign_unended.agent_id = AgentSessionId::from("sess-foreign-unended");
+    let superseded = [foreign_ended.clone(), foreign_unended];
+    let holders = LaunchHolders::new(&superseded);
+    assert_eq!(
+        straggler_liveness(&superseded, &holders, &superseded[0]),
+        StragglerLiveness::None
+    );
+
+    // Replaced epoch -> None.
+    let mut old = foreign_ended;
+    old.launch_id = Some("launch-foreign".into());
+    let mut replacement = agent(None);
+    replacement.agent_id = AgentSessionId::from("sess-replacement");
+    replacement.launch_id = Some("launch-foreign".into());
+    replacement.epoch = 1;
+    replacement.launch_bound = true;
+    let swapped = [old, replacement];
+    let holders = LaunchHolders::new(&swapped);
+    assert_eq!(
+        straggler_liveness(&swapped, &holders, &swapped[0]),
+        StragglerLiveness::None
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn straggler_liveness_ignores_provider_subagents_replaced_rows_and_missing_start_tokens() {
+    let pid = std::process::id();
+    let current_owner = current_process_owner(RuntimeOwnerKind::Agent, "parent-proc");
+
+    let mut ended_parent = agent(Some(current_owner.clone()));
+    ended_parent.agent_id = AgentSessionId::from("sess-parent");
+    ended_parent.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+    // 1. Active provider-native subagent sharing the parent's RuntimeOwner must not hide the parent.
+    let mut active_subagent = agent(Some(current_owner.clone()));
+    active_subagent.agent_id = AgentSessionId::from("subagent-active");
+    active_subagent.parent_agent_id = Some(ended_parent.agent_id.clone());
+    active_subagent.launch_depth = None;
+    active_subagent.status = AgentStatus::Running;
+    assert!(active_subagent.is_provider_subagent());
+
+    let with_active = [ended_parent.clone(), active_subagent.clone()];
+    let holders = LaunchHolders::new(&with_active);
+    assert_eq!(
+        straggler_liveness(&with_active, &holders, &with_active[0]),
+        StragglerLiveness::Live { pid },
+        "active provider subagent must not mask its ended parent straggler"
+    );
+
+    // 2. SubagentStopped provider subagent (still ended_at: None) must not hide the parent either,
+    // and an ended provider subagent is never itself a straggler.
+    let mut stopped_subagent = active_subagent.clone();
+    stopped_subagent.agent_id = AgentSessionId::from("subagent-stopped");
+    stopped_subagent.status = AgentStatus::Success;
+    stopped_subagent.ended_at = None;
+    let with_stopped = [ended_parent.clone(), stopped_subagent];
+    let holders = LaunchHolders::new(&with_stopped);
+    assert_eq!(
+        straggler_liveness(&with_stopped, &holders, &with_stopped[0]),
+        StragglerLiveness::Live { pid },
+        "SubagentStopped provider subagent with ended_at: None must not mask parent straggler"
+    );
+
+    let mut ended_subagent = active_subagent;
+    ended_subagent.ended_at = Some(Timestamp::UNIX_EPOCH);
+    let subagent_only = [ended_subagent];
+    let holders = LaunchHolders::new(&subagent_only);
+    assert_eq!(
+        straggler_liveness(&subagent_only, &holders, &subagent_only[0]),
+        StragglerLiveness::None,
+        "provider-native subagent is never itself a straggler"
+    );
+
+    // 3. A replaced unended row sharing the same owner process must not hide a live straggler.
+    let mut replaced_unended = agent(Some(current_owner));
+    replaced_unended.agent_id = AgentSessionId::from("sess-replaced-unended");
+    replaced_unended.launch_id = Some("launch-other".into());
+    let mut replacement_holder = agent(None);
+    replacement_holder.agent_id = AgentSessionId::from("sess-replacement-holder");
+    replacement_holder.launch_id = Some("launch-other".into());
+    replacement_holder.epoch = 1;
+    replacement_holder.launch_bound = true;
+    let with_replaced = [ended_parent.clone(), replaced_unended, replacement_holder];
+    let holders = LaunchHolders::new(&with_replaced);
+    assert!(holders.replaced(&with_replaced[1]));
+    assert_eq!(
+        straggler_liveness(&with_replaced, &holders, &with_replaced[0]),
+        StragglerLiveness::Live { pid },
+        "a replaced unended row must not suppress an unreplaced straggler"
+    );
+
+    // 4. An ended Agent row without a process_start token is never a straggler (weak PID-only proof).
+    let mut no_start_straggler = ended_parent;
+    no_start_straggler.agent_id = AgentSessionId::from("sess-no-start");
+    no_start_straggler.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "no-start",
+        pid,
+        None,
+    ));
+    let single = [no_start_straggler];
+    let holders = LaunchHolders::new(&single);
+    assert_eq!(
+        straggler_liveness(&single, &holders, &single[0]),
+        StragglerLiveness::None,
+        "PID-only owner without process_start must not classify as a straggler"
+    );
+}

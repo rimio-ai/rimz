@@ -23,6 +23,7 @@ use super::{GlobalFlags, RoomContext, RoomSizing};
 
 fn validate_recorded_resume(
     agent: &rimz::agents::AgentState,
+    audit_rows: &[rimz::agents::AgentState],
     kind: &rimz::ids::AgentKind,
     profile: Option<&str>,
 ) -> Result<()> {
@@ -37,22 +38,44 @@ fn validate_recorded_resume(
             agent.profile.as_deref().unwrap_or("none")
         );
     }
-    match rimz::store::runtime::agent_liveness(agent) {
-        rimz::store::runtime::AgentLiveness::Live { .. } => {
-            bail!(
-                "agent `{}:{name}` is still live; `rimz agents focus @{name}` reaches it",
-                agent.kind
-            );
+    if agent.ended_at.is_none() {
+        match rimz::store::runtime::agent_liveness(agent) {
+            rimz::store::runtime::AgentLiveness::Live { .. } => {
+                bail!(
+                    "agent `{}:{name}` is still live; `rimz agents focus @{name}` reaches it, \
+                     or stop it with `rimz agents stop @{name}`",
+                    agent.kind
+                );
+            }
+            rimz::store::runtime::AgentLiveness::ForeignNamespace => {
+                bail!(
+                    "cannot verify whether `{}:{name}` is stopped from a private PID namespace; \
+                     run `rimz agents resume @{name}` from the host room",
+                    agent.kind
+                );
+            }
+            rimz::store::runtime::AgentLiveness::Dead
+            | rimz::store::runtime::AgentLiveness::Unknown => {}
         }
-        rimz::store::runtime::AgentLiveness::ForeignNamespace => {
-            bail!(
-                "cannot verify whether `{}:{name}` is stopped from a private PID namespace; \
-                 run `rimz agents resume @{name}` from the host room",
-                agent.kind
-            );
+    } else {
+        let holders = rimz::agents::state::LaunchHolders::new(audit_rows);
+        match rimz::store::runtime::straggler_liveness(audit_rows, &holders, agent) {
+            rimz::store::runtime::StragglerLiveness::Live { .. } => {
+                bail!(
+                    "agent `{}:{name}` ended, but its process is still running; \
+                     stop it with `rimz agents stop @{name}` before resuming",
+                    agent.kind
+                );
+            }
+            rimz::store::runtime::StragglerLiveness::ForeignNamespace => {
+                bail!(
+                    "cannot verify whether `{}:{name}` is stopped from a private PID namespace; \
+                     run `rimz agents resume @{name}` from the host room",
+                    agent.kind
+                );
+            }
+            rimz::store::runtime::StragglerLiveness::None => {}
         }
-        rimz::store::runtime::AgentLiveness::Dead
-        | rimz::store::runtime::AgentLiveness::Unknown => {}
     }
     if let (Some(team), Some(role)) = (&agent.team, &agent.role) {
         bail!(
@@ -111,7 +134,7 @@ pub(super) fn resume_provider(
         .find(|agent| agent.agent_id.as_str() == session_id)
     {
         super::refuse_held_step(&ctx.store, agent)?;
-        validate_recorded_resume(agent, &cell.kind, profile)?;
+        validate_recorded_resume(agent, &projection.agents, &cell.kind, profile)?;
         return resume_selected(ResumeSource::Recorded(agent), args, globals, ctx).map(|()| true);
     }
     let machine = crate::cli::machine_config();
@@ -195,10 +218,12 @@ pub(super) fn resume_agent(
         let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
         bail!("@{name} is a provider-native subagent and cannot be reopened");
     }
+    let audit = store.runtime_projection(rimz::RuntimeScope::Audit)?;
     if agent.is_launched_child() {
         return resume_launched_child(
             &ctx,
             &snapshot,
+            &audit.agents,
             &agent,
             is_live_in_snapshot,
             bg,
@@ -207,7 +232,7 @@ pub(super) fn resume_agent(
         );
     }
     super::refuse_held_step(store, &agent)?;
-    validate_recorded_resume(&agent, &agent.kind, None)?;
+    validate_recorded_resume(&agent, &audit.agents, &agent.kind, None)?;
     let mut launch_overrides = overrides.into_launch_overrides();
     launch_overrides.account = account;
     let args = super::AgentLaunchArgs {
@@ -221,9 +246,14 @@ pub(super) fn resume_agent(
     resume_selected(ResumeSource::Recorded(&agent), &args, globals, &ctx)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "launched-child resume carries room context, snapshot, audit rows, and CLI overrides"
+)]
 fn resume_launched_child(
     ctx: &crate::cli::ctx::Ctx,
     snapshot: &rimz::store::snapshot::SidebarSnapshot,
+    audit_rows: &[rimz::agents::AgentState],
     agent: &rimz::agents::AgentState,
     is_live_in_snapshot: bool,
     bg: bool,
@@ -238,34 +268,55 @@ fn resume_launched_child(
     }
     let caller = resolve_caller(&snapshot.agents);
     let focus = LaunchFocus::resolve(bg, caller.as_ref());
-    let liveness = rimz::store::runtime::agent_liveness(agent);
-    if liveness == rimz::store::runtime::AgentLiveness::ForeignNamespace {
-        bail!(
-            "cannot verify whether `{}:{name}` is stopped from a private PID namespace; \
-             run `rimz agents resume @{name}` from the host room",
-            agent.kind
-        );
-    }
-    let live_child = (is_live_in_snapshot && agent.ended_at.is_none() && agent.pane.is_some())
-        || matches!(liveness, rimz::store::runtime::AgentLiveness::Live { .. });
-    if live_child {
-        if let Some(account) = account {
+    if agent.ended_at.is_some() {
+        let holders = rimz::agents::state::LaunchHolders::new(audit_rows);
+        match rimz::store::runtime::straggler_liveness(audit_rows, &holders, agent) {
+            rimz::store::runtime::StragglerLiveness::Live { .. } => {
+                bail!(
+                    "agent `{}:{name}` ended, but its process is still running; \
+                     stop it with `rimz agents stop @{name}` before resuming",
+                    agent.kind
+                );
+            }
+            rimz::store::runtime::StragglerLiveness::ForeignNamespace => {
+                bail!(
+                    "cannot verify whether `{}:{name}` is stopped from a private PID namespace; \
+                     run `rimz agents resume @{name}` from the host room",
+                    agent.kind
+                );
+            }
+            rimz::store::runtime::StragglerLiveness::None => {}
+        }
+    } else {
+        let liveness = rimz::store::runtime::agent_liveness(agent);
+        if liveness == rimz::store::runtime::AgentLiveness::ForeignNamespace {
             bail!(
-                "agent `{}:{name}` is still live; switch its account with `rimz agents restart @{name} --account {account}`",
+                "cannot verify whether `{}:{name}` is stopped from a private PID namespace; \
+                 run `rimz agents resume @{name}` from the host room",
                 agent.kind
             );
         }
-        if focus.takes_focus() {
-            super::show::focus_resolved(ctx, agent)?;
-            writeln!(std::io::stdout().lock(), "focused {}:{name}", agent.kind)?;
-        } else {
-            writeln!(
-                std::io::stdout().lock(),
-                "{}:{name} is already live",
-                agent.kind
-            )?;
+        let live_child = (is_live_in_snapshot && agent.pane.is_some())
+            || matches!(liveness, rimz::store::runtime::AgentLiveness::Live { .. });
+        if live_child {
+            if let Some(account) = account {
+                bail!(
+                    "agent `{}:{name}` is still live; switch its account with `rimz agents restart @{name} --account {account}`",
+                    agent.kind
+                );
+            }
+            if focus.takes_focus() {
+                super::show::focus_resolved(ctx, agent)?;
+                writeln!(std::io::stdout().lock(), "focused {}:{name}", agent.kind)?;
+            } else {
+                writeln!(
+                    std::io::stdout().lock(),
+                    "{}:{name} is already live",
+                    agent.kind
+                )?;
+            }
+            return Ok(());
         }
-        return Ok(());
     }
     let outcome = rimz::launcher::child_resume::reopen_child(
         &ctx.workspace,
@@ -841,19 +892,51 @@ pub(super) fn resume_lane(
                 &mut notices,
             );
             crate::cli::render::room::print_notices(notices)?;
-            let pane = match found {
-                Ok(pane) => pane,
+            let (pane_id, session_name) = match found {
+                Ok(pane) => (pane.pane_id, pane.session_name),
                 Err(rimz::launcher::agent_pane::FindErr::Nowhere) => {
-                    bail!("live lane agent has no bound pane")
+                    match lane_focus_candidate(&projection.agents, &kind, &launch) {
+                        Some(agent) if agent.ended_at.is_some() => {
+                            if let Some(found) = super::show::find_straggler_pane_in(
+                                &workspace,
+                                &store,
+                                Some(backend.name()),
+                                agent,
+                                None,
+                            )? {
+                                found
+                            } else {
+                                let holders =
+                                    rimz::agents::state::LaunchHolders::new(&projection.agents);
+                                let liveness = rimz::store::runtime::straggler_liveness(
+                                    &projection.agents,
+                                    &holders,
+                                    agent,
+                                );
+                                return Err(lane_straggler_no_pane_error(
+                                    &lane_label,
+                                    agent,
+                                    liveness,
+                                ));
+                            }
+                        }
+                        Some(agent)
+                            if rimz::store::runtime::agent_liveness(agent)
+                                == rimz::store::runtime::AgentLiveness::ForeignNamespace =>
+                        {
+                            let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
+                            bail!(
+                                "cannot verify whether `{}:{name}` in lane '{lane_label}' is stopped from a private PID namespace; \
+                                 run `rimz agents resume '{lane_label}'` from the host room",
+                                agent.kind
+                            );
+                        }
+                        _ => bail!("live lane agent has no bound pane"),
+                    }
                 }
                 Err(err) => bail!("lane '{lane_label}': {err}; nothing was focused"),
             };
-            rimz::mux::focus_anchor::execute_action(
-                backend,
-                &runtime,
-                &workspace.session_name,
-                pane.pane_id,
-            )?;
+            rimz::mux::focus_anchor::execute_action(backend, &runtime, &session_name, pane_id)?;
             writeln!(
                 std::io::stdout().lock(),
                 "lane '{lane_label}' is already live — focused"
@@ -949,6 +1032,49 @@ pub(super) fn resume_lane(
                 }
             }
             Ok(())
+        }
+    }
+}
+
+fn lane_focus_candidate<'a>(
+    agents: &'a [rimz::agents::AgentState],
+    kind: &rimz::ids::AgentKind,
+    launch: &rimz::ids::AgentSessionId,
+) -> Option<&'a rimz::agents::AgentState> {
+    let holders = rimz::agents::state::LaunchHolders::new(agents);
+    agents
+        .iter()
+        .filter(|agent| {
+            &agent.kind == kind && agent.launch_key() == launch && !holders.replaced(agent)
+        })
+        .max_by(|left, right| {
+            left.ended_at
+                .is_none()
+                .cmp(&right.ended_at.is_none())
+                .then_with(|| left.last_activity.cmp(&right.last_activity))
+                .then_with(|| left.agent_id.cmp(&right.agent_id))
+        })
+}
+
+fn lane_straggler_no_pane_error(
+    lane_label: &str,
+    agent: &rimz::agents::AgentState,
+    liveness: rimz::store::runtime::StragglerLiveness,
+) -> anyhow::Error {
+    let name = agent.name.as_deref().unwrap_or(agent.agent_id.as_str());
+    match liveness {
+        rimz::store::runtime::StragglerLiveness::Live { .. } => anyhow::anyhow!(
+            "lane '{lane_label}' has `{}:{name}` ended, but its process is still running; \
+             stop it with `rimz agents stop @{name}` before resuming",
+            agent.kind
+        ),
+        rimz::store::runtime::StragglerLiveness::ForeignNamespace => anyhow::anyhow!(
+            "cannot verify whether `{}:{name}` in lane '{lane_label}' is stopped from a private PID namespace; \
+             run `rimz agents resume '{lane_label}'` from the host room",
+            agent.kind
+        ),
+        rimz::store::runtime::StragglerLiveness::None => {
+            anyhow::anyhow!("live lane agent has no bound pane")
         }
     }
 }
@@ -1193,14 +1319,15 @@ mod tests {
             kind: rimz::ids::AgentKind::new_unchecked("codex"),
             agent_id: "launcher".into(),
         });
-        validate_recorded_resume(&agent, &agent.kind, None).unwrap();
+        validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None).unwrap();
 
         agent.parent_agent_id = Some("parent".into());
         agent.launched_by = None;
         agent.launch_depth = Some(1);
-        let error = validate_recorded_resume(&agent, &agent.kind, None)
-            .unwrap_err()
-            .to_string();
+        let error =
+            validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None)
+                .unwrap_err()
+                .to_string();
         assert_eq!(
             error,
             "@peer is a child session; reopen it with `rimz agents resume @peer`"
@@ -1208,9 +1335,10 @@ mod tests {
         assert!(!error.contains("rimz subagents"), "{error}");
 
         agent.launch_depth = None;
-        let error = validate_recorded_resume(&agent, &agent.kind, None)
-            .unwrap_err()
-            .to_string();
+        let error =
+            validate_recorded_resume(&agent, std::slice::from_ref(&agent), &agent.kind, None)
+                .unwrap_err()
+                .to_string();
         assert_eq!(
             error,
             "@peer is a provider-native subagent and cannot be reopened"
@@ -1226,6 +1354,7 @@ mod tests {
         for (kind, profile) in [("codex", None), ("claude", Some("different"))] {
             let error = validate_recorded_resume(
                 &agent,
+                std::slice::from_ref(&agent),
                 &rimz::ids::AgentKind::new_unchecked(kind),
                 profile,
             )
@@ -1334,6 +1463,125 @@ mod tests {
                 "focused claude:quiet-otter",
                 "claude:quiet-otter is already live",
             ]
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn validate_recorded_resume_handles_live_straggler_same_pid_clear_and_foreign_ns() {
+        let kind = rimz::ids::AgentKind::new_unchecked("claude");
+        let current_owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "live-owner",
+        );
+        let current_start = current_owner
+            .process_start
+            .clone()
+            .expect("current process start token");
+        #[cfg(target_os = "linux")]
+        let bare_ticks = current_start
+            .strip_prefix("ns:")
+            .and_then(|rest| rest.split_once(':'))
+            .map_or(current_start.as_str(), |(_, ticks)| ticks)
+            .to_owned();
+        #[cfg(not(target_os = "linux"))]
+        let bare_ticks = current_start.clone();
+
+        // 1. Unended live solo agent refuses naming both focus and stop.
+        let mut live_solo =
+            rimz::testkit::agent_state("claude", "sess-live", Timestamp::UNIX_EPOCH);
+        live_solo.name = Some("bright-otter".into());
+        live_solo.runtime_owner = Some(current_owner.clone());
+        let err =
+            validate_recorded_resume(&live_solo, std::slice::from_ref(&live_solo), &kind, None)
+                .expect_err("unended live solo must refuse");
+        let text = err.to_string();
+        assert!(
+            text.contains("rimz agents focus @bright-otter")
+                && text.contains("rimz agents stop @bright-otter"),
+            "{text}"
+        );
+
+        // 2. Ended live straggler refuses naming `rimz agents stop @<name>`.
+        let mut straggler = live_solo.clone();
+        straggler.agent_id = "sess-straggler".into();
+        straggler.ended_at = Some(Timestamp::UNIX_EPOCH);
+        let err =
+            validate_recorded_resume(&straggler, std::slice::from_ref(&straggler), &kind, None)
+                .expect_err("ended live straggler must refuse");
+        let text = err.to_string();
+        assert!(
+            text.contains("ended, but its process is still running")
+                && text.contains("rimz agents stop @bright-otter"),
+            "{text}"
+        );
+
+        // 3. Ended same-PID `/clear` predecessor (including bare vs tagged) is allowed to resume.
+        let mut bare_predecessor = straggler.clone();
+        bare_predecessor.runtime_owner = Some(rimz::pane::RuntimeOwner::new(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "bare-old",
+            current_owner.pid,
+            Some(bare_ticks),
+        ));
+        let mut unended_successor =
+            rimz::testkit::agent_state("claude", "sess-successor", Timestamp::UNIX_EPOCH);
+        unended_successor.runtime_owner = Some(current_owner);
+        validate_recorded_resume(
+            &bare_predecessor,
+            &[bare_predecessor.clone(), unended_successor],
+            &kind,
+            None,
+        )
+        .expect("same-PID /clear predecessor must not block resume");
+
+        // 4. ForeignNamespace ended unreplaced row fails closed on Linux.
+        #[cfg(target_os = "linux")]
+        {
+            let ns = rimz::proc::pid_namespace_id().expect("Linux PID namespace");
+            let foreign_ns = ns.parse::<u64>().unwrap().wrapping_add(1);
+            let mut foreign = straggler;
+            foreign.runtime_owner = Some(rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                "foreign",
+                std::process::id(),
+                Some(format!("ns:{foreign_ns}:12345")),
+            ));
+            let err =
+                validate_recorded_resume(&foreign, std::slice::from_ref(&foreign), &kind, None)
+                    .expect_err("foreign-ns straggler must fail closed");
+            assert!(err.to_string().contains("private PID namespace"), "{err}");
+        }
+    }
+
+    #[test]
+    fn lane_straggler_no_pane_error_cites_actionable_recovery() {
+        let mut agent =
+            rimz::testkit::agent_state("claude", "sess-straggler", Timestamp::UNIX_EPOCH);
+        agent.name = Some("calm-fox".into());
+        agent.ended_at = Some(Timestamp::UNIX_EPOCH);
+
+        let live_msg = lane_straggler_no_pane_error(
+            "#feat",
+            &agent,
+            rimz::store::runtime::StragglerLiveness::Live { pid: 42 },
+        )
+        .to_string();
+        assert!(
+            live_msg.contains("rimz agents stop @calm-fox") && live_msg.contains("still running"),
+            "{live_msg}"
+        );
+
+        let foreign_msg = lane_straggler_no_pane_error(
+            "#feat",
+            &agent,
+            rimz::store::runtime::StragglerLiveness::ForeignNamespace,
+        )
+        .to_string();
+        assert!(
+            foreign_msg.contains("private PID namespace")
+                && foreign_msg.contains("rimz agents resume '#feat'"),
+            "{foreign_msg}"
         );
     }
 }

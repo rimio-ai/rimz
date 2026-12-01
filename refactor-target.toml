@@ -3889,7 +3889,8 @@ path = "crates/rimz/src/mux"
 # `PANE_ENV_KEYS` is the one mux pane env key list that `pane_env_key` and `check_run::drop_room_identity` share (+1).
 # `MuxBackend::cached_client_view` lets healthy Zellij rooms refresh presence from disk-cached clients without spawning `list-clients` (+1).
 # PaneTopologyCache::fresh_pane_listing and focus_anchor::request_user_action share fresh pushed Zellij topology with non-destructive card-focus vetting (+2).
-surface-budget = 346
+# `live_session_shares_pid_namespace` verifies a live mux session belongs to the caller's Linux PID namespace before reload or attach stamps `host_pid_ns` (+1).
+surface-budget = 347
 
 [[verdict]]
 kind = "item"
@@ -4546,7 +4547,8 @@ path = "crates/rimz/src/sidebar"
 # `agent_projection::AgentProjectionState` and `seeded` keep producer-owned watched-wait memory separate from the disk-seeded publish cache (+2).
 # HostingRead::tab_panes lists the tiled non-sidebar panes of a pressed pane's tab from the close's own read (+1).
 # read_marks::ReadMarks::with_overlay overlays in-flight async read-mark timestamps onto loaded disk marks during fold preparation (+1).
-surface-budget = 275
+# HostingRead::straggler_hosting resolves live stragglers strictly by process containment against work panes not bound to unended rows (+1).
+surface-budget = 276
 
 [[verdict]]
 kind = "item"
@@ -5077,7 +5079,9 @@ path = "crates/rimz/src/store"
 # `store::hibernate::Entry::is_stripped_unload` reads an unload entry an older binary's rewrite stripped as withdrawn, for the producer, wakes, reconciliation, and the hold (+1).
 # snapshot::build_audit_with_cursor shares single-pass Audit snapshot assembly with hosting lookups and the warm focus worker (+1).
 # `store::runtime::owner_liveness` exposes tri-state owner liveness to binary, harness, and test callers (+1).
-surface-budget = 689
+# `store::runtime::{StragglerLiveness, straggler_liveness, straggler_liveness_with, is_live_straggler, same_owner_process}` share the straggler predicate and same-PID process matching across stop, focus, resume, and hosting callers (+5).
+# `Store::record_room_bin_with_host_ns` separates live-session PID-namespace verification from room-binary recording (+1).
+surface-budget = 695
 
 [[verdict]]
 kind = "item"
@@ -8898,8 +8902,23 @@ reason = "Returned by pub agent_liveness, which the harness and the tmux backend
 
 [[verdict]]
 kind = "item"
-key = "store::runtime::owner_liveness"
-reason = "Tri-state runtime-owner liveness shared with binary straggler/resume callers and tests."
+key = "store::runtime::StragglerLiveness"
+reason = "Shared straggler classification enum returned by store::runtime::straggler_liveness across harness, launcher, sidebar hosting, and CLI stop/focus/resume callers."
+
+[[verdict]]
+kind = "item"
+key = "store::runtime::straggler_liveness"
+reason = "Shared straggler predicate separating live stragglers, foreign-namespace stragglers, and superseded same-PID /clear predecessors."
+
+[[verdict]]
+kind = "item"
+key = "store::runtime::is_live_straggler"
+reason = "Shared boolean check for proven live stragglers called by binary stop/focus/team commands and sidebar containment lookup."
+
+[[verdict]]
+kind = "item"
+key = "store::runtime::same_owner_process"
+reason = "Shared same-PID process matcher (handling bare vs namespace-tagged start tokens) used by CLI straggler deduplication."
 
 [[verdict]]
 kind = "item"
@@ -9589,7 +9608,7 @@ reason = "Return type of pub resolve_provider_brand and field of ResolvedProvide
 [[verdict]]
 kind = "item"
 key = "proc::ProcessLiveness"
-reason = "Tri-state process liveness enum returned by pub proc::process_liveness and store::runtime::owner_liveness across library, binary, bench, and integration test callers."
+reason = "Tri-state process liveness enum returned by pub proc::process_liveness across library, binary, bench, and integration test callers."
 
 [[verdict]]
 kind = "item"
@@ -9600,16 +9619,6 @@ reason = "Integration wait, run, sandbox and backend lifecycle tests call this p
 kind = "item"
 key = "proc::pid_namespace_id"
 reason = "Linux PID namespace inode reader shared with workspace host-namespace records and integration tests."
-
-[[verdict]]
-kind = "item"
-key = "proc::start_tokens_compatible"
-reason = "Centralized start-token equivalence helper matching bare and ns-tagged tokens across library and binary callers."
-
-[[verdict]]
-kind = "item"
-key = "proc::token_in_current_namespace"
-reason = "Checks whether a start token belongs to the observer's PID namespace across library and binary callers."
 
 [[verdict]]
 kind = "item"

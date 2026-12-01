@@ -548,7 +548,7 @@ impl Ending {
 
     /// Whether this stop is waiting on the agent's live process to leave.
     fn awaits_owner(&self) -> bool {
-        self.closed || self.cancelled
+        self.closed || self.cancelled || self.signaled
     }
 }
 
@@ -701,9 +701,13 @@ impl Stopper<'_> {
         }
         let handle = crate::address::agent_handle(&agent, self.peers, true);
         let label = crate::address::handle_with_name(&handle, agent.name.as_deref());
+        let holders = crate::agents::state::LaunchHolders::new(self.read.agents());
         let children = crate::address::launched_children(self.read.agents(), &agent)
             .into_iter()
-            .filter(|child| child.ended_at.is_none())
+            .filter(|child| {
+                child.ended_at.is_none()
+                    || crate::store::runtime::is_live_straggler(self.read.agents(), &holders, child)
+            })
             .cloned()
             .collect::<Vec<_>>();
         let mut waits_on = Vec::with_capacity(children.len());
@@ -883,7 +887,8 @@ impl Stopper<'_> {
     }
 
     /// Where the ending's session is hosted in the current read, following a re-key first;
-    /// nowhere once it left the run this stop settles.
+    /// falls back to containment-only straggler lookup when an ended row's process still lives
+    /// in a work pane; nowhere once it left the run this stop settles.
     fn hosting(&self, ending: &mut Ending) -> Hosting {
         let row = track(self.read.agents(), &mut ending.session);
         if row.is_some_and(|row| self.leaves_run(ending, row)) {
@@ -892,8 +897,15 @@ impl Stopper<'_> {
         if ending.left_run {
             return Hosting::Nowhere;
         }
-        self.read
+        match self
+            .read
             .session_hosting(&ending.session.kind, &ending.session.agent_id)
+        {
+            Hosting::Nowhere => self
+                .read
+                .straggler_hosting(&ending.session.kind, &ending.session.agent_id),
+            hosted => hosted,
+        }
     }
 
     /// Whether `row`, the ending's session as read again, no longer holds the run the caller
@@ -1141,12 +1153,25 @@ impl Stopper<'_> {
         let mut read = self.refresh();
         let mut signaled = false;
         if read.is_ok() {
-            for ending in endings.iter_mut().filter(|ending| ending.awaits_owner()) {
+            let holders = crate::agents::state::LaunchHolders::new(self.read.agents());
+            for ending in endings.iter_mut() {
                 if self.hosting(ending) != Hosting::Nowhere || ending.left_run {
                     continue;
                 }
+                let awaits_owner = ending.awaits_owner();
                 let Some(owner) = track(self.read.agents(), &mut ending.session)
-                    .filter(|row| matches!(agent_liveness(row), AgentLiveness::Live { .. }))
+                    .filter(|row| {
+                        if row.ended_at.is_none() {
+                            awaits_owner
+                                && matches!(agent_liveness(row), AgentLiveness::Live { .. })
+                        } else {
+                            crate::store::runtime::is_live_straggler(
+                                self.read.agents(),
+                                &holders,
+                                row,
+                            )
+                        }
+                    })
                     .and_then(|row| row.runtime_owner.as_ref())
                     .filter(|owner| owner.process_start.is_some())
                 else {
@@ -1266,11 +1291,18 @@ impl Stopper<'_> {
         if ending.left_run {
             return Ok(());
         }
-        unhosted_verdict(
-            track(agents, &mut ending.session),
-            ending.awaits_owner(),
-            ending.signaled,
-        )
+        let row = track(agents, &mut ending.session);
+        if let Some(row) = row
+            && row.ended_at.is_some()
+        {
+            let holders = crate::agents::state::LaunchHolders::new(agents);
+            if crate::store::runtime::straggler_liveness(agents, &holders, row)
+                == crate::store::runtime::StragglerLiveness::None
+            {
+                return Ok(());
+            }
+        }
+        unhosted_verdict(row, ending.awaits_owner(), ending.signaled)
     }
 
     /// One root's receipt; schedules retire for each agent this stop stopped, or whose

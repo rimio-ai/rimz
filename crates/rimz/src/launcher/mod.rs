@@ -2155,6 +2155,12 @@ fn cohort_resume_error(
                 labels.join(", ")
             )
         }
+        crate::harness::resume::CohortResumeErr::MembersForeignNamespace { labels } => {
+            anyhow::anyhow!(
+                "cannot verify whether {subject} members are stopped from a private PID namespace: {}; run from the host room or drop `--continue`",
+                labels.join(", ")
+            )
+        }
         crate::harness::resume::CohortResumeErr::SessionNotResumable { label } => {
             anyhow::anyhow!(
                 "cannot continue {subject}; {label} has no resumable session; use `rimz agents {spec} --resume` to choose a provider session, or `rimz agents {spec}` to launch fresh"
@@ -2214,6 +2220,7 @@ fn team_resume_error(
                     resumable.join(", ")
                 );
             }
+            let room_holders = crate::agents::state::LaunchHolders::new(room_agents);
             let excluded_lanes = agents
                 .iter()
                 .filter_map(AgentState::lane_name)
@@ -2224,10 +2231,19 @@ fn team_resume_error(
                             agent.parent_agent_id.is_none() && agent.team.as_deref() == Some(spec)
                         })
                         .filter(|agent| {
-                            matches!(
-                                liveness(agent),
-                                AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
-                            )
+                            if agent.ended_at.is_none() {
+                                matches!(
+                                    liveness(agent),
+                                    AgentLiveness::Live { .. } | AgentLiveness::ForeignNamespace
+                                )
+                            } else {
+                                crate::store::runtime::straggler_liveness_with(
+                                    room_agents,
+                                    &room_holders,
+                                    agent,
+                                    &liveness,
+                                ) != crate::store::runtime::StragglerLiveness::None
+                            }
                         })
                         .filter_map(AgentState::lane_name),
                 )
@@ -2285,6 +2301,13 @@ fn team_resume_error(
             let stop = shell_command(["rimz", "teams", "stop", &address]);
             anyhow::anyhow!(
                 "cannot resume `{address}`; still live: {}; reach them with `{focus}` or stop them with `{stop}` before resuming",
+                labels.join(", ")
+            )
+        }
+        CohortResumeErr::MembersForeignNamespace { labels } => {
+            let resume = shell_command(["rimz", "teams", "resume", &address]);
+            anyhow::anyhow!(
+                "cannot verify whether `{address}` members are stopped from a private PID namespace: {}; run `{resume}` from the host room",
                 labels.join(", ")
             )
         }
