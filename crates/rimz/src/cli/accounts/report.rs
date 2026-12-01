@@ -19,14 +19,16 @@ use rimz::RuntimePaths;
 use rimz::agents::account::{AccountsCache, ProviderRecord, ProviderStatus};
 use rimz::agents::spending::{ProviderSpendingCache, read_provider_spending_cache};
 use rimz::agents::{
-    AccountStatus, BirthLoginErr, Entitlement, ExtraCredits, ProviderAccountScope, RateLimitWindow,
-    ResetCredits, SpendWindow, SpendWindowMode,
+    AccountStatus, BirthLoginErr, Entitlement, ExtraCredits, PlanCapacitySource,
+    ProviderAccountScope, RateLimitWindow, ResetCredits, SpendWindow, SpendWindowMode,
 };
 use rimz::agents::{LoginCatalog, ProviderLogin, RoomLoginSet};
-use rimz::config::{AccountHistory, AccountsConfig, MachineConfig};
+use rimz::config::{AccountHistory, AutoRedeemConfig, MachineConfig, RedeemLevel, SpendOrder};
 use rimz::harness::spend_ladder::{SpendFacts, SpendStep};
 use rimz::ids::{AgentKind, LoginKey, LoginName};
-use rimz::room::{AccountStanding, AgentStateCounts, Deciding, Scope, Scopes};
+use rimz::room::{
+    AccountStanding, AgentStateCounts, AwakeAgent, Deciding, LoginLiveAgents, Scope, Scopes,
+};
 use rimz::sidebar::enrich::{provider_panel_for_login, provider_panels_from_caches};
 use rimz::sidebar::refresh::{
     query_provider_accounts, read_provider_accounts, refresh_logins_usage,
@@ -147,12 +149,14 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
                 .map(|account| (login.key(), account))
         })
         .collect();
+    let now = Timestamp::now();
     let native_panels = provider_panels_from_caches(
         &runtime,
         &RoomLoginSet::native(),
         &config,
         account_facts,
         &provider_spending,
+        now,
     );
     // Configured kinds lead, then cached 30-day use across all accounts. Stable
     // ties keep registry order and each kind's default-then-named accounts.
@@ -185,11 +189,11 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
             &config,
             account,
             &provider_spending,
+            now,
         ) {
             panels.insert(login.key(), panel);
         }
     }
-    let now = Timestamp::now();
     let agents = match rimz::room::live_agents_by_login() {
         Ok(agents) => Some(agents),
         Err(error) => {
@@ -248,13 +252,14 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
     // Only a row that prints a start command pays for the room probe.
     let in_room = std::cell::LazyCell::new(|| in_live_room(globals));
     let mut rows = account_rows(
-        &config.accounts,
+        &config,
         &catalog,
         &standing,
         &rimz::agents::ambient_env(),
         agents.as_ref(),
         &readings,
         &errors,
+        now,
         &|| *in_room,
     );
     for row in &mut rows {
@@ -444,6 +449,8 @@ fn build_report(
             PlanCapacityView {
                 units: resolved.units,
                 unit: resolved.unit,
+                source: resolved.source,
+                until: resolved.until,
             },
         ))
     });
@@ -520,6 +527,86 @@ fn build_report(
 struct PlanCapacityView {
     units: u32,
     unit: &'static str,
+    source: PlanCapacitySource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until: Option<jiff::civil::Date>,
+}
+
+/// Effective automatic-redemption policy for one provider kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct AutoRedeemPolicyView {
+    level: RedeemLevel,
+    min_gain_secs: u64,
+    spend_order: SpendOrder,
+}
+
+impl AutoRedeemPolicyView {
+    fn for_kind(config: &AutoRedeemConfig, kind: &AgentKind) -> Option<Self> {
+        if !rimz::harness::auto_redeem::supports_kind(kind) {
+            return None;
+        }
+        let policy = config.policy(kind);
+        Some(Self {
+            level: policy.level,
+            min_gain_secs: policy.min_gain.as_secs(),
+            spend_order: policy.spend_order,
+        })
+    }
+}
+
+/// Clock-relative state of a serialized account window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WindowState {
+    Lifted,
+    Unknown,
+    Ready,
+    Spent,
+    Active,
+}
+
+/// CLI JSON view of a [`RateLimitWindow`] with clock-relative state and remainder.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct AccountWindowView {
+    #[serde(flatten)]
+    window: RateLimitWindow,
+    state: WindowState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remaining_percentage: Option<u8>,
+}
+
+impl AccountWindowView {
+    fn new(window: RateLimitWindow, now: Timestamp) -> Self {
+        let (state, remaining_percentage) = if window.lifted {
+            (WindowState::Lifted, None)
+        } else if window.used_percentage.is_none()
+            || window.resets_at.is_some_and(|reset| reset <= now)
+        {
+            (WindowState::Unknown, None)
+        } else {
+            let state = if window.clock_not_begun(now) {
+                WindowState::Ready
+            } else if window.is_spent() {
+                WindowState::Spent
+            } else {
+                WindowState::Active
+            };
+            (state, window.remaining_percentage(now))
+        };
+        Self {
+            window,
+            state,
+            remaining_percentage,
+        }
+    }
+}
+
+impl std::ops::Deref for AccountWindowView {
+    type Target = RateLimitWindow;
+
+    fn deref(&self) -> &Self::Target {
+        &self.window
+    }
 }
 
 #[derive(Serialize)]
@@ -550,8 +637,14 @@ struct AccountRow {
     agents: Option<usize>,
     /// `agents` split by state; `None` exactly when `agents` is.
     agent_states: Option<AgentStateCounts>,
+    /// Non-hibernated live agents on this account, newest activity first;
+    /// `None` exactly when `agents` is.
+    awake_agents: Option<Vec<AwakeAgent>>,
+    /// Effective automatic-redemption policy for this row's provider kind, or
+    /// `None` when automatic redemption does not serve the kind.
+    auto_redeem: Option<AutoRedeemPolicyView>,
     /// Every reported provider window, including model-scoped limits.
-    windows: Vec<RateLimitWindow>,
+    windows: Vec<AccountWindowView>,
     /// Paid usage beyond the subscription.
     #[serde(skip_serializing_if = "Option::is_none")]
     extra_credits: Option<ExtraCredits>,
@@ -589,13 +682,21 @@ struct AccountRow {
     month_budget: Option<DailyBudgetView>,
     #[serde(skip)]
     installed: bool,
+    #[serde(skip)]
+    now: Timestamp,
 }
 
 impl AccountRow {
     fn apply(&mut self, report: &ProviderReport) {
         self.entitlement = report.entitlement;
         self.metered = report.metered;
-        self.windows.clone_from(&report.windows);
+        let now = self.now;
+        self.windows = report
+            .windows
+            .iter()
+            .cloned()
+            .map(|window| AccountWindowView::new(window, now))
+            .collect();
         self.extra_credits.clone_from(&report.extra_credits);
         self.reset_credits.clone_from(&report.reset_credits);
         self.pool = report.pool.clone();
@@ -640,7 +741,13 @@ impl AccountRow {
         };
         self.entitlement = reading.entitlement;
         self.metered = reading.metered;
-        self.windows.clone_from(&reading.windows);
+        let now = self.now;
+        self.windows = reading
+            .windows
+            .iter()
+            .cloned()
+            .map(|window| AccountWindowView::new(window, now))
+            .collect();
         self.extra_credits.clone_from(&reading.extra_credits);
         self.reset_credits.clone_from(&reading.reset_credits);
         self.spend_step = Some(reading.spend_step);
@@ -732,15 +839,17 @@ struct LoginReading {
     reason = "Each input is one independent read of the list's position; the test fixtures build them apart"
 )]
 fn account_rows(
-    accounts: &AccountsConfig,
+    config: &MachineConfig,
     catalog: &LoginCatalog,
     standing: &AccountStanding,
     ambient: &BTreeMap<String, String>,
-    agents: Option<&BTreeMap<LoginKey, AgentStateCounts>>,
+    agents: Option<&BTreeMap<LoginKey, LoginLiveAgents>>,
     readings: &BTreeMap<LoginKey, LoginReading>,
     errors: &BTreeMap<AgentKind, rimz::agents::LoginConfigErr>,
+    now: Timestamp,
     in_room: &dyn Fn() -> bool,
 ) -> Vec<AccountRow> {
+    let accounts = &config.accounts;
     let row = |kind: &AgentKind, name: &LoginName, home, problem: Option<BirthLoginErr>| {
         let key = LoginKey {
             kind: kind.clone(),
@@ -763,8 +872,18 @@ fn account_rows(
             start_command: None,
             active: standing.active(kind).as_ref() == Some(name),
             default_for: standing.scopes(kind, name),
-            agents: agents.map(|agents| agents.get(&key).map_or(0, AgentStateCounts::total)),
-            agent_states: agents.map(|agents| agents.get(&key).copied().unwrap_or_default()),
+            agents: agents.map(|agents| agents.get(&key).map_or(0, |live| live.counts.total())),
+            agent_states: agents.map(|agents| {
+                agents
+                    .get(&key)
+                    .map_or(AgentStateCounts::default(), |live| live.counts)
+            }),
+            awake_agents: agents.map(|agents| {
+                agents
+                    .get(&key)
+                    .map_or_else(Vec::new, |live| live.awake.clone())
+            }),
+            auto_redeem: AutoRedeemPolicyView::for_kind(&config.harness.auto_redeem, kind),
             windows: Vec::new(),
             extra_credits: None,
             reset_credits: None,
@@ -790,6 +909,7 @@ fn account_rows(
             day_budget: None,
             month_budget: None,
             installed: false,
+            now,
         }
     };
     let mut rows: Vec<AccountRow> = catalog
@@ -1224,6 +1344,7 @@ fn write_comparison(
                         .windows
                         .iter()
                         .find(|window| window_key(window) == *key)
+                        .map(|window| &window.window)
                 }),
                 now,
             )

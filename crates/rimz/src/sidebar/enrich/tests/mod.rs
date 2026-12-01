@@ -208,6 +208,7 @@ fn provider_labels_include_only_non_default_logins() {
             &Default::default(),
             accounts,
             &pool_spending,
+            Timestamp::now(),
         );
         let names: Vec<_> = panels.iter().map(|panel| &panel.product_name).collect();
         assert_eq!(names, [expected]);
@@ -243,6 +244,7 @@ fn account_label_from_machine_config_reaches_cached_panels() {
         &config,
         BTreeMap::from([(key.clone(), metered_account())]),
         &Default::default(),
+        Timestamp::now(),
     );
     assert_eq!(panels[0].product_name, "Codex · work");
     assert_eq!(panels[0].login_key(), key);
@@ -401,6 +403,7 @@ fn entitlement_projection_overrides_cached_max_and_fresh_windows_only_for_its_lo
             &Default::default(),
             BTreeMap::from([(key.clone(), account.clone())]),
             &Default::default(),
+            Timestamp::now(),
         );
         let panel = &panels[0];
         if applies {
@@ -961,8 +964,14 @@ fn every_surface_shows_the_stored_record_over_a_live_context_for_every_adapter()
             .into_iter()
             .filter_map(|(key, record)| Some((key, record.account?)))
             .collect();
-        let cached =
-            provider_panels_from_caches(&runtime, &logins, &config, accounts, &Default::default());
+        let cached = provider_panels_from_caches(
+            &runtime,
+            &logins,
+            &config,
+            accounts,
+            &Default::default(),
+            Timestamp::now(),
+        );
         let stored = Some((Some("stored-plan".to_owned()), vec![Some(33)]));
         actual.push((
             kind,

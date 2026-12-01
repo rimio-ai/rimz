@@ -1454,6 +1454,12 @@ fn accounts_add_creates_a_hooked_home_and_remove_forgets_only_the_entry() {
             "default_for": [],
             "agents": 0,
             "agent_states": {"running": 0, "waiting": 0, "idle": 0, "hibernated": 0},
+            "awake_agents": [],
+            "auto_redeem": {
+                "level": "rescue",
+                "min_gain_secs": 259200,
+                "spend_order": "credits_first"
+            },
             "windows": [],
             "metered": null,
             "spend_step": "subscription",
@@ -3311,5 +3317,174 @@ fn accounts_add_antigravity_defaults_to_shared_and_keeps_standalone_separate() {
                 && w[2] == explain_default.to_str().unwrap()
         }),
         "{argv:?}"
+    );
+}
+
+#[test]
+fn accounts_json_applies_capacity_overrides_and_warns_on_invalid_entries() {
+    let env = Env::new();
+    let cache = env.runtime_paths().shared_accounts_path();
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    let now_ms = rimz::utils::time::unix_now_ms();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        r#"
+[accounts.capacity.antigravity]
+ultra = { units = 500 }
+
+[accounts.capacity.nope]
+pro = { units = 100 }
+
+[accounts.capacity.copilot]
+pro = { units = 100 }
+
+[accounts.capacity.claude]
+bogus = { units = 100 }
+pro = 160
+max = { until = "2026-12-31" }
+ultra = { units = 160, extra = true }
+
+[accounts.capacity.codex]
+team_standard = { units = 0 }
+team_premium = { units = -5 }
+plus = { units = "160" }
+pro_100 = { units = 160, until = "2026-02-30" }
+pro_200 = { units = 160, until = 2026-12-31T00:00:00Z }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &cache,
+        serde_json::to_vec(&json!({
+            "logins": {
+                "antigravity@default": {
+                    "probed_at_ms": now_ms,
+                    "ok": true,
+                    "login": "logged_in",
+                    "login_at_ms": now_ms,
+                    "account": {
+                        "plan": "Google AI Ultra",
+                        "metered": true
+                    }
+                },
+                "codex@default": {
+                    "probed_at_ms": now_ms,
+                    "ok": true,
+                    "login": "logged_in",
+                    "login_at_ms": now_ms,
+                    "account": {
+                        "plan": "team",
+                        "metered": true
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let output = hermetic(&env, &mut env.rimz())
+        .args(["accounts", "--json"])
+        .output()
+        .expect("run rimz accounts --json");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for expected in [
+        "accounts.capacity.nope",
+        "accounts.capacity.copilot",
+        "accounts.capacity.claude.bogus",
+        "accounts.capacity.claude.pro",
+        "accounts.capacity.claude.max",
+        "accounts.capacity.claude.ultra",
+        "accounts.capacity.codex.team_standard.units",
+        "accounts.capacity.codex.team_premium.units",
+        "accounts.capacity.codex.plus.units",
+        "accounts.capacity.codex.pro_100.until",
+        "accounts.capacity.codex.pro_200.until",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "expected warning for `{expected}` on stderr: {stderr}"
+        );
+    }
+    let rows: Value = serde_json::from_slice(&output.stdout).expect("accounts json");
+    let find = |account: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["account"] == account)
+            .unwrap()
+    };
+    let agy = find("antigravity@default");
+    assert_eq!(agy["plan_key"], "ultra");
+    assert_eq!(
+        agy["capacity"],
+        json!({
+            "units": 500,
+            "unit": "google_ai_pro_week_percent",
+            "source": "override"
+        })
+    );
+    let codex = find("codex@default");
+    assert_eq!(codex["plan_key"], "team_standard");
+    assert_eq!(
+        codex["capacity"],
+        json!({
+            "units": 100,
+            "unit": "chatgpt_plus_week_percent",
+            "source": "builtin"
+        })
+    );
+
+    // Non-table `[accounts] capacity = "bad"` also warns and keeps built-in sizing.
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[accounts]\ncapacity = \"bad\"\n",
+    )
+    .unwrap();
+    let bad_root = hermetic(&env, &mut env.rimz())
+        .args(["accounts", "--json"])
+        .output()
+        .expect("run rimz accounts --json with non-table capacity");
+    assert!(
+        bad_root.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad_root.stderr)
+    );
+    let bad_stderr = String::from_utf8_lossy(&bad_root.stderr);
+    assert!(
+        bad_stderr.contains("accounts.capacity"),
+        "expected non-table capacity warning on stderr: {bad_stderr}"
+    );
+    let bad_rows: Value = serde_json::from_slice(&bad_root.stdout).expect("accounts json");
+    let bad_agy = bad_rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account"] == "antigravity@default")
+        .unwrap();
+    assert_eq!(
+        bad_agy["capacity"],
+        json!({
+            "units": 2000,
+            "unit": "google_ai_pro_week_percent",
+            "source": "builtin"
+        })
+    );
+
+    // Strict machine-config loaders (such as `rimz accounts use --global`)
+    // succeed even when `config.toml` holds an invalid capacity override.
+    let use_output = hermetic(&env, &mut env.rimz())
+        .args(["accounts", "use", "--global", "codex", "default"])
+        .output()
+        .expect("run rimz accounts use --global");
+    assert!(
+        use_output.status.success(),
+        "strict loader must not fail on invalid capacity override; stderr: {}",
+        String::from_utf8_lossy(&use_output.stderr)
     );
 }
