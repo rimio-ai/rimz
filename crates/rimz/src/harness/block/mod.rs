@@ -71,8 +71,6 @@ pub(crate) trait Block: DeserializeOwned + JsonSchema {
     /// Fields that tell RimZ when to wake a calling agent, or that belong to a script's own run;
     /// a script awaits its calls, so the parser refuses these from one.
     const SCRIPT_REFUSED: &'static [&'static str] = &[];
-    /// Values of a field the block's `refusal` always refuses from a script, as (field, value).
-    const SCRIPT_REFUSED_VALUES: &'static [(&'static str, &'static str)] = &[];
     /// A block with no fields: a script calls it bare, as `now()`, and its call's object is `{}`.
     const BARE: bool = false;
     /// What an awaited call gives.
@@ -503,7 +501,6 @@ pub enum WorkflowSource {
     Name,
     Path,
     Script,
-    Run,
 }
 
 /// Runs a workflow; the call gives what its script returned, and fails with what it threw.
@@ -515,9 +512,9 @@ pub enum WorkflowSource {
 )]
 pub(in crate::harness) struct Workflow {
     /// What `value` is: an installed workflow's `name`, a workflow directory or file's
-    /// `path`, a `script`'s text, or an ended `run`'s id to run again.
+    /// `path`, or a `script`'s text.
     pub source: WorkflowSource,
-    /// The workflow's name, path, script text, or run id.
+    /// The workflow's name, path, or script text.
     pub value: String,
     /// Any JSON value, which the script reads as the global `args`.
     pub args: Option<Value>,
@@ -778,7 +775,6 @@ impl Block for Watch {
 impl Block for Workflow {
     const NAME: BlockName = BlockName::Workflow;
     const SCRIPT_REFUSED: &'static [&'static str] = &["worktree", "max_launches", "detach"];
-    const SCRIPT_REFUSED_VALUES: &'static [(&'static str, &'static str)] = &[("source", "run")];
     type Result = Value;
 
     fn refusal(&self, caller: Caller) -> Option<String> {
@@ -796,12 +792,6 @@ impl Block for Workflow {
                         .to_owned(),
                 );
             }
-        }
-        if caller == Caller::Script && self.source == WorkflowSource::Run {
-            return Some(
-                "a script runs no ended run again: `source` `run` belongs to a start of its own"
-                    .to_owned(),
-            );
         }
         if caller == Caller::Tool && self.cwd.is_some() {
             return Some(

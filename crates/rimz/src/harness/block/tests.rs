@@ -179,15 +179,23 @@ fn a_script_cannot_pass_the_fields_that_wake_a_calling_agent_or_own_its_run() {
 }
 
 #[test]
-fn a_script_cannot_run_an_ended_run_again() {
+fn workflow_source_rejects_run_for_both_callers_and_typescript_omits_it() {
     let object = json!({ "source": "run", "value": "wf-123" });
+    let expected = "unknown variant `run`, expected one of `name`, `path`, `script`";
+    let actual: Vec<_> = [Caller::Script, Caller::Tool]
+        .into_iter()
+        .map(|caller| (caller, parse::<Workflow>(object.clone(), caller).err()))
+        .collect();
     assert_eq!(
-        (
-            refusal::<Workflow>(object.clone(), Caller::Script),
-            refusal::<Workflow>(object, Caller::Tool),
-        ),
-        (Some("a script runs no ended run again".to_owned()), None)
+        actual,
+        vec![
+            (Caller::Script, Some(expected.to_owned())),
+            (Caller::Tool, Some(expected.to_owned())),
+        ]
     );
+    let ts = typescript();
+    assert!(!ts.contains("ended `run`"), "stale run JSDoc in:\n{ts}");
+    assert!(!ts.contains("or run id"), "stale run id JSDoc in:\n{ts}");
 }
 
 #[test]
