@@ -668,8 +668,8 @@ mod agent_ref {
     use super::*;
     use crate::common::room::seed_live_zellij_room;
     use crate::common::{
-        CommandTimeoutExt, Env, path_with_front, write_definition, write_env_dump_shim,
-        write_fake_login_shell, zellij_trace_shim,
+        CommandTimeoutExt, Env, path_with_front, resumed_pane, write_definition,
+        write_env_dump_shim, write_fake_login_shell, zellij_trace_shim,
     };
     use rimz::agents::PermissionMode;
     use rimz::store::event::{AgentLaunchPayload, AgentLaunchState};
@@ -2095,27 +2095,6 @@ mod agent_ref {
                 "{stderr}"
             );
         }
-    }
-
-    fn resumed_pane(document: &kdl::KdlDocument) -> Option<(&kdl::KdlNode, Vec<String>)> {
-        for node in document.nodes() {
-            if node.name().value() == "pane"
-                && let Some(args) = node.children().and_then(|children| children.get("args"))
-            {
-                let argv: Vec<String> = args
-                    .entries()
-                    .iter()
-                    .map(|entry| entry.value().as_string().unwrap().to_owned())
-                    .collect();
-                if argv.iter().any(|arg| arg == "--request-file") {
-                    return Some((node, argv));
-                }
-            }
-            if let Some(pane) = node.children().and_then(resumed_pane) {
-                return Some(pane);
-            }
-        }
-        None
     }
 
     #[test]
