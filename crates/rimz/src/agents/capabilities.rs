@@ -431,6 +431,11 @@ pub trait HookCapability: CoreCapability {
     /// Decode one native hook payload into every normalized hook output, reading any
     /// provider home from `login_env`. An agent with no native hook decoder classifies
     /// every event as unknown, which the shared hook path reads as "nothing to record".
+    ///
+    /// Decoding may read provider state (credentials, transcripts), so the hook
+    /// feed calls it only once the frame is appended, or applied inline when a
+    /// scoped view has no host drainer. A question the feed must answer before
+    /// that gets a pure predicate such as [`Self::may_start_side_conversation`].
     fn decode_hook(
         &self,
         event_name: &str,
