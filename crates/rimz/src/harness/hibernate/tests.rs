@@ -847,7 +847,7 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
             kind: agent.kind.clone(),
             agent_id: agent.agent_id.clone(),
             pane_id: pane,
-            scope: PathBuf::new(),
+            scope: PathBuf::from("/sys/fs/cgroup/rimz-test.scope"),
             provider_pid: 42,
             frozen_at: snapshot.now,
             anon_at_freeze: 600,
@@ -1507,6 +1507,7 @@ fn unload_eligibility_enforces_every_choice_8_hold_and_resumability_refusal() {
             focused,
             project_root: &project,
             label: "@agent",
+            replay_refusal: None,
         };
         let outcome = hibernate_agent(&store, &target, cfg, RequestedStage::Unload, false, || {
             Ok(Some((agent.clone(), focused)))
@@ -1536,6 +1537,25 @@ fn unload_eligibility_enforces_every_choice_8_hold_and_resumability_refusal() {
 
     // Focused pane refuses even on manual hibernate.
     assert_eq!(check(&base, &config, true, &pane), Hold::Focused);
+
+    // A budget park refuses although the store's row never projects it.
+    let mut parked = crate::harness::budget::BudgetLedger::new("4".parse().unwrap());
+    parked.parked = Some(crate::harness::budget::BudgetParkStamp {
+        at_cost: 5.0,
+        at: base.last_activity,
+    });
+    parked.last_interrupt_at = Some(base.last_activity);
+    crate::harness::budget::write_ledger(
+        store.runtime_paths(),
+        &base.kind,
+        &base.agent_id,
+        &parked,
+    )
+    .unwrap();
+    assert!(base.budget_park.is_none());
+    assert_eq!(check(&base, &config, false, &pane), Hold::BudgetPark);
+    crate::harness::budget::remove_ledger(store.runtime_paths(), &base.kind, &base.agent_id)
+        .unwrap();
 
     // Missing wrapper control socket refuses before changing anything.
     let no_sock_pane: PaneId = "tmux:%99".parse().unwrap();
@@ -1814,7 +1834,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
         kind: agent.kind.clone(),
         agent_id: agent.agent_id.clone(),
         pane_id: pane.clone(),
-        scope: PathBuf::new(),
+        scope: PathBuf::from("/sys/fs/cgroup/rimz-test.scope"),
         provider_pid: 42,
         frozen_at: t(1_800),
         anon_at_freeze: 600,
@@ -1858,7 +1878,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             runtime,
             t(1_800)
         ),
-        Some(ProducerAction::Freeze)
+        Some(ProducerAction::Swap(SwapAction::Freeze))
     );
     assert_eq!(
         plan_agent_action(
@@ -1871,7 +1891,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             runtime,
             t(3_600),
         ),
-        Some(ProducerAction::Deepen { step: 1 })
+        Some(ProducerAction::Swap(SwapAction::Deepen { step: 1 }))
     );
     assert_eq!(
         plan_agent_action(
@@ -1953,7 +1973,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             runtime,
             t(21_600)
         ),
-        Some(ProducerAction::Freeze)
+        Some(ProducerAction::Swap(SwapAction::Freeze))
     );
     assert_eq!(
         plan_agent_action(
@@ -2218,6 +2238,7 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
         &recent_snap,
         &request,
         &config,
+        None,
         || Ok(recent_snap.clone()),
         |record| assists.push(record),
     )
@@ -2236,6 +2257,7 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
         &due_snap,
         &request,
         &off_cfg,
+        None,
         || Ok(due_snap.clone()),
         |record| assists.push(record),
     )
@@ -2250,7 +2272,7 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
             kind: due_agent.kind.clone(),
             agent_id: due_agent.agent_id.clone(),
             pane_id: pane.clone(),
-            scope: PathBuf::new(),
+            scope: PathBuf::from("/sys/fs/cgroup/rimz-test.scope"),
             provider_pid: std::process::id(),
             frozen_at: rested_long,
             anon_at_freeze: 8192,
@@ -2288,6 +2310,7 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
         &due_snap,
         &request,
         &config,
+        None,
         || Ok(due_snap.clone()),
         |record| assists.push(record),
     )
@@ -2317,6 +2340,127 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
         }
         other => panic!("expected Assist::Hibernate, got {other:?}"),
     }
+}
+
+/// An automatic unload refused on a check only the helper makes falls through to the swap stage
+/// the agent qualifies for, and the planner offers that stage instead of the unload until the
+/// agent rests again.
+#[cfg(unix)]
+#[test]
+fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = WorkspaceId::from_project_root(&project);
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime.clone()).unwrap();
+    // No wrapper control socket is bound for the pane, so the unload refuses with NoWrapper.
+    let pane: PaneId = "tmux:%8".parse().unwrap();
+    let admission = Admission {
+        available: true,
+        reason: None,
+        unload_available: true,
+        unload_reason: None,
+    };
+    admission.publish(&runtime).unwrap();
+
+    let now = jiff::Timestamp::now();
+    let rested = now - std::time::Duration::from_secs(7 * 3600);
+    let mut agent = AgentState::seed(
+        AgentKind::new_unchecked("claude"),
+        "native-refused-unload".into(),
+        crate::agents::AgentStatus::Idle,
+        rested,
+    );
+    agent.turn_ended_at = Some(rested);
+    let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        id.clone(),
+        vec![agent.clone()],
+        now,
+    );
+    snapshot.project_root = Some(project.clone());
+    std::sync::Arc::make_mut(&mut snapshot.agent_panes).push(crate::store::snapshot::PaneAgent {
+        checkout: None,
+        root_lane: false,
+        lane: None,
+        kind: agent.kind.clone(),
+        kind_ordinal: None,
+        name: None,
+        name_explicit: false,
+        profile: None,
+        role: None,
+        channel: None,
+        agent_id: Some(agent.agent_id.clone()),
+        pane_id: pane.clone(),
+        pane_pid: Some(std::process::id()),
+        worktree_path: None,
+        worktree_branch: None,
+    });
+    let request = HibernateHelperRequest {
+        workspace_id: id.clone(),
+        kind: agent.kind.clone(),
+        agent_id: agent.agent_id.clone(),
+        pane_id: pane.clone(),
+        label: "@coder".into(),
+        root_pid: std::process::id(),
+        idle_secs: 7 * 3600,
+    };
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.after = "1m".into();
+    config.agents.hibernate.deep_after = "2m".into();
+    config.agents.hibernate.unload_after = "6h".into();
+
+    let mut assists = Vec::new();
+    execute::run_request_with(
+        &store,
+        Some(&project),
+        &snapshot,
+        &request,
+        &config,
+        None,
+        || Ok(snapshot.clone()),
+        |record| assists.push(record),
+    )
+    .unwrap();
+    let holds: Vec<_> = assists
+        .iter()
+        .map(|record| match &record.assist {
+            crate::harness::assist_log::Assist::Hibernate { hold, .. } => hold.clone(),
+            other => panic!("expected Assist::Hibernate, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        holds.first(),
+        Some(&Some(Hold::NoWrapper.reason())),
+        "the refused unload is reported: {holds:?}"
+    );
+    assert_eq!(
+        holds.len(),
+        2,
+        "the refusal falls through to a swap freeze, whose own hold is reported: {holds:?}"
+    );
+
+    let policy = Policy::lenient(&config, &SeatPolicy::default());
+    let plan = |agent: &AgentState, at: jiff::Timestamp| {
+        plan_agent_action(agent, None, &pane, false, &policy, &admission, &runtime, at)
+    };
+    assert_eq!(
+        plan(&agent, now),
+        Some(ProducerAction::Swap(SwapAction::Freeze)),
+        "the planner offers the swap stage for the rest of this rest"
+    );
+    let mut rested_again = agent.clone();
+    rested_again.last_activity = now + std::time::Duration::from_secs(1);
+    rested_again.turn_ended_at = Some(rested_again.last_activity);
+    assert_eq!(
+        plan(
+            &rested_again,
+            now + std::time::Duration::from_secs(7 * 3600)
+        ),
+        Some(ProducerAction::Unload),
+        "a new rest tries the unload again"
+    );
 }
 
 #[cfg(unix)]
@@ -2487,6 +2631,7 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
         &snap,
         &request,
         &config,
+        None,
         || Ok(snap.clone()),
         |record| assists.push(record),
     )
@@ -2533,6 +2678,7 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
             &no_warm_snap,
             &request,
             &config,
+            None,
             || Ok(no_warm_snap.clone()),
             |record| assists.push(record),
         )
@@ -2545,6 +2691,7 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
             &no_warm_snap,
             &request,
             &config,
+            None,
             || Ok(no_warm_snap.clone()),
             |record| assists.push(record),
         )
@@ -2597,6 +2744,7 @@ fn unload_resume_preflight_uses_relaunch_login_remediation_text() {
         focused: false,
         project_root: &project,
         label: "@otter",
+        replay_refusal: None,
     };
     let outcome = hibernate_agent(
         &store,
@@ -2612,6 +2760,71 @@ fn unload_resume_preflight_uses_relaunch_login_remediation_text() {
             assert!(
                 reason.contains("rimz accounts add claude work"),
                 "unload preflight must carry resume's remediation text, got: {reason}"
+            );
+        }
+        other => panic!("expected ResumePreflight refusal, got {other:?}"),
+    }
+}
+
+/// Unload refuses an agent its wake could not resume as itself: the profile it launched from
+/// now names another provider, which the wake's restart posture refuses.
+#[cfg(unix)]
+#[test]
+fn unload_resume_preflight_applies_the_restart_posture_refusal() {
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = WorkspaceId::from_project_root(&project);
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime.clone()).unwrap();
+    let pane: PaneId = "tmux:%11".parse().unwrap();
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _sock = UnixDatagram::bind(&sock_path).unwrap();
+
+    let transcript = dir.path().join("session.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+    let rested = jiff::Timestamp::now() - std::time::Duration::from_secs(600);
+    let mut agent = AgentState::seed(
+        AgentKind::new_unchecked("claude"),
+        "native-kind-changed".into(),
+        crate::agents::AgentStatus::Idle,
+        rested,
+    );
+    agent.turn_ended_at = Some(rested);
+    agent.worktree_path = Some(project.display().to_string());
+    agent.transcript_path = Some(transcript.display().to_string());
+    agent.profile = Some("worker".to_owned());
+
+    let config = MachineConfig::default();
+
+    let refusal = "profile worker now names codex; launch it fresh to change providers";
+    let target = HibernateTarget {
+        agent: &agent,
+        pane_id: &pane,
+        root_pid: std::process::id(),
+        focused: false,
+        project_root: &project,
+        label: "@worker",
+        replay_refusal: Some(refusal),
+    };
+    let outcome = hibernate_agent(
+        &store,
+        &target,
+        &config,
+        RequestedStage::Unload,
+        false,
+        || Ok(Some((agent.clone(), false))),
+    )
+    .unwrap();
+    match outcome {
+        HibernateOutcome::Refused(Hold::ResumePreflight { reason }) => {
+            assert_eq!(
+                reason, refusal,
+                "unload preflight must carry restart's posture refusal"
             );
         }
         other => panic!("expected ResumePreflight refusal, got {other:?}"),

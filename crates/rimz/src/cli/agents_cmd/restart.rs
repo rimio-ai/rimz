@@ -175,7 +175,7 @@ pub(in crate::cli) fn restart_resolved(
         rimz::agents::empty_dir::prepare_reentry(store.paths(), &cwd)?;
     }
     let machine_config = crate::cli::machine_config();
-    let (posture, warning) = restart_posture(agent, workspace, &machine_config)?;
+    let (posture, warning) = restart_posture(agent, &workspace.project_root, &machine_config)?;
     if let Some(warning) = warning {
         writeln!(render::err(), "{warning}")?;
     }
@@ -362,7 +362,7 @@ pub(in crate::cli) fn restart_resolved(
     // An accepted window: the briefing and the reservation run after this read, so a move
     // during them can place the split beside a pane the agent left, while the close stays
     // guarded by `hosting_after_bind`.
-    find_replaced_pane(ctx, agent, &old_pane)?;
+    let withdrawal = find_replaced_pane(ctx, agent, &old_pane)?;
     let mut request = fresh_launch_request(agent, cell, posture.launch.mode)?;
     request.login = rimz::store::writer::LaunchLogin::Pinned(provider_login.name().clone());
     let action = match (action, fresh_reason) {
@@ -412,6 +412,7 @@ pub(in crate::cli) fn restart_resolved(
     )? {
         let _ = writeln!(render::err(), "{warning}");
     }
+    withdrawal.confirm();
     if let Some(run) = failed_run {
         warn_after_bound(
             "the child's open run was not failed",
@@ -460,7 +461,11 @@ pub(in crate::cli) fn restart_resolved(
 
 /// Thaw or withdraw hibernation on `old_pane` without resuming an unloaded
 /// provider, and refuse unless the lookup still finds the agent there afterward.
-fn find_replaced_pane(ctx: &Ctx, agent: &AgentState, old_pane: &rimz::ids::PaneId) -> Result<()> {
+fn find_replaced_pane(
+    ctx: &Ctx,
+    agent: &AgentState,
+    old_pane: &rimz::ids::PaneId,
+) -> Result<rimz::harness::hibernate::ClosingWithdrawal> {
     let mut notices = Vec::new();
     let found = rimz::launcher::agent_pane::find_for_close(
         &ctx.workspace,
@@ -472,11 +477,11 @@ fn find_replaced_pane(ctx: &Ctx, agent: &AgentState, old_pane: &rimz::ids::PaneI
     );
     crate::cli::render::room::print_notices(notices)?;
     match found {
-        Ok(pane) if !held_by(&pane, agent) => {
+        Ok((pane, _)) if !held_by(&pane, agent) => {
             bail!("{}; nothing was restarted", held_elsewhere(&pane))
         }
-        Ok(pane) if pane.pane_id == *old_pane => Ok(()),
-        Ok(pane) => bail!(
+        Ok((pane, withdrawal)) if pane.pane_id == *old_pane => Ok(withdrawal),
+        Ok((pane, _)) => bail!(
             "the agent moved from pane {old_pane} to pane {} during the restart's checks; \
              nothing was restarted",
             pane.pane_id

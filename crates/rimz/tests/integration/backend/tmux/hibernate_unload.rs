@@ -1,5 +1,6 @@
 //! End-to-end tmux tests for manual hibernation unload, hook fencing, wake,
-//! close/stop/swap while unloaded, failed resume recovery, refusals, and memory budget.
+//! close/stop/swap while unloading or unloaded, a lazy kind's raw-send readiness, failed resume
+//! recovery, refusals, and memory budget.
 
 #![allow(clippy::print_stdout)]
 
@@ -54,6 +55,21 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         return None;
     }
     let kind_name = opts.kind.unwrap_or("claude");
+    let hook_source = if kind_name == "codex" {
+        "codex"
+    } else {
+        "claude"
+    };
+    let version = if kind_name == "codex" {
+        "codex 0.163.0"
+    } else {
+        "claude 2.0.0"
+    };
+    let resumed = match kind_name {
+        "pi" => "printf '%s ' \"$@\" | grep -q -- '--session'",
+        "codex" => "[ \"${1:-}\" = resume ]",
+        _ => "printf '%s ' \"$@\" | grep -q -- '--resume'",
+    };
     let env = Env::new();
     init_repo(&env.project_root);
     env.record(&env.project_root);
@@ -68,6 +84,9 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         .assert_success_within_timeout("create unload worktree");
     let worktree = env.home_root.join("project-worktrees/unload-lane");
     env.install_agent_hooks(kind_name);
+    if kind_name == "codex" {
+        crate::common::trust_codex_hooks(&env);
+    }
     let workspace = env.resolve_workspace(&env.project_root);
     let server = TmuxServer::in_runtime_root(&env.runtime_root);
     server
@@ -107,10 +126,14 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
             worktree.display(),
             rimz_bin.display(),
         )
+    } else if kind_name == "codex" {
+        // Codex reports no start: a launch registers on its first prompt, and a resume reports
+        // nothing until one.
+        String::new()
     } else {
         format!(
             "printf '{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
-             | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n",
+             | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n",
             transcript.display(),
             worktree.display(),
             rimz_bin.display(),
@@ -119,7 +142,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     let complete_turn_cmd = if opts.complete_turn {
         if kind_name == "pi" {
             format!(
-                "if ! printf '%s ' \"$@\" | grep -q -- '--session'; then\n\
+                "if ! {resumed}; then\n\
                    printf '{{\"hook_event_name\":\"before_agent_start\",\"session_id\":\"{session_id}\",\"prompt\":\"work\",\"cwd\":\"{}\"}}' \
                    | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source pi >/dev/null 2>&1 || true\n\
                    printf '{{\"hook_event_name\":\"agent_settled\",\"session_id\":\"{session_id}\",\"stop_reason\":\"stop\",\"cwd\":\"{}\"}}' \
@@ -132,11 +155,11 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
             )
         } else {
             format!(
-                "if ! printf '%s ' \"$@\" | grep -q -- '--resume'; then\n\
+                "if ! {resumed}; then\n\
                    printf '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{session_id}\",\"prompt\":\"work\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
-                   | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+                   | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n\
                    printf '{{\"hook_event_name\":\"Stop\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
-                   | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+                   | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n\
                  fi\n",
                 transcript.display(),
                 worktree.display(),
@@ -149,7 +172,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     } else if opts.busy_after_start {
         format!(
             "printf '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{session_id}\",\"prompt\":\"work\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
-             | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n",
+             | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n",
             transcript.display(),
             worktree.display(),
             rimz_bin.display(),
@@ -163,7 +186,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         format!(
             "on_term() {{\n\
                printf '{{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
-               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n\
                exit 0\n\
              }}\n\
              trap on_term TERM\n",
@@ -177,7 +200,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     let resume_delay_cmd = if opts.resume_start_delay_ms > 0 {
         let secs = format!("{:.3}", opts.resume_start_delay_ms as f64 / 1000.0);
         format!(
-            "if printf '%s ' \"$@\" | grep -q -- '--resume'; then\n\
+            "if {resumed}; then\n\
                if IFS= read -r -N 1 -t {secs} early_ch; then\n\
                  printf '%s' \"$early_ch\" >> \"{}\"\n\
                  sleep {secs}\n\
@@ -194,9 +217,9 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
                clean=$(printf '%s' \"$line\" | tr -d '\\r')\n\
                [ -z \"$clean\" ] && continue\n\
                printf '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
-               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n\
                printf '{{\"hook_event_name\":\"Stop\",\"session_id\":\"{session_id}\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}' \
-               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source claude >/dev/null 2>&1 || true\n\
+               | RIMZ_AGENT_PID=$$ \"{}\" hooks feed --source {hook_source} >/dev/null 2>&1 || true\n\
                printf '%s\\n' \"$clean\" >> \"{}\"\n\
              done\n",
             transcript.display(),
@@ -213,7 +236,8 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     let script = format!(
         "#!/bin/bash\n\
          case \"${{1:-}}\" in\n\
-           --version) printf 'claude 2.0.0\\n'; exit 0;;\n\
+           --version) printf '{version}\\n'; exit 0;;\n\
+           app-server) exit 0;;\n\
            auth|login) exit 1;;\n\
          esac\n\
          printf 'START|%s\\n' \"$(printf '%s ' \"$@\" | tr '\\n' ' ')\" >> \"{}\"\n\
@@ -626,6 +650,15 @@ fn unload_fences_provider_session_end_hook_and_preserves_session_state() {
         return;
     };
     let store = fx.env.store();
+    let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
+    context.model_id = Some("fence-sentinel-model".to_owned());
+    rimz::store::agent_context::merge_observed(
+        store.runtime_paths(),
+        "claude",
+        &fx.session_id,
+        context,
+    )
+    .unwrap();
     fx.rimz()
         .args([
             "--mux",
@@ -648,6 +681,12 @@ fn unload_fences_provider_session_end_hook_and_preserves_session_state() {
     assert_eq!(
         row.ended_at, None,
         "provider SessionEnd hook during unload must be fenced"
+    );
+    assert_eq!(
+        rimz::store::agent_context::read_one(store.runtime_paths(), "claude", &fx.session_id)
+            .and_then(|record| record.context.model_id),
+        Some("fence-sentinel-model".to_owned()),
+        "a fenced SessionEnd must leave the context sidecar"
     );
     assert!(fx.worktree.is_dir(), "worktree must not be cleaned up");
     assert!(
@@ -1713,4 +1752,178 @@ fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
         rimz::proc::process_is_live(fx.wrapper_pid, wrapper_start.as_deref()),
         "wrapper must stay alive in --hold-unloaded at the same PID"
     );
+}
+
+#[test]
+fn stop_and_restart_while_unloading_leave_no_entry_for_the_closed_wrapper() {
+    for verb in ["stop", "restart"] {
+        let Some(fx) = spawn_unload_fixture(ShimOptions {
+            complete_turn: true,
+            fire_end_hook_on_term: true,
+            wrapper_env: vec![("RIMZ_TEST_HIBERNATE_UNLOAD_DRAIN_DELAY_MS", "6000".into())],
+            ..Default::default()
+        }) else {
+            return;
+        };
+        let out = fx
+            .rimz()
+            .env("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS", "250")
+            .args([
+                "--mux",
+                "tmux",
+                "agents",
+                "hibernate",
+                &fx.handle,
+                "--unload",
+            ])
+            .bounded_output()
+            .expect("unload with a short timeout during the slow drain");
+        assert!(
+            !out.status.success(),
+            "{verb}: the requester must time out while the wrapper drains"
+        );
+        let state_paths = fx.env.state_path_for(&fx.env.project_root);
+        let entries = rimz::store::hibernate::read(&state_paths);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.stage() == Stage::Unloading),
+            "{verb}: the unload must still be draining: {entries:?}"
+        );
+        let before = start_count(&fx.starts_log);
+        // The drain knob holds the wrapper past the suite's short stop bound.
+        fx.rimz()
+            .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "15000")
+            .args(["--mux", "tmux", "agents", verb, &fx.handle])
+            .assert_success_within_timeout(&format!("agents {verb} while unloading"));
+
+        let store = fx.env.store();
+        let row = || {
+            let _ =
+                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            store
+                .runtime_projection(rimz::RuntimeScope::Audit)
+                .unwrap()
+                .agents
+                .into_iter()
+                .find(|agent| agent.agent_id.as_str() == fx.session_id)
+                .expect("agent row")
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let entries = rimz::store::hibernate::read(&state_paths);
+            if entries.is_empty() && (verb == "restart" || row().ended_at.is_some()) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{verb}: an entry still stands for the closed wrapper, or the stop never ended \
+                 the row: {entries:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        if verb == "stop" {
+            assert_eq!(
+                start_count(&fx.starts_log),
+                before,
+                "stop while unloading must not start a provider"
+            );
+            continue;
+        }
+
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            start_count(&fx.starts_log),
+            before + 1,
+            "restart while unloading must start only the replacement"
+        );
+        assert!(
+            row().ended_at.is_none(),
+            "the closed wrapper must not end the replacement's session"
+        );
+        let prompt = format!(
+            "{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"{}\",\"prompt\":\"next\",\"cwd\":\"{}\"}}",
+            fx.session_id,
+            fx.worktree.display()
+        );
+        let mut feed = fx.rimz();
+        feed.args(["hooks", "feed", "--source", "claude"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = feed.spawn().expect("spawn the replacement's prompt hook");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(prompt.as_bytes())
+            .unwrap();
+        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while row().status != AgentStatus::Running {
+            assert!(
+                Instant::now() < deadline,
+                "the replacement's prompt hook never folded: {:?}",
+                row().status
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
+fn raw_send_to_a_lazy_kinds_unloaded_pane_waits_out_its_delivery_window() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        kind: Some("codex"),
+        complete_turn: true,
+        read_inbox: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload the codex stand-in");
+    // The resumed stand-in reports nothing until its first prompt, so it reads ready only once
+    // the delivery window has passed since its resume stamp, well after the wake timeout.
+    let out = fx
+        .rimz()
+        .env("RIMZ_TEST_HIBERNATE_WAKE_TIMEOUT_MS", "900")
+        .env("RIMZ_MESSAGE_DELIVERY_WINDOW_MS", "2500")
+        .args([
+            "--mux",
+            "tmux",
+            "pane",
+            "send",
+            &fx.agent_pane.to_string(),
+            "--enter",
+            "lazy-raw-ping",
+        ])
+        .bounded_output()
+        .expect("pane send to the unloaded codex pane");
+    assert!(
+        out.status.success(),
+        "pane send must wait for the lazy kind's readiness: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&fx.inbox_log)
+        .unwrap_or_default()
+        .contains("lazy-raw-ping")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the resumed stand-in never received the send"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(start_count(&fx.starts_log), 2, "one launch and one resume");
 }

@@ -28,10 +28,49 @@ pub enum Thawed {
         agent_id: AgentSessionId,
     },
     /// An unloaded entry was withdrawn for close without resuming a provider.
-    Withdrawn {
-        kind: AgentKind,
-        agent_id: AgentSessionId,
-    },
+    Withdrawn(Box<crate::store::hibernate::Entry>),
+}
+
+/// The unloaded entry a replacing act withdrew before its replacement bound. Dropped
+/// unconfirmed, it records the entry again and clears the closing mark, so a restart or molt
+/// that fails leaves the agent held and wakeable rather than in a hold that never resumes.
+#[must_use]
+pub struct ClosingWithdrawal {
+    paths: crate::StatePaths,
+    entry: Option<crate::store::hibernate::Entry>,
+}
+
+impl ClosingWithdrawal {
+    pub(crate) fn new(paths: &crate::StatePaths, thawed: Option<Thawed>) -> Self {
+        let entry = match thawed {
+            Some(Thawed::Withdrawn(entry)) => Some(*entry),
+            _ => None,
+        };
+        Self {
+            paths: paths.clone(),
+            entry,
+        }
+    }
+
+    /// The replacement bound, so the withdrawal stands.
+    pub fn confirm(mut self) {
+        self.entry = None;
+    }
+}
+
+impl Drop for ClosingWithdrawal {
+    fn drop(&mut self) {
+        let Some(entry) = self.entry.take() else {
+            return;
+        };
+        let pane = entry.pane_id.clone();
+        // Recorded before the mark clears, so the hold never reads a bare withdrawal and
+        // resumes; if the record fails, the cleared mark resumes it instead of stranding it.
+        if let Err(error) = crate::store::hibernate::record(&self.paths, entry) {
+            tracing::warn!(%error, %pane, "failed to restore an unloaded entry after a failed replacement");
+        }
+        clear_pane_closing(&self.paths, &pane);
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -283,38 +322,30 @@ pub(crate) fn thaw_pane_in(
         .collect();
     let mut result = Thawed::NotHibernating;
     for entry in entries {
-        match entry.stage() {
-            Stage::Unloading => continue,
-            Stage::Unloaded => {
-                mark_pane_closing(paths, pane);
-                if let Ok(runtime) = crate::RuntimePaths::for_workspace(paths.workspace_id.clone())
-                {
-                    clear_unload_wake_pending(&runtime, pane);
-                }
-                crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
-                result = Thawed::Withdrawn {
-                    kind: entry.kind,
-                    agent_id: entry.agent_id,
-                };
+        if entry.stage() == Stage::Unloaded || entry.is_stripped_unload() {
+            mark_pane_closing(paths, pane);
+            if let Ok(runtime) = crate::RuntimePaths::for_workspace(paths.workspace_id.clone()) {
+                clear_unload_wake_pending(&runtime, pane);
             }
-            Stage::Swap => {
-                if _guard.is_some() {
-                    let scope = recorded_scope(root, &entry.scope)?;
-                    if scope
-                        .as_path()
-                        .try_exists()
-                        .map_err(crate::proc::cgroup::CgroupErr::from)?
-                    {
-                        crate::proc::cgroup::thaw(&scope)?;
-                    }
-                }
-                crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
-                result = Thawed::Thawed {
-                    kind: entry.kind,
-                    agent_id: entry.agent_id,
-                };
+            crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
+            result = Thawed::Withdrawn(Box::new(entry));
+            continue;
+        }
+        if _guard.is_some() {
+            let scope = recorded_scope(root, &entry.scope)?;
+            if scope
+                .as_path()
+                .try_exists()
+                .map_err(crate::proc::cgroup::CgroupErr::from)?
+            {
+                crate::proc::cgroup::thaw(&scope)?;
             }
         }
+        crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
+        result = Thawed::Thawed {
+            kind: entry.kind,
+            agent_id: entry.agent_id,
+        };
     }
     Ok(result)
 }
@@ -525,6 +556,19 @@ fn wake_with(
             };
             continue;
         }
+        if entry.is_stripped_unload() {
+            // Its hold resumes on its own; the entry names no wrapper, so no wake marker is
+            // recorded for a writer to wait on.
+            crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
+            if let Err(error) = nudge_wrapper_control_socket(runtime, pane, b'w') {
+                tracing::debug!(%error, %pane, "failed to nudge a stripped unload's hold on wake");
+            }
+            result = Woken::Resuming {
+                kind: entry.kind,
+                agent_id: entry.agent_id,
+            };
+            continue;
+        }
         let scope = recorded_scope(root, &entry.scope)?;
         let thaw = if scope
             .as_path()
@@ -602,17 +646,12 @@ fn wake_workspace_unlocked(
     let mut result = Woken::NotHibernating;
     let mut withdrawn = 0;
     for mut entry in crate::store::hibernate::read(paths) {
-        if entry.stage() == Stage::Unloading {
-            if &entry.pane_id == pane {
-                result = Woken::Resuming {
-                    kind: entry.kind,
-                    agent_id: entry.agent_id,
-                };
-            }
-            continue;
-        }
         let is_unloaded = entry.stage() == Stage::Unloaded;
-        if is_unloaded && unloaded == UnloadedWakePolicy::Decline {
+        // The workspace thaw rescues every frozen scope, but an unloaded agent has none: only the
+        // target pane's resumes, so one send never cold-starts every unloaded provider at once.
+        let stands = entry.stage() == Stage::Unloading
+            || is_unloaded && (unloaded == UnloadedWakePolicy::Decline || &entry.pane_id != pane);
+        if stands {
             if &entry.pane_id == pane {
                 result = Woken::Resuming {
                     kind: entry.kind,
@@ -621,6 +660,7 @@ fn wake_workspace_unlocked(
             }
             continue;
         }
+        let resumes = is_unloaded || entry.is_stripped_unload();
         if is_unloaded {
             clear_pane_closing(paths, &entry.pane_id);
             record_unload_wake_pending(
@@ -639,11 +679,11 @@ fn wake_workspace_unlocked(
             &entry.kind,
             &entry.agent_id,
         )?);
-        if is_unloaded {
+        if resumes {
             let _ = nudge_wrapper_control_socket(runtime, &entry.pane_id, b'w');
         }
         if &entry.pane_id == pane {
-            result = if is_unloaded {
+            result = if resumes {
                 Woken::Resuming {
                     kind: entry.kind,
                     agent_id: entry.agent_id,
@@ -797,6 +837,16 @@ fn reconcile_in_keeping(
                         &entry.kind,
                         &entry.agent_id,
                     )?);
+                }
+            }
+            Stage::Swap if entry.is_stripped_unload() => {
+                report.withdrawn += usize::from(crate::store::hibernate::withdraw(
+                    paths,
+                    &entry.kind,
+                    &entry.agent_id,
+                )?);
+                if let Ok(runtime) = crate::RuntimePaths::for_workspace(workspace_id.clone()) {
+                    let _ = nudge_wrapper_control_socket(&runtime, &entry.pane_id, b'w');
                 }
             }
             Stage::Swap => {

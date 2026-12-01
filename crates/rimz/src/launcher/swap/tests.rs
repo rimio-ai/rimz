@@ -662,7 +662,7 @@ fn restart_posture_uses_the_profile_table_of_the_launch_doorway() {
     fork.profile_scope = Some(ProfileScope::Subagents);
 
     let tools = [&child, &peer, &top_level, &fork].map(|agent| {
-        restart_posture(agent, &workspace, &machine)
+        restart_posture(agent, &workspace.project_root, &machine)
             .unwrap()
             .0
             .launch
@@ -724,7 +724,7 @@ fn restart_posture_keeps_a_team_role_childs_agent_profile() {
     fork.parent_agent_kind = None;
     fork.profile_scope = Some(ProfileScope::Subagents);
     let actual = [&child, &fork].map(|agent| {
-        let (posture, _) = restart_posture(agent, &workspace, &machine).unwrap();
+        let (posture, _) = restart_posture(agent, &workspace.project_root, &machine).unwrap();
         (posture.degraded, posture.launch.allowed_tools)
     });
     assert_eq!(
@@ -804,14 +804,14 @@ fn restart_posture_refuses_failed_kind_chains_before_degrading() {
     rebased.profile = Some("worker".into());
     rebased.record.as_mut().unwrap().agent = Some("codex".into());
     let actual = [&direct, &child, &bare, &overridden, &rebased].map(|agent| {
-        restart_posture(agent, &workspace, &machine)
+        restart_posture(agent, &workspace.project_root, &machine)
             .err()
             .map(|error| error.to_string())
     });
     let mut legacy = bare;
     legacy.record = None;
     assert!(
-        restart_posture(&legacy, &workspace, &machine)
+        restart_posture(&legacy, &workspace.project_root, &machine)
             .unwrap()
             .0
             .degraded
@@ -827,7 +827,7 @@ fn restart_posture_refuses_failed_kind_chains_before_degrading() {
     team_seat.team = Some("crew".into());
     team_seat.role = Some("lead".into());
     assert_eq!(
-        restart_posture(&team_seat, &workspace, &machine)
+        restart_posture(&team_seat, &workspace.project_root, &machine)
             .err()
             .map(|error| error.to_string()),
         machine.definition_failure_for("crew")
@@ -882,7 +882,7 @@ fn restart_posture_resolves_subagent_recorded_override_from_agents_table() {
     forked.profile_scope = Some(ProfileScope::Subagents);
 
     for agent in [&child, &forked] {
-        let (posture, warning) = restart_posture(agent, &workspace, &machine).unwrap();
+        let (posture, warning) = restart_posture(agent, &workspace.project_root, &machine).unwrap();
         assert!(warning.is_none(), "{warning:?}");
         assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
         assert_eq!(posture.launch.model.as_deref(), Some("astra"));
@@ -925,7 +925,7 @@ fn restart_posture_resolves_subagent_recorded_override_from_agents_table() {
         .profiles
         .0
         .insert("astra".into(), toml::from_str("agent = 'codex'").unwrap());
-    let err = restart_posture(&child, &bad_ws, &bad_machine)
+    let err = restart_posture(&child, &bad_ws.project_root, &bad_machine)
         .expect_err("failed kind base on agents override must refuse");
     assert_eq!(
         Some(err.to_string()),
@@ -974,7 +974,8 @@ fn restart_replays_recorded_code_mode_over_differing_profile() {
             })
         });
 
-        let (posture, warning) = restart_posture(&agent, &workspace, &machine).unwrap();
+        let (posture, warning) =
+            restart_posture(&agent, &workspace.project_root, &machine).unwrap();
         assert!(warning.is_none(), "{warning:?}");
         assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
 
@@ -1092,7 +1093,7 @@ fn restart_posture_keeps_the_team_prompt_layer() {
     agent.team = Some("forge".into());
     agent.role = Some("reviewer".into());
 
-    let (posture, _) = restart_posture(&agent, &workspace, &machine).unwrap();
+    let (posture, _) = restart_posture(&agent, &workspace.project_root, &machine).unwrap();
 
     assert_eq!(posture.degraded, None);
     assert_eq!(
@@ -1129,7 +1130,7 @@ fn restart_posture_refuses_undeliverable_team_prompt_layers() {
         .unwrap();
         machine.agents.teams.0.insert("forge".into(), team);
         actual.push(
-            restart_posture(&agent, &workspace, &machine)
+            restart_posture(&agent, &workspace.project_root, &machine)
                 .err()
                 .map(|reason| reason.to_string()),
         );

@@ -37,17 +37,24 @@ pub struct HibernateTarget<'a> {
     pub focused: bool,
     pub project_root: &'a Path,
     pub label: &'a str,
+    /// Why replaying the agent's recorded launch posture would refuse its resume
+    /// (`launcher::swap::restart_posture`), read by the caller: this transaction is in the
+    /// sidebar's import graph, which cannot reach the launch planner.
+    pub replay_refusal: Option<&'a str>,
 }
 
 const UNLOAD_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const UNLOAD_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(25);
 
 fn unload_wait_timeout() -> std::time::Duration {
-    std::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS")
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(ms) = std::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
-        .map(std::time::Duration::from_millis)
-        .unwrap_or(UNLOAD_WAIT_TIMEOUT)
+    {
+        return std::time::Duration::from_millis(ms);
+    }
+    UNLOAD_WAIT_TIMEOUT
 }
 
 /// Shared hibernation/unload transaction for manual `rimz agents hibernate`
@@ -63,6 +70,36 @@ pub fn hibernate_agent(
     if !config.agents.hibernate.enabled() {
         return Ok(HibernateOutcome::Refused(Hold::Disabled));
     }
+    // The producer's rows come from the published snapshot, which projects the budget park; a
+    // manual row comes from the store, which never does.
+    let with_park = |agent: &AgentState| AgentState {
+        budget_park: crate::harness::budget::project_park(
+            agent,
+            store.runtime_paths(),
+            Some(store.paths()),
+            config,
+            jiff::Timestamp::now(),
+        ),
+        ..agent.clone()
+    };
+    let manual_row;
+    let manual_target;
+    let target = if apply_clock {
+        target
+    } else {
+        manual_row = with_park(target.agent);
+        manual_target = HibernateTarget {
+            agent: &manual_row,
+            ..*target
+        };
+        &manual_target
+    };
+    let mut recheck = || {
+        Ok(recheck()?.map(|(agent, focused)| match apply_clock {
+            true => (agent, focused),
+            false => (with_park(&agent), focused),
+        }))
+    };
     let keep_warm = SeatPolicy::load(config, Some(target.project_root));
     let policy = Policy::lenient(config, &keep_warm);
     let use_swap = matches!(stage, RequestedStage::Auto)
@@ -279,7 +316,9 @@ fn check_unload_holds(
     }) {
         return Ok(Some(Hold::SupervisedRun));
     }
-    if let Some(reason) = unload_resume_preflight(agent, config, target.project_root) {
+    if let Some(reason) =
+        unload_resume_preflight(agent, config, target.project_root, target.replay_refusal)
+    {
         return Ok(Some(Hold::ResumePreflight { reason }));
     }
     Ok(None)
@@ -303,7 +342,7 @@ fn check_session_persistence(agent: &AgentState, root_pid: u32) -> Option<Hold> 
     session_persistence_hold_from_argv(agent.kind.as_str(), provider_argv.as_deref())
 }
 
-pub(super) fn session_persistence_hold_from_argv(
+pub(in crate::harness) fn session_persistence_hold_from_argv(
     kind: &str,
     provider_argv: Option<&[String]>,
 ) -> Option<Hold> {
@@ -322,7 +361,7 @@ pub(super) fn session_persistence_hold_from_argv(
 }
 
 fn matching_no_session_flag(provider_argv: &[String], flags: &[&str]) -> Option<String> {
-    let argv = unwrap_launch_prefixes(provider_argv);
+    let argv = provider_argv_within(provider_argv);
     for token in argv
         .iter()
         .skip(1)
@@ -341,10 +380,24 @@ fn matching_no_session_flag(provider_argv: &[String], flags: &[&str]) -> Option<
     None
 }
 
+/// The provider's own argv within a launch's: after the session step's `--`, wherever a scope,
+/// sandbox, or login shell wraps the step, or past the scope, sandbox, and env prefixes of a
+/// process the step has already replaced with the provider.
+fn provider_argv_within(argv: &[String]) -> &[String] {
+    if let Some(step) = argv
+        .windows(2)
+        .position(|pair| pair == ["agents", "session-step"])
+        && let Some(end) = argv[step..].iter().position(|token| token == "--")
+    {
+        return &argv[step + end + 1..];
+    }
+    unwrap_launch_prefixes(argv)
+}
+
 fn unwrap_launch_prefixes(mut argv: &[String]) -> &[String] {
     while let Some(program) = argv.first() {
-        let base = crate::proc::command_program_basename(program);
-        if matches!(base.as_str(), "systemd-run" | "bwrap") {
+        let base = crate::proc::command::basename(program);
+        if matches!(base, "systemd-run" | "bwrap") {
             let Some(pos) = argv[1..].iter().position(|token| token == "--") else {
                 break;
             };
@@ -382,7 +435,7 @@ fn is_rimz_exec_argv(argv: &[String]) -> bool {
     let Some(program) = argv.first() else {
         return false;
     };
-    if crate::proc::command_program_basename(program) != "rimz" {
+    if crate::proc::command::basename(program) != "rimz" {
         return false;
     }
     let before_double_dash: Vec<&str> = argv[1..]
@@ -424,6 +477,7 @@ fn unload_resume_preflight(
     agent: &AgentState,
     config: &MachineConfig,
     project_root: &Path,
+    replay_refusal: Option<&str>,
 ) -> Option<String> {
     let cwd = agent
         .worktree_path
@@ -445,12 +499,12 @@ fn unload_resume_preflight(
     if !crate::harness::resume_preflight::resume_session_present(agent) {
         return Some("saved provider conversation is missing or empty".to_owned());
     }
-    if let Err(error) =
-        crate::harness::launch::preflight_agent_kind(project_root, agent.kind.as_str(), cwd)
-    {
-        return Some(error.to_string());
+    if let Some(reason) = replay_refusal {
+        return Some(reason.to_owned());
     }
-    None
+    crate::harness::launch::preflight_agent_kind(project_root, agent.kind.as_str(), cwd)
+        .err()
+        .map(|error| error.to_string())
 }
 
 fn hibernate_unload_agent(
@@ -495,13 +549,12 @@ fn hibernate_unload_agent(
         .into_iter()
         .find(|entry| entry.kind == fresh_agent.kind && entry.agent_id == fresh_agent.agent_id);
     let (prior_frozen_at, prior_reclaimed) = match existing {
-        Some(entry) if entry.stage().is_unload() => {
+        Some(entry) if entry.stage().is_unload() || entry.is_stripped_unload() => {
             return Ok(HibernateOutcome::Refused(Hold::AlreadyHibernating));
         }
         Some(entry) => {
-            if !entry.scope.as_os_str().is_empty()
-                && let Ok(scope) =
-                    super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)
+            if let Ok(scope) =
+                super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)
                 && scope.as_path().try_exists().unwrap_or(false)
             {
                 cgroup::thaw(&scope)?;
@@ -526,9 +579,32 @@ fn hibernate_unload_agent(
         wrapper_pid,
         wrapper_start,
     };
+    let count_path = unload_count_path(
+        store.runtime_paths(),
+        &fresh_agent.kind,
+        &fresh_agent.agent_id,
+    );
+    if clock.is_some() {
+        let count = UnloadCount {
+            kind: fresh_agent.kind.clone(),
+            agent_id: fresh_agent.agent_id.clone(),
+            label: target.label.to_owned(),
+            idle_secs: jiff::Timestamp::now()
+                .duration_since(rested_at(&fresh_agent))
+                .as_secs()
+                .max(0) as u64,
+            prior_reclaimed,
+        };
+        if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&count_path, &count) {
+            tracing::warn!(%error, "could not record the automatic unload's assist");
+        }
+    } else {
+        let _ = std::fs::remove_file(&count_path);
+    }
     clear_pane_closing(store.paths(), target.pane_id);
     crate::store::hibernate::record(store.paths(), entering)?;
     if nudge_wrapper_control_socket(store.runtime_paths(), target.pane_id, b'u').is_err() {
+        let _ = std::fs::remove_file(&count_path);
         let _ = crate::store::hibernate::withdraw(
             store.paths(),
             &fresh_agent.kind,
@@ -567,6 +643,7 @@ fn hibernate_unload_agent(
                                 && e.wrapper_pid == Some(pid)
                         })
                     {
+                        let _ = std::fs::remove_file(&count_path);
                         let _ = crate::store::hibernate::withdraw(
                             store.paths(),
                             &fresh_agent.kind,
@@ -588,6 +665,57 @@ fn hibernate_unload_agent(
             }
         }
     }
+}
+
+/// An automatic unload's assist, held from its request until its stage lands. The helper that
+/// requested it and the wrapper that publishes it each try to claim it, so an unload that lands
+/// after its requester timed out is still counted, and counted once.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UnloadCount {
+    kind: AgentKind,
+    agent_id: AgentSessionId,
+    label: String,
+    idle_secs: u64,
+    prior_reclaimed: u64,
+}
+
+fn unload_count_path(
+    runtime: &crate::RuntimePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+) -> PathBuf {
+    runtime.live_path("hibernate").join(format!(
+        "unload-count-{}.json",
+        crate::store::sidecar::digest(kind.as_str(), agent_id.as_str())
+    ))
+}
+
+/// The assist of the automatic unload that landed for `(kind, agent_id)` with
+/// `reclaimed_bytes` on its entry, when this caller is the one to claim it: removing the
+/// claim file is the claim, so of two callers only one appends.
+pub fn claim_unload_assist(
+    runtime: &crate::RuntimePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    reclaimed_bytes: u64,
+) -> Option<AssistRecord> {
+    let path = unload_count_path(runtime, kind, agent_id);
+    let count: UnloadCount = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    std::fs::remove_file(&path).ok()?;
+    Some(AssistRecord {
+        at: jiff::Timestamp::now(),
+        assist: Assist::Hibernate {
+            kind: count.kind,
+            agent_id: count.agent_id,
+            label: count.label,
+            idle_secs: count.idle_secs,
+            frozen: false,
+            unloaded: true,
+            reclaimed_bytes: Some(reclaimed_bytes.saturating_sub(count.prior_reclaimed)),
+            hold: None,
+            error: None,
+        },
+    })
 }
 
 /// Publish `entry` as `Stage::Unloaded` under `hibernate.lock` only if a matching
@@ -619,6 +747,7 @@ pub fn run_request(
     snapshot: &crate::store::snapshot::SidebarSnapshot,
     request: &HibernateHelperRequest,
     config: &MachineConfig,
+    replay_refusal: Option<&str>,
     refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
 ) -> Result<(), HibernateErr> {
     run_request_with(
@@ -627,6 +756,7 @@ pub fn run_request(
         snapshot,
         request,
         config,
+        replay_refusal,
         refresh,
         |record| {
             crate::harness::assist_log::append(&record);
@@ -647,12 +777,14 @@ fn resolve_room_project_root(explicit: Option<&Path>, store: &Store) -> Option<P
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_request_with(
     store: &Store,
     project_root: Option<&Path>,
     snapshot: &crate::store::snapshot::SidebarSnapshot,
     request: &HibernateHelperRequest,
     config: &MachineConfig,
+    replay_refusal: Option<&str>,
     mut refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
     mut append_assist: impl FnMut(AssistRecord),
 ) -> Result<(), HibernateErr> {
@@ -703,6 +835,7 @@ pub(super) fn run_request_with(
         focused,
         project_root: &project_root,
         label: &request.label,
+        replay_refusal,
     };
     let mut recheck = || {
         let fresh = refresh().map_err(StoreErr::from)?;
@@ -723,36 +856,29 @@ pub(super) fn run_request_with(
         Ok(Some((fresh_agent.clone(), fresh_focused)))
     };
     let idle_secs = now.duration_since(rested_at(agent)).as_secs().max(0) as u64;
-    match action {
+    let swap = match action {
+        ProducerAction::Swap(swap) => swap,
         ProducerAction::Unload => {
-            let prior_reclaimed = entry.map_or(0, |entry| entry.reclaimed_bytes);
             match hibernate_agent(
                 store,
                 &target,
                 config,
                 RequestedStage::Unload,
                 true,
-                recheck,
+                &mut recheck,
             ) {
                 Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { reclaimed_bytes })) => {
                     clear_hold_pacing(store.runtime_paths(), &request.kind, &request.agent_id);
-                    append_assist(AssistRecord {
-                        at: jiff::Timestamp::now(),
-                        assist: Assist::Hibernate {
-                            kind: request.kind.clone(),
-                            agent_id: request.agent_id.clone(),
-                            label: request.label.clone(),
-                            idle_secs,
-                            frozen: false,
-                            unloaded: true,
-                            reclaimed_bytes: Some(reclaimed_bytes.saturating_sub(prior_reclaimed)),
-                            hold: None,
-                            error: None,
-                        },
-                    });
-                    Ok(())
+                    if let Some(assist) = claim_unload_assist(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        reclaimed_bytes,
+                    ) {
+                        append_assist(assist);
+                    }
+                    return Ok(());
                 }
-                Ok(HibernateOutcome::Entered(EnteredStage::Swap { .. })) => Ok(()),
                 Ok(HibernateOutcome::Refused(
                     hold @ (Hold::NoWrapper
                     | Hold::SessionPersistenceDisabled { .. }
@@ -766,9 +892,35 @@ pub(super) fn run_request_with(
                         None,
                         &mut append_assist,
                     );
-                    Ok(())
+                    record_unload_refusal(
+                        store.runtime_paths(),
+                        &request.kind,
+                        &request.agent_id,
+                        now,
+                    );
+                    // A refused unload may have thawed and withdrawn a swap entry.
+                    let entries = crate::store::hibernate::read(store.paths());
+                    let entry = entries.iter().find(|entry| {
+                        entry.kind == request.kind && entry.agent_id == request.agent_id
+                    });
+                    let Some(swap) = plan_swap_action(
+                        agent,
+                        entry,
+                        &request.pane_id,
+                        focused,
+                        &policy,
+                        &admission,
+                        store.runtime_paths(),
+                        now,
+                    ) else {
+                        return Ok(());
+                    };
+                    swap
                 }
-                Ok(HibernateOutcome::Refused(_)) => Ok(()),
+                Ok(
+                    HibernateOutcome::Entered(EnteredStage::Swap { .. })
+                    | HibernateOutcome::Refused(_),
+                ) => return Ok(()),
                 Err(error) => {
                     report_hold_with(
                         store.runtime_paths(),
@@ -777,11 +929,13 @@ pub(super) fn run_request_with(
                         Some(error.to_string()),
                         &mut append_assist,
                     );
-                    Err(error)
+                    return Err(error);
                 }
             }
         }
-        ProducerAction::Freeze => {
+    };
+    match swap {
+        SwapAction::Freeze => {
             let Some(schedule) = policy.swap_schedule else {
                 return Ok(());
             };
@@ -836,7 +990,7 @@ pub(super) fn run_request_with(
                 }
             }
         }
-        ProducerAction::Deepen { .. } => {
+        SwapAction::Deepen { .. } => {
             let Some(schedule) = policy.swap_schedule else {
                 return Ok(());
             };
@@ -893,6 +1047,20 @@ pub(super) fn run_request_with(
                 }
             }
         }
+    }
+}
+
+fn record_unload_refusal(
+    runtime: &crate::RuntimePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    at: jiff::Timestamp,
+) {
+    let path = fire_record_path(runtime, kind, agent_id);
+    let mut record = read_fire_record(&path);
+    record.unload_refused_at = Some(at);
+    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
+        tracing::debug!(%error, "failed to record the refused unload");
     }
 }
 
@@ -1033,6 +1201,61 @@ fn hold_changed(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_wrapper_argv_names_rimz_by_any_path() {
+        let argv = |program: &str| -> Vec<String> {
+            [program, "agents", "exec", "--", "claude"]
+                .map(String::from)
+                .to_vec()
+        };
+        for program in [
+            "rimz",
+            "/usr/local/bin/rimz",
+            "./target/debug/rimz",
+            "target/debug/rimz",
+        ] {
+            assert!(is_rimz_exec_argv(&argv(program)), "{program}");
+        }
+        assert!(!is_rimz_exec_argv(&argv("./target/debug/rimz-dev")));
+    }
+
+    #[test]
+    fn an_automatic_unloads_assist_is_claimed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = WorkspaceId::from_project_root(dir.path());
+        let runtime = crate::RuntimePaths::under(id, dir.path()).unwrap();
+        let kind = AgentKind::new_unchecked("claude");
+        let agent_id = AgentSessionId::from("sess-1");
+        assert!(
+            claim_unload_assist(&runtime, &kind, &agent_id, 500).is_none(),
+            "a manual unload records no claim"
+        );
+        crate::disk::atomic::write_temp_then_rename_cache(
+            &unload_count_path(&runtime, &kind, &agent_id),
+            &UnloadCount {
+                kind: kind.clone(),
+                agent_id: agent_id.clone(),
+                label: "@worker".into(),
+                idle_secs: 60,
+                prior_reclaimed: 200,
+            },
+        )
+        .unwrap();
+        let assist = claim_unload_assist(&runtime, &kind, &agent_id, 500).expect("first claim");
+        assert!(matches!(
+            assist.assist,
+            Assist::Hibernate {
+                unloaded: true,
+                reclaimed_bytes: Some(300),
+                ..
+            }
+        ));
+        assert!(
+            claim_unload_assist(&runtime, &kind, &agent_id, 500).is_none(),
+            "the wrapper and the helper never both count one unload"
+        );
+    }
 
     #[test]
     fn current_focus_intent_holds_before_the_published_frame_catches_up() {

@@ -23,6 +23,7 @@ macro_rules! require_zellij {
 mod card_commands;
 mod containment;
 mod daemon;
+mod hibernate;
 mod large_paste;
 mod launch;
 mod options;

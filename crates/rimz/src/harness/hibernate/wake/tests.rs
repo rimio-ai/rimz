@@ -726,13 +726,7 @@ fn thaw_pane_on_unloaded_entry_withdraws_without_nudging_and_returns_withdrawn()
     hibernate::record(&paths, entry.clone()).unwrap();
 
     let thawed = thaw_pane_in(&paths, &pane, dir.path()).unwrap();
-    assert_eq!(
-        thawed,
-        Thawed::Withdrawn {
-            kind: entry.kind,
-            agent_id: entry.agent_id,
-        }
-    );
+    assert_eq!(thawed, Thawed::Withdrawn(Box::new(entry)));
     assert!(hibernate::read(&paths).is_empty());
     let mut buf = [0u8; 8];
     assert_eq!(
@@ -825,6 +819,203 @@ fn lock_timeout_wake_does_not_withdraw_unloading_entry() {
         hibernate::read(&paths),
         [entering],
         "no path withdraws an entry that is still entering the unloaded stage"
+    );
+}
+
+/// Writes `entries` as the merge base's typed rewrite leaves an unload entry: no stage, unload,
+/// or wrapper fields, and the empty scope an unload records.
+fn write_merge_base_record(paths: &crate::StatePaths, entries: &[(&str, &PaneId)]) {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(agent_id, pane)| {
+            serde_json::json!({
+                "kind": "claude",
+                "agent_id": agent_id,
+                "pane_id": pane,
+                "scope": "",
+                "provider_pid": 0,
+                "frozen_at": jiff::Timestamp::UNIX_EPOCH,
+                "reclaimed_bytes": 4096,
+                "anon_at_freeze": 0,
+                "step": 0,
+                "wake_error": null,
+            })
+        })
+        .collect();
+    std::fs::create_dir_all(paths.hibernation.parent().unwrap()).unwrap();
+    std::fs::write(
+        &paths.hibernation,
+        serde_json::to_vec(&serde_json::json!({ "version": 1, "entries": entries })).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn wake_thaw_and_reconcile_withdraw_an_unload_entry_an_older_binary_stripped() {
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let pane: PaneId = "tmux:%30".parse().unwrap();
+    let other: PaneId = "tmux:%31".parse().unwrap();
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let sock = UnixDatagram::bind(&sock_path).unwrap();
+    sock.set_nonblocking(true).unwrap();
+    write_merge_base_record(&paths, &[("stripped-a", &pane), ("stripped-b", &other)]);
+    assert!(
+        hibernate::read(&paths)
+            .iter()
+            .all(Entry::is_stripped_unload)
+    );
+
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &pane,
+        dir.path(),
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(
+        woken,
+        Woken::Resuming {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: "stripped-a".into(),
+        }
+    );
+    let mut buf = [0u8; 8];
+    assert!(
+        sock.recv(&mut buf).is_ok(),
+        "the wake nudges the stripped entry's hold"
+    );
+    assert!(
+        crate::harness::hibernate::read_unload_wake_pending(&runtime, &pane).is_none(),
+        "a stripped entry names no wrapper to wait on"
+    );
+    assert_eq!(hibernate::read(&paths).len(), 1);
+
+    let report = reconcile_in(&paths, &id, dir.path()).unwrap();
+    assert_eq!(report.withdrawn, 1);
+    assert!(hibernate::read(&paths).is_empty());
+
+    write_merge_base_record(&paths, &[("stripped-c", &pane)]);
+    assert!(matches!(
+        thaw_pane_in(&paths, &pane, dir.path()).unwrap(),
+        Thawed::Withdrawn(entry) if entry.agent_id.as_str() == "stripped-c"
+    ));
+    assert!(hibernate::read(&paths).is_empty());
+}
+
+#[test]
+fn a_replacements_withdrawal_is_undone_unless_its_bind_confirms_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id, &dir.path().join("state")).unwrap();
+    let entry = Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "replaced".into(),
+        pane_id: "tmux:%34".parse().unwrap(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 4096,
+        stage: crate::store::hibernate::Stage::Unloaded,
+        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let withdraw = || {
+        let thawed = thaw_pane_in(&paths, &entry.pane_id, dir.path()).unwrap();
+        assert!(hibernate::read(&paths).is_empty());
+        assert!(is_pane_marked_closing(&paths, &entry.pane_id));
+        ClosingWithdrawal::new(&paths, Some(thawed))
+    };
+
+    hibernate::record(&paths, entry.clone()).unwrap();
+    drop(withdraw());
+    assert_eq!(
+        hibernate::read(&paths),
+        std::slice::from_ref(&entry),
+        "a replacement that never bound leaves the agent held"
+    );
+    assert!(!is_pane_marked_closing(&paths, &entry.pane_id));
+
+    withdraw().confirm();
+    assert!(hibernate::read(&paths).is_empty());
+    assert!(is_pane_marked_closing(&paths, &entry.pane_id));
+}
+
+#[test]
+fn lock_timeout_wake_resumes_only_the_target_panes_unloaded_entry() {
+    use std::os::unix::net::UnixDatagram;
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
+    let bind = |pane: &PaneId| {
+        let path = runtime.wrapper_control_socket_path(pane);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let sock = UnixDatagram::bind(&path).unwrap();
+        sock.set_nonblocking(true).unwrap();
+        sock
+    };
+    let target = Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "target".into(),
+        pane_id: "tmux:%32".parse().unwrap(),
+        scope: PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        anon_at_freeze: 0,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 0,
+        stage: crate::store::hibernate::Stage::Unloaded,
+        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let bystander = Entry {
+        agent_id: "bystander".into(),
+        pane_id: "tmux:%33".parse().unwrap(),
+        ..target.clone()
+    };
+    let target_sock = bind(&target.pane_id);
+    let bystander_sock = bind(&bystander.pane_id);
+    hibernate::record(&paths, target.clone()).unwrap();
+    hibernate::record(&paths, bystander.clone()).unwrap();
+    let _lock =
+        crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock")).unwrap();
+
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &target.pane_id,
+        dir.path(),
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
+    assert_eq!(
+        woken,
+        Woken::Resuming {
+            kind: target.kind.clone(),
+            agent_id: target.agent_id.clone(),
+        }
+    );
+    assert_eq!(hibernate::read(&paths), [bystander]);
+    let mut buf = [0u8; 8];
+    assert!(target_sock.recv(&mut buf).is_ok());
+    assert_eq!(
+        bystander_sock.recv(&mut buf).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "a lock-timeout wake must not cold-start another pane's unloaded agent"
     );
 }
 

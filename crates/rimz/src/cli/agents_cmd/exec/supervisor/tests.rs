@@ -1509,6 +1509,50 @@ mod unloaded_hold_tests {
     }
 
     #[test]
+    fn hold_loop_resumes_and_withdraws_its_entry_once_an_older_binary_strips_it() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+        // The merge base's typed rewrite keeps only the swap fields and the empty scope.
+        let stripped = serde_json::json!({
+            "kind": kind,
+            "agent_id": agent_id,
+            "pane_id": pane,
+            "scope": "",
+            "provider_pid": 0,
+            "frozen_at": jiff::Timestamp::UNIX_EPOCH,
+            "reclaimed_bytes": 0,
+            "anon_at_freeze": 0,
+            "step": 0,
+            "wake_error": null,
+        });
+        std::fs::write(
+            &paths.hibernation,
+            serde_json::to_vec(&serde_json::json!({ "version": 1, "entries": [stripped] }))
+                .unwrap(),
+        )
+        .unwrap();
+
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            None,
+            sig_rx.as_fd(),
+            Duration::from_millis(40),
+        )
+        .unwrap();
+        assert_eq!(outcome, HoldExit::Resume);
+        assert!(
+            rimz::store::hibernate::read(&paths).is_empty(),
+            "the resume withdraws the stripped entry"
+        );
+    }
+
+    #[test]
     fn hold_loop_closes_on_signal_and_ignores_withdrawal_marked_closing() {
         let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
         let (sig_rx, mut sig_tx) = UnixStream::pair().unwrap();

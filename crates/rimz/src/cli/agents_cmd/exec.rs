@@ -3099,7 +3099,7 @@ fn build_unload_resume_exec(
     }
     let machine_config = crate::cli::machine_config();
     let (posture, warning) =
-        rimz::launcher::swap::restart_posture(agent, &workspace, &machine_config)
+        rimz::launcher::swap::restart_posture(agent, &workspace.project_root, &machine_config)
             .context("replaying agent launch posture for unload resume")?;
     if let Some(warning) = warning {
         let _ = writeln!(std::io::stderr().lock(), "{warning}");
@@ -3149,6 +3149,23 @@ fn build_unload_resume_exec(
     Ok((argv, cwd))
 }
 
+/// Withdraw the hibernation entry of `kind`/`agent_id` only while it stands for `pane`: a
+/// replacement pane that carries the session on may hold an entry of its own.
+#[cfg(unix)]
+fn withdraw_pane_entry(
+    paths: &rimz::StatePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    pane: &rimz::ids::PaneId,
+) {
+    if rimz::store::hibernate::read(paths)
+        .iter()
+        .any(|entry| entry.kind == *kind && entry.agent_id == *agent_id && entry.pane_id == *pane)
+    {
+        let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
+    }
+}
+
 #[cfg(unix)]
 fn settle_closed_unloaded_hold(
     request: &rimz::harness::launch::HoldUnloadedRequest,
@@ -3172,23 +3189,25 @@ fn settle_closed_unloaded_hold(
     let Ok(audit) = store.runtime_projection(rimz::RuntimeScope::Audit) else {
         return;
     };
-    if session_bound_to_another_pane(
+    let superseded = session_bound_to_another_pane(
         &audit.agents,
         &request.kind,
         &request.agent_id,
         Some(own_pane),
-    ) {
-        return;
-    }
-    let deliberate = close_is_deliberate(
-        true,
-        || session_accepts_agent_close(globals, &request.session_name),
-        || store.is_pending_recovery(&request.kind, &request.agent_id),
     );
-    if !deliberate {
+    if !superseded
+        && !close_is_deliberate(
+            true,
+            || session_accepts_agent_close(globals, &request.session_name),
+            || store.is_pending_recovery(&request.kind, &request.agent_id),
+        )
+    {
         return;
     }
-    let _ = rimz::store::hibernate::withdraw(store.paths(), &request.kind, &request.agent_id);
+    withdraw_pane_entry(store.paths(), &request.kind, &request.agent_id, own_pane);
+    if superseded {
+        return;
+    }
     let identity = rimz::harness::launch::ExecIdentity {
         launch_id: request.launch_id.as_ref().map(ToString::to_string),
         name: request.name.clone(),
@@ -3217,6 +3236,22 @@ fn settle_closed_unloaded_hold(
     );
 }
 
+/// Whether a woken provider's unsuccessful exit failed its resume: the provider never reported
+/// after the wrapper's resume stamp, which lands just before the spawn. A kind that reports its
+/// start on resume (`resumed_provider_unreported`) failed whenever the stamp still stands; any
+/// other kind may report nothing until a prompt, so only its exit inside `CARD_EVIDENCE_WINDOW`
+/// of the stamp counts.
+#[cfg(unix)]
+fn resume_failed(agent: Option<&rimz::agents::AgentState>, now: jiff::Timestamp) -> bool {
+    agent.is_none_or(|agent| {
+        agent.resumed_at.is_some_and(|resumed_at| {
+            agent.resumed_provider_unreported()
+                || now.duration_since(resumed_at).unsigned_abs()
+                    <= rimz::harness::run::CARD_EVIDENCE_WINDOW
+        })
+    })
+}
+
 #[cfg(unix)]
 fn return_to_hold_if_resume_failed(
     request: &rimz::harness::launch::ExecRequest,
@@ -3234,9 +3269,10 @@ fn return_to_hold_if_resume_failed(
     let Ok(audit) = store.runtime_projection(rimz::RuntimeScope::Audit) else {
         return;
     };
-    let never_reported = find_agent(&audit.agents, kind.as_str(), agent_id)
-        .is_none_or(|agent| agent.resumed_at.is_some());
-    if !never_reported {
+    if !resume_failed(
+        find_agent(&audit.agents, kind.as_str(), agent_id),
+        jiff::Timestamp::now(),
+    ) {
         return;
     }
     terminal.restore();

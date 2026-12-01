@@ -18,6 +18,9 @@ const CARD_EVIDENCE_POLL: Duration = Duration::from_millis(250);
 const DRAINER_LEASE_POLL: Duration = Duration::from_millis(200);
 #[cfg(unix)]
 const UNLOAD_HOOK_DRAIN_WAIT: Duration = Duration::from_secs(5);
+/// How long an unloading provider has between SIGTERM and SIGKILL to write its last turn: the
+/// wait a stop gives departing agent processes, not the wrapper's short signal grace.
+const UNLOAD_KILL_GRACE: Duration = rimz::store::runtime::OWNER_EXIT_BOUND;
 
 pub(super) fn drainer_lease(
     workspace: &rimz::ResolvedWorkspace,
@@ -856,25 +859,14 @@ fn run_loop(
         )
         .context("supervising agent process")?;
         #[cfg(unix)]
-        if let Some((entry, provider_rss)) = outcome.unloaded.take() {
+        if let Some((entry, provider_tree)) = outcome.unloaded.take() {
             // Unload stops the provider intentionally; branch off before startup
             // retry and normal exit settlement, drain hooks while the drainer
             // lease is still held, publish Stage::Unloaded, and re-exec thin.
-            if let Ok(Some(store)) = crate::cli::open_existing_store(workspace) {
-                if let Some(delay_ms) = std::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_DRAIN_DELAY_MS")
-                    .ok()
-                    .and_then(|value| value.parse::<u64>().ok())
-                {
-                    std::thread::sleep(Duration::from_millis(delay_ms));
-                }
-                if let Err(error) = rimz::harness::hook_drain::drain_through(
-                    &store,
-                    0,
-                    None,
-                    UNLOAD_HOOK_DRAIN_WAIT,
-                ) {
-                    tracing::debug!(%error, "could not drain hooks during hibernate unload");
-                }
+            let store = crate::cli::open_existing_store(workspace).ok().flatten();
+            if let Some(store) = &store {
+                // The row's owner was the provider that just exited: the wrapper owns it from
+                // here, so a stop or restart that comes while the hooks drain finds the agent.
                 let owner = rimz::store::runtime::current_process_owner(
                     rimz::pane::RuntimeOwnerKind::Agent,
                     entry.agent_id.as_str(),
@@ -909,6 +901,26 @@ fn run_loop(
                 ) {
                     tracing::debug!(%error, "could not attach wrapper ownership during unload");
                 }
+                #[cfg(feature = "testkit")]
+                if let Some(delay_ms) = std::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_DRAIN_DELAY_MS")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                if let Err(error) =
+                    rimz::harness::hook_drain::drain_through(store, 0, None, UNLOAD_HOOK_DRAIN_WAIT)
+                {
+                    tracing::debug!(%error, "could not drain hooks during hibernate unload");
+                }
+            }
+            // A hangup during the unload is the pane closing under a stop or restart, whose
+            // thaw skipped the Unloading entry. Holding would leave an entry for a pane that is
+            // gone, so this pane's entry goes and the exit settles as a close.
+            if cleanup_signal_received() {
+                withdraw_pane_entry(&paths, &entry.kind, &entry.agent_id, &entry.pane_id);
+                outcome.abrupt = true;
+                break (outcome, Duration::ZERO, None);
             }
             if let Err(error) = rimz::lsp::registry::release_lease(
                 &state.cwd,
@@ -919,7 +931,9 @@ fn run_loop(
             }
             provider_terminal.restore();
             let unloaded_at = jiff::Timestamp::now();
-            let reclaimed_bytes = entry.reclaimed_bytes.saturating_add(provider_rss);
+            let reclaimed_bytes = entry
+                .reclaimed_bytes
+                .saturating_add(provider_tree.exited_bytes());
             let pid = std::process::id();
             let published = rimz::store::hibernate::Entry {
                 stage: rimz::store::hibernate::Stage::Unloaded,
@@ -934,6 +948,14 @@ fn run_loop(
                 .context("publishing unloaded stage under hibernate.lock")?
             {
                 break (outcome, Duration::ZERO, None);
+            }
+            if let Some(assist) = rimz::harness::hibernate::claim_unload_assist(
+                &runtime,
+                &entry.kind,
+                &entry.agent_id,
+                reclaimed_bytes,
+            ) {
+                rimz::harness::assist_log::append(&assist);
             }
             drop(drainer_lease);
             drop(bind_guard);
@@ -1572,7 +1594,10 @@ pub(super) struct ExecOutcome {
     pub(super) abrupt: bool,
     pub(super) parent_ended: bool,
     pub(super) parent_watchdog: Option<rimz::harness::parent_watch::ParentWatch>,
-    pub(super) unloaded: Option<(rimz::store::hibernate::Entry, u64)>,
+    pub(super) unloaded: Option<(
+        rimz::store::hibernate::Entry,
+        rimz::harness::hibernate::ProviderTree,
+    )>,
 }
 
 struct UnloadWatch<'a> {
@@ -1711,8 +1736,13 @@ fn supervise_child(
     let mut kill_sent = false;
     let mut run_completed = false;
     let mut parent_ended = false;
-    let mut unloading: Option<(rimz::store::hibernate::Entry, u64)> = None;
+    let mut unloading: Option<(
+        rimz::store::hibernate::Entry,
+        rimz::harness::hibernate::ProviderTree,
+    )> = None;
     let mut next_run_check = Instant::now();
+    // A requester that died between recording the entry and its nudge leaves no nudge.
+    let mut next_unload_check = Instant::now() + PARK_STRAND_POLL;
     let mut next_lease_check = Instant::now();
     loop {
         // Drain self-pipe and control socket before inspecting child/signal state so any
@@ -1757,8 +1787,14 @@ fn supervise_child(
         }
 
         #[cfg(unix)]
+        let unload_due = ctrl_nudged || now >= next_unload_check;
+        #[cfg(unix)]
+        if unload_due {
+            next_unload_check = now + PARK_STRAND_POLL;
+        }
+        #[cfg(unix)]
         if unloading.is_none()
-            && ctrl_nudged
+            && unload_due
             && let Some(watch) = unload_watch.as_ref()
             && let Some(entry) =
                 rimz::store::hibernate::read(watch.paths)
@@ -1768,13 +1804,13 @@ fn supervise_child(
                             && entry.stage() == rimz::store::hibernate::Stage::Unloading
                     })
         {
-            let provider_rss = rimz::harness::hibernate::process_tree_rss_bytes(watch.provider_pid);
-            unloading = Some((entry, provider_rss));
+            let provider_tree = rimz::harness::hibernate::ProviderTree::sample(watch.provider_pid);
+            unloading = Some((entry, provider_tree));
             child.signal_term_unix();
             term_sent_at = Some(now);
         }
         #[cfg(not(unix))]
-        let _ = (&unload_watch, &mut unloading);
+        let _ = (&unload_watch, &mut unloading, &mut next_unload_check);
 
         if !parent_ended
             && parent_watchdog
@@ -1843,9 +1879,14 @@ fn supervise_child(
                 term_sent_at = Some(now);
             }
         }
+        let kill_grace = if unloading.is_some() {
+            UNLOAD_KILL_GRACE
+        } else {
+            CHILD_SIGNAL_GRACE
+        };
         if let Some(sent_at) = term_sent_at
             && !kill_sent
-            && now.duration_since(sent_at) >= CHILD_SIGNAL_GRACE
+            && now.duration_since(sent_at) >= kill_grace
         {
             #[cfg(unix)]
             child.signal_kill_unix();
@@ -1862,7 +1903,8 @@ fn supervise_child(
                 .map(|seen_at| seen_at + CHILD_SIGNAL_GRACE),
             term_sent_at
                 .filter(|_| !kill_sent)
-                .map(|sent_at| sent_at + CHILD_SIGNAL_GRACE),
+                .map(|sent_at| sent_at + kill_grace),
+            (unload_watch.is_some() && unloading.is_none()).then_some(next_unload_check),
         ]
         .into_iter()
         .flatten()
@@ -2088,18 +2130,22 @@ pub(super) fn hold_loop_with(
             while control_sock.recv(&mut buf).is_ok() {}
         }
 
-        let still_unloaded = rimz::store::hibernate::read(paths).iter().any(|entry| {
-            &entry.kind == kind
-                && &entry.agent_id == agent_id
-                && &entry.pane_id == pane
-                && entry.stage() == rimz::store::hibernate::Stage::Unloaded
-        });
-        if !still_unloaded {
-            if rimz::harness::hibernate::is_pane_marked_closing(paths, pane) {
-                continue;
-            }
-            return Ok(HoldExit::Resume);
+        let own = rimz::store::hibernate::read(paths)
+            .into_iter()
+            .find(|entry| {
+                &entry.kind == kind && &entry.agent_id == agent_id && &entry.pane_id == pane
+            });
+        if own
+            .as_ref()
+            .is_some_and(|entry| entry.stage() == rimz::store::hibernate::Stage::Unloaded)
+            || rimz::harness::hibernate::is_pane_marked_closing(paths, pane)
+        {
+            continue;
         }
+        if own.is_some_and(|entry| entry.is_stripped_unload()) {
+            let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
+        }
+        return Ok(HoldExit::Resume);
     }
 }
 
