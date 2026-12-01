@@ -6,7 +6,7 @@
 //! Discovery and parsing stay pure and network-free.
 //!
 //! Codex session files live under `~/.codex/{sessions,archived_sessions}/`
-//! (or `CODEX_HOME` env).
+//! (or the `CODEX_HOME` directory resolved by `CodexAdapter::config_home`).
 //!
 //! Two log formats are handled:
 //!
@@ -46,9 +46,7 @@ mod parse;
 mod tests;
 
 #[cfg(test)]
-use parse::CodexLogEntry;
-#[cfg(test)]
-use parse::codex_line_kind;
+use parse::{CodexLogEntry, codex_line_kind};
 use parse::{CodexSpendState, parse_codex_session};
 
 const INCLUDED_ALLOWANCE_FAST_MULTIPLIER: f64 = 2.5;
@@ -204,12 +202,13 @@ pub(super) fn live_fold_needs_token_counter_backfill(fold: &LocalSpendFold) -> b
 }
 
 /// Resume the live card's exact per-request cost fold from its persisted cursor.
+/// Returns `(fold, read_error)` so callers withhold the stat cursor on I/O errors.
 pub(crate) fn resume_live_fold(
     path: &Path,
     prior: Option<&LocalSpendFold>,
     file_len: u64,
     prices: &PriceBook,
-) -> LocalSpendFold {
+) -> (LocalSpendFold, bool) {
     let mut fold = LocalSpendFold::resume(prior, file_len);
     if live_fold_needs_token_counter_backfill(&fold) {
         fold = LocalSpendFold::default();
@@ -217,7 +216,7 @@ pub(crate) fn resume_live_fold(
     let parsed = parse_codex_spend(path, Some(&fold.cursor), prices);
     fold.absorb(&parsed.entries);
     fold.cursor = parsed.cursor;
-    fold
+    (fold, parsed.read_error.is_some())
 }
 
 /// Reshape a stored Codex split into the one Codex actually bills. Codex bills

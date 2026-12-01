@@ -1024,3 +1024,62 @@ fn interrupt_trust_is_advisory_for_preflight() {
     assert_eq!(untrusted_hook_events_at(&path), ["Interrupt"]);
     assert!(untrusted_preflight_hook_events_at(&path).is_empty());
 }
+
+#[test]
+fn malformed_config_leaves_managed_rules_untouched() {
+    use crate::agents::HookInstallOptions;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let rules = dir.path().join("rules/rimz.rules");
+    let env = BTreeMap::from([(
+        "CODEX_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    let integration = CodexAdapter.managed_integration().unwrap();
+
+    std::fs::write(&config, "[hooks\n").unwrap();
+    assert!(
+        integration
+            .install(
+                &env,
+                HookInstallOptions {
+                    allow_routine_rimz: true
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        !rules.exists(),
+        "malformed config must not create managed rules"
+    );
+
+    std::fs::remove_file(&config).unwrap();
+    integration
+        .install(
+            &env,
+            HookInstallOptions {
+                allow_routine_rimz: true,
+            },
+        )
+        .unwrap();
+    assert!(rules.exists());
+    let before = std::fs::read_to_string(&rules).unwrap();
+
+    std::fs::write(&config, "[hooks\n").unwrap();
+    assert!(
+        integration
+            .install(
+                &env,
+                HookInstallOptions {
+                    allow_routine_rimz: false
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&rules).unwrap(),
+        before,
+        "malformed config must not remove managed rules"
+    );
+}

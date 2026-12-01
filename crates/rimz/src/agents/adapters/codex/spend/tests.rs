@@ -620,32 +620,24 @@ fn append_live_total(path: &Path, index: usize, input: u64, cached: u64, output:
     .unwrap();
 }
 
+fn live_fold(path: &Path, prior: Option<&LocalSpendFold>, prices: &PriceBook) -> LocalSpendFold {
+    let (fold, read_error) =
+        resume_live_fold(path, prior, std::fs::metadata(path).unwrap().len(), prices);
+    assert!(!read_error, "unexpected read error for {}", path.display());
+    fold
+}
+
 #[test]
 fn live_fold_resume_matches_a_cold_full_fold() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("rollout.jsonl");
     let prices = PriceBook::fixture();
     write_live_rollout(&path, &[(200_000, 150_000, 1_000)]);
-    let first = resume_live_fold(
-        &path,
-        None,
-        std::fs::metadata(&path).unwrap().len(),
-        &prices,
-    );
+    let first = live_fold(&path, None, &prices);
 
     append_live_total(&path, 1, 400_000, 300_000, 2_000);
-    let resumed = resume_live_fold(
-        &path,
-        Some(&first),
-        std::fs::metadata(&path).unwrap().len(),
-        &prices,
-    );
-    let cold = resume_live_fold(
-        &path,
-        None,
-        std::fs::metadata(&path).unwrap().len(),
-        &prices,
-    );
+    let resumed = live_fold(&path, Some(&first), &prices);
+    let cold = live_fold(&path, None, &prices);
 
     assert_eq!(resumed, cold);
     assert!(resumed.total_usd > first.total_usd);
@@ -678,18 +670,13 @@ fn live_fold_resets_when_the_rollout_is_truncated() {
         &path,
         &[(200_000, 150_000, 1_000), (400_000, 300_000, 2_000)],
     );
-    let full = resume_live_fold(
-        &path,
-        None,
-        std::fs::metadata(&path).unwrap().len(),
-        &prices,
-    );
+    let full = live_fold(&path, None, &prices);
 
     write_live_rollout(&path, &[(100_000, 75_000, 500)]);
     let truncated_len = std::fs::metadata(&path).unwrap().len();
     assert!(truncated_len < full.cursor.offset);
-    let reset = resume_live_fold(&path, Some(&full), truncated_len, &prices);
-    let cold = resume_live_fold(&path, None, truncated_len, &prices);
+    let reset = live_fold(&path, Some(&full), &prices);
+    let cold = live_fold(&path, None, &prices);
 
     assert_eq!(reset, cold);
     assert!(reset.total_usd < full.total_usd);
@@ -701,27 +688,14 @@ fn live_fold_heals_a_pre_token_counter_sidecar() {
     let path = dir.path().join("rollout.jsonl");
     let prices = PriceBook::fixture();
     write_live_rollout(&path, &[(200_000, 150_000, 1_000)]);
-    let complete = resume_live_fold(
-        &path,
-        None,
-        std::fs::metadata(&path).unwrap().len(),
-        &prices,
-    );
+    let complete = live_fold(&path, None, &prices);
     let legacy = LocalSpendFold {
         cursor: complete.cursor.clone(),
         total_usd: complete.total_usd,
         ..LocalSpendFold::default()
     };
 
-    assert_eq!(
-        resume_live_fold(
-            &path,
-            Some(&legacy),
-            std::fs::metadata(&path).unwrap().len(),
-            &prices,
-        ),
-        complete
-    );
+    assert_eq!(live_fold(&path, Some(&legacy), &prices), complete);
 }
 
 const TOKEN_COUNT_LINE: &str = r#"{"type":"event_msg","timestamp":"2026-01-01T10:00:00.000Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":50}}}}"#;
@@ -1231,12 +1205,7 @@ fn plan_burn_mixed_basis_resume_matches_cold_entries_and_live_fold() {
     let first = parse_codex_spend(&path, None, &prices);
     let cursor: SpendCursor =
         serde_json::from_value(serde_json::to_value(&first.cursor).unwrap()).unwrap();
-    let first_fold = resume_live_fold(
-        &path,
-        None,
-        std::fs::metadata(&path).unwrap().len(),
-        &prices,
-    );
+    let first_fold = live_fold(&path, None, &prices);
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&path)
@@ -1267,9 +1236,8 @@ fn plan_burn_mixed_basis_resume_matches_cold_entries_and_live_fold() {
             8_000_000
         ]
     );
-    let file_len = std::fs::metadata(&path).unwrap().len();
-    let live = resume_live_fold(&path, Some(&first_fold), file_len, &prices);
-    assert_eq!(live, resume_live_fold(&path, None, file_len, &prices));
+    let live = live_fold(&path, Some(&first_fold), &prices);
+    assert_eq!(live, live_fold(&path, None, &prices));
     assert_eq!(
         live.total_usd,
         cold.entries.iter().map(|entry| entry.cost_usd).sum::<f64>()

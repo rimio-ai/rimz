@@ -62,16 +62,16 @@ impl ManagedIntegration for CodexManagedIntegration {
         login_env: &BTreeMap<String, String>,
         options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
-        let path = codex_rules_path(login_env)?;
-        let managed = RULES_SOURCE.installed_at(&path);
-        let files = if options.allow_routine_rimz && (!path.exists() || managed) {
-            RULES_SOURCE.install_into(&path)?.files
+        let rules_path = codex_rules_path(login_env)?;
+        let mut report = install_into(&codex_config_path(login_env)?)?;
+        let managed = RULES_SOURCE.installed_at(&rules_path);
+        let files = if options.allow_routine_rimz && (!rules_path.exists() || managed) {
+            RULES_SOURCE.install_into(&rules_path)?.files
         } else if !options.allow_routine_rimz && managed {
-            RULES_SOURCE.uninstall_from(&path)?.files
+            RULES_SOURCE.uninstall_from(&rules_path)?.files
         } else {
             Vec::new()
         };
-        let mut report = install_into(&codex_config_path(login_env)?)?;
         report.files.extend(files);
         Ok(report)
     }
@@ -552,55 +552,48 @@ fn render_table(table: &toml::Table) -> Result<String> {
 }
 
 fn insert_rimz_hook_group(root: &mut toml::Table, hook: &HookEventSpec) {
-    let event = hook.event;
     let hooks = root
         .entry(HOOKS_TABLE.to_owned())
         .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let hooks_table = match hooks {
-        toml::Value::Table(table) => table,
-        _ => {
-            *hooks = toml::Value::Table(toml::Table::new());
-            hooks.as_table_mut().expect("just inserted table")
-        }
-    };
-
-    let groups = hooks_table
-        .entry(event.to_owned())
+    if !hooks.is_table() {
+        *hooks = toml::Value::Table(toml::Table::new());
+    }
+    let groups = hooks
+        .as_table_mut()
+        .expect("just ensured table")
+        .entry(hook.event.to_owned())
         .or_insert_with(|| toml::Value::Array(Vec::new()));
-    let groups_array = match groups {
-        toml::Value::Array(array) => array,
-        _ => {
-            *groups = toml::Value::Array(Vec::new());
-            groups.as_array_mut().expect("just inserted array")
-        }
-    };
-
-    groups_array.push(frozen_hook_group(hook));
+    if !groups.is_array() {
+        *groups = toml::Value::Array(Vec::new());
+    }
+    groups
+        .as_array_mut()
+        .expect("just ensured array")
+        .push(frozen_hook_group(hook));
 }
 
 fn frozen_hook_group(hook: &HookEventSpec) -> toml::Value {
-    let mut handler = toml::Table::new();
-    handler.insert("type".to_owned(), toml::Value::String("command".to_owned()));
-    handler.insert(
-        "command".to_owned(),
-        toml::Value::String(RIMZ_HOOK_COMMAND.to_owned()),
-    );
-    handler.insert(
-        "timeout".to_owned(),
-        toml::Value::Integer(CODEX_HOOK_TIMEOUT_SECS),
-    );
-
-    let mut group = toml::Table::new();
+    let handler = toml::Table::from_iter([
+        ("type".to_owned(), toml::Value::String("command".to_owned())),
+        (
+            "command".to_owned(),
+            toml::Value::String(RIMZ_HOOK_COMMAND.to_owned()),
+        ),
+        (
+            "timeout".to_owned(),
+            toml::Value::Integer(CODEX_HOOK_TIMEOUT_SECS),
+        ),
+    ]);
+    let mut group = toml::Table::from_iter([(
+        "hooks".to_owned(),
+        toml::Value::Array(vec![toml::Value::Table(handler)]),
+    )]);
     if let Some(matcher) = hook.matcher {
         group.insert(
             "matcher".to_owned(),
             toml::Value::String(matcher.to_owned()),
         );
     }
-    group.insert(
-        "hooks".to_owned(),
-        toml::Value::Array(vec![toml::Value::Table(handler)]),
-    );
     toml::Value::Table(group)
 }
 

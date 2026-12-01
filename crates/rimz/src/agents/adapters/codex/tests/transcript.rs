@@ -6,8 +6,39 @@ use super::super::transcript::{
 use super::*;
 use crate::agents::adapters::codex::spend::live_fold_needs_token_counter_backfill;
 use crate::agents::{
-    LocalSpendFold, PriceBook, SessionOrigin, TokenSplit, TranscriptRole, TranscriptStat,
+    AgentTurnError, FieldPatch, LocalSpendFold, PriceBook, SessionOrigin, TokenSplit,
+    TranscriptRole, TranscriptStat, TurnErrorClass, TurnSettle, TurnSettleOutcome,
 };
+
+fn refresh_path(
+    path: &Path,
+    prior_stat: Option<&TranscriptStat>,
+    prior_fold: Option<&LocalSpendFold>,
+    prices: &Path,
+) -> Option<crate::agents::LocalContextRefresh> {
+    refresh_transcript_context(
+        "sess-1",
+        None,
+        path.to_str(),
+        prior_stat,
+        prior_fold,
+        prices,
+        &BTreeMap::new(),
+        None,
+        None,
+    )
+}
+
+fn generic_turn_error(at: jiff::Timestamp) -> AgentTurnError {
+    AgentTurnError {
+        model: None,
+        ended_turn: false,
+        class: TurnErrorClass::Unknown,
+        at,
+        label: Some("turn ended with no final message".to_owned()),
+        refill_at: None,
+    }
+}
 
 const PERMISSION_ASK: &str = "2026-11-03T08:30:48.822Z";
 const PERMISSION_CALL: &str = "2026-11-03T08:30:48.751Z";
@@ -1017,21 +1048,10 @@ fn capacity_task_complete_refresh_keeps_the_turn_end_fact() {
         }
     });
     std::fs::write(&path, format!("{output}\n{complete}\n")).unwrap();
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(path.to_string_lossy().as_ref()),
-        None,
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .unwrap();
+    let refresh = refresh_path(&path, None, None, &pricing_cache_path).unwrap();
     let error = refresh.context.turn_error.into_set().unwrap();
     assert!(error.ended_turn);
-    assert_eq!(error.class, crate::agents::TurnErrorClass::PausedOverloaded);
+    assert_eq!(error.class, TurnErrorClass::PausedOverloaded);
     assert_eq!(
         error.label.as_deref(),
         Some("Selected model is at capacity. Please try a different model.")
@@ -1172,88 +1192,60 @@ fn turn_error_detector_maps_known_error_shapes() {
     };
     for (class, camel, snake) in [
         (
-            crate::agents::TurnErrorClass::PausedOverloaded,
+            TurnErrorClass::PausedOverloaded,
             "flexUnavailable",
             "flex_unavailable",
         ),
         (
-            crate::agents::TurnErrorClass::PausedRateLimit,
+            TurnErrorClass::PausedRateLimit,
             "rateLimitExceeded",
             "rate_limit_exceeded",
         ),
+        (TurnErrorClass::Failed, "bioPolicy", "bio_policy"),
+        (TurnErrorClass::Failed, "invalidPrompt", "invalid_prompt"),
+        (TurnErrorClass::Failed, "tooManyDenials", "too_many_denials"),
         (
-            crate::agents::TurnErrorClass::Failed,
-            "bioPolicy",
-            "bio_policy",
-        ),
-        (
-            crate::agents::TurnErrorClass::Failed,
-            "invalidPrompt",
-            "invalid_prompt",
-        ),
-        (
-            crate::agents::TurnErrorClass::Failed,
-            "tooManyDenials",
-            "too_many_denials",
-        ),
-        (
-            crate::agents::TurnErrorClass::Failed,
+            TurnErrorClass::Failed,
             "misalignmentPolicyViolation",
             "misalignment_policy_violation",
         ),
         (
-            crate::agents::TurnErrorClass::Failed,
+            TurnErrorClass::Failed,
             "sessionBudgetExceeded",
             "session_budget_exceeded",
         ),
         (
-            crate::agents::TurnErrorClass::PausedRateLimit,
+            TurnErrorClass::PausedRateLimit,
             "usageLimitExceeded",
             "usage_limit_exceeded",
         ),
         (
-            crate::agents::TurnErrorClass::PausedOverloaded,
+            TurnErrorClass::PausedOverloaded,
             "serverOverloaded",
             "server_overloaded",
         ),
         (
-            crate::agents::TurnErrorClass::PausedOverloaded,
+            TurnErrorClass::PausedOverloaded,
             "internalServerError",
             "internal_server_error",
         ),
         (
-            crate::agents::TurnErrorClass::Failed,
+            TurnErrorClass::Failed,
             "contextWindowExceeded",
             "context_window_exceeded",
         ),
+        (TurnErrorClass::Failed, "unauthorized", "unauthorized"),
+        (TurnErrorClass::Failed, "badRequest", "bad_request"),
+        (TurnErrorClass::Failed, "sandboxError", "sandbox_error"),
+        (TurnErrorClass::Failed, "cyberPolicy", "cyber_policy"),
         (
-            crate::agents::TurnErrorClass::Failed,
-            "unauthorized",
-            "unauthorized",
-        ),
-        (
-            crate::agents::TurnErrorClass::Failed,
-            "badRequest",
-            "bad_request",
-        ),
-        (
-            crate::agents::TurnErrorClass::Failed,
-            "sandboxError",
-            "sandbox_error",
-        ),
-        (
-            crate::agents::TurnErrorClass::Failed,
-            "cyberPolicy",
-            "cyber_policy",
-        ),
-        (
-            crate::agents::TurnErrorClass::Failed,
+            TurnErrorClass::Failed,
             "threadRollbackFailed",
             "thread_rollback_failed",
         ),
     ] {
         for kind in [camel, snake] {
-            let contrary_label = if class == crate::agents::TurnErrorClass::Failed {
+            let contrary_label = if class == TurnErrorClass::Failed {
                 "Service Unavailable"
             } else {
                 "API Error: Bad Request"
@@ -1534,26 +1526,16 @@ fn transcript_refresh_stamps_plan_marker_instead_of_completion() {
     )
     .unwrap();
 
-    let refresh = refresh_transcript_context(
-        "sess-plan",
-        None,
-        path.to_str(),
-        None,
-        None,
-        &dir.path().join("prices.json"),
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("transcript refresh");
+    let refresh = refresh_path(&path, None, None, &dir.path().join("prices.json"))
+        .expect("transcript refresh");
     assert_eq!(
         refresh.context.settle,
-        crate::agents::FieldPatch::Set(crate::agents::TurnSettle::new(
+        FieldPatch::Set(TurnSettle::new(
             "2026-07-13T10:00:02Z".parse().unwrap(),
-            crate::agents::TurnSettleOutcome::PlanProposed,
+            TurnSettleOutcome::PlanProposed,
         ))
     );
-    assert_eq!(refresh.context.turn_error, crate::agents::FieldPatch::Clear);
+    assert_eq!(refresh.context.turn_error, FieldPatch::Clear);
 }
 
 #[test]
@@ -1618,28 +1600,16 @@ fn turn_interrupted_detector_marks_resting_abort_and_self_clears() {
     let path = dir.path().join("rollout-interrupted.jsonl");
     let pricing_cache_path = dir.path().join("pricing.v1.sqlite");
     std::fs::write(&path, format!("{interrupted}\n")).unwrap();
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(path.to_string_lossy().as_ref()),
-        None,
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("changed transcript refreshes");
+    let refresh =
+        refresh_path(&path, None, None, &pricing_cache_path).expect("changed transcript refreshes");
     assert_eq!(
         refresh.context.settle,
-        crate::agents::FieldPatch::Set(crate::agents::TurnSettle::new(
-            "2026-07-07T14:12:00.000Z"
-                .parse::<jiff::Timestamp>()
-                .unwrap(),
-            crate::agents::TurnSettleOutcome::Interrupted,
+        FieldPatch::Set(TurnSettle::new(
+            "2026-07-07T14:12:00.000Z".parse().unwrap(),
+            TurnSettleOutcome::Interrupted,
         ))
     );
-    assert_eq!(refresh.context.turn_error, crate::agents::FieldPatch::Clear);
+    assert_eq!(refresh.context.turn_error, FieldPatch::Clear);
 }
 
 #[test]
@@ -1688,36 +1658,21 @@ fn messageless_task_complete_refreshes_as_unknown_death() {
         )
         .unwrap();
 
-        let refresh = refresh_transcript_context(
-            "sess-1",
-            None,
-            Some(path.to_string_lossy().as_ref()),
-            None,
-            None,
-            &pricing_cache_path,
-            &std::collections::BTreeMap::new(),
-            None,
-            None,
-        )
-        .expect("changed transcript refreshes");
+        let refresh = refresh_path(&path, None, None, &pricing_cache_path)
+            .expect("changed transcript refreshes");
         let error = refresh
             .context
             .turn_error
             .into_set()
             .expect("shape death is stamped");
-        assert_eq!(error.class, crate::agents::TurnErrorClass::Unknown);
+        assert_eq!(error.class, TurnErrorClass::Unknown);
         assert!(error.ended_turn);
-        assert_eq!(
-            error.at,
-            "2026-07-03T12:55:00.000Z"
-                .parse::<jiff::Timestamp>()
-                .unwrap()
-        );
+        assert_eq!(error.at, "2026-07-03T12:55:00.000Z".parse().unwrap());
         assert_eq!(
             error.label.as_deref(),
             Some("turn ended with no final message")
         );
-        assert_eq!(refresh.context.settle, crate::agents::FieldPatch::Clear);
+        assert_eq!(refresh.context.settle, FieldPatch::Clear);
     }
 }
 
@@ -1737,20 +1692,10 @@ fn resting_outcome_skips_compaction_blip_and_prefers_real_errors() {
     let pricing_cache_path = dir.path().join("pricing.v1.sqlite");
     let path = dir.path().join("rollout-compaction.jsonl");
     std::fs::write(&path, format!("{compaction_complete}\n{task_started}\n")).unwrap();
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(path.to_string_lossy().as_ref()),
-        None,
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("changed transcript refreshes");
-    assert_eq!(refresh.context.turn_error, crate::agents::FieldPatch::Clear);
-    assert_eq!(refresh.context.settle, crate::agents::FieldPatch::Clear);
+    let refresh =
+        refresh_path(&path, None, None, &pricing_cache_path).expect("changed transcript refreshes");
+    assert_eq!(refresh.context.turn_error, FieldPatch::Clear);
+    assert_eq!(refresh.context.settle, FieldPatch::Clear);
 
     let path = dir.path().join("rollout-error.jsonl");
     let real_error = json!({
@@ -1762,18 +1707,8 @@ fn resting_outcome_skips_compaction_blip_and_prefers_real_errors() {
         }
     });
     std::fs::write(&path, format!("{compaction_complete}\n{real_error}\n")).unwrap();
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(path.to_string_lossy().as_ref()),
-        None,
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("changed transcript refreshes");
+    let refresh =
+        refresh_path(&path, None, None, &pricing_cache_path).expect("changed transcript refreshes");
     let error = refresh
         .context
         .turn_error
@@ -1783,8 +1718,8 @@ fn resting_outcome_skips_compaction_blip_and_prefers_real_errors() {
         error.label.as_deref(),
         Some("Server is busy. Try again later.")
     );
-    assert_eq!(error.class, crate::agents::TurnErrorClass::PausedOverloaded);
-    assert_eq!(refresh.context.settle, crate::agents::FieldPatch::Clear);
+    assert_eq!(error.class, TurnErrorClass::PausedOverloaded);
+    assert_eq!(refresh.context.settle, FieldPatch::Clear);
 }
 
 #[test]
@@ -1859,98 +1794,43 @@ again at 6:35 AM.
 
 #[test]
 fn refine_turn_death_from_frame_parks_keyword_proven_and_adopts_banner() {
-    let mut capacity = crate::agents::AgentTurnError {
-        model: None,
-        ended_turn: false,
-        class: crate::agents::TurnErrorClass::Unknown,
-        at: "2026-07-03T12:55:00.000Z".parse().unwrap(),
-        label: Some("turn ended with no final message".to_owned()),
-        refill_at: None,
-    };
-    refine_turn_death_from_frame(
-        &mut capacity,
-        "⚠ Selected model is at capacity. Please try a different model.\n› \n",
-    );
-    assert_eq!(
-        capacity.class,
-        crate::agents::TurnErrorClass::PausedOverloaded
-    );
-    assert_eq!(
-        capacity.label.as_deref(),
-        Some("Selected model is at capacity. Please try a different model.")
-    );
-
-    let mut usage_limit = crate::agents::AgentTurnError {
-        model: None,
-        ended_turn: false,
-        class: crate::agents::TurnErrorClass::Unknown,
-        at: "2026-07-03T12:55:00.000Z".parse().unwrap(),
-        label: Some("turn ended with no final message".to_owned()),
-        refill_at: None,
-    };
-    refine_turn_death_from_frame(
-        &mut usage_limit,
-        "\
-› $rebase main and push
-
-■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try
-again at 6:35 AM.
-
-› Implement {feature}
-",
-    );
-    assert_eq!(
-        usage_limit.class,
-        crate::agents::TurnErrorClass::PausedRateLimit
-    );
-    let expected_usage_limit = "You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 6:35 AM."
+    let at = "2026-07-03T12:55:00.000Z".parse().unwrap();
+    let expected_usage_limit: String = "You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 6:35 AM."
         .chars()
         .take(200)
-        .collect::<String>();
-    assert_eq!(
-        usage_limit.label.as_deref(),
-        Some(expected_usage_limit.as_str())
-    );
-
-    let mut unknown = crate::agents::AgentTurnError {
-        model: None,
-        ended_turn: false,
-        class: crate::agents::TurnErrorClass::Unknown,
-        at: "2026-07-03T12:55:00.000Z".parse().unwrap(),
-        label: Some("turn ended with no final message".to_owned()),
-        refill_at: None,
-    };
-    refine_turn_death_from_frame(&mut unknown, "⚠ Provider ended turn early\n› \n");
-    assert_eq!(unknown.class, crate::agents::TurnErrorClass::Failed);
-    assert_eq!(unknown.label.as_deref(), Some("Provider ended turn early"));
-
-    let mut numeric_pane_line = crate::agents::AgentTurnError {
-        model: None,
-        ended_turn: false,
-        class: crate::agents::TurnErrorClass::Unknown,
-        at: "2026-07-03T12:55:00.000Z".parse().unwrap(),
-        label: Some("turn ended with no final message".to_owned()),
-        refill_at: None,
-    };
-    refine_turn_death_from_frame(
-        &mut numeric_pane_line,
-        "fetched https://example.com/a in 512ms\n› \n",
-    );
-    assert_eq!(
-        numeric_pane_line.class,
-        crate::agents::TurnErrorClass::Unknown
-    );
-    assert_eq!(
-        numeric_pane_line.label.as_deref(),
-        Some("turn ended with no final message")
-    );
+        .collect();
+    for (frame, class, label) in [
+        (
+            "⚠ Selected model is at capacity. Please try a different model.\n› \n",
+            TurnErrorClass::PausedOverloaded,
+            "Selected model is at capacity. Please try a different model.",
+        ),
+        (
+            "› $rebase main and push\n\n■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try\nagain at 6:35 AM.\n\n› Implement {feature}\n",
+            TurnErrorClass::PausedRateLimit,
+            expected_usage_limit.as_str(),
+        ),
+        (
+            "⚠ Provider ended turn early\n› \n",
+            TurnErrorClass::Failed,
+            "Provider ended turn early",
+        ),
+        (
+            "fetched https://example.com/a in 512ms\n› \n",
+            TurnErrorClass::Unknown,
+            "turn ended with no final message",
+        ),
+    ] {
+        let mut err = generic_turn_error(at);
+        refine_turn_death_from_frame(&mut err, frame);
+        assert_eq!(err.class, class);
+        assert_eq!(err.label.as_deref(), Some(label));
+    }
 }
 
 #[test]
 fn infer_turn_death_from_spent_window_parks_only_generic_marker() {
-    let now = "2026-07-07T10:17:26.638Z"
-        .parse::<jiff::Timestamp>()
-        .unwrap();
+    let now: jiff::Timestamp = "2026-07-07T10:17:26.638Z".parse().unwrap();
     let future_reset = now
         .checked_add(jiff::SignedDuration::from_secs(60 * 60))
         .unwrap();
@@ -1965,54 +1845,34 @@ fn infer_turn_death_from_spent_window_parks_only_generic_marker() {
             ..Default::default()
         }])
     };
-    let generic = || crate::agents::AgentTurnError {
-        model: None,
-        ended_turn: false,
-        class: crate::agents::TurnErrorClass::Unknown,
-        at: now,
-        label: Some("turn ended with no final message".to_owned()),
-        refill_at: None,
-    };
 
     let spent = capacity(Some(100), Some(future_reset));
-    let mut error = generic();
+    let mut error = generic_turn_error(now);
     infer_turn_death_from_spent_window(&mut error, Some(&spent), now);
-    assert_eq!(error.class, crate::agents::TurnErrorClass::PausedRateLimit);
+    assert_eq!(error.class, TurnErrorClass::PausedRateLimit);
     assert_eq!(
         error.label.as_deref(),
         Some("usage limit inferred (rate-limit window spent)")
     );
 
-    for capacity in [
+    for cap in [
         capacity(Some(99), Some(future_reset)),
         capacity(Some(100), Some(past_reset)),
         capacity(None, Some(future_reset)),
     ] {
-        let mut error = generic();
-        infer_turn_death_from_spent_window(&mut error, Some(&capacity), now);
-        assert_eq!(error, generic());
+        let mut error = generic_turn_error(now);
+        infer_turn_death_from_spent_window(&mut error, Some(&cap), now);
+        assert_eq!(error, generic_turn_error(now));
     }
 
-    let mut proven = crate::agents::AgentTurnError {
-        model: None,
-        ended_turn: false,
-        class: crate::agents::TurnErrorClass::PausedOverloaded,
-        at: now,
+    let original = AgentTurnError {
+        class: TurnErrorClass::PausedOverloaded,
         label: Some("Selected model is at capacity.".to_owned()),
-        refill_at: None,
+        ..generic_turn_error(now)
     };
+    let mut proven = original.clone();
     infer_turn_death_from_spent_window(&mut proven, Some(&spent), now);
-    assert_eq!(
-        proven,
-        crate::agents::AgentTurnError {
-            model: None,
-            ended_turn: false,
-            class: crate::agents::TurnErrorClass::PausedOverloaded,
-            at: now,
-            label: Some("Selected model is at capacity.".to_owned()),
-            refill_at: None,
-        }
-    );
+    assert_eq!(proven, original);
 }
 
 #[test]
@@ -2056,21 +1916,9 @@ fn transcript_enrichment_uses_configured_model_when_tail_lacks_turn_context() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "model = \"gpt-5\"\n").unwrap();
-    let usage = TranscriptUsage {
-        context_window: None,
-        total_tokens: None,
-        model: None,
-        effort: None,
-        last_input_tokens: None,
-        last_cached_input_tokens: None,
-        last_cache_write_tokens: None,
-        last_output_tokens: None,
-    };
-
     let (_tokens, model_id) = with_codex_config_path(&path, || {
-        transcript_enrichment(&usage, None, &std::collections::BTreeMap::new())
+        transcript_enrichment(&TranscriptUsage::default(), None, &BTreeMap::new())
     });
-
     assert_eq!(model_id.as_deref(), Some("gpt-5"));
 }
 
@@ -2079,7 +1927,6 @@ fn refresh_transcript_context_tracks_fast_toggles_across_resumed_folds() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout-session.jsonl");
     let pricing_cache_path = dir.path().join("pricing.v1.sqlite");
-    let path_string = path.to_string_lossy().into_owned();
     std::fs::write(
         &path,
         "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5\"}}\n",
@@ -2100,23 +1947,10 @@ fn refresh_transcript_context_tracks_fast_toggles_across_resumed_folds() {
             )
             .unwrap();
         }
-        let refresh = refresh_transcript_context(
-            "sess-1",
-            None,
-            Some(&path_string),
-            None,
-            prior.as_ref(),
-            &pricing_cache_path,
-            &std::collections::BTreeMap::new(),
-            None,
-            None,
-        )
-        .unwrap();
+        let refresh = refresh_path(&path, None, prior.as_ref(), &pricing_cache_path).unwrap();
         assert_eq!(
             refresh.context.fast,
-            tier.map_or(crate::agents::FieldPatch::Keep, |tier| {
-                crate::agents::FieldPatch::Set(tier == "priority")
-            }),
+            tier.map_or(FieldPatch::Keep, |tier| FieldPatch::Set(tier == "priority")),
             "tier={tier:?}"
         );
         prior = refresh.spend_fold.into_set();
@@ -2134,20 +1968,8 @@ fn refresh_transcript_context_stat_gate_skips_unchanged_tail() {
     )
     .unwrap();
     let stat = TranscriptStat::from_path(&path).unwrap();
-    let path_string = path.to_string_lossy().into_owned();
     assert!(
-        refresh_transcript_context(
-            "sess-1",
-            None,
-            Some(&path_string),
-            Some(&stat),
-            None,
-            &pricing_cache_path,
-            &std::collections::BTreeMap::new(),
-            None,
-            None,
-        )
-        .is_none(),
+        refresh_path(&path, Some(&stat), None, &pricing_cache_path).is_none(),
         "unchanged stat skips the tail read and sidecar write"
     );
 
@@ -2161,24 +1983,12 @@ fn refresh_transcript_context_stat_gate_skips_unchanged_tail() {
               \"model_context_window\":100}}}\n",
         )
         .unwrap();
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(&path_string),
-        Some(&stat),
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("changed stat refreshes");
+    let refresh = refresh_path(&path, Some(&stat), None, &pricing_cache_path)
+        .expect("changed stat refreshes");
     assert_eq!(
         refresh.context.effort.as_set().map(String::as_str),
         Some("xhigh")
     );
-    // The refresh carries the derivation inputs (window + current usage), not a
-    // baked percentage — the gauge derives 50% (50 of 100) downstream.
     let tokens = refresh
         .context
         .tokens
@@ -2196,18 +2006,7 @@ fn refresh_transcript_context_stat_gate_skips_unchanged_tail() {
 
     let unchanged_stat = TranscriptStat::from_path(&path).unwrap();
     assert!(
-        refresh_transcript_context(
-            "sess-1",
-            None,
-            Some(&path_string),
-            Some(&unchanged_stat),
-            None,
-            &pricing_cache_path,
-            &std::collections::BTreeMap::new(),
-            None,
-            None,
-        )
-        .is_none(),
+        refresh_path(&path, Some(&unchanged_stat), None, &pricing_cache_path).is_none(),
         "unchanged stat remains gated regardless of prior effort"
     );
 
@@ -2219,20 +2018,9 @@ fn refresh_transcript_context_stat_gate_skips_unchanged_tail() {
           \"model_context_window\":100}}}\n",
     )
     .unwrap();
-    let no_context_path = no_context.to_string_lossy().into_owned();
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(&no_context_path),
-        None,
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("missing stat refreshes");
-    assert_eq!(refresh.context.effort, crate::agents::FieldPatch::Keep);
+    let refresh =
+        refresh_path(&no_context, None, None, &pricing_cache_path).expect("missing stat refreshes");
+    assert_eq!(refresh.context.effort, FieldPatch::Keep);
 }
 
 #[test]
@@ -2257,18 +2045,8 @@ fn refresh_transcript_context_backfills_unchanged_legacy_fold() {
         ..LocalSpendFold::default()
     };
 
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(path.to_string_lossy().as_ref()),
-        Some(&stat),
-        Some(&legacy),
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("unchanged legacy fold bypasses the stat gate for one cold backfill");
+    let refresh = refresh_path(&path, Some(&stat), Some(&legacy), &pricing_cache_path)
+        .expect("unchanged legacy fold bypasses the stat gate for one cold backfill");
     let usage = refresh
         .context
         .tokens
@@ -2286,18 +2064,7 @@ fn refresh_transcript_context_backfills_unchanged_legacy_fold() {
         "the rebuilt fold becomes stat-gateable again"
     );
     assert!(
-        refresh_transcript_context(
-            "sess-1",
-            None,
-            Some(path.to_string_lossy().as_ref()),
-            Some(&stat),
-            Some(&rebuilt),
-            &pricing_cache_path,
-            &std::collections::BTreeMap::new(),
-            None,
-            None,
-        )
-        .is_none(),
+        refresh_path(&path, Some(&stat), Some(&rebuilt), &pricing_cache_path).is_none(),
         "the unchanged rebuilt fold returns to the cheap stat-gated path"
     );
 }
@@ -2322,19 +2089,8 @@ fn refresh_transcript_context_prices_model_from_shared_cache() {
         r#"{"gpt-9.9-nova":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,"cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.0}}"#,
     );
 
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(transcript_path.to_string_lossy().as_ref()),
-        None,
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("changed transcript refreshes");
-
+    let refresh = refresh_path(&transcript_path, None, None, &pricing_cache_path)
+        .expect("changed transcript refreshes");
     assert_eq!(
         refresh.context.model_id.as_set().map(String::as_str),
         Some("gpt-9.9-nova")
@@ -2368,18 +2124,7 @@ fn refresh_transcript_context_publishes_plan_burn_matching_history() {
     ];
     std::fs::write(&path, lines.map(|line| line.to_string()).join("\n") + "\n").unwrap();
     PriceBook::write_fixture_cache(&pricing_cache_path);
-    let refresh = refresh_transcript_context(
-        "sess-plan",
-        None,
-        Some(path.to_string_lossy().as_ref()),
-        None,
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .unwrap();
+    let refresh = refresh_path(&path, None, None, &pricing_cache_path).unwrap();
     let actual = refresh
         .context
         .cost
@@ -2426,18 +2171,8 @@ fn refresh_prices_each_request_before_cumulative_input_crosses_long_tier() {
     .unwrap();
     PriceBook::write_fixture_cache(&pricing_cache_path);
 
-    let refresh = refresh_transcript_context(
-        "sess-1",
-        None,
-        Some(transcript_path.to_string_lossy().as_ref()),
-        None,
-        None,
-        &pricing_cache_path,
-        &std::collections::BTreeMap::new(),
-        None,
-        None,
-    )
-    .expect("changed transcript refreshes");
+    let refresh = refresh_path(&transcript_path, None, None, &pricing_cache_path)
+        .expect("changed transcript refreshes");
     let actual = refresh
         .context
         .cost
@@ -2538,12 +2273,30 @@ fn session_origin_reads_only_rollout_head_lineage() {
 
     with_codex_sessions_root(dir.path(), || {
         let env = BTreeMap::new();
-        assert_eq!(session_origin("fresh", &env), Some(SessionOrigin::Fresh));
-        assert_eq!(session_origin("fork", &env), Some(SessionOrigin::Forked));
-        assert_eq!(session_forked_from("fresh", &env), None);
-        assert_eq!(session_forked_from("fork", &env).as_deref(), Some("fresh"));
-        assert_eq!(session_origin("not-meta", &env), None);
-        assert_eq!(session_origin("missing", &env), None);
+        assert_eq!(
+            session_lineage(None, "fresh", &env),
+            Some((SessionOrigin::Fresh, None))
+        );
+        assert_eq!(
+            session_lineage(None, "fork", &env),
+            Some((SessionOrigin::Forked, Some("fresh".into())))
+        );
+        assert_eq!(session_lineage(None, "not-meta", &env), None);
+        assert_eq!(session_lineage(None, "missing", &env), None);
+
+        let direct = dir
+            .path()
+            .join("2026/06/26/rollout-2026-06-26T00-00-00-fork.jsonl");
+        assert_eq!(session_lineage(Some(&direct), "missing", &env), None);
+        assert_eq!(
+            session_lineage(Some(&direct), "fork", &env),
+            Some((SessionOrigin::Forked, Some("fresh".into())))
+        );
+        // Mismatched direct path falls back to session_id lookup.
+        assert_eq!(
+            session_lineage(Some(&direct), "fresh", &env),
+            Some((SessionOrigin::Fresh, None))
+        );
     });
 }
 
@@ -2559,11 +2312,9 @@ fn rollout_header_normalizes_v2_and_structured_child_metadata() {
     let header = read_rollout_header(&v2).unwrap();
     assert!(header.is_non_root);
     assert_eq!(header.session_id.as_deref(), Some("child-v2"));
-    assert_eq!(header.parent_thread_id.as_deref(), Some("root"));
     assert_eq!(header.agent_nickname.as_deref(), Some("Atlas"));
     assert_eq!(header.agent_path.as_deref(), Some("research/explore_hooks"));
     assert_eq!(header.agent_role.as_deref(), Some("explorer"));
-    assert_eq!(header.multi_agent_version.as_deref(), Some("v2"));
 
     let structured = dir.path().join("structured.jsonl");
     std::fs::write(
@@ -2573,9 +2324,9 @@ fn rollout_header_normalizes_v2_and_structured_child_metadata() {
     .unwrap();
     let header = read_rollout_header(&structured).unwrap();
     assert!(header.is_non_root);
-    assert_eq!(header.parent_thread_id.as_deref(), Some("nested-parent"));
-    assert_eq!(header.depth, Some(2));
     assert_eq!(header.agent_path.as_deref(), Some("research/worker"));
+    assert_eq!(header.agent_nickname.as_deref(), Some("Scout"));
+    assert_eq!(header.agent_role.as_deref(), Some("default"));
 
     let root_only = dir.path().join("root-only.jsonl");
     std::fs::write(
@@ -2639,7 +2390,6 @@ fn rollout_header_excludes_parent_link_with_unrecognized_source() {
         "parent_thread_id": "parent",
     }));
     assert!(header.is_non_root);
-    assert_eq!(header.parent_thread_id.as_deref(), Some("parent"));
 }
 
 #[test]
@@ -2657,10 +2407,6 @@ fn rollout_header_excludes_the_observed_guardian_thread() {
     assert_eq!(
         header.session_id.as_deref(),
         Some("01a167ae-849a-78b1-817c-64c998a0e63b")
-    );
-    assert_eq!(
-        header.parent_thread_id.as_deref(),
-        Some("01a1649e-674c-7ba2-8376-d21b94e75b54")
     );
 }
 
@@ -2740,4 +2486,163 @@ fn rollout_header_keeps_roots_and_user_forks_with_any_source_shape() {
 fn rollout_header_keeps_the_normalized_subagent_label_as_a_non_root_signal() {
     let header = rollout_header_with_extra(json!({ "thread_source": "  SuBaGeNt  " }));
     assert!(header.is_non_root);
+}
+
+#[test]
+fn a_failed_read_is_reread_on_the_next_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout-retry.jsonl");
+    let prices = dir.path().join("pricing.v1.sqlite");
+    crate::agents::pricing::testkit::seed_cache_at(
+        &prices,
+        r#"{"gpt-5":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,"cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.0}}"#,
+    );
+
+    // A directory at the prior transcript path stats cleanly via metadata()
+    // while both tail and spend reads fail deterministically with EISDIR even
+    // as uid 0.
+    std::fs::create_dir(&path).unwrap();
+    let failed = refresh_path(&path, None, None, &prices).unwrap();
+    assert!(failed.transcript_stat.is_none());
+    assert!(failed.context.turn_error.is_keep());
+    assert!(failed.context.settle.is_keep());
+    assert!(failed.spend_fold.is_keep());
+    assert!(failed.context.cost.is_keep());
+    assert!(failed.context.fast.is_keep());
+
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(
+        &path,
+        concat!(
+            r#"{"timestamp":"2026-06-01T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-06-01T10:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":100,"total_tokens":1100},"model_context_window":200000}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-06-01T10:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done"}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let reread = refresh_path(&path, failed.transcript_stat.as_ref(), None, &prices).unwrap();
+    assert!(reread.transcript_stat.is_some());
+    assert!(reread.spend_fold.as_set().unwrap().total_usd > 0.0);
+    assert!(reread.context.cost.as_set().is_some());
+    assert!(reread.context.settle.as_set().is_some());
+    assert!(matches!(
+        reread.context.tokens,
+        crate::agents::LocalTokenPatch::PreserveEstablished(Some(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let prices = dir.path().join("pricing.v1.sqlite");
+    crate::agents::pricing::testkit::seed_cache_at(
+        &prices,
+        r#"{"gpt-5":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,"cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.0}}"#,
+    );
+    let env = BTreeMap::from([(
+        "CODEX_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    let day_a = dir.path().join("sessions/2026/06/01");
+    let day_b = dir.path().join("sessions/2026/06/02");
+    std::fs::create_dir_all(&day_a).unwrap();
+    std::fs::create_dir_all(&day_b).unwrap();
+    let path_a = day_a.join("rollout-2026-06-01T10-00-00-sess-switch.jsonl");
+    let path_b = day_b.join("rollout-2026-06-02T10-00-00-sess-switch.jsonl");
+    let rollout_body = |input: u64, output: u64| {
+        format!(
+            "{}\n{}\n",
+            r#"{"timestamp":"2026-06-01T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5"}}"#,
+            format_args!(
+                r#"{{"timestamp":"2026-06-01T10:00:01Z","type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":{input},"cached_input_tokens":0,"output_tokens":{output},"total_tokens":{}}},"model_context_window":200000}}}}}}"#,
+                input + output
+            )
+        )
+    };
+    std::fs::write(&path_a, rollout_body(10_000, 1_000)).unwrap();
+
+    let ts = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "codex",
+        "sess-switch",
+        AgentContext::new("codex", ts),
+    );
+    let refresh_a = refresh_transcript_context(
+        "sess-switch",
+        None,
+        None,
+        None,
+        None,
+        &prices,
+        &env,
+        None,
+        None,
+    )
+    .unwrap();
+    record.apply_local_refresh(CodexAdapter.spec(), refresh_a, ts);
+    assert_eq!(record.transcript_path.as_deref(), path_a.to_str());
+    let fold_a = record.spend_fold.as_ref().unwrap();
+    assert!(fold_a.cursor.offset > 0);
+    assert!((fold_a.total_usd - 0.012).abs() < 1e-9);
+
+    // Switch from A to an unreadable B; the fold must reset instead of binding
+    // A's byte offset and dollars to B's path.
+    std::fs::remove_file(&path_a).unwrap();
+    std::fs::write(&path_b, rollout_body(1_000, 500)).unwrap();
+    let mode = |bits| std::fs::set_permissions(&path_b, std::fs::Permissions::from_mode(bits));
+    mode(0o000).unwrap();
+    if std::fs::read(&path_b).is_ok() {
+        mode(0o644).unwrap();
+        return;
+    }
+
+    let refresh_b_err = refresh_transcript_context(
+        "sess-switch",
+        None,
+        record.transcript_path.as_deref(),
+        record.transcript_stat.as_ref(),
+        record.spend_fold.as_ref(),
+        &prices,
+        &env,
+        None,
+        None,
+    )
+    .unwrap();
+    record.apply_local_refresh(CodexAdapter.spec(), refresh_b_err, ts);
+    assert_eq!(record.transcript_path.as_deref(), path_b.to_str());
+    assert!(record.transcript_stat.is_none());
+    let reset = record.spend_fold.as_ref().unwrap();
+    assert_eq!(reset.cursor.offset, 0);
+    assert_eq!(reset.total_usd, 0.0);
+
+    // Once B becomes readable on the next tick, it folds from byte 0 with only
+    // B's cost.
+    mode(0o644).unwrap();
+    let refresh_b_ok = refresh_transcript_context(
+        "sess-switch",
+        None,
+        record.transcript_path.as_deref(),
+        record.transcript_stat.as_ref(),
+        record.spend_fold.as_ref(),
+        &prices,
+        &env,
+        None,
+        None,
+    )
+    .unwrap();
+    record.apply_local_refresh(CodexAdapter.spec(), refresh_b_ok, ts);
+    assert!(record.transcript_stat.is_some());
+    let fold_b = record.spend_fold.as_ref().unwrap();
+    assert!(fold_b.cursor.offset > 0);
+    assert!(
+        (fold_b.total_usd - 0.002).abs() < 1e-9,
+        "expected only B's cost ($0.002), got {}",
+        fold_b.total_usd
+    );
 }
