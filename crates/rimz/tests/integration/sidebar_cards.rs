@@ -113,6 +113,10 @@ fn exchanges_watching(
 
 /// A renderer's wakeup socket for the test session, published through a live heartbeat.
 fn renderer_wire(env: &Env) -> UnixDatagram {
+    renderer_wire_for(env, MuxName::Zellij)
+}
+
+fn renderer_wire_for(env: &Env, mux: MuxName) -> UnixDatagram {
     let runtime = env.runtime_paths();
     std::fs::create_dir_all(&runtime.heartbeat_dir).unwrap();
     let path = runtime.sock_dir.join("event.marks.sock");
@@ -121,7 +125,7 @@ fn renderer_wire(env: &Env) -> UnixDatagram {
     let heartbeat = SidebarHeartbeat::new(
         env.workspace_id.clone(),
         SidebarInstanceId::new(),
-        MuxName::Zellij,
+        mux,
         session(env),
         path,
         None,
@@ -1483,6 +1487,9 @@ case "$1" in
     mv "$RIMZ_TEST_TMUX_PANES.tmp" "$RIMZ_TEST_TMUX_PANES"
     ;;
   kill-window)
+    if [ -n "$RIMZ_TEST_TMUX_FAIL_KILL_WINDOW" ]; then
+      exit 1
+    fi
     target="$3"
     win=$(awk -F, -v p="$target" '$3 == p { print $2; exit }' "$RIMZ_TEST_TMUX_PANES")
     if [ -n "$win" ]; then
@@ -2643,6 +2650,59 @@ fn tab_closes_depart_their_cards_before_the_tab_close_on_zellij() {
 #[test]
 fn tab_closes_depart_their_cards_before_the_tab_close_on_tmux() {
     tab_closes_depart_first(MuxName::Tmux);
+}
+
+/// When a bare `rimz sidebar close` departs a tab's last working pane and the multiplexer's
+/// tab close then fails, settling its closing mark broadcasts `CardClosingCleared` so the host
+/// returns the hidden card immediately.
+#[test]
+fn bare_close_clears_its_closing_mark_when_its_tab_close_fails() {
+    for mux in [MuxName::Zellij, MuxName::Tmux] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let session_name = session(&env);
+        let raw = match mux {
+            MuxName::Tmux => "%10",
+            _ => "terminal_10",
+        };
+        let target_pane = PaneId::from_parts(mux, raw).to_string();
+        let wire = renderer_wire_for(&env, mux);
+        let (log, tab_close, cmd) = if mux == MuxName::Tmux {
+            let rows = format!(
+                "{session_name},@1,%1,rimz-sidebar,,,,rimz-sidebar\n\
+                 {session_name},@1,%10,sh\n\
+                 {session_name},@2,%9,claude\n"
+            );
+            std::fs::write(env.home_root.join("tmux-panes.txt"), rows).unwrap();
+            let mut cmd = tmux_command(&env, &["close"]);
+            cmd.env("RIMZ_TEST_TMUX_FAIL_KILL_WINDOW", "1");
+            (env.home_root.join("tmux.log"), "kill-window", cmd)
+        } else {
+            let rows = [
+                json!({"id": 10, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "sh"}),
+                json!({"id": 9, "is_plugin": false, "tab_id": 2, "tab_position": 1, "pane_command": "claude"}),
+            ];
+            sole_tab_rows(&env, &rows);
+            let mut cmd = command(&env, &["close"]);
+            cmd.env("RIMZ_TEST_ZELLIJ_FAIL_CLOSE_TAB", "1");
+            (env.home_root.join("mux.log"), "close-tab", cmd)
+        };
+        let digest = Sha256::digest(format!("{mux}\0{session_name}"));
+        let path = env
+            .runtime_paths()
+            .sock_dir
+            .join(format!("host.{}.sock", hex::encode(&digest[..6])));
+        let target = Some(json!({"reply": "close_target", "pane": target_pane}));
+        let (output, departs) = serving_departs(path, target, log.clone(), tab_close, cmd);
+        assert_exit(&output, 1);
+        let log = trace_lines(&log);
+        assert_eq!(departs, [(json!([target_pane]), false)], "{mux:?}: {log:?}");
+        assert_eq!(
+            closing_marks(&wire),
+            marked_and_cleared(&target_pane),
+            "{mux:?}: failed bare close must clear its closing mark so the departed card returns"
+        );
+    }
 }
 
 /// For a pressed pane in a multi-pane tab (agent pane or raw pane), the closing mark names
