@@ -12,9 +12,11 @@ fn reveal_selected_card(client: &mut AttachedClient, card: &str, label: &str) {
     let screen = wait_screen(
         || client.screen(),
         |s| {
-            sidebar_view(s).selected_card() == Some(card)
+            let view = sidebar_view(s);
+            view.selected_card() == Some(card)
                 || s.lines()
                     .any(|line| line.trim_start().starts_with(['↑', '↓']))
+                || (view.selection_visible && view.selected_card().is_none())
         },
         "native focus baseline is visible or has an off-screen marker",
     );
@@ -24,6 +26,25 @@ fn reveal_selected_card(client: &mut AttachedClient, card: &str, label: &str) {
     {
         let row = row + 1;
         client.send(format!("\x1b[<0;2;{row}M\x1b[<0;2;{row}m").as_bytes());
+    } else if sidebar_view(&screen).selected_card().is_none()
+        && let Some(row) = screen.lines().position(|line| {
+            line.split('│')
+                .next()
+                .unwrap()
+                .trim_start()
+                .starts_with('▌')
+        })
+    {
+        // A card with only one row overlapping the viewport counts as visible
+        // (no ↑/↓ marker) while its `view-card-XX` title row is clipped off;
+        // wheel-scroll the sidebar pane without changing selection to uncover it.
+        let button = if sidebar_view(&screen).unnamed_bottom_selected() {
+            65
+        } else {
+            64
+        };
+        let row = row + 1;
+        client.send(format!("\x1b[<{button};2;{row}M").as_bytes());
     }
     wait_screen(
         || client.screen(),
@@ -244,6 +265,16 @@ fn two_clients_split_join_and_carry_the_sidebar_view() {
         "first client's home view",
     );
     let first_id = first.view().clients[0].client_id.clone();
+    wait_frame(
+        &opts.runtime,
+        |frame| {
+            frame
+                .client_views
+                .iter()
+                .any(|client| client.client_id == first_id && client.pane_id == home_id)
+        },
+        &format!("host resolves the first client on its home sidebar: {first_id:?} on {home_id}"),
+    );
     let mut second = AttachedClient::attach_beside(&room, 160, 32, 1);
     let second_id = second
         .view()
