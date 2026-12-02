@@ -204,6 +204,7 @@ Product durations have `testkit`-only overrides, each in milliseconds.
 | `RIMZ_TEST_HOOK_APPLY_TIMEOUT_MS` | The drainer's 30 s apply-child deadline, per attempt | It can only shorten the deadline, since the drainer caps each apply attempt at the 30 s `LOCK_WAIT` window, timed from that attempt's start |
 | `RIMZ_TEST_HOOK_DRAIN_ONCE_WAIT_MS` | The wait of `hooks drain --once` | |
 | `RIMZ_TEST_HOOK_REPLY_RETENTION_MS` | How long the drainer keeps an unclaimed reply | |
+| `RIMZ_TEST_HOOK_SAMPLE_WINDOW_MS` | The 1 s window in which the feed queues one nested tool hook per class and session | Set it long (60 s) on a test that proves a frame is shed, or that a frame inside the window is still queued, so the test needs no sleep |
 
 - Set the hook overrides on the `Command` from `Env::hook_command` or `drain_command`, never on the test process, which the builders scrub.
 - A late reply is neutral by design, so a test that parses the hook's stdout after a drainer reply must set the reply wait.
