@@ -760,6 +760,7 @@ fn global_mux_context_removal_marks_mux_and_remote_client_names() {
         "ZELLIJ",
         "ZELLIJ_PANE_ID",
         "ZELLIJ_SESSION_NAME",
+        "ZELLIJ_SESSION_ID",
         "RIMZ_REMOTE_CLIENT_VERSION",
         "RIMZ_REMOTE_LINEAGE",
         "RIMZ_REMOTE_RECONNECT",
