@@ -639,8 +639,12 @@ fn member(
         provider: super::spec_by_kind(latest.kind.as_str())
             .map(|spec| spec.display_name.to_owned())
             .unwrap_or_else(|| latest.kind.to_string()),
-        model: latest.model.clone(),
-        effort: latest.effort.clone(),
+        model: latest.current_model().map(str::to_owned),
+        effort: latest
+            .context
+            .as_ref()
+            .and_then(|context| context.effort.clone())
+            .or_else(|| latest.effort.clone()),
         presence: if seat.identity.iter().any(|agent| !agent.session_over()) {
             Presence::Live
         } else {
