@@ -10,6 +10,7 @@
 //! message step.
 
 mod agent_file;
+mod budget;
 mod folder_trust;
 mod install;
 mod payloads;
@@ -750,6 +751,17 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
     ) -> Option<std::result::Result<crate::agents::AgentFile, crate::agents::AgentFileRefusal>>
     {
         Some(agent_file::plan(input))
+    }
+
+    fn agent_file_maintenance(
+        &self,
+        env: &BTreeMap<String, String>,
+    ) -> Option<crate::agents::AgentFileMaintenance> {
+        let plugin = install::launch_plugin_dir(env).ok()?;
+        Some(crate::agents::AgentFileMaintenance {
+            dir: plugin.join("agents"),
+            migrate_sibling: Some(agent_file::MIGRATE_LEGACY),
+        })
     }
 
     fn shared_login_home_env_key(&self) -> Option<&'static str> {

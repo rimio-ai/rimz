@@ -532,6 +532,127 @@ fn doctor_reports_the_shipped_antigravity_mcp_server() {
 }
 
 #[test]
+fn doctor_counts_antigravity_customization_budget_overflow_and_heals_legacy_agents() {
+    let env = Env::new();
+    let bin = crate::common::write_failing_agent_shim(&env, "agy", 0);
+    let install = env
+        .rimz()
+        .args(["hooks", "install", "antigravity"])
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{install:?}");
+
+    let budget_row = || {
+        let report = doctor_json(
+            &env.rimz()
+                .args(["doctor", "--json"])
+                .env("PATH", &bin)
+                .output()
+                .unwrap(),
+        );
+        let rows = report["customization_budgets"].as_array().unwrap().clone();
+        let mut rows = rows.into_iter().filter(|row| row["kind"] == "antigravity");
+        let row = rows.next().expect("an antigravity budget row");
+        assert!(rows.next().is_none(), "one row per kind");
+        row
+    };
+
+    let baseline = budget_row();
+    assert_eq!(baseline["status"], "ok", "{baseline}");
+    assert_eq!(baseline["warn_tokens"], 16_000, "{baseline}");
+    assert_eq!(baseline["limit_tokens"], 20_000, "{baseline}");
+    assert_eq!(baseline["unhidden_rimz_agents"], 0, "{baseline}");
+    assert!(baseline.get("fix").is_none(), "{baseline}");
+
+    let config = env.home_root.join(".gemini/config");
+    let skill_dir = config.join("skills/heavy");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        format!(
+            "---\nname: heavy\ndescription: {}\n---\nBody.\n",
+            "s".repeat(51_000)
+        ),
+    )
+    .unwrap();
+    let near = budget_row();
+    assert_eq!(near["status"], "near_limit", "{near}");
+    assert!(
+        near["fix"]
+            .as_str()
+            .unwrap()
+            .contains("disable or trim unused skills"),
+        "{near}"
+    );
+    let human_near = String::from_utf8_lossy(
+        &env.rimz()
+            .args(["doctor", "--color", "never"])
+            .env("PATH", &bin)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .into_owned();
+    assert!(human_near.contains("near budget"), "{human_near}");
+    assert!(
+        human_near.contains("✗ HOOKS: antigravity: ~")
+            && human_near.contains("fix: disable or trim unused skills"),
+        "{human_near}"
+    );
+
+    std::fs::remove_dir_all(&skill_dir).unwrap();
+    let agents_dir = config.join("plugins/rimz/agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    for idx in 0..8 {
+        std::fs::write(
+            agents_dir.join(format!("rimz-legacy-{idx:012x}.md")),
+            format!(
+                "---\nname: rimz-legacy-{idx:012x}\ndescription: \"{}\"\nmainAgent: true\ntools: [read_file]\n---\nBody.\n",
+                "a".repeat(8_000)
+            ),
+        )
+        .unwrap();
+    }
+    let over = budget_row();
+    assert_eq!(over["status"], "over_limit", "{over}");
+    assert_eq!(over["unhidden_rimz_agents"], 8, "{over}");
+    assert!(
+        over["fix"]
+            .as_str()
+            .unwrap()
+            .contains("rimz hooks install antigravity"),
+        "{over}"
+    );
+
+    let heal = env
+        .rimz()
+        .args(["hooks", "install", "antigravity"])
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(heal.status.success(), "{heal:?}");
+    let healed = budget_row();
+    assert_eq!(healed["status"], "ok", "{healed}");
+    assert_eq!(healed["unhidden_rimz_agents"], 0, "{healed}");
+    assert!(healed.get("fix").is_none(), "{healed}");
+    let human_healed = String::from_utf8_lossy(
+        &env.rimz()
+            .args(["doctor", "--color", "never"])
+            .env("PATH", &bin)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .into_owned();
+    assert!(
+        human_healed.contains("· antigravity: ~")
+            && !human_healed.contains("✗ HOOKS: antigravity:"),
+        "{human_healed}"
+    );
+}
+
+#[test]
 fn doctor_reports_saved_untrusted_without_a_grant_fix() {
     let env = Env::new();
     let bin = crate::common::write_env_dump_shim(&env, "codex");

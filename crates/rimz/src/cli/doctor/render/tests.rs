@@ -970,6 +970,7 @@ fn report_fixture() -> DoctorReport {
         },
         soft_compact_skips: Vec::new(),
         mcp_servers: Vec::new(),
+        customization_budgets: Vec::new(),
         accounts: Probe::Ready(Accounts { rows: Vec::new() }),
         plugins: Vec::new(),
         loop_tasks: LoopTasks {
@@ -1744,6 +1745,73 @@ fn hooks_section_renders_glyph_status_and_fix() {
             .any(|line| line.contains("claude") && line.contains('│')),
         "a working agent never spends a table row:\n{out}"
     );
+}
+
+#[test]
+fn hooks_section_counts_customization_budgets_past_the_margin() {
+    use crate::cli::doctor::model::CustomizationBudgetRow;
+
+    let ok_report = DoctorReport {
+        hooks: vec![HookRow {
+            kind: "antigravity".to_owned(),
+            detected: true,
+            status: HookStatus::Installed,
+        }],
+        customization_budgets: vec![CustomizationBudgetRow {
+            kind: "antigravity".to_owned(),
+            estimated_tokens: 5_011,
+            warn_tokens: 16_000,
+            limit_tokens: 20_000,
+            unhidden_rimz_agents: 0,
+            status: "ok",
+            fix: None,
+        }],
+        ..report_fixture()
+    };
+    let mut ok_tally = Tally::default();
+    let ok_out = strip(|w| render_hooks(w, &ok_report, &mut ok_tally));
+    assert_eq!(ok_tally.alarms.len(), 0, "{ok_out}");
+    assert!(
+        ok_out.contains("antigravity: ~5,011 / 20,000 customization tokens (estimate)"),
+        "{ok_out}"
+    );
+
+    for (status, tokens, marker) in [
+        ("near_limit", 16_500, "near budget"),
+        ("over_limit", 21_400, "over budget"),
+    ] {
+        let fix = "trim skills under ~/.gemini";
+        let report = DoctorReport {
+            hooks: vec![HookRow {
+                kind: "antigravity".to_owned(),
+                detected: true,
+                status: HookStatus::Installed,
+            }],
+            customization_budgets: vec![CustomizationBudgetRow {
+                kind: "antigravity".to_owned(),
+                estimated_tokens: tokens,
+                warn_tokens: 16_000,
+                limit_tokens: 20_000,
+                unhidden_rimz_agents: 0,
+                status,
+                fix: Some(fix.to_owned()),
+            }],
+            ..report_fixture()
+        };
+        let out = strip(|w| {
+            let mut tally = Tally::default();
+            render_hooks(w, &report, &mut tally)?;
+            assert_eq!(tally.alarms.len(), 1, "{status}");
+            render_tally(w, &tally)
+        });
+        let (body, closing) = out.split_once("✗ 1 problem in HOOKS").expect(&out);
+        assert!(body.contains(marker), "{out}");
+        assert!(
+            !body.contains(fix),
+            "remedy belongs in closing block:\n{out}"
+        );
+        assert!(closing.contains(&format!("fix: {fix}")), "{out}");
+    }
 }
 
 #[test]

@@ -38,7 +38,7 @@ use super::{
 };
 
 const AGENT: &str = "antigravity";
-const PLUGIN_NAME: &str = "rimz";
+pub(super) const PLUGIN_NAME: &str = "rimz";
 const PLUGIN_AUTHOR: &str = "RimZ";
 const MANIFEST: &str = "plugin.json";
 const PLUGIN_HOOKS: &str = "hooks.json";
@@ -209,6 +209,42 @@ impl ManagedIntegration for AntigravityManagedIntegration {
             config,
             state,
         })
+    }
+
+    fn customization_budget(
+        &self,
+        login_env: &BTreeMap<String, String>,
+        workspace_root: Option<&Path>,
+    ) -> Option<crate::agents::CustomizationBudget> {
+        #[cfg(test)]
+        if let Some(paths) = &self.paths {
+            let config = paths.hooks.parent()?;
+            return Some(super::budget::estimate(&super::budget::Roots {
+                config,
+                app_data: paths.settings.parent(),
+                gemini: config.parent(),
+                workspace: workspace_root,
+            }));
+        }
+        let hooks = agent_config_path_in(
+            AGENT,
+            "RIMZ_ANTIGRAVITY_HOOKS",
+            Path::new(".gemini/config/hooks.json"),
+            login_env,
+        )
+        .ok()?;
+        let config = hooks.parent()?;
+        let app_data = super::session::login_home(login_env);
+        let gemini = login_env
+            .get("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| Path::new(home).join(".gemini"));
+        Some(super::budget::estimate(&super::budget::Roots {
+            config,
+            app_data: app_data.as_deref(),
+            gemini: gemini.as_deref(),
+            workspace: workspace_root,
+        }))
     }
 
     fn wrapped_status_line_command(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
@@ -512,6 +548,11 @@ fn install(paths: &Paths) -> Result<HookInstallReport> {
         }
         files.push((file, original.is_some()));
     }
+    crate::agents::AgentFileMaintenance {
+        dir: plugin.join("agents"),
+        migrate_sibling: Some(super::agent_file::MIGRATE_LEGACY),
+    }
+    .apply();
     if global.is_some() {
         files.push((paths.hooks.clone(), true));
     }

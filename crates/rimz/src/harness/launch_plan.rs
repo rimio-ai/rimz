@@ -61,6 +61,7 @@ pub struct LaunchPlan {
     pub reminder_channel: Option<SystemTextChannel>,
     /// The provider agent file a fresh launch carries its prompt in, published by `apply`.
     pub agent_file: Option<crate::agents::AgentFile>,
+    agent_file_maintenance: Option<crate::agents::AgentFileMaintenance>,
     pub stage: AgentProcessStage,
     pub sandbox: Option<SandboxPlan>,
     pub skill_links: Option<SkillLinkPlan>,
@@ -1306,6 +1307,11 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         }
         _ => None,
     };
+    let agent_file_maintenance = if agent_file.is_none() && !mcp_capabilities.is_empty() {
+        adapter.agent_file_maintenance(&env)
+    } else {
+        None
+    };
     let mounted_home = adapter
         .mounted_home_target(&env)
         .filter(|_| !login.is_default());
@@ -1429,6 +1435,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
             .append_system_text_channel()
             .filter(|channel| *channel != SystemTextChannel::AgentFile || agent_file.is_some()),
         agent_file,
+        agent_file_maintenance,
         stage,
         sandbox,
         skill_links,
@@ -1455,6 +1462,8 @@ pub fn apply(plan: &LaunchPlan) -> Result<Option<SkillLinkOutcome>, LaunchPlanEr
     prompt_compose::apply_system_prompt(&plan.prompt)?;
     if let Some(file) = &plan.agent_file {
         crate::agents::publish_agent_file(file).map_err(LaunchPlanErr::AgentFileWrite)?;
+    } else if let Some(maintenance) = &plan.agent_file_maintenance {
+        maintenance.apply();
     }
     refresh_consensus_copy(plan);
     if let AgentProcessStage::LoginShellReentry {

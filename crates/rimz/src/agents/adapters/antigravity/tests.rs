@@ -1354,6 +1354,51 @@ fn fresh_install_writes_the_plugin_and_settings_and_no_global_hooks() {
 }
 
 #[test]
+fn install_hides_young_legacy_agent_files_and_prunes_stale_ones() {
+    use std::time::{Duration, SystemTime};
+
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
+
+    let agents_dir = home.plugin.join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    let young = agents_dir.join("rimz-young-000000000000.md");
+    let stale = agents_dir.join("rimz-stale-000000000000.md");
+    let legacy = "---\nname: rimz-young-000000000000\ndescription: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\ntools: [read_file]\n---\nBody.\n";
+    std::fs::write(&young, legacy).unwrap();
+    std::fs::write(&stale, legacy).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&young)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60))
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60))
+        .unwrap();
+    let before_mtime = std::fs::metadata(&young).unwrap().modified().unwrap();
+
+    managed.install(&env(), Default::default()).unwrap();
+
+    assert!(
+        std::fs::read_to_string(&young)
+            .unwrap()
+            .contains("\nhidden: true\n")
+    );
+    let after_mtime = std::fs::metadata(&young).unwrap().modified().unwrap();
+    let drift = after_mtime
+        .duration_since(before_mtime)
+        .or_else(|_| before_mtime.duration_since(after_mtime))
+        .unwrap();
+    assert!(drift < Duration::from_secs(2), "drift={drift:?}");
+    assert!(!stale.exists());
+}
+
+#[test]
 fn a_legacy_install_agy_stripped_migrates_into_the_plugin() {
     let home = AgyHome::new();
     let mine = json!({"Stop": [{"type": "command", "command": "my-stop", "timeout": 9}]});
