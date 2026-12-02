@@ -2757,7 +2757,7 @@ fn claude_redeem_cooldown_uses_local_preview_time() {
 
 #[test]
 fn accounts_redeem_kind_without_named_accounts_lists_supported_kinds() {
-    for kind in ["grok", "claud"] {
+    for kind in ["kimi", "claud"] {
         let env = Env::new();
         let output = env
             .rimz()
@@ -2768,7 +2768,7 @@ fn accounts_redeem_kind_without_named_accounts_lists_supported_kinds() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains(&format!(
-                "{kind} has no named accounts; accounts are supported for claude, codex, pi, antigravity"
+                "{kind} has no named accounts; accounts are supported for claude, codex, pi, antigravity, grok"
             )),
             "{stderr}"
         );
@@ -2787,6 +2787,22 @@ fn pi_accounts_refuse_reset_credit_redemption_at_the_provider() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("pi does not support reset-credit redemption"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn grok_accounts_refuse_reset_credit_redemption_at_the_provider() {
+    let env = Env::new();
+    let output = env
+        .rimz()
+        .args(["accounts", "redeem", "grok", "--dry-run"])
+        .bounded_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("grok does not support reset-credit redemption"),
         "{stderr}"
     );
 }

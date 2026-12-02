@@ -396,6 +396,79 @@ impl crate::agents::capabilities::CoreCapability for GrokAdapter {
 }
 
 impl crate::agents::capabilities::LaunchCapability for GrokAdapter {
+    fn shared_home_entries(&self) -> &'static [SharedHomeEntry] {
+        &[
+            SharedHomeEntry {
+                name: "config.toml",
+                kind: SharedHomeKind::File,
+            },
+            SharedHomeEntry {
+                name: "hooks-paths",
+                kind: SharedHomeKind::File,
+            },
+            SharedHomeEntry {
+                name: "trusted_folders.toml",
+                kind: SharedHomeKind::File,
+            },
+            SharedHomeEntry {
+                name: "keybindings.toml",
+                kind: SharedHomeKind::File,
+            },
+            SharedHomeEntry {
+                name: "sandbox.toml",
+                kind: SharedHomeKind::File,
+            },
+            SharedHomeEntry {
+                name: "hooks",
+                kind: SharedHomeKind::Dir,
+            },
+            SharedHomeEntry {
+                name: "skills",
+                kind: SharedHomeKind::Dir,
+            },
+            SharedHomeEntry {
+                name: "commands",
+                kind: SharedHomeKind::Dir,
+            },
+            SharedHomeEntry {
+                name: "rules",
+                kind: SharedHomeKind::Dir,
+            },
+        ]
+    }
+
+    // A Grok account is always standalone, so only `shared_home_entries` ever
+    // link. These are the names where a link would cross accounts (credentials,
+    // policy) or point two daemons at one socket or database, listed so the
+    // reconciler removes one made by hand.
+    fn private_home_entries(&self) -> &'static [&'static str] {
+        &[
+            "auth.json",
+            "mcp_credentials.json",
+            "agent-host",
+            "daemon",
+            "sessions",
+            "leader.sock",
+            "active_sessions.json",
+            "managed_config.toml",
+            "requirements.toml",
+            // The sidecars end in `-shm` and `-wal`, which the `.`-suffix rule misses.
+            "worktrees.db",
+            "worktrees.db-shm",
+            "worktrees.db-wal",
+        ]
+    }
+
+    fn history_home_entries(&self) -> &'static [&'static str] {
+        // Session history lives under `agent-host` beside live daemon sockets
+        // and SQLite state, so Grok named accounts stay standalone.
+        &[]
+    }
+
+    fn named_login_unset_env_keys(&self) -> &'static [&'static str] {
+        &["GROK_AUTH_PATH"]
+    }
+
     fn project_skills(&self) -> crate::agents::ProjectSkills {
         crate::agents::ProjectSkills::Native
     }

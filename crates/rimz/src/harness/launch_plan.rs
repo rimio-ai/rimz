@@ -1203,6 +1203,13 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
             .filter(|key| !login_env.contains_key(*key) && !process.env.contains_key(*key))
             .map(|key| (key.clone(), sandbox::EnvPin::Unset)),
     );
+    if !login.is_default() {
+        for key in adapter.named_login_unset_env_keys() {
+            if !process.env.contains_key(*key) {
+                unset.insert((*key).to_owned(), sandbox::EnvPin::Unset);
+            }
+        }
+    }
     for key in [
         "RIMZ_WORKFLOW_RUN",
         "RIMZ_WORKFLOW_DIR",

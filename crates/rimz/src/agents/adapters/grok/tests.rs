@@ -1398,3 +1398,77 @@ fn decode_hook_reads_transcript_paths_and_session_metadata_from_passed_login_env
         assert_eq!(obs.origin, Some(SessionOrigin::Fresh));
     }
 }
+
+#[test]
+fn named_grok_login_ignores_ambient_grok_auth_path_while_default_honors_it() {
+    use crate::agents::LoginCatalog;
+    use crate::agents::account::AccountProbe;
+    use crate::config::AccountsConfig;
+    use crate::ids::AgentKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let default_home = dir.path().join("user");
+    let named_home = dir.path().join("grok-work");
+    let exported_auth = dir.path().join("exported-auth.json");
+    std::fs::create_dir_all(default_home.join(".grok")).unwrap();
+    std::fs::create_dir_all(&named_home).unwrap();
+    std::fs::write(
+        &exported_auth,
+        r#"{"https://auth.x.ai::ambient":{"key":"ambient-tok","refresh_token":"ambient-ref","auth_mode":"oidc","create_time":"2026-07-01T00:00:00Z","expires_at":"2099-07-01T00:00:00Z","user_id":"ambient-user","email":"ambient@example.com"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        named_home.join("auth.json"),
+        r#"{"https://auth.x.ai::work":{"key":"work-tok","refresh_token":"work-ref","auth_mode":"oidc","create_time":"2026-07-01T00:00:00Z","expires_at":"2099-07-01T00:00:00Z","user_id":"work-user","email":"work@example.com"}}"#,
+    )
+    .unwrap();
+
+    let accounts: AccountsConfig =
+        toml::from_str(&format!("[grok.work]\nhome = {named_home:?}\n")).unwrap();
+    let catalog = LoginCatalog::from_config(&accounts).unwrap();
+    let kind = AgentKind::new_unchecked("grok");
+    let named_login = catalog.select(&kind, &"work".parse().unwrap()).unwrap();
+    let default_login = catalog.select(&kind, &"default".parse().unwrap()).unwrap();
+
+    let ambient = BTreeMap::from([
+        ("HOME".to_owned(), default_home.display().to_string()),
+        (
+            "GROK_AUTH_PATH".to_owned(),
+            exported_auth.display().to_string(),
+        ),
+    ]);
+    let named_env = named_login.env(&ambient);
+    let default_env = default_login.env(&ambient);
+
+    assert_eq!(
+        paths::auth_path(&named_env),
+        Some(named_home.join("auth.json"))
+    );
+    assert_eq!(paths::auth_path(&default_env), Some(exported_auth.clone()));
+
+    let AccountProbe::Found(work_account) = GrokAdapter.probe_account(&named_env) else {
+        panic!("named grok account expected");
+    };
+    assert_eq!(work_account.account_id.as_deref(), Some("work-user"));
+    assert_eq!(
+        work_account.sub_provider.as_deref(),
+        Some("work@example.com")
+    );
+
+    let AccountProbe::Found(default_account) = GrokAdapter.probe_account(&default_env) else {
+        panic!("default grok account expected");
+    };
+    assert_eq!(default_account.account_id.as_deref(), Some("ambient-user"));
+
+    let clean_ambient = BTreeMap::from([("HOME".to_owned(), default_home.display().to_string())]);
+    assert_eq!(
+        GrokAdapter.account_inputs_stamp(&named_env),
+        GrokAdapter.account_inputs_stamp(&named_login.env(&clean_ambient)),
+        "exported GROK_AUTH_PATH must not move a named grok account's inputs stamp"
+    );
+    assert_ne!(
+        GrokAdapter.account_inputs_stamp(&default_env),
+        GrokAdapter.account_inputs_stamp(&default_login.env(&clean_ambient)),
+        "exported GROK_AUTH_PATH must still enter the default grok account's inputs stamp"
+    );
+}

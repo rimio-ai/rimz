@@ -365,6 +365,25 @@ fn private_names_and_their_dotted_siblings_stay_real() {
                 "remote-settings.json.synced-at",
             ][..],
         ),
+        (
+            "grok",
+            &[
+                "auth.json",
+                "auth.json.bak",
+                "mcp_credentials.json",
+                "agent-host",
+                "daemon",
+                "sessions",
+                "leader.sock",
+                "active_sessions.json",
+                "active_sessions.json.corrupt",
+                "managed_config.toml",
+                "requirements.toml",
+                "worktrees.db",
+                "worktrees.db-shm",
+                "worktrees.db-wal",
+            ][..],
+        ),
     ] {
         let home = Fixture::new(kind);
         fs::create_dir(&home.native).unwrap();
@@ -1233,12 +1252,16 @@ fn a_link_at_an_unshared_name_is_removed_under_any_live_count() {
         ("codex", true, None),
         ("codex", false, Some(2)),
         ("codex", false, None),
+        ("grok", true, Some(2)),
+        ("grok", true, None),
+        ("grok", false, Some(2)),
+        ("grok", false, None),
     ] {
         let home = Fixture::new(kind);
-        let private_names = if kind == "codex" {
-            ["models_cache.json", "mention_usage.json"]
-        } else {
-            [".last-update-result.json", "policy-limits.json.stamp.json"]
+        let private_names = match kind {
+            "codex" => ["models_cache.json", "mention_usage.json"],
+            "grok" => ["auth.json", "worktrees.db-wal"],
+            _ => [".last-update-result.json", "policy-limits.json.stamp.json"],
         };
         fs::create_dir_all(home.native.join(".oauth_refresh.lock")).unwrap();
         for private_name in private_names {
@@ -1583,4 +1606,120 @@ fn reconciling_a_shared_antigravity_account_creates_placeholder_and_refuses_live
             "no .rimz-aside directory may be created before placeholder validation"
         );
     }
+}
+
+#[test]
+fn grok_reconcile_shares_declared_settings_and_keeps_credentials_daemon_and_history_private() {
+    let temp = tempfile::tempdir().unwrap();
+    let user = temp.path().join("user");
+    let native = user.join(".grok");
+    let named = temp.path().join("grok-work");
+    fs::create_dir_all(&native).unwrap();
+    fs::create_dir_all(&named).unwrap();
+
+    fs::write(native.join("config.toml"), "model = 'grok-4.7'\n").unwrap();
+    fs::write(native.join("trusted_folders.toml"), "trusted = []\n").unwrap();
+    fs::write(native.join("keybindings.toml"), "").unwrap();
+    fs::write(native.join("sandbox.toml"), "").unwrap();
+    fs::write(native.join("hooks-paths"), "").unwrap();
+    fs::write(native.join("unlisted.txt"), "default-only").unwrap();
+    fs::create_dir_all(native.join("hooks")).unwrap();
+    fs::create_dir_all(native.join("agent-host/sessions/s1")).unwrap();
+    fs::create_dir_all(native.join("daemon")).unwrap();
+    for private in [
+        "auth.json",
+        "mcp_credentials.json",
+        "managed_config.toml",
+        "requirements.toml",
+        "worktrees.db",
+        "worktrees.db-shm",
+        "worktrees.db-wal",
+    ] {
+        fs::write(native.join(private), "default").unwrap();
+    }
+    fs::write(named.join("auth.json"), "work-auth").unwrap();
+    fs::create_dir_all(named.join("agent-host/sessions/work-s1")).unwrap();
+    fs::write(named.join("managed_config.toml"), "work-policy").unwrap();
+    // Stale links at private names must be repaired.
+    for stale in [
+        "mcp_credentials.json",
+        "daemon",
+        "requirements.toml",
+        "worktrees.db-shm",
+        "worktrees.db-wal",
+    ] {
+        symlink(native.join(stale), named.join(stale)).unwrap();
+    }
+
+    let accounts: crate::config::AccountsConfig =
+        toml::from_str(&format!("[grok.work]\nhome = {named:?}\n")).unwrap();
+    let login = crate::agents::LoginCatalog::from_config(&accounts)
+        .unwrap()
+        .select(&AgentKind::new_unchecked("grok"), &"work".parse().unwrap())
+        .unwrap();
+    let ambient = BTreeMap::from([("HOME".to_owned(), user.display().to_string())]);
+    let report = reconcile(&login, &ambient, &|| Some(0)).unwrap().unwrap();
+    assert!(
+        !report.shares_history(),
+        "grok named account must reconcile in standalone mode"
+    );
+
+    let expected_shared = [
+        "config.toml",
+        "hooks-paths",
+        "trusted_folders.toml",
+        "keybindings.toml",
+        "sandbox.toml",
+        "hooks",
+        "skills",
+        "commands",
+        "rules",
+    ];
+    for name in expected_shared {
+        assert!(
+            fs::symlink_metadata(named.join(name)).unwrap().is_symlink(),
+            "{name} should be linked"
+        );
+    }
+    assert!(
+        fs::symlink_metadata(named.join("unlisted.txt")).is_err(),
+        "standalone grok must not link unlisted names"
+    );
+    assert_eq!(
+        fs::read_to_string(named.join("auth.json")).unwrap(),
+        "work-auth"
+    );
+    assert_eq!(
+        fs::read_to_string(named.join("managed_config.toml")).unwrap(),
+        "work-policy"
+    );
+    assert!(named.join("agent-host/sessions/work-s1").is_dir());
+    assert!(
+        !fs::symlink_metadata(named.join("agent-host"))
+            .unwrap()
+            .is_symlink()
+    );
+    for stale in [
+        "mcp_credentials.json",
+        "daemon",
+        "requirements.toml",
+        "worktrees.db-shm",
+        "worktrees.db-wal",
+    ] {
+        assert!(
+            fs::symlink_metadata(named.join(stale)).is_err(),
+            "stale link at {stale} must be removed"
+        );
+    }
+    assert_eq!(report.repaired.len(), 5, "{:?}", report.repaired);
+
+    // Pre-existing links at auth.json and agent-host are also removed.
+    fs::remove_file(named.join("auth.json")).unwrap();
+    fs::remove_dir_all(named.join("agent-host")).unwrap();
+    symlink(native.join("auth.json"), named.join("auth.json")).unwrap();
+    symlink(native.join("agent-host"), named.join("agent-host")).unwrap();
+    let repaired = reconcile(&login, &ambient, &|| Some(0)).unwrap().unwrap();
+    assert_eq!(repaired.repaired.len(), 2, "{:?}", repaired.repaired);
+    assert!(fs::symlink_metadata(named.join("auth.json")).is_err());
+    assert!(fs::symlink_metadata(named.join("agent-host")).is_err());
 }

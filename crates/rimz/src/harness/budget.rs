@@ -225,7 +225,10 @@ impl DailyBudgetScope {
             .accounts
             .named(&key.kind)?
             .get(&key.name)
-            .filter(|account| account.history == crate::config::AccountHistory::Standalone)?
+            .filter(|account| {
+                account.history.effective_for(&key.kind)
+                    == crate::config::AccountHistory::Standalone
+            })?
             .budget
             .map(|cap| cap.as_spec())
     }

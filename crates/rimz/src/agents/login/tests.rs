@@ -301,6 +301,7 @@ fn session_defaults_drop_exported_declared_homes() {
         ("claude", "CLAUDE_CONFIG_DIR"),
         ("codex", "CODEX_HOME"),
         ("pi", "PI_CODING_AGENT_DIR"),
+        ("grok", "GROK_HOME"),
     ] {
         let accounts = accounts(&format!("[{provider}.work]\nhome = '/srv/work'\n"));
         for stamp in [None, Some(name("default"))] {
@@ -316,6 +317,7 @@ fn catalog_defaults_drop_exported_declared_homes() {
         ("claude", "CLAUDE_CONFIG_DIR"),
         ("codex", "CODEX_HOME"),
         ("pi", "PI_CODING_AGENT_DIR"),
+        ("grok", "GROK_HOME"),
     ] {
         let catalog = LoginCatalog::from_config_under(
             &accounts(&format!("[{provider}.work]\nhome = '/srv/work'\n")),
@@ -664,7 +666,7 @@ fn deciding_machine_selection_refuses_unknown_names_and_unsupported_kinds() {
     let catalog =
         LoginCatalog::from_config_under(&AccountsConfig::default(), Some(Path::new("/home/u")))
             .unwrap();
-    for provider in ["codex", "grok"] {
+    for provider in ["codex", "kimi"] {
         let error = catalog
             .select_machine(&kind(provider), &name("missing"))
             .unwrap_err()
@@ -1277,5 +1279,60 @@ fn an_antigravity_account_shares_history_by_default_and_isolates_standalone() {
             .get("RIMZ_ANTIGRAVITY_HOME")
             .map(String::as_str),
         Some("/srv/solo")
+    );
+}
+
+#[test]
+fn a_named_grok_account_stays_standalone_and_drops_ambient_grok_auth_path() {
+    let config = accounts(
+        "[grok.work]\nhome = \"/srv/grok-work\"\n[grok.shared_cfg]\nhome = \"/srv/grok-shared\"\nhistory = \"shared\"\n[grok.solo]\nhome = \"/srv/grok-solo\"\nhistory = \"standalone\"\n",
+    );
+    let catalog = LoginCatalog::from_config_under(&config, Some(Path::new("/home/me"))).unwrap();
+    let default = catalog.select(&kind("grok"), &name("default")).unwrap();
+    for account_name in ["work", "shared_cfg", "solo"] {
+        let login = catalog.select(&kind("grok"), &name(account_name)).unwrap();
+        assert!(
+            !login.shares_history(),
+            "{account_name} must stay standalone"
+        );
+        assert_eq!(login.pool(), login.key(), "{account_name}");
+        assert_eq!(catalog.pool(&login.key()), login.key(), "{account_name}");
+    }
+
+    let work = catalog.select(&kind("grok"), &name("work")).unwrap();
+    let ambient = BTreeMap::from([
+        ("HOME".to_owned(), "/home/me".to_owned()),
+        (
+            "GROK_AUTH_PATH".to_owned(),
+            "/srv/other/auth.json".to_owned(),
+        ),
+        ("XAI_API_KEY".to_owned(), "shared-api-key".to_owned()),
+        (
+            "GROK_CODE_XAI_API_KEY".to_owned(),
+            "shared-code-key".to_owned(),
+        ),
+    ]);
+    let named_env = work.env(&ambient);
+    assert_eq!(
+        named_env.get("GROK_HOME").map(String::as_str),
+        Some("/srv/grok-work")
+    );
+    assert!(
+        !named_env.contains_key("GROK_AUTH_PATH"),
+        "named grok login must drop ambient GROK_AUTH_PATH: {named_env:?}"
+    );
+    assert_eq!(
+        named_env.get("XAI_API_KEY").map(String::as_str),
+        Some("shared-api-key")
+    );
+    assert_eq!(
+        named_env.get("GROK_CODE_XAI_API_KEY").map(String::as_str),
+        Some("shared-code-key")
+    );
+
+    let default_env = default.env(&ambient);
+    assert_eq!(
+        default_env.get("GROK_AUTH_PATH").map(String::as_str),
+        Some("/srv/other/auth.json")
     );
 }

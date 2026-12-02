@@ -772,6 +772,21 @@ pub trait LaunchCapability: CoreCapability {
         &[]
     }
 
+    /// Whether named accounts of this kind can share session history with the
+    /// provider's own home. Kinds with neither shared history links nor
+    /// mounted login files keep every named account standalone.
+    fn supports_shared_history(&self) -> bool {
+        !self.history_home_entries().is_empty() || !self.mounted_login_files().is_empty()
+    }
+
+    /// Ambient environment variables a named login drops before applying its
+    /// own overrides (and unsets on launch) so a shell-exported credential
+    /// path never overrides the named account's home. Default logins keep
+    /// honoring these variables.
+    fn named_login_unset_env_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The variable that points a shared account's databases at the
     /// provider's own home, where a link would leave their sidecar files local.
     fn shared_database_home_env_key(&self) -> Option<&'static str> {

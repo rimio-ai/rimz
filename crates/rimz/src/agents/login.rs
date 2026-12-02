@@ -229,10 +229,11 @@ impl ProviderLogin {
     /// `ambient`, with this login's overrides applied. For `default`, an
     /// exported home or login-home key naming a declared account is dropped so
     /// sibling panes never leak another account's override, while undeclared
-    /// exports keep running. For a named login, both of the kind's home and
-    /// login-home keys are dropped before applying overrides, whatever their
-    /// ambient value, so a stale override from a removed or other-mode account
-    /// never survives alongside the active mode's key.
+    /// exports keep running. For a named login, the kind's home, login-home,
+    /// and `named_login_unset_env_keys` variables are dropped before applying
+    /// overrides, whatever their ambient value, so neither a stale override
+    /// from another account nor an exported credential path overrides the
+    /// named account's home.
     pub fn env(&self, ambient: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let mut env = self.native_ambient(ambient);
         let overrides = self.overrides(ambient);
@@ -242,6 +243,11 @@ impl ProviderLogin {
             }
             if let Some(env_key) = shared_login_home_env_key(&self.kind) {
                 env.remove(env_key);
+            }
+            if let Some(adapter) = crate::agents::find_definition(self.kind.as_str()) {
+                for env_key in adapter.named_login_unset_env_keys() {
+                    env.remove(*env_key);
+                }
             }
         }
         env.extend(overrides);
@@ -311,11 +317,11 @@ impl ProviderLogin {
 
     /// Refuses a named account whose home an exported provider variable
     /// (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`,
-    /// `RIMZ_ANTIGRAVITY_HOME`, `RIMZ_ANTIGRAVITY_LOGIN_HOME`) already names:
-    /// select named accounts through RimZ instead of exporting their homes
-    /// globally. The catalog cannot check this at load, since a room pane on
-    /// this account exports its home by design; `rimz accounts add` and
-    /// `rimz doctor` ask instead.
+    /// `RIMZ_ANTIGRAVITY_HOME`, `RIMZ_ANTIGRAVITY_LOGIN_HOME`, `GROK_HOME`)
+    /// already names: select named accounts through RimZ instead of exporting
+    /// their homes globally. The catalog cannot check this at load, since a
+    /// room pane on this account exports its home by design; `rimz accounts add`
+    /// and `rimz doctor` ask instead.
     pub fn check_exported_home(
         &self,
         ambient: &BTreeMap<String, String>,
@@ -519,7 +525,7 @@ impl LoginCatalog {
                 // adapter declares one home override key.
                 let mut login = ProviderLogin::named(kind.clone(), name.clone(), declared_home)
                     .expect("named accounts are configurable only for kinds with a home override");
-                if account.history != AccountHistory::Standalone
+                if account.history.effective_for(&kind) != AccountHistory::Standalone
                     && let Some(home) = &mut login.home
                 {
                     home.shared = true;

@@ -617,4 +617,73 @@ mod tests {
             "offline gate must not start grok"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_grok_usage_probe_drops_ambient_grok_auth_path_while_default_keeps_it() {
+        use crate::agents::LoginCatalog;
+        use crate::config::AccountsConfig;
+        use crate::ids::AgentKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        let user_home = dir.path().join("user");
+        let named_home = dir.path().join("grok-work");
+        let exported_auth = dir.path().join("exported-auth.json");
+        std::fs::create_dir_all(user_home.join(".grok")).unwrap();
+        std::fs::create_dir_all(&named_home).unwrap();
+        write_session_auth(&named_home, "work-user", "work-tok");
+        std::fs::write(
+            &exported_auth,
+            r#"{"https://auth.x.ai::ambient":{"key":"ambient-tok","refresh_token":"ambient-ref","auth_mode":"oidc","create_time":"2026-07-01T00:00:00Z","expires_at":"2099-07-01T00:00:00Z","user_id":"ambient-user"}}"#,
+        )
+        .unwrap();
+
+        let expected_named = named_home.display().to_string();
+        let expected_exported = exported_auth.display().to_string();
+        write_mock_grok(
+            &bin_dir,
+            &format!(
+                r#"if [ -n "${{GROK_AUTH_PATH:-}}" ]; then
+  if [ "$GROK_AUTH_PATH" != "{expected_exported}" ]; then exit 2; fi
+  printf '%s' '{{"status":"ok","plan":"Pro","usedPercent":40,"resetsAt":"2026-12-03T14:53:24Z"}}'
+else
+  if [ "${{GROK_HOME:-}}" != "{expected_named}" ]; then exit 3; fi
+  printf '%s' '{LIVE_2_0_6_FREE}'
+fi"#
+            ),
+        );
+
+        let accounts: AccountsConfig =
+            toml::from_str(&format!("[grok.work]\nhome = {named_home:?}\n")).unwrap();
+        let catalog = LoginCatalog::from_config(&accounts).unwrap();
+        let kind = AgentKind::new_unchecked("grok");
+        let named_login = catalog.select(&kind, &"work".parse().unwrap()).unwrap();
+        let default_login = catalog.select(&kind, &"default".parse().unwrap()).unwrap();
+
+        let ambient = BTreeMap::from([
+            ("PATH".to_owned(), bin_dir.to_string_lossy().into_owned()),
+            ("HOME".to_owned(), user_home.to_string_lossy().into_owned()),
+            ("GROK_AUTH_PATH".to_owned(), expected_exported),
+        ]);
+        let now: Timestamp = "2026-07-20T00:00:00Z".parse().unwrap();
+
+        let AccountUsageProbe::Found {
+            snapshot: named_snapshot,
+            identity: named_id,
+        } = probe_with_deadline(&named_login.env(&ambient), Duration::from_secs(5), now)
+        else {
+            panic!("named grok usage probe expected Found");
+        };
+        assert_eq!(named_snapshot.plan.as_deref(), Some("Free"));
+        let AccountUsageProbe::Found {
+            snapshot: default_snapshot,
+            identity: default_id,
+        } = probe_with_deadline(&default_login.env(&ambient), Duration::from_secs(5), now)
+        else {
+            panic!("default grok usage probe expected Found");
+        };
+        assert_eq!(default_snapshot.plan.as_deref(), Some("Pro"));
+        assert_ne!(named_id.account_key, default_id.account_key);
+    }
 }

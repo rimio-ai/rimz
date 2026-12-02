@@ -1014,7 +1014,7 @@ fn account_rows(
             history: accounts
                 .named(kind)
                 .and_then(|declared| declared.get(name))
-                .map(|account| account.history),
+                .map(|account| account.history.effective_for(kind)),
             label: accounts.label(&key).map(str::to_owned),
             machine_default: accounts.use_accounts.get(kind).cloned().unwrap_or_default() == *name,
             status: AccountStatus::of(problem.as_ref()),
