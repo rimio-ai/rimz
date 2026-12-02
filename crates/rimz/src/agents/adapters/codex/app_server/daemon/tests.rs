@@ -740,8 +740,6 @@ fn a_live_daemon_answers_with_the_threads_its_own_socket_lists() {
 #[cfg(unix)]
 #[test]
 fn malformed_or_unreadable_pid_records_report_unknown_without_opening_socket() {
-    use std::os::unix::fs::PermissionsExt;
-
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path();
     let daemon = StandInDaemon::serve(home, serde_json::json!({"data": []}));
@@ -763,17 +761,27 @@ fn malformed_or_unreadable_pid_records_report_unknown_without_opening_socket() {
         );
     }
 
-    write_app_record(home, r#"{"pid":42,"processStartTime":"x"}"#);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
-    if std::fs::read(&path).is_err() {
-        assert!(!app_server_runs_under(home), "unreadable");
-        assert_eq!(
-            sessions_under(home, timeout),
-            DaemonSessions::Unknown,
-            "unreadable"
-        );
-    }
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
+    // A directory at the PID record path fails std::fs::read with EISDIR
+    // (not NotFound) for every uid, root included.
+    std::fs::remove_file(&path).expect("remove");
+    std::fs::create_dir(&path).expect("mkdir at pid record");
+    assert!(!app_server_runs_under(home), "unreadable");
+    assert_eq!(
+        sessions_under(home, timeout),
+        DaemonSessions::Unknown,
+        "unreadable"
+    );
+
+    // Once a readable record replaces the unreadable path, or the record is
+    // removed, sessions_under recovers without opening the socket.
+    std::fs::remove_dir(&path).expect("rmdir");
+    write_app_record(home, r#"{"pid":4294967295,"processStartTime":"dead"}"#);
+    assert!(!app_server_runs_under(home), "readable dead record");
+    assert_eq!(
+        sessions_under(home, timeout),
+        DaemonSessions::Clear,
+        "readable dead record"
+    );
     std::fs::remove_file(&path).expect("remove");
     assert_eq!(sessions_under(home, timeout), DaemonSessions::Clear);
     assert_eq!(daemon.connections(), 0);
