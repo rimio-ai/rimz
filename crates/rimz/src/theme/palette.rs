@@ -518,11 +518,9 @@ fn raw_palette_for_theme(theme: &ThemeConfig) -> RawPalette {
             theme
                 .scheme
                 .as_deref()
+                .filter(|name| *name != crate::config::DEFAULT_SCHEME)
                 .and_then(crate::config::explicit_scheme)
                 .map(RawPalette::from)
-        })
-        .or_else(|| {
-            crate::config::explicit_scheme(crate::config::DEFAULT_SCHEME).map(RawPalette::from)
         })
         .unwrap_or(RawPalette::DEFAULT)
 }

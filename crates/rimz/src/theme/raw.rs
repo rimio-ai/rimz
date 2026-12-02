@@ -119,6 +119,15 @@ mod tests {
     use crate::config::parse_scheme_text;
 
     #[test]
+    fn default_raw_palette_matches_default_bundled_scheme() {
+        let bundled = RawPalette::from(
+            crate::config::explicit_scheme(crate::config::DEFAULT_SCHEME)
+                .expect("default bundled scheme resolves"),
+        );
+        assert_eq!(RawPalette::DEFAULT, bundled);
+    }
+
+    #[test]
     fn bundled_scheme_derives_semantic_tones() {
         let tones =
             RawPalette::from(crate::config::explicit_scheme("Afterglow").expect("bundled scheme"))

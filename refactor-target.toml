@@ -1382,7 +1382,8 @@ upward-dependencies = [
 # Selection::{availability_by_login, for_login, has_availability} route each seat's tier lookup on its own login (+3).
 # AccountCapacityOverrides and AccountsConfig::capacity_warnings share `[accounts.capacity.<kind>]`
 # overrides and warn-only diagnostics with capacity resolution, room entry, and `rimz accounts` (+1).
-surface-budget = 373
+# ThemeConfig::load_lenient reads only theme.toml without populating the machine-config memo (+1).
+surface-budget = 374
 
 [[verdict]]
 kind = "item"

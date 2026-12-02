@@ -38,10 +38,10 @@ pub struct Semantic {
 impl Semantic {
     /// The derived `TokyoNight Night` tones, written out by hand so
     /// `default_const_matches_bundled_default` can prove the derivation still
-    /// reproduces the bundled catalog's default scheme. Production resolves the
-    /// same tones from that embedded catalog instead
-    /// ([`crate::theme`]'s fallback to `explicit_scheme(DEFAULT_SCHEME)`), so
-    /// this mirror is a test fixture.
+    /// reproduces the bundled default scheme. Production derives the same tones
+    /// from `RawPalette::DEFAULT` (pinned equal to `explicit_scheme(DEFAULT_SCHEME)`
+    /// by `default_raw_palette_matches_default_bundled_scheme`), so this mirror
+    /// is a test fixture.
     #[cfg(test)]
     pub const DEFAULT: Self = Self {
         good: (0x9e, 0xce, 0x6a),

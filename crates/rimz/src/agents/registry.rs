@@ -89,8 +89,15 @@ pub fn definition_by_kind(kind: &str) -> Result<&'static AgentDefinition> {
 /// name; a caller that can receive a runtime name resolves it with
 /// [`find_runtime`].
 pub fn find_definition(kind: &str) -> Option<&'static AgentDefinition> {
-    all_definitions().find(|definition| {
+    let matches = |definition: &&AgentDefinition| {
         definition.spec().kind == kind || definition.spec().aliases.contains(&kind)
+    };
+    BUILTINS.iter().copied().find(matches).or_else(|| {
+        super::adapters::plugin::loaded()
+            .definitions
+            .iter()
+            .copied()
+            .find(matches)
     })
 }
 
