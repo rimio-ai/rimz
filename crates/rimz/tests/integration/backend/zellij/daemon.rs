@@ -581,19 +581,21 @@ fn open_sidebar_with_a_daemon_leads_with_the_daemon_tab() {
     );
 }
 
-/// The session's tab names in tab order (`query-tab-names` prints one per line).
+/// The session's tab names in visual tab order (`list-tabs --json` sorted by
+/// `position`; `query-tab-names` iterates Zellij's `BTreeMap` by `tab_id`,
+/// which diverges from visual order after `move-tab`).
 fn tab_names_in_order(session: &LiveZellijSession) -> Vec<String> {
     let out = session
         .command()
-        .args(["--session", session.name(), "action", "query-tab-names"])
+        .args(["--session", session.name(), "action", "list-tabs", "--json"])
         .bounded_output();
     out.ok()
         .filter(|out| out.status.success())
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(|line| line.trim().to_owned())
-                .filter(|line| !line.is_empty())
+        .and_then(|out| serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout).ok())
+        .map(|mut tabs| {
+            tabs.sort_by_key(|tab| tab["position"].as_u64().unwrap_or(u64::MAX));
+            tabs.into_iter()
+                .filter_map(|tab| tab["name"].as_str().map(str::to_owned))
                 .collect()
         })
         .unwrap_or_default()

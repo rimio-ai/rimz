@@ -89,14 +89,30 @@ fn sidebar_pane_kdl(
     ))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BirthTabOrder {
+    /// Emit `[daemon?, resume..., work]`: Zellij through 0.45.x honors
+    /// `tab focus=true` during detached birth, so `daemon` can be born first.
+    DaemonFirst,
+    /// Emit the focused tab first (`tab_id = 0`), then `daemon` (`tab_id = 1`,
+    /// position 1), then any remaining tabs: Zellij 0.46+ drops
+    /// `tab focus=true` during detached birth and falls back to
+    /// `global_last_active_tab_id = 0` on first attach, so putting the focused
+    /// tab at `tab_id = 0` and moving `daemon` left to position 0 preserves
+    /// both first-attach focus and visual tab order.
+    FocusedFirst,
+}
+
 /// The session-birth layout for a room that leads with a daemon view and/or
-/// re-seeds prior agents. Zellij can't reorder tabs or add command panes after
-/// birth, so the order and content are fixed here: the daemon tab
-/// (`sidebar | content | hosts…`, first, when present), then one `#channel` tab
-/// per resumed worktree (`sidebar | agents…`), then the working tab
-/// (`sidebar | terminal`). Focus lands on the most-recently-active resumed
-/// channel when there is one, else on the working terminal — so attach drops
-/// the user straight onto a restored agent.
+/// re-seeds prior agents. Resumed agents only come back as command panes the
+/// birth layout spells out. Under [`BirthTabOrder::DaemonFirst`] (Zellij
+/// through 0.45.x), tabs emit as `[daemon?, resume..., work]`, with
+/// `focus=true` on the most-recently-active resumed channel or else the working
+/// terminal. Under [`BirthTabOrder::FocusedFirst`] (Zellij 0.46+), when a
+/// daemon view is present the focused tab emits first (`tab_id = 0`) and the
+/// daemon tab second (`tab_id = 1`, position 1) so detached birth leaves
+/// `global_last_active_tab_id = 0` on the focused tab before the backend moves
+/// the daemon tab left to position 0.
 ///
 /// The same renderer also births the plain room (`None`, empty resume set). The
 /// bare `tab` nodes are load-bearing: on Zellij 0.44.3 a layout carrying a
@@ -129,6 +145,7 @@ pub(super) fn render_session_layout(
     daemon: Option<&DaemonView>,
     resume: &[ResumeTab],
     plugins: Option<&kdl::KdlDocument>,
+    tab_order: BirthTabOrder,
 ) -> Result<String> {
     // The explicit tabs instantiate on the detached background session at
     // birth; only the `new_tab_template` waits for an attached client. Both
@@ -143,7 +160,6 @@ pub(super) fn render_session_layout(
     let sidebar = sidebar_pane_kdl(opts, None, percent)?;
     let status_bar = status_bar_kdl(opts.config.status_bar);
 
-    // The daemon tab leads, when present.
     let daemon_tab = match daemon {
         Some(daemon) => {
             let daemon_name = kdl_string(&daemon.name)?;
@@ -155,19 +171,19 @@ pub(super) fn render_session_layout(
                 percent,
                 8,
             )?;
-            format!(
+            Some(format!(
                 r#"    tab name={daemon_name} {{
 {body}
         {status_bar}
     }}
 "#,
-            )
+            ))
         }
-        None => String::new(),
+        None => None,
     };
 
     // One tab per resumed channel, focusing the first (most-recently-active).
-    let mut agent_tabs = String::new();
+    let mut agent_tabs = Vec::with_capacity(resume.len());
     for (index, tab) in resume.iter().enumerate() {
         let tab_name = kdl_string(&tab.label)?;
         let mut position = 0;
@@ -185,7 +201,7 @@ pub(super) fn render_session_layout(
         }
         let body = render_sidebar_work_area(&sidebar, &agent_panes, 8);
         let focus_attr = if index == 0 { " focus=true" } else { "" };
-        agent_tabs.push_str(&format!(
+        agent_tabs.push(format!(
             r#"    tab name={tab_name}{focus_attr} {{
 {body}
         {status_bar}
@@ -198,6 +214,43 @@ pub(super) fn render_session_layout(
     let work_focus = if resume.is_empty() { " focus=true" } else { "" };
     let work_pane = render_plain_terminal_pane()?;
     let work_body = render_sidebar_work_area(&sidebar, &work_pane, 8);
+    let work_tab = format!(
+        r#"    tab{work_focus} {{
+{work_body}
+        {status_bar}
+    }}
+"#,
+    );
+    let mut tabs = String::new();
+    match tab_order {
+        BirthTabOrder::DaemonFirst => {
+            if let Some(daemon_tab) = daemon_tab {
+                tabs.push_str(&daemon_tab);
+            }
+            for tab in agent_tabs {
+                tabs.push_str(&tab);
+            }
+            tabs.push_str(&work_tab);
+        }
+        BirthTabOrder::FocusedFirst => {
+            let mut agent_tabs = agent_tabs.into_iter();
+            if let Some(first_agent) = agent_tabs.next() {
+                tabs.push_str(&first_agent);
+                if let Some(daemon_tab) = daemon_tab {
+                    tabs.push_str(&daemon_tab);
+                }
+                for tab in agent_tabs {
+                    tabs.push_str(&tab);
+                }
+                tabs.push_str(&work_tab);
+            } else {
+                tabs.push_str(&work_tab);
+                if let Some(daemon_tab) = daemon_tab {
+                    tabs.push_str(&daemon_tab);
+                }
+            }
+        }
+    }
     let new_tab_pane = render_plain_terminal_pane()?;
     let new_tab_body = render_sidebar_work_area(&sidebar, &new_tab_pane, 8);
     let session_options = super::zellij_session_options(&opts.config.zellij)
@@ -215,11 +268,7 @@ pub(super) fn render_session_layout(
 {new_tab_body}
         {status_bar}
     }}
-{daemon_tab}{agent_tabs}    tab{work_focus} {{
-{work_body}
-        {status_bar}
-    }}
-}}
+{tabs}}}
 default_mode "locked"
 {session_options}{background_plugins}"#,
     ))

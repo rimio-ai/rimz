@@ -43,10 +43,10 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 pub(super) struct RawTab {
     pub(super) name: String,
-    tab_id: u64,
+    pub(super) tab_id: u64,
     /// The tab's current index, from 0; `go-to-tab` counts from 1.
     #[serde(default)]
-    position: Option<u64>,
+    pub(super) position: Option<u64>,
     #[serde(default)]
     selectable_tiled_panes_count: u64,
     /// Some client is viewing this tab.
@@ -215,7 +215,7 @@ fn split_direction(direction: SplitDirection) -> &'static str {
     }
 }
 
-fn confirm_tab_action(mut probe: impl FnMut() -> Result<bool>) -> Result<bool> {
+pub(super) fn confirm_tab_action(mut probe: impl FnMut() -> Result<bool>) -> Result<bool> {
     for attempt in 0..super::FOCUS_RESTORE_ATTEMPTS {
         if probe()? {
             return Ok(true);
@@ -272,6 +272,14 @@ impl ZellijBackend {
         } else {
             super::background_plugins::DefaultBackgroundPlugins::Link
         }
+    }
+
+    pub(super) fn births_focused_tab_first(&self) -> bool {
+        self.version()
+            .ok()
+            .as_deref()
+            .and_then(super::parse_version)
+            .is_some_and(|version| version >= super::MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION)
     }
 
     fn listed_view_panes(
@@ -1562,8 +1570,8 @@ impl MuxBackend for ZellijBackend {
     fn open_sidebar(&self, opts: &SidebarPaneOptions, daemon: Option<&DaemonView>) -> Result<()> {
         // Zellij places a left pane only at session birth, so the sidebar is
         // injected only by (re)creating the session from a layout. `daemon`, when
-        // present, leads the birth layout (the only way a tab can lead, since
-        // Zellij can't reorder tabs after birth):
+        // present, leads the session (born first through 0.45.x, or born after
+        // the focused tab and moved left to position 0 while detached on 0.46+):
         //   - Absent: first birth.
         //   - Exited: `attach` would resurrect a stale serialized layout (wrong
         //             geometry, suspended command panes), so delete and rebirth.

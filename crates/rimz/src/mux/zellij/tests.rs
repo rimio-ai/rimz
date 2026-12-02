@@ -5632,6 +5632,101 @@ fn bars_link_background_plugin_default_starts_at_zellij_046() {
 }
 
 #[test]
+fn detached_tab_zero_focus_workaround_starts_at_zellij_046() {
+    for (version, focused_first) in [
+        ("zellij 0.44.2", false),
+        ("zellij 0.45.1", false),
+        ("zellij 0.46.0", true),
+        ("zellij 0.46.1", true),
+        ("unparsable", false),
+    ] {
+        let backend = ZellijBackend::default();
+        backend.version.set(version.to_owned()).unwrap();
+        assert_eq!(
+            backend.births_focused_tab_first(),
+            focused_first,
+            "{version}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn birth_on_zellij_046_leads_daemon_tab_via_detached_move_tab() {
+    for (version, expect_focused_first) in [("0.45.1", false), ("0.46.1", true)] {
+        let room = TestRoom::new();
+        let (temp, shim) = zellij_shim(&format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" attach --create-background "*)
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--default-layout" ]; then cp "$arg" "$dir/birth-layout.kdl"; fi
+      prev="$arg"
+    done
+    ;;
+  *" list-sessions "*) printf 'rimz-test [Created 0s ago]\n' ;;
+  *" action list-clients "*) printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n' ;;
+  *" action list-panes "*)
+    printf '[{{"id":0,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}},{{"id":2,"tab_id":1,"tab_position":1,"tab_name":"rimzd","title":"rimz-sidebar","pane_columns":30,"pane_x":0}}]\n' ;;
+  *" action move-tab "*) touch "$dir/moved" ;;
+  *" action list-tabs "*)
+    if [ -f "$dir/moved" ]; then
+      printf '[{{"tab_id":1,"position":0,"name":"rimzd","selectable_tiled_panes_count":1}},{{"tab_id":0,"position":1,"name":"Tab #1","selectable_tiled_panes_count":2}}]\n'
+    else
+      printf '[{{"tab_id":0,"position":0,"name":"Tab #1","selectable_tiled_panes_count":2}},{{"tab_id":1,"position":1,"name":"rimzd","selectable_tiled_panes_count":1}}]\n'
+    fi ;;
+esac
+exit 0
+"#,
+        ));
+        let daemon = crate::mux::DaemonView {
+            name: "rimzd".to_owned(),
+            content: vec![crate::mux::HostPane {
+                argv: vec!["/usr/bin/rimz".to_owned(), "stats".to_owned()],
+                cwd: room.project_root.path().to_path_buf(),
+            }],
+            hosts: Vec::new(),
+            loop_panel: crate::mux::HostPane {
+                argv: vec!["/usr/bin/rimz".to_owned(), "loop".to_owned()],
+                cwd: room.project_root.path().to_path_buf(),
+            },
+        };
+        let backend = room.backend(&shim);
+        backend
+            .create_session_with_sidebar(&room.sidebar_options(120), Some(&daemon))
+            .expect("session birth succeeds");
+        let layout = std::fs::read_to_string(temp.path().join("birth-layout.kdl"))
+            .expect("captured birth layout");
+        let work_at = layout.find("    tab focus=true").expect("working tab");
+        let daemon_at = layout.find(r#"tab name="rimzd""#).expect("daemon tab");
+        let log = shim_log(&temp);
+        if expect_focused_first {
+            assert!(
+                work_at < daemon_at,
+                "0.46+ birth must place focused tab before rimzd:\n{layout}"
+            );
+            assert!(
+                log.contains("--session rimz-test action move-tab left --tab-id 1"),
+                "0.46+ birth must move rimzd left to position 0 while detached:\n{log}"
+            );
+        } else {
+            assert!(
+                daemon_at < work_at,
+                "pre-0.46 birth must keep rimzd first:\n{layout}"
+            );
+            assert!(
+                !log.contains("action move-tab"),
+                "pre-0.46 birth must not invoke move-tab:\n{log}"
+            );
+        }
+    }
+}
+
+#[test]
 fn zellij_session_options_respect_defaults_overrides_and_order() {
     use crate::config::{ZellijClipboard, ZellijForceClose};
     use ZellijOptionValue::{Bool, Int, Word};
