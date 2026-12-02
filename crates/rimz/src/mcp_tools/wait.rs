@@ -87,9 +87,7 @@ fn arm(
     let caller = resolve_caller(&room.store)?;
     let snapshot = room.resolution_snapshot()?;
     let agent = wait::arming_agent(&snapshot, caller.as_ref(), request.kind())?;
-    let armed = wait::arm(&wait_room(&room, &snapshot), agent, request, || {
-        room.published_snapshot()
-    })?;
+    let armed = wait::arm(&wait_room(&room, &snapshot), agent, request)?;
     Ok(Answer::data(&Start::running(kind, &armed.name, report)))
 }
 
